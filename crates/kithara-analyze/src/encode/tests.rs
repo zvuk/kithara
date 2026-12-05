@@ -104,13 +104,13 @@ fn full_record_preserves_every_artifact_and_confidence() {
     assert_eq!(record["beat"]["bpm"], 120.0);
     assert_eq!(
         record["beat"]["beats"],
-        json!([{"frame":0,"confidence":0.8},{"frame":24_000,"confidence":null},{"frame":48_000,"confidence":0.6},{"frame":72_000,"confidence":0.9}])
+        json!([{"frame":0,"confidence":0.8},{"frame":24_000,"confidence":null},{"frame":48_000,"confidence":0.6},{"frame":72_000,"confidence":0.9000076}])
     );
     assert_eq!(
         record["beat"]["downbeats"],
-        json!([{"frame":0,"confidence":0.7}])
+        json!([{"frame":0,"confidence":0.7000076}])
     );
-    assert_eq!(record["beat"]["confidence"], json!(0.75));
+    assert_eq!(record["beat"]["confidence"], json!(0.7500038));
     assert_eq!(record["beat"]["unanalysed"], json!([[36_000, 40_000]]));
     assert_eq!(
         record["grid"],

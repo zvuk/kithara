@@ -794,6 +794,8 @@ fn foreign_document() -> Vec<u8> {
 /// finds it, so the next read downloads the document again.
 #[kithara::test(native, tokio)]
 #[case::foreign_version(foreign_document())]
+#[case::legacy_v9(0x4b41_0009_u32.to_le_bytes().to_vec())]
+#[case::legacy_v5(0x4b41_0005_u32.to_le_bytes().to_vec())]
 #[case::past_the_cap(vec![0_u8; MAX_ARTIFACT_BYTES + 1])]
 async fn a_stored_document_that_does_not_read_is_downloaded_again(
     #[case] stored: Vec<u8>,
@@ -822,6 +824,13 @@ async fn a_stored_document_that_does_not_read_is_downloaded_again(
         "{refused}"
     );
     assert_eq!(read.revision(), 3);
+    assert_eq!(served.requests.count(), 1);
+    assert_eq!(&document()[..6], b"KAD\0\x01\0");
+    let restored = fetch
+        .read::<TrackAnalysis>(&request(served.url()), &cancel)
+        .await
+        .expect("the replacement remains readable from storage");
+    assert_eq!(restored.revision(), 3);
     assert_eq!(served.requests.count(), 1);
 }
 

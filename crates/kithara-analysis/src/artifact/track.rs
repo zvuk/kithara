@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, ops::Range, sync::OnceLock};
+use std::{num::NonZeroU32, ops::Range};
 
 use bon::Builder;
 use kithara_beat::BeatGridModel;
@@ -39,7 +39,7 @@ impl From<String> for AnalysisToken {
 /// only this can render the waveform, place markers on the source timeline, and
 /// tell how much of the track it is based on.
 #[derive(Builder, Clone, Debug)]
-#[builder(state_mod(vis = "pub"))]
+#[builder(state_mod(vis = "pub"), finish_fn(name = build_snapshot, vis = "pub(crate)"))]
 #[non_exhaustive]
 pub struct TrackAnalysis {
     #[builder(default)]
@@ -48,13 +48,9 @@ pub struct TrackAnalysis {
     source_sample_rate: NonZeroU32,
     /// Raw source position of canonical track-media zero, absent when unmapped.
     media_origin: Option<Duration>,
-    /// The grid this publication states, derived from the artifact above the
-    /// first time a consumer asks and kept with the publication that owns it.
-    /// Deriving rather than carrying it is what keeps one grid per
-    /// publication: no caller can hand in a grid its own artifact disagrees
-    /// with.
-    #[builder(skip)]
-    grid: OnceLock<Option<BeatGridModel>>,
+    /// The synchronization geometry stated by this immutable publication.
+    grid: Option<BeatGridModel>,
+    grid_confidence: Option<f32>,
     beat: Option<BeatSnapshot>,
     extent: Option<u64>,
     waveform: Option<Waveform>,
@@ -99,15 +95,13 @@ impl TrackAnalysis {
     /// is traced, since a consumer can only follow a grid or not.
     #[must_use]
     pub fn grid(&self) -> Option<&BeatGridModel> {
-        self.grid
-            .get_or_init(|| match BeatGridModel::try_from(self) {
-                Ok(grid) => Some(grid),
-                Err(error) => {
-                    debug!(%error, revision = self.revision, "analysis states no beat grid");
-                    None
-                }
-            })
-            .as_ref()
+        self.grid.as_ref()
+    }
+
+    /// Confidence carried by the published grid, independent of raw markers.
+    #[must_use]
+    pub const fn grid_confidence(&self) -> Option<f32> {
+        self.grid_confidence
     }
 
     /// The key over the covered frames, final once the snapshot is settled;
@@ -171,5 +165,28 @@ impl TrackAnalysis {
     #[must_use]
     pub const fn waveform(&self) -> Option<&Waveform> {
         self.waveform.as_ref()
+    }
+}
+
+impl<State: track_analysis_builder::IsComplete> TrackAnalysisBuilder<State> {
+    /// Publish the supplied grid, or derive it once from the pass's markers.
+    #[must_use]
+    pub fn build(self) -> TrackAnalysis {
+        let mut snapshot = self.build_snapshot();
+        if snapshot.grid.is_none() && snapshot.beat.is_some() {
+            match BeatGridModel::try_from(&snapshot) {
+                Ok(grid) => {
+                    snapshot.grid = Some(grid);
+                    if snapshot.grid_confidence.is_none() {
+                        snapshot.grid_confidence =
+                            snapshot.beat().and_then(BeatSnapshot::confidence);
+                    }
+                }
+                Err(error) => {
+                    debug!(%error, revision = snapshot.revision, "analysis states no beat grid");
+                }
+            }
+        }
+        snapshot
     }
 }

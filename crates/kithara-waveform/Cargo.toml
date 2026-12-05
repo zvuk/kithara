@@ -22,13 +22,13 @@ features = ["dsp"]
 default = []
 # The peak envelope analyzer. The model, its codec and the analysis parameters
 # are available without it.
-dsp = []
+dsp = ["dep:kithara-dsp"]
 
 [dependencies]
 kithara-blob = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-config = { workspace = true }
-kithara-dsp = { workspace = true }
+kithara-dsp = { workspace = true, optional = true }
 kithara-platform = { workspace = true }
 kithara-signal = { workspace = true }
 

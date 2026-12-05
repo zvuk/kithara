@@ -1441,7 +1441,7 @@ async fn beat_slot_fills_the_beat_grid(analysis_pcm: &'static [f32]) {
         .expect("some publication carries a marker the detector reported");
     assert_eq!(
         marked.confidence(),
-        Some(0.9),
+        Some(f32::from(58_982u16) / f32::from(u16::MAX)),
         "the number the detector reported survives every stage between it and \
          the published snapshot"
     );
@@ -1536,7 +1536,7 @@ fn a_pass_with_no_detector_publishes_the_rest(analysis_pcm: &'static [f32]) {
     let mut node = NodeHarness::new(waveform_only().with_beat(), receiver);
 
     assert_eq!(
-        producer.offer(&sine(analysis_pcm, 1024), &fixtures::info(0)),
+        producer.offer(sine(analysis_pcm, 1024), &fixtures::info(0)),
         Ok(())
     );
     for _ in 0..128 {

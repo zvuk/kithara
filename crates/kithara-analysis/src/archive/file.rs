@@ -1,7 +1,6 @@
 use std::{
     num::{NonZeroU32, NonZeroU64},
     ops::Range,
-    str,
 };
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -11,17 +10,13 @@ use kithara_signal::FrameCoverage;
 use crate::{
     AnalysisFingerprint, AnalysisProgress, TrackAnalysis,
     archive::{AnalysisFileError, AnalysisFilePatch, AnalysisFileUpdate, AnalysisFileWrite},
-    blob::{MAX_PREALLOC, Reader},
+    blob::{MAX_PREALLOC, Reader, Writer},
 };
 
 pub(super) mod consts {
-    use std::mem::size_of;
-
     pub(in crate::archive) const FINGERPRINT_MAX: usize = 1024;
     pub(in crate::archive) const INDEX_ENTRY_LEN: usize = 1;
-    pub(in crate::archive) const HEADER_FIELDS_LEN: usize = 88;
-    pub(in crate::archive) const HEADER_LEN: usize =
-        HEADER_FIELDS_LEN + 3 * (size_of::<u32>() + FINGERPRINT_MAX);
+    pub(in crate::archive) const HEADER_FIELDS_LEN: usize = 92;
 }
 
 /// Immutable identity and fixed-chunk layout of one analysis file.
@@ -39,7 +34,7 @@ impl AnalysisFileSpec {
     ///
     /// # Errors
     ///
-    /// Returns a typed size/configuration error when the fixed header or index
+    /// Returns a typed size/configuration error when the tag directory or index
     /// cannot represent the supplied values.
     pub fn new(
         source_sample_rate: NonZeroU32,
@@ -104,13 +99,13 @@ impl AnalysisFileSpec {
         let index_bytes = count
             .checked_mul(consts::INDEX_ENTRY_LEN)
             .ok_or(AnalysisFileError::TooLarge)?;
-        let payload_offset = consts::HEADER_LEN
+        let header_len = header_len(&self.fingerprint);
+        let payload_offset = header_len
             .checked_add(index_bytes)
             .ok_or(AnalysisFileError::TooLarge)?;
         Ok(Layout {
             chunk_count,
-            index_offset: u64::try_from(consts::HEADER_LEN)
-                .map_err(|_| AnalysisFileError::TooLarge)?,
+            index_offset: u64::try_from(header_len).map_err(|_| AnalysisFileError::TooLarge)?,
             payload_offset: u64::try_from(payload_offset)
                 .map_err(|_| AnalysisFileError::TooLarge)?,
         })
@@ -173,10 +168,7 @@ impl AnalysisFile {
         bytes: &[u8],
         expected_fingerprint: &AnalysisFingerprint,
     ) -> Result<Self, AnalysisFileError> {
-        let header_bytes = bytes
-            .get(..consts::HEADER_LEN)
-            .ok_or(AnalysisFileError::Corrupt)?;
-        let header = Header::decode(header_bytes)?;
+        let header = Header::decode(bytes)?;
         if !serves(&header.fingerprint, expected_fingerprint) {
             return Err(AnalysisFileError::Config);
         }
@@ -327,8 +319,6 @@ struct HeaderOffsets {
 }
 
 impl Header {
-    const VERSION: u32 = 0x4b41_4605;
-
     fn base(spec: &AnalysisFileSpec, layout: Layout) -> Self {
         Self {
             settled: false,
@@ -351,10 +341,12 @@ impl Header {
         let identity = read_header_identity(&mut reader)?;
         let geometry = read_header_geometry(&mut reader)?;
         let offsets = read_header_offsets(&mut reader)?;
-        let waveform = read_fingerprint(&mut reader)?;
-        let beat = read_fingerprint(&mut reader)?;
-        let key = read_fingerprint(&mut reader)?;
-        reader.finish().map_err(|_| AnalysisFileError::Corrupt)?;
+        let fingerprint = read_fingerprints(&mut reader).map_err(|_| AnalysisFileError::Corrupt)?;
+        let index_offset =
+            usize::try_from(offsets.index_offset).map_err(|_| AnalysisFileError::Corrupt)?;
+        if bytes.len() - reader.remaining() != index_offset {
+            return Err(AnalysisFileError::Corrupt);
+        }
         Ok(Self {
             settled: identity.settled,
             latest_revision: identity.latest_revision,
@@ -367,17 +359,15 @@ impl Header {
             payload_end: offsets.payload_end,
             latest_payload_offset: offsets.latest_payload_offset,
             latest_payload_len: offsets.latest_payload_len,
-            fingerprint: AnalysisFingerprint::builder()
-                .maybe_beat(beat)
-                .maybe_waveform(waveform)
-                .maybe_key(key)
-                .build(),
+            fingerprint,
         })
     }
 
     fn encode(&self) -> Result<Bytes, AnalysisFileError> {
-        let mut out = BytesMut::with_capacity(consts::HEADER_LEN);
-        push_u32(&mut out, Self::VERSION);
+        let mut out = BytesMut::with_capacity(header_len(&self.fingerprint));
+        out.extend_from_slice(b"KAF\0");
+        out.put_u16_le(1);
+        out.put_u16_le(0);
         out.put_u8(u8::from(self.settled));
         out.extend_from_slice(&[0; 3]);
         push_u64(&mut out, self.latest_revision);
@@ -391,10 +381,21 @@ impl Header {
         push_u64(&mut out, self.payload_end);
         push_u64(&mut out, self.latest_payload_offset);
         push_u64(&mut out, self.latest_payload_len);
-        push_fingerprint(&mut out, self.fingerprint.waveform())?;
-        push_fingerprint(&mut out, self.fingerprint.beat())?;
-        push_fingerprint(&mut out, self.fingerprint.key())?;
-        if out.len() != consts::HEADER_LEN {
+        let mut directory = Vec::new();
+        let mut writer = Writer::new(&mut directory);
+        let tags = tags(&self.fingerprint);
+        writer.write_u8(
+            u8::try_from(tags.iter().filter(|(_, tag)| tag.is_some()).count())
+                .map_err(|_| AnalysisFileError::TooLarge)?,
+        );
+        for (id, tag) in tags {
+            if let Some(tag) = tag {
+                writer.write_u8(id);
+                writer.write_str(tag)?;
+            }
+        }
+        out.extend_from_slice(&directory);
+        if out.len() != header_len(&self.fingerprint) {
             return Err(AnalysisFileError::Corrupt);
         }
         Ok(out.freeze())
@@ -425,13 +426,14 @@ impl Header {
 }
 
 fn read_header_identity(reader: &mut Reader<'_>) -> Result<HeaderIdentity, AnalysisFileError> {
-    let version = reader.read_u32().map_err(|_| AnalysisFileError::Corrupt)?;
-    if version != Header::VERSION {
-        return Err(AnalysisFileError::Version {
-            found: version,
-            expected: Header::VERSION,
-        });
-    }
+    reader
+        .read_header(*b"KAF\0", 0)
+        .map_err(|error| match error {
+            crate::BlobError::Version { found, expected } => {
+                AnalysisFileError::Version { found, expected }
+            }
+            _ => AnalysisFileError::Corrupt,
+        })?;
     let settled = reader.read_bool().map_err(|_| AnalysisFileError::Corrupt)?;
     if reader
         .read_array::<3>()
@@ -688,38 +690,56 @@ fn validate_fingerprint(fingerprint: &AnalysisFingerprint) -> Result<(), Analysi
     Ok(())
 }
 
-fn push_fingerprint(out: &mut BytesMut, value: Option<&str>) -> Result<(), AnalysisFileError> {
-    let bytes = value.map_or(&[][..], str::as_bytes);
-    if bytes.len() > consts::FINGERPRINT_MAX {
-        return Err(AnalysisFileError::FingerprintTooLong {
-            len: bytes.len(),
-            max: consts::FINGERPRINT_MAX,
-        });
-    }
-    push_u32(
-        out,
-        u32::try_from(bytes.len()).map_err(|_| AnalysisFileError::TooLarge)?,
-    );
-    let start = out.len();
-    out.resize(start + consts::FINGERPRINT_MAX, 0);
-    out[start..start + bytes.len()].copy_from_slice(bytes);
-    Ok(())
+fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 3] {
+    [
+        (1, fingerprint.beat()),
+        (2, fingerprint.key()),
+        (6, fingerprint.waveform()),
+    ]
 }
 
-fn read_fingerprint(reader: &mut Reader<'_>) -> Result<Option<String>, AnalysisFileError> {
-    let len = usize::try_from(reader.read_u32().map_err(|_| AnalysisFileError::Corrupt)?)
-        .map_err(|_| AnalysisFileError::Corrupt)?;
-    let slot = reader
-        .read_array::<{ consts::FINGERPRINT_MAX }>()
-        .map_err(|_| AnalysisFileError::Corrupt)?;
-    if len > consts::FINGERPRINT_MAX || slot[len..].iter().any(|byte| *byte != 0) {
+fn header_len(fingerprint: &AnalysisFingerprint) -> usize {
+    consts::HEADER_FIELDS_LEN
+        + 1
+        + tags(fingerprint)
+            .iter()
+            .filter_map(|(_, tag)| *tag)
+            .map(|tag| 5 + tag.len())
+            .sum::<usize>()
+}
+
+fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, AnalysisFileError> {
+    let mut tags: [Option<String>; 3] = [None, None, None];
+    let count = reader.read_u8()?;
+    if count > 3 {
         return Err(AnalysisFileError::Corrupt);
     }
-    if len == 0 {
-        return Ok(None);
+    for _ in 0..count {
+        let index = match reader.read_u8()? {
+            1 => 0,
+            2 => 1,
+            6 => 2,
+            _ => return Err(AnalysisFileError::Corrupt),
+        };
+        if tags[index].is_some() {
+            return Err(AnalysisFileError::Corrupt);
+        }
+        let len = usize::try_from(reader.read_u32()?).map_err(|_| AnalysisFileError::Corrupt)?;
+        if len == 0 || len > consts::FINGERPRINT_MAX {
+            return Err(AnalysisFileError::Corrupt);
+        }
+        tags[index] = Some(
+            std::str::from_utf8(reader.read_slice(len)?)
+                .map_err(|_| AnalysisFileError::Corrupt)?
+                .to_owned(),
+        );
     }
-    let value = str::from_utf8(&slot[..len]).map_err(|_| AnalysisFileError::Corrupt)?;
-    Ok(Some(value.to_owned()))
+    let [beat, key, waveform] = tags;
+    Ok(AnalysisFingerprint::builder()
+        .maybe_beat(beat)
+        .maybe_key(key)
+        .maybe_waveform(waveform)
+        .build())
 }
 
 fn push_u32(out: &mut BytesMut, value: u32) {

@@ -6,7 +6,7 @@ use num_traits::ToPrimitive;
 
 /// Wire/disk format version for the [`Waveform`] blob. Bump when the encoding
 /// or the analysis parameters change.
-pub const WAVEFORM_BYTES_VERSION: u32 = 3;
+pub const WAVEFORM_BYTES_VERSION: u32 = 1;
 
 /// Most buckets a waveform may carry. The analyzer coarsens its fold factor
 /// when native columns would exceed this format limit.
@@ -154,20 +154,31 @@ impl Blob for Waveform {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, BlobError> {
         let span_frames = NonZeroU64::new(r.read_u64()?).ok_or(BlobError::Corrupt)?;
-        if !r.remaining().is_multiple_of(8) || r.remaining() / 8 > MAX_BUCKETS {
+        let count = r.read_u32()? as usize;
+        if count > MAX_BUCKETS || r.remaining() != count.saturating_mul(8) {
             return Err(BlobError::Corrupt);
         }
-        let buckets = (0..r.remaining() / 8)
-            .map(|_| r.read_array())
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut buckets = vec![[0u8; 8]; count];
+        for band in 0..8 {
+            let mut previous = 0u8;
+            for bucket in &mut buckets {
+                previous = previous.wrapping_add(r.read_u8()?);
+                bucket[band] = previous;
+            }
+        }
         Ok(Self::analysed(buckets, span_frames))
     }
 
     fn encode(&self, w: &mut Writer<'_>) {
-        w.reserve(size_of::<u64>() + self.len() * 8);
+        w.reserve(size_of::<u64>() + size_of::<u32>() + self.len() * 8);
         w.write_u64(self.span_frames.get());
-        for bucket in self.buckets.iter() {
-            w.write_bytes(bucket);
+        w.write_u32(u32::try_from(self.len()).unwrap_or(u32::MAX));
+        for band in 0..8 {
+            let mut previous = 0u8;
+            for bucket in self.buckets.iter() {
+                w.write_u8(bucket[band].wrapping_sub(previous));
+                previous = bucket[band];
+            }
         }
     }
 }
@@ -234,6 +245,32 @@ mod bytes_tests {
 
     use super::{Bucket, NonZeroU64, WAVEFORM_BYTES_VERSION, Waveform};
 
+    #[kithara::test]
+    fn compact_v1_preserves_empty_single_and_wrapping_planes() {
+        assert_eq!(WAVEFORM_BYTES_VERSION, 1);
+        for count in [0, 1, 257] {
+            let buckets = (0..count)
+                .map(|index| {
+                    Bucket::from(std::array::from_fn(|band| {
+                        u8::try_from((index * 17 + band * 31) % 256).unwrap()
+                    }))
+                })
+                .collect();
+            let wave = Waveform::try_new(buckets, NonZeroU64::MIN).unwrap();
+            let bytes = to_bytes(&wave);
+            assert_eq!(Waveform::try_from(bytes.as_slice()).unwrap(), wave);
+            for cut in 1..bytes.len() {
+                assert!(Waveform::try_from(&bytes[..cut]).is_err());
+            }
+        }
+        let mut legacy = to_bytes(&sample());
+        legacy[..4].copy_from_slice(&3u32.to_le_bytes());
+        assert!(matches!(
+            Waveform::try_from(legacy.as_slice()),
+            Err(BlobError::Version { found: 3, .. })
+        ));
+    }
+
     fn sample() -> Waveform {
         Waveform::try_new(
             vec![
@@ -281,8 +318,8 @@ mod bytes_tests {
         let input = Bucket::new([0.0, 0.25, 0.5, 1.0], [1.0, 0.5, 0.25, 0.0]);
         let wave = Waveform::try_new(vec![input], NonZeroU64::MIN).expect("valid heights");
         let bytes = to_bytes(&wave);
-        assert_eq!(bytes.len(), 20);
-        assert_eq!(&bytes[12..], &[0, 64, 128, 255, 255, 128, 64, 0]);
+        assert_eq!(bytes.len(), 24);
+        assert_eq!(&bytes[16..], &[0, 64, 128, 255, 255, 128, 64, 0]);
         assert_eq!(
             wave.quantized_buckets(),
             &[[0, 64, 128, 255, 255, 128, 64, 0]]
@@ -291,12 +328,10 @@ mod bytes_tests {
         assert!((admitted.left()[1] - 0.25).abs() <= 0.5 / 255.0);
     }
 
-    /// Version 1 is the FFT format and version 2 the fold factor's three-band
-    /// format; both are a typed version error, not a misread.
     #[kithara::test]
-    #[case(1)]
     #[case(2)]
-    #[case(WAVEFORM_BYTES_VERSION + 1)]
+    #[case(3)]
+    #[case(WAVEFORM_BYTES_VERSION + 10)]
     fn rejects_wrong_version(#[case] version: u32) {
         let mut bytes = to_bytes(&sample());
         bytes[..4].copy_from_slice(&version.to_le_bytes());
@@ -325,9 +360,11 @@ mod bytes_tests {
         truncated.pop();
         assert!(corrupt(truncated), "body not a whole number of buckets");
 
-        let mut oversized = vec![0; 12 + 8 * (super::MAX_BUCKETS + 1)];
+        let count = super::MAX_BUCKETS + 1;
+        let mut oversized = vec![0; 16 + 8 * count];
         oversized[..4].copy_from_slice(&WAVEFORM_BYTES_VERSION.to_le_bytes());
         oversized[4..12].copy_from_slice(&64_u64.to_le_bytes());
+        oversized[12..16].copy_from_slice(&u32::try_from(count).unwrap().to_le_bytes());
         assert!(corrupt(oversized), "body exceeds the column limit");
     }
 }

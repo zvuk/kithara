@@ -1,5 +1,3 @@
-use std::mem::size_of;
-
 #[cfg(all(
     test,
     feature = "analysis-beat",
@@ -16,11 +14,10 @@ pub(crate) const RESUME_TESTS_CHUNK_FRAMES: u64 = 128;
 ))]
 pub(crate) const RESUME_TESTS_EXTENT: u64 = 4 * RESUME_TESTS_CHUNK_FRAMES;
 
-pub(crate) const FRAME_BYTES: usize = size_of::<u64>() + size_of::<u32>() + size_of::<f32>();
-pub(crate) const LEN_PREFIX_BYTES: usize = size_of::<u64>();
-pub(crate) const LIST_COUNT: usize = 3;
-pub(crate) const SEGMENT_BYTES: usize = size_of::<u64>() * 2 + size_of::<f64>();
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 1;
+
+/// Hard ceiling checked before allocating any inflated analysis body.
+pub(crate) const MAX_DECODED_ANALYSIS_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
 pub(crate) const V2_FIXTURE: &[u8] = &[
@@ -94,7 +91,8 @@ pub(crate) const EXTEND_RATE: u32 = 44_100;
 #[cfg(test)]
 pub(crate) const EXTEND_BEAT: u64 = 22_050;
 
-pub(crate) const TRACK_ANALYSIS_BYTES_VERSION: u32 = 0x4b41_0009;
+#[cfg(test)]
+pub(crate) const TRACK_ANALYSIS_BYTES_VERSION: u32 = 1;
 
 #[cfg(test)]
 pub(crate) const BEAT_TAG: &str = "beat:test:v1";

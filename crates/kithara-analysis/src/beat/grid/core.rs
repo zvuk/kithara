@@ -305,7 +305,7 @@ mod tests {
             let want = detected
                 .iter()
                 .find(|mark| (mark.at - at).abs() < 1e-4)
-                .map(|mark| mark.confidence);
+                .map(|mark| (mark.confidence * f32::from(u16::MAX)).round() / f32::from(u16::MAX));
             assert_eq!(
                 confidence, want,
                 "the survivor at {at} kept the confidence it was detected with"

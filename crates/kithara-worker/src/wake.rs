@@ -13,16 +13,12 @@ pub struct Wake {
 }
 
 impl Wake {
-    fn wait(&self, timeout: Duration, poll: bool) -> bool {
+    fn wait(&self, timeout: Duration) -> bool {
         if self.inner.gate.take_posted() {
             return true;
         }
         let since = self.inner.seen.load(Ordering::Relaxed);
-        let woken = if poll {
-            self.inner.gate.wait_poll_timeout(since, timeout)
-        } else {
-            self.inner.gate.wait_timeout(since, timeout)
-        };
+        let woken = self.inner.gate.wait_poll_timeout(since, timeout);
         self.inner
             .seen
             .store(self.inner.gate.current(), Ordering::Relaxed);
@@ -40,9 +36,7 @@ impl Wake {
         }
         to self {
             #[call(wait)]
-            pub(crate) fn wait_timeout(&self, timeout: Duration, [false]) -> bool;
-            #[call(wait)]
-            pub(crate) fn wait_poll_timeout(&self, timeout: Duration, [true]) -> bool;
+            pub(crate) fn wait_timeout(&self, timeout: Duration) -> bool;
         }
     }
 }
@@ -111,5 +105,55 @@ mod tests {
         }
         assert_eq!(published.load(Ordering::Relaxed), 42);
         producer.join().expect("producer must not panic");
+    }
+
+    /// Flash reaches the producer's tick only after the started waiter parks.
+    #[kithara::test(native)]
+    fn deferred_wake_is_observed_after_parking() {
+        use kithara_platform::{
+            flash,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+                mpsc,
+            },
+            thread,
+            time::WallInstant,
+        };
+
+        if !flash::ambient_snapshot() {
+            return;
+        }
+
+        let wake = Wake::default();
+        let (started, ready) = mpsc::channel();
+        let observed = Arc::new(AtomicUsize::new(0));
+        let waiter_wake = wake.clone();
+        let waiter_observed = Arc::clone(&observed);
+        let waiter = thread::spawn(move || {
+            started.send(()).expect("waiter start signal");
+            let woken = waiter_wake.wait_timeout(Duration::from_millis(2));
+            waiter_observed.store(if woken { 1 } else { 2 }, Ordering::Release);
+        });
+
+        ready.recv().expect("waiter must start");
+        thread::sleep(Duration::from_millis(1));
+        assert_eq!(
+            observed.load(Ordering::Acquire),
+            0,
+            "the waiter must not have timed out"
+        );
+        wake.defer();
+
+        let deadline = WallInstant::now() + Duration::from_secs(5);
+        while observed.load(Ordering::Acquire) == 0 {
+            assert!(
+                WallInstant::now() < deadline,
+                "the parked wake did not observe the post"
+            );
+            thread::yield_now();
+        }
+        assert_eq!(observed.load(Ordering::Acquire), 1);
+        waiter.join().expect("waiter must not panic");
     }
 }

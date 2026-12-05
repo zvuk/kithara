@@ -384,7 +384,7 @@ fn wait_for_backpressure(
     let mut remaining = deadline;
     loop {
         let wait = poll_interval.min(remaining);
-        if wake.wait_poll_timeout(wait) {
+        if wake.wait_timeout(wait) {
             return;
         }
         remaining = deadline.saturating_sub(started.elapsed());
