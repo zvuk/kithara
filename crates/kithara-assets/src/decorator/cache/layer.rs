@@ -151,6 +151,21 @@ where
         invalidated
     }
 
+    /// Finishes an insertion whose cache guard the caller has already dropped:
+    /// notify the invalidation callback for each displaced key, then run
+    /// capacity enforcement. The guard stays in the caller so the lock
+    /// boundary and the callback's reentrant access remain visible.
+    fn complete_insertion(&self, displaced: Vec<ResourceKey>) {
+        if let Some(cb) = &self.on_invalidated {
+            for displaced_key in displaced {
+                cb(&displaced_key);
+            }
+        }
+        if let Some(enforce) = &self.enforce_capacity {
+            enforce();
+        }
+    }
+
     fn cached_state(&self, key: &ResourceKey) -> Option<AssetResourceState> {
         let (committed, has_active) = {
             let mut cache = self.cache.lock();
@@ -455,17 +470,8 @@ where
                 writer,
             },
         );
-        let on_invalidated = self.on_invalidated.clone();
         drop(cache);
-
-        if let Some(cb) = on_invalidated {
-            for displaced_key in displaced {
-                cb(&displaced_key);
-            }
-        }
-        if let Some(enforce) = &self.enforce_capacity {
-            enforce();
-        }
+        self.complete_insertion(displaced);
 
         Ok(self.wrap_acq(key, acq, live))
     }
@@ -535,17 +541,8 @@ where
                 writer: WriterWatch::none(),
             },
         );
-        let on_invalidated = self.on_invalidated.clone();
         drop(cache);
-
-        if let Some(cb) = on_invalidated {
-            for displaced_key in displaced {
-                cb(&displaced_key);
-            }
-        }
-        if let Some(enforce) = &self.enforce_capacity {
-            enforce();
-        }
+        self.complete_insertion(displaced);
 
         Ok(self.wrap_reader(key, res))
     }
@@ -1193,5 +1190,206 @@ mod tests {
         h.join().unwrap();
 
         assert_eq!(cached.cache.lock().len(), 1);
+    }
+
+    type ObservedInvalidation = (ResourceKey, Vec<ResourceKey>);
+    type ObservedInvalidations = Arc<Mutex<Vec<ObservedInvalidation>>>;
+
+    /// A cache whose invalidation callback queries the owner reentrantly: for
+    /// every notified key it records the key together with the set of keys the
+    /// cache held at that moment. Locking the cache from the callback proves
+    /// the guard was dropped before completion ran; a held guard would
+    /// deadlock and trip the test timeout.
+    fn observing_cached<A>(
+        inner: Arc<A>,
+        capacity: NonZeroUsize,
+        max_bytes: Option<u64>,
+    ) -> (Arc<CachedAssets<A>>, ObservedInvalidations)
+    where
+        A: Assets,
+    {
+        let log: ObservedInvalidations = Arc::new(Mutex::new(Vec::new()));
+        let cached: Arc<CachedAssets<A>> =
+            Arc::new_cyclic(|weak: &std::sync::Weak<CachedAssets<A>>| {
+                let weak = weak.clone();
+                let log = Arc::clone(&log);
+                let cb: crate::store::OnInvalidatedFn = Arc::new(move |key: &ResourceKey| {
+                    let owner = weak
+                        .upgrade()
+                        .expect("the cache owner is alive while its callback runs");
+                    let present = {
+                        let cache = owner.cache.lock();
+                        cache.iter().map(|(k, _)| k.key.clone()).collect()
+                    };
+                    log.lock().push((key.clone(), present));
+                });
+                CachedAssets::with_max_bytes(inner, capacity, Some(cb), true, max_bytes)
+            });
+        (cached, log)
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(5)))]
+    fn acquire_insertion_completes_after_publishing_without_a_held_guard() {
+        let mem = Arc::new(MemAssetStore::new(
+            CancelToken::never(),
+            None,
+            crate::test_pools::pools(),
+        ));
+        let (cached, log) = observing_cached(mem, NonZeroUsize::new(1).unwrap(), None);
+
+        let key0 = ResourceKey::relative(consts::LAYER_ROOT, "seg_0.m4s");
+        let key1 = ResourceKey::relative(consts::LAYER_ROOT, "seg_1.m4s");
+        commit_writer(cached.acquire_resource(&key0, None).unwrap(), b"data");
+        commit_writer(cached.acquire_resource(&key1, None).unwrap(), b"data");
+
+        let observed = log.lock().clone();
+        assert_eq!(observed.len(), 1, "only the displaced key0 is notified");
+        let (displaced, present) = &observed[0];
+        assert_eq!(displaced, &key0);
+        assert!(
+            present.contains(&key1),
+            "the published entry must be visible to the callback, saw {present:?}"
+        );
+        assert!(
+            !present.contains(&key0),
+            "the displaced entry must already be gone, saw {present:?}"
+        );
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(5)))]
+    fn open_insertion_notifies_displacement_before_capacity_enforcement() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
+        let keys: Vec<ResourceKey> = (0..3)
+            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .collect();
+
+        // Seed committed files on disk, then wrap the store in a 2-slot,
+        // 2-byte cache.
+        for (key, data) in [
+            (&keys[0], &b"a"[..]),
+            (&keys[1], &b"b"[..]),
+            (&keys[2], &b"cc"[..]),
+        ] {
+            commit_writer(disk.acquire_resource(key, None).unwrap(), data);
+        }
+
+        let (cached, log) = observing_cached(disk, NonZeroUsize::new(2).unwrap(), Some(2));
+
+        cached.open_resource(&keys[0], None).unwrap();
+        cached.open_resource(&keys[1], None).unwrap();
+
+        // Opening the 2-byte key2 first displaces key0 from the LRU and then
+        // pushes retained bytes past the limit, so enforcement trims key1.
+        cached.open_resource(&keys[2], None).unwrap();
+
+        let observed = log.lock().clone();
+        let notified: Vec<ResourceKey> = observed.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(
+            notified,
+            [keys[0].clone(), keys[1].clone()],
+            "the LRU displacement notification must precede the capacity-policy invalidation"
+        );
+        for (_, present) in &observed {
+            assert!(
+                present.contains(&keys[2]),
+                "the opened entry must be visible to every completion callback, saw {present:?}"
+            );
+        }
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(5)))]
+    fn hit_and_join_do_not_complete() {
+        let mem = Arc::new(MemAssetStore::new(
+            CancelToken::never(),
+            None,
+            crate::test_pools::pools(),
+        ));
+        let (mut invalidations, cb) = record_invalidations();
+        let cached = CachedAssets::new(mem, NonZeroUsize::new(3).unwrap(), Some(cb), true);
+
+        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+
+        // A live writer is joined, not re-inserted.
+        let writer = pending(cached.acquire_resource(&key, None).unwrap());
+        let AcquisitionResult::Joined(_) = cached.acquire_resource(&key, None).unwrap() else {
+            panic!("a second acquire must join the live writer");
+        };
+        assert!(
+            drained(&mut invalidations).is_empty(),
+            "join must not invalidate"
+        );
+
+        // A committed entry is a cache hit, not an insertion.
+        writer.write_at(0, b"data").unwrap();
+        drop(writer.commit(Some(4)).unwrap());
+        let AcquisitionResult::Ready(_) = cached.acquire_resource(&key, None).unwrap() else {
+            panic!("an acquire of a committed entry must be a ready hit");
+        };
+        assert!(
+            drained(&mut invalidations).is_empty(),
+            "hit must not invalidate"
+        );
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(5)))]
+    fn absolute_key_bypasses_cache_without_completing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.mp3");
+        fs::write(&path, b"hello").unwrap();
+
+        let mem = Arc::new(MemAssetStore::new(
+            CancelToken::never(),
+            None,
+            crate::test_pools::pools(),
+        ));
+        let (mut invalidations, cb) = record_invalidations();
+        let cached = CachedAssets::new(mem, NonZeroUsize::new(3).unwrap(), Some(cb), true);
+
+        let key = ResourceKey::absolute(&path).unwrap();
+        let opened = cached.open_resource(&key, None).unwrap();
+        let mut buf = [0u8; 5];
+        opened.read_at(0, &mut buf).unwrap();
+        assert_eq!(&buf, b"hello");
+        assert!(
+            drained(&mut invalidations).is_empty(),
+            "absolute open must not invalidate"
+        );
+        assert!(
+            cached.cache.lock().is_empty(),
+            "absolute open must not touch the cache"
+        );
+    }
+
+    #[kithara::test(timeout(Duration::from_secs(5)))]
+    fn dead_entry_open_bypasses_cache_without_completing() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
+        let (mut invalidations, cb) = record_invalidations();
+        let cached = CachedAssets::new(
+            Arc::clone(&disk),
+            NonZeroUsize::new(3).unwrap(),
+            Some(cb),
+            false,
+        );
+
+        let key = ResourceKey::relative(consts::LAYER_ROOT, "dead.m4s");
+
+        // A failed writer leaves a dead cache entry.
+        let writer = pending(cached.acquire_resource(&key, None).unwrap());
+        writer.fail("the download ended".to_owned());
+
+        // Commit the resource on disk behind the cache's back, then reopen it:
+        // the dead entry must not be served, and the bypass must not complete.
+        commit_writer(disk.acquire_resource(&key, None).unwrap(), b"data");
+
+        let opened = cached.open_resource(&key, None).unwrap();
+        let mut buf = [0u8; 4];
+        opened.read_at(0, &mut buf).unwrap();
+        assert_eq!(&buf, b"data");
+        assert!(
+            drained(&mut invalidations).is_empty(),
+            "dead-entry open bypass must not invalidate"
+        );
     }
 }
