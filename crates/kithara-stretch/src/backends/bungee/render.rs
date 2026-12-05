@@ -1,7 +1,6 @@
-use kithara_dsp::interleave_into;
 use num_traits::ToPrimitive;
 
-use super::{buffer::signal_error, stream::StreamCore};
+use super::{output::OutputCursor, stream::StreamCore};
 use crate::{ElasticError, ElasticRequest};
 
 #[derive(Clone, Copy)]
@@ -28,9 +27,9 @@ impl PumpMode {
         let Self::Anchored { anchor } = self else {
             return Ok(false);
         };
-        let output_consumed = core.output_consumed;
-        core.discard_before(anchor)?;
-        Ok(core.output_consumed > output_consumed)
+        core.output_cursor
+            .as_mut()
+            .map_or(Ok(false), |cursor| cursor.discard_before(anchor))
     }
 
     fn schedule_step(
@@ -124,37 +123,10 @@ impl StreamCore {
         output: Option<&mut [f32]>,
         output_frame: usize,
     ) -> Result<usize, ElasticError> {
-        let Some(chunk) = self.output_chunk.as_ref().filter(|chunk| chunk.valid) else {
-            return Ok(0);
-        };
-        let frames = wanted.min(chunk.frames.saturating_sub(self.output_consumed));
-        if let Some(output) = output {
-            let channels = usize::from(self.output.spec().channels);
-            let destination_begin = output_frame
-                .checked_mul(channels)
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            let destination_end = frames
-                .checked_mul(channels)
-                .and_then(|samples| destination_begin.checked_add(samples))
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            let actual = output.len();
-            let destination = output.get_mut(destination_begin..destination_end).ok_or(
-                ElasticError::OutputSampleCount {
-                    actual,
-                    expected: destination_end,
-                },
-            )?;
-            interleave_into(
-                self.output
-                    .view()
-                    .range(self.output_consumed..self.output_consumed + frames)
-                    .map_err(signal_error)?,
-                destination,
-            )
-            .map_err(signal_error)?;
+        match &mut self.output_cursor {
+            Some(cursor) => cursor.consume(&self.output, wanted, output, output_frame),
+            None => Ok(0),
         }
-        self.output_consumed += frames;
-        Ok(frames)
     }
 
     /// Output frames between the previous grain centre and the next one.
@@ -255,9 +227,9 @@ impl StreamCore {
             }
             mode.schedule_step(self, target - rendered, end_of_input)?;
             let produced = self
-                .output_chunk
+                .output_cursor
                 .as_ref()
-                .is_some_and(|chunk| chunk.valid && chunk.frames > self.output_consumed);
+                .is_some_and(OutputCursor::has_remaining);
             if discarded || consumed > 0 || produced {
                 stalled = 0;
             } else {
@@ -350,11 +322,10 @@ impl StreamCore {
         self.input.analyse(&mut self.native, valid, end_of_input)?;
         self.request_pending = false;
         let output_stride = self.output.stride().get();
-        self.output_chunk = Some(
+        self.output_cursor = Some(OutputCursor::new(
             self.native
                 .synthesise(self.output.as_samples_mut(), output_stride)?,
-        );
-        self.output_consumed = 0;
+        ));
         Ok(())
     }
 }
@@ -465,7 +436,7 @@ mod tests {
             )
         );
         assert!(!core.request_pending);
-        assert!(core.output_chunk.is_none());
+        assert!(core.output_cursor.is_none());
         assert_eq!(core.samples_needed, 0.0);
     }
 
@@ -553,7 +524,7 @@ mod tests {
             .expect_err("short destination slice must be rejected");
         assert!(matches!(err, ElasticError::OutputSampleCount { .. }));
         assert!(!core.request_pending);
-        assert!(core.output_chunk.is_none());
+        assert!(core.output_cursor.is_none());
         assert_eq!(core.samples_needed, 0.0);
 
         let recovery_source = signal(stretch_pcm, consts::CONTEXT_FRAMES, cursor + QUANTUM);

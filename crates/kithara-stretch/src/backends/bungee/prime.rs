@@ -4,54 +4,20 @@ use super::stream::StreamCore;
 use crate::{ElasticError, ElasticRequest};
 
 impl StreamCore {
-    pub(super) fn discard_before(&mut self, source_position: f64) -> Result<(), ElasticError> {
-        let Some(chunk) = self
-            .output_chunk
-            .as_ref()
-            .filter(|chunk| chunk.valid && chunk.end.is_finite() && chunk.frames > 0)
-        else {
-            return Ok(());
-        };
-        let frames = chunk
-            .frames
-            .to_f64()
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let discard = if chunk.end <= chunk.begin {
-            chunk.frames
-        } else {
-            ((source_position - chunk.begin) * frames / (chunk.end - chunk.begin))
-                .ceil()
-                .clamp(0.0, frames)
-                .to_usize()
-                .ok_or(ElasticError::SampleCountOverflow)?
-        };
-        self.output_consumed = self.output_consumed.max(discard);
-        Ok(())
-    }
-
     fn discard_pre_cue(
         &mut self,
         output: &mut [f32],
         target_frames: usize,
         discarded_frames: &mut usize,
     ) -> Result<(), ElasticError> {
-        let Some((end, frames)) = self.output_chunk.as_ref().and_then(|chunk| {
-            (chunk.valid && chunk.end.is_finite() && chunk.frames > 0)
-                .then_some((chunk.end, chunk.frames))
-        }) else {
+        let Some(cursor) = &mut self.output_cursor else {
             return Ok(());
         };
-        if end > 0.0 {
-            return Err(ElasticError::EnginePreparation(
-                "Bungee preroll produced post-cue output",
-            ));
-        }
         let remaining = target_frames.saturating_sub(*discarded_frames);
-        let copied = self.consume(remaining.min(frames), Some(output), *discarded_frames)?;
+        let copied = cursor.consume_pre_cue(&self.output, remaining, output, *discarded_frames)?;
         *discarded_frames = discarded_frames
             .checked_add(copied)
             .ok_or(ElasticError::SampleCountOverflow)?;
-        self.output_consumed = frames;
         Ok(())
     }
 
@@ -116,8 +82,7 @@ impl StreamCore {
         self.native.next(&mut self.request);
         self.request.position = 0.0;
         self.request.reset = 0;
-        self.output_chunk = None;
-        self.output_consumed = 0;
+        self.output_cursor = None;
         self.request_pending = false;
         self.samples_needed = 0.0;
         self.anchor = Some(0.0);
