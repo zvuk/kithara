@@ -64,7 +64,7 @@ mod tests {
 
     use super::{SAW_PERIOD, delta, distance};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn delta_takes_the_short_way_across_the_wrap() {
         assert_eq!(delta(0, 1), 1);
         assert_eq!(delta(1, 0), -1);
@@ -72,7 +72,7 @@ mod tests {
         assert_eq!(delta(0, SAW_PERIOD - 1), -1);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn distance_ignores_direction_across_the_wrap() {
         assert_eq!(distance(0, SAW_PERIOD - 1), 1);
         assert_eq!(distance(SAW_PERIOD - 1, 0), 1);

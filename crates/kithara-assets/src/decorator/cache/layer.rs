@@ -635,7 +635,7 @@ mod tests {
 
     /// The identity bytes can be AES `key||iv`; `Debug` must never print them,
     /// neither directly nor via `CacheKey`'s derived `Debug`.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn debug_redacts_identity_bytes() {
         let key = [0xab_u8; 16];
         let iv = [0xcd_u8; 16];

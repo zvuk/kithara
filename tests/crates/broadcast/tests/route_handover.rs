@@ -14,9 +14,8 @@ use kithara::{
     platform::{
         CancelScope,
         sync::{Arc, Mutex},
-        thread,
         time::{Duration, WallInstant},
-        tokio::task::spawn_blocking,
+        tokio::task::{spawn_blocking, yield_now},
     },
     queue::{TrackSource, Transition},
     record::{
@@ -108,7 +107,7 @@ async fn render_blocks(harness: &OfflinePlayer) -> Vec<f32> {
 }
 
 #[kithara_test_utils::kithara::hang_watchdog]
-fn wait_recording(handle: &LiveRecordingHandle) -> LiveRecordingReport {
+async fn wait_recording(handle: &LiveRecordingHandle) -> LiveRecordingReport {
     let deadline = WallInstant::now() + Duration::from_secs(10);
     loop {
         hang_tick!();
@@ -119,7 +118,7 @@ fn wait_recording(handle: &LiveRecordingHandle) -> LiveRecordingReport {
             WallInstant::now() < deadline,
             "route recording did not finish"
         );
-        thread::yield_now();
+        yield_now().await;
     }
 }
 
@@ -135,7 +134,7 @@ fn wav_rate(store: &AssetStore<TestPools>, key: &ResourceKey) -> u32 {
     u32::from_le_bytes(header[24..28].try_into().expect("WAV sample rate"))
 }
 
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(60)))]
+#[kithara::test(tokio, timeout(Duration::from_secs(60)))]
 async fn route_change_continues_recording_and_broadcast_in_new_segments() {
     let harness = playing_harness().await;
     let pools = pools();
@@ -207,7 +206,7 @@ async fn route_change_continues_recording_and_broadcast_in_new_segments() {
         .detach_tap(Tap::Master)
         .await
         .expect("release output group");
-    let report = wait_recording(&recording_handle);
+    let report = wait_recording(&recording_handle).await;
     let broadcast_handle = spawn_blocking(move || {
         broadcast_handle.stop();
         broadcast_handle

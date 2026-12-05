@@ -91,7 +91,7 @@ mod tests {
 
     use crate::gui::rig::Rig;
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_moved_fader_draws_its_position_before_and_after_the_echo() {
         let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
             .await

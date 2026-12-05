@@ -8,7 +8,7 @@ use std::{
 use kithara_test_fixtures::{assets, store};
 use kithara_test_utils::kithara;
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_registry_is_not_empty() {
     assert!(
         !assets::MANIFEST.is_empty(),
@@ -16,7 +16,7 @@ fn the_registry_is_not_empty() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn every_manifest_entry_is_materialized_or_explicitly_unavailable() {
     let origin = std::env::var_os(store::ORIGIN_ENV);
     for entry in assets::MANIFEST {
@@ -52,7 +52,7 @@ fn every_manifest_entry_is_materialized_or_explicitly_unavailable() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn every_id_is_unique_and_derived_from_the_accessor_name() {
     let mut seen = HashSet::new();
     for entry in assets::MANIFEST {
@@ -65,7 +65,7 @@ fn every_id_is_unique_and_derived_from_the_accessor_name() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_pilot_asset_is_a_riff_wave_of_the_declared_length() {
     const HEADER_BYTES: usize = 44;
     const FRAMES: usize = 264_600;
@@ -93,7 +93,7 @@ fn asset_path(asset: &kithara_test_fixtures::asset::Asset) -> PathBuf {
     store::runtime_root().expect("fixture root").join(relative)
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_accessor_serves_what_the_store_holds() {
     let asset = assets::sine_wav_a440_6s();
     let stored = std::fs::read(asset.path().expect("BUG: the pilot asset lives on disk"))
@@ -102,7 +102,7 @@ fn the_accessor_serves_what_the_store_holds() {
     assert_eq!(asset.bytes(), stored.as_slice());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_namespace_uses_the_explicit_cache_revision() {
     let asset = assets::sine_wav_a440_6s();
     let path = asset.path().expect("BUG: the pilot asset lives on disk");
@@ -118,7 +118,7 @@ fn the_namespace_uses_the_explicit_cache_revision() {
 /// Cargo treats an absent `rerun-if-changed` path as always changed, so one
 /// such declaration reruns the build script, and rebuilds every crate that
 /// depends on the fixtures, on each build.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn every_path_the_build_watches_exists() {
     let output = Path::new(env!("OUT_DIR"))
         .parent()
@@ -138,7 +138,7 @@ fn every_path_the_build_watches_exists() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn an_embed_marked_asset_has_a_native_store_path() {
     let asset = assets::marked_sine_wav_a440_6s();
     assert_eq!(
@@ -148,7 +148,7 @@ fn an_embed_marked_asset_has_a_native_store_path() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn an_embed_marked_asset_reads_the_bytes_that_were_stored() {
     let asset = assets::marked_sine_wav_a440_6s();
     let bytes = asset.bytes();
@@ -162,7 +162,7 @@ fn an_embed_marked_asset_reads_the_bytes_that_were_stored() {
     assert_eq!(bytes, stored.as_slice());
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_encoded_pilot_is_an_mpeg_audio_stream() {
     const ID3_TAG: &[u8; 3] = b"ID3";
     const MPEG_SYNC: u8 = 0xff;
@@ -220,7 +220,7 @@ mod process_config {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn runtime_override_relocates_bytes_and_paths_together() {
         let root = tempfile::tempdir().expect("relocated store");
         for asset in [
@@ -235,19 +235,19 @@ mod process_config {
         check_runtime_store("present", Some(root.path()));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn missing_runtime_entry_does_not_use_the_build_store() {
         assert!(!assets::sine_wav_a440_6s().bytes().is_empty());
         let root = tempfile::tempdir().expect("empty runtime store");
         check_runtime_store("missing", Some(root.path()));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn relative_runtime_override_is_rejected() {
         check_runtime_store("relative", Some(Path::new("relative-store")));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn absent_runtime_override_uses_the_build_store() {
         check_runtime_store("default", None);
     }
@@ -269,7 +269,7 @@ mod process_config {
         check_http_origin("http-replay", cache.path(), Some(&origin));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn http_origin_requires_the_cache_directory() {
         check_http_origin(
             "http-missing-cache",
@@ -278,7 +278,7 @@ mod process_config {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn http_origin_rejects_a_non_loopback_url() {
         let cache = tempfile::tempdir().expect("origin cache");
         check_http_origin(
@@ -302,7 +302,7 @@ mod process_config {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn store_file_rejects_paths_that_escape_the_root() {
         assert!(store::file(Path::new("../secret")).is_err());
         assert!(store::file(Path::new("/etc/passwd")).is_err());
@@ -379,7 +379,7 @@ mod process_config {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[ignore = "subprocess entrypoint"]
     fn runtime_store_child() {
         use kithara_test_fixtures::asset::AssetError;

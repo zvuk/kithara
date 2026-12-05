@@ -528,7 +528,7 @@ pub(super) async fn render_paced(
     block
 }
 
-#[kithara::test(tokio, native, flash(false))]
+#[kithara::test(tokio, native)]
 async fn unpaced_render_preserves_empty_and_multi_callback_requests() {
     let player = OfflinePlayer::new(HostConfig::offline(pools()).build()).await;
     assert!(player.render(0).await.is_empty());
@@ -540,7 +540,7 @@ async fn unpaced_render_preserves_empty_and_multi_callback_requests() {
     player.close().await;
 }
 
-#[kithara::test(tokio, native, flash(false))]
+#[kithara::test(tokio, native)]
 async fn a_queued_paced_render_keeps_a_full_callback_period() {
     let player = OfflinePlayer::new(
         HostConfig::offline(pools())

@@ -5,7 +5,7 @@ use kithara_test_utils::kithara;
 use super::packaged::OfflineEncoder;
 use crate::{BytesEncodeRequest, BytesEncodeTarget, EncodeError, test_pcm::TestPcm};
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn byte_encoding_reports_the_missing_backend(encode_saw_i16: &'static [u8]) {
     let pcm = TestPcm::from_bytes(encode_saw_i16[..1024 * 2 * 2].to_vec(), 48_000, 2);
 

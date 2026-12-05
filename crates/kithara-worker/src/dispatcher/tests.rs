@@ -190,7 +190,7 @@ fn slot(id: u64, priority: Priority, task: impl Task) -> Slot {
     }
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn numeric_priority_is_descending_with_stable_id_tie_break() {
     let mut slots = vec![
         slot(3, Priority::new(5), FixedTask(TickResult::Done)),
@@ -206,7 +206,7 @@ fn numeric_priority_is_descending_with_stable_id_tie_break() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn priority_control_refreshes_the_single_mutable_priority_source() {
     struct PriorityTask(Priority);
 
@@ -236,7 +236,7 @@ fn priority_control_refreshes_the_single_mutable_priority_source() {
     assert_eq!(slots[0].id, TaskId::new(1));
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn configured_task_burst_limits_one_visit() {
     let ticks = Arc::new(AtomicUsize::new(0));
     let mut slots = vec![slot(
@@ -256,7 +256,7 @@ fn configured_task_burst_limits_one_visit() {
     assert_eq!(ticks.load(Ordering::Relaxed), 2);
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn produce_pass_keeps_live_upstream_demand_out_of_waiting_outcome() {
     let mut observer = Events::default();
     let mut pending = vec![slot(
@@ -284,7 +284,7 @@ fn produce_pass_keeps_live_upstream_demand_out_of_waiting_outcome() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn terminal_visit_recycles_before_and_after_tick() {
     let (events, received) = mpsc::channel();
     let mut slots = vec![slot(1, Priority::default(), LifecycleTask { events })];
@@ -304,7 +304,7 @@ fn terminal_visit_recycles_before_and_after_tick() {
     assert!(slots.is_empty());
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn live_visit_flushes_deferred_work_before_reporting_wait() {
     let (events, received) = mpsc::channel();
     let mut slots = vec![slot(
@@ -324,7 +324,7 @@ fn live_visit_flushes_deferred_work_before_reporting_wait() {
     assert!(received.try_recv().is_err());
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn unregister_recycles_cancelled_task_before_removal() {
     let (events, received) = mpsc::channel();
     let mut slots = vec![slot(1, Priority::default(), LifecycleTask { events })];
@@ -339,7 +339,7 @@ fn unregister_recycles_cancelled_task_before_removal() {
     assert!(received.try_recv().is_err());
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn shutdown_recycles_cancelled_tasks_before_drop() {
     let (events, received) = mpsc::channel();
     let mut slots = vec![slot(1, Priority::default(), LifecycleTask { events })];
@@ -352,7 +352,7 @@ fn shutdown_recycles_cancelled_tasks_before_drop() {
     assert!(received.try_recv().is_err());
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn produce_pass_recycles_before_producing_and_between_burst_ticks() {
     let (events, received) = mpsc::channel();
     let mut slots = vec![slot(
@@ -376,7 +376,7 @@ fn produce_pass_recycles_before_producing_and_between_burst_ticks() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn terminal_tick_flushes_deferred_work_before_slot_removal() {
     let flushed = Arc::new(AtomicBool::new(false));
     let mut slots = vec![slot(
@@ -396,7 +396,7 @@ fn terminal_tick_flushes_deferred_work_before_slot_removal() {
     assert!(flushed.load(Ordering::Acquire));
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn fairness_streak_yields_at_the_configured_interval_and_resets_on_waits() {
     #[cfg(not(target_arch = "wasm32"))]
     let trace = kithara_test_utils::test::usdt::scope();
@@ -506,7 +506,7 @@ async fn progress_fairness_keeps_runnable_work_ahead_of_a_waiting_reader() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn a_tick_is_slow_only_once_it_costs_more_than_its_budget() {
     assert!(
         !is_slow_tick(Duration::ZERO, Duration::ZERO),
@@ -522,7 +522,7 @@ fn a_tick_is_slow_only_once_it_costs_more_than_its_budget() {
     ));
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn reorder_keeps_the_order_of_slots_the_comparator_cannot_separate() {
     let mut slots = vec![
         slot(1, Priority::new(8), FixedTask(TickResult::Done)),
@@ -539,7 +539,7 @@ fn reorder_keeps_the_order_of_slots_the_comparator_cannot_separate() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn a_lower_priority_slot_stays_behind_however_early_it_registered() {
     let mut slots = vec![
         slot(2, Priority::new(8), FixedTask(TickResult::Done)),
@@ -555,7 +555,7 @@ fn a_lower_priority_slot_stays_behind_however_early_it_registered() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn removal_reports_a_roster_change_only_when_a_slot_left() {
     let mut slots = vec![
         slot(1, Priority::default(), FixedTask(TickResult::Done)),
@@ -572,7 +572,7 @@ fn removal_reports_a_roster_change_only_when_a_slot_left() {
     assert_eq!(slots.len(), 1);
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn a_visit_that_progressed_before_waiting_reports_progress() {
     let mut slots = vec![slot(
         1,
@@ -590,7 +590,7 @@ fn a_visit_that_progressed_before_waiting_reports_progress() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn a_pass_reorders_a_roster_the_commands_left_unsorted() {
     let mut slots = vec![
         slot(1, Priority::new(1), FixedTask(TickResult::Progress)),
@@ -612,7 +612,7 @@ fn a_pass_reorders_a_roster_the_commands_left_unsorted() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn a_pass_drops_an_externally_cancelled_slot_before_producing() {
     let scope = CancelScope::new(None);
     let token = scope.token().child();
@@ -635,7 +635,7 @@ fn a_pass_drops_an_externally_cancelled_slot_before_producing() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn a_pass_reports_its_outcome_to_the_observer() {
     let mut slots = vec![slot(
         1,
@@ -675,7 +675,7 @@ fn wake_allowance_uses_the_largest_park_budget() {
     }
 }
 
-#[kithara::test(native, browser, flash(false))]
+#[kithara::test(native, browser)]
 fn configured_capacity_rejects_a_second_reservation() {
     let worker = crate::Worker::new(crate::WorkerConfig::new());
     let dispatcher = worker.dispatcher(
@@ -696,7 +696,7 @@ fn configured_capacity_rejects_a_second_reservation() {
     assert!(dispatcher.reserve(TaskConfig::new()).is_ok());
 }
 
-#[kithara::test(native, browser, flash(false))]
+#[kithara::test(native, browser)]
 fn task_handle_drop_releases_capacity_for_immediate_ordered_replacement() {
     let worker = crate::Worker::new(crate::WorkerConfig::new());
     let dispatcher = worker.dispatcher(
@@ -720,7 +720,7 @@ fn task_handle_drop_releases_capacity_for_immediate_ordered_replacement() {
     );
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn dispatcher_builder_uses_scheduler_defaults() {
     let config = DispatcherConfig::builder().name("defaults-test").build();
 
@@ -734,7 +734,7 @@ fn dispatcher_builder_uses_scheduler_defaults() {
     assert!(config.cancel.is_none());
 }
 
-#[kithara::test(flash(false))]
+#[kithara::test]
 fn non_zero_budget_types_are_accepted_by_the_dispatcher_builder() {
     let _ = DispatcherConfig::builder()
         .name("budget-test")
@@ -894,7 +894,7 @@ mod native {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn local_task_is_constructed_and_run_on_the_dispatcher_thread() {
         let caller = thread::current_thread_id();
         let worker = crate::Worker::new(crate::WorkerConfig::new());
@@ -919,7 +919,7 @@ mod native {
         drop(task);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_plain_wait_parks_for_the_whole_wait_budget() {
         let wake = Wake::default();
         let mut configured = budgets();
@@ -941,7 +941,7 @@ mod native {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_backpressure_wait_without_a_poll_interval_returns_instead_of_spinning() {
         let wake = Wake::default();
         let mut configured = budgets();
@@ -964,7 +964,7 @@ mod native {
     }
 
     /// Polling for a deferred edge divides the wait; it does not shorten it.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_backpressure_wait_parks_for_the_whole_wait_budget() {
         let wake = Wake::default();
         let mut configured = budgets();
@@ -1045,7 +1045,7 @@ mod native {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn configured_slow_threshold_and_fairness_interval_are_load_bearing() {
         struct MeasurableTask;
 
@@ -1133,7 +1133,7 @@ mod native {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[kithara::hang_watchdog]
     fn backpressure_poll_observes_a_deferred_edge_without_restarting_the_task() {
         let ticks = Arc::new(AtomicUsize::new(0));
@@ -1181,7 +1181,7 @@ mod native {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn shutdown_cancels_and_recycles_a_queued_never_run_task_once() {
         #[cfg(feature = "usdt")]
         let trace = kithara_test_utils::test::usdt::scope();
@@ -1299,7 +1299,7 @@ mod native {
             .expect("runtime finished after cleanup");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn shutdown_closes_task_admission_before_returning() {
         let worker = crate::Worker::new(crate::WorkerConfig::new());
         let dispatcher = worker.dispatcher(
@@ -1318,7 +1318,7 @@ mod native {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn dispatcher_cancel_group_does_not_cancel_worker_or_sibling_dispatcher() {
         let worker = crate::Worker::new(crate::WorkerConfig::new());
         let domain = CancelScope::new(None);
@@ -1341,7 +1341,7 @@ mod native {
         assert!(!worker.is_cancelled());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn external_cancel_is_task_local_and_control_cancel_uses_dispatcher_thread() {
         let worker = crate::Worker::new(crate::WorkerConfig::new());
         let dispatcher = worker.dispatcher(
@@ -1419,7 +1419,7 @@ mod native {
         drop(second_handle);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_panicking_task_does_not_stop_its_sibling() {
         let worker = crate::Worker::new(crate::WorkerConfig::new());
         let (panicked, observed_panic) = mpsc::channel();

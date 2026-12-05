@@ -29,7 +29,7 @@ fn write(dir: &TempDir, contents: &str) -> PathBuf {
     path
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_shipped_document_configures_the_application() {
     let dir = tempdir();
     let path = write(&dir, NEUTRAL_DRM);
@@ -51,7 +51,7 @@ fn the_shipped_document_configures_the_application() {
         .expect("the shipped providers are valid");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_file_changes_the_playlist_without_touching_the_rest() {
     let dir = tempdir();
     let path = write(
@@ -69,7 +69,7 @@ fn a_file_changes_the_playlist_without_touching_the_rest() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_app_section_reaches_the_config_patch() {
     let dir = tempdir();
     let path = write(
@@ -91,7 +91,7 @@ fn the_app_section_reaches_the_config_patch() {
 /// The stretch backends' preparation geometry is the deepest nesting a
 /// document reaches: `warp:` carries a
 /// `backends:` section, which carries the preparation geometry for each engine.
-#[kithara::test(tokio, native, flash(false))]
+#[kithara::test(tokio, native)]
 async fn the_document_reaches_the_stretch_backend_geometry() {
     const WARP_BACKENDS: &str = concat!(
         "warp:\n  backends:\n",
@@ -147,7 +147,7 @@ async fn the_document_reaches_the_stretch_backend_geometry() {
     cancel.cancel();
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn an_unknown_app_knob_is_refused() {
     let dir = tempdir();
     let path = write(&dir, &format!("{NEUTRAL_DRM}app:\n  eq_band: 5\n"));
@@ -157,7 +157,7 @@ fn an_unknown_app_knob_is_refused() {
     assert!(error.to_string().contains("eq_band"), "{error}");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_zero_waveform_fold_is_rejected() {
     let dir = tempdir();
     let path = write(&dir, &format!("{NEUTRAL_DRM}app:\n  waveform_fold: 0\n"));

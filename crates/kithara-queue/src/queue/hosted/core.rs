@@ -243,6 +243,7 @@ where
             reason: match reason {
                 Rejection::Late => Rejection::Late,
                 Rejection::Stale => Rejection::Stale,
+                Rejection::Aborted => Rejection::Aborted,
                 Rejection::Unanswered => Rejection::Unanswered,
                 Rejection::Refused(refusal) => Rejection::Refused(PlayError::Deck(refusal)),
             },
@@ -567,7 +568,7 @@ where
         let Rejection::Refused(refusal) = rejected else {
             let error = match rejected {
                 Rejection::Late => PlayError::Late,
-                Rejection::Stale => PlayError::NotReady,
+                Rejection::Stale | Rejection::Aborted => PlayError::NotReady,
                 Rejection::Unanswered => PlayError::Closed,
                 Rejection::Refused(_) => return false,
             };
@@ -749,7 +750,7 @@ where
 pub(in crate::queue) fn refusal(reason: &Rejection<PlayError>) -> PlayError {
     match reason {
         Rejection::Late => PlayError::Late,
-        Rejection::Stale => PlayError::NotReady,
+        Rejection::Stale | Rejection::Aborted => PlayError::NotReady,
         Rejection::Unanswered => PlayError::Closed,
         Rejection::Refused(error) => error.clone(),
     }

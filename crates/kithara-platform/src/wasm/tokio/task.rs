@@ -159,7 +159,7 @@ mod tests {
     use super::{Handle, spawn, spawn_blocking, spawn_blocking_on, spawn_on};
     use crate::{consts, time::sleep};
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     async fn blocking_tasks_from_workers_complete_nested_work_and_keep_abort_inert() {
         assert!(crate::thread::is_worker_thread());
         let direct = spawn_blocking(crate::thread::is_worker_thread);
@@ -179,7 +179,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     async fn abort_stops_the_task_and_the_join_reports_cancelled() {
         for runtime in [None, Some(Handle)] {
             let counter = Rc::new(Cell::new(0u32));
@@ -210,7 +210,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     async fn abort_after_completion_still_yields_the_value() {
         for runtime in [None, Some(Handle)] {
             let future = async { 7u32 };

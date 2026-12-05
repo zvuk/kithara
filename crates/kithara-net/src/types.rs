@@ -512,7 +512,7 @@ mod settings_tests {
 
     use super::{Compression, Duration, NetOptions, NetOptionsPatch, RetryPolicy};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::default_deadline(30)]
     #[case::custom_deadline(90)]
     #[case::long_deadline(300)]
@@ -536,7 +536,7 @@ mod settings_tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_nested_retry_patch_reaches_the_inner_field() {
         let settings: NetOptionsPatch =
             serde_yaml_ng::from_str("retry_policy:\n  max_retries: 7\n  base_delay: 250ms\n")
@@ -560,7 +560,7 @@ mod settings_tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<NetOptionsPatch>("inactivity_timeout_ms: 1s\n")
             .expect_err("a typo must not be silently ignored");
@@ -571,7 +571,7 @@ mod settings_tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn compression_is_read_as_the_list_of_names_a_document_spells() {
         let settings: NetOptionsPatch =
             serde_yaml_ng::from_str("compression: [gzip, deflate]\n").expect("the document types");
@@ -585,7 +585,7 @@ mod settings_tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_empty_compression_list_disables_negotiation() {
         let settings: NetOptionsPatch =
             serde_yaml_ng::from_str("compression: []\n").expect("the document types");

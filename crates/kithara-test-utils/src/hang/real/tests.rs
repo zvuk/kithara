@@ -43,14 +43,14 @@ mod detector_tests {
         detector.tick();
     }
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     fn tick_after_timeout_does_not_panic_on_wasm() {
         let mut detector: HangDetector = HangDetector::new("test.wait", Duration::from_millis(1));
         sleep(Duration::from_millis(10));
         detector.tick();
     }
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     fn reset_extends_deadline() {
         let mut detector: HangDetector = HangDetector::new("test", Duration::from_millis(50));
         sleep(Duration::from_millis(30));

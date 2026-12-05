@@ -40,6 +40,9 @@ impl TestServer {
             "build",
             "-p",
             "kithara-integration-tests",
+            "--no-default-features",
+            "--features",
+            "audio",
             "--bin",
             "test_server",
         ]);
@@ -287,9 +290,13 @@ name = "kithara-integration-tests"
 version = "0.0.0"
 edition = "2024"
 
+[features]
+audio = []
+
 [[bin]]
 name = "test_server"
 path = "server.rs"
+required-features = ["audio"]
 "#,
         )
         .unwrap();

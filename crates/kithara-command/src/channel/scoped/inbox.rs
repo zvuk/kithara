@@ -36,6 +36,7 @@ impl<R: Protocol, M: Protocol> ScopedInbox<R, M> {
                         }
                         .reply(
                             Receipt {
+                                publication: sent.publication,
                                 seq: sent.seq,
                                 batch: sent.batch,
                                 outcome: Outcome::Rejected(Rejection::Unanswered),

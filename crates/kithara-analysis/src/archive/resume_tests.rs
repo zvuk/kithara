@@ -122,7 +122,7 @@ fn finish(
         .expect("key estimation succeeds")
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn archived_partial_resumes_without_decoding_completed_chunks(archive_tone: Vec<f32>) {
     let pools = pools();
     let seed = [0, 2 * consts::RESUME_TESTS_CHUNK_FRAMES];

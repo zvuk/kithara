@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path},
+};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -115,6 +118,9 @@ impl PlanRequest {
             "full validation cannot narrow its check inventory"
         );
         if let Some(paths) = &mut self.changed_paths {
+            for path in paths.iter() {
+                validate_changed_path(path)?;
+            }
             paths.sort();
             paths.dedup();
         }
@@ -123,6 +129,28 @@ impl PlanRequest {
         }
         Ok(self)
     }
+}
+
+fn validate_changed_path(raw: &str) -> Result<()> {
+    let bytes = raw.as_bytes();
+    let has_drive_prefix =
+        bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':');
+    let path = Path::new(raw);
+    ensure!(
+        !raw.is_empty()
+            && !raw.starts_with('/')
+            && !raw.ends_with('/')
+            && !raw.contains('\\')
+            && !raw.contains("//")
+            && !raw.split('/').any(|part| part == "." || part == "..")
+            && !has_drive_prefix
+            && !path.is_absolute()
+            && path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+        "changed_paths must contain canonical repo-relative paths: `{raw}`"
+    );
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

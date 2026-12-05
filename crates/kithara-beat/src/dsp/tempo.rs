@@ -227,7 +227,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_default_policy_reads_the_grid_the_goldens_were_recorded_on() {
         let tempo = Tempo::default();
         assert_eq!(tempo.lags(), 27..=107, "the band covers lags 28..=108");
@@ -243,12 +243,12 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_default_policy_is_the_one_an_empty_builder_yields() {
         assert_eq!(Tempo::builder().build(), Ok(Tempo::default()));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_band_that_is_not_an_ascending_range_of_tempi_is_rejected() {
         for (low, high) in [
             (185.0, 48.0),
@@ -267,7 +267,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_prior_outside_the_band_is_rejected() {
         for prior in [47.0, 186.0, f32::NAN] {
             assert!(
@@ -280,7 +280,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_band_the_comb_does_not_score_is_rejected() {
         for (low, high) in [(30.0, 185.0), (48.0, 2_000.0)] {
             assert!(
@@ -294,7 +294,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_default_policy_holds_the_calibrated_spread() {
         let tempo = Tempo::default();
         assert_eq!(
@@ -310,7 +310,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_tolerance_that_is_not_a_finite_positive_duration_is_rejected() {
         for seconds in [0.0, -0.025, f32::NAN, f32::INFINITY] {
             assert!(
@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_patch_writes_only_the_keys_it_names() {
         let mut tempo = Tempo::builder()
             .band(60.0..=180.0)
@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_band_the_comb_never_scores_is_refused_by_the_merge() {
         let mut tempo = Tempo::default();
         let patch: TempoPatch =
@@ -363,7 +363,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_refused_merge_leaves_the_policy_it_was_applied_to_untouched() {
         // Seeded off the default on every key the document names, so a merge
         // that resets the whole policy fails here instead of matching the
@@ -389,7 +389,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_tempo_key_is_refused_and_named() {
         let error = serde_yaml_ng::from_str::<TempoPatch>("swing: 0.5\n")
             .expect_err("a key the policy does not carry must not pass silently");
@@ -397,7 +397,7 @@ mod tests {
         assert!(error.to_string().contains("swing"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_drift_that_is_not_a_finite_positive_rate_is_rejected() {
         for rate in [0.0, -15.0, f32::NAN, f32::INFINITY] {
             assert!(

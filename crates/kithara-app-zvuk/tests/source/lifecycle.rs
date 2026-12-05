@@ -377,7 +377,7 @@ async fn shutdown_discards_a_completion_already_waiting_for_tick() {
     release(source, &net).await;
 }
 
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio)]
 async fn the_registered_source_restores_its_native_streaming_preference() {
     let directory = TestTempDir::new();
     let path = directory.path().join("nested").join("zvuk.json");

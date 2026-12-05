@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    catalog::{Catalog, canonical_digest, commands, normalize_kind},
+    catalog::{Catalog, CheckDefinition, canonical_digest, commands, normalize_kind},
     request::{PlacementMode, PlanRequest, PlanningPolicy, Platform, Purpose},
 };
 use crate::{
@@ -21,6 +21,7 @@ struct Check {
     platform: Platform,
     expected_tree: String,
     timeout_minutes: u32,
+    reports: BTreeSet<String>,
     needs: BTreeSet<String>,
     contract: Value,
     digest: String,
@@ -129,6 +130,27 @@ fn validate_inputs(
     Ok(fingerprint)
 }
 
+fn matches_changed_paths(check: &CheckDefinition, request: &PlanRequest) -> Result<bool> {
+    if !request.only.is_empty()
+        || request.full
+        || request.kind.is_full()
+        || check.path_globs.is_empty()
+    {
+        return Ok(true);
+    }
+    let Some(paths) = &request.changed_paths else {
+        return Ok(true);
+    };
+    let globs = check
+        .path_globs
+        .iter()
+        .map(|value| glob::Pattern::new(value))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(globs
+        .iter()
+        .any(|pattern| paths.iter().any(|path| pattern.matches(path))))
+}
+
 fn select_checks(
     catalog: &Catalog,
     config: &CiProjectConfig,
@@ -149,23 +171,8 @@ fn select_checks(
         } else if !request.full && !check.kinds.contains(request.kind.name()) {
             continue;
         }
-        if request.only.is_empty()
-            && !request.full
-            && !request.kind.is_full()
-            && !check.path_globs.is_empty()
-            && let Some(paths) = &request.changed_paths
-        {
-            let globs = check
-                .path_globs
-                .iter()
-                .map(|value| glob::Pattern::new(value))
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            if !globs
-                .iter()
-                .any(|pattern| paths.iter().any(|path| pattern.matches(path)))
-            {
-                continue;
-            }
+        if !matches_changed_paths(check, request)? {
+            continue;
         }
         if let Some(lane) = config.lanes.get(id)
             && !declared::runs_anything(
@@ -182,21 +189,21 @@ fn select_checks(
         selected.insert(id.clone());
     }
     loop {
-        let consumers: Vec<_> = catalog
-            .checks
-            .iter()
-            .filter(|(id, check)| {
-                check.kind.validates()
-                    && !selected.contains(*id)
-                    && !check.needs.is_empty()
-                    && check.needs.iter().any(|need| selected.contains(need))
-                    && (request.full
-                        || request.only.contains(*id)
-                        || (!request.only.is_empty() && config.lanes.contains_key(*id))
-                        || check.kinds.contains(request.kind.name()))
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+        let mut consumers = Vec::new();
+        for (id, check) in &catalog.checks {
+            if check.kind.validates()
+                && !selected.contains(id)
+                && !check.needs.is_empty()
+                && check.needs.iter().any(|need| selected.contains(need))
+                && (request.full
+                    || request.only.contains(id)
+                    || (!request.only.is_empty() && config.lanes.contains_key(id))
+                    || check.kinds.contains(request.kind.name()))
+                && matches_changed_paths(check, request)?
+            {
+                consumers.push(id.clone());
+            }
+        }
         if consumers.is_empty() {
             break;
         }
@@ -262,6 +269,7 @@ fn instantiate_checks(
                     platform: platform.clone(),
                     expected_tree: tree.clone(),
                     timeout_minutes,
+                    reports: definition.reports.clone(),
                     needs,
                     digest: canonical_digest(&contract)?,
                     contract,

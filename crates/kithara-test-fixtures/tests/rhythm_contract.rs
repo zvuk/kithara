@@ -58,7 +58,7 @@ fn artifact_by_name(name: &str) -> BeatArtifact {
         .clone()
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn six_styles_expose_every_rhythm_control() {
     for (style, bpm) in STYLES {
         for control in CONTROLS {
@@ -94,7 +94,7 @@ fn six_styles_expose_every_rhythm_control() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn aligned_styles_have_a_stereo_musical_bed() {
     for (style, _) in STYLES {
         let name = format!("rhythm_wav_{style}_aligned");
@@ -104,7 +104,7 @@ fn aligned_styles_have_a_stereo_musical_bed() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn scenario_1_stereo_separated_fixtures_preserve_score_truth() {
     for (name, style, active_channel) in [
         ("scenario_1_downtempo_96_left_only", "downtempo_96", 0),
@@ -144,7 +144,7 @@ fn scenario_1_stereo_separated_fixtures_preserve_score_truth() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn score_truth_distinguishes_all_three_negative_controls() {
     for (style, _) in STYLES {
         let aligned = artifact(style, "aligned");
@@ -175,7 +175,7 @@ fn score_truth_distinguishes_all_three_negative_controls() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn production_analysis_agrees_with_independent_score_truth() {
     for (style, bpm) in STYLES {
         for control in CONTROLS {
@@ -206,7 +206,7 @@ fn production_analysis_agrees_with_independent_score_truth() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 #[ignore = "production beat analysis does not yet classify shifted bar phase"]
 fn production_analysis_tracks_score_downbeat_phase() {
     for (style, bpm) in STYLES {

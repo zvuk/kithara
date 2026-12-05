@@ -212,7 +212,7 @@ mod tests {
         rig.ui.refresh();
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn window_edges_keep_their_native_direction() {
         let cases = [
             (WindowEdge::North, Direction::North),
@@ -231,7 +231,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn every_window_command_schedules_host_work() {
         let mut rig = Rig::offline();
         let commands = [
@@ -248,7 +248,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn update_routes_messages_and_refreshes_their_state() {
         let rig = OffThread::spawn("app-host", || Ok::<_, Infallible>(Rig::offline()))
             .await
@@ -325,7 +325,7 @@ mod tests {
         rig.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_play_press_follows_the_queue(long_wav: String) {
         let rig = OffThread::spawn("app-host", || Ok::<_, Infallible>(Rig::offline()))
             .await
@@ -379,7 +379,7 @@ mod tests {
         rig.close().await;
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[kithara::hang_watchdog]
     fn eq_mode_changes_every_deck_as_one_transaction() {
         let mut rig = Rig::offline();
@@ -422,7 +422,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn invalid_eq_snapshot_keeps_the_shared_mode_unchanged() {
         let mut rig = Rig::offline_with(|config| config.eq_bands = 2);
 

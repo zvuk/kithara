@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{Args, Batch};
 
-#[kithara::test(tokio, multi_thread, native, flash(false))]
+#[kithara::test(tokio, multi_thread, native)]
 async fn cancelling_the_third_track_keeps_two_and_never_starts_the_last_two() {
     let (entered, mut opening) = mpsc::channel(1);
     let (gate, blocked) = watch::channel(false);
@@ -74,7 +74,7 @@ async fn cancelling_the_third_track_keeps_two_and_never_starts_the_last_two() {
     );
 }
 
-#[kithara::test(tokio, multi_thread, native, flash(false))]
+#[kithara::test(tokio, multi_thread, native)]
 async fn single_job_enqueues_each_result_before_starting_the_next_track() {
     let (entered, mut third_opening) = mpsc::channel(1);
     let (gate, blocked) = watch::channel(false);

@@ -41,6 +41,7 @@ impl<P: Protocol> Deferred<'_, P> {
         }
         self.outcome = None;
         self.inbox.docket.park(Sent {
+            publication: None,
             seq: self.seq,
             when: When::Deferred,
             batch: Batch {
@@ -63,6 +64,7 @@ impl<P: Protocol> Drop for Deferred<'_, P> {
             return;
         };
         self.inbox.reply(Receipt {
+            publication: None,
             seq: self.seq,
             outcome,
             batch: Batch {

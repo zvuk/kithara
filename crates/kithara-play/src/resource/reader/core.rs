@@ -1110,7 +1110,7 @@ mod tests {
         assert_eq!(fixed.position(), Duration::from_secs_f64(seconds * 2.0));
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_loaded_track_takes_the_processor_rate() {
         let pools = pools();
         let effective_rate = if supports_playback_rate() { 1.5 } else { 1.0 };
@@ -1257,7 +1257,7 @@ mod tests {
     /// `T.child()`, so `Audio::Drop` alone would only reach its own child and
     /// leave the stream-side fetch loops running. `Resource::Drop` must cancel
     /// `T` so the stream subtree (modelled here by `stream_sub`) is torn down.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn drop_cancels_whole_per_track_subtree_not_just_audio() {
         let track = CancelToken::never();
         let stream_sub = track.child(); // File/Hls subtree F = T.child()
@@ -1420,13 +1420,13 @@ mod tests {
 
     /// A resource with no per-track cancel wired in (custom reader) drops
     /// without panicking and cancels nothing.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn drop_without_cancel_is_passive() {
         let resource = ResourceLane::new(EofReader::default(), None, None);
         drop(resource);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn drop_cancels_before_inner_reader_teardown() {
         let track = CancelToken::never();
         let state = Arc::new(AtomicU8::new(consts::NOT_DROPPED));
@@ -1438,7 +1438,7 @@ mod tests {
         assert_eq!(state.load(Ordering::SeqCst), consts::DROPPED_AFTER_CANCEL);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn reader_unwrap_disarms_resource_cancel() {
         let track = CancelToken::never();
         let state = Arc::new(AtomicU8::new(consts::NOT_DROPPED));
@@ -1459,7 +1459,7 @@ mod tests {
         assert!(track.is_cancelled());
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn seek_withdraws_the_resident_warp_context() {
         let shape = StreamShape::new(
             NonZeroU32::MIN,

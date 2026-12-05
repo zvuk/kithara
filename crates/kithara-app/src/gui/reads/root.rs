@@ -399,7 +399,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn the_read_tree_answers_every_key_the_renderer_asks_for(short_wav: String) {
         const DERIVED: [&str; 1] = ["deck.playback.position_normalized"];
 

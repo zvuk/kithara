@@ -262,7 +262,7 @@ mod tests {
         NonZeroUsize::new(2).expect("channel count must be non-zero")
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn defaults_match_current_playback_values() {
         let options = ResamplerOptions::default();
 
@@ -271,7 +271,7 @@ mod tests {
         assert_eq!(options.max_ratio_adjustment, 8.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn builder_overrides_single_tunable_without_losing_defaults() {
         let options = ResamplerOptions::builder().chunk_size(1_024).build();
 
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(options.max_ratio_adjustment, 8.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn config_requires_positive_chunk_size() {
         let settings = ResamplerSettings::builder()
             .channels(stereo())
@@ -305,7 +305,7 @@ mod tests {
         ));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn standalone_config_uses_injected_pool() {
         let pools = pools();
         let settings = ResamplerSettings::builder()
@@ -335,7 +335,7 @@ mod document_tests {
 
     use crate::{ResamplerOptions, ResamplerQuality};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_quality_document_key_types_to_the_named_variant() {
         let quality: ResamplerQuality =
             serde_yaml_ng::from_str("high\n").expect("the document types");
@@ -343,7 +343,7 @@ mod document_tests {
         assert_eq!(quality, ResamplerQuality::High);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_partial_options_document_leaves_the_rest_at_default() {
         let options: ResamplerOptions =
             serde_yaml_ng::from_str("chunk_size: 1024\n").expect("the document types");
@@ -355,7 +355,7 @@ mod document_tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_options_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<ResamplerOptions>("resample_ratio: 2.0\n")
             .expect_err("a typo must not be silently ignored");

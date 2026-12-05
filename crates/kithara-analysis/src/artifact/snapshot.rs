@@ -92,7 +92,7 @@ mod tests {
         )
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_artifact_reports_the_mean_of_what_was_detected() {
         let snapshot = snapshot(
             vec![(0, Some(0.4)), (100, Some(0.8)), (200, None)],
@@ -106,7 +106,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_artifact_with_nothing_detected_reports_nothing() {
         assert_eq!(
             snapshot(vec![(0, None), (100, None)], BeatState::Provisional).confidence(),
@@ -120,7 +120,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_final_grid_of_weak_markers_is_less_sure_than_a_provisional_strong_one() {
         let weak = snapshot(vec![(0, Some(0.2)), (100, Some(0.3))], BeatState::Final);
         let strong = snapshot(

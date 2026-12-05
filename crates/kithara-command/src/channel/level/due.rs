@@ -19,6 +19,7 @@ pub struct Due<'inbox, P: Protocol> {
     pub(in crate::channel) inbox: LevelInbox<'inbox, P>,
     #[field(get(copy))]
     pub(in crate::channel) at: P::Clock,
+    pub(in crate::channel) publication: Option<crate::Participant>,
     pub(in crate::channel) outcome: Option<Outcome<P>>,
     #[field(get(copy))]
     pub(in crate::channel) seq: Seq,
@@ -52,6 +53,7 @@ impl<P: Protocol> Due<'_, P> {
         self.inbox.docket.committed.push((
             self.at,
             Sent {
+                publication: self.publication.take(),
                 seq: self.seq,
                 when: When::At(self.at),
                 batch: Batch {
@@ -85,6 +87,7 @@ impl<P: Protocol> Due<'_, P> {
     pub fn defer(mut self) -> Seq {
         self.outcome = None;
         self.inbox.docket.park(Sent {
+            publication: self.publication.take(),
             seq: self.seq,
             when: When::Deferred,
             batch: Batch {
@@ -103,6 +106,7 @@ impl<P: Protocol> Drop for Due<'_, P> {
         };
         let applied = matches!(outcome, Outcome::Applied { .. });
         self.inbox.reply(Receipt {
+            publication: self.publication.take(),
             seq: self.seq,
             outcome,
             batch: Batch {

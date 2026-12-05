@@ -31,7 +31,7 @@ mod tests {
         derive(input).expect("the derive expands").to_string()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_plain_struct_gets_one_empty_impl() {
         let input: DeriveInput = parse_quote! {
             struct FileEvent {
@@ -45,7 +45,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_enum_gets_one_empty_impl() {
         let input: DeriveInput = parse_quote! {
             enum PlayerEvent {
@@ -60,7 +60,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_generic_type_is_refused() {
         let input: DeriveInput = parse_quote! {
             struct Wrapper<T> {
@@ -73,7 +73,7 @@ mod tests {
         assert!(error.to_string().contains("needs a concrete type"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_lifetime_parameter_is_refused() {
         let input: DeriveInput = parse_quote! {
             struct Borrowed<'a> {
@@ -86,7 +86,7 @@ mod tests {
         assert!(error.to_string().contains("needs a concrete type"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_const_parameter_is_refused() {
         let input: DeriveInput = parse_quote! {
             struct Fixed<const N: usize> {
@@ -99,7 +99,7 @@ mod tests {
         assert!(error.to_string().contains("needs a concrete type"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_union_is_refused() {
         let input: DeriveInput = parse_quote! {
             union Raw {

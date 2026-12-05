@@ -108,7 +108,7 @@ fn bits<const N: usize>(values: [f32; N]) -> [u32; N] {
     values.map(f32::to_bits)
 }
 
-#[kithara::test(platform = apple, native, flash(false))]
+#[kithara::test(platform = apple, native)]
 fn interpolation_outputs_requested_frames(accelerate_ramp: Vec<f32>) {
     let source = accelerate_ramp;
     let positions = [0.0, 0.5, 1.0];
@@ -119,7 +119,7 @@ fn interpolation_outputs_requested_frames(accelerate_ramp: Vec<f32>) {
     );
 }
 
-#[kithara::test(platform = apple, native, flash(false))]
+#[kithara::test(platform = apple, native)]
 fn linear_interpolation_matches_scalar_positions(accelerate_ramp: Vec<f32>) {
     let source = accelerate_ramp;
     let positions = [1.0, 1.25, 1.5, 1.75];
@@ -133,7 +133,7 @@ fn linear_interpolation_matches_scalar_positions(accelerate_ramp: Vec<f32>) {
     assert_eq!(target, [1.0, 1.25, 1.5, 1.75]);
 }
 
-#[kithara::test(platform = apple, native, flash(false))]
+#[kithara::test(platform = apple, native)]
 fn quadratic_interpolation_matches_scalar_positions(accelerate_wave: Vec<f32>) {
     let source = accelerate_wave;
     let positions = [1.0, 1.25, 1.5, 1.75];

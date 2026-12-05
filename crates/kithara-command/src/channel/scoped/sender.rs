@@ -274,7 +274,12 @@ fn push<R: Protocol, M: Protocol, P: Protocol>(
     }
     let seq = *next;
     let basis = batch.basis.clone();
-    staged.push(wrap(Sent { batch, seq, when }));
+    staged.push(wrap(Sent {
+        batch,
+        seq,
+        when,
+        publication: None,
+    }));
     book.spend(when, seq, &basis);
     *next = seq.next();
     Ok(seq)

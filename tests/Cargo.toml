@@ -11,7 +11,7 @@ autotests = false
 name = "test_server"
 path = "bin/test_server.rs"
 test = false
-required-features = ["all"]
+required-features = ["audio"]
 
 [features]
 default = ["all", "usdt"]

@@ -127,9 +127,19 @@ where
     /// # Errors
     /// Returns the source's seek classification or a render failure.
     pub fn service_commands(&mut self) -> Result<bool, TrackFailureKind> {
-        let changed = self
-            .lane
-            .execute_due(&mut self.source, &mut self.warp, self.spec)?;
+        self.warp.prepare(self.spec);
+        if self.quantum_failed || self.terminal_failure.is_some() {
+            self.lane
+                .reject_preparation(self.terminal_failure.unwrap_or(TrackFailureKind::Render));
+        }
+        let accepting = matches!(self.drain_state, DrainState::Open)
+            && self.clock_change().is_none()
+            && self.terminal_failure.is_none()
+            && !self.quantum_failed
+            && self.warp.accepts_input();
+        let changed =
+            self.lane
+                .execute_due(&mut self.source, &mut self.warp, self.spec, accepting)?;
         let ahead = self.lane.anticipate_speed(&mut self.warp)?;
         if changed == LaneChange::Source {
             self.discard_staged_input();
@@ -138,6 +148,7 @@ where
             self.spec = self.discontinuity.map_or(self.spec, |stamp| *stamp.spec());
         } else if changed == LaneChange::Controls || ahead {
             self.prepared_frames = None;
+            self.warp.discard_quantum();
         }
         self.prepare_renderers(self.spec);
         Ok(changed == LaneChange::Source)
@@ -310,8 +321,7 @@ where
             TrackStep::Produced(Fetch::Failure { failure }) | TrackStep::Failed(failure) => {
                 self.fail(failure)
             }
-            TrackStep::Produced(fetch) => TrackStep::Produced(fetch),
-            TrackStep::Eof => {
+            TrackStep::Eof | TrackStep::Produced(Fetch::NaturalEof) => {
                 self.begin_drain();
                 let frames = self.staged_frames();
                 if frames == 0 {
@@ -482,6 +492,7 @@ where
     S: HasPool<f32>,
 {
     fn begin_drain(&mut self) {
+        self.lane.abort_proposals();
         self.drain_state = DrainState::Warp;
     }
 
@@ -548,8 +559,7 @@ where
         })
     }
 
-    /// Executes the lane batches due at its cursor, then prepares the quantum
-    /// that starts there, ending it at the next batch's frame.
+    /// Plans a numeric source window at the lane cursor, bounded by its schedule.
     fn prepare_quantum(
         &mut self,
         meta: AudioChunkInfo,
@@ -599,7 +609,34 @@ where
         ControlFlow::Continue(output.and_then(|output| self.fetch(output)))
     }
 
+    fn commit_quantum(&mut self) -> Result<bool, WarpRenderError> {
+        let changed = self.lane.commit_quantum(&mut self.warp)?;
+        if changed {
+            self.prepared_frames = None;
+            self.warp.discard_quantum();
+        }
+        Ok(changed)
+    }
+
     fn render_source_quantum(&mut self, chunk: AudioChunk) -> Option<Fetch<AudioChunk>> {
+        match self.commit_quantum() {
+            Ok(true) => {
+                debug_assert!(self.pending_input.is_none());
+                self.pending_input = Some(PendingInput {
+                    chunk,
+                    consumed_frames: 0,
+                });
+                self.prepare_staging();
+                return None;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%error, "render boundary cannot be committed");
+                self.retired_input = Some(chunk);
+                self.quantum_failed = true;
+                return None;
+            }
+        }
         match self.render_quantum(chunk) {
             ControlFlow::Continue(output) => output,
             ControlFlow::Break(input) => {
@@ -614,6 +651,18 @@ where
     pub(super) fn render_staged(&mut self, frames: usize) -> TrackStep<AudioChunk> {
         if self.quantum_failed {
             return self.fail(TrackFailureKind::Render);
+        }
+        match self.commit_quantum() {
+            Ok(true) => {
+                self.prepare_staging();
+                return TrackStep::StateChanged;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%error, "staged render boundary cannot be committed");
+                self.quantum_failed = true;
+                return self.fail(TrackFailureKind::Render);
+            }
         }
         let channels = usize::from(self.spec.channels.max(1));
         let Some(samples) = frames.checked_mul(channels) else {
@@ -681,6 +730,9 @@ where
     }
 
     fn reset_renderers(&mut self) {
+        if self.lane.invalidate_proposals() {
+            self.terminal_failure = Some(TrackFailureKind::Render);
+        }
         self.warp.reset();
     }
 
@@ -702,6 +754,7 @@ where
             }
             return None;
         };
+        self.lane.abort_proposals();
         match self.drain_state {
             DrainState::Open => {
                 if self.pending_input.is_some() || self.quantum_failed {
@@ -742,6 +795,7 @@ where
             ),
             Ok(None) => {
                 self.discard_staged_input();
+                self.lane.clear_input_basis();
                 self.discontinuity = Some(next);
                 self.spec = *next.spec();
                 self.drain_state = DrainState::Open;
@@ -773,6 +827,9 @@ where
         }
         if let Some(discontinuity) = next.as_ref() {
             self.spec = *discontinuity.spec();
+        }
+        if revision_changed {
+            self.lane.clear_input_basis();
         }
         self.discontinuity = next;
         if !revision_changed {
@@ -943,6 +1000,177 @@ mod tests {
         }
         assert!(source.step_cut().is_none());
         assert_eq!(source.discontinuity, Some(next));
+    }
+
+    #[kithara::test]
+    #[case::cut(0)]
+    #[case::discontinuity(1)]
+    #[case::failed_quantum(2)]
+    #[case::failed_after_ready(3)]
+    fn admission_requires_a_live_basis_after_revision_adoption(#[case] kind: u8) {
+        let pools = pools();
+        let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("rate"));
+        let next = SourceDiscontinuity::new(if kind >= 2 { 0 } else { 1 }, spec);
+        let decoded = Unimock::new(
+            AudioSourceMock::discontinuity
+                .each_call(unimock::matching!())
+                .returns(Some(next)),
+        );
+        let (mut sender, inbox) = channel(ChannelConfig::builder().build());
+        let config = kithara_warp::WarpConfig::builder().build();
+        let mut source = WarpSource::new(
+            decoded,
+            kithara_warp::Warp::new((), &config).renderer(spec, pools.clone()),
+            spec,
+            pools.clone(),
+            LaneSetup {
+                inbox,
+                preload_chunks: NonZeroUsize::MIN,
+                declick: crate::consts::DEFAULT_DECLICK,
+            },
+        );
+        source.discontinuity = Some(SourceDiscontinuity::new(0, spec));
+        source.prepare_renderers(spec);
+        source
+            .lane
+            .observe_input(
+                &mut source.warp,
+                AudioChunkInfo {
+                    spec,
+                    frames: 16,
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("old basis");
+        source.lane.finish_preload();
+        if kind == 0 {
+            assert!(source.step_cut().is_none());
+        } else if kind == 1 {
+            source.drain_state = DrainState::Exhausted;
+            assert!(source.sync_discontinuity());
+        }
+        source.prepare_renderers(spec);
+        assert!(source.warp.accepts_input());
+        if kind == 2 {
+            source.quantum_failed = true;
+        }
+        let (owner, mut votes) = kithara_command::Publication::new(NonZeroUsize::MIN);
+        let seq = sender
+            .propose(
+                LaneFrame {
+                    segment: source.cursor().segment,
+                    frame: source.cursor().frame + 1000,
+                },
+                kithara_command::Batch {
+                    basis: Vec::new(),
+                    commands: vec![crate::LaneCommand::SetSpeed(
+                        kithara_sync::SpeedCurve::Constant(2.0),
+                    )],
+                },
+                votes.pop().expect("vote"),
+            )
+            .expect("proposal");
+        if kind == 3 {
+            source.service_commands().expect("initial admission");
+            assert_eq!(owner.state(), kithara_command::PublicationState::Ready);
+            source.quantum_failed = true;
+        }
+        source
+            .service_commands()
+            .expect("refuse without an execution failure");
+        assert_eq!(
+            owner.state(),
+            kithara_command::PublicationState::Aborted,
+            "missing basis or failed quantum cannot vote ready"
+        );
+        assert_eq!(
+            sender.receipts().next().expect("refusal receipt").seq(),
+            seq
+        );
+        if kind < 2 {
+            source
+                .lane
+                .observe_input(
+                    &mut source.warp,
+                    AudioChunkInfo {
+                        spec,
+                        source_revision: 1,
+                        frames: 16,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .expect("fresh revision supplies its first basis");
+        }
+    }
+
+    #[kithara::test]
+    fn natural_eof_uses_the_same_drain_path_under_repeated_maintenance() {
+        let render = |natural| {
+            let pools = pools();
+            let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("rate"));
+            let mut pcm = pools.get::<f32>();
+            pcm.ensure_len(4096 * 2).expect("decoded source");
+            pcm.fill(0.25);
+            let decoded = crate::mock::ScriptedSource::new([
+                TrackStep::Produced(Fetch::data(AudioChunk::new(
+                    AudioChunkInfo {
+                        spec,
+                        frames: 4096,
+                        source_span: SourceSpan::new(0, 4096, spec.sample_rate, 4096),
+                        ..Default::default()
+                    },
+                    pcm,
+                ))),
+                if natural {
+                    TrackStep::Produced(Fetch::NaturalEof)
+                } else {
+                    TrackStep::Eof
+                },
+            ]);
+            let (_sender, inbox) = channel(ChannelConfig::builder().build());
+            let config = kithara_warp::WarpConfig::builder()
+                .speed(0.6)
+                .controls(
+                    kithara_warp::WarpControls::builder()
+                        .pitch(kithara_warp::Pitch::HELD)
+                        .build(),
+                )
+                .render_quantum_frames(NonZeroUsize::new(512).expect("quantum"))
+                .build();
+            let mut source = WarpSource::new(
+                decoded,
+                kithara_warp::Warp::new((), &config).renderer(spec, pools.clone()),
+                spec,
+                pools.clone(),
+                LaneSetup {
+                    inbox,
+                    preload_chunks: NonZeroUsize::MIN,
+                    declick: crate::consts::DEFAULT_DECLICK,
+                },
+            );
+            let mut output = Vec::new();
+            for _ in 0..128 {
+                source.prepare_deferred();
+                source.prepare_deferred();
+                match source.step_track() {
+                    TrackStep::Produced(Fetch::Data { data, .. }) => {
+                        output.extend_from_slice(&data.samples);
+                    }
+                    TrackStep::StateChanged => {}
+                    TrackStep::Eof => {
+                        assert!(matches!(source.drain_state, DrainState::Exhausted));
+                        return output;
+                    }
+                    _ => panic!("source did not drain normally"),
+                }
+            }
+            panic!("finite source must drain");
+        };
+        let explicit = render(false);
+        assert!(!explicit.is_empty());
+        assert_eq!(render(true), explicit);
     }
 
     #[kithara::test]

@@ -92,21 +92,21 @@ mod tests {
         [MixStrip::new(0, 2), MixStrip::new(1, 2)]
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn two_decks_are_assigned_to_the_a_and_b_buses() {
         let strips = two();
         assert_eq!(strips[0].bus, CrossfaderBus::A);
         assert_eq!(strips[1].bus, CrossfaderBus::B);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_single_deck_bypasses_the_crossfader() {
         let strip = MixStrip::new(0, 1);
         assert_eq!(strip.bus, CrossfaderBus::Bypass);
         assert_eq!(MixState::default().levels([&strip]).unwrap(), vec![1.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn crossfader_endpoints_resolve_to_full_and_silent() {
         let strips = two();
         let mut mix = MixState {
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(mix.levels(&strips).unwrap(), vec![0.0, 1.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn trim_mute_and_group_master_fold_into_the_level() {
         let mut strips = two();
         let mix = MixState {
@@ -155,7 +155,7 @@ mod tests {
         ));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_invalid_position_is_rejected_rather_than_clamped() {
         let mix = MixState {
             position: 1.5,

@@ -353,7 +353,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     fn successful_remove_releases_the_deck() {
         let Fixture {
             mut host,
@@ -368,7 +368,7 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     #[case::closing(Outcome::SessionGone, Outcome::Ok)]
     #[case::detaching(Outcome::Ok, Outcome::SessionGone)]
     fn session_gone_releases_the_deck(#[case] close: Outcome, #[case] detach: Outcome) {
@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     #[kithara::hang_watchdog]
     fn other_errors_retain_the_deck() {
         for (close, detach) in [

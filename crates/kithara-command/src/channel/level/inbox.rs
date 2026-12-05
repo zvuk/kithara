@@ -4,7 +4,7 @@ use super::{
     super::{docket::Docket, scoped::Lifecycle, sender::Sent, sink::Sink},
     Deferred, Due,
 };
-use crate::{Outcome, Protocol, Receipt, Rejection, Seq, When};
+use crate::{Outcome, Participant, Protocol, Receipt, Rejection, Seq, When};
 
 /// An executor's view of one command level, with its own ledger and capacity.
 pub struct LevelInbox<'inbox, P: Protocol> {
@@ -86,6 +86,9 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             };
             let sent = self.docket.schedule.pop()?;
             let rejection = match offset {
+                Some(_) if sent.publication.as_ref().is_some_and(Participant::abort) => {
+                    Rejection::Aborted
+                }
                 Some(offset) if self.docket.ledger.is_current(&sent.batch.basis) => {
                     return Some(self.due(sent, at, offset));
                 }
@@ -98,6 +101,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
 
     fn due(self, sent: Sent<P>, at: P::Clock, offset: usize) -> Due<'inbox, P> {
         Due {
+            publication: sent.publication,
             inbox: self,
             at,
             offset,
@@ -166,6 +170,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         };
         let (at, sent) = self.docket.committed.swap_remove(index);
         self.reply(Receipt {
+            publication: sent.publication,
             seq: sent.seq,
             batch: sent.batch,
             outcome: Outcome::Applied { at, data },
@@ -222,8 +227,12 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         }
     }
 
-    fn reject(&mut self, sent: Sent<P>, rejection: Rejection<P::Refusal>) {
+    pub(in crate::channel) fn reject(&mut self, sent: Sent<P>, rejection: Rejection<P::Refusal>) {
+        if let Some(participant) = &sent.publication {
+            participant.abort();
+        }
         self.reply(Receipt {
+            publication: sent.publication,
             seq: sent.seq,
             batch: sent.batch,
             outcome: Outcome::Rejected(rejection),

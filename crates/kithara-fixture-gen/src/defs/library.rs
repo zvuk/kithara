@@ -507,7 +507,7 @@ mod tests {
         flac
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn missing_auth_token_reports_the_missing_variable() {
         let client = graphql_client().expect("build client");
         let error =
@@ -577,7 +577,7 @@ mod tests {
         assert!(matches!(bad, LibraryError::FlacDigest { .. }));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn mp3_edge_url_targets_zvuk_cdn() {
         let url = mp3_edge_url("27390231").expect("valid CDN edge URL");
         assert_eq!(
@@ -588,7 +588,7 @@ mod tests {
         assert!(consts::GRAPHQL_ENDPOINT.starts_with("https://zvuk.com/"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn resample_to_flac_converts_44k1_to_48k_with_exact_duration() {
         let source_flac = encode_synthetic_flac(44_100, 44_100 * 2);
         let resampled = resample_to_flac(&source_flac, "flac", 48_000).expect("resample to 48k");

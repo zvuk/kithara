@@ -109,14 +109,14 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn byte_len_counts_every_channel_of_every_frame() {
         let pcm = Pcm::new(44_100, 2, 44_100, Wave::Silence);
 
         assert_eq!(pcm.total_byte_len(), Some(44_100 * 2 * 2));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_frame_carries_the_same_sample_on_every_channel() {
         let pcm = Pcm::new(44_100, 2, 1, Wave::Sawtooth);
         let mut buf = [0u8; 4];
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(buf[..2], buf[2..]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn from_fn_renders_the_sample_it_is_given() {
         let pcm = Pcm::from_fn(44_100, 1, 3, |frame| {
             i16::try_from(frame).expect("small frame")
@@ -135,7 +135,7 @@ mod tests {
         assert_eq!(bytes, [0, 0, 1, 0, 2, 0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_read_past_the_end_yields_nothing() {
         let pcm = Pcm::new(44_100, 1, 2, Wave::Sawtooth);
         let mut buf = [0xffu8; 8];

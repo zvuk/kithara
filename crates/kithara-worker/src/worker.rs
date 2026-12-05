@@ -128,7 +128,7 @@ mod tests {
     use super::*;
     use crate::{ComputeSubmitError, DispatcherConfig, OwnedPoolConfig, TaskConfig};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn worker_keeps_supplied_pool_and_never_creates_one_when_absent() {
         let absent = Worker::new(WorkerConfig::new());
         assert!(matches!(
@@ -150,7 +150,7 @@ mod tests {
         assert!(Arc::ptr_eq(configured, &pool));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn owned_pool_is_lazy_and_executes_the_payload_once() {
         let worker = Worker::new(WorkerConfig::new().with_owned_pool(OwnedPoolConfig::new(
             NonZeroUsize::MIN,
@@ -238,7 +238,7 @@ mod tests {
         assert!(completed_rx.try_recv().is_err());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn disabled_compute_is_unavailable_and_budgets_saturate_without_queueing() {
         let disabled = Worker::new(WorkerConfig::new());
         let disabled_dispatcher =
@@ -319,7 +319,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn cancelled_task_does_not_initialize_owned_pool() {
         let worker = Worker::new(WorkerConfig::new().with_owned_pool(OwnedPoolConfig::new(
             NonZeroUsize::MIN,
@@ -414,7 +414,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn final_worker_drop_cancels_derived_dispatchers_and_tasks() {
         let worker = Worker::new(WorkerConfig::new());
         let dispatcher =

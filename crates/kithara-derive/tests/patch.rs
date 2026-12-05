@@ -63,7 +63,7 @@ fn settings() -> Settings {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn missing_values_preserve_state_and_present_values_replace_it() {
     let mut config = settings();
     let original = config.clone();
@@ -84,7 +84,7 @@ fn missing_values_preserve_state_and_present_values_replace_it() {
     assert_eq!(config.delay, Some(Duration::from_secs(7)));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn documents_reject_null_and_unknown_fields() {
     for document in [
         "limit: null",
@@ -104,7 +104,7 @@ fn documents_reject_null_and_unknown_fields() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn rejected_nested_patch_commits_nothing() {
     let mut owner = Owner {
         settings: settings(),
@@ -135,7 +135,7 @@ fn duration_patch_contract() -> DurationPatchContract {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn humantime_patch_fields_update_present_values_and_reject_null() {
     let mut config = duration_patch_contract();
     config.apply(
@@ -164,7 +164,7 @@ struct PrivateFields {
     public: u32,
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn patch_field_defaults_work_without_the_config_derive() {
     let mut config = PrivateFields {
         private: 2,

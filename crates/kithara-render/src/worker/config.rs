@@ -90,7 +90,7 @@ mod tests {
         assert_eq!(config.wait_timeout, Duration::from_millis(1));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_budget_reaches_the_built_playback_worker_config() {
         let patch: PlayWorkerConfigPatch =
             serde_yaml_ng::from_str("wait_timeout: 4ms\ncapacity: 3\n")
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(config.lane_capacity.get(), 256);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_key_the_document_did_not_name_keeps_the_crate_default() {
         let patch: PlayWorkerConfigPatch =
             serde_yaml_ng::from_str("capacity: 3\n").expect("a valid playback-worker document");
@@ -128,7 +128,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_shared_pools_are_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<PlayWorkerConfigPatch>("pools: shared\n")
             .expect_err("a document cannot name a live pool facade");

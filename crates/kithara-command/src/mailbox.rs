@@ -227,7 +227,7 @@ mod tests {
     use crate::wakes::waker;
 
     #[cfg(target_arch = "wasm32")]
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     async fn async_tickets_preserve_pending_deadlines_and_owner_outcomes() {
         use std::{pin::pin, task::Poll};
 

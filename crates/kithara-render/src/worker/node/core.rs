@@ -70,8 +70,11 @@ where
     }
 
     pub(super) fn synchronize(&mut self) -> Result<(), TrackFailureKind> {
+        if let Some(failure) = self.failure() {
+            self.source.reject_preparation(failure);
+            return Ok(());
+        }
         if self.source.service_commands()?
-            && !matches!(self.terminal, Some(Err(_)))
             && self.priority != ServiceClass::Idle
             && let Some(activity) = &mut self.activity
         {
@@ -104,17 +107,21 @@ where
         }
     }
 
+    fn failure(&self) -> Option<TrackFailureKind> {
+        self.terminal
+            .and_then(Result::err)
+            .or_else(|| match self.pending.as_ref()?.packet {
+                PcmPacket::Failed { failure, .. } => Some(failure),
+                PcmPacket::Chunk(_) => None,
+            })
+    }
+
     fn fail(&mut self, failure: TrackFailureKind) {
         self.source.reject_preparation(failure);
         if let Some(activity) = &mut self.activity {
             activity.set_playing(false);
         }
-        if matches!(self.terminal, Some(Err(_)))
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| matches!(pending.packet, PcmPacket::Failed { .. }))
-        {
+        if self.failure().is_some() {
             return;
         }
         self.load_error = Some(failure);

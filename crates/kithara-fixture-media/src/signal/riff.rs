@@ -105,7 +105,7 @@ mod tests {
         u32::from_le_bytes(bytes[at..at + 4].try_into().expect("a four-byte field"))
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_header_names_its_riff_chunks() {
         let head = header(44_100, 2, Some(0));
 
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(&head[36..40], b"data");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_header_carries_the_format_it_was_given() {
         let head = header(48_000, 1, None);
 
@@ -124,7 +124,7 @@ mod tests {
         assert_eq!(field(&head, 28), 48_000 * 2);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_sized_header_states_both_totals() {
         let data_bytes = 44_100 * 2 * 2;
         let head = header(44_100, 2, Some(data_bytes));
@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(field(&head, 40), u32::try_from(data_bytes).expect("fits"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_streaming_header_states_neither_total() {
         let head = header(44_100, 2, None);
 
@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(field(&head, 40), consts::UNKNOWN_SIZE);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_body_follows_its_header() {
         let bytes = wav(44_100, 2, 2, Wave::Sawtooth);
 
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(i16::from_le_bytes([bytes[48], bytes[49]]), i16::MIN + 1);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_sized_wav_fills_the_byte_budget() {
         let bytes = wav_of_size(44_100, 2, 1_024, Wave::SawtoothDescending);
 

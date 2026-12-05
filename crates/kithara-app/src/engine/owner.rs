@@ -297,7 +297,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn the_shutdown_command_takes_the_decks_off_the_host_and_cancels_their_tasks() {
         let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
             .await
@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[cfg(feature = "broadcast")]
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn closing_the_window_on_air_drains_the_broadcast_and_takes_the_decks_off(
         tone_mp3: String,
     ) {
@@ -344,7 +344,7 @@ mod tests {
         rig.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_seek_lands_on_the_duration_the_queue_knows_before_the_next_tick(tone_mp3: String) {
         let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
             .await
@@ -399,7 +399,7 @@ mod tests {
         rig.close().await;
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_rung_picked_on_a_deck_without_a_ladder_publishes_the_ladder_mode() {
         let mut rig = Rig::offline();
         let deck = rig.deck("a");

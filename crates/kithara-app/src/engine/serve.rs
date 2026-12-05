@@ -38,7 +38,7 @@ mod tests {
     use super::serve;
     use crate::engine::EngineError;
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_failed_build_is_reported_and_the_loop_never_starts() {
         let (built_tx, built) = oneshot::channel();
         let (_commands, received) = mpsc::unbounded_channel();

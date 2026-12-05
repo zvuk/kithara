@@ -111,7 +111,7 @@ mod tests {
             .collect()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn clicks_raise_peaks_where_the_clicks_are(clicks_120_4s: Vec<f32>) {
         let pcm = clicks_120_4s;
         let curve = Novelty::new(pools())
@@ -143,7 +143,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn silence_is_flat(click_silence_4s: Vec<f32>) {
         let curve = Novelty::new(pools())
             .expect("the novelty FFT length is supported")

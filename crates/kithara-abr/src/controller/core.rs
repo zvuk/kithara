@@ -251,7 +251,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_patch_writes_only_the_hysteresis_it_names() {
         let patch: AbrSettingsPatch =
             serde_yaml_ng::from_str("up_hysteresis_ratio: 1.8\n").expect("the document types");
@@ -268,7 +268,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_already_optional_knob_takes_a_bare_number_from_the_document() {
         let patch: AbrSettingsPatch =
             serde_yaml_ng::from_str("max_bandwidth_bps: 5000000\n").expect("the document types");
@@ -292,7 +292,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_patch_reads_a_duration_knob_from_humantime_text() {
         let patch: AbrSettingsPatch =
             serde_yaml_ng::from_str("min_switch_interval: 45s\n").expect("the document types");

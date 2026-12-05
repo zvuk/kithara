@@ -201,7 +201,7 @@ mod document_tests {
     use super::{QueueConfigPatch, tests::config};
     use crate::PlaybackOrder;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_sets_the_load_cap_and_leaves_the_history_size() {
         let patch: QueueConfigPatch =
             serde_yaml_ng::from_str("max_concurrent_loads: 5\n").expect("the document types");
@@ -219,7 +219,7 @@ mod document_tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_sets_the_order_and_leaves_the_history_size() {
         let patch: QueueConfigPatch =
             serde_yaml_ng::from_str("playback_order: Shuffle\n").expect("the document types");
@@ -239,7 +239,7 @@ mod document_tests {
 
     /// `concurrent_load_cap` is neither a real key nor a substring of one,
     /// so the refusal cannot pass off serde's list of valid names.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<QueueConfigPatch>("concurrent_load_cap: 5\n")
             .expect_err("a typo must not be silently ignored");
