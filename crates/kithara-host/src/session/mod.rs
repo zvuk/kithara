@@ -1,5 +1,6 @@
 //! Concrete session state, graph dispatch, and platform backends.
 
+pub(crate) mod activity;
 pub(crate) mod context;
 pub(crate) mod decks;
 pub(crate) mod dispatch;

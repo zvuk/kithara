@@ -141,6 +141,7 @@ impl<T> GraphSession<T> {
             .as_mut()
             .expect("graph channel")
             .publish()
+            .map(|_| ())
             .map_err(|_| PlayError::Closed)
     }
 

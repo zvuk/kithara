@@ -191,6 +191,8 @@ impl Drop for WebOutput {
     }
 }
 
+impl crate::session::activity::StreamControl for WebOutput {}
+
 #[cfg(test)]
 mod tests {
     use firewheel::FirewheelConfig;

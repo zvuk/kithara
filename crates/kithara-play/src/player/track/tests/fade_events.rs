@@ -182,3 +182,25 @@ async fn a_pause_fade_reported_after_the_resume_keeps_the_track_playing() {
         "the pause's fade report does not stop the resumed playback"
     );
 }
+
+#[kithara::test]
+async fn a_delayed_faded_event_preserves_a_settled_pause() {
+    let mut rig = rig();
+    let (mut track, _lane) = loaded(&mut rig, A, "paused fade").await;
+    let paused = TrackStatus::Paused {
+        at: Position::from_millis(1),
+    };
+    track.status = paused;
+    rig.with_outbox(|out| {
+        track.settle(
+            TrackReceipt::Event(DeckEvent::Faded {
+                slot: A,
+                at: frame(512),
+            }),
+            out,
+        )
+    })
+    .expect("scope");
+    assert_eq!(track.snapshot().status, paused);
+    assert!(!track.wants_output());
+}

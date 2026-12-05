@@ -366,3 +366,71 @@ async fn a_second_load_is_refused_and_publishes_nothing_new() {
     );
     assert_eq!(published(&track), attached);
 }
+
+#[kithara::test]
+#[case::idle(TrackStatus::Idle)]
+#[case::loaded(TrackStatus::Loaded)]
+#[case::paused(TrackStatus::Paused { at: Position::ZERO })]
+#[case::ended(TrackStatus::Ended { at: frame(64) })]
+#[case::released(TrackStatus::Released)]
+fn settled_tracks_do_not_want_output(#[case] status: TrackStatus) {
+    let mut track = track(A);
+    track.status = status;
+    track.segment.ready = true;
+    assert!(!track.wants_output());
+}
+
+#[kithara::test]
+fn a_paused_future_lane_command_wants_output_only_after_play() {
+    let mut rig = rig();
+    let mut track = track(A);
+    let (sender, _inbox) = lane();
+    track.lane = Lane::Opening(sender);
+    track.segment.ready = true;
+    track.status = TrackStatus::Paused { at: Position::ZERO };
+    track.resume = Some(SlotMark {
+        session: frame(0),
+        lane: LaneFrame {
+            segment: track.segment.id,
+            frame: 0,
+        },
+        position: Position::ZERO,
+    });
+    track
+        .send_lane(
+            LaneCommand::SetSpeed(SpeedCurve::Constant(1.25)),
+            When::At(LaneFrame {
+                segment: track.segment.id,
+                frame: 256,
+            }),
+        )
+        .expect("future native command");
+    assert!(track.pending_resume_command().is_some());
+    assert!(!track.wants_output());
+    let previous = track.segment.id;
+    rig.with_outbox(|out| track.apply(TrackCommand::Play { at: When::Next }, out))
+        .expect("outbox")
+        .expect("play");
+    assert_ne!(track.segment.id, previous);
+    assert!(track.wants_output());
+}
+
+#[kithara::test]
+fn lane_readiness_and_pending_starts_want_output_until_settled() {
+    let mut rig = rig();
+    let mut track = track(A);
+    let (sender, _inbox) = lane();
+    track.lane = Lane::Opening(sender);
+    track.status = TrackStatus::Loaded;
+    rig.with_outbox(|out| track.segment(Position::ZERO, None, out))
+        .expect("outbox")
+        .expect("segment request");
+    assert!(!track.segment.ready);
+    assert!(track.wants_output());
+    track.segment.ready = true;
+    assert!(!track.wants_output());
+    track.play = Some(When::Next);
+    assert!(track.wants_output());
+    track.play = None;
+    assert!(!track.wants_output());
+}

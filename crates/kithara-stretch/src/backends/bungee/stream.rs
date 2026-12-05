@@ -5,7 +5,8 @@ use num_traits::ToPrimitive;
 
 use super::{
     buffer::{InputBuffer, planar_buffer},
-    ffi::{NativeOutput, NativeStretcher},
+    ffi::NativeStretcher,
+    output::OutputCursor,
 };
 use crate::{ElasticConfig, ElasticError, ElasticRateEnvelope};
 
@@ -16,7 +17,7 @@ pub(super) struct StreamCore {
     pub(super) input: InputBuffer,
     pub(super) native: NativeStretcher,
     pub(super) anchor: Option<f64>,
-    pub(super) output_chunk: Option<NativeOutput>,
+    pub(super) output_cursor: Option<OutputCursor>,
     pub(super) output: PlanarBuffer,
     pub(super) request: Request,
     pub(super) cue_grain_pending: bool,
@@ -27,7 +28,6 @@ pub(super) struct StreamCore {
     pub(super) samples_needed: f64,
     pub(super) audible_output_end: u64,
     pub(super) audible_source_end: u64,
-    pub(super) output_consumed: usize,
     pub(super) source_latency_frames: usize,
     #[field(get, copy, vis = "pub(super)")]
     max_input_frames: usize,
@@ -62,8 +62,7 @@ impl StreamCore {
             max_input_frames,
             native,
             output: planar_buffer(config, max_input_frames)?,
-            output_chunk: None,
-            output_consumed: 0,
+            output_cursor: None,
             request: Request {
                 position: f64::NAN,
                 speed: 1.0,
@@ -167,6 +166,90 @@ mod tests {
         )
         .expect("the fixture primes at the cue");
         core
+    }
+
+    fn terminal_pcm(core: &mut StreamCore, capacity: usize) -> Vec<f32> {
+        let mut pcm = Vec::new();
+        let mut output = vec![f32::NAN; capacity * consts::CHANNELS];
+        for _ in 0..core.max_input_frames() * StreamCore::PIPELINE_GRAINS {
+            let drain = core
+                .terminal_tail(&mut output, capacity)
+                .expect("the terminal tail drains within the native bound");
+            let samples = &output[..drain.frames() * consts::CHANNELS];
+            assert!(samples.iter().all(|sample| sample.is_finite()));
+            pcm.extend_from_slice(samples);
+            if drain.complete() {
+                assert!(core.output_cursor.is_none());
+                assert!(core.native.is_flushed());
+                return pcm;
+            }
+        }
+        panic!("the terminal tail did not complete");
+    }
+
+    #[kithara::test]
+    fn synthesis_replaces_consumed_custody_and_clear_removes_it(stretch_pcm: &'static StretchPcm) {
+        let mut core = anchored_core(stretch_pcm);
+        assert!(core.output_cursor.is_none());
+        core.schedule_anchored(true)
+            .expect("the cue grain synthesises");
+        assert!(
+            core.consume(usize::MAX, None, 0)
+                .expect("the cue chunk consumes")
+                > 0
+        );
+        assert!(
+            !core
+                .output_cursor
+                .as_ref()
+                .expect("the cue cursor exists")
+                .has_remaining()
+        );
+
+        core.schedule_anchored(true)
+            .expect("the adjacent grain synthesises");
+        assert!(
+            core.consume(usize::MAX, None, 0)
+                .expect("the new chunk starts unconsumed")
+                > 0
+        );
+        core.clear();
+        assert!(core.output_cursor.is_none());
+        assert_eq!(core.output_position(), None);
+        assert_eq!(core.consume(1, None, 0), Ok(0));
+    }
+
+    #[kithara::test]
+    #[case::single_frame(1)]
+    #[case::odd_partition(257)]
+    fn terminal_tail_partitions_preserve_exact_pcm_after_control_changes(
+        #[case] capacity: usize,
+        stretch_pcm: &'static StretchPcm,
+    ) {
+        let mut whole = anchored_core(stretch_pcm);
+        let mut partitioned = anchored_core(stretch_pcm);
+        let mut source_position = consts::CONTEXT_FRAMES * 3;
+        for (source_frames, output_frames, pitch) in
+            [(64, 64, 1.0), (385, 257, 1.25), (256, 512, 0.85)]
+        {
+            let source = signal(stretch_pcm, source_frames, source_position);
+            let request = ElasticRequest::new(source_frames, output_frames)
+                .expect("the control-change request is valid");
+            let mut reference = vec![0.0; output_frames * consts::CHANNELS];
+            let mut candidate = vec![0.0; reference.len()];
+            whole
+                .render(Some(&source), request, pitch, Some(&mut reference))
+                .expect("the reference renders");
+            partitioned
+                .render(Some(&source), request, pitch, Some(&mut candidate))
+                .expect("the partitioned stream renders");
+            assert_eq!(candidate, reference);
+            source_position += source_frames;
+        }
+        let expected = terminal_pcm(&mut whole, consts::CONTEXT_FRAMES);
+        let actual = terminal_pcm(&mut partitioned, capacity);
+        assert!(!expected.is_empty());
+        assert_eq!(actual, expected);
     }
 
     #[kithara::test]
@@ -308,7 +391,7 @@ mod tests {
 
         assert!(!core.request_pending);
         assert_eq!(core.samples_needed, 0.0);
-        assert!(core.output_chunk.is_none());
+        assert!(core.output_cursor.is_none());
         let recovery_source = signal(
             stretch_pcm,
             consts::CONTEXT_FRAMES,

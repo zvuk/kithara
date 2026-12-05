@@ -40,6 +40,10 @@ impl Drop for Probe {
 }
 
 impl HostedDeck<TestPools> for Probe {
+    fn wants_output(&self) -> bool {
+        true
+    }
+
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         Some(&self.1)
     }

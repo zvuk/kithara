@@ -1,6 +1,4 @@
-use num_traits::ToPrimitive;
-
-use super::stream::StreamCore;
+use super::{output::OutputCursor, stream::StreamCore};
 use crate::{ElasticDrain, ElasticError};
 
 impl StreamCore {
@@ -22,8 +20,7 @@ impl StreamCore {
         self.anchor = None;
         self.cue_grain_pending = false;
         self.input.clear();
-        self.output_chunk = None;
-        self.output_consumed = 0;
+        self.output_cursor = None;
         self.request.position = f64::NAN;
         self.request.speed = 1.0;
         self.request.reset = 0;
@@ -39,46 +36,19 @@ impl StreamCore {
         capacity: usize,
         drained: usize,
     ) -> Result<usize, ElasticError> {
+        let Some(cursor) = &mut self.output_cursor else {
+            return Ok(0);
+        };
         if let Some(anchor) = self.anchor {
-            self.discard_before(anchor)?;
+            cursor.discard_before(anchor)?;
         }
-        self.consume_to_end(
+        cursor.consume_to_end(
+            &self.output,
             source_end,
             capacity.saturating_sub(drained),
             Some(output),
             drained,
         )
-    }
-
-    fn consume_to_end(
-        &mut self,
-        source_end: f64,
-        capacity: usize,
-        output: Option<&mut [f32]>,
-        output_frame: usize,
-    ) -> Result<usize, ElasticError> {
-        let Some(chunk) = self
-            .output_chunk
-            .as_ref()
-            .filter(|chunk| chunk.valid && chunk.end.is_finite() && chunk.frames > 0)
-        else {
-            return Ok(0);
-        };
-        let until_end = if chunk.end <= chunk.begin {
-            0
-        } else {
-            let chunk_frames = chunk
-                .frames
-                .to_f64()
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            ((source_end - chunk.begin) * chunk_frames / (chunk.end - chunk.begin))
-                .ceil()
-                .clamp(0.0, chunk_frames)
-                .to_usize()
-                .ok_or(ElasticError::SampleCountOverflow)?
-        };
-        let available = until_end.saturating_sub(self.output_consumed);
-        self.consume(available.min(capacity), output, output_frame)
     }
 
     pub(super) fn discard(&mut self) -> Result<(), ElasticError> {
@@ -122,27 +92,8 @@ impl StreamCore {
         }
     }
 
-    fn output_advances(&self, previous_end: Option<f64>) -> bool {
-        self.output_chunk.as_ref().is_some_and(|chunk| {
-            chunk.valid
-                && chunk.frames > 0
-                && chunk.end.is_finite()
-                && chunk.end > chunk.begin
-                && previous_end.is_none_or(|end| chunk.end > end)
-        })
-    }
-
     pub(super) fn output_position(&self) -> Option<f64> {
-        let chunk = self
-            .output_chunk
-            .as_ref()
-            .filter(|chunk| chunk.valid && chunk.end.is_finite() && chunk.frames > 0)?;
-        let consumed = self
-            .output_consumed
-            .to_f64()
-            .zip(chunk.frames.to_f64())
-            .map(|(consumed, frames)| consumed / frames)?;
-        Some(chunk.begin + consumed * (chunk.end - chunk.begin))
+        self.output_cursor.as_ref().and_then(OutputCursor::position)
     }
 
     pub(super) fn recover(&mut self) -> Result<(), ElasticError> {
@@ -183,11 +134,16 @@ impl StreamCore {
             if grain == Self::TERMINAL_GRAIN_LIMIT {
                 break;
             }
-            let previous_end = self.output_chunk.as_ref().and_then(|chunk| {
-                (chunk.valid && chunk.frames > 0 && chunk.end.is_finite()).then_some(chunk.end)
-            });
+            let previous_end = self
+                .output_cursor
+                .as_ref()
+                .and_then(OutputCursor::end_position);
             self.advance_tail_grain()?;
-            if self.output_advances(previous_end) {
+            if self
+                .output_cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.advances(previous_end))
+            {
                 stalled = 0;
             } else {
                 stalled += 1;

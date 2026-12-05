@@ -1,3 +1,5 @@
+use std::sync::{Condvar, Mutex as StdMutex, PoisonError};
+
 use ::kithara::{
     events::{Envelope, EventBus, EventReceiver, TrackId},
     platform::{time::Duration, tokio::sync::broadcast},
@@ -156,4 +158,94 @@ async fn a_wait_survives_a_lagged_bus_and_still_observes_the_next_event() {
         matches!(&outcome, WaitOutcome::Observed { lagged, .. } if *lagged > 0),
         "the burst must outrun the bus, else the wait never met a gap; wait: {outcome}"
     );
+}
+
+struct PumpState<E> {
+    events: Vec<E>,
+    released: bool,
+}
+
+impl<E> Default for PumpState<E> {
+    fn default() -> Self {
+        Self {
+            events: Vec::new(),
+            released: false,
+        }
+    }
+}
+
+/// What a pumped bridge dispatched, and whether its pump task has released
+/// the dispatch state yet — the only observable end of a detached task.
+///
+/// The pump's observer owns nothing but a handle to this log, so the log
+/// outlives the task and its release is observable without polling.
+pub(crate) struct PumpLog<E> {
+    state: StdMutex<PumpState<E>>,
+    changed: Condvar,
+}
+
+impl<E> Default for PumpLog<E> {
+    fn default() -> Self {
+        Self {
+            state: StdMutex::new(PumpState::default()),
+            changed: Condvar::new(),
+        }
+    }
+}
+
+impl<E> PumpLog<E> {
+    pub(crate) fn record(&self, event: E) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .events
+            .push(event);
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn release(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .released = true;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn wait_for_events(&self, count: usize) {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(
+                self.state.lock().unwrap_or_else(PoisonError::into_inner),
+                Duration::from_secs(2),
+                |state| state.events.len() < count,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            state.events.len() >= count,
+            "timed out waiting for {count} dispatched events, saw {}",
+            state.events.len()
+        );
+    }
+
+    pub(crate) fn wait_for_release(&self) {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(
+                self.state.lock().unwrap_or_else(PoisonError::into_inner),
+                Duration::from_secs(2),
+                |state| !state.released,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(state.released, "timed out waiting for the pump task to end");
+    }
+
+    pub(crate) fn take_events(&self) -> Vec<E> {
+        std::mem::take(
+            &mut self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .events,
+        )
+    }
 }

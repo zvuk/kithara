@@ -1,6 +1,7 @@
-use kithara_command::{Seq, When};
-use kithara_render::bridge::{DeckPart, Slot};
+use kithara_command::{Batch, Seq, When};
+use kithara_render::bridge::{DeckPart, DeckProtocol, Slot};
 use kithara_signal::SessionFrame;
+use tracing::warn;
 
 use super::{core::PlayerImpl, state::TrackStatus};
 use crate::{Outbox, PlayError};
@@ -12,6 +13,7 @@ pub(super) struct Attaching {
     pub(super) at: When<SessionFrame>,
     pub(super) replacement: bool,
     pub(super) play: Option<When<SessionFrame>>,
+    /// An applied transport descendant determines its status, or preparation failed.
     pub(super) obsolete: bool,
 }
 
@@ -128,6 +130,45 @@ impl Seat {
 }
 
 impl PlayerImpl {
+    pub(super) fn reject_attachment(
+        &mut self,
+        batch: &mut Batch<DeckProtocol>,
+        out: &mut Outbox<'_>,
+    ) -> bool {
+        let releasing = self.seat.releasing();
+        let attaching = self.seat.attaching().copied();
+        let replacement = attaching.is_some_and(|attach| attach.replacement);
+        self.seat.vacate();
+        let returned = self.restore_attachment(&mut batch.commands);
+        // A refused replacement still owns its prepared PCM and pending start.
+        if replacement && returned && !releasing && !self.preparation_closed() {
+            self.seat = Seat::Unseated;
+            if self.play.is_none() {
+                self.play = attaching.and_then(|attach| attach.play);
+            }
+            self.playback_commands.clear();
+            self.adoptions.clear();
+            self.mark = None;
+            self.resume = None;
+            self.repeat = false;
+            self.status = TrackStatus::Loading;
+            self.reserved_ready();
+            return returned;
+        }
+        self.loading = None;
+        if releasing
+            || !matches!(self.status, TrackStatus::Failed { .. })
+                && self.preparation_failure().is_none()
+        {
+            self.status = TrackStatus::Released;
+        }
+        self.leave_deck();
+        if let Err(error) = self.release_lane(out) {
+            warn!(%error, "refused attachment waits for lane release room");
+        }
+        returned
+    }
+
     pub(super) fn seat_at(
         &mut self,
         slot: Slot,

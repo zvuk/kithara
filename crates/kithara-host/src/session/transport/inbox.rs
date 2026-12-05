@@ -11,6 +11,7 @@ use kithara_command::{LevelInbox, ScopeId};
 use kithara_render::bridge::DeckProtocol;
 #[cfg(feature = "offline")]
 use kithara_render::bridge::SessionInbox;
+use kithara_test_utils::kithara;
 use ringbuf::{HeapCons, HeapProd};
 #[cfg(feature = "offline")]
 use ringbuf::{
@@ -137,16 +138,24 @@ impl AudioNode for SessionInboxReturnNode {
 }
 
 impl AudioNodeProcessor for SessionInboxReturnNode {
+    #[kithara::rtsan_forbid_blocking]
     fn process(
         &mut self,
         info: &ProcInfo,
         _buffers: ProcBuffers,
         extra: &mut ProcExtra,
     ) -> ProcessStatus {
-        if let Some(transport) = extra.store.try_get_mut::<TransportState>()
-            && let Err(error) = transport.return_inbox(info.frames)
-        {
-            let _ = extra.logger.try_error(error.message());
+        let frames = info.frames;
+        let output_silent = info
+            .in_silence_mask
+            .all_channels_silent(ChannelCount::STEREO.get() as usize);
+        if let Some(transport) = extra.store.try_get_mut::<TransportState>() {
+            if frames > 0 {
+                transport.record_output_activity(info, output_silent);
+            }
+            if let Err(error) = transport.return_inbox(frames) {
+                let _ = extra.logger.try_error(error.message());
+            }
         }
         ProcessStatus::Bypass
     }

@@ -22,6 +22,7 @@ use tracing::{debug, warn};
 use triple_buffer::Output;
 
 use super::{
+    activity::StreamActivity,
     dispatch::{restart_stream, sample_rate, start_stream, stream_shape, trace_stream_info},
     graph::tap,
     protocol::{SessionError, StartStreamFn},
@@ -55,6 +56,10 @@ impl Taps {
             Tap::Master => &mut self.master,
             Tap::Output => &mut self.output,
         }
+    }
+
+    pub(crate) const fn has_any(&self) -> bool {
+        self.master.is_some() || self.output.is_some()
     }
 }
 
@@ -205,12 +210,13 @@ pub(crate) type DeviceBackend = Box<super::native_engine::NativeStream>;
 #[cfg(target_arch = "wasm32")]
 pub(crate) type DeviceBackend = super::web_output::WebOutput;
 
-/// Output intent while a stopped backend may still be returning.
+/// The output lifecycle, including a stopped idle route that retains its graph.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OutputPhase {
     Idle,
     Starting,
     Running,
+    Suspended,
 }
 
 pub(crate) enum SessionStream<T = DeviceBackend> {
@@ -280,6 +286,7 @@ pub(crate) struct SessionState<T, S> {
     /// an idle session must keep it rather than release it.
     pub(crate) retains_output: bool,
     pub(crate) output_phase: OutputPhase,
+    pub(crate) stream_activity: StreamActivity,
 }
 
 /// Current and retired contexts drop after streams and before other state.
@@ -343,6 +350,7 @@ impl<T, S> SessionState<T, S> {
             session_limiter_node_id: None,
             retains_output: false,
             output_phase: OutputPhase::Idle,
+            stream_activity: StreamActivity::default(),
             reserved_session_grid: Some(generation),
             settled: Vec::new(),
             iteration_clock: None,
@@ -365,7 +373,7 @@ impl<T, S> SessionState<T, S> {
             .and_then(|observation| observation.read().snapshot());
         self.timeline.observe(snapshot);
         let now = self.ctx.as_ref().and_then(|ctx| {
-            if !ctx.has_session_clock() {
+            if self.output_phase == OutputPhase::Suspended || !ctx.has_session_clock() {
                 return None;
             }
             Some(SessionFrame::new(ctx.audio_clock().samples.0))
@@ -436,10 +444,12 @@ impl<T, S> SessionState<T, S> {
 
     /// Puts every batch the owner staged on the transport's ring.
     pub(crate) fn publish_staged(&mut self) {
-        if let Some(channel) = &mut self.channel
-            && let Err(error) = channel.publish()
-        {
-            warn!(%error, "host publication gate closed");
+        if let Some(channel) = &mut self.channel {
+            match channel.publish() {
+                Ok(0) => {}
+                Ok(_) => self.stream_activity.mark_pending(),
+                Err(error) => warn!(%error, "host publication gate closed"),
+            }
         }
     }
 }

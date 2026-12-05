@@ -419,6 +419,13 @@ where
     F: TrackFactory + Send + 'static,
     F::Track: Send + 'static,
 {
+    fn wants_output(&self) -> bool {
+        self.target.is_some()
+            || self.pending_handover.is_some()
+            || self.active.tracks().any(Track::wants_output)
+            || self.initial_load_pending()
+    }
+
     fn mixer_config(&self) -> DeckMixerConfig {
         self.config.mixer
     }

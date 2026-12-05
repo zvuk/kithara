@@ -1,0 +1,32 @@
+id: block-on-fn-ref
+language: Rust
+rule:
+  any:
+    # Free function: `block_on(fut)` (also the raw `r#block_on` spelling).
+    - kind: identifier
+      regex: '^(r#)?block_on$'
+    # Method call: `runtime.block_on(fut)` (also across line breaks).
+    - kind: field_expression
+      has:
+        field: field
+        regex: '^(r#)?block_on$'
+    # Qualified path: `futures_lite::future::block_on(fut)`.
+    - kind: scoped_identifier
+      has:
+        field: name
+        regex: '^(r#)?block_on$'
+    # Turbofish: `block_on::<...>`, `runtime.block_on::<...>`, or
+    # `path::block_on::<...>` wraps another reference in its `function` field.
+    - kind: generic_function
+      has:
+        field: function
+        matches: block-on-fn-ref
+    # Parenthesized callee: `(block_on)(fut)`; nested parens recurse here.
+    - kind: parenthesized_expression
+      has:
+        matches: block-on-fn-ref
+    # Borrowed callee: `(&block_on)(fut)`; the borrow wraps the reference.
+    - kind: reference_expression
+      has:
+        field: value
+        matches: block-on-fn-ref

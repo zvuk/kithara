@@ -1,17 +1,16 @@
 use kithara::{
-    events::{Envelope, EventReceiver, TrackId},
+    events::{EventReceiver, TrackId},
     platform::{
         CancelToken,
         sync::{Arc, Mutex},
         thread::{JoinHandle, sleep, spawn},
         time::Duration,
-        tokio,
-        tokio::sync::broadcast,
     },
     play::{PlayerEvent, TimeControlStatus},
     queue::{ItemEvent, QueueEvent},
 };
 
+use super::pump::spawn_event_pump;
 use crate::{
     core::event_set::QueueBusEvent,
     observer::PlayerObserver,
@@ -239,24 +238,11 @@ impl EventBridge {
 
     /// Task that listens for queue events on the unified bus.
     fn spawn_event_task(
-        mut rx: EventReceiver<QueueBusEvent>,
+        rx: EventReceiver<QueueBusEvent>,
         router: Arc<Router>,
         cancel: CancelToken,
     ) {
-        tokio::task::spawn_on(&crate::FFI_RUNTIME, async move {
-            loop {
-                tokio::select! {
-                    () = cancel.cancelled() => break,
-                    event = rx.recv() => {
-                        match event {
-                            Ok(Envelope { event: ev, .. }) => router.dispatch(&ev),
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                }
-            }
-        });
+        spawn_event_pump(rx, cancel, move |event| router.dispatch(event));
     }
 
     /// Dedicated OS thread that polls current time / duration / decoded
@@ -304,13 +290,13 @@ mod tests {
 
     use kithara::{
         audio::{DecodeErrorKind, TrackFailureKind},
-        events::{EventBus, SlotId, TrackId},
+        events::{Envelope, EventBus, SlotId, TrackId},
         host::{HostConfig, HostSettingsControl},
         output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError},
         platform::{
             CancelScope,
             sync::{Arc, Mutex},
-            tokio::task::spawn_blocking,
+            tokio::{self, sync::broadcast, task::spawn_blocking},
         },
         play::{
             ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, TrackRef, TrackSettingsChange,
@@ -327,6 +313,7 @@ mod tests {
         core::event_set::ItemBusEvent,
         item::AudioPlayerItem,
         mock::{WaitOutcome, wait_for_eof_advance, wait_for_status},
+        native::bridge::tests::PumpLog,
         observer::ItemObserver,
         pools,
         pools::{FfiHost, FfiQueue, FfiWorker},
@@ -526,6 +513,122 @@ mod tests {
     #[kithara::test]
     fn event_bridge_is_send() {
         assert_send::<EventBridge>();
+    }
+
+    /// Owned by the pump task alone, so its drop is that task's end.
+    struct LoggedPlayerObserver(Arc<PumpLog<FfiPlayerEvent>>);
+
+    impl PlayerObserver for LoggedPlayerObserver {
+        fn on_event(&self, event: FfiPlayerEvent) {
+            self.0.record(event);
+        }
+    }
+
+    impl Drop for LoggedPlayerObserver {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    fn track_load_failed(id: u64, reason: &str) -> QueueBusEvent {
+        QueueBusEvent::Queue(QueueEvent::TrackLoadFailed {
+            id: TrackId::from(id),
+            reason: reason.to_string(),
+            auto_skipped: false,
+        })
+    }
+
+    /// Pump `rx` through the real player dispatch on a router of its own, so
+    /// `log` records exactly what the player bridge delivers.
+    fn pump_player(
+        rx: EventReceiver<QueueBusEvent>,
+        log: &Arc<PumpLog<FfiPlayerEvent>>,
+        cancel: CancelToken,
+    ) {
+        let observer: Arc<dyn PlayerObserver> = Arc::new(LoggedPlayerObserver(Arc::clone(log)));
+        let router = Router::new(observer, Arc::new(Mutex::new(ItemRegistry::default())));
+        spawn_event_pump(rx, cancel, move |event| router.dispatch(event));
+    }
+
+    fn failure_reasons(log: &PumpLog<FfiPlayerEvent>) -> Vec<String> {
+        log.take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                FfiPlayerEvent::TrackLoadFailed { reason, .. } => Some(reason),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The player pump hands every envelope to the router in publication
+    /// order, so a member channel's sequence reaches the observer exactly as
+    /// the bus sent it.
+    #[kithara::test]
+    fn the_player_pump_dispatches_in_publication_order() {
+        let bus = EventBus::new(8);
+        let log = Arc::new(PumpLog::default());
+        let cancel = CancelToken::root();
+        pump_player(bus.subscribe(), &log, cancel.clone());
+
+        for (id, reason) in [(1_u64, "first"), (2, "second"), (3, "third")] {
+            bus.publish(track_load_failed(id, reason));
+        }
+        log.wait_for_events(3);
+
+        assert_eq!(failure_reasons(&log), ["first", "second", "third"]);
+        cancel.cancel();
+    }
+
+    /// A burst that outruns the player bus drops its oldest envelopes; the
+    /// pump keeps going through the lag gap and delivers what the bus kept,
+    /// still in publication order.
+    #[kithara::test]
+    fn a_lagged_player_bus_still_reaches_the_retained_events() {
+        const CAPACITY: usize = 2;
+
+        let bus = EventBus::new(CAPACITY);
+        let rx = bus.subscribe::<QueueBusEvent>();
+        let log = Arc::new(PumpLog::default());
+        let cancel = CancelToken::root();
+        for (id, reason) in [(1_u64, "dropped"), (2, "kept"), (3, "last")] {
+            bus.publish(track_load_failed(id, reason));
+        }
+        pump_player(rx, &log, cancel.clone());
+        log.wait_for_events(2);
+
+        assert_eq!(failure_reasons(&log), ["kept", "last"]);
+        cancel.cancel();
+    }
+
+    /// Cancelling the token ends the player pump: it releases the router, and
+    /// nothing published afterwards reaches the observer.
+    #[kithara::test]
+    fn a_cancelled_player_pump_stops_dispatching() {
+        let bus = EventBus::new(8);
+        let log = Arc::new(PumpLog::default());
+        let cancel = CancelToken::root();
+        pump_player(bus.subscribe(), &log, cancel.clone());
+        bus.publish(track_load_failed(1, "before cancel"));
+        log.wait_for_events(1);
+
+        cancel.cancel();
+        log.wait_for_release();
+
+        bus.publish(track_load_failed(2, "after cancel"));
+        assert_eq!(failure_reasons(&log), ["before cancel"]);
+    }
+
+    /// A closed player bus ends the pump and releases its router.
+    #[kithara::test]
+    fn a_closed_player_bus_ends_the_pump() {
+        let bus = EventBus::new(8);
+        let log = Arc::new(PumpLog::default());
+        pump_player(bus.subscribe(), &log, CancelToken::root());
+
+        drop(bus);
+
+        log.wait_for_release();
+        assert!(log.take_events().is_empty());
     }
 
     #[kithara::test]
