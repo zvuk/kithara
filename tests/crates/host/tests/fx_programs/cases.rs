@@ -78,14 +78,17 @@ async fn a_dry_wet_program_on_a_missing_unit_refuses_its_whole_batch() {
         long(DeckParameter::Trim, start, [1.0, 0.5]),
         long(mix(2), start, [0.0, 1.0]),
     ];
+    let sent = harness
+        .with_queue(move |queue| queue.deck_programs(programs))
+        .await;
     assert!(
         matches!(
-            harness
-                .with_queue(move |queue| queue.deck_programs(programs))
-                .await,
-            Err(QueueError::Play(PlayError::NotReady))
+            sent,
+            Err(QueueError::Play(PlayError::Deck(
+                DeckRefusal::ParameterUnavailable { parameter }
+            ))) if parameter == mix(2)
         ),
-        "the deck reports no unit 2 to program"
+        "the deck has no unit 2 to program: {sent:?}"
     );
     let take = render(&harness, 1024, 64).await;
     assert!(
@@ -284,33 +287,37 @@ async fn effect_parameter_controls_survive_power_cycles(#[case] programmed: bool
 }
 
 #[kithara::test(tokio, platform = all)]
-#[case::undeclared_index(false, FxTarget::Param(3), [1.0, 2.0])]
-#[case::out_of_range_knot(false, FxTarget::Param(0), [1.0, 3.0])]
-#[case::stepped_parameter(false, FxTarget::Param(2), [0.0, 3.0])]
-#[case::missing_unit(true, FxTarget::Param(0), [1.0, 2.0])]
+#[case::undeclared_index(0, FxTarget::Param(3), [1.0, 2.0], false)]
+#[case::out_of_range_knot(0, FxTarget::Param(0), [1.0, 3.0], true)]
+#[case::stepped_parameter(0, FxTarget::Param(2), [0.0, 3.0], true)]
+#[case::missing_unit(2, FxTarget::Param(0), [1.0, 2.0], false)]
 async fn an_effect_parameter_program_the_unit_cannot_take_refuses_its_whole_batch(
-    #[case] missing: bool,
+    #[case] unit: usize,
     #[case] target: FxTarget,
     #[case] knots: [f64; 2],
+    #[case] declared: bool,
 ) {
     let harness = prepared_with(64, tone, FxMix::MAX).await;
-    let unit = if missing { 2 } else { 0 };
     let start = after(harness.deck_snapshot().at, 64);
     let refused = fx(unit, target);
     let programs = vec![
         long(DeckParameter::Trim, start, [1.0, 0.5]),
         long(refused, start, knots),
     ];
-    let reported = harness.deck_snapshot().parameter(refused).is_some();
     let sent = harness
         .with_queue(move |queue| queue.deck_programs(programs))
         .await;
-    if reported {
-        sent.expect("the batch reaches the deck");
+    if declared {
+        sent.expect("a declared parameter's batch reaches the deck");
     } else {
         assert!(
-            matches!(sent, Err(QueueError::Play(PlayError::NotReady))),
-            "a parameter the deck does not report is refused before it"
+            matches!(
+                sent,
+                Err(QueueError::Play(PlayError::Deck(
+                    DeckRefusal::ParameterUnavailable { parameter }
+                ))) if parameter == refused
+            ),
+            "a parameter the deck's effects do not declare is refused as unavailable: {sent:?}"
         );
     }
     let take = render(&harness, 1024, 64).await;

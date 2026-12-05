@@ -8,7 +8,7 @@ use kithara::{
         reverb::{Decay, Reverb, ReverbConfig},
     },
     platform::time::Duration,
-    play::{DeckFxChange, FxMix},
+    play::DeckFxChange,
     queue::QueueControl,
 };
 use kithara_command::When;
@@ -16,7 +16,10 @@ use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, as
 use kithara_test_fixtures::assets;
 use kithara_test_utils::bufpool::pools;
 
-use super::{deck_fx::FLOOR, mix_tap::load_source};
+use super::{
+    deck_fx::{FLOOR, wet_units},
+    mix_tap::load_source,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Effects {
@@ -138,19 +141,8 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>, reset: ResetMode) 
         "preparation stays within its original block budget"
     );
     if installed > 0 {
-        let changes = (0..installed)
-            .flat_map(|unit| {
-                [
-                    DeckFxChange::Mix {
-                        unit,
-                        value: FxMix::MAX,
-                    },
-                    DeckFxChange::Power { unit, on: true },
-                ]
-            })
-            .collect();
         player
-            .with_queue(move |queue| queue.fx(When::Next, changes))
+            .with_queue(move |queue| queue.fx(When::Next, wet_units(installed)))
             .await
             .expect("open the deck's effects");
     }

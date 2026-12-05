@@ -5,8 +5,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use kithara::{
     effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit},
     play::{
-        CurveShape, DeckFxChange, DeckParameter, DeckProgram, FxMix, FxTarget, ParameterKnot,
-        PlayError,
+        CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckRefusal, FxMix, FxTarget,
+        ParameterKnot, PlayError,
     },
     queue::QueueError,
     signal::SessionFrame,

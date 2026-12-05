@@ -145,38 +145,67 @@ fn a_repeated_prepare_keeps_the_effects_and_assemble_retunes_them_once() {
 #[kithara::test]
 fn two_decks_built_with_the_same_effect_kind_keep_separate_instances() {
     const DELAY: usize = 64;
-    let deck = || {
+    const IMPULSE: usize = 2 * BLOCK;
+    let deck = |impulse: bool| {
+        let mut samples = vec![0.0; 8192];
+        if impulse {
+            samples[IMPULSE * 2..IMPULSE * 2 + 2].fill(1.0);
+        }
         let (mut mixer, mut ends) = mixer_with_shape(
             DeckMixerConfig::default(),
             vec![Probe::boxed(0, DELAY, &rates())],
             64,
             shape(),
         );
-        start_dc(&mut mixer, &mut ends, &[A]);
+        send(
+            &mut ends,
+            When::Next,
+            vec![
+                DeckPart::Attach {
+                    item_id: kithara_events::TrackId::allocate(),
+                    slot: A,
+                    pcm: pcm_samples(1.0, &samples, false),
+                    segment: SegmentId::FIRST,
+                },
+                DeckPart::Start {
+                    slot: A,
+                    fade: Fade::Crossfade(
+                        CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5)
+                            .expect("instant start"),
+                    ),
+                },
+            ],
+        );
+        render(&mut mixer, 0);
         send(&mut ends, at(BLOCK), open(1));
         (mixer, ends)
     };
-    let (mut first, _first_ends) = deck();
-    let (mut second, _second_ends) = deck();
+    let (mut fed, _fed_ends) = deck(true);
+    let (mut silent, _silent_ends) = deck(false);
     let mut heard = Vec::new();
     for block in 1..4 {
-        let fed = render(&mut first, block * BLOCK);
-        let other = render(&mut second, block * BLOCK);
-        assert_eq!(
+        heard.extend(render(&mut fed, block * BLOCK));
+        let other = render(&mut silent, block * BLOCK);
+        assert!(
             other
                 .iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>(),
-            fed.iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>(),
-            "block {block}: the second deck's delay hears only its own input"
+                .all(|sample| sample.to_bits() == 0.0_f32.to_bits()),
+            "block {block}: the silent deck's delay hears only its own silence"
         );
-        heard.extend(fed);
     }
+    let impulse = heard
+        .iter()
+        .position(|sample| *sample != 0.0)
+        .expect("the fed deck sounds its impulse");
     assert!(
-        heard[..DELAY].iter().any(|sample| *sample != 1.0),
-        "the delay starts from its own empty line"
+        heard[impulse + 1..impulse + DELAY]
+            .iter()
+            .all(|sample| *sample == 0.0),
+        "nothing sounds between the impulse and its echo"
+    );
+    assert!(
+        heard[impulse + DELAY] != 0.0,
+        "the fed deck's own delay echoes its impulse {DELAY} frames later"
     );
 }
 
