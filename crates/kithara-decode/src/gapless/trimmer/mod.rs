@@ -2,7 +2,6 @@
 
 mod buffer;
 mod core;
-mod fade;
 #[cfg(test)]
 mod tests;
 

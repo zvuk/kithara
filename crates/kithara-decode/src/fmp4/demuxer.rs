@@ -238,7 +238,10 @@ where
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {
-        compute_duration(&self.segments, PrepareWait::Poll).map(crate::DecoderDuration::MediaEnd)
+        let end = compute_duration(&self.segments, PrepareWait::Poll)?;
+        Some(crate::DecoderDuration::MediaEnd(
+            end.checked_sub(self.media_origin()?)?,
+        ))
     }
 
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
@@ -403,7 +406,17 @@ where
     }
 
     fn media_origin(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
+        let Some(declared) = self.track_info.gapless else {
+            return Some(Duration::ZERO);
+        };
+        crate::mp4::TrackEdit::Offset {
+            media_time: declared.info.leading_frames,
+            segment: None,
+        }
+        .media_origin(crate::mp4::Mp4MediaTiming {
+            timescale: declared.rate.get(),
+            duration: 0,
+        })
     }
 
     fn track_info(&self) -> &TrackInfo {

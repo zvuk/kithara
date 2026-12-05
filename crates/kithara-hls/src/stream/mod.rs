@@ -2,6 +2,7 @@
 
 mod coord;
 mod hls;
+mod inactive;
 mod session;
 mod source;
 mod transition;

@@ -11,7 +11,7 @@ use kithara_decode::{
 use kithara_events::{DeferredBus, EventBus, EventReceiver, EventSet};
 use kithara_platform::{
     CancelScope,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
     tokio::{runtime::Handle, task::spawn_blocking},
 };
@@ -143,7 +143,7 @@ impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
         let reader = shared.open_initial_reader();
         reader.control().set_worker_wake(Arc::clone(&wake));
         let gate = reader.construction_gate();
-        let factory = create_decoder_factory(&deps, user_info, hint);
+        let factory = create_decoder_factory(&deps, user_info, hint, shared.variant_control());
         let initial = create_initial_decoder(reader, info.clone(), factory.clone(), rate).await?;
         let spec = initial.spec();
         let track_info = initial.track_info();
@@ -209,15 +209,18 @@ fn create_decoder_factory<B, S>(
     deps: &DecoderDeps<B, S>,
     user_info: Option<MediaInfo>,
     hint: Option<String>,
+    variants: Option<Arc<dyn kithara_stream::VariantControl>>,
 ) -> StreamDecoderFactory
 where
     B: Default + ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    let delays = Mutex::new(kithara_decode::delay::EncoderDelays::default());
     let configured = user_info.clone();
     let deps = deps.clone();
     StreamDecoderFactory::new(
         move |mut reader, info, rate| {
+            let control = reader.control();
             let byte_len = reader.byte_len().unwrap_or(0);
             let config = DecoderConfig::builder()
                 .backend(deps.decoder.backend())
@@ -231,10 +234,33 @@ where
                 .build();
             let info = merge_user_and_stream_media_info(user_info.clone(), info);
             let source = reader.into_inner();
-            match info {
+            let variant = info
+                .as_ref()
+                .and_then(|info| info.variant_index)
+                .unwrap_or(0) as usize;
+            let mut decoder = match info {
                 Some(info) => DecoderFactory::create_from_media_info(source, &info, config),
                 None => DecoderFactory::create_with_probe(source, hint.as_deref(), config),
-            }
+            }?;
+            delays.lock().resolve(
+                &mut *decoder,
+                variant,
+                variants.as_deref(),
+                &control,
+                |mut reader| {
+                    let config = DecoderConfig::builder()
+                        .backend(deps.decoder.backend())
+                        .pools(deps.pools.clone())
+                        .maybe_byte_map(reader.byte_map())
+                        .maybe_construction_gate(reader.construction_gate())
+                        .reader_control(reader.control())
+                        .maybe_hooks(reader.take_event_sink())
+                        .build();
+                    let config: DecoderConfig<kithara_resampler::NoResamplerBackend, S> = config;
+                    DecoderFactory::create_with_probe(reader.into_inner(), None, config)
+                },
+            )?;
+            Ok(decoder)
         },
         configured,
     )
@@ -398,7 +424,7 @@ mod tests {
                 .build(),
             pools: pools(),
         };
-        let factory = create_decoder_factory(&deps, None, Some("wav".to_owned()));
+        let factory = create_decoder_factory(&deps, None, Some("wav".to_owned()), None);
         let mut decoder = create_initial_decoder(reader, Some(info), factory, None)
             .await
             .expect("resident WAV decoder");

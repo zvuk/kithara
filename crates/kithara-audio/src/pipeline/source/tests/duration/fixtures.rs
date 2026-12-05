@@ -7,8 +7,7 @@ pub(super) use kithara_decode::{
 pub(super) use kithara_platform::{sync::Arc, time::Duration, tokio::task::yield_now};
 pub(super) use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
 pub(super) use kithara_stream::{
-    AudioCodec, PrerollHint, VariantPromotion, VariantReaderPlan, VariantTransition,
-    VariantTransitionId,
+    PrerollHint, VariantPromotion, VariantReaderPlan, VariantTransition, VariantTransitionId,
 };
 pub(super) use kithara_test_utils::kithara;
 
@@ -32,8 +31,7 @@ pub(super) struct PcmExtent {
     pub(super) declared: Option<kithara_decode::DecoderDuration>,
     pub(super) media_origin: Option<Duration>,
     pub(super) gapless: Option<GaplessInfo>,
-    /// Encoder priming assumed without gapless metadata, in milliseconds;
-    /// `None` keeps the codec's own default.
+    /// Resolved synthetic leading trim, in milliseconds.
     pub(super) priming: Option<u64>,
     pub(super) reports_origin: bool,
 }
@@ -80,21 +78,23 @@ impl Decoder for PhysicalDecoder {
         }
     }
 
-    fn default_priming_frames(&self, codec: AudioCodec) -> u64 {
-        self.extent.priming.map_or_else(
-            || AudioCodec::encoder_priming_frames(codec),
-            |priming| priming * u64::from(self.spec.sample_rate.get()) / 1_000,
-        )
-    }
     fn track_info(&self) -> kithara_decode::DecoderTrackInfo {
         let mut info = kithara_decode::DecoderTrackInfo::default();
-        info.gapless = self.extent.gapless.map(|info| {
-            let scale = u64::from(self.spec.sample_rate.get());
-            GaplessInfo::new(
-                info.leading_frames * scale / 1_000,
-                info.trailing_frames * scale / 1_000,
-            )
-        });
+        info.gapless = self
+            .extent
+            .gapless
+            .map(|info| {
+                let scale = u64::from(self.spec.sample_rate.get());
+                GaplessInfo::new(
+                    info.leading_frames * scale / 1_000,
+                    info.trailing_frames * scale / 1_000,
+                )
+            })
+            .or_else(|| {
+                self.extent.priming.map(|priming| {
+                    GaplessInfo::new(priming * u64::from(self.spec.sample_rate.get()) / 1_000, 0)
+                })
+            });
         info
     }
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {

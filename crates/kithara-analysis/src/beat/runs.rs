@@ -17,7 +17,7 @@ use crate::{
 
 pub(crate) mod consts {
     #[cfg(feature = "beat-backend")]
-    pub(crate) const DETECTOR_AUDIO_TAG: &str = "detector_audio_seamless_v2";
+    pub(crate) const DETECTOR_AUDIO_TAG: &str = "detector_audio_seamless_v3";
 }
 
 struct Run<B>

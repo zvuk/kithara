@@ -11,7 +11,7 @@ use kithara_signal::{
     AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, InterleavedView, PlanarBuffer,
     rescale_frame_round,
 };
-use kithara_stream::{AudioCodec, PendingReason};
+use kithara_stream::PendingReason;
 use kithara_test_utils::kithara;
 use smallvec::SmallVec;
 
@@ -548,15 +548,6 @@ where
         })
     }
 
-    fn default_priming_frames(&self, codec: AudioCodec) -> u64 {
-        let source = self.decoder.default_priming_frames(codec);
-        round_scaled_frames_lossy(
-            source,
-            self.source_spec.sample_rate.get(),
-            self.config.target_sample_rate.get(),
-        )
-    }
-
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         self.prepare_next_chunk();
         self.next_chunk_prepared()
@@ -590,8 +581,48 @@ where
         }
     }
 
+    fn set_encoder_delay(&mut self, delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
+        self.decoder.set_encoder_delay(delay)?;
+        let origin = self.decoder.media_origin();
+        for meta in [
+            &mut self.last_input_meta,
+            &mut self.source_basis,
+            &mut self.pending_meta,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            meta.media_origin = origin;
+        }
+        if let Some(Ok(DecoderChunkOutcome::Chunk(chunk))) = &mut self.prepared {
+            chunk.meta.media_origin = origin;
+        }
+        Ok(())
+    }
+
+    fn prepare_encoder_delay(&mut self) -> DecodeResult<()> {
+        loop {
+            self.prepare_next_chunk();
+            if !matches!(
+                self.prepared,
+                Some(Ok(DecoderChunkOutcome::Pending(PendingReason::Retry)))
+            ) {
+                break;
+            }
+        }
+        if matches!(self.prepared, Some(Ok(DecoderChunkOutcome::Pending(_)))) {
+            return Err(DecodeError::Interrupted);
+        }
+        if let Some(Err(error)) = self.prepared.take_if(|result| result.is_err()) {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     delegate::delegate! {
         to self.decoder {
+            fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay>;
+            fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
             fn flush_reader_signals(&mut self);
             fn update_byte_len(&self, len: u64);
             fn media_origin(&self) -> Option<Duration>;

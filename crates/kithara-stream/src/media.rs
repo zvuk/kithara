@@ -272,19 +272,6 @@ impl TryFrom<AudioCodec> for ContainerFormat {
 pub struct AmbiguousContainer(pub AudioCodec);
 
 impl AudioCodec {
-    /// Encoder priming in PCM frames when no container/encoder metadata supplies a count.
-    /// Excludes backend algorithmic delay, which belongs to `FrameCodec` in kithara-decode.
-    /// This named quantity is not an integer representation of the codec.
-    #[must_use]
-    pub const fn encoder_priming_frames(codec: Self) -> u64 {
-        match codec {
-            Self::AacLc | Self::AacHe | Self::AacHeV2 => 1024,
-            Self::Mp3 => 576,
-            Self::Opus => 312,
-            Self::Flac | Self::Vorbis | Self::Alac | Self::Pcm | Self::Adpcm | Self::Ape => 0,
-        }
-    }
-
     /// The codec a file extension names, matched case-insensitively.
     #[must_use]
     pub fn parse_extension(ext: &str) -> Option<Self> {
@@ -665,33 +652,6 @@ mod tests {
         assert_eq!(
             MediaInfo::try_from(&b"ID3\x04\x00\x00\x00\x00\x00\x00"[..]).ok(),
             None
-        );
-    }
-
-    #[kithara::test]
-    #[case(AudioCodec::AacLc, 1024, "AAC frames prime a full transform window")]
-    #[case(AudioCodec::AacHe, 1024, "AAC-HE primes the same window as AAC-LC")]
-    #[case(
-        AudioCodec::AacHeV2,
-        1024,
-        "AAC-HE v2 primes the same window as AAC-LC"
-    )]
-    #[case(AudioCodec::Mp3, 576, "MP3 primes half of its 1152-frame granule pair")]
-    #[case(AudioCodec::Opus, 312, "Opus primes its pre-skip default")]
-    #[case(AudioCodec::Flac, 0, "FLAC starts at the first frame it carries")]
-    #[case(AudioCodec::Vorbis, 0, "Vorbis carries its priming in the container")]
-    #[case(AudioCodec::Alac, 0, "ALAC starts at the first frame it carries")]
-    #[case(AudioCodec::Pcm, 0, "PCM has nothing to prime")]
-    #[case(AudioCodec::Adpcm, 0, "ADPCM has nothing to prime")]
-    fn encoder_priming_is_the_codec_family_default(
-        #[case] codec: AudioCodec,
-        #[case] expected: u64,
-        #[case] label: &str,
-    ) {
-        assert_eq!(
-            AudioCodec::encoder_priming_frames(codec),
-            expected,
-            "{label}"
         );
     }
 

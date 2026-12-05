@@ -122,12 +122,9 @@ fn configured_trimmer(
     let tail = tail_compensation(profile, codec);
     let from_info = |info| GaplessTrimmer::from(info).with_tail_compensation(tail);
     match mode {
-        GaplessMode::MediaOnly => profile
+        GaplessMode::MediaOnly | GaplessMode::CodecPriming => profile
             .gapless()
             .map_or_else(GaplessTrimmer::disabled, from_info),
-        GaplessMode::CodecPriming => profile
-            .gapless()
-            .map_or_else(|| resolve_codec_priming(profile), from_info),
         _ => GaplessTrimmer::disabled(),
     }
 }
@@ -141,15 +138,6 @@ fn tail_compensation(
         .filter(|_| !codec.is_some_and(AudioCodec::transform_padded))
 }
 
-fn resolve_codec_priming(profile: GaplessProfile) -> GaplessTrimmer {
-    let frames = profile.default_priming_frames();
-    if frames == 0 {
-        GaplessTrimmer::disabled()
-    } else {
-        GaplessTrimmer::codec_priming(frames, profile.spec().sample_rate.get())
-    }
-}
-
 /// Original visible PCM position when the configured leading trim is exact.
 pub(crate) fn visible_origin(
     raw: Duration,
@@ -158,11 +146,9 @@ pub(crate) fn visible_origin(
 ) -> Option<Duration> {
     let leading = match mode {
         GaplessMode::Disabled => 0,
-        GaplessMode::MediaOnly => profile.gapless().map_or(0, |info| info.leading_frames),
-        GaplessMode::CodecPriming => profile.gapless().map_or_else(
-            || profile.default_priming_frames(),
-            |info| info.leading_frames,
-        ),
+        GaplessMode::MediaOnly | GaplessMode::CodecPriming => {
+            profile.gapless().map_or(0, |info| info.leading_frames)
+        }
         _ => return None,
     };
     if leading == 0 {
@@ -202,7 +188,6 @@ pub(crate) fn visible_duration(
     }
     let trim_frames = match profile.gapless() {
         Some(info) => info.leading_frames.saturating_add(info.trailing_frames),
-        None if matches!(mode, GaplessMode::CodecPriming) => profile.default_priming_frames(),
         None => return Some(raw),
     };
     if trim_frames == 0 {
@@ -272,7 +257,11 @@ mod tests {
         #[case] expected_ns: u64,
     ) {
         let spec = AudioSpec::new(2, NonZeroU32::new(rate).expect("source rate"));
-        let profile = GaplessProfile::new(spec, None, None, leading);
+        let profile = GaplessProfile::new(
+            spec,
+            Some(kithara_decode::GaplessInfo::new(leading, 0)),
+            None,
+        );
         assert_eq!(
             visible_origin(
                 Duration::from_nanos(raw_ns),
@@ -298,7 +287,6 @@ mod tests {
             spec,
             Some(kithara_decode::GaplessInfo::new(leading, 0)),
             None,
-            0,
         );
         assert_eq!(
             media_end(
@@ -318,7 +306,8 @@ mod tests {
     #[kithara::test]
     fn disabled_visible_origin_preserves_unrepresentable_source_frames() {
         let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("source rate"));
-        let profile = GaplessProfile::new(spec, None, None, 661);
+        let profile =
+            GaplessProfile::new(spec, Some(kithara_decode::GaplessInfo::new(661, 0)), None);
         assert_eq!(
             visible_origin(Duration::MAX, profile, GaplessMode::Disabled),
             Some(Duration::MAX)
@@ -339,8 +328,7 @@ mod tests {
             ),
             Some(Duration::ZERO),
         );
-        let padded =
-            GaplessProfile::new(spec, Some(kithara_decode::GaplessInfo::new(0, 1)), None, 0);
+        let padded = GaplessProfile::new(spec, Some(kithara_decode::GaplessInfo::new(0, 1)), None);
         assert_eq!(
             media_end(
                 Some(DecoderDuration::MediaEnd(Duration::ZERO)),

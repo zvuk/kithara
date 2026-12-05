@@ -40,22 +40,8 @@ impl Track {
                     rate: std::num::NonZeroU32::new(sample_rate)?,
                 })
             });
-        let (media_origin, media_end) = match self.edit {
-            TrackEdit::Identity => (
-                Some(Duration::ZERO),
-                duration(media.duration, media.timescale).filter(|end| !end.is_zero()),
-            ),
-            TrackEdit::Offset {
-                media_time,
-                segment,
-            } => (
-                duration(media_time, media.timescale),
-                segment
-                    .zip(movie_timescale)
-                    .and_then(|(segment, scale)| duration(segment.get(), scale)),
-            ),
-            TrackEdit::Unsupported => (None, None),
-        };
+        let media_origin = self.edit.media_origin(media);
+        let media_end = self.edit.presented_end(media, movie_timescale);
         Some(Presentation {
             track_id,
             media_origin,
@@ -134,11 +120,4 @@ where
         });
     }
     Ok(result)
-}
-
-fn duration(ticks: u64, timescale: u32) -> Option<Duration> {
-    let nanos = u128::from(ticks)
-        .checked_mul(1_000_000_000)?
-        .checked_div(u128::from(timescale))?;
-    Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
 }

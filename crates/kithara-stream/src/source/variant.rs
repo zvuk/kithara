@@ -14,6 +14,23 @@ use crate::{
 /// mutability, so callers hold an `Arc<dyn VariantControl>` and never
 /// need `&mut`.
 pub trait VariantControl: Send + Sync + 'static {
+    /// Ordered manifest facts for independent header discovery. `None` means
+    /// this source cannot provide complete candidate discovery.
+    fn delay_candidates(&self) -> Option<Vec<crate::MediaInfo>> {
+        None
+    }
+
+    /// Open byte zero of one variant without changing playback, its seek
+    /// projection or ABR intent. The reader owns its cancellation lifetime;
+    /// reads and seeks use the source's scheduler and shared asset store.
+    /// `None` retains metadata-unavailable, rather than declaration-absent.
+    ///
+    /// # Errors
+    /// Returns source acquisition errors and track cancellation.
+    fn open_inactive_reader(&self, _variant: usize) -> StreamResult<Option<OpenedReader>> {
+        Ok(None)
+    }
+
     /// Bind an unopened decoder input to the exact active source session.
     /// Preserve its independent cancellation and construction gate, and capture
     /// bytes, byte map and reader events before the first decoder read.

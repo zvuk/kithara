@@ -84,6 +84,17 @@ where
         }
     }
 
+    pub(crate) fn inactive(
+        cancel: CancelToken,
+        signal: SizeSignal,
+        variant_index: usize,
+        variant: Arc<HlsVariant<S>>,
+    ) -> Self {
+        let mut session = Self::active(cancel, signal, variant_index, variant, 0);
+        *session.active.get_mut() = false;
+        session
+    }
+
     pub(crate) fn advance(&self, bytes: u64) {
         let position = self.projected_position();
         self.advance_from(position, bytes);
@@ -119,6 +130,18 @@ where
         budget: usize,
     ) -> Vec<FetchCmd> {
         self.dispatch_capped(ctx, budget, None)
+    }
+
+    pub(crate) fn dispatch_head(
+        &self,
+        ctx: &crate::variant::PlanCtx<S>,
+        budget: usize,
+    ) -> Vec<FetchCmd> {
+        let segment = self
+            .variant
+            .demand_segment_at_offset(self.position())
+            .unwrap_or(0);
+        self.dispatch_capped(ctx, budget, Some(segment))
     }
 
     fn dispatch_capped(
@@ -372,6 +395,8 @@ where
 
     delegate::delegate! {
         to self.cancel {
+            #[call(is_cancelled)]
+            pub(crate) fn is_retired(&self) -> bool;
             pub(crate) fn abort(&self);
         }
         to self.signal {

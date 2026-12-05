@@ -54,6 +54,8 @@ enum Fixture {
     /// variant padded by the same encoder delay and declaring its whole
     /// leading delay in an MP4 edit list.
     EditListedHeV2WithFlacTop,
+    UndeclaredHeV2WithFlacTop,
+    NativeEditListedHeV2WithFlacTop,
 }
 
 fn e2e(mode: AbrMode) -> Vec<(AbrMode, f64)> {
@@ -123,12 +125,16 @@ fn build_fixture(fixture: Fixture, bit_rate: Option<u64>, drm: bool) -> HlsFixtu
         Fixture::AacWithFlacTop => b
             .packaged_audio_sine_aac_lc(SAMPLE_RATE, CHANNELS, FREQ_HZ)
             .override_variant_codec(TOP_VARIANT, AudioCodec::Flac),
-        Fixture::EditListedHeV2WithFlacTop => b
+        Fixture::EditListedHeV2WithFlacTop | Fixture::NativeEditListedHeV2WithFlacTop => b
             .packaged_audio(PackagedAudioRequest {
                 codec: AudioCodec::AacHeV2,
                 gapless_encoding: GaplessEncoding::Edts,
                 bit_rate: Some(32_000),
-                encoder_delay: NonZeroU32::new(2_112),
+                encoder_delay: if matches!(fixture, Fixture::EditListedHeV2WithFlacTop) {
+                    NonZeroU32::new(2_112)
+                } else {
+                    None
+                },
                 start_frame: None,
                 timescale: Some(SAMPLE_RATE),
                 trailing_delay: None,
@@ -137,6 +143,13 @@ fn build_fixture(fixture: Fixture, bit_rate: Option<u64>, drm: bool) -> HlsFixtu
                 channels: CHANNELS,
                 sample_rate: SAMPLE_RATE,
             })
+            .override_variant_codec(TOP_VARIANT, AudioCodec::Flac),
+        Fixture::UndeclaredHeV2WithFlacTop => b
+            .packaged_audio_signal_aac_he_v2(
+                SAMPLE_RATE,
+                CHANNELS,
+                PackagedSignal::Sine { freq_hz: FREQ_HZ },
+            )
             .override_variant_codec(TOP_VARIANT, AudioCodec::Flac),
     };
     let b = b.packaged_audio_bit_rate(bit_rate);
@@ -500,6 +513,128 @@ async fn phase_continuity_hls(
     run_case(fixture, backend, ephemeral, drm, scenario, server).await;
 }
 
+/// Compare undeclared seek phase with the same encoded ladder's declared control.
+#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = not(android))]
+async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
+    use kithara::{audio::Audio, platform::sync::Arc, stream::mock::NoopWorkerWake};
+    use kithara_integration_tests::phase_continuity::{
+        READ_FRAMES_AFTER_SEEK, TOLERANCE_SAMPLES, check_against_previous, check_source_continuity,
+        phase_jump_samples, read_block_async,
+    };
+
+    let mut responses = Vec::new();
+    for fixture in [
+        Fixture::NativeEditListedHeV2WithFlacTop,
+        Fixture::UndeclaredHeV2WithFlacTop,
+    ] {
+        let (_helper, created) = phase_server(fixture, Some(64_000), false).await;
+        let pools = pools();
+        let config = HlsConfig::for_url(created.master_url())
+            .downloader(create_test_downloader())
+            .store(
+                AssetStore::builder(pools.clone())
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
+            .pools(pools.clone())
+            .initial_abr_mode(AbrMode::manual(0))
+            .build();
+        let config = AudioConfig::<Hls<TestPools>>::for_stream(config)
+            .decoder(
+                kithara::audio::AudioDecoderConfig::builder()
+                    .backend(DecoderBackend::Symphonia)
+                    .build(),
+            )
+            .build();
+        let mut audio = Audio::prepare(config, Arc::new(NoopWorkerWake), pools)
+            .await
+            .expect("HE v2 source");
+        let mut activity = audio
+            .take_activity_writer()
+            .expect("playback activity owner");
+        activity.set_playing(true);
+        audio.preload().expect("preload");
+        let sine = SinePhaseSpec::default_440();
+        let channels = usize::from(CHANNELS);
+        let mut samples = vec![0.0; READ_FRAMES_AFTER_SEEK * channels];
+        let mut anchor = None;
+        while anchor.is_none() {
+            let (count, span) = read_block_async(&mut audio, &mut samples, "HE v2 reference")
+                .await
+                .expect("HE v2 PCM");
+            let origin = audio.media_origin().expect("resolved HE v2 content zero");
+            assert!(!origin.is_zero());
+            let content_seconds = span.seconds_at(0).expect("source time") - origin.as_secs_f64();
+            if content_seconds < 0.25 {
+                continue;
+            }
+            assert!(
+                check_against_previous(
+                    &mut anchor,
+                    content_seconds,
+                    &samples[..count],
+                    channels,
+                    sine,
+                    "HE v2 reference"
+                )
+                .is_none()
+            );
+        }
+        let abr = audio.abr_handle().expect("adaptive source");
+        abr.set_mode(AbrMode::manual(TOP_VARIANT))
+            .expect("select FLAC");
+        while abr.current_variant_index() != Some(TOP_VARIANT) {
+            read_block_async(&mut audio, &mut samples, "apply FLAC selection")
+                .await
+                .expect("variant selection progresses");
+            kithara::platform::tokio::task::yield_now().await;
+        }
+        let target = Duration::from_secs(30);
+        audio.seek(target).expect("seek within FLAC");
+        let he_reference = anchor.expect("HE v2 phase reference");
+        let mut flac_reference = None;
+        let mut previous = None;
+        let mut checked = 0;
+        while checked < 512 {
+            let (count, span) = read_block_async(&mut audio, &mut samples, "FLAC seek phase")
+                .await
+                .expect("FLAC PCM");
+            let frames = u64::try_from(count / channels).expect("read frames");
+            if previous.is_none() {
+                assert_eq!(span.position_at(0), Some(target), "FLAC seek landing");
+            }
+            let seconds =
+                check_source_continuity(&mut previous, span, frames, sine, "FLAC seek phase");
+            let origin = audio.media_origin().expect("FLAC content zero");
+            assert_eq!(origin, Duration::ZERO);
+            let seconds = seconds - origin.as_secs_f64();
+            assert!(
+                check_against_previous(
+                    &mut flac_reference,
+                    seconds,
+                    &samples[..count],
+                    channels,
+                    sine,
+                    "HE v2 to FLAC seek"
+                )
+                .is_none()
+            );
+            checked += frames;
+        }
+        assert_eq!(abr.current_variant_index(), Some(TOP_VARIANT));
+        activity.set_playing(false);
+        responses.push(phase_jump_samples(
+            he_reference,
+            flac_reference.expect("FLAC phase reference"),
+            sine,
+        ));
+    }
+    assert!(
+        (responses[0] - responses[1]).abs() <= TOLERANCE_SAMPLES,
+        "undeclared seek adds phase displacement beyond declared control: {responses:?}"
+    );
+}
+
 /// Late-track switch script for the paced pin below: the load-gated
 /// recreate-seam duplicates fired on the 0.83/0.93 switch commits, so the
 /// paced scan covers only that tail instead of the whole track.
@@ -570,8 +705,8 @@ async fn phase_continuity_hls_diag_paced(
 ///
 /// - **Cross-codec switch** (`cross_codec_switch_*`): switching to the
 ///   highest-quality variant (AAC→FLAC, mirroring zvuk masters) drops
-///   ~1024 samples (one AAC access unit) at the seam. `default_priming_frames`
-///   is `AacLc == 1024`, `Flac == 0`; AAC output is offset by 1024 vs FLAC, so
+///   ~1024 samples (one AAC access unit) at the seam. The historical AAC/FLAC
+///   default priming differed by 1024 frames, so
 ///   the seam jumps `≈ 21.878 samples = 1024 mod (44100/440)`. Both backends,
 ///   with and without DRM.
 /// - **Cross-codec switch with edit lists** (`edit_listed_he_v2_to_flac_*`):

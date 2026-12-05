@@ -393,7 +393,7 @@ impl<T: StreamType> StreamAudioSource<T> {
         cause: RecreateCause,
         landing: Option<ResumeTarget>,
     ) -> DecodeResult<()> {
-        if landing.is_some() {
+        if landing.is_some() && generation.media_info() == self.decode.active().media_info() {
             generation.retain_media_origin(self.decode.active().media_origin());
             generation.retain_visible_origin(
                 self.decode.active().visible_origin(),

@@ -52,8 +52,5 @@ pub use resampler::{
     apple_planar_44100, apple_planar_48000, glide_alias, glide_quadratic, glide_transition,
     glide_unity, rubato_nine, rubato_stereo,
 };
-pub use trim::{
-    trim_codec_priming_drops_leading_frames_and_fades_in,
-    trim_codec_priming_metadata_takes_precedence_when_combined, trim_ramp, trim_silence,
-};
+pub use trim::{trim_codec_priming_drops_leading_frames_and_fades_in, trim_ramp, trim_silence};
 pub use warp::{warp_clicks, warp_constant, warp_nominal_clicks, warp_pair, warp_sine};

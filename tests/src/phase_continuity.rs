@@ -187,14 +187,11 @@ where
 /// the subscription and then blocks for good, which the scan budget can only
 /// report as a timeout with no site attached.
 #[kithara::flash(true)]
-async fn read_block_async<T>(
-    audio: &mut LaneAudio<Stream<T>, TestPools>,
+pub async fn read_block_async<A: AudioRead>(
+    audio: &mut A,
     buf: &mut [f32],
     label: &str,
-) -> Option<(usize, SourceSpan)>
-where
-    T: StreamType<Events = EventBus>,
-{
+) -> Option<(usize, SourceSpan)> {
     let mut retries = 0usize;
     loop {
         match audio.read(buf) {
@@ -221,7 +218,8 @@ where
     }
 }
 
-fn check_source_continuity(
+/// Verify exact source-clock continuity for one phase-scan window.
+pub fn check_source_continuity(
     previous: &mut Option<SourceSpan>,
     span: SourceSpan,
     frames: u64,
@@ -282,6 +280,12 @@ async fn consumer_pace(duration: Duration) {
     sleep(duration).await;
 }
 
+/// Sample displacement between two fitted windows on the same content clock.
+pub fn phase_jump_samples(before: (f64, f64), after: (f64, f64), sine: SinePhaseSpec) -> f64 {
+    let expected = wrap_pi((TAU * sine.freq_hz).mul_add(after.0 - before.0, before.1));
+    wrap_pi(after.1 - expected) / sine.delta_rad_per_sample()
+}
+
 /// Check phase continuity vs the **previous** scan, not a fixed anchor.
 ///
 /// "Continuity" = no sudden glitch (sample drop, fragment skip, decoder
@@ -335,8 +339,8 @@ pub fn check_against_previous(
         Some((prev_seconds, prev_phase)) => {
             let expected =
                 wrap_pi((TAU * sine.freq_hz).mul_add(source_seconds - prev_seconds, prev_phase));
-            let phase_diff = wrap_pi(measured - expected);
-            let jump_samples = phase_diff / delta;
+            let jump_samples =
+                phase_jump_samples((prev_seconds, prev_phase), (source_seconds, measured), sine);
             if jump_samples.abs() > TOLERANCE_SAMPLES {
                 let drift = PhaseDrift {
                     at_frame: consumed,

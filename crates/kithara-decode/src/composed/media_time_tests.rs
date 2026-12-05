@@ -141,6 +141,62 @@ fn media_zero_uses_native_translation_and_codec_rebase_without_observing_pcm(
     assert_eq!(replayed.samples.as_ref(), first.samples.as_ref());
 }
 
+#[kithara::test]
+fn encoder_delay_synthetic_edit_replaces_later_metadata_without_accumulating_on_seek() {
+    use crate::{
+        GaplessInfo,
+        delay::{DelayLevel, DelayReason, DiscoveryFailure, EncoderDelay},
+        gapless::DeclaredGapless,
+    };
+
+    let spec = test_spec(48_000);
+    let mut track = track_with_rate(48_000);
+    track.gapless = Some(DeclaredGapless {
+        info: GaplessInfo::new(1_024, 0),
+        rate: spec.sample_rate,
+    });
+    let declared_origin = spec.duration_for(1_024).expect("declared origin");
+    let demuxer = NativeClock {
+        inner: BoundaryFrameDemuxer {
+            track,
+            frames: Vec::new(),
+            held: Vec::new(),
+            idx: 0,
+        },
+        media_origin: Some(declared_origin),
+    };
+    let codec = CountingCodec::new(Vec::new(), spec, 0);
+    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    let settled = EncoderDelay {
+        frames: 6_144,
+        sample_rate: spec.sample_rate,
+        level: DelayLevel::Profile {
+            reason: DelayReason::DiscoveryIncomplete {
+                variant: 1,
+                cause: DiscoveryFailure::MetadataUnavailable,
+            },
+        },
+    };
+    let expected_origin = spec.duration_for(settled.frames).expect("settled origin");
+    for target in [Duration::ZERO, Duration::from_secs(1), Duration::ZERO] {
+        decoder
+            .set_encoder_delay(settled)
+            .expect("retained decision");
+        decoder.seek(target).expect("seek");
+        assert_eq!(decoder.media_origin(), Some(expected_origin));
+        assert_eq!(
+            decoder.track_info().gapless,
+            Some(GaplessInfo::new(6_144, 0))
+        );
+        assert_eq!(
+            decoder.duration(),
+            Some(crate::DecoderDuration::MediaEnd(
+                Duration::from_secs(2) + declared_origin - expected_origin
+            ))
+        );
+    }
+}
+
 /// How a demuxer turns a container tick count into packet time.
 #[derive(Clone, Copy, Debug)]
 enum Clock {

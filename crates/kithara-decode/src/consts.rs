@@ -28,9 +28,6 @@ pub(crate) const FOURCC_FLAC: u32 = 0x664c_6143;
 pub(crate) const FULL_BOX_HEADER_BYTES: u64 = 4;
 pub(crate) const STSD_HEADER_BYTES: u64 = 8;
 
-/// Length of the click-suppression fade after codec-priming trim.
-pub(crate) const FADE_IN_DURATION_MS: u64 = 3;
-
 pub(crate) const BOX_DATA: [u8; 4] = *b"data";
 pub(crate) const BOX_DFLA: [u8; 4] = *b"dfLa";
 pub(crate) const BOX_EDTS: [u8; 4] = *b"edts";

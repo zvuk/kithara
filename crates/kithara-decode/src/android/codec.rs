@@ -55,6 +55,8 @@ pub(crate) struct AndroidCodec {
     media_time_rebase: Duration,
     pcm_encoding: AndroidPcmEncoding,
     spec: AudioSpec,
+    input_spec: AudioSpec,
+    input_codec: AudioCodec,
     track_info: DecoderTrackInfo,
     declared_gapless: Option<DeclaredGapless>,
     drain: DrainState,
@@ -105,6 +107,12 @@ impl AndroidCodec {
 
         Ok(Self {
             media_time_rebase,
+            input_spec: crate::types::checked_audio_spec(
+                track.channels,
+                track.sample_rate,
+                "android.codec.input",
+            )?,
+            input_codec: track.codec,
             codec,
             spec,
             pcm_encoding,
@@ -203,6 +211,14 @@ impl FrameCodec for AndroidCodec {
             },
             _ => CodecPriming::default(),
         }
+    }
+
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        Some(crate::codec::decoded_profile(
+            self.input_codec,
+            self.input_spec,
+            self.spec,
+        ))
     }
 
     fn spec(&self) -> AudioSpec {

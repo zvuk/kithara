@@ -83,7 +83,10 @@ fn decode_left_channel(
     .expect("create the ADTS AAC-LC decoder");
 
     let priming = if starts_at_encoder_head {
-        decoder.default_priming_frames(AudioCodec::AacLc)
+        decoder
+            .track_info()
+            .gapless
+            .map_or(0, |info| info.leading_frames)
     } else {
         0
     };

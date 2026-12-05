@@ -151,6 +151,9 @@ impl SessionTurns {
     {
         let mut cmds: Vec<FetchCmd> = Vec::new();
         let prefetch_budget = ctx.config.download_batch_size.max(1).min(budget);
+        if let Some(commands) = coord.dispatch_inactive(ctx, prefetch_budget) {
+            return commands;
+        }
         let has_incoming = coord.has_incoming();
         if has_incoming && prefetch_budget == 1 {
             let first = self.next(true);

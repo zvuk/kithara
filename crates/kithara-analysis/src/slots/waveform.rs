@@ -28,7 +28,7 @@ where
 
 /// The tag names the requested fold factor; an absent factor disables the waveform.
 pub(crate) fn cache_tag(fold: Option<NonZeroU32>) -> Option<String> {
-    fold.map(|fold| format!("wave:fold{fold}:v3"))
+    fold.map(|fold| format!("wave:fold{fold}:v4"))
 }
 
 pub(crate) fn push<S>(slot: &mut Slot, pools: &PoolRegion<S>, pcm: &[f32], channels: usize, at: u64)
