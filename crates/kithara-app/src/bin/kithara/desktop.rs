@@ -68,20 +68,7 @@ fn or_exit<T>(result: Result<T, impl std::fmt::Display>) -> T {
 type AppError = Box<dyn std::error::Error + Send + Sync>;
 pub(super) type AppResult<T = ()> = Result<T, AppError>;
 
-#[cfg(target_os = "macos")]
-fn suppress_macos_system_logs() {
-    // SAFETY: called at program start before any threads are spawned.
-    unsafe {
-        std::env::set_var("OS_ACTIVITY_MODE", "disable");
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn suppress_macos_system_logs() {}
-
 pub(super) fn main(shutdown: CancelToken) -> AppResult {
-    suppress_macos_system_logs();
-
     let args = Args::parse();
     let document = or_exit(Config::load(
         args.config.as_deref(),

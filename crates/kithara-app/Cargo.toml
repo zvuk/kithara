@@ -36,6 +36,7 @@ zvuk = ["dep:kithara-app-zvuk"]
 # Keep plugin secrets in the operating system's store instead of the
 # configuration overlay.
 keystore = ["kithara-app-library/keystore"]
+system-log = ["dep:tracing-oslog"]
 gui = ["dep:iced", "dep:image", "dep:rfd", "kithara/ui-iced"]
 # Draw the studio through the retained host (masonry + Vello) instead of the
 # immediate one. Both hosts read the same documents and the same state; only
@@ -163,6 +164,7 @@ tracing-wasm = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 kithara = { workspace = true, default-features = false, features = ["download", "apple", "opus", "ape", "client-wreq"] }
+tracing-oslog = { workspace = true, optional = true }
 
 [build-dependencies]
 kithara-app-document = { workspace = true }
