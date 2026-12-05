@@ -3,17 +3,21 @@ use std::{
     ops::{DerefMut, Range},
 };
 
-use fearless_simd::{Level, dispatch, prelude::*};
+use fearless_simd::prelude::*;
 use num_traits::ToPrimitive;
 
 use super::FilterError;
 use crate::{
     backend::{
-        platform,
+        self,
         route::{route, table},
+        svf::{step_pair, step_pair_scalar},
     },
     consts,
 };
+
+pub(in crate::filter) type PlaneSlices<'a, const CHANNELS: usize> =
+    [Option<&'a mut [f32]>; CHANNELS];
 
 /// Frames one [`StateVariableFilter::process`] pass computes cutoff gains for;
 /// callers that build per-frame cutoffs size their stack scratch to it.
@@ -64,7 +68,7 @@ impl SvfDesign {
             return Err(FilterError::Parameters);
         }
         let mut gain = [0.0];
-        dispatch!(Level::new(), simd => platform::svf_gains(simd, &[cutoff], f64::from(rate.get()), &mut gain));
+        backend::svf_gains(&[cutoff], f64::from(rate.get()), &mut gain);
         let [gain] = gain;
         Ok(Self {
             response,
@@ -165,14 +169,20 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         q: f64,
         response: Response,
     ) -> Result<(), FilterError> {
-        if planes.len() != CHANNELS
-            || cutoffs.len() != range.len()
-            || planes
-                .iter()
-                .any(|plane| plane.get(range.clone()).is_none())
-        {
+        route!(table::svf_process => (self, planes, range, cutoffs, (rate, q, response)))
+    }
+
+    pub(in crate::filter) fn prepare_variable<'a, P: DerefMut<Target = [f32]>>(
+        planes: &'a mut [P],
+        range: Range<usize>,
+        cutoffs: &[f64],
+        rate: NonZeroU32,
+        q: f64,
+    ) -> Result<(PlaneSlices<'a, CHANNELS>, f64, f64), FilterError> {
+        if cutoffs.len() != range.len() {
             return Err(FilterError::Shape);
         }
+        let ranges = Self::prepare_fixed(planes, range)?;
         let maximum = SvfDesign::max_cutoff(rate);
         let rate = f64::from(rate.get());
         if !(q.is_finite() && q > 0.0)
@@ -182,29 +192,94 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         {
             return Err(FilterError::Parameters);
         }
-        let mut planes = planes.iter_mut();
-        let mut ranges: [Option<&mut [f32]>; CHANNELS] =
-            std::array::from_fn(|_| planes.next().and_then(|plane| plane.get_mut(range.clone())));
+        Ok((ranges, rate, q.recip()))
+    }
+
+    pub(in crate::filter) fn prepare_fixed<P: DerefMut<Target = [f32]>>(
+        planes: &mut [P],
+        range: Range<usize>,
+    ) -> Result<PlaneSlices<'_, CHANNELS>, FilterError> {
+        if planes.len() != CHANNELS
+            || planes
+                .iter()
+                .any(|plane| plane.get(range.clone()).is_none())
+        {
+            return Err(FilterError::Shape);
+        }
+        let mut iter = planes.iter_mut();
+        let ranges: [Option<&mut [f32]>; CHANNELS] =
+            std::array::from_fn(|_| iter.next().and_then(|plane| plane.get_mut(range.clone())));
         if ranges.iter().any(Option::is_none) {
             return Err(FilterError::Shape);
         }
-        let damping = q.recip();
-        dispatch!(Level::new(), simd => {
-            let mut gains = [0.0; SVF_CHUNK_FRAMES];
-            let mut planes = ranges.each_mut().map(|range| {
-                range.as_deref_mut().unwrap_or_default().chunks_mut(SVF_CHUNK_FRAMES)
-            });
-            for chunk in cutoffs.chunks(SVF_CHUNK_FRAMES) {
-                platform::svf_gains(simd, chunk, rate, &mut gains);
-                let mut frames = planes.each_mut().map(|plane| {
-                    plane.next().unwrap_or_default().iter_mut()
-                });
-                for gain in gains.iter().take(chunk.len()) {
-                    let mut samples = frames.each_mut().map(Iterator::next);
-                    self.frame_samples(simd, &mut samples, || coefficients(*gain, damping), damping, response);
-                }
-            }
+        Ok(ranges)
+    }
+
+    pub(crate) fn process_simd<S: Simd, P: DerefMut<Target = [f32]>>(
+        simd: S,
+        filter: &mut Self,
+        planes: &mut [P],
+        range: Range<usize>,
+        cutoffs: &[f64],
+        (rate, q, response): (NonZeroU32, f64, Response),
+    ) -> Result<(), FilterError> {
+        let (mut ranges, rate, damping) = Self::prepare_variable(planes, range, cutoffs, rate, q)?;
+        let mut gains = [0.0; SVF_CHUNK_FRAMES];
+        let mut planes = ranges.each_mut().map(|range| {
+            range
+                .as_deref_mut()
+                .unwrap_or_default()
+                .chunks_mut(SVF_CHUNK_FRAMES)
         });
+        for chunk in cutoffs.chunks(SVF_CHUNK_FRAMES) {
+            backend::svf_gains(chunk, rate, &mut gains);
+            let mut frames = planes
+                .each_mut()
+                .map(|plane| plane.next().unwrap_or_default().iter_mut());
+            for gain in gains.iter().take(chunk.len()) {
+                let mut samples = frames.each_mut().map(Iterator::next);
+                filter.frame_samples(
+                    simd,
+                    &mut samples,
+                    || coefficients(*gain, damping),
+                    damping,
+                    response,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn process_scalar<P: DerefMut<Target = [f32]>>(
+        filter: &mut Self,
+        planes: &mut [P],
+        range: Range<usize>,
+        cutoffs: &[f64],
+        (rate, q, response): (NonZeroU32, f64, Response),
+    ) -> Result<(), FilterError> {
+        let (mut ranges, rate, damping) = Self::prepare_variable(planes, range, cutoffs, rate, q)?;
+        let mut gains = [0.0; SVF_CHUNK_FRAMES];
+        let mut planes = ranges.each_mut().map(|range| {
+            range
+                .as_deref_mut()
+                .unwrap_or_default()
+                .chunks_mut(SVF_CHUNK_FRAMES)
+        });
+        for chunk in cutoffs.chunks(SVF_CHUNK_FRAMES) {
+            backend::svf_gains(chunk, rate, &mut gains);
+            let mut frames = planes
+                .each_mut()
+                .map(|plane| plane.next().unwrap_or_default().iter_mut());
+            for gain in gains.iter().take(chunk.len()) {
+                let mut samples = frames.each_mut().map(Iterator::next);
+                filter.frame_samples_scalar(
+                    &mut samples,
+                    || coefficients(*gain, damping),
+                    damping,
+                    response,
+                );
+            }
+        }
         Ok(())
     }
 
@@ -218,27 +293,82 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         range: Range<usize>,
         design: &SvfDesign,
     ) -> Result<(), FilterError> {
-        if planes.len() != CHANNELS
-            || planes
-                .iter()
-                .any(|plane| plane.get(range.clone()).is_none())
-        {
-            return Err(FilterError::Shape);
+        route!(table::svf_fixed => (self, planes, range, design))
+    }
+
+    pub(crate) fn process_fixed_simd<S: Simd, P: DerefMut<Target = [f32]>>(
+        simd: S,
+        filter: &mut Self,
+        planes: &mut [P],
+        range: Range<usize>,
+        design: &SvfDesign,
+    ) -> Result<(), FilterError> {
+        let mut ranges = Self::prepare_fixed(planes, range.clone())?;
+        let mut frames = ranges
+            .each_mut()
+            .map(|range| range.as_deref_mut().unwrap_or_default().iter_mut());
+        for _ in range {
+            let mut samples = frames.each_mut().map(Iterator::next);
+            filter.frame_samples(
+                simd,
+                &mut samples,
+                || design.coefficients,
+                design.damping,
+                design.response,
+            );
         }
-        let mut planes = planes.iter_mut();
-        let mut ranges: [Option<&mut [f32]>; CHANNELS] =
-            std::array::from_fn(|_| planes.next().and_then(|plane| plane.get_mut(range.clone())));
-        if ranges.iter().any(Option::is_none) {
-            return Err(FilterError::Shape);
-        }
-        dispatch!(Level::new(), simd => {
-            let mut frames = ranges.each_mut().map(|range| range.as_deref_mut().unwrap_or_default().iter_mut());
-            for _ in range {
-                let mut samples = frames.each_mut().map(Iterator::next);
-                self.frame_samples(simd, &mut samples, || design.coefficients, design.damping, design.response);
-            }
-        });
         Ok(())
+    }
+
+    pub(crate) fn process_fixed_scalar<P: DerefMut<Target = [f32]>>(
+        filter: &mut Self,
+        planes: &mut [P],
+        range: Range<usize>,
+        design: &SvfDesign,
+    ) -> Result<(), FilterError> {
+        let mut ranges = Self::prepare_fixed(planes, range.clone())?;
+        let mut frames = ranges
+            .each_mut()
+            .map(|range| range.as_deref_mut().unwrap_or_default().iter_mut());
+        for _ in range {
+            let mut samples = frames.each_mut().map(Iterator::next);
+            filter.frame_samples_scalar(
+                &mut samples,
+                || design.coefficients,
+                design.damping,
+                design.response,
+            );
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn step_frame(
+        &mut self,
+        samples: &mut [Option<&mut f32>],
+        coefficients: impl FnOnce() -> [f64; 3],
+        mut step: impl FnMut(&mut [Option<&mut f32>], &mut [f64], &mut [f64], [f64; 3]) -> bool,
+    ) {
+        if self.reset_state
+            && samples
+                .iter()
+                .all(|sample| sample.as_deref().is_none_or(|sample| sample.to_bits() == 0))
+        {
+            self.count(true);
+            return;
+        }
+        let coeffs = coefficients();
+        let mut frame_quiet = true;
+        let [memory1, memory2] = &mut self.state;
+        for ((samples, memory1), memory2) in samples
+            .chunks_mut(2)
+            .zip(memory1.chunks_mut(2))
+            .zip(memory2.chunks_mut(2))
+        {
+            frame_quiet &= step(samples, memory1, memory2, coeffs);
+        }
+        self.reset_state = false;
+        self.count(frame_quiet);
     }
 
     #[inline(always)]
@@ -250,28 +380,30 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         damping: f64,
         response: Response,
     ) {
-        if self.reset_state
-            && samples
-                .iter()
-                .all(|sample| sample.as_deref().is_none_or(|sample| sample.to_bits() == 0))
-        {
-            self.count(true);
-            return;
-        }
-        let [a1, a2, a3] = coefficients();
-        let mut frame_quiet = true;
-        let [memory1, memory2] = &mut self.state;
-        for ((samples, memory1), memory2) in samples
-            .chunks_mut(2)
-            .zip(memory1.chunks_mut(2))
-            .zip(memory2.chunks_mut(2))
-        {
-            frame_quiet &= route!(table::svf_pair => (
-                simd, samples, memory1, memory2, [a1, a2, a3], damping, response,
-            ));
-        }
-        self.reset_state = false;
-        self.count(frame_quiet);
+        self.step_frame(
+            samples,
+            coefficients,
+            |samples, memory1, memory2, coeffs| {
+                step_pair(simd, samples, memory1, memory2, coeffs, damping, response)
+            },
+        );
+    }
+
+    #[inline(always)]
+    fn frame_samples_scalar(
+        &mut self,
+        samples: &mut [Option<&mut f32>],
+        coefficients: impl FnOnce() -> [f64; 3],
+        damping: f64,
+        response: Response,
+    ) {
+        self.step_frame(
+            samples,
+            coefficients,
+            |samples, memory1, memory2, coeffs| {
+                step_pair_scalar(samples, memory1, memory2, coeffs, damping, response)
+            },
+        );
     }
 
     fn count(&mut self, frame_quiet: bool) {
@@ -514,6 +646,73 @@ mod tests {
             ordered_recurrence::<2>(response, damping);
             ordered_recurrence::<3>(response, damping);
             ordered_recurrence::<6>(response, damping);
+        }
+    }
+
+    #[kithara::test]
+    fn every_routed_svf_form_keeps_bit_parity() {
+        let rate = NonZeroU32::new(48_000).expect("rate");
+        let ch0: Vec<f32> = [0.0, -0.0, 0.75, -0.25, 1e-10, 0.125]
+            .into_iter()
+            .cycle()
+            .take(513)
+            .collect();
+        let ch1: Vec<f32> = ch0.iter().copied().rev().collect();
+        let cutoffs = vec![2_000.0; 513];
+
+        for response in [Response::LowPass, Response::HighPass, Response::AllPass] {
+            let design =
+                SvfDesign::new(rate, 2_000.0, FRAC_1_SQRT_2, response).expect("valid design");
+            let mut fixed_baseline: Option<[Vec<f32>; 2]> = None;
+            for (name, run) in crate::backend::route::table::svf_fixed::routes() {
+                let mut filter = StateVariableFilter::<2>::new();
+                let mut planes = [ch0.clone(), ch1.clone()];
+                {
+                    let [p0, p1] = &mut planes;
+                    let mut slices = [p0.as_mut_slice(), p1.as_mut_slice()];
+                    run(&mut filter, &mut slices, 0..513, &design).expect("routed svf_fixed");
+                }
+                if let Some(want) = &fixed_baseline {
+                    for (got, want) in planes.iter().flatten().zip(want.iter().flatten()) {
+                        assert_eq!(
+                            got.to_bits(),
+                            want.to_bits(),
+                            "svf_fixed {name} {response:?}"
+                        );
+                    }
+                } else {
+                    fixed_baseline = Some(planes);
+                }
+            }
+
+            let mut var_baseline: Option<[Vec<f32>; 2]> = None;
+            for (name, run) in crate::backend::route::table::svf_process::routes() {
+                let mut filter = StateVariableFilter::<2>::new();
+                let mut planes = [ch0.clone(), ch1.clone()];
+                {
+                    let [p0, p1] = &mut planes;
+                    let mut slices = [p0.as_mut_slice(), p1.as_mut_slice()];
+                    run(
+                        &mut filter,
+                        &mut slices,
+                        0..513,
+                        &cutoffs,
+                        (rate, FRAC_1_SQRT_2, response),
+                    )
+                    .expect("routed svf_process");
+                }
+                if let Some(want) = &var_baseline {
+                    for (got, want) in planes.iter().flatten().zip(want.iter().flatten()) {
+                        assert_eq!(
+                            got.to_bits(),
+                            want.to_bits(),
+                            "svf_process {name} {response:?}"
+                        );
+                    }
+                } else {
+                    var_baseline = Some(planes);
+                }
+            }
         }
     }
 }

@@ -77,6 +77,8 @@ pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) dead_exports: DeadExportsThreshold,
     #[serde(default)]
+    pub(crate) dsp_kernel_routes: DspKernelRoutesThreshold,
+    #[serde(default)]
     pub(crate) facade_pool_owner: FacadePoolOwnerThreshold,
     #[serde(default)]
     pub(crate) field_always_constant: FieldCallSitesThreshold,
@@ -573,6 +575,30 @@ pub(crate) struct NoLibStaticsThreshold {
     /// Project-specific — supplied via config.
     #[serde(default)]
     pub(crate) exempt_crates: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[serde(deny_unknown_fields)]
+#[config(builder(none), fields(value))]
+pub(crate) struct DspKernelRoutesThreshold {
+    /// Directory containing Criterion benchmarks for routed DSP kernels.
+    #[serde(default)]
+    pub(crate) bench_dir: String,
+    /// Source root of the DSP crate under route control, workspace-relative.
+    #[serde(default)]
+    pub(crate) crate_src_dir: String,
+    /// Enables the consumer's explicitly configured DSP route policy.
+    #[serde(default)]
+    pub(crate) enabled: bool,
+    /// Directory owning the central route selection table and helpers.
+    #[serde(default)]
+    pub(crate) route_dir: String,
+    /// Path to the route table file declaring every routed kernel.
+    #[serde(default)]
+    pub(crate) route_table: String,
+    /// Patterns forbidden outside `route_dir` in production code.
+    #[serde(default)]
+    pub(crate) selection_patterns: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
@@ -1094,6 +1120,12 @@ mod tests {
         assert!(thresholds.tokio_dep_quarantine.quarantined.is_empty());
         assert!(thresholds.platform_layer_hygiene.root.is_empty());
         assert!(thresholds.platform_layer_hygiene.arc_owner_files.is_empty());
+        assert!(!thresholds.dsp_kernel_routes.enabled);
+        assert!(thresholds.dsp_kernel_routes.crate_src_dir.is_empty());
+        assert!(thresholds.dsp_kernel_routes.route_dir.is_empty());
+        assert!(thresholds.dsp_kernel_routes.route_table.is_empty());
+        assert!(thresholds.dsp_kernel_routes.bench_dir.is_empty());
+        assert!(thresholds.dsp_kernel_routes.selection_patterns.is_empty());
     }
 
     #[test]
@@ -1116,6 +1148,14 @@ quarantined = ["other-runtime"]
 enabled = true
 root = "packages/platform/src/"
 arc_owner_files = ["packages/platform/src/owner.rs"]
+
+[dsp_kernel_routes]
+enabled = true
+crate_src_dir = "crates/kithara-dsp/src/"
+route_dir = "crates/kithara-dsp/src/backend/route/"
+route_table = "crates/kithara-dsp/src/backend/route/table.rs"
+bench_dir = "crates/kithara-dsp/benches/"
+selection_patterns = ["Level::new"]
 "#,
         )
         .expect("explicit ownership subjects");
@@ -1138,6 +1178,15 @@ arc_owner_files = ["packages/platform/src/owner.rs"]
         assert_eq!(
             thresholds.platform_layer_hygiene.arc_owner_files,
             ["packages/platform/src/owner.rs"]
+        );
+        assert!(thresholds.dsp_kernel_routes.enabled);
+        assert_eq!(
+            thresholds.dsp_kernel_routes.crate_src_dir,
+            "crates/kithara-dsp/src/"
+        );
+        assert_eq!(
+            thresholds.dsp_kernel_routes.selection_patterns,
+            ["Level::new"]
         );
     }
 
@@ -1178,6 +1227,8 @@ excluded_subtrees = ["demo/"]
         assert!(thresholds.platform_layer_hygiene.root.is_empty());
         assert!(thresholds.platform_layer_hygiene.arc_owner_files.is_empty());
         assert!(!thresholds.platform_layer_hygiene.enabled);
+        assert!(!thresholds.dsp_kernel_routes.enabled);
+        assert!(thresholds.dsp_kernel_routes.crate_src_dir.is_empty());
     }
 
     #[test]

@@ -275,6 +275,173 @@ fn envelope(c: &mut Criterion) {
                 BatchSize::SmallInput,
             );
         });
+        for (name, kernel) in kithara_dsp::routes::attack_release::routes() {
+            group.bench_function(
+                BenchmarkId::new("route", format!("{name}_size_{frames}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || (1.0_f32, targets.clone()),
+                        |(gain, targets)| {
+                            kernel(
+                                std::hint::black_box(0.999_583_4),
+                                std::hint::black_box(gain),
+                                std::hint::black_box(targets.as_mut_slice()),
+                            );
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
+fn routed_vector_fade(c: &mut Criterion) {
+    let mut group = c.benchmark_group("routes/vector_fade");
+    for size in [128_usize, 512] {
+        let samples = tone(size);
+        let gains = vec![0.7_f32; size];
+        for (name, kernel) in kithara_dsp::routes::scale_in_place::routes() {
+            group.bench_function(
+                BenchmarkId::new("scale_in_place", format!("{name}_{size}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || samples.clone(),
+                        |out| kernel(std::hint::black_box(out), 0.7),
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+        for (name, kernel) in kithara_dsp::routes::affine::routes() {
+            group.bench_function(BenchmarkId::new("affine", format!("{name}_{size}")), |b| {
+                b.iter_batched_ref(
+                    || samples.clone(),
+                    |out| kernel(std::hint::black_box(out), 0.5, 0.25),
+                    BatchSize::SmallInput,
+                );
+            });
+        }
+        for (name, kernel) in kithara_dsp::routes::sub::routes() {
+            group.bench_function(BenchmarkId::new("sub", format!("{name}_{size}")), |b| {
+                b.iter_batched_ref(
+                    || samples.clone(),
+                    |out| kernel(std::hint::black_box(out), std::hint::black_box(&samples)),
+                    BatchSize::SmallInput,
+                );
+            });
+        }
+        for (name, kernel) in kithara_dsp::routes::scale_add::routes() {
+            group.bench_function(
+                BenchmarkId::new("scale_add", format!("{name}_{size}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || samples.clone(),
+                        |out| {
+                            kernel(
+                                std::hint::black_box(&samples),
+                                0.5,
+                                std::hint::black_box(out),
+                            )
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+        for (name, kernel) in kithara_dsp::routes::add::routes() {
+            group.bench_function(BenchmarkId::new("add", format!("{name}_{size}")), |b| {
+                b.iter_batched_ref(
+                    || samples.clone(),
+                    |out| kernel(std::hint::black_box(&samples), std::hint::black_box(out)),
+                    BatchSize::SmallInput,
+                );
+            });
+        }
+        for (name, kernel) in kithara_dsp::routes::multiply_in_place::routes() {
+            group.bench_function(
+                BenchmarkId::new("multiply_in_place", format!("{name}_{size}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || samples.clone(),
+                        |out| kernel(std::hint::black_box(out), std::hint::black_box(&gains)),
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+        let mut outgoing = vec![0.0_f32; size];
+        let mut incoming = vec![0.0_f32; size];
+        for (name, kernel) in kithara_dsp::routes::fade_gains::routes() {
+            group.bench_function(
+                BenchmarkId::new("fade_gains", format!("{name}_{size}")),
+                |b| {
+                    b.iter(|| {
+                        kernel(
+                            FadeCurve::Linear,
+                            std::hint::black_box(&gains),
+                            std::hint::black_box(&mut outgoing),
+                            std::hint::black_box(&mut incoming),
+                        )
+                    });
+                },
+            );
+        }
+        let detector = kithara_dsp::filter::Fir::<17, 7, 1, 9>::new([[0.125; 17]; 7]);
+        let mut peaks = vec![0.0_f32; size];
+        for (name, kernel) in kithara_dsp::routes::fir_begin_block::routes() {
+            group.bench_function(
+                BenchmarkId::new("fir_begin_block", format!("{name}_{size}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || (detector.clone(), samples.clone()),
+                        |(d, raw)| kernel(d, &[raw.as_mut_slice()], 0.98),
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+        for (name, kernel) in kithara_dsp::routes::fir_process::routes() {
+            group.bench_function(
+                BenchmarkId::new("fir_process", format!("{name}_{size}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || detector.clone(),
+                        |d| {
+                            kernel(
+                                d,
+                                0,
+                                std::hint::black_box(&samples),
+                                std::hint::black_box(&samples),
+                                std::hint::black_box(&mut peaks),
+                            )
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
+        for (name, kernel) in kithara_dsp::routes::fir_magnitude::routes() {
+            group.bench_function(
+                BenchmarkId::new("fir_magnitude", format!("{name}_{size}")),
+                |b| {
+                    b.iter_batched_ref(
+                        || detector.clone(),
+                        |d| {
+                            kernel(
+                                d,
+                                0,
+                                std::hint::black_box(&samples),
+                                std::hint::black_box(&samples),
+                                std::hint::black_box(&mut peaks),
+                            )
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
+        }
     }
     group.finish();
 }
@@ -285,6 +452,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     render_products(c);
     detector(c);
     envelope(c);
+    routed_vector_fade(c);
 }
 
 struct VectorPrepared {

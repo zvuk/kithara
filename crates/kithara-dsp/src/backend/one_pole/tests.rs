@@ -1,13 +1,19 @@
 use fearless_simd::{Level, dispatch};
 use kithara_test_utils::kithara;
 
-use super::{kernel::low_pass_kernel, low_pass};
+use super::kernel::low_pass_kernel;
+
+type LowPass = fn(f32, &mut [f32], &mut [&mut [f32]]) -> usize;
 
 fn parity<const CHANNELS: usize>() {
-    let mut native_state = [0.0; CHANNELS];
-    let mut fallback_state = native_state;
+    let fallback: LowPass = |coefficient, state, planes| dispatch!(Level::fallback(), simd => low_pass_kernel(simd, coefficient, state, planes));
+    let forms: Vec<(&str, LowPass)> = crate::backend::route::table::one_pole_low_pass::routes()
+        .chain([("fallback", fallback)])
+        .collect();
+    let mut reference_state = [0.0; CHANNELS];
+    let mut states = vec![reference_state; forms.len()];
     for frames in [0, 1, 2, 3, 4, 5, 7, 15, 255, 256, 257, 600] {
-        let mut native: [Vec<f32>; CHANNELS] = std::array::from_fn(|channel| {
+        let input: [Vec<f32>; CHANNELS] = std::array::from_fn(|channel| {
             [0.0, -0.0, 0.75, -0.25, 1e-30, 0.125]
                 .into_iter()
                 .cycle()
@@ -15,25 +21,25 @@ fn parity<const CHANNELS: usize>() {
                 .take(frames)
                 .collect()
         });
-        let mut fallback = native.clone();
-        let mut native_planes = native.each_mut().map(Vec::as_mut_slice);
-        let mut fallback_planes = fallback.each_mut().map(Vec::as_mut_slice);
+        let mut expected = input.clone();
+        let mut expected_planes = expected.each_mut().map(Vec::as_mut_slice);
         assert_eq!(
-            low_pass(0.875, &mut native_state, &mut native_planes),
+            fallback(0.875, &mut reference_state, &mut expected_planes),
             frames
         );
-        assert_eq!(
-            dispatch!(Level::fallback(), simd => low_pass_kernel(simd,
-            0.875, &mut fallback_state, &mut fallback_planes)),
-            frames
-        );
-        for (native, fallback) in native.iter().flatten().zip(fallback.iter().flatten()) {
-            assert_eq!(native.to_bits(), fallback.to_bits());
+        for ((name, run), state) in forms.iter().zip(&mut states) {
+            let mut actual = input.clone();
+            let mut planes = actual.each_mut().map(Vec::as_mut_slice);
+            assert_eq!(run(0.875, state, &mut planes), frames, "{name}");
+            for (actual, expected) in actual.iter().flatten().zip(expected.iter().flatten()) {
+                assert_eq!(actual.to_bits(), expected.to_bits(), "{name}");
+            }
+            assert_eq!(
+                state.map(f32::to_bits),
+                reference_state.map(f32::to_bits),
+                "{name}"
+            );
         }
-        assert_eq!(
-            native_state.map(f32::to_bits),
-            fallback_state.map(f32::to_bits)
-        );
     }
 }
 

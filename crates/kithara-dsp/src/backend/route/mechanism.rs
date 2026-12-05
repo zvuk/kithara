@@ -6,6 +6,26 @@ pub(crate) enum Route {
 }
 
 impl Route {
+    pub(super) const fn for_target(apple: Self, x86: Self, other: Self) -> Self {
+        if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+            apple
+        } else if cfg!(target_arch = "x86_64") {
+            x86
+        } else {
+            other
+        }
+    }
+
+    pub(super) const fn for_apple_os(apple: Self, x86: Self, other: Self) -> Self {
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
+            apple
+        } else if cfg!(target_arch = "x86_64") {
+            x86
+        } else {
+            other
+        }
+    }
+
     pub(super) const fn select<F: Copy>(self, mut forms: &[(Self, Option<F>)]) -> Option<F> {
         while let Some((&(route, form), remaining)) = forms.split_first() {
             if matches!(
@@ -19,6 +39,19 @@ impl Route {
             forms = remaining;
         }
         None
+    }
+
+    pub(super) const fn form_available(
+        self,
+        has_platform: bool,
+        has_simd: bool,
+        has_scalar: bool,
+    ) -> bool {
+        match self {
+            Self::Platform => has_platform && cfg!(any(target_os = "macos", target_os = "ios")),
+            Self::Simd => has_simd,
+            Self::Scalar => has_scalar,
+        }
     }
 
     #[cfg(any(test, feature = "routes"))]
@@ -35,6 +68,17 @@ macro_rules! route {
     ($($name:ident)::+ => ($($argument:expr),* $(,)?)) => {
         $($name)::+::invoke($($argument),*)
     };
+}
+
+macro_rules! dispatch_simd {
+    ($kernel:path $(, $argument:expr)* $(,)?) => {{
+        let level = fearless_simd::Level::new();
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        if let Some(neon) = level.as_neon() {
+            return $kernel(neon $(, $argument)*);
+        }
+        fearless_simd::dispatch!(level, simd => $kernel(simd $(, $argument)*))
+    }};
 }
 
 macro_rules! routes {
@@ -57,10 +101,10 @@ macro_rules! routes {
         }
     };
     (@public $($name:ident($($argument:ident: $ty:ty),* $(,)?) -> $result:ty {
-        simd: $simd:path;
+        $(simd: $simd:path;)?
         $(scalar: $scalar:path;)?
         $(platform: $platform:path;)?
-        entry: $entry:path;
+        entry: $entry:expr;
         targets: [$apple:ident, $x86:ident, $other:ident];
     })+) => {$(
         #[doc = concat!("Execution forms for `", stringify!($name), "`.")]
@@ -88,40 +132,30 @@ macro_rules! routes {
         pub(crate) mod $name {
             use $crate::backend::route::Route;
 
-            const ROUTE: Route = if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
-                Route::$apple
-            } else if cfg!(target_arch = "x86_64") {
-                Route::$x86
-            } else {
-                Route::$other
-            };
+            const ROUTE: Route = Route::for_target(Route::$apple, Route::$x86, Route::$other);
 
             // Unavailable selected cells fail const evaluation, before audio processing (== mono).
             const CHECK: () = {
-                let available = $crate::backend::route::mechanism::routes!(@check_form $($platform)?);
+                let available = $crate::backend::route::mechanism::routes!(
+                    @check_form ($($platform)?) ; (simd) ; (scalar)
+                );
                 assert!(available, "selected kernel form is unavailable on this target");
             };
 
             #[inline(always)]
             pub(crate) fn invoke<$($generic)+>($($argument: $ty),*) -> $result {
                 let () = CHECK;
-                $crate::backend::route::mechanism::routes!(@dispatch_form ($($argument: $ty),*) ; $simd ; $scalar ; $($platform)?)
+                $crate::backend::route::mechanism::routes!(
+                    @dispatch_form ($($argument: $ty),*) ; $simd ; $scalar ; $($platform)?
+                )
             }
         }
     };
-    (@check_form $platform:path) => {{
-        if let Route::Platform = ROUTE {
-            cfg!(any(target_os = "macos", target_os = "ios"))
-        } else {
-            true
-        }
-    }};
-    (@check_form) => {{
-        if let Route::Platform = ROUTE {
-            false
-        } else {
-            true
-        }
+    (@check_form ($($platform:path)?) ; ($($simd:ident)?) ; ($($scalar:tt)?)) => {{
+        let has_platform = false $(|| { let _ = stringify!($platform); true })?;
+        let has_simd = false $(|| { let _ = stringify!($simd); true })?;
+        let has_scalar = false $(|| { let _ = stringify!($scalar); true })?;
+        ROUTE.form_available(has_platform, has_simd, has_scalar)
     }};
     (@dispatch_form ($($argument:ident: $ty:ty),*) ; $simd:path ; $scalar:path ; $platform:path) => {{
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -141,12 +175,11 @@ macro_rules! routes {
             $scalar($($argument),*)
         }
     }};
-
     ($($name:ident($($argument:ident: $ty:ty),* $(,)?) -> $result:ty {
-        simd: $simd:path;
+        $(simd: $simd:path;)?
         $(scalar: $scalar:path;)?
         $(platform: $platform:path;)?
-        entry: $entry:path;
+        entry: $entry:expr;
         targets: [$apple:ident, $x86:ident, $other:ident];
     })+) => {$(
         #[doc = concat!("Execution forms for `", stringify!($name), "`.")]
@@ -155,16 +188,16 @@ macro_rules! routes {
 
             pub(crate) type Kernel = fn($($ty),*) -> $result;
 
-            #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-            const ROUTE: Route = Route::$apple;
-            #[cfg(target_arch = "x86_64")]
-            const ROUTE: Route = Route::$x86;
-            #[cfg(not(any(all(target_vendor = "apple", target_arch = "aarch64"), target_arch = "x86_64")))]
-            const ROUTE: Route = Route::$other;
+            const ROUTE: Route = Route::for_target(Route::$apple, Route::$x86, Route::$other);
 
             const FORMS: &[(Route, Option<Kernel>)] = &[
                 (Route::Platform, $crate::backend::route::mechanism::routes!(@platform $($platform)?)),
-                (Route::Simd, Some(simd)),
+                (
+                    Route::Simd,
+                    $crate::backend::route::mechanism::routes!(
+                        @simd_form ($($argument: $ty),*) -> $result ; $($simd)?
+                    ),
+                ),
                 (Route::Scalar, $crate::backend::route::mechanism::routes!(@optional $($scalar)?)),
             ];
             // Invalid cells fail const evaluation, before audio processing.
@@ -175,28 +208,32 @@ macro_rules! routes {
                 SELECTED($($argument),*)
             }
 
-            #[inline(always)]
-            fn simd($($argument: $ty),*) -> $result {
-                fearless_simd::dispatch!(fearless_simd::Level::new(), simd => $simd(simd, $($argument),*))
-            }
-
-            #[cfg(any(test, feature = "routes"))]
-            pub(crate) fn routes() -> impl Iterator<Item = (&'static str, Kernel)> {
-                FORMS.iter().filter_map(|&(route, form)| form.map(|kernel| (route.name(), kernel)))
-                    .chain([("entry", $entry as Kernel)])
+            $crate::backend::route::dispatch::if_routes! {
+                pub(crate) fn routes() -> impl Iterator<Item = (&'static str, Kernel)> {
+                    FORMS
+                        .iter()
+                        .filter_map(|&(route, form)| form.map(|kernel| (route.name(), kernel)))
+                        .chain([("entry", ($entry) as Kernel)])
+                }
             }
         }
     )+};
+    (@simd_form ($($argument:ident: $ty:ty),*) -> $result:ty ; $simd:path) => {{
+        #[inline(always)]
+        fn simd($($argument: $ty),*) -> $result {
+            $crate::backend::route::mechanism::dispatch_simd!($simd $(, $argument)*)
+        }
+        Some(simd)
+    }};
+    (@simd_form ($($argument:ident: $ty:ty),*) -> $result:ty ;) => { None };
     (@optional $form:path) => { Some($form) };
     (@optional) => { None };
-    (@platform $form:path) => {{
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { Some($form) }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        { None }
-    }};
+    (@platform $form:path) => {
+        $crate::backend::route::dispatch::if_apple_expr!(Some($form), None)
+    };
     (@platform) => { None };
 }
 
+pub(crate) use dispatch_simd;
 pub(crate) use route;
 pub(super) use routes;

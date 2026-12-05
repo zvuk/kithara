@@ -16,6 +16,8 @@ pub use autocorrelation::Autocorrelation;
 #[cfg(feature = "spectrum")]
 pub use bins::prediction_difference;
 pub use error::SpectrumError;
+#[cfg(all(feature = "spectrum", any(test, feature = "routes")))]
+pub(crate) use fft::hann;
 #[cfg(feature = "spectrum")]
 pub use fft::{Fft, Spectrum};
 pub use len::FftLen;

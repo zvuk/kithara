@@ -1,17 +1,20 @@
 use std::ops::{Add, Div, Mul, Sub};
 
-use fearless_simd::{Level, dispatch, prelude::*};
+use fearless_simd::prelude::*;
 
-use super::simd::{blocks, store, vector};
+use super::{
+    route::{route, table},
+    simd::{blocks, store, vector},
+};
 
 /// `|X − X̂|` summed over the common prefix with
 /// `X̂ = X₁²·conj(X₂) / (|X₁|·|X₂|)`, then the bins shift into the history.
 pub(crate) fn prediction_difference(bins: [&[f32]; 2], history: [&mut [f32]; 4]) -> f32 {
-    dispatch!(Level::new(), simd => prediction_kernel(simd, bins, history))
+    route!(table::prediction_difference => (bins, history))
 }
 
 #[inline(always)]
-fn prediction_kernel<S: Simd>(
+pub(in crate::backend) fn prediction_kernel<S: Simd>(
     simd: S,
     [re, im]: [&[f32]; 2],
     [previous_re, previous_im, earlier_re, earlier_im]: [&mut [f32]; 4],

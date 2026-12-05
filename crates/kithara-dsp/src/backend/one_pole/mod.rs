@@ -1,5 +1,5 @@
 mod api;
-mod kernel;
+pub(in crate::backend) mod kernel;
 #[cfg(test)]
 mod tests;
 

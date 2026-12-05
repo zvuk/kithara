@@ -14,6 +14,8 @@ pub use error::FilterError;
 pub use one_pole::OnePoleLowPass;
 pub(crate) use svf::coefficients;
 
+#[cfg(any(test, feature = "routes"))]
+pub(crate) use self::biquad::in_f32;
 pub use self::{
     biquad::Biquad,
     svf::{Response, SVF_CHUNK_FRAMES, StateVariableFilter, SvfDesign, decay_frames},
