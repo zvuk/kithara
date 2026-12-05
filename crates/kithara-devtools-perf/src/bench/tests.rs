@@ -1223,7 +1223,7 @@ fn main() {
 }
 "#;
 
-fn qualification_fixture(ids: &str) -> (TempDir, Ctx) {
+pub(in super::super) fn qualification_fixture(ids: &str) -> (TempDir, Ctx) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repository");
     fs::create_dir_all(root.join("benches")).unwrap();
@@ -1344,7 +1344,7 @@ fn qualify_requires_declaration_child() {
     assert!(!ctx.root.join("bench-results.txt").exists());
 }
 
-fn qualification_declaration() -> Value {
+pub(in super::super) fn qualification_declaration() -> Value {
     json!({
         "format_version": 1,
         "system": {

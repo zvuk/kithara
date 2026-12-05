@@ -112,6 +112,16 @@ fn build_arm<'a>(
         "qualification arm {name:?} must select exactly one bench target"
     );
     let target = selected.remove(0);
+    ensure!(
+        arm.features()?
+            == target
+                .features
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        "qualification arm {name:?} target {} must declare its manifest-required features",
+        arm.target
+    );
     let binary = build(
         &sources.head,
         &target,

@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use serde_json::{Value, json};
@@ -9,7 +10,14 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    bench::{command::sha256, result::AllocatorPolicy},
+    bench::{
+        command::{
+            sha256,
+            tests::{qualification_declaration, qualification_fixture},
+        },
+        result::AllocatorPolicy,
+        source::select,
+    },
     evidence,
 };
 
@@ -135,6 +143,52 @@ fn a_frozen_declaration_binds_both_arms_to_one_case_contract() {
     assert_eq!(parsed.system.policy, AllocatorPolicy::System);
     assert_eq!(parsed.candidate.policy, AllocatorPolicy::Mimalloc);
     assert_eq!(parsed.case_ids(), BTreeSet::from([IDENTITY.to_owned()]));
+}
+
+#[test]
+fn omitted_manifest_features_are_rejected_before_building() {
+    let mut declaration = qualification_declaration();
+    declaration["system"]["target"] = json!("fixture-bench:kernel");
+    declaration["candidate"]["target"] = json!("fixture-bench:alt");
+    Declaration::parse(&declaration.to_string()).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(crate::testing::child_test_args(
+            module_path!(),
+            "omitted_manifest_features_child",
+        ))
+        .env("BENCH_QUALIFICATION", declaration.to_string())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "invoked by the omitted-feature parent"]
+fn omitted_manifest_features_child() {
+    let (_temp, ctx) = qualification_fixture(IDENTITY);
+    let targets = select(ctx.metadata().unwrap(), "fixture-bench:kernel").unwrap();
+    assert_eq!(targets[0].features, ["portable", "spectrum"]);
+    let error = super::run(&ctx).unwrap_err();
+    let results = fs::read_dir(ctx.root.join("bench-results"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = fs::read_to_string(results.join("run.log")).unwrap();
+    assert!(!log.contains("\"--no-run\""), "{log}");
+    assert!(!results.join("pair-001").exists());
+    assert!(
+        error
+            .to_string()
+            .contains("must declare its manifest-required features"),
+        "{error:#}"
+    );
 }
 
 #[test]
