@@ -14,9 +14,9 @@ use kithara::{
         tokio::sync::broadcast::{self, error::TryRecvError},
     },
     play::{
-        CrossfadeSettings, DeckMixSettings, DeckMixSettingsChange, DeckMixerConfig, HostedDeck,
-        PlayWorker, PlayWorkerConfig, PlayerEvent, PlayerFactory, Resource, ResourcePrep,
-        TrackFactory, TrackSettings,
+        CrossfadeSettings, DeckEffect, DeckMixSettings, DeckMixSettingsChange, DeckMixerConfig,
+        HostedDeck, PlayWorker, PlayWorkerConfig, PlayerEvent, PlayerFactory, Resource,
+        ResourcePrep, TrackFactory, TrackSettings,
     },
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     warp::WarpConfig,
@@ -53,7 +53,7 @@ pub struct OfflinePlayer<F: TrackFactory = PlayerFactory> {
 }
 
 /// Product player settings a test varies.
-#[derive(Clone, bon::Builder)]
+#[derive(bon::Builder)]
 pub struct OfflinePlayerOptions {
     #[builder(default = CrossfadeSettings::default().duration)]
     crossfade_duration: f32,
@@ -65,10 +65,9 @@ pub struct OfflinePlayerOptions {
     gapless_mode: GaplessMode,
     #[builder(default)]
     mix: DeckMixSettings,
-    /// FX units the deck is built with; the mixer default when unset.
-    fx_units: Option<usize>,
-    /// Effect parameters each FX unit has program room for; the mixer default when unset.
-    fx_parameters: Option<usize>,
+    /// The deck's prepared effects, one per FX unit in unit order.
+    #[builder(default)]
+    fx: Vec<Box<dyn DeckEffect>>,
     /// Await producer PCM during offline preparation, before graph processing.
     /// PCM suites opt in so decoder underruns cannot appear as rendered silence.
     /// Decoder stalls still fail the existing no-progress watchdog.
@@ -169,21 +168,8 @@ where
             QueueConfig::with_factory(factory)
                 .prep(prep.clone())
                 .track(track)
-                .mixer(
-                    DeckMixerConfig::builder()
-                        .mix(options.mix)
-                        .fx_units(
-                            options
-                                .fx_units
-                                .unwrap_or_else(|| DeckMixerConfig::default().fx_units()),
-                        )
-                        .fx_parameters(
-                            options
-                                .fx_parameters
-                                .unwrap_or_else(|| DeckMixerConfig::default().fx_parameters()),
-                        )
-                        .build(),
-                )
+                .mixer(DeckMixerConfig::builder().mix(options.mix).build())
+                .fx(options.fx)
                 .settings(settings)
                 .store(memory_asset_store())
                 .maybe_downloader(options.downloader)

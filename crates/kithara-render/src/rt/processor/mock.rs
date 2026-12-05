@@ -5,6 +5,7 @@ use kithara_command::{
     Batch, ChannelConfig, LevelInbox, Outcome, Port, ScopeId, ScopedConfig, ScopedInbox,
     ScopedReceipt, ScopedSender, Seq, When, scoped_channel,
 };
+use kithara_effects::DeckEffect;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioSpec, SegmentId, SessionFrame};
 use kithara_test_utils::{
@@ -99,7 +100,7 @@ pub fn mixer() -> (TestMixer, TestEnds) {
 
 #[must_use]
 pub fn mixer_with_config(config: DeckMixerConfig, capacity: usize) -> (TestMixer, TestEnds) {
-    mixer_with_shape(config, capacity, shape())
+    mixer_with_shape(config, Vec::new(), capacity, shape())
 }
 
 /// Creates a mixer and command ends with the supplied geometry.
@@ -109,6 +110,7 @@ pub fn mixer_with_config(config: DeckMixerConfig, capacity: usize) -> (TestMixer
 #[must_use]
 pub fn mixer_with_shape(
     config: DeckMixerConfig,
+    fx: Vec<Box<dyn DeckEffect>>,
     capacity: usize,
     shape: StreamShape,
 ) -> (TestMixer, TestEnds) {
@@ -123,7 +125,7 @@ pub fn mixer_with_shape(
             .build(),
     );
     let scope = ring.open(config.slots().get()).expect("deck scope");
-    let (deck, inputs) = MixerInputs::new(scope, config);
+    let (deck, inputs) = MixerInputs::new(scope, config, fx);
     let mixer = DeckMixer::new(inputs, shape, &pools()).expect("mixer pools");
     (
         TestMixer {

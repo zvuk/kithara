@@ -7,7 +7,7 @@ async fn mix_take(callback: usize) -> Vec<f32> {
     let start = harness.host().position();
     let first = frame(start + u64::try_from(FIRST).expect("offset fits u64"));
     let program = DeckProgram::new(
-        mix(0, layout(&harness, 0)),
+        mix(0),
         vec![
             ParameterKnot::new(
                 first,
@@ -49,9 +49,7 @@ async fn mix_take(callback: usize) -> Vec<f32> {
         }
     }
     let snapshot = harness.deck_snapshot();
-    let applied = snapshot
-        .parameter(mix(0, layout(&harness, 0)))
-        .expect("unit 0 dry/wet");
+    let applied = snapshot.parameter(mix(0)).expect("unit 0 dry/wet");
     assert_eq!(applied.value(), Some(1.0), "the last knot holds");
     assert!(applied.program().is_some());
     assert_eq!(harness.metrics().underruns(), 0);
@@ -73,89 +71,25 @@ async fn a_dry_wet_program_applies_on_its_frames_under_two_partitions() {
 }
 
 #[kithara::test(tokio, platform = all)]
-#[case::dry_wet(FxTarget::Mix)]
-#[case::parameter(FxTarget::Param(0))]
-async fn a_replaced_effect_returns_only_its_unit_program(#[case] target: FxTarget) {
-    let harness = match target {
-        FxTarget::Mix => prepared(64).await,
-        FxTarget::Param(_) => prepared_with(64, None, tone, FxMix::MAX).await,
-    };
-    let start = after(harness.deck_snapshot().at, 64);
-    let programs = vec![
-        long(DeckParameter::Crossfader, start, [1.0, 0.5]),
-        long(fx(0, layout(&harness, 0), target), start, [0.0, 1.0]),
-        long(fx(1, layout(&harness, 1), target), start, [0.0, 1.0]),
-    ];
-    harness
-        .with_queue(move |queue| queue.deck_programs(programs))
-        .await
-        .expect("the deck takes three programs");
-    let _ = render(&harness, 1024, 64).await;
-    let replaced = layout(&harness, 0);
-    let swap = vec![DeckFxChange::Install {
-        unit: 0,
-        effect: Box::new(Curve(halve)),
-    }];
-    harness
-        .with_queue(move |queue| queue.fx(When::Next, swap))
-        .await
-        .expect("the deck takes the new effect");
-    let _ = render(&harness, 256, 64).await;
-    let snapshot = harness.deck_snapshot();
-    let unit = |unit: usize| {
-        snapshot
-            .parameter(fx(
-                unit,
-                snapshot.fx[unit].layout.expect("current unit"),
-                target,
-            ))
-            .expect("current parameter metadata")
-    };
-    assert_ne!(snapshot.fx[0].layout, Some(replaced), "unit 0 advanced");
-    assert_eq!(
-        unit(0).program(),
-        None,
-        "the replaced unit's program stopped"
-    );
-    assert!(unit(1).program().is_some(), "the other unit's program runs");
-    let crossfader = snapshot
-        .parameter(DeckParameter::Crossfader)
-        .expect("crossfader");
-    assert!(
-        crossfader.program().is_some(),
-        "the crossfader program runs"
-    );
-    let stale = long(fx(0, replaced, target), after(snapshot.at, 64), [0.0, 1.0]);
-    assert!(
-        matches!(
-            harness
-                .with_queue(move |queue| queue.deck_programs(vec![stale]))
-                .await,
-            Err(QueueError::Play(PlayError::NotReady))
-        ),
-        "a program naming the replaced effect is refused"
-    );
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
-}
-
-#[kithara::test(tokio, platform = all)]
-async fn a_dry_wet_program_on_an_empty_unit_refuses_its_whole_batch() {
+async fn a_dry_wet_program_on_a_missing_unit_refuses_its_whole_batch() {
     let harness = prepared(64).await;
-    harness
-        .with_queue(|queue| queue.fx(When::Next, vec![DeckFxChange::Clear { unit: 1 }]))
-        .await
-        .expect("the deck empties unit 1");
-    let _ = render(&harness, 64, 64).await;
     let start = after(harness.deck_snapshot().at, 64);
     let programs = vec![
         long(DeckParameter::Trim, start, [1.0, 0.5]),
-        long(mix(1, layout(&harness, 1)), start, [0.0, 1.0]),
+        long(mix(2), start, [0.0, 1.0]),
     ];
-    harness
+    let sent = harness
         .with_queue(move |queue| queue.deck_programs(programs))
-        .await
-        .expect("the batch reaches the deck");
+        .await;
+    assert!(
+        matches!(
+            sent,
+            Err(QueueError::Play(PlayError::Deck(
+                DeckRefusal::ParameterUnavailable { parameter }
+            ))) if parameter == mix(2)
+        ),
+        "the deck has no unit 2 to program: {sent:?}"
+    );
     let take = render(&harness, 1024, 64).await;
     assert!(
         take.iter()
@@ -166,7 +100,6 @@ async fn a_dry_wet_program_on_an_empty_unit_refuses_its_whole_batch() {
     let trim = snapshot.parameter(DeckParameter::Trim).expect("trim");
     assert_eq!(trim.program(), None);
     assert_eq!(trim.value(), Some(1.0));
-    assert_eq!(snapshot.fx[1].mix.program(), None);
     assert_eq!(harness.metrics().underruns(), 0);
     harness.close().await;
 }
@@ -175,14 +108,13 @@ async fn a_dry_wet_program_on_an_empty_unit_refuses_its_whole_batch() {
 /// 0.5 and its logarithmic one from 1 to 2 over the same frames, called back
 /// `callback` frames at a time. The product stays under the session limiter.
 async fn parameter_take(callback: usize) -> Vec<f32> {
-    let harness = prepared_with(callback, None, tone, FxMix::MAX).await;
-    let layout = layout(&harness, 0);
+    let harness = prepared_with(callback, tone, FxMix::MAX).await;
     let start = harness.host().position();
     let first = frame(start + u64::try_from(FIRST).expect("offset fits u64"));
     let last = after(first, i64::try_from(SEGMENT).expect("segment fits i64"));
     let moving = |index: usize, to: f64| {
         DeckProgram::new(
-            fx(0, layout, FxTarget::Param(index)),
+            fx(0, FxTarget::Param(index)),
             vec![
                 ParameterKnot::new(first, 1.0, CurveShape::LINEAR).expect("first knot"),
                 ParameterKnot::new(last, to, CurveShape::HOLD).expect("last knot"),
@@ -215,7 +147,7 @@ async fn parameter_take(callback: usize) -> Vec<f32> {
     let snapshot = harness.deck_snapshot();
     for (index, value) in [(0, 0.5), (1, 2.0)] {
         let applied = snapshot
-            .parameter(fx(0, layout, FxTarget::Param(index)))
+            .parameter(fx(0, FxTarget::Param(index)))
             .expect("the unit's effect parameter");
         assert!(
             (applied.value().expect("delivered parameter value") - value).abs() <= 1e-9,
@@ -242,63 +174,20 @@ async fn effect_parameter_programs_apply_on_their_frames_under_two_partitions() 
 }
 
 #[kithara::test(tokio, platform = all)]
-#[case::first_install(false)]
-#[case::replacement(true)]
-async fn an_effect_parameter_program_delivers_zero_as_its_first_value(#[case] replacement: bool) {
-    let harness = prepared_with(64, None, tone, FxMix::MAX).await;
-    if replacement {
-        harness
-            .with_queue(|queue| {
-                queue.fx(
-                    When::Next,
-                    vec![DeckFxChange::Param {
-                        unit: 0,
-                        change: FxParamChange {
-                            index: 0,
-                            value: 0.0,
-                        },
-                    }],
-                )
-            })
-            .await
-            .expect("the old effect receives zero");
-        assert!(
-            render(&harness, 64, 64)
-                .await
-                .iter()
-                .all(|sample| *sample == 0.0)
-        );
-        harness
-            .with_queue(|queue| {
-                queue.fx(
-                    When::Next,
-                    vec![DeckFxChange::Install {
-                        unit: 0,
-                        effect: tone(),
-                    }],
-                )
-            })
-            .await
-            .expect("the replacement has its own prepared state");
-        assert!(
-            render(&harness, 64, 64)
-                .await
-                .iter()
-                .all(|sample| *sample == INPUT)
-        );
-    }
-    let parameter = fx(0, layout(&harness, 0), FxTarget::Param(0));
+async fn an_effect_parameter_program_delivers_zero_as_its_first_value() {
+    let harness = prepared_with(64, tone, FxMix::MAX).await;
+    let parameter = fx(0, FxTarget::Param(0));
     let unknown = harness
         .deck_snapshot()
         .parameter(parameter)
         .expect("parameter metadata");
     assert_eq!(unknown.value(), None);
     assert_eq!(unknown.program(), None);
-    assert!(unknown.authority().is_some());
+    assert_eq!(unknown.authority(), None, "no change has claimed it yet");
     assert_eq!(
         harness
             .deck_snapshot()
-            .parameter(fx(0, layout(&harness, 0), FxTarget::Param(1)))
+            .parameter(fx(0, FxTarget::Param(1)))
             .expect("positive native domain")
             .value(),
         None
@@ -327,20 +216,6 @@ async fn an_effect_parameter_program_delivers_zero_as_its_first_value(#[case] re
         .expect("delivered metadata");
     assert_eq!(delivered.value(), Some(0.0));
     assert!(delivered.program().is_some());
-    harness
-        .with_queue(|queue| queue.fx(When::Next, vec![DeckFxChange::Clear { unit: 0 }]))
-        .await
-        .expect("clear the effect");
-    let _ = render(&harness, 64, 64).await;
-    let snapshot = harness.deck_snapshot();
-    assert_eq!(
-        snapshot.parameter(parameter),
-        None,
-        "the old layout is stale"
-    );
-    assert_eq!(snapshot.fx[0].params[0].value(), None);
-    assert_eq!(snapshot.fx[0].params[0].program(), None);
-    assert_ne!(snapshot.fx[0].params[0].authority(), delivered.authority());
     assert_eq!(harness.metrics().underruns(), 0);
     harness.close().await;
 }
@@ -349,8 +224,8 @@ async fn an_effect_parameter_program_delivers_zero_as_its_first_value(#[case] re
 #[case::manual(false)]
 #[case::held_program(true)]
 async fn effect_parameter_controls_survive_power_cycles(#[case] programmed: bool) {
-    let harness = prepared_with(64, None, tone, FxMix::MAX).await;
-    let parameter = fx(0, layout(&harness, 0), FxTarget::Param(0));
+    let harness = prepared_with(64, tone, FxMix::MAX).await;
+    let parameter = fx(0, FxTarget::Param(0));
     if programmed {
         let knot = ParameterKnot::new(harness.deck_snapshot().at, 0.25, CurveShape::HOLD)
             .expect("held native value");
@@ -412,34 +287,39 @@ async fn effect_parameter_controls_survive_power_cycles(#[case] programmed: bool
 }
 
 #[kithara::test(tokio, platform = all)]
-#[case::undeclared_index(false, FxTarget::Param(3), [1.0, 2.0])]
-#[case::out_of_range_knot(false, FxTarget::Param(0), [1.0, 3.0])]
-#[case::stepped_parameter(false, FxTarget::Param(2), [0.0, 3.0])]
-#[case::empty_unit(true, FxTarget::Param(0), [1.0, 2.0])]
+#[case::undeclared_index(0, FxTarget::Param(3), [1.0, 2.0], false)]
+#[case::out_of_range_knot(0, FxTarget::Param(0), [1.0, 3.0], true)]
+#[case::stepped_parameter(0, FxTarget::Param(2), [0.0, 3.0], true)]
+#[case::missing_unit(2, FxTarget::Param(0), [1.0, 2.0], false)]
 async fn an_effect_parameter_program_the_unit_cannot_take_refuses_its_whole_batch(
-    #[case] empty: bool,
+    #[case] unit: usize,
     #[case] target: FxTarget,
     #[case] knots: [f64; 2],
+    #[case] declared: bool,
 ) {
-    let harness = prepared_with(64, None, tone, FxMix::MAX).await;
-    if empty {
-        harness
-            .with_queue(|queue| queue.fx(When::Next, vec![DeckFxChange::Clear { unit: 1 }]))
-            .await
-            .expect("the deck empties unit 1");
-        let _ = render(&harness, 64, 64).await;
-    }
-    let unit = usize::from(empty);
+    let harness = prepared_with(64, tone, FxMix::MAX).await;
     let start = after(harness.deck_snapshot().at, 64);
-    let refused = fx(unit, layout(&harness, unit), target);
+    let refused = fx(unit, target);
     let programs = vec![
         long(DeckParameter::Trim, start, [1.0, 0.5]),
         long(refused, start, knots),
     ];
-    harness
+    let sent = harness
         .with_queue(move |queue| queue.deck_programs(programs))
-        .await
-        .expect("the batch reaches the deck");
+        .await;
+    if declared {
+        sent.expect("a declared parameter's batch reaches the deck");
+    } else {
+        assert!(
+            matches!(
+                sent,
+                Err(QueueError::Play(PlayError::Deck(
+                    DeckRefusal::ParameterUnavailable { parameter }
+                ))) if parameter == refused
+            ),
+            "a parameter the deck's effects do not declare is refused as unavailable: {sent:?}"
+        );
+    }
     let take = render(&harness, 1024, 64).await;
     assert!(
         take.iter()
@@ -457,14 +337,13 @@ async fn an_effect_parameter_program_the_unit_cannot_take_refuses_its_whole_batc
 
 #[kithara::test(tokio, platform = all)]
 async fn a_program_on_every_deck_and_effect_parameter_is_admitted_at_once() {
-    let harness = prepared_with(64, None, tone, FxMix::MAX).await;
+    let harness = prepared_with(64, tone, FxMix::MAX).await;
     let start = after(harness.deck_snapshot().at, 64);
     let eq = harness
         .deck_snapshot()
         .eq
         .layout()
         .expect("observed EQ layout");
-    let (first, second) = (layout(&harness, 0), layout(&harness, 1));
     let parameters = [
         (DeckParameter::Trim, [1.0, 0.5]),
         (DeckParameter::Volume, [1.0, 0.5]),
@@ -477,12 +356,12 @@ async fn a_program_on_every_deck_and_effect_parameter_is_admitted_at_once() {
             },
             [0.0, -3.0],
         ),
-        (mix(0, first), [1.0, 0.5]),
-        (mix(1, second), [0.0, 0.5]),
-        (fx(0, first, FxTarget::Param(0)), [1.0, 2.0]),
-        (fx(0, first, FxTarget::Param(1)), [1.0, 16.0]),
-        (fx(1, second, FxTarget::Param(0)), [1.0, 0.5]),
-        (fx(1, second, FxTarget::Param(1)), [16.0, 1.0]),
+        (mix(0), [1.0, 0.5]),
+        (mix(1), [0.0, 0.5]),
+        (fx(0, FxTarget::Param(0)), [1.0, 2.0]),
+        (fx(0, FxTarget::Param(1)), [1.0, 16.0]),
+        (fx(1, FxTarget::Param(0)), [1.0, 0.5]),
+        (fx(1, FxTarget::Param(1)), [16.0, 1.0]),
     ];
     let programs = parameters
         .iter()
@@ -503,49 +382,6 @@ async fn a_program_on_every_deck_and_effect_parameter_is_admitted_at_once() {
             "{parameter:?} runs its program"
         );
     }
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
-}
-
-#[kithara::test(tokio, platform = all)]
-async fn an_effect_over_the_capacity_is_refused_with_its_whole_batch() {
-    let harness = prepared_with(64, Some(2), halving, FxMix::MIN).await;
-    let wet = |unit| DeckFxChange::Mix {
-        unit,
-        value: FxMix::MAX,
-    };
-    harness
-        .with_queue(move |queue| {
-            queue.fx(
-                When::Next,
-                vec![
-                    wet(0),
-                    DeckFxChange::Install {
-                        unit: 1,
-                        effect: tone(),
-                    },
-                ],
-            )
-        })
-        .await
-        .expect("the batch reaches the deck");
-    let take = render(&harness, 4096, 64).await;
-    assert!(
-        take.iter()
-            .all(|sample| (sample - INPUT).abs() <= f32::EPSILON),
-        "no part of the refused batch sounds"
-    );
-    harness
-        .with_queue(move |queue| queue.fx(When::Next, vec![wet(0)]))
-        .await
-        .expect("the deck takes the batch without the oversized effect");
-    let take = render(&harness, 4096, 64).await;
-    assert!(
-        take[take.len() - 128..]
-            .iter()
-            .all(|sample| (sample - halve(INPUT)).abs() <= f32::EPSILON),
-        "the unit turns wet without it"
-    );
     assert_eq!(harness.metrics().underruns(), 0);
     harness.close().await;
 }

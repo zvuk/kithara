@@ -547,6 +547,7 @@ fn selected_second() -> (TestQueue, TrackId, TrackId) {
         factory: SnapshotFactory,
         downloader: None,
         mixer: DeckMixerConfig::default(),
+        fx: Vec::new(),
         settings: QueueSettings::default(),
         preload_lead: Duration::from_millis(3_500),
         track: TrackSettings::default(),

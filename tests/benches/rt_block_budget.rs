@@ -211,7 +211,7 @@ async fn processor(
     let scope = control
         .open(config.slots().get())
         .expect("bench deck scope");
-    let (deck, inputs) = MixerInputs::new(scope, config);
+    let (deck, inputs) = MixerInputs::new(scope, config, Vec::new());
     let pools = pools();
     let shape = StreamShape {
         sample_rate: non_zero(consts::SAMPLE_RATE, "sample rate"),

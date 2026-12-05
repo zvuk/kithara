@@ -28,12 +28,7 @@ impl DeckObservation {
     pub(super) fn new(config: DeckMixerConfig) -> Self {
         Self {
             mix: config.mix(),
-            mixer: DeckSnapshot::new(
-                config.slots(),
-                config.eq_bands(),
-                config.fx_units(),
-                config.fx_parameters(),
-            ),
+            mixer: DeckSnapshot::new(config.slots(), config.eq_bands()),
             suspended: false,
             meter_activation: None,
         }

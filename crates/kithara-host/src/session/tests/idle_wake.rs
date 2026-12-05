@@ -378,6 +378,9 @@ impl HostedDeck<TestPools> for ReceiptStagerDeck {
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
+        Vec::new()
+    }
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         if matches!(receipt, TrackReceipt::Deck { .. }) && !self.restaged {
@@ -479,6 +482,9 @@ impl HostedDeck<TestPools> for TrackDeck {
     }
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
+    }
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
+        Vec::new()
     }
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {

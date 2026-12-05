@@ -5,19 +5,16 @@ use kithara_dsp::param::SmoothedParam;
 use kithara_effects::{DeckEffect, FxParamChange, FxParamDescriptor};
 use num_traits::cast::AsPrimitive;
 
-use super::RenderPass;
-use crate::{
-    bridge::{DeckFxChange, DeckPart, Returned},
-    consts::FADE_CHUNK,
-    rt::command::DeckPrograms,
-};
+use super::{RenderPass, core::smoothed};
+use crate::{bridge::DeckFxChange, consts::FADE_CHUNK, rt::command::DeckPrograms};
 
-/// One FX unit: an optional effect, its dry/wet and its power.
+/// One FX unit: the effect it holds for the deck's lifetime, its dry/wet and
+/// its power.
 pub(super) struct FxUnit {
-    pub(super) effect: Option<Box<dyn DeckEffect>>,
+    pub(super) effect: Box<dyn DeckEffect>,
     pub(super) mix: SmoothedParam,
     pub(super) on: bool,
-    /// The value last delivered to each effect parameter the deck has room for.
+    /// The value last delivered to each parameter the effect declares.
     pub(super) delivered: Box<[Option<f64>]>,
 }
 
@@ -26,11 +23,21 @@ impl RenderPass {
         self.units.len()
     }
 
-    /// Whether `unit` holds an effect.
-    pub(crate) fn holds_fx(&self, unit: usize) -> bool {
-        self.units
-            .get(unit)
-            .is_some_and(|unit| unit.effect.is_some())
+    /// Build one unit for each of `fx`, in order, each effect tuned to
+    /// `sample_rate`, off and fully dry.
+    pub(crate) fn hold_fx(&mut self, fx: Vec<Box<dyn DeckEffect>>, sample_rate: NonZeroU32) {
+        self.units = fx
+            .into_iter()
+            .map(|mut effect| {
+                effect.update_sample_rate(sample_rate);
+                FxUnit {
+                    delivered: vec![None; effect.parameters().len()].into_boxed_slice(),
+                    effect,
+                    mix: smoothed(0.0, sample_rate),
+                    on: false,
+                }
+            })
+            .collect();
     }
 
     /// The dry/wet each unit applies, in unit order.
@@ -44,99 +51,49 @@ impl RenderPass {
     pub(crate) fn fx_param(&self, unit: usize, index: usize) -> Option<&FxParamDescriptor> {
         self.units
             .get(unit)
-            .and_then(|unit| unit.effect.as_deref())
-            .and_then(|effect| effect.parameters().get(index))
+            .and_then(|unit| unit.effect.parameters().get(index))
     }
 
-    /// The value each unit last delivered to each effect parameter, in unit
-    /// then parameter order.
-    pub(crate) fn fx_delivered(&self) -> impl Iterator<Item = Option<f64>> + '_ {
+    /// The value `unit` last delivered to effect parameter `index`.
+    pub(crate) fn fx_delivered(&self, unit: usize, index: usize) -> Option<f64> {
         self.units
-            .iter()
-            .flat_map(|unit| unit.delivered.iter().copied())
+            .get(unit)
+            .and_then(|unit| unit.delivered.get(index).copied().flatten())
     }
 
-    /// Check a parameter against the effect after preceding installs and clears.
-    pub(crate) fn accepts_fx(
-        &self,
-        unit: usize,
-        change: FxParamChange,
-        preceding: &[DeckPart],
-    ) -> bool {
-        let current = self.units.get(unit).and_then(|unit| unit.effect.as_deref());
-        preceding
-            .iter()
-            .rev()
-            .find_map(|part| match part {
-                DeckPart::Fx(DeckFxChange::Install {
-                    unit: target,
-                    effect,
-                }) if *target == unit => Some(Some(effect.as_ref())),
-                DeckPart::Fx(DeckFxChange::Clear { unit: target }) if *target == unit => Some(None),
-                _ => None,
-            })
-            .unwrap_or(current)
-            .and_then(|effect| effect.parameters().get(change.index))
+    /// Check a parameter against the effect `unit` holds.
+    pub(crate) fn accepts_fx(&self, unit: usize, change: FxParamChange) -> bool {
+        self.fx_param(unit, change.index)
             .is_some_and(|descriptor| descriptor.contains(change.value))
     }
 
-    /// Apply `change` to its unit, tuning an installed effect to the deck's
-    /// `sample_rate`, and answer what goes back in the receipt.
-    pub(crate) fn change_fx(
-        &mut self,
-        change: DeckFxChange,
-        sample_rate: NonZeroU32,
-    ) -> Option<DeckPart> {
+    /// Apply `change` to its unit.
+    pub(crate) fn change_fx(&mut self, change: &DeckFxChange) {
         let Some(unit) = self.units.get_mut(change.unit()) else {
-            return Some(DeckPart::Fx(change));
+            return;
         };
-        let taken = match change {
-            DeckFxChange::Install {
-                unit: index,
-                mut effect,
-            } => {
-                effect.update_sample_rate(sample_rate);
-                unit.delivered.fill(None);
-                (index, unit.effect.replace(effect))
-            }
-            DeckFxChange::Clear { unit: index } => {
-                unit.delivered.fill(None);
-                (index, unit.effect.take())
-            }
+        match *change {
             DeckFxChange::Power { on, .. } => {
-                if on
-                    && !unit.on
-                    && let Some(effect) = &mut unit.effect
-                {
-                    effect.reset();
+                if on && !unit.on {
+                    unit.effect.reset();
                 }
                 unit.on = on;
-                return Some(DeckPart::Fx(change));
             }
-            DeckFxChange::Mix { value, .. } => {
-                unit.mix.set_value(f32::from(value));
-                return Some(DeckPart::Fx(change));
-            }
+            DeckFxChange::Mix { value, .. } => unit.mix.set_value(f32::from(value)),
             DeckFxChange::Param { change: param, .. } => {
-                if let Some(effect) = &mut unit.effect {
-                    effect.set(param);
-                    if let Some(value) = unit.delivered.get_mut(param.index) {
-                        *value = Some(param.value);
-                    }
+                unit.effect.set(param);
+                if let Some(value) = unit.delivered.get_mut(param.index) {
+                    *value = Some(param.value);
                 }
-                return Some(DeckPart::Fx(change));
             }
-        };
-        let (unit, effect) = taken;
-        effect.map(|effect| DeckPart::Returned(Returned::Fx { unit, effect }))
+        }
     }
 }
 
 impl FxUnit {
-    /// On, holding an effect, and audible under its program or manual glide.
+    /// On and audible under its program or manual glide.
     pub(super) fn running(&self, programmed: Option<&[f64]>) -> bool {
         self.on
-            && self.effect.is_some()
             && programmed.map_or_else(
                 || !self.mix.has_settled_at(0.0),
                 |values| values.iter().any(|value| *value != 0.0),
@@ -146,9 +103,7 @@ impl FxUnit {
     /// Deliver to the effect each parameter value a program prepared for
     /// `frame` that differs from the last one delivered.
     fn deliver(&mut self, rows: &DeckPrograms, unit: usize, frame: usize, frames: usize) {
-        let Some(effect) = self.effect.as_mut() else {
-            return;
-        };
+        let effect = &mut self.effect;
         for (index, last) in self.delivered.iter_mut().enumerate() {
             if let Some(&value) = rows
                 .param_values(unit, index, frames)
@@ -189,10 +144,9 @@ impl FxUnit {
                 .any(|pair| (pair[0] == 0.0) != (pair[1] == 0.0))
         });
         let Some(rows) = programs.filter(|rows| {
-            self.effect.is_some()
-                && (changes_audibility
-                    || (0..self.delivered.len())
-                        .any(|index| rows.param_values(unit, index, frames).is_some()))
+            changes_audibility
+                || (0..self.delivered.len())
+                    .any(|index| rows.param_values(unit, index, frames).is_some())
         }) else {
             self.process(left, right, wet, mix);
             return;
@@ -238,8 +192,8 @@ impl FxUnit {
     /// signal in. A program's dry/wet applies on each frame as prepared.
     /// While the manual dry/wet ramps, the effect runs up to the frame the
     /// ramp settles on, whatever block holds it; settled fully dry, the unit
-    /// neither runs its effect nor touches the frames. Off or empty, the unit
-    /// is not heard, so its dry/wet takes its target at once.
+    /// neither runs its effect nor touches the frames. Off, the unit is not
+    /// heard, so its dry/wet takes its target at once.
     pub(super) fn process(
         &mut self,
         left: &mut [f32],
@@ -247,12 +201,12 @@ impl FxUnit {
         wet: &mut [SampleBuffer; 2],
         programmed: Option<&[f64]>,
     ) {
-        let on = self.on;
-        let Some(effect) = self.effect.as_mut().filter(|_| on) else {
+        if !self.on {
             self.mix.reset_to_target();
             self.hold(programmed);
             return;
-        };
+        }
+        let effect = &mut self.effect;
         if let Some(values) = programmed {
             if values.iter().all(|value| *value == 0.0) {
                 self.hold(programmed);
