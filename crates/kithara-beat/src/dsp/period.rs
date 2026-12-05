@@ -224,7 +224,7 @@ mod tests {
     /// at the closest) is not. A trailing estimate whose window is mostly
     /// past the audio wobbles wider, and one that has run out of clicks
     /// reports no period at all, which is not a tempo reading.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_click_track_yields_its_own_tempo(
         clicks_120_20s: Vec<f32>,
         clicks_90_20s: Vec<f32>,
@@ -260,7 +260,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn half_and_double_tempo_are_distinguished(clicks_75_20s: Vec<f32>, clicks_150_20s: Vec<f32>) {
         let slow = track_bpm(&clicks_75_20s);
         let fast = track_bpm(&clicks_150_20s);
@@ -277,7 +277,7 @@ mod tests {
     /// The decoder sizes its state space from the longest period it is given
     /// and allocates against it, so a period from outside the searched range
     /// is not a wrong answer but an unbounded allocation.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn every_period_stays_inside_the_searched_range(clicks_120_20s: Vec<f32>) {
         let pools = pools();
         let curve = Novelty::new(pools.clone())
@@ -326,7 +326,7 @@ mod tests {
         (before, after)
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_narrow_drift_holds_the_tempo_a_wide_one_follows_the_change(clicks_change_40s: Vec<f32>) {
         let seam = 20.0;
         let held = 60.0 / (100.0 * frames::frame_seconds());
@@ -371,7 +371,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn silence_has_no_period_to_report(click_silence_half: Vec<f32>) {
         let pools = pools();
         let curve = Novelty::new(pools.clone())

@@ -232,7 +232,7 @@ fn failed_and_cancelled_passes_have_no_binary_record() {
     }
 }
 
-#[kithara::test(tokio, native, flash(false))]
+#[kithara::test(tokio, native)]
 async fn silence_has_a_null_key_and_the_key_fingerprint() {
     let path = assets::signal_wav_silence_1s().path().expect("fixture");
     let args = Args::try_parse_from([

@@ -173,7 +173,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn identical_sequences_score_one() {
         let seq = vec![0.3, 0.54, 0.84, 1.12];
         let s = f_measure(&seq, &seq, 0.070);
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(s.max_matched_diff, 0.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn within_window_still_matches() {
         let reference = vec![1.0, 2.0, 3.0];
         let estimated = vec![1.05, 1.96, 3.02];
@@ -191,7 +191,7 @@ mod tests {
         assert!(s.max_matched_diff <= 0.05 + 1e-9);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::beat_outside_window(&[1.0, 2.0, 3.0], &[1.0, 2.0, 3.2])]
     #[case::extra_estimate(&[1.0, 2.0], &[1.0, 2.0, 5.0])]
     fn an_unmatched_beat_lowers_f(#[case] reference: &[f32], #[case] estimated: &[f32]) {
@@ -200,7 +200,7 @@ mod tests {
         assert!(s.f_measure < 1.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn empty_sequences() {
         let s = f_measure(&[], &[], 0.070);
         assert_eq!(s.f_measure, 0.0);

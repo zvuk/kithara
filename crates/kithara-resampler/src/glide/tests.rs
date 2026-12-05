@@ -102,7 +102,7 @@ fn glide_rate(frame: u32, from: f64, to: f64, frames: u32) -> f64 {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn backend_reports_glide_capabilities() {
     let capabilities = GlideBackend::new().capabilities();
 
@@ -113,14 +113,14 @@ fn backend_reports_glide_capabilities() {
     assert!(capabilities.contains(ResamplerCapabilities::STANDALONE));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn fixed_ratio_output_contract_uses_glide_ratio() {
     let resampler = build_glide(44_100, 48_000);
 
     assert_eq!(resampler.output_frames_for_input(4_410), 4_800);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn unity_fast_path_copies_input(glide_unity: Vec<f32>) {
     let mut resampler = build_glide(44_100, 44_100);
     let input = glide_unity;
@@ -134,7 +134,7 @@ fn unity_fast_path_copies_input(glide_unity: Vec<f32>) {
     assert_eq!(output.as_slice(), input);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn quadratic_interpolates_between_input_frames(glide_quadratic: Vec<f32>) {
     let mut resampler = build_glide(44_100, 88_200);
     let input = glide_quadratic;
@@ -150,7 +150,7 @@ fn quadratic_interpolates_between_input_frames(glide_quadratic: Vec<f32>) {
     }));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn glide_ratio_reaches_target_without_discontinuity(glide_transition: Vec<f32>) {
     let mode = ResamplerMode::VariableRatio {
         sample_rate: rate(48_000),
@@ -183,7 +183,7 @@ fn glide_ratio_reaches_target_without_discontinuity(glide_transition: Vec<f32>) 
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn factory_output_exposes_glide_control_surface() {
     let mode = ResamplerMode::VariableRatio {
         sample_rate: rate(48_000),
@@ -208,7 +208,7 @@ fn factory_output_exposes_glide_control_surface() {
         .unwrap_or_else(|err| panic!("glide glide should be accepted: {err}"));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn linear_mode_can_be_selected_by_config() {
     let backend = GlideBackend::with_config(
         GlideConfig::builder()
@@ -224,7 +224,7 @@ fn linear_mode_can_be_selected_by_config() {
         .unwrap_or_else(|err| panic!("linear glide resampler should build: {err}"));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn anti_alias_smooths_fast_glide(glide_alias: Vec<f32>) {
     let input = glide_alias;
     let mut plain = GlideResampler::new(
@@ -261,7 +261,7 @@ fn anti_alias_smooths_fast_glide(glide_alias: Vec<f32>) {
     assert!(filtered_energy < plain_energy);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn exact_span_keeps_a_constant_signal_at_the_right_boundary() {
     let mode = ResamplerMode::VariableRatio {
         sample_rate: rate(48_000),
@@ -283,7 +283,7 @@ fn exact_span_keeps_a_constant_signal_at_the_right_boundary() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn near_unity_exact_span_preserves_the_first_mapped_attack() {
     const SOURCE_FRAMES: usize = 10_001;
     const OUTPUT_FRAMES: usize = 10_000;
@@ -319,7 +319,7 @@ fn near_unity_exact_span_preserves_the_first_mapped_attack() {
     );
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 async fn exact_span_retunes_anti_alias_filter_without_allocating() {
     let mut resampler = {
         let _permit = kithara_test_utils::no_block::permit();
@@ -345,7 +345,7 @@ async fn exact_span_retunes_anti_alias_filter_without_allocating() {
     drop(resampler);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 #[case::stream_unity(false, 44_100)]
 #[case::stream_downsample(false, 22_050)]
 #[case::exact_unity(true, 44_100)]

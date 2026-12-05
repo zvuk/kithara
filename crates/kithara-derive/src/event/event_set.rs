@@ -182,7 +182,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn each_variant_gets_a_from_impl() {
         let expanded = expansion(&two_member_set());
 
@@ -195,7 +195,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_receiver_tuple_holds_one_receiver_per_variant() {
         let expanded = expansion(&two_member_set());
 
@@ -205,7 +205,7 @@ mod tests {
         ));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn recv_selects_over_every_open_receiver() {
         let expanded = expansion(&two_member_set());
 
@@ -218,7 +218,7 @@ mod tests {
         ));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn publish_dispatches_to_the_wrapped_event() {
         let expanded = expansion(&two_member_set());
 
@@ -228,7 +228,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_struct_is_refused() {
         let input: DeriveInput = parse_quote! {
             struct NotASet {
@@ -241,7 +241,7 @@ mod tests {
         assert!(error.to_string().contains("needs an enum"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_generic_enum_is_refused() {
         let input: DeriveInput = parse_quote! {
             enum Generic<T> {
@@ -254,7 +254,7 @@ mod tests {
         assert!(error.to_string().contains("needs a concrete type"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_empty_enum_is_refused() {
         let input: DeriveInput = parse_quote! {
             enum Empty {}
@@ -265,7 +265,7 @@ mod tests {
         assert!(error.to_string().contains("at least one variant"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_unit_variant_is_refused() {
         let input: DeriveInput = parse_quote! {
             enum Mixed {
@@ -279,7 +279,7 @@ mod tests {
         assert!(error.to_string().contains("wraps exactly one event type"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_named_field_variant_is_refused() {
         let input: DeriveInput = parse_quote! {
             enum Named {
@@ -292,7 +292,7 @@ mod tests {
         assert!(error.to_string().contains("wraps exactly one event type"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_two_field_variant_is_refused() {
         let input: DeriveInput = parse_quote! {
             enum Pair {

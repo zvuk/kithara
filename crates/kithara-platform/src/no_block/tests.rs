@@ -110,7 +110,7 @@ fn capture_tracing(run: impl FnOnce()) -> String {
     String::from_utf8(captured).expect("tracing output is utf8")
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn budget_flags_over_budget_poll() {
     force_mode(Mode::Panic);
 
@@ -127,7 +127,7 @@ fn budget_flags_over_budget_poll() {
     assert!(msg.contains("budget"), "got: {msg}");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn blanket_wait_over_budget_logs_not_panics() {
     const BLANKET_TEST_SLEEP_MS: u64 = 50;
 
@@ -157,7 +157,7 @@ fn blanket_wait_over_budget_logs_not_panics() {
     let _ = fs::remove_file(path);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn blanket_spin_over_budget_panics() {
     const FORCED_SPIN_CPU_MS: u64 = 10_000;
 
@@ -207,7 +207,7 @@ fn off_mode_skips_blocking_checks_and_budget() {
     assert!(msg.contains("panic_task"), "got: {msg}");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn budget_ignores_paused_time() {
     force_mode(Mode::Panic);
 
@@ -224,7 +224,7 @@ fn budget_ignores_paused_time() {
 /// arithmetic as a spin, and the blanket tier panics on exactly that label. The
 /// Cochlea oracle poll reported 129ms of CPU inside 2.8ms of wall on that
 /// arithmetic.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn budget_ignores_paused_cpu() {
     const PAUSED_CPU_SLEEP_MS: u64 = 20;
 
@@ -256,7 +256,7 @@ fn budget_ignores_paused_cpu() {
 /// This is the shape a loaded runner produces: 58.7ms of wall against 42us of
 /// CPU, which a wall budget reads as an overrun and a work budget reads as the
 /// deschedule it was.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_work_budget_ignores_a_poll_that_did_no_work() {
     const WORK_TEST_SLEEP_MS: u64 = 50;
 
@@ -270,7 +270,7 @@ fn a_work_budget_ignores_a_poll_that_did_no_work() {
 
 /// Sanctioned arithmetic leaves the work budget where it found it, so the
 /// budget still reads what the unsanctioned remainder spent.
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_work_budget_ignores_sanctioned_work() {
     force_mode(Mode::Panic);
 
@@ -281,7 +281,7 @@ fn a_work_budget_ignores_sanctioned_work() {
     let _ = poll_once(fut);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_work_budget_flags_a_poll_that_spent_it() {
     force_mode(Mode::Panic);
 
@@ -297,7 +297,7 @@ fn a_work_budget_flags_a_poll_that_spent_it() {
     assert!(msg.contains("budget"), "got: {msg}");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn fast_poll_passes() {
     force_mode(Mode::Panic);
 
@@ -465,7 +465,7 @@ fn sleep_outside_poll_is_untouched() {
     crate::thread::sleep(Duration::from_millis(1));
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn snapshot_rate_limits_thread_cpu_reads() {
     force_mode(Mode::Panic);
 

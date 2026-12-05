@@ -166,7 +166,7 @@ fn a_deletion_persists_in_availability_across_rebuild(#[case] deletion: Deletion
     assert!(!reopened.contains_range(&key, 0..8));
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(5)))]
+#[kithara::test(native, timeout(Duration::from_secs(5)))]
 fn worker_persists_resource_deletion_without_checkpoint() {
     let dir = tempdir().unwrap();
     let root = "worker-delete-persist";

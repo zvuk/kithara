@@ -212,7 +212,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn frame_count_overflow_aborts_transaction(trim_silence: Vec<f32>) {
         let aborted = Arc::new(AtomicBool::new(false));
         let config = RecordingConfig::builder()

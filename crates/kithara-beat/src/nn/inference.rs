@@ -229,14 +229,14 @@ mod tests {
     use super::*;
     use crate::test_pools::{pools, sample_buffer};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn generate_starts_short() {
         // 100 frames — fits in a single chunk.
         let starts = generate_starts(100).collect::<Vec<_>>();
         assert_eq!(starts, vec![-6]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn generate_starts_exact_chunk() {
         // Exactly 1500 frames — needs 2 chunks: after border trimming the
         // first chunk only covers frames 0..1488.
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(starts[1], 6);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn generate_starts_two_chunks() {
         let starts = generate_starts(2000).collect::<Vec<_>>();
         assert_eq!(starts.len(), 2);
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(starts[1], 506);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn generate_starts_long() {
         let starts = generate_starts(5000).collect::<Vec<_>>();
         assert_eq!(starts[0], -6);
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(starts[3], 3506);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn generate_starts_coverage() {
         // Every frame is covered by at least one chunk after border trimming.
         for full_time in [50usize, 100, 500, 1488, 1500, 2000, 3000, 5000, 7800] {
@@ -296,7 +296,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn extract_chunk_short_audio() {
         // Short audio (100 frames < STRIDE): pad_left 6 + 100 + pad_right 6 = 112.
         let n_mels = 128;
@@ -329,7 +329,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn extract_chunk_long_audio_first() {
         let n_mels = 128;
         let full_time = 5000;
@@ -352,7 +352,7 @@ mod tests {
         assert_eq!(chunk.data[6 * n_mels], 1.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn extract_chunk_long_audio_middle() {
         let n_mels = 128;
         let full_time = 5000;

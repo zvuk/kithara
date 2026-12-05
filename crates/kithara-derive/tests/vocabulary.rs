@@ -15,12 +15,12 @@ enum Value {
     Named { value: u8 },
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn variants_preserves_declaration_order() {
     assert_eq!(Unit::ALL, &[Unit::First, Unit::Second]);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn enum_str_names_every_shape_exhaustively() {
     assert_eq!(Value::KINDS, &["Unit", "Tuple", "Named"]);
     assert_eq!(Value::Unit.kind(), "Unit");

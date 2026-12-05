@@ -64,7 +64,7 @@ mod tests {
     use super::{super::test_fixture, Kithara, Message, view};
     use crate::{engine::EngineSnapshot, gui::update::update};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_studio_draws_before_the_engine_publishes() {
         let (runtime, config) = test_fixture::runtime_and_config();
         let snapshots = Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished()));

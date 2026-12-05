@@ -648,7 +648,7 @@ mod tests {
         assert!(TempoPercent::checked(f32::INFINITY).is_none());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn eq_mode_maps_the_middle_band_without_moving_the_outer_bands() {
         let four = EqMode::ThreeBand
             .remap(EqMode::FourBand, &[-6.0f32, 2.0, 5.0].map(GainDb::from))
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(three, [-6.0f32, 1.0, 5.0].map(GainDb::from));
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn decks_own_independent_players_and_share_one_session() {
         let set = deck_set().await;
         set.call(|set| {
@@ -683,7 +683,7 @@ mod tests {
         set.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn failed_apply_rolls_the_app_mix_back() {
         let set = deck_set().await;
         set.call(|set| {
@@ -800,7 +800,7 @@ mod tests {
         .expect("playing deck set fixture is infallible")
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_crossfader_move_sounds_the_deck_on_its_side(
         constant_fifth_wav: String,
         constant_tenth_wav: String,
@@ -818,7 +818,7 @@ mod tests {
         decks.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_trim_scales_its_deck_alone_and_leaves_its_content_volume(
         constant_fifth_wav: String,
         constant_tenth_wav: String,

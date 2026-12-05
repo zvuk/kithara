@@ -75,7 +75,7 @@ mod tests {
 
     use super::{DispatcherConfig, DispatcherConfigPatch, Duration};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_budget_reaches_the_built_dispatcher_config() {
         let patch: DispatcherConfigPatch = serde_yaml_ng::from_str(
             "wait_timeout: 3ms\nbackpressure_poll_interval: 250us\ncapacity: 8\n",
@@ -93,7 +93,7 @@ mod tests {
         assert_eq!(config.capacity.get(), 8);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_key_the_document_did_not_name_keeps_the_crate_default() {
         let patch: DispatcherConfigPatch =
             serde_yaml_ng::from_str("capacity: 8\n").expect("a valid dispatcher document");
@@ -104,7 +104,7 @@ mod tests {
         assert_eq!(config.idle_timeout, Duration::from_millis(100));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_thread_name_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<DispatcherConfigPatch>("name: renamed\n")
             .expect_err("one document key must not rename every dispatcher");

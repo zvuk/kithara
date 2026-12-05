@@ -334,7 +334,7 @@ impl Resampler for DelayedProbeResampler {
     }
 }
 
-#[kithara::test(native, flash(false), platform = all)]
+#[kithara::test(native, platform = all)]
 fn standalone_decoder_adapter_wraps_configured_backend(
     resampled_markers: Vec<f32>,
     resampled_wav_four: &'static [u8],
@@ -356,7 +356,7 @@ fn standalone_decoder_adapter_wraps_configured_backend(
     assert_eq!(&*output.samples, marker_samples());
 }
 
-#[kithara::test(native, flash(false), platform = all)]
+#[kithara::test(native, platform = all)]
 fn standalone_decoder_adapter_emits_one_chunk_per_decoded_chunk(
     resampled_markers: Vec<f32>,
     resampled_wav_eight: &'static [u8],
@@ -396,7 +396,7 @@ fn standalone_decoder_adapter_emits_one_chunk_per_decoded_chunk(
     );
 }
 
-#[kithara::test(native, flash(false), platform = all)]
+#[kithara::test(native, platform = all)]
 fn standalone_decoder_adapter_flushes_backend_delay_at_eof(
     trim_silence: Vec<f32>,
     resampled_markers: Vec<f32>,
@@ -428,7 +428,7 @@ fn standalone_decoder_adapter_flushes_backend_delay_at_eof(
     ));
 }
 
-#[kithara::test(native, flash(false), platform = all)]
+#[kithara::test(native, platform = all)]
 fn standalone_decoder_seek_reanchors_output_to_trimmed_target(
     resampled_markers: Vec<f32>,
     resampled_wav_seek: &'static [u8],
@@ -474,7 +474,7 @@ fn standalone_decoder_seek_reanchors_output_to_trimmed_target(
     assert_eq!(&output.samples[..8], marker_samples());
 }
 
-#[kithara::test(native, flash(false), platform = all)]
+#[kithara::test(native, platform = all)]
 fn standalone_decoder_seek_rounds_timeline_frames_half_up(
     resampled_markers: Vec<f32>,
     resampled_wav_seek: &'static [u8],
@@ -540,7 +540,7 @@ fn standalone_decoder_seek_rounds_timeline_frames_half_up(
     assert_eq!(&output.samples[..8], marker_samples());
 }
 
-#[kithara::test(native, flash(false), platform = all)]
+#[kithara::test(native, platform = all)]
 fn resampler_never_sees_a_sample_the_file_poisoned(
     resampled_markers: Vec<f32>,
     poisoned_float_wav: &'static [u8],
@@ -583,7 +583,7 @@ fn resampler_never_sees_a_sample_the_file_poisoned(
     drop(seen);
 }
 
-#[kithara::test(native, flash(false), platform = all)]
+#[kithara::test(native, platform = all)]
 fn decoder_factory_uses_configured_pool_region(resampled_wav_four: &'static [u8]) {
     let pools = default_pools();
     assert_eq!(pools.stats().allocated_bytes, 0);

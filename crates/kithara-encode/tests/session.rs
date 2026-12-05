@@ -61,7 +61,7 @@ mod chunked {
         finish(done, &mut output)
     }
 
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     fn wav_float32_is_portable_and_chunk_invariant(encode_session: Vec<f32>) {
         let samples = encode_session;
 

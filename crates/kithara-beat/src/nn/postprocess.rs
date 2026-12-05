@@ -178,7 +178,7 @@ mod tests {
             .collect()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_stronger_peak_comes_back_more_confident() {
         let mut logits = flat(200);
         logits[50] = 0.5;
@@ -200,14 +200,14 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_default_threshold_is_an_even_chance() {
         assert!((sigmoid(0.0) - 0.5).abs() < 1e-6);
         assert!(sigmoid(-4.0) < 0.02);
         assert!(sigmoid(4.0) > 0.98);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn merged_peaks_keep_their_strongest_evidence() {
         let merged = deduplicate_peaks(&[(10, 0.5), (11, 2.0)], 1);
 
@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(merged[0].logit, 2.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_raised_threshold_drops_a_weak_peak() {
         let logits = [0.0, 0.0, 0.5, 1.0, 0.5, 0.0, 0.0];
         let strict = BeatConfig::builder().peak_threshold(1.5).build();
@@ -225,7 +225,7 @@ mod tests {
         assert!(find_peaks(&logits, &strict).is_empty());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_wider_window_suppresses_a_neighbour_the_default_keeps() {
         let mut logits = vec![0.0; 10];
         logits[2] = 2.0;
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(at(&find_peaks(&logits, &wide)), vec![2.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_wider_dedup_merges_peaks_the_default_reports_apart() {
         let peaks = [(10, 1.0), (14, 1.0)];
 
@@ -247,21 +247,21 @@ mod tests {
         assert_eq!(at(&deduplicate_peaks(&peaks, 4)), vec![12.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn find_peaks_single_peak() {
         let logits = [0.0, 0.0, 0.5, 1.0, 0.5, 0.0, 0.0];
         let peaks = find_peaks(&logits, &BeatConfig::default());
         assert_eq!(at(&peaks), vec![3.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn find_peaks_below_threshold() {
         let logits = [-1.0, -0.5, -2.0, -0.1];
         let peaks = find_peaks(&logits, &BeatConfig::default());
         assert!(peaks.is_empty());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn find_peaks_multiple_peaks() {
         let mut logits = vec![0.0; 20];
         logits[3] = 2.0;
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(at(&peaks), vec![3.0, 15.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn find_peaks_window_suppresses_smaller_neighbour() {
         let mut logits = vec![0.0; 10];
         logits[4] = 2.0;
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(at(&peaks), vec![4.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn find_peaks_outside_window_both_survive() {
         let mut logits = vec![0.0; 10];
         logits[2] = 2.0;
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(at(&peaks), vec![2.0, 6.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn find_peaks_plateau_collapses_to_centre() {
         let logits = [0.0, 1.0, 1.0, 0.0];
         let peaks = find_peaks(&logits, &BeatConfig::default());
@@ -296,19 +296,19 @@ mod tests {
         assert_eq!(peaks[0].at, 1.5);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn deduplicate_peaks_empty() {
         let peaks = deduplicate_peaks(&[], 1);
         assert!(peaks.is_empty());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn deduplicate_peaks_no_adjacent() {
         let peaks = deduplicate_peaks(&[(5, 1.0), (10, 1.0), (20, 1.0)], 1);
         assert_eq!(at(&peaks), vec![5.0, 10.0, 20.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn deduplicate_peaks_merge() {
         let peaks = deduplicate_peaks(&[(10, 1.0), (11, 1.0), (12, 1.0), (20, 1.0)], 1);
         assert_eq!(at(&peaks), vec![10.5, 12.0, 20.0]);
@@ -319,13 +319,13 @@ mod tests {
         assert_eq!(peaks[1].at, 20.0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn deduplicate_peaks_single() {
         let peaks = deduplicate_peaks(&[(42, 1.0)], 1);
         assert_eq!(at(&peaks), vec![42.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn snap_downbeats() {
         let beats = marks(&[1.0, 2.0, 3.0]);
         let mut downbeats = marks(&[1.1, 2.8]);
@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(seconds(&downbeats), vec![1.0, 3.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn snap_downbeats_dedup() {
         let beats = marks(&[1.0, 2.0, 3.0]);
         let mut downbeats = vec![
@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(downbeats[0].confidence, 0.9);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn snap_downbeats_empty_beats() {
         let beats: Vec<BeatMark> = vec![];
         let mut downbeats = marks(&[1.0, 2.0]);
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(seconds(&downbeats), vec![1.0, 2.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn snap_downbeats_empty_downbeats() {
         let beats = marks(&[1.0, 2.0]);
         let mut downbeats: Vec<BeatMark> = vec![];
@@ -367,7 +367,7 @@ mod tests {
         assert!(downbeats.is_empty());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn decode_full() {
         let mut beat_logits = vec![-5.0; 200];
         let mut downbeat_logits = vec![-5.0; 200];
@@ -384,14 +384,14 @@ mod tests {
         assert_eq!(seconds(&downbeats), vec![1.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn decode_empty_logits() {
         let (beats, downbeats) = decode(&[], &[], &BeatConfig::default()).unwrap();
         assert!(beats.is_empty());
         assert!(downbeats.is_empty());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn decode_mismatched_lengths() {
         let err = decode(&[1.0, 2.0], &[1.0], &BeatConfig::default());
         assert!(err.is_err());

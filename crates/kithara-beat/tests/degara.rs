@@ -213,12 +213,12 @@ fn reference(pcm: &[f32], name: &str, from_seconds: usize) {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn degara_parity(beat_pcm: Vec<f32>) {
     parity(&beat_pcm, "golden_degara_windowed.json", 0);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 #[case::the_metrical_level("golden_degara_track_windowed.json", 0)]
 #[case::at_another_alignment("golden_degara_track_windowed_from7.json", 7)]
 fn degara_parity_holds(track_pcm: Vec<f32>, #[case] golden: &str, #[case] from_seconds: usize) {

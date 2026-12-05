@@ -20,7 +20,7 @@ use kithara_test_utils::{bufpool::pools, kithara};
 
 const SMALL_MIN_F: f64 = 0.99;
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn python_parity_small_model(beat_pcm: Vec<f32>) {
     let pcm = beat_pcm;
     let config = BeatConfig::default();
@@ -237,7 +237,7 @@ fn ort_library_path() -> PathBuf {
 }
 
 #[cfg(feature = "cuda")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn an_invalid_cuda_library_returns_the_configured_path() {
     let directory = temp_dir();
     let library_path = directory.path().join("missing-onnxruntime");
@@ -256,7 +256,7 @@ fn an_invalid_cuda_library_returns_the_configured_path() {
 }
 
 #[cfg(feature = "cuda")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_cuda_backend_requires_a_caller_environment() {
     let result = BeatThis::builder()
         .mel_model(MEL_MODEL_BYTES)

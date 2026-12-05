@@ -70,7 +70,7 @@ mod tests {
 
     use super::derive;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn emits_data_draw_and_pointer_policy() {
         let input = parse_quote! {
             #[control_painter(
@@ -86,7 +86,7 @@ mod tests {
         assert!(output.contains("READS_POINTER"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn requires_data_and_draw() {
         let input = parse_quote!(
             struct Chip;

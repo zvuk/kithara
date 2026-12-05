@@ -167,7 +167,7 @@ async fn html_segment_does_not_cancel_sibling_fetches(temp_dir: TestTempDir) {
     );
 }
 
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
 async fn cancelling_one_stream_keeps_the_shared_downloader_serving() {
     use kithara::{
         hls::AbrMode,

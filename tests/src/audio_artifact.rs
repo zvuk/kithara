@@ -691,7 +691,7 @@ mod tests {
         label: &'a str,
     }
 
-    #[crate::kithara::test(native, flash(false))]
+    #[crate::kithara::test(native)]
     fn streaming_tap_matches_asset_set_wav_and_writes_compact_typed_manifest() {
         let temp = tempfile::tempdir().expect("temporary artifact directory");
         let samples = [0.25_f32, -0.25, 0.5, -0.5, 0.125, -0.125];
@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(manifest["evidence"]["raw"], serde_json::json!([1, 2, 3]));
     }
 
-    #[crate::kithara::test(native, flash(false))]
+    #[crate::kithara::test(native)]
     fn retain_native_streams_jsonl_and_records_sha256_evidence() {
         use sha2::{Digest, Sha256};
 

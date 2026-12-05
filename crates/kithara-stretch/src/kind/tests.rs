@@ -2,14 +2,14 @@ use kithara_test_utils::kithara;
 
 use crate::{BackendCapabilities, StretchKind};
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn roundtrips_compiled_variants_through_u8() {
     for kind in StretchKind::all().iter().copied() {
         assert_eq!(StretchKind::from(u8::from(kind)), kind);
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn keeps_stable_discriminants_and_default_decode() {
     #[cfg(feature = "stretch-signalsmith")]
     assert_eq!(u8::from(StretchKind::Signalsmith), 1);
@@ -31,7 +31,7 @@ fn keeps_stable_discriminants_and_default_decode() {
     assert_eq!(StretchKind::from(99), default);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn compiled_backends_report_only_renderable_functions() {
     for kind in StretchKind::all().iter().copied() {
         match kind {
@@ -48,7 +48,7 @@ fn compiled_backends_report_only_renderable_functions() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn supporting_selects_backends_that_render_the_functions_in_selector_order() {
     assert_eq!(
         StretchKind::supporting(BackendCapabilities::empty()).collect::<Vec<_>>(),

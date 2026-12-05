@@ -59,7 +59,7 @@ mod tests {
         gui::rig::Rig,
     };
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn the_ui_draws_and_queues_while_the_engine_drains_nothing() {
         let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
             .await
@@ -113,7 +113,7 @@ mod tests {
         rig.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn playback_advances_on_the_engine_tick_alone(tone_mp3: String, short_wav: String) {
         let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::playback()))
             .await

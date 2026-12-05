@@ -27,7 +27,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn relocated_bundle_uses_its_own_resources() {
         assert_eq!(
             directory(Path::new("/Some Folder/Kithara.app/Contents/MacOS/kithara")),
@@ -35,7 +35,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn unpackaged_binary_uses_its_directory() {
         assert_eq!(
             directory(Path::new("/checkout/target/release/kithara")),
@@ -47,7 +47,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn bundle_preferences_never_modify_signed_resources() {
         let executable = Path::new("/Applications/Kithara.app/Contents/MacOS/kithara");
         assert_eq!(

@@ -213,7 +213,7 @@ mod library {
             .collect()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_page_on_screen_is_the_selected_sources() {
         mounted(|ui| {
             assert_eq!(shown(ui), ["startup"], "Startup starts selected");
@@ -228,7 +228,7 @@ mod library {
         });
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_plugin_page_stands_when_its_source_is_selected() {
         let (probe, _) = test_fixture::Probe::registered("menu.module.library");
         studio(vec![probe], window_size(), |ui| {
@@ -248,7 +248,7 @@ mod library {
         });
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn library_followup_section_label_toggles_without_selecting() {
         mounted(|ui| {
             let closed = labels(ui);

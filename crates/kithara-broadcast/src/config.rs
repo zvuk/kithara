@@ -220,14 +220,14 @@ mod tests {
         BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools()).build()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_default_configuration_serves_a_long_enough_playlist() {
         config()
             .validate()
             .expect("the defaults hold the RFC 8216 live window");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_window_shorter_than_three_target_durations_is_rejected() {
         let mut short = config();
         short.segment_target = Duration::from_millis(500);
@@ -242,7 +242,7 @@ mod tests {
             .expect("six of them span exactly three target durations");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_target_duration_rounds_the_segment_target_up_to_seconds() {
         let mut config = config();
         config.segment_target = Duration::from_millis(1_500);
@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(config.target_ticks().expect("ticks"), 72_000);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn zero_audio_is_rejected() {
         let mut invalid = config();
         invalid.sample_rate = 0;
@@ -264,7 +264,7 @@ mod tests {
         assert!(invalid.validate().is_err());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn measured_rate_preserves_the_selected_profile() {
         let configured = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
             .sample_rate(44_100)
@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(measured.bit_rate, configured.bit_rate);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_patch_writes_the_bit_rate_and_keeps_the_seeded_channel_count() {
         let settings: BroadcastConfigPatch =
             serde_yaml_ng::from_str("bit_rate: 256000\n").expect("the document types");
@@ -298,7 +298,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_can_compose_a_playlist_the_builder_would_have_refused() {
         let settings: BroadcastConfigPatch =
             serde_yaml_ng::from_str("window: 1\n").expect("the document types");

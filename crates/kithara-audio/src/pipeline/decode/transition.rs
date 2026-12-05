@@ -944,7 +944,7 @@ mod tests {
 
     use super::{content_time, frame_at_or_after};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn same_rate_cut_preserves_exact_nonzero_origin() {
         const RATE: u32 = 44_100;
         const ORIGIN: u64 = 1_024;

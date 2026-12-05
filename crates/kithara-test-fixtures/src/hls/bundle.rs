@@ -152,7 +152,7 @@ mod tests {
         hls_manifest::{Manifest, Resource},
     };
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn resolves_manifest_files_under_the_asset_store() {
         static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
         let root = crate::store::runtime_root().expect("fixture store root");

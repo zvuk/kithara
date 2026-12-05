@@ -31,17 +31,17 @@ fn waited(pos: u64, segmented: bool) -> std::ops::Range<u64> {
     assert_eq!(stream.source.waited.len(), 1);
     stream.source.waited.remove(0)
 }
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_wait_on_a_segment_boundary_ends_at_that_segment() {
     let window = waited(INIT_BYTES, true);
     assert_eq!(window, INIT_BYTES..INIT_BYTES + SEGMENT_BYTES);
 }
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_wait_inside_a_segment_ends_at_its_read_boundary() {
     let window = waited(INIT_BYTES + SEGMENT_BYTES / 2, true);
     assert_eq!(window.end, INIT_BYTES + SEGMENT_BYTES);
 }
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_wait_on_a_source_with_no_segments_spans_the_read_ahead_window() {
     let pos = INIT_BYTES;
     let window = waited(pos, false);

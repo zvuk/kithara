@@ -57,7 +57,7 @@ mod tests {
             .expect("the tag ends in eight timestamp bytes")
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_tag_is_an_id3_header_a_priv_frame_and_eight_timestamp_bytes() {
         let tag = TimestampTag::render(consts::ID3_SAMPLE_RATE.into(), consts::ID3_SAMPLE_RATE);
 
@@ -79,7 +79,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_declared_sizes_span_the_rendered_tag() {
         let tag = TimestampTag::render(0, consts::ID3_SAMPLE_RATE);
 
@@ -95,7 +95,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_timestamp_leaves_the_top_thirty_one_bits_zero() {
         let tag = TimestampTag::render(consts::WRAP - 1, consts::MPEG_TIMESCALE);
         let timestamp = timestamp_bytes(&tag);
@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(timestamp[3], 1, "bit 32 is the timestamp's top bit");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_timestamp_wraps_at_thirty_three_bits() {
         assert_eq!(
             TimestampTag::mpeg_timestamp(consts::WRAP, consts::MPEG_TIMESCALE),
@@ -117,7 +117,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_conversion_rounds_to_the_nearest_tick() {
         assert_eq!(TimestampTag::mpeg_timestamp(1, consts::ID3_SAMPLE_RATE), 2);
         assert_eq!(

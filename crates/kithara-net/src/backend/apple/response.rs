@@ -111,14 +111,14 @@ mod tests {
         pub(super) const URL: &str = "NSURLErrorDomain";
     }
 
-    #[kithara::test(platform = apple, native, flash(false))]
+    #[kithara::test(platform = apple, native)]
     fn content_encoding_detection_is_ascii_case_insensitive() {
         let pairs = [("CoNtEnT-EnCoDiNg".to_string(), "identity, GZIP".to_string())];
 
         assert!(has_content_encoding(&pairs));
     }
 
-    #[kithara::test(platform = apple, native, flash(false))]
+    #[kithara::test(platform = apple, native)]
     #[case::url_raw_decode(domain::URL, consts::URL_ERROR_CANNOT_DECODE_RAW_DATA, true)]
     #[case::url_content_decode(domain::URL, consts::URL_ERROR_CANNOT_DECODE_CONTENT_DATA, true)]
     #[case::posix_raw_code(domain::POSIX, consts::URL_ERROR_CANNOT_DECODE_RAW_DATA, false)]

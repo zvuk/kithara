@@ -139,7 +139,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_source_is_normalized_like_queue_urls() {
         assert_eq!(
             canonical_source("HTTPS://Example.COM:443/a.mp3"),

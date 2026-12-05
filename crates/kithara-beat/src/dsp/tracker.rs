@@ -126,7 +126,7 @@ mod tests {
     /// The band decides which metrical level the tracker reports: one click
     /// train reads as its own tempo under the default band, and as its half
     /// under a band holding only the half.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_band_holds_the_tempo_the_tracker_reports(clicks_120_20s: Vec<f32>) {
         let clicks_per_minute = 120.0;
         let halved = Tempo::builder()
@@ -159,7 +159,7 @@ mod tests {
             .collect()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn markers_land_on_the_clicks(clicks_120_20s: Vec<f32>) {
         const SECONDS: f32 = 20.0;
 
@@ -184,7 +184,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_tempo_change_lands_in_separate_segments(clicks_change_40s: Vec<f32>) {
         let switch = 20.0;
         let pcm = clicks_change_40s;
@@ -221,7 +221,7 @@ mod tests {
 
     /// A tracker takes its buffers from a shared region, so the same audio
     /// must decode to the same grid however it is reached.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_same_audio_yields_the_same_marks(clicks_150_12s: Vec<f32>, clicks_change_24s: Vec<f32>) {
         let pcm = clicks_change_24s;
         let region = pools();
@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(first, fresh, "a fresh tracker disagreed with a reused one");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn silence_yields_no_markers(click_silence_20s: Vec<f32>) {
         let raw = tracker()
             .analyze(&click_silence_20s)
@@ -262,7 +262,7 @@ mod tests {
         assert!(raw.downbeats.is_empty());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_grid_carries_beats_and_no_downbeats(clicks_120_20s: Vec<f32>) {
         let raw = tracker()
             .analyze(&clicks_120_20s)
@@ -323,7 +323,7 @@ mod optimality {
         total
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_decoded_path_scores_the_dynamic_programs_optimum(clicks_120_20s: Vec<f32>) {
         let region = pools();
         let pcm = clicks_120_20s;

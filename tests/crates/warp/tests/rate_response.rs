@@ -490,7 +490,6 @@ fn unrendered_frames_counts_exactly_the_output_no_span_covers() {
     tokio,
     multi_thread,
     serial,
-    flash(false),
     timeout(Duration::from_secs(60)),
     hang_timeout_secs(5)
 )]
