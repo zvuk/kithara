@@ -13,7 +13,7 @@ use crate::{
 };
 
 impl TrackAnalysis {
-    /// Append the bounded compressed v1 snapshot document.
+    /// Append the bounded v1 snapshot document.
     ///
     /// # Errors
     /// Rejects a body exceeding the decoded size ceiling or a length the format cannot hold.

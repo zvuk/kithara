@@ -489,7 +489,10 @@ mod tests {
         bufpool::{OverallBudget, PoolConfig},
         platform::{
             time::Duration,
-            tokio::runtime::{Builder as RuntimeBuilder, Handle},
+            tokio::{
+                runtime::{Builder as RuntimeBuilder, Handle},
+                task::spawn_sync,
+            },
         },
         play::ResourceSrc,
         worker::{DispatcherConfig, TaskConfig, WorkerConfig},
@@ -608,8 +611,8 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
-    fn repeated_existing_generation_writes_reuse_actor_scratch() {
+    #[kithara::test(tokio, native)]
+    async fn repeated_existing_generation_writes_reuse_actor_scratch() {
         const RETAINED_BYTES: usize = 2 * 1024 * 1024;
 
         let pools = pools::tests::build_with(
@@ -646,7 +649,7 @@ mod tests {
             .expect("dedicated persistence runtime");
         let runtime_handle = runtime.handle().clone();
 
-        runtime.block_on(async {
+        let result = spawn_on(&runtime_handle.clone(), async move {
             let worker = Worker::new(WorkerConfig::new().with_runtime(runtime_handle.clone()));
             let persistence = AnalysisPersistence::new(
                 AnalysisPersistenceConfig::builder()
@@ -667,9 +670,27 @@ mod tests {
                 AnalysisProgress::try_from(analysis(revision, &[(0, 3 * consts::CHUNK_FRAMES)]))
                     .expect("settled progress is persistable")
             };
+            let initial_ranges = (0..3 * consts::CHUNK_FRAMES)
+                .step_by(2)
+                .map(|start| (start, 1))
+                .collect::<Vec<_>>();
+            let initial = AnalysisProgress::try_from(analysis(1, &initial_ranges))
+                .expect("settled warm-up progress is persistable");
+            let file_len = |value: &AnalysisProgress| {
+                let spec = file_spec(value, Duration::from_secs(consts::CHUNK_FRAMES))
+                    .expect("fixture file specification is valid");
+                AnalysisFile::create(&spec, value)
+                    .expect("fixture file encodes")
+                    .final_len()
+            };
+            let initial_len = file_len(&initial);
+            assert!(
+                (2..=5).all(|revision| file_len(&progress(revision)) <= initial_len),
+                "the warm-up read must cover every later generation's encoded size"
+            );
 
             persistence
-                .store(target.clone(), progress(1))
+                .store(target.clone(), initial)
                 .await
                 .expect("initial generation commits");
 
@@ -703,14 +724,18 @@ mod tests {
                     .store(target.clone(), progress(revision))
                     .await
                     .expect("later replacement generation commits");
+                assert_eq!(
+                    pools.stats().allocated_bytes,
+                    after_first,
+                    "one actor must reuse its byte buffer after revision {revision}"
+                );
             }
-
-            assert_eq!(
-                pools.stats().allocated_bytes,
-                after_first,
-                "one actor must reuse one byte buffer across existing generations"
-            );
-        });
+        })
+        .await;
+        spawn_sync(move || drop(runtime))
+            .await
+            .expect("dedicated persistence runtime shuts down");
+        result.expect("persistence reuse assertions complete");
     }
 
     #[kithara::test(native, tokio)]
