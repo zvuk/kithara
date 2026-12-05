@@ -10,6 +10,7 @@ use std::{
 };
 
 use kithara_platform::{
+    flash,
     sync::{Arc, Notify},
     time::{WallInstant, timeout},
 };
@@ -321,14 +322,8 @@ impl Scope {
         )
     }
 
-    /// Resolves once the firings recorded so far satisfy `holds`,
-    /// re-checking after every newly recorded firing.
-    ///
-    /// The wait runs under the hang watchdog, so a condition the product never
-    /// satisfies fails the test with what was recorded instead of parking it
-    /// until the runner kills the binary. The budget is real time, so the
-    /// caller runs under `flash(false)`: a virtual clock jumps the deadline
-    /// while the work it waits on runs on a real-time thread.
+    /// Resolves once recorded firings satisfy `holds`, checking each notification.
+    /// Virtual watchdogs stay paced to real time while native producers run.
     ///
     /// # Panics
     ///
@@ -338,6 +333,7 @@ impl Scope {
     where
         F: FnMut(&[ProbeEvent]) -> bool,
     {
+        let _real_io = flash::ambient_snapshot().then(flash::real_io);
         loop {
             let recorded = self.recorded.notified();
             {

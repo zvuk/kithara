@@ -448,11 +448,10 @@ mod tests {
                 .is_pending()
         );
         gate.signal();
-        kithara_test_utils::wait_until(Duration::from_secs(5), "serial lane idle", || {
-            !trace.events_of("serial_lane_idle").is_empty()
-        })
-        .await
-        .expect("lane drain became idle");
+        trace
+            .wait_for(|events| events.iter().any(|event| event.probe == "serial_lane_idle"))
+            .await;
+        drop(trace);
         let key = fixture
             .ctx
             .scope

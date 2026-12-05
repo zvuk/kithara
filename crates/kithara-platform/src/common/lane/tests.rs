@@ -1,17 +1,18 @@
+// The tested API and shared driver must use the same Flash engine instance.
+use kithara_platform as platform;
 use kithara_test_utils::kithara;
 #[cfg(not(target_arch = "wasm32"))]
 use kithara_test_utils::test::usdt;
-
 #[cfg(not(target_arch = "wasm32"))]
-use super::LaneError;
-use super::SerialLane;
-use crate::{
+use platform::LaneError;
+use platform::{
+    SerialLane,
     sync::{Arc, Condvar, Mutex},
     time::Duration,
     tokio::sync::oneshot,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{thread, tokio::runtime::Builder};
+use platform::{thread, tokio::runtime::Builder};
 
 /// A job parked until the test opens it, so later jobs queue behind it.
 struct Hold {
@@ -129,7 +130,7 @@ async fn a_discarded_result_panic_does_not_stop_queued_or_subsequent_jobs() {
     let queued = lane.spawn(|| 7);
     hold.release();
 
-    let result = crate::time::timeout(Duration::from_secs(5), queued)
+    let result = platform::time::timeout(Duration::from_secs(5), queued)
         .await
         .expect("queued job must survive result disposal panic");
     assert_eq!(result, Ok(7));
@@ -170,17 +171,30 @@ async fn queued_jobs_run_after_the_last_handle_and_task_are_dropped() {
 async fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
     let lane = SerialLane::default();
     let trace = usdt::scope();
-    assert_eq!(lane.spawn(|| 3).await, Ok(3));
+    #[cfg(feature = "flash")]
+    assert!(kithara_test_utils::kithara_platform::flash::ambient_snapshot());
+    assert_eq!(
+        lane.spawn(|| {
+            #[cfg(feature = "flash")]
+            assert!(
+                kithara_test_utils::kithara_platform::flash::ambient_snapshot(),
+                "native lane work must inherit its test driver's Flash gate"
+            );
+            3
+        })
+        .await,
+        Ok(3)
+    );
     trace
         .wait_for(|events| events.iter().any(|event| event.probe == "serial_lane_idle"))
         .await;
     drop(trace);
 
     let submitter = std::thread::spawn(move || {
-        assert!(crate::tokio::runtime::Handle::try_current().is_err());
+        assert!(platform::tokio::runtime::Handle::try_current().is_err());
         lane.spawn(|| 7)
     });
-    let task = crate::tokio::task::spawn_sync(move || submitter.join())
+    let task = platform::tokio::task::spawn_sync(move || submitter.join())
         .await
         .expect("submitter joined")
         .expect("submission outside the runtime must succeed");
@@ -189,12 +203,12 @@ async fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
 
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
 async fn a_bound_lane_accepts_its_first_job_outside_tokio() {
-    let lane = SerialLane::new(crate::tokio::runtime::Handle::current());
+    let lane = SerialLane::new(platform::tokio::runtime::Handle::current());
     let submitter = std::thread::spawn(move || {
-        assert!(crate::tokio::runtime::Handle::try_current().is_err());
+        assert!(platform::tokio::runtime::Handle::try_current().is_err());
         lane.spawn(|| 7)
     });
-    let task = crate::tokio::task::spawn_sync(move || submitter.join())
+    let task = platform::tokio::task::spawn_sync(move || submitter.join())
         .await
         .expect("submitter joined")
         .expect("bound submission needs no current runtime");
@@ -209,10 +223,10 @@ async fn io_jobs_progress_while_the_runtime_blocking_worker_is_occupied() {
         .enable_time()
         .build()
         .expect("one blocking worker");
-    let result = crate::tokio::task::spawn_on(runtime.handle(), async {
+    let result = platform::tokio::task::spawn_on(runtime.handle(), async {
         let hold = Hold::new();
         let (entered, running) = oneshot::channel();
-        let occupied = crate::tokio::task::spawn_sync({
+        let occupied = platform::tokio::task::spawn_sync({
             let hold = Arc::clone(&hold);
             move || {
                 entered.send(()).expect("blocking worker entered");
@@ -220,10 +234,10 @@ async fn io_jobs_progress_while_the_runtime_blocking_worker_is_occupied() {
             }
         });
         running.await.expect("blocking worker is occupied");
-        let result = crate::time::timeout(
+        let result = platform::time::timeout(
             Duration::from_secs(2),
             SerialLane::default().spawn(|| {
-                assert!(crate::tokio::runtime::Handle::try_current().is_ok());
+                assert!(platform::tokio::runtime::Handle::try_current().is_ok());
                 7
             }),
         )
@@ -248,11 +262,11 @@ async fn a_stopped_owner_runtime_abandons_current_and_subsequent_jobs() {
         let _entered = handle.enter();
         lane.spawn(|| 7)
     };
-    let result = crate::time::timeout(Duration::from_secs(5), task)
+    let result = platform::time::timeout(Duration::from_secs(5), task)
         .await
         .expect("abandoned job must resolve");
     assert_eq!(result, Err(LaneError::Abandoned));
-    let later = crate::time::timeout(Duration::from_secs(5), lane.spawn(|| 9))
+    let later = platform::time::timeout(Duration::from_secs(5), lane.spawn(|| 9))
         .await
         .expect("subsequent abandoned job must resolve");
     assert_eq!(later, Err(LaneError::Abandoned));
