@@ -506,7 +506,7 @@ fn output_meter_isolated_between_public_players_on_one_host() {
         let item = test_item(path.to_str().expect("fixture path"));
         player.append(Arc::clone(&item)).expect("append");
         player
-            .select(&item, FfiTransition::None)
+            .select(&item, FfiTransition::Cut)
             .expect("select and play");
         player
     });
