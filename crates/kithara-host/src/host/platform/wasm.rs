@@ -217,6 +217,10 @@ mod tests {
     }
 
     impl HostedDeck<TestPools> for DeckProbe {
+        fn wants_output(&self) -> bool {
+            true
+        }
+
         fn worker(&self) -> Option<&PlayWorker<TestPools>> {
             Some(&self.worker)
         }

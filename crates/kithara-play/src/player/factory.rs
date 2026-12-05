@@ -13,6 +13,9 @@ use crate::PlayError;
 
 /// A player of one track: what a queue drives and builds the next track from.
 pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> {
+    /// Whether playback or source preparation needs output progress.
+    fn wants_output(&self) -> bool;
+
     /// Checks a configuration change without sending it. Receipt intake may
     /// change admission before a subsequent apply. Some contains the number of
     /// deck credits its immediate batch needs; None means no immediate batch,

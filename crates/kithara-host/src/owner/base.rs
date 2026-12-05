@@ -540,7 +540,16 @@ where
         {
             tracing::warn!(%error, "empty stopped host context could not retire");
         }
-        if let Err(error) = crate::session::activity::sync_stream_activity(&mut self.session) {
+        let deck_demand = !self.retired_dispatches.is_empty()
+            || !self.retired_lanes.is_empty()
+            || self
+                .decks
+                .0
+                .iter()
+                .any(|(_, record)| !record.dispatches.is_empty() || record.deck.wants_output());
+        if let Err(error) =
+            crate::session::activity::sync_stream_activity(&mut self.session, deck_demand)
+        {
             tracing::warn!(%error, "host stream activity sync failed");
         }
         self.publish_root();

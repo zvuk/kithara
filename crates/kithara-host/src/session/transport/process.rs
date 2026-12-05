@@ -560,9 +560,41 @@ fn level_quiescent<P: Protocol<Clock = SessionFrame>>(
 ) -> bool {
     !level.is_closing()
         && level.frames_until_due(start).is_none()
-        && level.pending_commands().count()
-            == level
-                .parked_batches()
-                .map(<[P::Command]>::len)
-                .sum::<usize>()
+        && !level.has_deferred()
+        && !level.has_committed()
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use kithara_command::{Batch, Port, ScopedConfig, When, scoped_channel};
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    #[case::deferred(true)]
+    #[case::committed(false)]
+    fn an_empty_unfinished_batch_keeps_output_required(#[case] deferred: bool) {
+        let (mut sender, mut inbox) =
+            scoped_channel::<HostProtocol, DeckProtocol>(ScopedConfig::builder().build());
+        sender
+            .send(
+                if deferred { When::Deferred } else { When::Next },
+                Batch {
+                    basis: Vec::new(),
+                    commands: Vec::new(),
+                },
+            )
+            .expect("empty fence");
+        sender.publish().expect("publication");
+        inbox.drain();
+        if !deferred {
+            inbox
+                .root()
+                .next_due(SessionFrame::new(0), 1)
+                .expect("due fence")
+                .commit();
+        }
+        assert!(!level_quiescent(&inbox.root(), SessionFrame::new(0)));
+    }
 }

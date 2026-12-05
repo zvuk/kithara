@@ -32,7 +32,7 @@ use crate::{
 
 struct PausableStream {
     processor: SessionProcessor,
-    pause_supported: bool,
+    suspension: Result<bool, String>,
     frames: u32,
     sample_rate: NonZeroU32,
     audible: bool,
@@ -40,121 +40,141 @@ struct PausableStream {
 
 impl StreamControl for PausableStream {
     fn suspend(&mut self) -> Result<bool, String> {
-        Ok(self.pause_supported)
+        self.suspension.clone()
     }
 }
 
-type TestState = GraphSession<PausableStream>;
+struct IdleSession(GraphSession<PausableStream>);
+type TestState = IdleSession;
 
-fn start(
-    ctx: &mut SessionGraph,
-    sample_rate: u32,
-    _decks: &mut [DeckNode],
-) -> Result<PausableStream, String> {
-    let sample_rate = NonZeroU32::new(sample_rate).expect("non-zero session rate");
-    let processor = ctx
-        .activate(ActivateInfo {
+impl std::ops::Deref for IdleSession {
+    type Target = GraphSession<PausableStream>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for IdleSession {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl IdleSession {
+    fn with_start<F>(start: F) -> Self
+    where
+        F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<PausableStream, String>
+            + Send
+            + 'static,
+    {
+        Self(test_state(start))
+    }
+
+    fn new() -> Self {
+        let mut session = Self::with_start(Self::start);
+        session.add_deck();
+        session
+    }
+    fn start(
+        ctx: &mut SessionGraph,
+        sample_rate: u32,
+        _decks: &mut [DeckNode],
+    ) -> Result<PausableStream, String> {
+        let sample_rate = NonZeroU32::new(sample_rate).expect("non-zero session rate");
+        let processor = ctx
+            .activate(ActivateInfo {
+                sample_rate,
+                max_block_frames: NonZeroU32::new(512).expect("fixture block size is non-zero"),
+                num_stream_in_channels: 0,
+                num_stream_out_channels: 2,
+                input_to_output_latency_seconds: 0.0,
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(PausableStream {
+            processor,
+            suspension: Ok(true),
+            frames: 0,
             sample_rate,
-            max_block_frames: NonZeroU32::new(512).expect("fixture block size is non-zero"),
-            num_stream_in_channels: 0,
-            num_stream_out_channels: 2,
-            input_to_output_latency_seconds: 0.0,
+            audible: false,
         })
-        .map_err(|error| error.to_string())?;
-    Ok(PausableStream {
-        processor,
-        pause_supported: true,
-        frames: 0,
-        sample_rate,
-        audible: false,
-    })
-}
-
-fn session() -> TestState {
-    let mut state = test_state(start);
-    add_deck(&mut state);
-    state
-}
-
-fn add_deck(state: &mut TestState) {
-    let id = BeatGridId::allocate().expect("fixture grid id");
-    if let Err(error) = state.install(id, EventBus::default()) {
-        panic!("the deck failed to start: {error}");
     }
-}
 
-/// Renders one device block unless the device is paused.
-fn deliver_one_block(state: &mut TestState) -> bool {
-    let Some(stream) = state.stream_mut() else {
-        return false;
-    };
-    let mut output = [0.0_f32; consts::GRAPH_BLOCK_FRAMES * 2];
-    stream.processor.render(
-        &mut output,
-        BackendProcessInfo {
-            frames: consts::GRAPH_BLOCK_FRAMES,
-            process_timestamp: Some(bevy_platform::time::Instant::now()),
-            duration_since_stream_start: Duration::from_secs_f64(
-                f64::from(stream.frames) / f64::from(stream.sample_rate.get()),
-            ),
-            input_stream_status: StreamStatus::empty(),
-            output_stream_status: StreamStatus::empty(),
-            dropped_frames: 0,
-            process_to_playback_delay: None,
-        },
-    );
-    stream.frames += u32::try_from(consts::GRAPH_BLOCK_FRAMES).expect("fixture block fits u32");
-    stream.audible = output.iter().any(|sample| sample.abs() > 0.000_001);
-    true
-}
-
-/// One owner pass in the order the Host runs it.
-fn pass(state: &mut TestState) {
-    state.tick().expect("session tick");
-    state.publish_staged();
-    sync_stream_activity(state).expect("stream activity sync");
-}
-
-/// Delivers a block before each pass and reports whether the output suspended.
-fn run_blocks(state: &mut TestState, blocks: usize) -> bool {
-    for _ in 0..blocks {
-        deliver_one_block(state);
-        pass(state);
-        if state.output_phase == OutputPhase::Suspended {
-            return true;
+    fn add_deck(&mut self) {
+        let id = BeatGridId::allocate().expect("fixture grid id");
+        if let Err(error) = self.install(id, EventBus::default()) {
+            panic!("the deck failed to start: {error}");
         }
     }
-    false
-}
 
-fn clock_samples(state: &TestState) -> i64 {
-    state
-        .ctx
-        .as_ref()
-        .map_or(-1, |ctx| ctx.audio_clock().samples.0)
-}
+    /// Renders one device block unless the device is paused.
+    fn deliver_one_block(&mut self) -> bool {
+        let Some(stream) = self.stream_mut() else {
+            return false;
+        };
+        let mut output = [0.0_f32; consts::GRAPH_BLOCK_FRAMES * 2];
+        stream.processor.render(
+            &mut output,
+            BackendProcessInfo {
+                frames: consts::GRAPH_BLOCK_FRAMES,
+                process_timestamp: Some(bevy_platform::time::Instant::now()),
+                duration_since_stream_start: Duration::from_secs_f64(
+                    f64::from(stream.frames) / f64::from(stream.sample_rate.get()),
+                ),
+                input_stream_status: StreamStatus::empty(),
+                output_stream_status: StreamStatus::empty(),
+                dropped_frames: 0,
+                process_to_playback_delay: None,
+            },
+        );
+        stream.frames += u32::try_from(consts::GRAPH_BLOCK_FRAMES).expect("fixture block fits u32");
+        stream.audible = output.iter().any(|sample| sample.abs() > 0.000_001);
+        true
+    }
 
-fn set_tempo(state: &mut TestState, at: When<SessionFrame>) {
-    let tempo = Tempo::new(128.0).expect("fixture tempo");
-    state
-        .exec(HostSettingsChange::Tempo(tempo), at, &mut ())
-        .expect("tempo change reaches the session");
+    /// One owner pass in the order the Host runs it.
+    fn pass(&mut self) {
+        self.tick().expect("session tick");
+        self.publish_staged();
+        sync_stream_activity(self, false).expect("stream activity sync");
+    }
+
+    /// Delivers a block before each pass and reports whether the output suspended.
+    fn run_blocks(&mut self, blocks: usize) -> bool {
+        for _ in 0..blocks {
+            self.deliver_one_block();
+            self.pass();
+            if self.output_phase == OutputPhase::Suspended {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn clock_samples(&self) -> i64 {
+        self.ctx.as_ref().expect("context").audio_clock().samples.0
+    }
+
+    fn set_tempo(&mut self, at: When<SessionFrame>) {
+        let tempo = Tempo::new(128.0).expect("fixture tempo");
+        self.exec(HostSettingsChange::Tempo(tempo), at, &mut ())
+            .expect("tempo change reaches the session");
+    }
 }
 
 const SETTLE_BLOCKS: usize = 16;
 
 #[kithara::test]
 fn an_idle_output_ends_its_axis_and_reopens_through_route_recovery() {
-    let mut state = session();
+    let mut state = IdleSession::new();
     assert!(
-        run_blocks(&mut state, SETTLE_BLOCKS),
+        state.run_blocks(SETTLE_BLOCKS),
         "a silent idle session suspends"
     );
     assert!(state.stream.is_none());
     let boundary = state.root.grid().clone();
     assert!(matches!(boundary.state(), BeatGridState::Unavailable(_)));
 
-    pass(&mut state);
+    state.pass();
     assert!(
         state.iteration_clock.is_none(),
         "a suspended session has no pass clock"
@@ -169,32 +189,33 @@ fn an_idle_output_ends_its_axis_and_reopens_through_route_recovery() {
     ));
 
     assert!(
-        !deliver_one_block(&mut state),
+        !state.deliver_one_block(),
         "a paused device renders nothing"
     );
 
-    set_tempo(&mut state, When::Next);
-    pass(&mut state);
+    state.set_tempo(When::Next);
+    state.pass();
     assert_eq!(state.output_phase, OutputPhase::Running);
     assert!(state.stream.is_some());
     assert!(matches!(
         state.view().grid().state(),
         BeatGridState::Unavailable(_)
     ));
-    assert!(deliver_one_block(&mut state));
-    pass(&mut state);
+    assert!(state.deliver_one_block());
+    state.pass();
     assert!(
         state.iteration_clock.is_some(),
         "a resumed session has its pass clock back"
     );
-    assert!(clock_samples(&state) > 0);
+    assert!(state.clock_samples() > 0);
     assert_ne!(state.view().grid().stamp(), boundary.stamp());
     assert!(matches!(state.view().grid().state(), BeatGridState::Live));
 }
 
 #[kithara::test]
+#[case::retained(|state: &mut TestState| state.retains_output = true)]
 #[case::continuous(|state: &mut TestState| state.stream_activity.continuous = true)]
-#[case::two_decks(add_deck)]
+#[case::two_decks(IdleSession::add_deck)]
 #[case::tap(|state: &mut TestState| {
     tap::attach(state, Tap::Output, OutputGroup::new()).expect("output tap");
 })]
@@ -208,20 +229,21 @@ fn an_idle_output_ends_its_axis_and_reopens_through_route_recovery() {
         .expect("metronome change reaches the session");
 })]
 fn an_output_whose_clock_is_needed_never_suspends(#[case] hold: fn(&mut TestState)) {
-    let mut state = session();
+    let mut state = IdleSession::new();
     hold(&mut state);
-    assert!(!run_blocks(&mut state, SETTLE_BLOCKS));
+    assert!(!state.run_blocks(SETTLE_BLOCKS));
     assert!(state.stream.is_some());
     assert!(state.iteration_clock.is_some());
+    assert!(matches!(state.view().grid().state(), BeatGridState::Live));
 }
 
 #[kithara::test]
 #[case::settings(false)]
 #[case::empty_batch(true)]
 fn a_scheduled_change_keeps_the_output_running_until_it_applies(#[case] empty: bool) {
-    let mut state = session();
-    deliver_one_block(&mut state);
-    pass(&mut state);
+    let mut state = IdleSession::new();
+    state.deliver_one_block();
+    state.pass();
     let clock = state
         .iteration_clock
         .expect("a running session has a pass clock");
@@ -241,29 +263,29 @@ fn a_scheduled_change_keeps_the_output_running_until_it_applies(#[case] empty: b
             )
             .expect("timed fence");
     } else {
-        set_tempo(&mut state, at);
+        state.set_tempo(at);
     }
 
     let before_due = SETTLE_BLOCKS - 2;
     assert!(
-        !run_blocks(&mut state, before_due),
+        !state.run_blocks(before_due),
         "pending timed work holds the clock"
     );
     assert!(
-        run_blocks(&mut state, SETTLE_BLOCKS * 2),
+        state.run_blocks(SETTLE_BLOCKS * 2),
         "the applied change releases it"
     );
 }
 
 #[kithara::test]
 fn an_output_that_cannot_pause_keeps_its_clock() {
-    let mut state = session();
-    state.stream_mut().expect("stream").pause_supported = false;
-    assert!(!run_blocks(&mut state, SETTLE_BLOCKS));
+    let mut state = IdleSession::new();
+    state.stream_mut().expect("stream").suspension = Ok(false);
+    assert!(!state.run_blocks(SETTLE_BLOCKS));
     assert_eq!(state.output_phase, OutputPhase::Running);
     assert!(state.iteration_clock.is_some());
     assert!(
-        deliver_one_block(&mut state),
+        state.deliver_one_block(),
         "an unpaused device keeps rendering"
     );
 }
@@ -271,38 +293,38 @@ fn an_output_that_cannot_pause_keeps_its_clock() {
 #[kithara::test]
 fn a_failed_resume_stays_in_route_recovery_until_a_new_stream_starts() {
     let mut starts = 0;
-    let mut state = test_state(move |ctx, rate, decks| {
+    let mut state = IdleSession::with_start(move |ctx, rate, decks| {
         starts += 1;
         if starts == 2 {
             return Err("fixture play failure".to_owned());
         }
-        start(ctx, rate, decks)
+        IdleSession::start(ctx, rate, decks)
     });
-    add_deck(&mut state);
-    assert!(run_blocks(&mut state, SETTLE_BLOCKS));
+    state.add_deck();
+    assert!(state.run_blocks(SETTLE_BLOCKS));
     let boundary = state.root.grid().clone();
-    set_tempo(&mut state, When::Next);
+    state.set_tempo(When::Next);
     state.tick().expect("session tick");
     state.publish_staged();
-    assert!(sync_stream_activity(&mut state).is_err());
+    assert!(sync_stream_activity(&mut state.0, false).is_err());
     assert_eq!(state.output_phase, OutputPhase::Starting);
     assert!(state.stream.is_none());
     assert_eq!(state.view().grid(), boundary);
-    pass(&mut state);
+    state.pass();
     assert_eq!(state.output_phase, OutputPhase::Running);
-    assert!(deliver_one_block(&mut state));
+    assert!(state.deliver_one_block());
 }
 
 #[kithara::test]
 fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
-    let mut state = test_state(start);
+    let mut state = IdleSession::with_start(IdleSession::start);
     state.output = SessionOutput::new(
         LimiterConfig::builder()
             .lookahead_ms(LookaheadMs::try_from(5.0).expect("lookahead"))
             .build(),
         pools(),
     );
-    add_deck(&mut state);
+    state.add_deck();
     let master = state.session_output_node_id.expect("master node");
     let ctx = state.ctx_mut().expect("context");
     let tone = ctx
@@ -310,8 +332,8 @@ fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
         .expect("tone");
     ctx.connect(tone, master, &[(0, 0), (1, 1)], false)
         .expect("tone route");
-    pass(&mut state);
-    assert!(!run_blocks(&mut state, SETTLE_BLOCKS));
+    state.pass();
+    assert!(!state.run_blocks(SETTLE_BLOCKS));
     assert!(state.stream_mut().expect("stream").audible);
 
     state
@@ -319,12 +341,12 @@ fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
         .expect("context")
         .remove_node(tone)
         .expect("remove tone");
-    pass(&mut state);
+    state.pass();
     let mut tail_blocks = 0;
     for _ in 0..SETTLE_BLOCKS {
-        assert!(deliver_one_block(&mut state));
+        assert!(state.deliver_one_block());
         let audible = state.stream_mut().expect("stream").audible;
-        pass(&mut state);
+        state.pass();
         if audible {
             tail_blocks += 1;
             assert_eq!(state.output_phase, OutputPhase::Running);
@@ -342,13 +364,44 @@ fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
 
 #[kithara::test]
 fn attaching_a_tap_wakes_suspended_output() {
-    let mut state = session();
-    assert!(run_blocks(&mut state, SETTLE_BLOCKS));
+    let mut state = IdleSession::new();
+    assert!(state.run_blocks(SETTLE_BLOCKS));
     tap::attach(&mut state, Tap::Output, OutputGroup::new()).expect("output tap");
-    pass(&mut state);
+    state.pass();
     assert_eq!(state.output_phase, OutputPhase::Running);
     assert!(state.stream.is_some());
-    assert!(!run_blocks(&mut state, SETTLE_BLOCKS));
+    assert!(!state.run_blocks(SETTLE_BLOCKS));
     tap::detach(&mut state, Tap::Output);
-    assert!(run_blocks(&mut state, SETTLE_BLOCKS));
+    assert!(state.run_blocks(SETTLE_BLOCKS));
+}
+
+#[kithara::test]
+fn idle_resume_does_not_report_a_hardware_route_change() {
+    let bus = EventBus::default();
+    let mut events = bus.subscribe::<kithara_play::SessionEvent>();
+    let mut state = IdleSession::with_start(IdleSession::start);
+    state
+        .install(BeatGridId::allocate().expect("deck"), bus)
+        .expect("deck route");
+    assert!(state.run_blocks(SETTLE_BLOCKS));
+    state.set_tempo(When::Next);
+    state.pass();
+    assert!(
+        events.try_recv().is_err(),
+        "idle wake does not change the hardware route"
+    );
+    state.stream_mut().expect("stream").suspension = Err("hardware fault".to_owned());
+    for _ in 0..SETTLE_BLOCKS {
+        state.deliver_one_block();
+        state.pass();
+        if let Ok(event) = events.try_recv() {
+            assert!(matches!(
+                event.event,
+                kithara_play::SessionEvent::RouteChanged { .. }
+            ));
+            assert_eq!(state.output_phase, OutputPhase::Running);
+            return;
+        }
+    }
+    panic!("a hardware suspension failure must invalidate the route");
 }

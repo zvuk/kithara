@@ -1,13 +1,13 @@
 use kithara_command::{Seq, When};
 use kithara_host::{HostOwner, api::Tempo};
 use kithara_play::{
-    Bound, HostedDeck, PlayError, Player, Settled, TrackClock, TrackCommand, TrackReceipt,
+    Bound, HostedDeck, PlayError, Player, Settled, Track, TrackClock, TrackCommand, TrackReceipt,
     TrackStatus,
 };
 use kithara_render::bridge::{DeckEvent, Slot};
 use kithara_signal::{FrameCount, SessionFrame};
 use kithara_sync::SpeedCurve;
-use kithara_test_utils::kithara;
+use kithara_test_utils::{bufpool::TestPools, kithara};
 
 use super::{
     fixtures::{
@@ -393,4 +393,24 @@ fn underrun_ended(deck: &Deck, recovered: bool, same_item: bool, same_slot: bool
         frames: 128,
         recovered,
     }
+}
+
+#[kithara::test]
+fn output_demand_is_forwarded_through_link_decorators() {
+    let (linked, control) = deck(trajectory(120.0, 4));
+    assert!(!Track::wants_output(&linked));
+    assert!(!HostedDeck::wants_output(&linked));
+    control.edit(|script| script.snapshot.status = TrackStatus::Loading);
+    assert!(Track::wants_output(&linked));
+    assert!(HostedDeck::wants_output(&linked));
+    let hosted: crate::LinkedHostDeck<TestPools> = crate::LinkedHostDeck::Linked(Box::new(linked));
+    assert!(HostedDeck::wants_output(&hosted));
+    control.edit(|script| script.snapshot.status = TrackStatus::Paused { at: position(0) });
+    assert!(!HostedDeck::wants_output(&hosted));
+    let (ordinary, control) = super::fixtures::ordinary();
+    let hosted: crate::LinkedHostDeck<TestPools> =
+        crate::LinkedHostDeck::Ordinary(Box::new(ordinary));
+    assert!(!HostedDeck::wants_output(&hosted));
+    control.edit(|script| script.snapshot.pending_lane = true);
+    assert!(HostedDeck::wants_output(&hosted));
 }

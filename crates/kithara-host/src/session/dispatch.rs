@@ -200,6 +200,25 @@ pub(crate) fn invalidate_audio_route<T, S>(
     if state.ctx.is_none() {
         return Ok(());
     }
+    reopen_output(state, reason)?;
+    for deck in &state.deck_nodes {
+        if let Some(bus) = &deck.bus {
+            bus.publish(SessionEvent::RouteChanged {
+                reason: RouteChangeReason::Unknown,
+                previous_route: RouteDescription::default(),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn resume_suspended_output<T, S>(
+    state: &mut SessionState<T, S>,
+) -> Result<(), SessionError> {
+    reopen_output(state, "idle output resumed")
+}
+
+fn reopen_output<T, S>(state: &mut SessionState<T, S>, reason: &str) -> Result<(), SessionError> {
     state.output_phase = OutputPhase::Starting;
     #[cfg(target_arch = "wasm32")]
     if state
@@ -216,14 +235,6 @@ pub(crate) fn invalidate_audio_route<T, S>(
         reason: reason.to_owned(),
         r#source: err.to_string(),
     })?;
-    for deck in &state.deck_nodes {
-        if let Some(bus) = &deck.bus {
-            bus.publish(SessionEvent::RouteChanged {
-                reason: RouteChangeReason::Unknown,
-                previous_route: RouteDescription::default(),
-            });
-        }
-    }
     Ok(())
 }
 

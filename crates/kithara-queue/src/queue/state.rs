@@ -295,6 +295,21 @@ where
             .collect()
     }
 
+    pub(super) fn initial_load_pending(&self) -> bool {
+        self.current.is_none()
+            && self.target.is_none()
+            && !self
+                .active
+                .iter()
+                .any(|active| active.role == Role::Current)
+            && self.tracks.records().iter().any(|record| {
+                !matches!(
+                    record.status,
+                    crate::TrackStatus::Cancelled | crate::TrackStatus::Failed(_)
+                )
+            })
+    }
+
     pub(super) fn navigation_cursor(&self) -> Option<TrackId> {
         self.target.map(|target| target.to).or(self.current)
     }

@@ -49,6 +49,12 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             /// Frames until the earliest Next or At batch; deferred and parked batches are excluded.
             #[must_use]
             pub fn frames_until_due(&self, start: P::Clock) -> Option<u64>;
+            /// Whether a deferred batch is awaiting executor intake.
+            #[must_use]
+            pub fn has_deferred(&self) -> bool;
+            /// Whether a committed batch is awaiting completion.
+            #[must_use]
+            pub fn has_committed(&self) -> bool;
             /// Whether this level still holds the parked batch.
             #[must_use]
             pub fn is_parked(&self, seq: Seq) -> bool;

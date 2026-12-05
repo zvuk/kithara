@@ -460,6 +460,15 @@ impl Player for ScriptedTrack {
 }
 
 impl Track for ScriptedTrack {
+    fn wants_output(&self) -> bool {
+        let snapshot = self.snapshot();
+        snapshot.pending_lane
+            || matches!(
+                snapshot.status,
+                TrackStatus::Loading | TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
+            )
+    }
+
     fn admit(
         &mut self,
         _change: TrackSettingsChange,
@@ -585,6 +594,10 @@ impl Track for ScriptedTrack {
 }
 
 impl HostedDeck<TestPools> for ScriptedTrack {
+    fn wants_output(&self) -> bool {
+        Track::wants_output(self)
+    }
+
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         None
     }

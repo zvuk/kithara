@@ -113,6 +113,7 @@ impl Player for RampedTrack {
 impl Track for RampedTrack {
     delegate::delegate! {
         to self.inner {
+            fn wants_output(&self) -> bool;
             fn admit(&mut self, change: TrackSettingsChange, at: When<SessionFrame>, out: &Outbox<'_>) -> Result<Option<usize>, PlayError>;
             fn projected(&self) -> TrackSettings;
             fn source_request(&self) -> Option<Seq>;

@@ -111,6 +111,7 @@ impl CpalStream {
         })
     }
 
+    /// Probes and pauses the CPAL stream with `Stream::pause()` before idle cleanup drops it.
     pub(in crate::session::native_engine) fn suspend(&mut self) -> Result<bool, String> {
         pause_if_supported(&mut self.pause_supported, || self.stream.pause())
     }

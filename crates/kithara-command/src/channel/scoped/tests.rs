@@ -440,3 +440,37 @@ fn a_scoped_holder_rearms_on_receipt_and_release_stops_waking() {
     assert_eq!(wakes.count(), 2);
     assert!(matches!(sender.receipt(), Some(super::ScopedReceipt::Closed(closed)) if closed == id));
 }
+
+#[kithara::test]
+fn empty_batches_retain_their_deferred_and_committed_custody() {
+    let (mut sender, mut inbox) = scoped_channel::<Test, Test>(ScopedConfig::builder().build());
+    sender
+        .send(
+            When::Deferred,
+            Batch {
+                basis: Vec::new(),
+                commands: Vec::new(),
+            },
+        )
+        .expect("deferred");
+    sender.publish().expect("publication");
+    inbox.drain();
+    assert!(inbox.root().has_deferred());
+    assert!(!inbox.root().has_committed());
+    let deferred = inbox
+        .root()
+        .next_deferred()
+        .expect("arrival")
+        .park()
+        .expect("park");
+    assert!(!inbox.root().has_deferred());
+    assert!(inbox.root().is_parked(deferred));
+    let committed = inbox
+        .root()
+        .resume(deferred, 0, 0)
+        .expect("resumed")
+        .commit();
+    assert!(inbox.root().has_committed());
+    inbox.root().complete(committed, ());
+    assert!(!inbox.root().has_committed());
+}

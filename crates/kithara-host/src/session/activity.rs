@@ -2,7 +2,7 @@ use kithara_config::ConfigOwner;
 use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::{
-    dispatch::invalidate_audio_route,
+    dispatch::{invalidate_audio_route, resume_suspended_output},
     graph::idle,
     state::{OutputPhase, SessionState, SessionStream},
 };
@@ -75,6 +75,7 @@ impl StreamActivity {
 
 pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     state: &mut SessionState<T, S>,
+    deck_demand: bool,
 ) -> Result<(), super::SessionError> {
     if !matches!(
         state.output_phase,
@@ -86,7 +87,7 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     if matches!(state.stream, Some(SessionStream::Offline(_))) {
         return Ok(());
     }
-    let busy = output_required(state);
+    let busy = deck_demand || output_required(state);
     let observed = state
         .transport_observation
         .as_mut()
@@ -102,7 +103,7 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
         return Ok(());
     };
     if !suspended {
-        return invalidate_audio_route(state, "idle output resumed");
+        return resume_suspended_output(state);
     }
     if let Some(SessionStream::Realtime { _backend: backend }) = &mut state.stream {
         match backend.suspend() {
@@ -122,7 +123,8 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
 }
 
 fn output_required<T, S>(state: &mut SessionState<T, S>) -> bool {
-    state.stream_activity.continuous
+    state.retains_output
+        || state.stream_activity.continuous
         || state.deck_nodes.len() > 1
         || state.session_output_node_id.is_none()
         || (state.output_phase != OutputPhase::Suspended && state.reserved_session_grid.is_some())
@@ -153,3 +155,12 @@ impl OutputActivity {
 #[cfg(test)]
 #[path = "tests/idle_output.rs"]
 mod tests;
+
+#[cfg(all(
+    test,
+    feature = "offline",
+    feature = "mock",
+    not(target_arch = "wasm32")
+))]
+#[path = "tests/idle_wake.rs"]
+mod wake_tests;

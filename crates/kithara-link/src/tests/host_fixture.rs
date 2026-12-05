@@ -81,6 +81,10 @@ impl ObservedDeck {
 }
 
 impl HostedDeck<TestPools> for ObservedDeck {
+    fn wants_output(&self) -> bool {
+        HostedDeck::wants_output(&self.inner)
+    }
+
     delegate::delegate! {
         to self.inner {
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;

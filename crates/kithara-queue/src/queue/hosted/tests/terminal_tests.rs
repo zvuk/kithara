@@ -119,6 +119,16 @@ impl Player for SnapshotTrack {
 }
 
 impl Track for SnapshotTrack {
+    fn wants_output(&self) -> bool {
+        self.0.pending_lane
+            || matches!(
+                self.0.status,
+                PlayerTrackStatus::Loading
+                    | PlayerTrackStatus::Playing { .. }
+                    | PlayerTrackStatus::Faded { .. }
+            )
+    }
+
     fn admit(
         &mut self,
         _change: TrackSettingsChange,
