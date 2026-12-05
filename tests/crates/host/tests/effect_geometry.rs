@@ -107,8 +107,7 @@ fn settle_blocks(rate: u32, block: usize) -> usize {
 
 async fn take(rate: u32, block: usize, kind: Option<Effects>, reset: ResetMode) -> Vec<f32> {
     let effects: Vec<Box<dyn DeckEffect>> = kind
-        .map(|kind| units(kind, rate))
-        .unwrap_or_default()
+        .map_or_else(Vec::new, |kind| units(kind, rate))
         .into_iter()
         .map(|effect| {
             if matches!(reset, ResetMode::Ignored) {
