@@ -1,28 +1,41 @@
-import Combine
 import Foundation
 import Kithara
 
-enum DemoBackend: String, CaseIterable, Identifiable, Sendable {
-    case kithara = "Kithara"
-    case avPlayer = "AVPlayer"
-    var id: String { rawValue }
-}
-
+/// Playlist entry — shared between both demo view-model variants.
 struct PlaylistEntry: Identifiable, Equatable {
-    let id: Int64
-    let audioId: TrackId
+    /// Matches `KitharaPlayerItem.audioId` — stable across queue reorder.
+    let id: TrackId
     let name: String
     let url: String
     let subtitle: String?
-    let beatGrid: BeatGridSource?
     var duration: TimeInterval?
     var trackStatus: TrackStatus?
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    init(from item: KitharaPlayerItem) {
+        self.id = item.audioId
+        self.url = item.url.absoluteString
+        self.name = trackName(for: item.url.absoluteString)
+        self.subtitle = trackSubtitle(for: item.url.absoluteString)
+        self.duration = nil
+        self.trackStatus = nil
+    }
+
+    static func == (lhs: PlaylistEntry, rhs: PlaylistEntry) -> Bool {
+        lhs.id == rhs.id
+    }
 }
 
+/// Base view-model holding the entire UI-facing surface plus all
+/// player commands (transport, EQ, ABR, playlist, seek). Event
+/// subscriptions live in subclasses so the **same** UI works against
+/// either Combine (`KitharaPlayer.eventPublisher`) or RxSwift
+/// (`KitharaPlayer.rxRate`, `rxCurrentAudioItem`, …) via `KitharaRx`.
+///
+/// Subclass contract: override the three `bindEvents()`,
+/// `subscribeItem(_:)`, and `unsubscribeItem(_:)` hooks. Everything
+/// else is shared.
 @MainActor
 class PlayerViewModelBase: ObservableObject {
-    @Published var backend: DemoBackend = .kithara
     @Published var status: PlayerStatus = .unknown
     @Published var currentTime: TimeInterval = 0
     @Published var duration: TimeInterval?
@@ -31,425 +44,431 @@ class PlayerViewModelBase: ObservableObject {
     @Published var urlText = ""
     @Published var isSeeking = false
     @Published var playlist: [PlaylistEntry] = []
-    @Published var currentTrackId: Int64?
-    @Published var volume: Float = 1
+    @Published var currentTrackId: TrackId?
+    @Published var volume: Float = 1.0
     @Published var isMuted = false
-    @Published var selectedRate: Float = 1
-    @Published var eqGains: [Float] = Array(repeating: 0, count: 10)
+    @Published var selectedRate: Float = PlayerViewModelBase.defaultRate
+    @Published var eqGains: [Float] = []
     @Published var currentVariantLabel: String?
     @Published var discoveredVariants: [(index: UInt32, label: String)] = []
     @Published var abrIsAuto = true
     @Published var selectedVariantIndex: UInt32?
-    @Published var crossfadeDuration: Float = 5
-    @Published var crossfadeCurve: CrossfadeCurve = .equalPower
-    @Published var crossfadeDepth: Float = 1
-    @Published var crossfadePivot: Float = 0.5
-    @Published var gainCurve: [CrossfadeGains] = []
-    @Published var syncRequested = true
-    @Published var keyLockRequested = true
-    @Published var keyLockApplied = false
-    @Published var appliedTempo: Double?
-    @Published var tempoEdit: Double = 120
-    @Published var synchronization: PlayerSynchronization?
-    @Published var outgoingTrackId: Int64?
+    @Published var crossfadeDuration: Float = 0
+    @Published var shuffleEnabled = false
+    @Published var repeatEnabled = false
 
-    private(set) var player: any AudioPlayerProtocol
-    private(set) var generation: UInt64 = 0
-    private var nextOccurrence: Int64 = 1
-    private var restore: (id: Int64, seconds: Double)?
-    private var requestedTempo: Double?
-    private var variants: [Int64: [(index: UInt32, label: String)]] = [:]
+    /// Engine instance. Subclasses install event subscriptions during
+    /// `bindEvents()` (invoked from `init`).
+    let player = PlayerViewModelBase.makePlayer()
 
-    static let availableRates: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
-    static let defaultRate: Float = 1
-    static let crossfadeRange: ClosedRange<Float> = 0...8
-
+    /// Build the demo player with all initial policy and DRM state applied
+    /// atomically at construction.
     static func makePlayer() -> KitharaPlayer {
         let rules = bundledDrmProviders().map { provider -> KitharaPlayer.KeyRule in
             let salt = provider.salt
             let cipherKey = provider.cipherKey
-            let processor = ClosureKeyProcessor { key, _ in Cipher(key: cipherKey + salt).decrypt(key) }
-            return KitharaPlayer.KeyRule(processor: processor, domains: provider.domains, headers: provider.headers, queryParams: nil, salt: salt)
-        }
-        return KitharaPlayer(config: .init(keyRules: rules, store: AssetStore(root: defaultCacheDir)))
-    }
-
-    static var defaultCacheDir: String? {
-        guard let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("kithara", isDirectory: true) else { return nil }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var directory = directory
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try directory.setResourceValues(values)
-            return directory.path
-        } catch { return nil }
-    }
-
-    init(loadPlaylist: Bool = true) {
-        player = KitharaAudioPlayer(player: Self.makePlayer())
-        configureKithara()
-        bindEvents()
-        guard loadPlaylist else { return }
-        do {
-            let catalog = try DemoPlaylist.load()
-            for track in catalog.tracks {
-                guard let audioId = TrackId(track.id) else { throw CocoaError(.coderReadCorrupt) }
-                playlist.append(PlaylistEntry(id: allocateOccurrence(), audioId: audioId, name: track.title, url: track.url, subtitle: nil, beatGrid: .file(path: catalog.analysisURL(for: track).path, format: .trackAnalysisBinary)))
+            let processor = ClosureKeyProcessor { encryptedKey, _ in
+                let cipher = Cipher(key: cipherKey + salt)
+                return cipher.decrypt(encryptedKey)
             }
-            if let first = playlist.first { openWindow(at: first.id, playing: false) }
-        } catch { errorMessage = "Bundled playlist could not be loaded. \(error)" }
+            return KitharaPlayer.KeyRule(
+                processor: processor,
+                domains: provider.domains,
+                headers: provider.headers,
+                queryParams: nil,
+                salt: salt
+            )
+        }
+        let settings: CrossfadeSettings
+        do {
+            settings = try CrossfadeSettings(duration: defaultCrossfadeSeconds)
+        } catch {
+            preconditionFailure("static crossfade settings must be valid: \(error)")
+        }
+        return KitharaPlayer(
+            config: KitharaPlayer.Config(
+                keyRules: rules,
+                store: AssetStore(root: defaultCacheDir),
+                playingRate: defaultRate,
+                crossfadeSettings: settings
+            )
+        )
     }
 
-    func bindEvents() { preconditionFailure("A binding scheme must install observations") }
-    func subscribeItem(_ item: any AudioPlayerItemProtocol) { preconditionFailure("A binding scheme must install item observations") }
-    func unsubscribeItem(_ id: Int64) { preconditionFailure("A binding scheme must remove item observations") }
-    func clearBindings() { preconditionFailure("A binding scheme must release its observations") }
+    /// Self-managed cache directory: `~/Library/Application Support/kithara`.
+    ///
+    /// Uses Application Support instead of Caches because kithara runs
+    /// its own eviction; the system-managed `Caches/` dir can be
+    /// purged at any time, which would desync our on-disk bookkeeping.
+    /// The directory is created on demand and marked as excluded from
+    /// iCloud backup — cached media is large and regenerable.
+    static var defaultCacheDir: String? {
+        let fm = FileManager.default
+        guard let base = fm
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("kithara", isDirectory: true)
+        else { return nil }
 
-    var kithara: KitharaPlayer? { (player as? KitharaAudioPlayer)?.native }
-    var supportsDJ: Bool { backend == .kithara }
-    var canChooseHlsQuality: Bool { supportsDJ && !discoveredVariants.isEmpty }
-    var canChangeRate: Bool { !supportsDJ || !syncRequested }
-    var canSeek: Bool {
-        guard player.currentAudioItem != nil else { return false }
-        if let av = player as? AVQueuePlayerAdapter { return av.canSeek }
-        return player.currentAudioItem?.isLiveStream == false && (duration ?? 0) > 0
+        try? fm.createDirectory(at: base, withIntermediateDirectories: true)
+
+        var url = base
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+
+        return url.path
     }
-    var currentTrackIndex: Int { playlist.firstIndex { $0.id == currentTrackId } ?? -1 }
-    var trackName: String { playlist[safe: currentTrackIndex]?.name ?? "No Track" }
-    var trackSubtitle: String? { playlist[safe: currentTrackIndex]?.subtitle }
-    var currentTrackUrl: String? { playlist[safe: currentTrackIndex]?.url }
-    var nextTrackName: String { playlist[safe: currentTrackIndex + 1]?.name ?? "End of playlist" }
-    var outgoingTrackName: String? { playlist.first { $0.id == outgoingTrackId }?.name }
+
+    static let defaultCrossfadeSeconds: Float = 5.0
+
+    /// Bundled playlist mirroring `crates/kithara-app/app.yaml`'s
+    /// `playlist.tracks`. Order is load-bearing: XCUITest references
+    /// rows by index via `track-<index>` accessibility id.
+    static let defaultTrackURLs: [String] = [
+        "https://stream.silvercomet.top/track.mp3",
+        "https://stream.silvercomet.top/hls/master.m3u8",
+        "https://stream.silvercomet.top/drm/master.m3u8",
+        "https://cdn-edge.zvq.me/track/streamhq?id=27390231",
+        "https://cdn-edge.zvq.me/track/streamhq?id=151585912",
+        "https://cdn-edge.zvq.me/track/streamhq?id=125475417",
+        "https://cdn-edge.zvq.me/track/streamhq?id=138535169",
+        "https://cdn-edge.zvq.me/track/streamhq?id=130432502",
+        "https://cdn-edge.zvq.me/track/streamhq?id=132017169",
+        "https://ecs-stage-slicer-01.zvq.me/hls/track/176000075_1/master.m3u8",
+        "https://ecs-stage-slicer-01.zvq.me/hls/track/176000109_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/173388194_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/5807750_3/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/50984034_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/79829257_2/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/171515249_1/master.m3u8",
+        "https://cdn-hls-slicer.zvuk.com/drm/track/59232754_2/master.m3u8",
+    ]
+
+    init() {
+        volume = player.volume
+        isMuted = player.isMuted
+        eqGains = Array(repeating: 0, count: player.eqBandCount)
+        crossfadeDuration = player.crossfadeSettings.duration
+
+        bindEvents()
+
+        for url in Self.defaultTrackURLs {
+            appendTrack(url: url, autoPlay: false)
+        }
+    }
+
+    // MARK: - Subclass hooks
+
+    /// Attach subscriptions to player-level event streams. Called
+    /// from `init` AFTER DRM setup. Combine subclass attaches a
+    /// Combine `sink`; Rx subclass attaches RxSwift `subscribe`.
+    func bindEvents() {
+        fatalError("override in subclass")
+    }
+
+    /// Attach subscriptions to per-item event streams for `item`.
+    /// Called from `appendTrack` so per-item state (duration,
+    /// variants, errors) arrives even before the item becomes
+    /// current. Must be idempotent — `removeTrack` is the dual.
+    func subscribeItem(_ item: KitharaPlayerItem) {
+        fatalError("override in subclass")
+    }
+
+    /// Drop the subscription bag previously installed by
+    /// `subscribeItem` for `trackId`. Called from `removeTrack`.
+    func unsubscribeItem(_ trackId: TrackId) {
+        fatalError("override in subclass")
+    }
+
+    // MARK: - Track info
+
+    var trackName: String {
+        playlist[safe: currentTrackIndex]?.name ?? "No Track"
+    }
+
+    var currentTrackUrl: String? {
+        playlist[safe: currentTrackIndex]?.url
+    }
+
+    var trackSubtitle: String? {
+        playlist[safe: currentTrackIndex]?.subtitle
+    }
+
+    var currentTrackIndex: Int {
+        playlist.firstIndex { $0.id == currentTrackId } ?? -1
+    }
+
+    // MARK: - Time formatting
+
     var formattedCurrentTime: String { formatTime(currentTime) }
     var formattedDuration: String { duration.map(formatTime) ?? "--:--" }
-    var volumeIcon: String { isMuted || volume == 0 ? "speaker.slash.fill" : volume < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.3.fill" }
-    var syncLabel: String {
-        guard supportsDJ else { return "Beat synchronization is unavailable in AVPlayer" }
-        guard currentTrackId != nil else { return "No track selected" }
-        guard syncRequested else { return "SYNC off" }
-        guard let state = synchronization?.tracks.first(where: { $0.uuid == currentTrackId }) else { return syncRequested ? "Waiting for prepared grid" : "SYNC off" }
-        if let reason = state.reason { return reason }
-        switch state.status {
-        case .off: return "SYNC off"
-        case .on: return "Synchronized"
-        case .waitingForGrid: return "Waiting for prepared grid"
-        case .unsyncable: return "Synchronization unavailable for this item"
-        case .correcting: return "Aligning to the mix"
-        }
-    }
 
-    private func allocateOccurrence() -> Int64 { defer { nextOccurrence += 1 }; return nextOccurrence }
-    func makeItem(_ entry: PlaylistEntry) -> any AudioPlayerItemProtocol {
-        switch backend {
-        case .kithara:
-            return KitharaAudioItem(KitharaPlayerItem(url: entry.url, audioId: entry.audioId, uuid: entry.id, beatGrid: entry.beatGrid))
-        case .avPlayer:
-            return AVAudioItem(url: URL(string: entry.url) ?? URL(fileURLWithPath: entry.url), audioId: entry.audioId, uuid: entry.id)
-        }
-    }
+    // MARK: - Volume
 
-    private func configureKithara() {
-        guard let kithara else { return }
-        do {
-            try kithara.setSync(syncRequested)
-            try kithara.setKeyLock(keyLockRequested)
-            if let requestedTempo { try kithara.setSessionTempo(requestedTempo) }
-            appliedTempo = try kithara.sessionTempo()
-            tempoEdit = requestedTempo ?? appliedTempo ?? tempoEdit
-            try kithara.setCrossfadeSettings(CrossfadeSettings(duration: crossfadeDuration, curve: crossfadeCurve, depth: crossfadeDepth, position: crossfadePivot))
-            keyLockApplied = kithara.keyLock
-            eqGains = (0..<kithara.eqBandCount).map { kithara.eqGain(band: $0) }
-            gainCurve = try (0...64).map { try kithara.crossfadeGains(at: Float($0) / 64) }
-        } catch { errorMessage = String(describing: error) }
-    }
-
-    func setBackend(_ value: DemoBackend) {
-        guard value != backend else { return }
-        let selected = player.currentAudioItem?.uuid ?? currentTrackId
-        let position: Double?
-        if let restore, restore.id == selected {
-            position = restore.seconds
+    var volumeIcon: String {
+        if isMuted || volume == 0 {
+            return "speaker.slash.fill"
+        } else if volume < 0.5 {
+            return "speaker.wave.1.fill"
         } else {
-            position = canSeek ? player.currentTime : nil
-        }
-        generation += 1
-        clearBindings()
-        player.stop()
-        backend = value
-        player = value == .kithara ? KitharaAudioPlayer(player: Self.makePlayer()) : AVQueuePlayerAdapter()
-        appliedTempo = nil
-        synchronization = nil
-        outgoingTrackId = nil
-        keyLockApplied = false
-        player.playingRate = selectedRate
-        player.volume = isMuted ? 0 : volume
-        configureKithara()
-        isPlaying = false
-        if let selected, playlist.contains(where: { $0.id == selected }) {
-            openWindow(at: selected, playing: false, restoreTime: position)
-        } else { bindEvents() }
-    }
-
-    private func openWindow(at id: Int64, playing: Bool, restoreTime: Double? = nil) {
-        guard let index = playlist.firstIndex(where: { $0.id == id }) else { return }
-        generation += 1
-        clearBindings()
-        player.pause()
-        player.removeAllItems()
-        outgoingTrackId = nil
-        currentTrackId = id
-        currentTime = 0
-        duration = playlist[index].duration
-        isPlaying = false
-        isSeeking = false
-        errorMessage = nil
-        currentVariantLabel = nil
-        discoveredVariants = []
-        selectedVariantIndex = nil
-        abrIsAuto = true
-        restore = restoreTime.map { (id, $0) }
-        bindEvents()
-        for entry in playlist[index..<min(index + 2, playlist.count)] {
-            let item = makeItem(entry)
-            subscribeItem(item)
-            player.insert(item, after: player.items().last)
-        }
-        if playing { player.play() }
-    }
-
-    private func prepareNext(prune: Bool) {
-        guard let current = player.currentAudioItem, let index = playlist.firstIndex(where: { $0.id == current.uuid }) else { return }
-        let next = playlist[safe: index + 1]
-        if prune {
-            for item in player.items() where item.uuid != current.uuid && item.uuid != next?.id {
-                player.remove(item)
-                unsubscribeItem(item.uuid)
-            }
-        }
-        if let next, !player.items().contains(where: { $0.uuid == next.id }) {
-            let item = makeItem(next)
-            subscribeItem(item)
-            player.insert(item, after: current)
+            return "speaker.wave.3.fill"
         }
     }
 
-    func handlePlayerEvent(_ event: PlayerEvent) {
-        switch event {
-        case .timeChanged(let seconds): if !isSeeking { currentTime = seconds }
-        case .rateChanged(let rate): isPlaying = rate > 0
-        case .statusChanged(let value): status = value
-        case .durationChanged(let seconds): duration = seconds
-        case .error(let message): errorMessage = message; status = .failed
-        case .trackStatusChanged(let audioId, let value):
-            let occurrences = player.items().filter { $0.audioId == audioId }
-            if occurrences.count == 1, let id = occurrences.first?.uuid,
-               let index = playlist.firstIndex(where: { $0.id == id }) {
-                playlist[index].trackStatus = value
-            }
-        case .currentItemChanged:
-            guard let item = player.currentAudioItem else { return }
-            currentTrackId = item.uuid
-            duration = item.durationSec > 0 ? item.durationSec : nil
-            discoveredVariants = variants[item.uuid] ?? []
-            currentVariantLabel = nil
-            abrIsAuto = true
-            selectedVariantIndex = nil
-            retireOutgoingIfObserved()
-            prepareNext(prune: outgoingTrackId == nil)
-            if let currentTrackId { restorePositionIfPossible(for: currentTrackId) }
-        case .synchronizationChanged(let value):
-            synchronization = value
-            keyLockApplied = value.keyLock ?? false
-            if retireOutgoingIfObserved() {
-                prepareNext(prune: true)
-            }
-        case .sessionTempoChanged(let beats): appliedTempo = beats
-        case .crossfadeStarted: outgoingTrackId = currentTrackId
-        case .crossfadeSettingsChanged:
-            guard let kithara else { return }
-            let settings = kithara.crossfadeSettings
-            crossfadeDuration = settings.duration
-            crossfadeCurve = settings.curve
-            crossfadeDepth = settings.depth
-            crossfadePivot = settings.position
-            do { gainCurve = try (0...64).map { try kithara.crossfadeGains(at: Float($0) / 64) } }
-            catch { errorMessage = String(describing: error) }
-        case .queueEnded: isPlaying = false
-        default: break
-        }
+    func toggleMute() {
+        let newValue = !player.isMuted
+        player.isMuted = newValue
+        isMuted = newValue
     }
 
-    @discardableResult
-    private func retireOutgoingIfObserved() -> Bool {
-        guard let outgoing = outgoingTrackId, let current = currentTrackId,
-              outgoing != current, let state = synchronization,
-              state.tracks.contains(where: { $0.uuid == current }),
-              !state.tracks.contains(where: { $0.uuid == outgoing }) else { return false }
-        outgoingTrackId = nil
-        return true
+    func commitVolume() {
+        player.volume = volume
     }
 
-    private func restorePositionIfPossible(for id: Int64) {
-        guard let saved = restore, saved.id == id, id == currentTrackId, canSeek else { return }
-        restore = nil
-        let revision = generation
-        player.seek(to: min(saved.seconds, duration ?? saved.seconds), tolerance: nil) { [weak self] success in
-            Task { @MainActor in
-                guard let self, self.generation == revision else { return }
-                self.currentTime = self.player.currentTime
-                if !success { self.errorMessage = "The saved position could not be restored" }
-            }
-        }
-    }
-
-    func handleItemEvent(_ event: ItemEvent, item: any AudioPlayerItemProtocol) {
-        let id = item.uuid
-        guard let index = playlist.firstIndex(where: { $0.id == id }) else { return }
-        switch event {
-        case .durationChanged(let seconds):
-            playlist[index].duration = seconds
-            if id == currentTrackId { duration = seconds }
-            restorePositionIfPossible(for: id)
-        case .loadedRangesChanged:
-            restorePositionIfPossible(for: id)
-        case .variantsDiscovered(let ladder):
-            variants[id] = ladder.map { (index: $0.index, label: $0.name ?? "\($0.bandwidthBps / 1000) kbps") }
-            if id == currentTrackId { discoveredVariants = variants[id] ?? [] }
-        case .variantSelected(let variant): if id == currentTrackId { selectedVariantIndex = variant.index }
-        case .variantApplied(let variant): if id == currentTrackId { currentVariantLabel = variant.name ?? "\(variant.bandwidthBps / 1000) kbps" }
-        case .error(let message):
-            playlist[index].trackStatus = .failed(reason: message)
-            if id == currentTrackId { errorMessage = message }
-        case .didStall, .underrunStarted:
-            playlist[index].trackStatus = .slow
-        case .underrunEnded:
-            playlist[index].trackStatus = .loaded
-        case .statusChanged(.readyToPlay):
-            playlist[index].trackStatus = .loaded
-            restorePositionIfPossible(for: id)
-        default: break
-        }
-    }
+    // MARK: - Load & Play
 
     func addTrack() {
-        let text = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { errorMessage = "Enter an audio URL"; return }
+        let url = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else {
+            errorMessage = "Enter a URL"
+            return
+        }
         urlText = ""
-        appendTrack(url: text, autoPlay: playlist.isEmpty)
+        errorMessage = nil
+        appendTrack(url: url, autoPlay: playlist.isEmpty)
     }
+
     @discardableResult
     func appendTrack(url: String, autoPlay: Bool) -> PlaylistEntry? {
-        guard let source = URL(string: url), ["http", "https", "file"].contains(source.scheme?.lowercased() ?? "") else {
-            errorMessage = "Enter an absolute HTTP(S) or file URL"
+        let item = KitharaPlayerItem(url: url)
+        subscribeItem(item)
+
+        do {
+            try player.append(item)
+            let entry = PlaylistEntry(from: item)
+            playlist.append(entry)
+            if autoPlay {
+                try player.selectItem(item)
+                player.play()
+            }
+            return entry
+        } catch {
+            unsubscribeItem(item.audioId)
+            print("[KitharaDemo] insert error: \(error)")
+            errorMessage = "\(error)"
+            status = .failed
             return nil
         }
-        let id = allocateOccurrence()
-        let entry = PlaylistEntry(id: id, audioId: TrackId(id), name: source.lastPathComponent, url: url, subtitle: source.host, beatGrid: nil)
-        playlist.append(entry)
-        if currentTrackId == nil { openWindow(at: id, playing: autoPlay) } else { prepareNext(prune: false) }
-        return entry
     }
-    func selectTrack(_ id: Int64) { guard id != currentTrackId else { return }; openWindow(at: id, playing: true) }
-    func playNext() { guard currentTrackIndex + 1 < playlist.count else { return }; player.advanceToNextItem() }
-    func playPrev() { guard let previous = playlist[safe: currentTrackIndex - 1] else { return }; openWindow(at: previous.id, playing: isPlaying) }
-    func advanceToNextItem() { playNext() }
-    func togglePlayPause() { isPlaying ? player.pause() : player.play() }
+
+    // MARK: - EQ
+
+    func setEqGain(band: Int, db: Float) {
+        player.setEqGain(band: band, gainDb: db)
+        if band < eqGains.count {
+            eqGains[band] = db
+        }
+    }
+
+    func resetEq() {
+        player.resetEq()
+        eqGains = Array(repeating: 0, count: eqGains.count)
+    }
+
+    // MARK: - ABR
+
+    func setAbrMode(variantIndex: UInt32?) {
+        if let idx = variantIndex {
+            player.setAbrMode(.manual(variantIndex: Int(idx)))
+            abrIsAuto = false
+            selectedVariantIndex = idx
+        } else {
+            player.setAbrMode(.auto)
+            abrIsAuto = true
+            selectedVariantIndex = nil
+        }
+    }
+
+    // MARK: - Rate
+
+    static let availableRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    static let defaultRate: Float = 1.0
+
+    func setRate(_ rate: Float) {
+        selectedRate = rate
+        player.playingRate = rate
+        if isPlaying {
+            player.play()
+        }
+    }
+
+    // MARK: - Stop / Next / Update peak bitrate
+
     func stop() {
-        generation += 1
-        clearBindings()
         player.stop()
         playlist.removeAll()
         currentTrackId = nil
+        isPlaying = false
         currentTime = 0
         duration = nil
-        isPlaying = false
-        restore = nil
-        outgoingTrackId = nil
-        synchronization = nil
-        keyLockApplied = false
-        currentVariantLabel = nil
-        discoveredVariants = []
-        selectedVariantIndex = nil
-        abrIsAuto = true
-        bindEvents()
     }
-    func removeTrack(_ id: Int64) {
-        guard let index = playlist.firstIndex(where: { $0.id == id }) else { return }
-        let wasPlaying = isPlaying
-        let current = id == currentTrackId
-        for item in player.items() where item.uuid == id { player.remove(item) }
-        unsubscribeItem(id)
-        variants[id] = nil
-        playlist.remove(at: index)
-        if current {
-            if let entry = playlist[safe: min(index, playlist.count - 1)] { openWindow(at: entry.id, playing: wasPlaying) }
-            else { stop() }
-        } else { prepareNext(prune: outgoingTrackId == nil) }
+
+    func advanceToNextItem() {
+        try? player.next()
     }
-    func toggleMute() { isMuted.toggle(); player.volume = isMuted ? 0 : volume }
-    func commitVolume() { player.volume = isMuted ? 0 : volume }
-    func setRate(_ rate: Float) { guard canChangeRate, Self.availableRates.contains(rate) else { return }; selectedRate = rate; player.playingRate = rate }
-    func setEqGain(band: Int, db: Float) { guard supportsDJ, let kithara, eqGains.indices.contains(band), db.isFinite, (-24...6).contains(db) else { return }; kithara.setEqGain(band: band, gainDb: db); eqGains[band] = db }
-    func resetEq() { guard supportsDJ, let kithara else { return }; kithara.resetEq(); eqGains = eqGains.indices.map { _ in 0 } }
-    func setAbrMode(variantIndex: UInt32?) {
-        guard canChooseHlsQuality, let kithara else { return }
-        if let variantIndex {
-            guard discoveredVariants.contains(where: { $0.index == variantIndex }) else { return }
-            kithara.setAbrMode(.manual(variantIndex: Int(variantIndex)))
-        } else { kithara.setAbrMode(.auto) }
-        abrIsAuto = variantIndex == nil
-        selectedVariantIndex = variantIndex
+
+    func updatePeakBitrate(wifi: Double, cellular: Double) {
+        player.updatePeakBitrate(wifi: wifi, cellular: cellular)
     }
-    func updatePeakBitrate(wifi: Double, cellular: Double) { player.updatePeakBitrate(wifi: wifi, cellular: cellular) }
-    func setSync(_ enabled: Bool) {
-        guard supportsDJ, let kithara else { return }
-        do { try kithara.setSync(enabled); syncRequested = enabled; synchronization = kithara.synchronization }
-        catch { errorMessage = String(describing: error) }
+
+    // MARK: - Crossfade
+
+    static let crossfadeRange: ClosedRange<Float> = 0...8
+
+    func setCrossfadeDuration(_ seconds: Float) {
+        let clamped = min(max(seconds, Self.crossfadeRange.lowerBound), Self.crossfadeRange.upperBound)
+        crossfadeDuration = clamped
+        if let settings = try? CrossfadeSettings(duration: clamped) {
+            try? player.setCrossfadeSettings(settings)
+        }
     }
-    func setKeyLock(_ enabled: Bool) {
-        guard supportsDJ, let kithara else { return }
-        do { try kithara.setKeyLock(enabled); keyLockRequested = enabled; keyLockApplied = kithara.keyLock }
-        catch { errorMessage = String(describing: error) }
+
+    // MARK: - Transport
+
+    func togglePlayPause() {
+        if isPlaying {
+            player.pause()
+        } else {
+            if currentTrackId == nil, let first = playlist.first {
+                switchTo(entryId: first.id, transition: .cut)
+                return
+            }
+            player.play()
+        }
     }
-    func setTempo(_ bpm: Double) {
-        guard supportsDJ, let kithara else { return }
-        do { try kithara.setSessionTempo(bpm); requestedTempo = bpm; tempoEdit = bpm }
-        catch { errorMessage = String(describing: error) }
+
+    func playNext() {
+        let nextIdx = currentTrackIndex + 1
+        guard nextIdx < playlist.count else { return }
+        switchTo(index: nextIdx, transition: .crossfade)
     }
-    func setCrossfadeDuration(_ seconds: Float) { setCrossfade(duration: seconds) }
-    func setCrossfade(duration: Float? = nil, curve: CrossfadeCurve? = nil, depth: Float? = nil, pivot: Float? = nil) {
-        guard supportsDJ, let kithara else { return }
+
+    func playPrev() {
+        let prevIdx = max(currentTrackIndex - 1, 0)
+        guard prevIdx != currentTrackIndex else { return }
+        switchTo(index: prevIdx, transition: .crossfade)
+    }
+
+    func selectTrack(_ trackId: TrackId) {
+        guard let idx = playlist.firstIndex(where: { $0.id == trackId }) else { return }
+        if idx == currentTrackIndex { return }
+        switchTo(index: idx, transition: .cut)
+    }
+
+    func removeTrack(_ trackId: TrackId) {
+        guard let item = player.items().first(where: { $0.audioId == trackId }) else { return }
         do {
-            let settings = try CrossfadeSettings(duration: duration ?? crossfadeDuration, curve: curve ?? crossfadeCurve, depth: depth ?? crossfadeDepth, position: pivot ?? crossfadePivot)
-            try kithara.setCrossfadeSettings(settings)
-            let accepted = kithara.crossfadeSettings
-            crossfadeDuration = accepted.duration
-            crossfadeCurve = accepted.curve
-            crossfadeDepth = accepted.depth
-            crossfadePivot = accepted.position
-        } catch { errorMessage = String(describing: error) }
+            try player.remove(item)
+        } catch {
+            print("[KitharaDemo] remove failed: \(error)")
+        }
+        unsubscribeItem(trackId)
+        playlist.removeAll { $0.id == trackId }
     }
-    func onSeekStarted() { guard canSeek else { return }; isSeeking = true }
-    func onSeekEnded(_ value: Double) {
-        guard canSeek else { return }
-        let revision = generation
+
+    // MARK: - Seek
+
+    func onSeekStarted() {
+        isSeeking = true
+    }
+
+    func onSeekEnded(_ value: TimeInterval) {
+        currentTime = value
         player.seek(to: value, tolerance: nil) { [weak self] finished in
-            Task { @MainActor in
-                guard let self, self.generation == revision else { return }
-                self.isSeeking = false
-                self.currentTime = self.player.currentTime
-                if !finished { self.errorMessage = "Seek failed" }
+            DispatchQueue.main.async {
+                self?.isSeeking = false
+                if !finished {
+                    self?.errorMessage = "Seek failed"
+                }
             }
         }
     }
+
+    // MARK: - Helpers used by both subclasses
+
+    func switchTo(index: Int, transition: Transition) {
+        guard let entry = playlist[safe: index] else { return }
+        switchTo(entryId: entry.id, transition: transition)
+    }
+
+    func switchTo(entryId: TrackId, transition: Transition) {
+        guard let item = player.items().first(where: { $0.audioId == entryId }) else {
+            errorMessage = "item \(entryId) not in queue"
+            return
+        }
+        do {
+            try player.selectItem(item, transition: transition)
+        } catch {
+            print("[KitharaDemo] switch failed for \(trackLabel(entryId)): \(error)")
+            errorMessage = "\(error)"
+            status = .failed
+        }
+    }
+
+    func resetPerTrackUi(trackId: TrackId?) {
+        errorMessage = nil
+        isSeeking = false
+        currentVariantLabel = nil
+        selectedVariantIndex = nil
+        abrIsAuto = true
+        discoveredVariants = []
+        duration = trackId.flatMap { id in
+            playlist.first(where: { $0.id == id })?.duration
+        }
+    }
+
+    func trackLabel(_ entryId: TrackId) -> String {
+        let name = playlist.first(where: { $0.id == entryId })?.name ?? "unknown"
+        return "[\(name)]"
+    }
 }
 
+// MARK: - File-private helpers
+
 private func formatTime(_ seconds: TimeInterval) -> String {
-    guard seconds.isFinite, seconds >= 0 else { return "--:--" }
-    return String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
+    let mins = Int(seconds) / 60
+    let secs = Int(seconds) % 60
+    return String(format: "%d:%02d", mins, secs)
+}
+
+private func trackSubtitle(for source: String) -> String? {
+    guard let url = URL(string: source) else { return nil }
+    let components = url.pathComponents.filter { $0 != "/" }
+    guard components.count >= 3 else { return nil }
+    let album = components[components.count - 2]
+    let artist = components[components.count - 3]
+    return "\(artist) / \(album)"
+}
+
+private func trackName(for source: String) -> String {
+    if let url = URL(string: source) {
+        let name = url.lastPathComponent
+        if !name.isEmpty {
+            return name
+        }
+    }
+
+    let name = source.split(separator: "/").last.map(String.init) ?? source
+    return name.isEmpty ? source : name
 }
 
 extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+    subscript(safe index: Int) -> Element? {
+        guard indices.contains(index) else {
+            return nil
+        }
+        return self[index]
+    }
 }

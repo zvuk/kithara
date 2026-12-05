@@ -155,6 +155,7 @@ impl DeckControl for PreparedQueue {
 impl HostedDeck<FfiPools> for PreparedQueue {
     delegate::delegate! {
         to self.queue {
+            fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<FfiPools>>;
             fn resource_prep(&self) -> Option<&ResourcePrep<FfiPools>>;
             fn mixer_config(&self) -> DeckMixerConfig;

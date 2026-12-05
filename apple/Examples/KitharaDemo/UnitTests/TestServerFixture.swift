@@ -98,6 +98,7 @@ enum TestServerFixture {
         case range
         case earlyClose(afterBytes: Int)
         case stallAfter(afterBytes: Int)
+        case gated(afterBytes: Int)
         case throttle(chunk: Int, delayMilliseconds: UInt64)
 
         private enum CodingKeys: String, CodingKey {
@@ -119,6 +120,9 @@ enum TestServerFixture {
                 try container.encode(afterBytes, forKey: .afterBytes)
             case let .stallAfter(afterBytes):
                 try container.encode("stall_after", forKey: .kind)
+                try container.encode(afterBytes, forKey: .afterBytes)
+            case let .gated(afterBytes):
+                try container.encode("gated", forKey: .kind)
                 try container.encode(afterBytes, forKey: .afterBytes)
             case let .throttle(chunk, delayMilliseconds):
                 try container.encode("throttle", forKey: .kind)
@@ -217,25 +221,31 @@ enum TestServerFixture {
         return result
     }
 
-    /// A single-variant HLS master whose media segments arrive at roughly the
-    /// rate they are consumed.
-    ///
-    /// The fixture server answers over loopback, so a player drains the whole
-    /// track into its store within a second of `play()`. A test that then
-    /// takes the network away observes nothing — playback runs on from what is
-    /// already stored. Pacing the segments, while the playlists stay
-    /// immediate, bounds how far ahead the player can get, which is what makes
-    /// an outage observable at all.
     static func pacedHlsMasterURL(
         chunk: Int = 3072,
         delayMilliseconds: UInt64 = 250,
         live: Bool = false
     ) async throws -> URL {
+        try await hlsFixture(live: live) { _ in
+            .throttle(chunk: chunk, delayMilliseconds: delayMilliseconds)
+        }.url
+    }
+
+    static func gatedHlsFixture() async throws -> (url: URL, withheld: [BehaviorHandle]) {
+        try await hlsFixture { $0 < 2 ? .normal : .gated(afterBytes: 1024) }
+    }
+
+    private static func hlsFixture(
+        live: Bool = false,
+        delivery: (Int) -> Delivery
+    ) async throws -> (url: URL, withheld: [BehaviorHandle]) {
         let variant = "index-slq-a1.m3u8"
         let initialization = "init-slq-a1.mp4"
         let playlist = try await fixtureText(at: asset("hls/\(variant)"))
 
         var rewritten: [String] = []
+        var withheld: [BehaviorHandle] = []
+        var segmentIndex = 0
         for substring in playlist.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(substring)
             if live && (line == "#EXT-X-ENDLIST" || line.hasPrefix("#EXT-X-PLAYLIST-TYPE:")) { continue }
@@ -247,15 +257,12 @@ enum TestServerFixture {
                     )
                 )
             } else if !line.isEmpty, !line.hasPrefix("#") {
+                let selected = delivery(segmentIndex)
+                segmentIndex += 1
                 let segment = try await registerBehavior(
-                    .init(
-                        content: .asset(name: "hls/\(line)"),
-                        delivery: .throttle(
-                            chunk: chunk,
-                            delayMilliseconds: delayMilliseconds
-                        )
-                    )
+                    .init(content: .asset(name: "hls/\(line)"), delivery: selected)
                 )
+                if case .gated = selected { withheld.append(segment) }
                 rewritten.append(segment.childURL(line).absoluteString)
             } else {
                 rewritten.append(line)
@@ -286,7 +293,7 @@ enum TestServerFixture {
                 delivery: .normal
             )
         )
-        return masterHandle.childURL("master.m3u8")
+        return (masterHandle.childURL("master.m3u8"), withheld)
     }
 
     private static func fixtureText(at url: URL) async throws -> String {
@@ -302,6 +309,20 @@ enum TestServerFixture {
             throw FixtureError.invalidResponse(url)
         }
         return text
+    }
+
+    static func requested(_ handle: BehaviorHandle) async throws -> Int {
+        let text = try await fixtureText(at: url("control/behavior/\(handle.token)/requested"))
+        return try JSONDecoder().decode(Int.self, from: Data(text.utf8))
+    }
+
+    static func pending(_ handle: BehaviorHandle) async throws -> Int {
+        let text = try await fixtureText(at: url("control/behavior/\(handle.token)/pending"))
+        return try JSONDecoder().decode(Int.self, from: Data(text.utf8))
+    }
+
+    static func release(_ handle: BehaviorHandle) async throws {
+        _ = try await post(Optional<String>.none, to: "control/behavior/\(handle.token)/release", expectedStatus: 204)
     }
 
     static func setNetwork(_ mode: NetworkMode) async throws {
@@ -338,15 +359,17 @@ enum TestServerFixture {
     }
 
     private static func post<Body: Encodable>(
-        _ body: Body,
+        _ body: Body?,
         to path: String,
         expectedStatus: Int
     ) async throws -> Data {
         let endpoint = try url(path)
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+        }
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else {

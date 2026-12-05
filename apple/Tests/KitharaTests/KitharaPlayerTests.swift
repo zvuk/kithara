@@ -15,6 +15,7 @@ struct KitharaPlayerTests {
     @Test("setHostOutput rejects mode change after host starts")
     func setHostOutputRejectsModeChangeAfterHostStarts() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         try setHostOutput(.null)
         do {
             try setHostOutput(.device)
@@ -31,6 +32,7 @@ struct KitharaPlayerTests {
     @Test("init creates player with unknown status")
     func initCreatesPlayerWithUnknownStatus() {
         let player = KitharaPlayer()
+        player.isMuted = true
         #expect(player.status == .unknown)
         #expect(player.currentTime == 0.0)
         #expect(player.duration == nil)
@@ -39,18 +41,21 @@ struct KitharaPlayerTests {
     @Test("playing rate is 1.0")
     func playingRateIsOne() {
         let player = KitharaPlayer()
+        player.isMuted = true
         #expect(player.playingRate == 1.0)
     }
 
     @Test("items() starts empty")
     func itemsStartsEmpty() {
         let player = KitharaPlayer()
+        player.isMuted = true
         #expect(player.items().isEmpty)
     }
 
     @Test("removeAllItems on empty queue does not crash")
     func removeAllItemsOnEmpty() {
         let player = KitharaPlayer()
+        player.isMuted = true
         player.removeAllItems()
         #expect(player.items().isEmpty)
     }
@@ -58,6 +63,7 @@ struct KitharaPlayerTests {
     @Test("stop clears the queue and allows a fresh item")
     func stopClearsQueueAndAllowsFreshItem() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let old = KitharaPlayerItem(url: "https://example.com/old.mp3")
         try player.insert(old)
 
@@ -112,6 +118,7 @@ struct KitharaPlayerTests {
     @Test("snapshot returns consistent state")
     func snapshotReturnsConsistentState() {
         let player = KitharaPlayer()
+        player.isMuted = true
         let snap = player.snapshot
         #expect(snap.rate == 0.0)
         #expect(snap.playingRate == 1.0)
@@ -122,6 +129,7 @@ struct KitharaPlayerTests {
     @Test("currentAudioItem nil when queue empty")
     func currentAudioItemNilWhenEmpty() {
         let player = KitharaPlayer()
+        player.isMuted = true
         #expect(player.currentAudioItem == nil)
     }
 
@@ -152,6 +160,7 @@ struct KitharaPlayerTests {
     @Test("advanceToNextItem is a non-throwing no-op on the last item")
     func advanceToNextItemIsANoOpOnTheLastItem() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let only = KitharaPlayerItem(
             url: "https://example.com/only.mp3",
             audioId: 42,
@@ -172,6 +181,7 @@ struct KitharaPlayerTests {
     @Test("represented item follows queue identity")
     func representedItemFollowsQueueIdentity() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let represented = LegacyItem()
         let item = KitharaPlayerItem(
             url: "https://example.com/represented.mp3",
@@ -193,6 +203,7 @@ struct KitharaPlayerTests {
     @Test("setupNetwork stores auth token")
     func setupNetworkStoresAuthToken() {
         let player = KitharaPlayer()
+        player.isMuted = true
         // setupNetwork is fire-and-forget; we just verify the call
         // path doesn't throw. Header-side asserts are covered by the
         // Rust-level FFI tests.
@@ -203,6 +214,7 @@ struct KitharaPlayerTests {
     @Test("typed queue policy and complete crossfade profile round trip")
     func typedQueuePolicyRoundTrips() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let settings = try CrossfadeSettings(
             duration: 2.5,
             curve: .linear,
@@ -233,6 +245,7 @@ struct KitharaPlayerTests {
     @Test("command errors are emitted with affected item id")
     func commandErrorsAreEmittedWithAffectedItemId() {
         let player = KitharaPlayer()
+        player.isMuted = true
         var observed: [KitharaPlayerError] = []
         let cancellable = player.contextualError.sink { error in
             observed.append(error)
@@ -263,6 +276,7 @@ struct KitharaPlayerTests {
     @Test("track load failures preserve reason and item id")
     func trackLoadFailuresPreserveReasonAndItemId() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let item = KitharaPlayerItem(
             url: "https://example.com/failing.mp3",
             audioId: 42,

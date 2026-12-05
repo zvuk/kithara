@@ -7,6 +7,7 @@ extension IntegrationRegressionsIOS {
     @Test("Concurrent clears, inserts and callbacks preserve Swift identity", arguments: [true, false])
     func concurrentQueueMutationsPreserveMembership(clearing: Bool) async throws {
         let player = KitharaPlayer(config: .init(store: AssetStore()))
+        player.isMuted = true
         defer { player.stop() }
         let source = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
         let items = (1...65).map { KitharaPlayerItem(url: source, audioId: 42, uuid: Int64($0)) }

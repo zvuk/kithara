@@ -18,6 +18,7 @@ struct LiveStreamTests {
     @Test("zvuk MP3 loads and reports duration")
     func zvukLoadsWithDuration() async throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let item = KitharaPlayerItem(url: "https://cdn-edge.zvq.me/track/streamhq?id=151585912")
         _ = await item.load()
 
@@ -45,6 +46,7 @@ struct LiveStreamTests {
     @Test("Zvuk 27390231 MP3 loads and reports duration")
     func zvuk27390231LoadsWithDuration() async throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let item = KitharaPlayerItem(url: "https://cdn-edge.zvq.me/track/streamhq?id=27390231")
         _ = await item.load()
 

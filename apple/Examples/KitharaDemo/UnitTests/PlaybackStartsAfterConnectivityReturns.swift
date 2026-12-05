@@ -44,6 +44,7 @@ extension IntegrationRegressionsIOS {
 
             let masterURL = try await TestServerFixture.pacedHlsMasterURL().absoluteString
             let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+            player.isMuted = true
             let item = KitharaPlayerItem(url: masterURL)
             let observation = FirstSoundObservation()
             let itemEvents = item.eventPublisher.sink { observation.record($0) }

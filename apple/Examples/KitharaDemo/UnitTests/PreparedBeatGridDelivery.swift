@@ -18,6 +18,7 @@ extension IntegrationRegressionsIOS {
             .json(value: inline),
         ]
         let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: try CrossfadeSettings(duration: 0)))
+        player.isMuted = true
         defer { player.stop() }
         try player.setSync(true)
         try player.setKeyLock(true)
