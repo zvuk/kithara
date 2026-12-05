@@ -1,13 +1,18 @@
+use std::num::NonZeroUsize;
+
 use kithara_audio::AudioObserverSlot;
 use kithara_command::When;
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_play::{
-    DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PlayWorkerConfig, Player,
-    PlayerConfig, PlayerImpl, Position, ResourceConfig, ResourcePrep, ResourceSrc, Slot, Track,
-    TrackCommand, TrackReceipt, TrackSnapshot, TrackStatus,
+    DeckMixSettingsChange, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker,
+    PlayWorkerConfig, Player, PlayerConfig, PlayerImpl, Position, ResourceConfig, ResourcePrep,
+    ResourceSrc, Slot, Track, TrackCommand, TrackReceipt, TrackSnapshot, TrackStatus,
 };
-use kithara_queue::{ActionAtItemEnd, Queue, QueueCommand, QueueConfig, TrackSource, Transition};
+use kithara_queue::{
+    ActionAtItemEnd, Queue, QueueCommand, QueueConfig, TrackSource,
+    TrackStatus as QueueTrackStatus, Transition,
+};
 use kithara_signal::{AudioSpec, FrameCount};
 use kithara_test_utils::{
     TestTempDir,
@@ -102,6 +107,7 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
     fn suspend(&mut self) {
         idle(&mut *self.state).expect("stop route");
         self.state.output_phase = OutputPhase::Suspended;
+        self.state.stream_activity = super::StreamActivity::default();
         self.state.publish_root();
         self.frame = 0;
         self.state.owner.begin_pass();
@@ -109,6 +115,26 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
             .owner
             .each_deck(&mut |_, deck, out, pass| deck.drain(pass, out));
         assert!(self.state.owner.clock().is_none());
+        assert!(self.state.stream.is_none());
+    }
+
+    fn wants_output(&mut self) -> bool {
+        let mut wants = false;
+        self.visit(|deck, _, _| wants = deck.wants_output());
+        wants
+    }
+
+    fn settle_idle(&mut self) {
+        let settled = wait_until_blocking(Duration::from_secs(2), "deck releases output", || {
+            self.step();
+            !self.wants_output()
+        });
+        assert!(settled.is_ok(), "deck did not release output: {settled:?}");
+    }
+
+    fn assert_stays_suspended(&mut self) {
+        self.state.owner.pass();
+        assert_eq!(self.state.output_phase, OutputPhase::Suspended);
         assert!(self.state.stream.is_none());
     }
 
@@ -126,6 +152,10 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
 
 impl HostedIdle<Queue<TestPools>> {
     fn queue(autoplay: bool) -> Self {
+        Self::queue_with_load_cap(autoplay, 3)
+    }
+
+    fn queue_with_load_cap(autoplay: bool, max_concurrent_loads: usize) -> Self {
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         Self::new(Queue::new(
             QueueConfig::builder()
@@ -134,6 +164,9 @@ impl HostedIdle<Queue<TestPools>> {
                         .worker(worker)
                         .block_on_underrun(true)
                         .build(),
+                )
+                .max_concurrent_loads(
+                    NonZeroUsize::new(max_concurrent_loads).expect("non-zero cap"),
                 )
                 .should_autoplay(autoplay)
                 .preload_lead(Duration::ZERO)
@@ -144,10 +177,22 @@ impl HostedIdle<Queue<TestPools>> {
 
     fn command(&mut self, command: QueueCommand<TestPools>) {
         let mut command = Some(command);
-        self.visit(|deck, out, _| {
-            deck.apply(command.take().expect("one command"), out)
-                .expect("queue command");
+        let mut ticket = None;
+        self.visit(|deck, _, _| {
+            ticket = Some(
+                deck.control()
+                    .post(command.take().expect("one command"))
+                    .expect("post queue command"),
+            );
         });
+        self.visit(|deck, out, pass| deck.drain(pass, out));
+        let Ok(answer) = ticket
+            .expect("queue ticket")
+            .wait_until(kithara_platform::time::Instant::now() + Duration::from_secs(1))
+        else {
+            panic!("queue command was not answered");
+        };
+        answer.expect("queue command");
     }
 
     fn append(&mut self) -> TrackId {
@@ -172,6 +217,14 @@ impl HostedIdle<Queue<TestPools>> {
             current = deck.control().current().is_some_and(|entry| entry.id == id);
         });
         current
+    }
+
+    fn track_status(&mut self, id: TrackId) -> Option<QueueTrackStatus> {
+        let mut status = None;
+        self.visit(|deck, _, _| {
+            status = deck.control().track(id).map(|entry| entry.status);
+        });
+        status
     }
 }
 
@@ -208,9 +261,11 @@ async fn autoplay_items_wake_a_suspended_host(#[case] replace: bool) {
 #[case::select(false)]
 #[case::play(true)]
 async fn an_unloaded_queue_target_wakes_a_suspended_host(#[case] play: bool) {
-    let owner = OffThread::spawn("idle-target", || Ok::<_, ()>(HostedIdle::queue(false)))
-        .await
-        .expect("owner");
+    let owner = OffThread::spawn("idle-target", || {
+        Ok::<_, ()>(HostedIdle::queue_with_load_cap(false, 1))
+    })
+    .await
+    .expect("owner");
     owner
         .call(move |session| {
             let first = session.append();
@@ -219,14 +274,29 @@ async fn an_unloaded_queue_target_wakes_a_suspended_host(#[case] play: bool) {
                 session.current(first)
             })
             .expect("first item");
+            let parked = session.append();
             let next = session.append();
             if play {
                 session.command(QueueCommand::Select {
                     id: next,
                     transition: Transition::None,
                 });
+                wait_until_blocking(Duration::from_secs(2), "selected paused item", || {
+                    session.step();
+                    session.current(next)
+                })
+                .expect("selected paused item");
+            } else {
+                assert_eq!(session.track_status(next), Some(QueueTrackStatus::Pending));
+            }
+            session.settle_idle();
+            assert!(!session.wants_output());
+            if !play {
+                assert_eq!(session.track_status(parked), Some(QueueTrackStatus::Loaded));
+                assert_eq!(session.track_status(next), Some(QueueTrackStatus::Pending));
             }
             session.suspend();
+            session.assert_stays_suspended();
             session.command(if play {
                 QueueCommand::Play { at: When::Next }
             } else {
@@ -235,6 +305,19 @@ async fn an_unloaded_queue_target_wakes_a_suspended_host(#[case] play: bool) {
                     transition: Transition::None,
                 }
             });
+            if !play {
+                assert_eq!(
+                    session
+                        .state
+                        .channel
+                        .as_mut()
+                        .expect("channel")
+                        .publish()
+                        .expect("publication"),
+                    0,
+                    "Select of an unloaded track stages no channel batch before Load settles"
+                );
+            }
             session.assert_woken();
             if play {
                 session.audible();
@@ -245,6 +328,113 @@ async fn an_unloaded_queue_target_wakes_a_suspended_host(#[case] play: bool) {
                 })
                 .expect("selection");
             }
+        })
+        .await;
+    owner.close().await;
+}
+
+#[kithara::test(tokio)]
+async fn a_paused_multi_track_queue_with_settled_parked_tracks_suspends() {
+    let owner = OffThread::spawn("idle-parked-queue", || {
+        Ok::<_, ()>(HostedIdle::queue(false))
+    })
+    .await
+    .expect("owner");
+    owner
+        .call(move |session| {
+            let first = session.append();
+            let second = session.append();
+            wait_until_blocking(Duration::from_secs(2), "initial paused item", || {
+                session.step();
+                session.current(first)
+            })
+            .expect("first item");
+            session.settle_idle();
+            assert_eq!(
+                session.track_status(first),
+                Some(QueueTrackStatus::Consumed)
+            );
+            assert_eq!(session.track_status(second), Some(QueueTrackStatus::Loaded));
+            assert!(!session.wants_output());
+            session.suspend();
+            session.assert_stays_suspended();
+        })
+        .await;
+    owner.close().await;
+}
+
+struct ReceiptStagerDeck {
+    worker: PlayWorker<TestPools>,
+    restaged: bool,
+}
+
+impl HostedDeck<TestPools> for ReceiptStagerDeck {
+    fn wants_output(&self) -> bool {
+        false
+    }
+    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
+        Some(&self.worker)
+    }
+    fn mixer_config(&self) -> DeckMixerConfig {
+        DeckMixerConfig::default()
+    }
+    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+    fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        if matches!(receipt, TrackReceipt::Deck { .. }) && !self.restaged {
+            self.restaged = true;
+            out.mix(When::Next, DeckMixSettingsChange::Muted(true))
+                .expect("receipt-triggered mix batch");
+        }
+    }
+    fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+    fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        Ok(())
+    }
+    fn hold(&mut self, _waker: std::task::Waker) {}
+    fn release(&mut self) {}
+}
+
+#[kithara::test(tokio)]
+async fn receipt_staged_batch_is_published_before_idle_sync() {
+    let owner = OffThread::spawn("idle-receipt-stage", || {
+        Ok::<_, ()>(HostedIdle::new(ReceiptStagerDeck {
+            worker: PlayWorker::new(PlayWorkerConfig::builder(pools()).build()),
+            restaged: false,
+        }))
+    })
+    .await
+    .expect("owner");
+    owner
+        .call(|session| {
+            session.visit(|_, out, _| {
+                out.mix(When::Next, DeckMixSettingsChange::Muted(false))
+                    .expect("initial mix batch");
+            });
+            session.pass();
+            let mut output = [0.0; 1_024];
+            session
+                .state
+                .owner
+                .render_offline(session.frame, 512, &mut output)
+                .expect("render");
+            idle(&mut *session.state).expect("stop route");
+            session.state.output_phase = OutputPhase::Suspended;
+            session.state.stream_activity = super::StreamActivity::default();
+            session.state.publish_root();
+            session.state.owner.pass();
+            assert_eq!(
+                session
+                    .state
+                    .channel
+                    .as_mut()
+                    .expect("channel")
+                    .publish()
+                    .expect("publication"),
+                0,
+                "pass must publish receipt-staged batches before evaluating idle sync"
+            );
+            assert_eq!(session.state.output_phase, OutputPhase::Running);
+            assert!(session.state.stream.is_some());
         })
         .await;
     owner.close().await;

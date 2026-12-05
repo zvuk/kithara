@@ -59,6 +59,8 @@ impl StreamActivity {
         let desired = if busy {
             self.quiescent_blocks = 0;
             false
+        } else if suspended {
+            true
         } else if let Some((_, activity)) = fresh {
             if activity.quiescent() {
                 self.quiescent_blocks = self.quiescent_blocks.saturating_add(1);
@@ -67,7 +69,7 @@ impl StreamActivity {
             }
             self.quiescent_blocks >= consts::IDLE_QUIESCENT_BLOCKS
         } else {
-            suspended
+            false
         };
         (desired != suspended).then_some(desired)
     }

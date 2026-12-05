@@ -99,7 +99,10 @@ impl PlayerImpl {
     pub fn wants_output(&self) -> bool {
         self.play.is_some()
             || !self.playback_commands.is_empty()
-            || self.loading.is_some()
+            || self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| loading.opened.is_none() || self.seat.slot().is_some())
             || matches!(
                 self.status,
                 TrackStatus::Loading | TrackStatus::Playing { .. } | TrackStatus::Faded { .. }

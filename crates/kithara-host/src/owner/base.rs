@@ -534,6 +534,7 @@ where
         self.session.publish_staged();
         self.retire_stopped_scopes();
         self.route_receipts(self.clock());
+        self.session.publish_staged();
         if self.session.stream.is_none()
             && self.decks.0.is_empty()
             && let Err(error) = graph::drop_idle_context(&mut self.session)
