@@ -19,6 +19,7 @@ use super::{
     case::Case,
     dispatch,
     executable::{Binary, build, callback_ids, ensure_no_criterion_results},
+    qualification,
     result::{AllocatorPolicy, BenchMode, read_allocation, read_observations},
     source::{Sources, Target, build_provenance, metadata, select, target_parts, targets},
 };
@@ -43,6 +44,8 @@ enum BenchCommand {
     Run(Request),
     /// Compile, then execute only when `RUN_BENCHMARKS=1`.
     Ci(Request),
+    /// Run the frozen paired System/candidate allocator qualification.
+    Qualify,
     /// Start the existing Linux or Mac CI benchmark job.
     Dispatch(dispatch::DispatchArgs),
 }
@@ -405,6 +408,7 @@ pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
             return Ok(());
         }
         BenchCommand::Dispatch(args) => return dispatch::run(args, ctx),
+        BenchCommand::Qualify => return qualification::run(ctx),
         BenchCommand::Build(request) => (request, false),
         BenchCommand::Run(request) => (request, true),
         BenchCommand::Ci(request) => (
@@ -427,6 +431,10 @@ pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
 pub(super) struct Log(File);
 
 impl Log {
+    pub(super) fn create(path: &Path) -> Result<Self> {
+        Ok(Self(File::create(path)?))
+    }
+
     pub(super) fn line(&mut self, text: &str) -> Result<()> {
         println!("{text}");
         writeln!(self.0, "{text}")?;
@@ -434,17 +442,30 @@ impl Log {
     }
 
     pub(super) fn output(&mut self, command: &mut Command, json: bool) -> Result<Output> {
-        self.line(&format!("$ {command:?}"))?;
-        let output = stream_output(command, &mut self.0).context("start benchmark command")?;
-        if !json || !output.status.success() {
-            io::stdout().write_all(&output.stdout)?;
-            self.0.write_all(&output.stdout)?;
-        }
+        let output = self.attempt(command, json)?;
+        Self::require_success(&output)?;
+        Ok(output)
+    }
+
+    fn require_success(output: &Output) -> Result<()> {
         if !output.status.success() {
             return Err(ChildFailure::inherited(
                 "benchmark command".into(),
                 output.status.code(),
             ));
+        }
+        Ok(())
+    }
+
+    /// Run `command` and hand back its outcome, including a failing one, so a
+    /// caller that must retain every attempt can record the failure instead of
+    /// losing the run.
+    pub(super) fn attempt(&mut self, command: &mut Command, json: bool) -> Result<Output> {
+        self.line(&format!("$ {command:?}"))?;
+        let output = stream_output(command, &mut self.0).context("start benchmark command")?;
+        if !json || !output.status.success() {
+            io::stdout().write_all(&output.stdout)?;
+            self.0.write_all(&output.stdout)?;
         }
         Ok(output)
     }
@@ -541,7 +562,7 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         !request.filter.starts_with('-'),
         "benchmark filter must not be a command option"
     );
-    let mut log = Log(File::create(ctx.root.join("bench-results.txt"))?);
+    let mut log = Log::create(&ctx.root.join("bench-results.txt"))?;
     let host = host_identity();
     log.line(&format!(
         "==> host={} os={} arch={}",
@@ -709,7 +730,9 @@ fn run_allocation(
             let raw = results.join(format!("{}-{arm}-allocation.json", target.bench));
             let markdown = results.join(format!("{}-{arm}-allocation.md", target.bench));
             let observations = results.join(format!("{}-{arm}-observations.jsonl", target.bench));
-            binary.allocate(&request.filter, &raw, &markdown, &observations, data, log)?;
+            let output =
+                binary.allocate(&request.filter, &raw, &markdown, &observations, data, log)?;
+            Log::require_success(&output)?;
             let report = read_allocation(&raw)?;
             let owner_observations = read_observations(&observations, request.allocator_policy)?;
             let actual = report.ids();
@@ -762,7 +785,7 @@ fn host_identity() -> HostIdentity {
     }
 }
 
-fn selection_difference(base: &BTreeSet<String>, head: &BTreeSet<String>) -> String {
+pub(super) fn selection_difference(base: &BTreeSet<String>, head: &BTreeSet<String>) -> String {
     format!(
         "only in base: {:?}; only in head: {:?}",
         base.difference(head).collect::<Vec<_>>(),
