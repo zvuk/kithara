@@ -1,4 +1,6 @@
 mod facade;
+#[cfg(all(test, feature = "apple", target_os = "macos"))]
+mod live_startup_tests;
 mod policy;
 pub(crate) mod rate;
 mod selection;

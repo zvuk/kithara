@@ -5892,6 +5892,7 @@ dependencies = [
  "kithara-ffi",
  "kithara-file",
  "kithara-hls",
+ "kithara-integration-tests",
  "kithara-platform",
  "kithara-signal",
  "kithara-test-fixtures",
