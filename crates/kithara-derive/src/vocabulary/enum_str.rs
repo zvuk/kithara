@@ -85,7 +85,7 @@ mod tests {
 
     use super::expand_inner;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn requires_explicit_output_names() {
         let input = syn::parse_quote!(
             enum Value {

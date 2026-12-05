@@ -284,7 +284,7 @@ mod tests {
         pump_pcm_into_encoder(pcm, &test_pools::pools(), 4, |input| feed(input))
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn partial_source_reads_fill_complete_frames(i16_ramp: Vec<i16>) {
         let pcm = ChunkedPcm::new(&i16_ramp, 2);
         let mut frames = Vec::new();
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(pcm.reads.load(Ordering::Relaxed), 8);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn odd_byte_read_is_invalid_input(i16_ramp: Vec<i16>) {
         let pcm = ChunkedPcm::new(&i16_ramp[..4], 3);
 
@@ -308,7 +308,7 @@ mod tests {
         assert!(matches!(error, EncodeError::InvalidInput(_)), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn zero_feed_progress_is_an_error(i16_ramp: Vec<i16>) {
         let pcm = ChunkedPcm::new(&i16_ramp[..4], usize::MAX);
 
@@ -320,7 +320,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn feed_cannot_consume_past_the_frame(i16_ramp: Vec<i16>) {
         let pcm = ChunkedPcm::new(&i16_ramp[..4], usize::MAX);
 
@@ -329,7 +329,7 @@ mod tests {
         assert!(error.to_string().contains("consumed 5 samples"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn partial_consumption_preserves_remaining_sample_order(i16_ramp: Vec<i16>) {
         let pcm = ChunkedPcm::new(&i16_ramp[..6], usize::MAX);
         let mut frames = Vec::new();

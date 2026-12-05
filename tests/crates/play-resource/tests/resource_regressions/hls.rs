@@ -103,13 +103,7 @@ async fn player_resource_mp3_reopen_same_cache_keeps_backward_seek(
     );
 }
 
-#[kithara::test(
-    tokio,
-    browser,
-    flash(false),
-    timeout(Duration::from_secs(10)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
 #[case::disk_symphonia(platform = not(android), false, DecoderBackend::Symphonia; cfg(not(wasm)))]
 #[case::disk_apple(platform = apple, false, DecoderBackend::Apple)]
 #[case::disk_android(platform = android, false, DecoderBackend::Android)]

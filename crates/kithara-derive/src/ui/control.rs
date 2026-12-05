@@ -56,7 +56,7 @@ mod tests {
 
     use super::derive;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn emits_size_and_optional_composition_policy() {
         let input = parse_quote! {
             #[control(size = skin.cell.size, composes_size = false)]
@@ -68,7 +68,7 @@ mod tests {
         assert!(output.contains("false"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn requires_a_size_expression() {
         let input = parse_quote!(
             struct Cell;

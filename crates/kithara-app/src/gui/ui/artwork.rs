@@ -117,7 +117,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn clearing_or_replacing_a_cover_rejects_a_late_previous_completion() {
         let runtime = Handle::current();
         let first = cover([255, 0, 0], ImageFormat::Png);
@@ -149,7 +149,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn failed_bytes_are_not_resubmitted_on_every_tick() {
         let runtime = Handle::current();
         let bytes = Arc::new(vec![1, 2, 3]);

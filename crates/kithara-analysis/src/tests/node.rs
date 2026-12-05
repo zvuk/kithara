@@ -1337,7 +1337,7 @@ fn cancel_during_trailing_detection_never_settles(analysis_pcm: &'static [f32]) 
 }
 
 #[cfg(feature = "analysis-waveform")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn producer_drain_limit_bounds_one_tick(analysis_pcm: &'static [f32]) {
     let rate = fixtures::spec().sample_rate;
     let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");

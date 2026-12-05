@@ -250,7 +250,7 @@ fn assert_long_golden(bundle: &HlsBundle, encrypted: bool) {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn generated_plain_and_drm_bundles_are_complete() {
     let plain = long_plain();
     let drm = long_drm();
@@ -273,13 +273,13 @@ fn generated_plain_and_drm_bundles_are_complete() {
     assert_eq!(decrypt_aes128(key, [0; 16], &encrypted_media), plain_media);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn generated_long_bundles_match_recorded_topology() {
     assert_long_golden(long_plain(), false);
     assert_long_golden(long_drm(), true);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn generated_gapless_bundles_have_the_live_segment_topology() {
     for (bundle, encrypted) in [(gapless_plain(), false), (gapless_drm(), true)] {
         assert_bundle(bundle, encrypted, 9);
@@ -313,12 +313,12 @@ fn generated_gapless_bundles_have_the_live_segment_topology() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn generated_rss_bundle_keeps_the_measured_workload() {
     assert_bundle(rss_plain(), false, 25);
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn generated_tones_bundle_has_five_distinct_variants_and_monotonic_ladder() {
     let tones = tones_plain();
     assert_bundle_with_labels(tones, false, TONES_SEGMENTS, &TONES_LABELS);
@@ -359,7 +359,7 @@ fn generated_tones_bundle_has_five_distinct_variants_and_monotonic_ladder() {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn the_tones_bundle_is_prepared_locally() {
     assert!(
         assets::tones_hls_plain().entry().unavailable.is_none(),
@@ -483,7 +483,7 @@ mod tones_decode {
         (sample_rate.get(), deinterleave_left(&samples, channels))
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn generated_tones_variants_decode_with_distinct_signals() {
         const TONE_FREQS: [f64; 4] = [220.0, 330.0, 440.0, 550.0];
         let tones = tones_plain();
@@ -747,7 +747,7 @@ mod remote {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn hydrated_zvuk_112355726_bundles_match_recorded_topology_and_decrypt_to_plain() {
         let drm_asset = assets::remote_hls_bundle_zvuk_112355726_1_drm();
         let plain_asset = assets::remote_hls_plain_zvuk_112355726_1();

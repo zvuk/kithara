@@ -165,7 +165,7 @@ fn create_bytes(analysis: TrackAnalysis) -> Vec<u8> {
 }
 
 #[cfg(all(feature = "beat-nn", feature = "analysis-waveform"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn effective_application_fingerprint_fits_the_fixed_header() {
     let fingerprint =
         AnalyzerBuilder::<RubatoBackend, _>::new(kithara_test_utils::bufpool::pools())

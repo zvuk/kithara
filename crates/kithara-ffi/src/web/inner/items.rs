@@ -299,7 +299,7 @@ mod tests {
         HostedDeck::drain(queue, pass, &mut out);
     }
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     async fn captured_admissions_keep_the_partial_replacement_until_both_operations_finish() {
         let mut queue = queue();
         let control = queue.control();
@@ -416,7 +416,7 @@ mod tests {
         assert!(items.lock().items.is_empty());
     }
 
-    #[kithara::test(wasm, flash(false))]
+    #[kithara::test(wasm)]
     async fn dropping_the_unhosted_owner_refuses_admission_and_releases_caller_custody() {
         let queue = queue();
         let control = queue.control();

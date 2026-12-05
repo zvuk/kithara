@@ -169,7 +169,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(tokio, flash(false))]
+    #[kithara::test(tokio)]
     #[case::long("hls", long_plain())]
     #[case::tones("hls-tones", tones_plain())]
     async fn prepared_hls_routes_preserve_bodies_and_support_ranges(

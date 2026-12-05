@@ -273,7 +273,7 @@ mod tests {
         assert!(unnamed.is_ok_and(|name| name != consts::NAME));
     }
 
-    #[kithara::test(wasm, flash(false), timeout(Duration::from_secs(10)))]
+    #[kithara::test(wasm, timeout(Duration::from_secs(10)))]
     async fn workers_spawned_together_all_start() {
         let started = Arc::new(AtomicUsize::new(0));
         for _ in 0..consts::WORKERS {

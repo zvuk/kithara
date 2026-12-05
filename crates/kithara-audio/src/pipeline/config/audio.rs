@@ -109,7 +109,7 @@ mod document_tests {
 
     /// The decoder is a section of its own, and the backend object it
     /// resamples through is not one of its keys.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_decoder_section_names_the_backend_and_the_gapless_mode() {
         let backend = DecoderBackend::default();
         let patch: AudioConfigPatch = serde_yaml_ng::from_str(&format!(
@@ -123,7 +123,7 @@ mod document_tests {
 
     /// The decoder-side resampler carries the backend object the construction
     /// site hands over (see the field's doc comment).
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_decoder_resampler_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<AudioConfigPatch>("decoder:\n  resampler: {}\n")
             .expect_err("a document cannot hand over a resampler backend");
@@ -131,7 +131,7 @@ mod document_tests {
         assert!(error.to_string().contains("resampler"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_decoder_backend_this_build_cannot_provide_is_refused_by_name() {
         let error = serde_yaml_ng::from_str::<AudioConfigPatch>("decoder:\n  backend: teapot\n")
             .expect_err("a backend nothing implements must not pass silently");
@@ -139,7 +139,7 @@ mod document_tests {
         assert!(error.to_string().contains("teapot"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<AudioConfigPatch>("headroom: 8\n")
             .expect_err("a typo must not be silently ignored");
@@ -148,7 +148,7 @@ mod document_tests {
     }
 
     /// The deleted consumer policy cannot be revived by a configuration document.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_realtime_unsafe_wake_mode_is_not_a_document_key() {
         let error =
             serde_yaml_ng::from_str::<AudioConfigPatch>("consumer_wake_mode: immediate_off_rt\n")
@@ -162,7 +162,7 @@ mod document_tests {
 
     /// `block_on_underrun` can park a real-time audio callback (see the
     /// field's doc comment).
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_realtime_unsafe_block_on_underrun_field_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<AudioConfigPatch>("block_on_underrun: true\n")
             .expect_err("a field that can park the audio callback must not be document-settable");
@@ -172,7 +172,7 @@ mod document_tests {
 
     /// `host_sample_rate` is the rate the audio host actually opened (see the
     /// field's doc comment).
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_runtime_owned_host_sample_rate_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<AudioConfigPatch>("host_sample_rate: 48000\n")
             .expect_err("the audio host owns its own rate");

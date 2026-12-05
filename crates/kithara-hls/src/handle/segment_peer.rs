@@ -64,7 +64,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     #[case::range_total(&[("Content-Range", "bytes 0-0/1234"), ("Content-Length", "1")], 1234)]
     #[case::length_only(&[("Content-Length", "1234")], 1234)]
     fn parse_size_headers_reads_the_probe_total(

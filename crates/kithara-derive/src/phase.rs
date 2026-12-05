@@ -102,7 +102,7 @@ mod tests {
 
     use super::derive;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn expands_track_phase() {
         let input = parse_quote! {
             #[phase(trait = TrackPhase, sealed = sealed::Sealed, data = (), track = Track, erase = CurrentFsm::Decoding)]
@@ -113,7 +113,7 @@ mod tests {
         assert!(output.contains("CurrentFsm :: Decoding (track)"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn rejects_behavioral_shape() {
         let input = parse_quote! {
             #[phase(trait = Phase, sealed = sealed::Sealed, data = (), transition = next)]

@@ -20,7 +20,7 @@ use url::Url;
 
 use crate::bufpool_ext::pools;
 
-#[kithara::test(tokio, flash(false), platform = all)]
+#[kithara::test(tokio, platform = all)]
 #[case::paused(false, None)]
 #[case::playing(true, None)]
 #[case::paused_in_one_slot(false, Some(1))]

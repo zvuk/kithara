@@ -112,7 +112,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_growing_realloc_charges_only_the_difference() {
         let layout = Layout::from_size_align(1_024, 8).expect("test layout is valid");
         // SAFETY: the pointer comes from this allocator and is reallocated and
@@ -128,7 +128,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_shrinking_realloc_returns_the_difference() {
         let layout = Layout::from_size_align(4_096, 8).expect("test layout is valid");
         // SAFETY: as above.
@@ -142,7 +142,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_lifted_ceiling_tolerates_a_charge_past_the_default() {
         set_limit(0);
         charge(DEFAULT_LIMIT_BYTES * 2);

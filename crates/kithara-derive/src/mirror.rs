@@ -399,7 +399,7 @@ mod tests {
 
     use super::expand_inner;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn refuses_a_union() {
         let input = syn::parse_quote!(
             #[mirror(from = Source)]
@@ -408,7 +408,7 @@ mod tests {
         assert!(expand_inner(&input).is_err());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn refuses_conflicting_reference_operations() {
         let input = syn::parse_quote!(
             #[mirror(from_ref = Source)]
@@ -420,7 +420,7 @@ mod tests {
         assert!(expand_inner(&input).is_err());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn renames_an_into_variant() {
         let input = syn::parse_quote!(
             #[mirror(into = Target)]

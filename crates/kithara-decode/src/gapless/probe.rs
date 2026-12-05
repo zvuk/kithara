@@ -158,7 +158,7 @@ mod tests {
         data
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn probe_window_stays_put_when_the_source_ends_inside_the_tag() {
         let mut data = mp3_behind_id3(32 * 1024);
         data.truncate(4 * 1024);
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(buffer.len(), 4 * 1024);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn probe_window_keeps_a_tag_that_fits_it() {
         let tag_bytes = 10 + 1024;
         let mut data = mp3_behind_id3(1024);

@@ -263,7 +263,7 @@ mod tests {
     /// touching the process-wide `KITHARA_FLASH_SYNC_TRACE` env. Assertions key on
     /// THIS entry's id tag (not global counts), so they hold even when other tests
     /// share the process (cargo test threads) rather than nextest's per-test fork.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn registers_holder_and_prunes_on_drop() {
         let loc: &'static Location<'static> = Location::caller();
         let entry = build(PrimKind::Mutex, None, loc);
@@ -279,7 +279,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn pending_acquirer_shows_in_contended_section() {
         let loc: &'static Location<'static> = Location::caller();
         let entry = build(PrimKind::Mutex, Some(7), loc);
@@ -292,7 +292,7 @@ mod tests {
         assert!(dump.contains("contended locks"), "wait-for section: {dump}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn rwlock_read_holders_and_blocked_writer_show_in_dump() {
         let loc: &'static Location<'static> = Location::caller();
         let entry = build(PrimKind::RwLock, None, loc);

@@ -258,7 +258,7 @@ mod tests {
             .unwrap_or(0)
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_saw_climbs_the_whole_16_bit_range() {
         assert_eq!(Wave::Sawtooth.sample(0, consts::SAMPLE_RATE), i16::MIN);
         assert_eq!(Wave::Sawtooth.sample(1, consts::SAMPLE_RATE), i16::MIN + 1);
@@ -272,7 +272,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_descending_saw_mirrors_the_ascending_one() {
         for frame in [0, 1, 12_345, SAW_PERIOD - 1] {
             let up = i32::from(Wave::Sawtooth.sample(frame, consts::SAMPLE_RATE));
@@ -282,7 +282,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_shifted_saw_leads_by_half_a_period() {
         for frame in [0, 1, 12_345] {
             assert_eq!(
@@ -293,7 +293,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_sine_starts_at_zero_and_reaches_its_peak() {
         let sine = Wave::sine(f64::from(consts::SAMPLE_RATE) / 4.0);
 
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(sine.sample(1, consts::SAMPLE_RATE), i16::MAX);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_sine_honours_its_peak() {
         let quiet = Wave::Sine {
             hz: f64::from(consts::SAMPLE_RATE) / 4.0,
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(quiet.sample(1, consts::SAMPLE_RATE), 1_000);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn clicks_fade_out_and_leave_the_rest_of_the_period_silent() {
         let period = consts::SAMPLE_RATE as usize / 2;
         let burst = consts::SAMPLE_RATE as usize / 100;
@@ -329,12 +329,12 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn silence_is_silent() {
         assert!(render(Wave::Silence, 512).iter().all(|&s| s == 0));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_sweep_starts_at_zero_and_ends_after_its_span() {
         let frames = consts::SAMPLE_RATE as usize;
         let sweep = Wave::sweep(100.0, 8_000.0, frames, SweepMode::Linear);
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(sweep.sample(frames, consts::SAMPLE_RATE), 0);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_sweep_gets_denser_over_time() {
         let frames = (consts::SAMPLE_RATE * 2) as usize;
         let samples = render(
@@ -359,7 +359,7 @@ mod tests {
         assert!(middle < late, "{middle} < {late}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_sweep_reaches_its_target_frequency() {
         let frames = consts::SAMPLE_RATE as usize;
         let samples = render(
@@ -371,7 +371,7 @@ mod tests {
         assert!((tail - 4_000.0).abs() < 220.0, "tail is {tail} Hz");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_log_sweep_passes_the_geometric_mean_at_its_midpoint() {
         let frames = (consts::SAMPLE_RATE * 2) as usize;
         let samples = render(Wave::sweep(100.0, 1_000.0, frames, SweepMode::Log), frames);

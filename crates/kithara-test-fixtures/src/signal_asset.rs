@@ -240,7 +240,7 @@ mod tests {
             .collect()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn every_declared_asset_is_registered() {
         let registered = registered();
         for asset in SignalAsset::ALL {
@@ -252,7 +252,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn every_registered_asset_is_declared() {
         let declared: Vec<&str> = SignalAsset::ALL.iter().map(|a| a.name()).collect();
         for name in registered() {
@@ -263,7 +263,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_extension_matches_the_stored_entry() {
         for asset in SignalAsset::ALL {
             let entry = MANIFEST

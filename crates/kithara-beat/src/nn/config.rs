@@ -54,7 +54,7 @@ mod tests {
 
     use super::{BeatBackend, BeatConfig, BeatConfigPatch};
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_patch_writes_only_the_field_it_names() {
         let mut config = BeatConfig::builder().dedup_width(4).build();
 
@@ -71,7 +71,7 @@ mod tests {
     }
 
     #[cfg(feature = "cuda")]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_patch_configures_the_model_runtime() {
         let mut config = BeatConfig::default();
         let patch: BeatConfigPatch = serde_json::from_str(

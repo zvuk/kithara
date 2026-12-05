@@ -316,7 +316,7 @@ mod startup {
 
     const TRACKS: [&str; 2] = ["/music/local.flac", "https://example.test/stream.m3u8"];
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_startup_list_opens_under_collection_in_the_order_given_with_streams() {
         let rig = Rig::offline();
 
@@ -338,7 +338,7 @@ mod startup {
         assert_eq!(drags, TRACKS.map(|url| Some(url.to_owned())));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn no_row_shows_a_raw_url_as_artist() {
         let rig = Rig::offline();
 
@@ -363,7 +363,7 @@ mod startup {
         rig.close().await;
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn a_startup_stream_dragged_onto_deck_b_loads_there() {
         with_rig(|rig| {
             let drag = listed(rig, "startup")
@@ -478,7 +478,7 @@ mod explorer {
         dir
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_picked_folder_appears_under_music_folders() {
         let mut rig = Rig::offline();
         let dir = crate_with(&[]);
@@ -489,7 +489,7 @@ mod explorer {
         assert_eq!(tree(&rig).get(at + 1), Some(&(2, name(dir.path()))));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_folder_lists_only_the_files_the_app_can_play() {
         let mut rig = Rig::offline();
         let dir = crate_with(&["notes.txt", "track.mp3"]);
@@ -508,7 +508,7 @@ mod explorer {
         assert_eq!(rig.text(STATUS).as_deref(), Some(""));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_listed_folder_draws_no_count_and_music_folders_counts_its_folders() {
         let mut rig = Rig::offline();
         let dir = crate_with(&["track.mp3"]);
@@ -520,7 +520,7 @@ mod explorer {
         assert_eq!(drawn(&rig, "Music Folders").1, Some(1));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn listing_runs_off_the_ui_thread_and_lands_on_a_later_tick() {
         let mut rig = Rig::offline();
         let dir = crate_with(&["track.mp3"]);
@@ -543,7 +543,7 @@ mod explorer {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_folder_without_playable_files_shows_the_empty_state() {
         let mut rig = Rig::offline();
         let dir = crate_with(&["notes.txt"]);
@@ -554,7 +554,7 @@ mod explorer {
         assert_eq!(rig.text(STATUS), Some(words(&rig, "library.status.empty")));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unreadable_folder_shows_the_error_state() {
         let mut rig = Rig::offline();
         let dir = crate_with(&[]);
@@ -567,7 +567,7 @@ mod explorer {
         assert_eq!(rig.text(STATUS), Some(words(&rig, "library.status.error")));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_node_that_lists_no_rows_shows_the_empty_state() {
         let mut rig = Rig::offline();
 
@@ -577,7 +577,7 @@ mod explorer {
         assert_eq!(rig.text(STATUS), Some(words(&rig, "library.status.empty")));
     }
 
-    #[kithara::test(native, tokio, flash(false))]
+    #[kithara::test(native, tokio)]
     async fn an_explorer_row_dropped_on_deck_a_loads_there_and_becomes_current() {
         with_rig(|rig| {
             let dir = crate_with(&[]);
@@ -623,14 +623,14 @@ mod explorer {
         .await;
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn home_shows_a_chevron_before_anything_lists_it() {
         let rig = Rig::offline();
 
         assert_eq!(drawn(&rig, "Home").0, Some(false));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn expanding_a_folder_never_selected_lists_its_subfolders() {
         let mut rig = Rig::offline();
         let dir = crate_with(&[]);
@@ -660,7 +660,7 @@ mod explorer {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_pressed_row_is_the_one_selected_row_of_its_page() {
         let mut rig = Rig::offline();
         let dir = crate_with(&["b.mp3", "c.mp3"]);
@@ -690,7 +690,7 @@ mod explorer {
         assert_eq!(selected(&rig), [false, false, true], "c.mp3 stays selected");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn reselecting_a_listed_folder_keeps_it_until_the_newer_listing_lands() {
         let mut rig = Rig::offline();
         let dir = crate_with(&["a.mp3"]);

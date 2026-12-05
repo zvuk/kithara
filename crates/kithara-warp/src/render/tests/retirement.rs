@@ -286,7 +286,7 @@ fn tempo_gestures_keep_keylocked_tone_continuous(
     assert_continuous(&warp_sine, &scenario, &mut twins);
 }
 
-#[kithara::test(native, flash(false), tracing("info"))]
+#[kithara::test(native, tracing("info"))]
 #[case::signalsmith_repeated(StretchKind::Signalsmith, false, 1.05; cfg(feature = "stretch-signalsmith"))]
 #[case::signalsmith_gesture(StretchKind::Signalsmith, true, 1.05; cfg(feature = "stretch-signalsmith"))]
 #[case::signalsmith_unity(StretchKind::Signalsmith, true, 1.0; cfg(feature = "stretch-signalsmith"))]
@@ -302,7 +302,7 @@ fn tempo_gestures_preserve_tone_level(
     assert_tempo_level(backend, approaching, speed, 2_205.0, &warp_sine);
 }
 
-#[kithara::test(native, flash(false), tracing("info"))]
+#[kithara::test(native, tracing("info"))]
 #[case::signalsmith(StretchKind::Signalsmith, 1.05; cfg(feature = "stretch-signalsmith"))]
 #[case::signalsmith_unity(StretchKind::Signalsmith, 1.0; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee, 1.05; cfg(feature = "stretch-bungee"))]

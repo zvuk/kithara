@@ -167,12 +167,12 @@ mod ffmpeg {
 
     use crate::consts;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn chunking_does_not_change_the_encoded_stream(encode_saw: Vec<f32>) {
         super::chunking_does_not_change_the_encoded_stream(&encode_saw, consts::FFMPEG_BACKEND);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn timestamps_start_at_zero_and_advance_by_one_frame(encode_saw: Vec<f32>) {
         super::timestamps_start_at_zero_and_advance_by_one_frame(
             &encode_saw,
@@ -181,7 +181,7 @@ mod ffmpeg {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_fractional_timescale_ratio_keeps_durations_on_the_pts_timeline(encode_saw: Vec<f32>) {
         super::a_fractional_timescale_ratio_keeps_durations_on_the_pts_timeline(
             &encode_saw,
@@ -195,7 +195,7 @@ mod ffmpeg {
         super::new_rejects_a_channel_count_the_encoder_cannot_carry(consts::FFMPEG_BACKEND);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn push_rejects_a_partial_frame(trim_silence: Vec<f32>) {
         super::push_rejects_a_partial_frame(&trim_silence, consts::FFMPEG_BACKEND);
     }
@@ -213,7 +213,7 @@ mod fdk {
 
     use crate::consts;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn native_delay_explains_the_encoded_clock_origin(encode_saw: Vec<f32>) {
         let mut encoder = super::StreamEncoder::builder()
             .backend(consts::FDK_BACKEND)
@@ -239,12 +239,12 @@ mod fdk {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn chunking_does_not_change_the_encoded_stream(encode_saw: Vec<f32>) {
         super::chunking_does_not_change_the_encoded_stream(&encode_saw, consts::FDK_BACKEND);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn timestamps_start_at_zero_and_advance_by_one_frame(encode_saw: Vec<f32>) {
         super::timestamps_start_at_zero_and_advance_by_one_frame(
             &encode_saw,
@@ -253,7 +253,7 @@ mod fdk {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_fractional_timescale_ratio_keeps_durations_on_the_pts_timeline(encode_saw: Vec<f32>) {
         super::a_fractional_timescale_ratio_keeps_durations_on_the_pts_timeline(
             &encode_saw,
@@ -267,7 +267,7 @@ mod fdk {
         super::new_rejects_a_channel_count_the_encoder_cannot_carry(consts::FDK_BACKEND);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn push_rejects_a_partial_frame(trim_silence: Vec<f32>) {
         super::push_rejects_a_partial_frame(&trim_silence, consts::FDK_BACKEND);
     }

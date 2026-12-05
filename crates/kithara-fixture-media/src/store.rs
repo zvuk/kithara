@@ -396,14 +396,14 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_blank_refresh_reuses_every_prepared_entry() {
         assert_eq!(Refresh::parse(""), Refresh::Nothing);
         assert_eq!(Refresh::parse("   "), Refresh::Nothing);
         assert!(!Refresh::parse("").selects("sine_wav", "sine_wav_a440_6s"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn refresh_selects_all_or_the_named_accessors() {
         assert_eq!(Refresh::parse("ALL"), Refresh::Everything);
         assert!(Refresh::parse("all").selects("anything", "anything_at_all"));
@@ -425,7 +425,7 @@ mod tests {
         assert!(!family.selects("sine_mp3", "sine_mp3_a440_6s"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn id_is_stable_and_separates_case_from_function() {
         let a = asset_id("sine_wav", "a440_6s");
         let same = asset_id("sine_wav", "a440_6s");
@@ -441,7 +441,7 @@ mod tests {
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_format_change_re_addresses_the_case() {
         let plain = asset_id("rhythm_expected_analysis", "house_124_aligned");
         let v6 = formatted_asset_id("rhythm_expected_analysis", "house_124_aligned", b"KA\x06");
@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(v7.len(), consts::ASSET_ID_BYTES * 2);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn entry_path_lives_under_the_fingerprint_namespace() {
         let root = Path::new("root");
         let namespace = namespace(root, "0123456789abcdef");
@@ -474,7 +474,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn roundtrip_write_then_read() {
         let dir = TempDir::new().expect("temp dir");
         let namespace = dir.path().join("fingerprint");
@@ -489,7 +489,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn empty_entry_is_a_miss() {
         let dir = TempDir::new().expect("temp dir");
         let namespace = dir.path().join("fingerprint");
@@ -499,7 +499,7 @@ mod tests {
         assert!(read_entry(&namespace, "id", "wav").is_none());
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn write_leaves_no_temporary_behind() {
         let dir = TempDir::new().expect("temp dir");
         let namespace = dir.path().join("fingerprint");
@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(fs::read(&stamp).expect("read stamp"), b"v2");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn entry_lock_is_exclusive_and_released_on_drop() {
         let dir = TempDir::new().expect("temp dir");
         let namespace = dir.path().join("fingerprint");
@@ -565,14 +565,14 @@ mod tests {
         FileExt::try_lock(&contender).expect("the entry lock must release with its file handle");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn configured_root_is_absolute() {
         let root = root_from_env().expect("configured persistent fixture root");
         assert!(root.is_absolute());
         assert_eq!(Some(root.into_os_string()), std::env::var_os(STORE_ENV));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn manifest_covers_nested_payloads_and_rejects_unsafe_paths() {
         let root = TempDir::new().expect("temporary store");
         let namespace = namespace(root.path(), CACHE_VERSION.trim());

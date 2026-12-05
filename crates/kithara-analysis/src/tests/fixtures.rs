@@ -69,7 +69,7 @@ pub(super) fn shareable(mock: Unimock) -> Unimock {
 /// The node drops its detector wherever the compute pool ends, so a mock
 /// [`shareable`] hands out must outlive the thread that built it.
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_detector_survives_a_drop_off_the_thread_that_built_it() {
     let detector = shareable(Unimock::new(
         BeatDetectorMock

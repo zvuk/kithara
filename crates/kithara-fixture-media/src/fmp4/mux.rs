@@ -750,7 +750,7 @@ mod tests {
         init.windows(marker.len()).any(|window| window == marker)
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn init_segment_contains_ftyp_and_moov() {
         let track = test_track();
         let packaged = mux_audio_track(&track, GaplessEncoding::default()).unwrap();
@@ -761,7 +761,7 @@ mod tests {
         assert!(has_marker(init, b"mp4a"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn media_segments_keep_tfdt_monotonic() {
         let track = test_track();
         let packaged = mux_audio_track(&track, GaplessEncoding::default()).unwrap();
@@ -782,7 +782,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn explicit_boundaries_package_only_the_named_prefix() {
         let track = test_track();
         let packaged = mux_audio_track_at(&track, GaplessEncoding::None, &[1, 3]).unwrap();
@@ -794,7 +794,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn init_segment_contains_flac_sample_entry_and_dfla() {
         let track = flac_track();
         let packaged = mux_audio_track(&track, GaplessEncoding::default()).unwrap();
@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(packaged.segment_durations_secs, vec![9216.0 / 48_000.0]);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn edts_only_writes_edit_list_and_no_itunsmpb() {
         let packaged = mux_audio_track(&padded_track(), GaplessEncoding::Edts).unwrap();
         let init = packaged.init_segment.as_slice();
@@ -817,7 +817,7 @@ mod tests {
         assert!(!has_marker(init, b"udta"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn itunsmpb_only_writes_freeform_tag_and_no_edit_list() {
         let packaged = mux_audio_track(&padded_track(), GaplessEncoding::ItunSmpb).unwrap();
         let init = packaged.init_segment.as_slice();
@@ -836,7 +836,7 @@ mod tests {
         assert!(has_marker(init, b"00000780"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn both_writes_edit_list_and_itunsmpb() {
         let packaged = mux_audio_track(&padded_track(), GaplessEncoding::Both).unwrap();
         let init = packaged.init_segment.as_slice();
@@ -846,7 +846,7 @@ mod tests {
         assert!(has_marker(init, b"iTunSMPB"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn none_omits_all_gapless_metadata() {
         let packaged = mux_audio_track(&padded_track(), GaplessEncoding::None).unwrap();
         let init = packaged.init_segment.as_slice();
@@ -857,7 +857,7 @@ mod tests {
         assert!(!has_marker(init, b"udta"));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn unpadded_track_with_edts_encoding_skips_edit_list() {
         let mut track = test_track();
         track.codec_delay = 0;

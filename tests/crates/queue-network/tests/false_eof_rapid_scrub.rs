@@ -147,7 +147,7 @@ async fn wait_for_target(
     ))
 }
 
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio)]
 async fn local_selection_reaches_its_native_playing_slot() {
     use kithara_test_fixtures::signal::{Wave, wav};
     use kithara_test_utils::TestTempDir;

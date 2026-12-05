@@ -1513,7 +1513,7 @@ async fn the_keylock_chip_holds_the_pitch_of_a_playing_deck(long_wav: String) {
 }
 
 /// Every deck starts with keylock on and its chip shown.
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_deck_starts_with_keylock_on() {
     let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
         .await
@@ -1626,7 +1626,7 @@ async fn a_synced_tone_plays_on_without_a_gap_across_a_tempo_step_and_a_keylock_
     drop(served);
 }
 
-#[kithara::test(native, tokio, flash(false), tracing("info"))]
+#[kithara::test(native, tokio, tracing("info"))]
 #[case::aligned(false)]
 #[case::correcting(true)]
 async fn master_tempo_gestures_preserve_a_synced_keylocked_tones_level(
@@ -1732,7 +1732,7 @@ fn step_transpose(rig: &mut Rig, step: &str) {
 /// The two clicks of a double click on the chip toggle KEY LOCK twice and
 /// its reset clears the transpose, all in one batch the way a host sends
 /// them: KEY LOCK ends as it was.
-#[kithara::test(native, tokio, flash(false))]
+#[kithara::test(native, tokio)]
 async fn a_double_click_on_the_key_lock_chip_resets_the_transpose_and_keeps_key_lock() {
     let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
         .await

@@ -71,7 +71,7 @@ mod tests {
 
     use super::Mutex;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn unlocked_releases_and_relocks() {
         let m = Mutex::new(1);
         let mut g = m.lock();

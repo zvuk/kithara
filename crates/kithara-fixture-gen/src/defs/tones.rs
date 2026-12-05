@@ -309,7 +309,7 @@ mod tests {
     use super::*;
     use crate::registry::AssetDef;
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn tones_hls_requires_no_network_or_credentials() {
         let def = inventory::iter::<AssetDef>
             .into_iter()
@@ -331,7 +331,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn tones_signals_meet_build_time_level_targets() {
         let frames = usize::try_from(consts::SAMPLE_RATE).expect("sample rate fits usize");
         for variant in consts::VARIANTS {
@@ -340,7 +340,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn tones_hls_materializes_into_empty_store_without_network() {
         let temp = tempfile::tempdir().expect("empty temporary store");
         let manifest_bytes = build_tones_bundle(&BuildContext::new(temp.path(), "tones_cold"))

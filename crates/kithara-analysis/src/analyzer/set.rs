@@ -309,7 +309,7 @@ mod tests {
             .expect("waveform buffers fit the test region")
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_waveform_pass_publishes_a_waveform_and_no_beat(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut analyzers = waveform_pass(pools.clone(), NonZeroU32::MIN);
@@ -328,7 +328,7 @@ mod tests {
         assert!(snapshot.beat().is_none(), "no beat pass was configured");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_beat_pass_publishes_both_artifacts_at_once(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
@@ -356,7 +356,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_rejected_range_leaves_the_coverage_alone(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut extent = Extent::default();
@@ -423,7 +423,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_pass_keeps_the_axis_it_was_opened_on(analysis_silence: Vec<f32>) {
         let pools = pools();
         // Opened at 48 kHz; the reader turns out to decode at 44.1 kHz.
@@ -460,7 +460,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_range_no_one_covered_is_missing_until_it_arrives(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut analyzers = waveform_pass(pools.clone(), NonZeroU32::MIN);
@@ -506,7 +506,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_scattered_coverage_is_measured_against_where_it_reaches(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut analyzers = waveform_pass(pools.clone(), NonZeroU32::MIN);
@@ -537,7 +537,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn nothing_past_the_frontier_is_claimed_missing(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut analyzers = waveform_pass(pools.clone(), NonZeroU32::MIN);
@@ -568,7 +568,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn revisions_strictly_increase_across_publications(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut analyzers = waveform_pass(pools.clone(), NonZeroU32::MIN);
@@ -601,7 +601,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_pass_opened_above_a_held_revision_publishes_above_it(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut analyzers = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
@@ -625,7 +625,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_snapshot_carries_the_token_its_pass_was_opened_with(analysis_silence: Vec<f32>) {
         let pools = pools();
         let mut first = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
@@ -669,7 +669,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_waveform_resolution_change_leaves_the_beat_fingerprint_alone() {
         let fingerprint = |fold: NonZeroU32| {
             AnalyzerBuilder::<RubatoBackend, _>::new(pools())
@@ -697,7 +697,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_pass_without_key_demand_carries_no_key_tag(analysis_silence: Vec<f32>) {
         let pools = pools();
         let builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
@@ -735,7 +735,7 @@ mod tests {
         assert_eq!(snapshot.key(), None);
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_grid_is_provisional_until_the_pass_settles_over_a_covered_extent(
         analysis_silence: Vec<f32>,
     ) {
@@ -817,7 +817,7 @@ mod tests {
     /// artifact keeps. The same pass run on a server writes these documents;
     /// a client that cannot run a detector reads them back unchanged, which is
     /// what the round trip at the end stands for.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn every_publication_of_a_pass_states_the_grid_it_found(analysis_silence: Vec<f32>) {
         /// Chunks of source the pass reads before it is asked for a grid: enough
         /// to cover the markers the steady detector states.

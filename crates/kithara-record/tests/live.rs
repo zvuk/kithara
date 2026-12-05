@@ -101,7 +101,7 @@ fn wait_result(handle: &LiveRecordingHandle) -> Result<LiveRecordingReport, Live
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn manual_cut_and_rotation_publish_exact_independent_parts(record_labels: Vec<f32>) {
     let parts = Parts::default();
     let config = LiveRecordingConfig::builder(
@@ -199,7 +199,7 @@ fn wait_true(value: &AtomicBool, message: &str) {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn bounded_overflow_aborts_the_open_part(record_signed: Vec<f32>) {
     let lifecycle = lifecycle();
     let config = LiveRecordingConfig::builder(
@@ -240,7 +240,7 @@ impl LiveOutput for FrameProbe {
     }
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn sink_failure_does_not_stop_a_sibling_output(record_signed: Vec<f32>) {
     let lifecycle = lifecycle();
     let config = LiveRecordingConfig::builder(

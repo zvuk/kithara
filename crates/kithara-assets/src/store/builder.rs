@@ -938,7 +938,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_sets_the_cache_capacity_and_leaves_the_rest() {
         let settings: AssetStoreConfigPatch =
             serde_yaml_ng::from_str("cache_capacity: 32\n").expect("the document types");
@@ -951,7 +951,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_reads_the_processing_gate_poll_interval_as_humantime() {
         let settings: AssetStoreConfigPatch =
             serde_yaml_ng::from_str("processing_gate_poll_interval: 250ms\n")
@@ -964,7 +964,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_document_types_a_memory_backend() {
         let settings: AssetStoreConfigPatch =
             serde_yaml_ng::from_str("backend:\n  kind: memory\n").expect("the document types");
@@ -976,7 +976,7 @@ mod tests {
     /// `deny_unknown_fields` only bites if the mirror type actually spells it
     /// `Memory {}` rather than deriving on `StorageBackend` directly.
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_memory_backend_with_a_stray_root_is_refused_and_names_it() {
         let error = serde_yaml_ng::from_str::<StorageBackend>("kind: memory\nroot: /tmp/x\n")
             .expect_err("a memory backend has no root to accept");
@@ -985,7 +985,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_disk_backend_types_its_root() {
         let backend: StorageBackend =
             serde_yaml_ng::from_str("kind: disk\nroot: /tmp/x\n").expect("a valid disk backend");

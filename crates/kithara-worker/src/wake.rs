@@ -71,7 +71,7 @@ mod tests {
 
     use super::Wake;
 
-    #[kithara::test(native, browser, flash(false))]
+    #[kithara::test(native, browser)]
     fn deferred_wake_is_level_triggered_and_coalesced() {
         let wake = Wake::default();
         wake.defer();
@@ -81,7 +81,7 @@ mod tests {
         assert!(!wake.wait_timeout(Duration::ZERO));
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn deferred_wake_publishes_preceding_work() {
         use kithara_platform::{
             sync::{

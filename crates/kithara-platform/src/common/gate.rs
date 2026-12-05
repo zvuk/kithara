@@ -352,7 +352,7 @@ mod tests {
         assert!(g.wait_timeout(s0, Duration::from_millis(10)));
     }
 
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     fn thread_gate_signal_during_waiter_publication_is_not_lost() {
         let gate = Arc::new(ThreadGate::default());
         let seed = gate.current();
@@ -377,7 +377,7 @@ mod tests {
         assert!(waiter.join().expect("registration-race waiter"));
     }
 
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     fn thread_gate_signal_progress_does_not_wait_for_waiter_publication() {
         let gate = Arc::new(ThreadGate::default());
         let seed = gate.current();
@@ -466,7 +466,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(flash(false))]
+    #[kithara::test]
     fn thread_gate_signal_does_not_allocate() {
         let gate = Arc::new(ThreadGate::default());
         let waiter_gate = Arc::clone(&gate);

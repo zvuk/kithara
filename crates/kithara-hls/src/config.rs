@@ -189,12 +189,12 @@ mod document_tests {
     /// the baked value with `~`, which types to `None` the same way an absent
     /// key does. The default is part of that contract rather than an
     /// implementation detail.
-    #[kithara::test(tokio, native, flash(false))]
+    #[kithara::test(tokio, native)]
     async fn a_silent_document_probes_with_head() {
         assert_eq!(config().size_probe_method, SizeProbeMethod::Head);
     }
 
-    #[kithara::test(tokio, native, flash(false))]
+    #[kithara::test(tokio, native)]
     async fn a_document_sets_the_batch_size_and_leaves_the_window() {
         let patch: HlsConfigPatch =
             serde_yaml_ng::from_str("download_batch_size: 6\n").expect("the document types");
@@ -212,7 +212,7 @@ mod document_tests {
         );
     }
 
-    #[kithara::test(tokio, native, flash(false))]
+    #[kithara::test(tokio, native)]
     async fn an_already_optional_knob_takes_a_bare_number_from_the_document() {
         let patch: HlsConfigPatch =
             serde_yaml_ng::from_str("look_ahead_bytes: 5000000\n").expect("the document types");
@@ -233,7 +233,7 @@ mod document_tests {
     }
 
     /// The per-call wiring is not reachable from a document either.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_per_stream_input_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<HlsConfigPatch>("discriminator: deck-0\n")
             .expect_err("per-stream input is handed over in code, not named in a document");
@@ -241,7 +241,7 @@ mod document_tests {
         assert!(error.to_string().contains("discriminator"), "{error}");
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn an_unknown_field_is_rejected_and_named() {
         let error = serde_yaml_ng::from_str::<HlsConfigPatch>("download_batch_sizes: 6\n")
             .expect_err("a typo must not be silently ignored");
