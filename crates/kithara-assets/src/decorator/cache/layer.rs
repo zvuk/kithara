@@ -1326,14 +1326,21 @@ mod tests {
         let (mut invalidations, cb) = record_invalidations();
         // Start unbounded so setup commits do not trim, but keep enforcement
         // armed (a `Some` limit is required at construction); lower it below
-        // the retained bytes just before exercising the hit path.
+        // the retained bytes before exercising the join and hit paths.
         let policy = MockCachePolicy::new(NonZeroUsize::new(3).unwrap(), Some(u64::MAX));
         let cached = CachedAssets::with_policy(mem, policy.clone(), Some(cb), true);
 
+        let seeded = ResourceKey::relative(consts::LAYER_ROOT, "seeded.m4s");
+        commit_writer(cached.acquire_resource(&seeded, None).unwrap(), b"data");
+
         let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
 
-        // A live writer is joined, not re-inserted.
+        // Arm byte enforcement below the retained 4 bytes before joining so an
+        // accidental completion or enforcement on the join path trims and invalidates.
         let writer = pending(cached.acquire_resource(&key, None).unwrap());
+        policy.set_max_bytes(Some(2));
+
+        // A live writer is joined, not re-inserted.
         let AcquisitionResult::Joined(_) = cached.acquire_resource(&key, None).unwrap() else {
             panic!("a second acquire must join the live writer");
         };
@@ -1341,12 +1348,17 @@ mod tests {
             drained(&mut invalidations).is_empty(),
             "join must not invalidate"
         );
+        assert!(
+            cached.cache.lock().iter().any(|(k, _)| k.key == seeded),
+            "join must not trim retained entries"
+        );
 
         // A committed entry is a cache hit, not an insertion.
+        policy.set_max_bytes(Some(u64::MAX));
         writer.write_at(0, b"data").unwrap();
         drop(writer.commit(Some(4)).unwrap());
 
-        // Arm byte enforcement below the retained 4 bytes so any accidental
+        // Arm byte enforcement below the retained bytes so any accidental
         // completion or enforcement on the hit path trims and invalidates.
         policy.set_max_bytes(Some(2));
 
@@ -1356,6 +1368,10 @@ mod tests {
         assert!(
             drained(&mut invalidations).is_empty(),
             "hit must not invalidate"
+        );
+        assert!(
+            cached.cache.lock().iter().any(|(k, _)| k.key == seeded),
+            "hit must not trim retained entries"
         );
     }
 
@@ -1411,13 +1427,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
         let (mut invalidations, cb) = record_invalidations();
-        let cached = CachedAssets::with_max_bytes(
-            Arc::clone(&disk),
-            NonZeroUsize::new(3).unwrap(),
-            Some(cb),
-            true,
-            Some(2),
-        );
+        let policy = MockCachePolicy::new(NonZeroUsize::new(3).unwrap(), Some(u64::MAX));
+        let cached = CachedAssets::with_policy(Arc::clone(&disk), policy.clone(), Some(cb), true);
+
+        let seeded = ResourceKey::relative(consts::LAYER_ROOT, "seeded.m4s");
+        commit_writer(cached.acquire_resource(&seeded, None).unwrap(), b"data");
 
         let key = ResourceKey::relative(consts::LAYER_ROOT, "dead.m4s");
 
@@ -1425,9 +1439,11 @@ mod tests {
         let writer = pending(cached.acquire_resource(&key, None).unwrap());
         writer.fail("the download ended".to_owned());
 
-        // Commit the resource on disk behind the cache's back, then reopen it:
+        // Commit the resource on disk behind the cache's back, then lower
+        // the byte limit below the retained 4 bytes before reopening:
         // the dead entry must not be served, and the bypass must not complete.
         commit_writer(disk.acquire_resource(&key, None).unwrap(), b"data");
+        policy.set_max_bytes(Some(2));
 
         let opened = cached.open_resource(&key, None).unwrap();
         let mut buf = [0u8; 4];
@@ -1436,6 +1452,10 @@ mod tests {
         assert!(
             drained(&mut invalidations).is_empty(),
             "dead-entry open bypass must not invalidate"
+        );
+        assert!(
+            cached.cache.lock().iter().any(|(k, _)| k.key == seeded),
+            "dead-entry open bypass must not trim retained entries"
         );
         // The dead entry must stay dead, not be re-inserted as the reopened
         // committed resource.
