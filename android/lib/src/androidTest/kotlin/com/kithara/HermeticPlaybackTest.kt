@@ -12,6 +12,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertNull
@@ -107,6 +110,44 @@ class HermeticPlaybackTest {
                 player.removeAllItems()
             }
         }
+    }
+
+    @Test
+    fun outputMeterReadersFollowRenderedPlaybackAndOutliveThePlayer() = runBlocking {
+        val orphan = KitharaPlayer().use { player ->
+            player.insert(KitharaPlayerItem(HermeticFixtures.outputMeter()))
+            player.openOutputMeter().use { meter ->
+                val watcher = player.openOutputMeter()
+                player.play()
+                awaitLevels(meter) { it.left > 0.4f && it.right < 0.01f }
+                awaitLevels(meter) { it.left < 0.01f && it.right > 0.2f }
+                assertTrue("each reader keeps its own cursor", watcher.poll() != null)
+                watcher.close()
+                watcher.close()
+                assertNull(watcher.poll())
+                assertNull(watcher.latest())
+
+                player.stop()
+                awaitLevels(meter) { it.left == 0f && it.right == 0f }
+            }
+            player.openOutputMeter().also { reader ->
+                awaitLevels(reader) { it == OutputLevels(0f, 0f) }
+            }
+        }
+        assertNull("a closed player invalidates its readers", orphan.latest())
+        orphan.close()
+    }
+
+    private suspend fun awaitLevels(
+        meter: OutputMeter,
+        matches: (OutputLevels) -> Boolean,
+    ): OutputLevels = withTimeout(20_000L) {
+        var levels = meter.poll()
+        while (levels == null || !matches(levels)) {
+            delay(20)
+            levels = meter.poll()
+        }
+        levels
     }
 
     private fun awaitAdvance(player: KitharaPlayer): Boolean {

@@ -6,6 +6,7 @@ use kithara_test_fixtures::assets;
 
 use crate::{
     config::FfiPlayerConfig,
+    meter::FfiOutputMeter,
     observer::PlayerObserver,
     player::AudioPlayer,
     types::{FfiError, FfiPlayerEvent, FfiRepeatMode, FfiTrackStatus, FfiTransition},
@@ -490,4 +491,111 @@ fn wait_for_player_signal(receiver: &mpsc::Receiver<()>) {
             return;
         }
     }
+}
+
+#[kithara::test]
+fn output_meter_isolated_between_public_players_on_one_host() {
+    crate::mock::offline();
+    let players = [
+        assets::output_meter_wav_left(),
+        assets::output_meter_wav_right(),
+    ]
+    .map(|asset| {
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("player");
+        let path = asset.path().expect("local stereo WAV");
+        let item = test_item(path.to_str().expect("fixture path"));
+        player.append(Arc::clone(&item)).expect("append");
+        player
+            .select(&item, FfiTransition::None)
+            .expect("select and play");
+        player
+    });
+    let [left, _] = &players;
+
+    let scope = kithara_platform::CancelScope::new(None);
+    let cancel = scope.token();
+    let mut cursor = 0;
+    let mut render = |frames| {
+        crate::mock::render(cursor..cursor + frames, &cancel).expect("offline render");
+        cursor += frames;
+    };
+    wait_for_publication(|| {
+        render(512);
+        players.iter().all(|player| player.current_time() >= 0.1)
+    });
+    assert!(players.iter().all(|player| player.current_time() >= 0.1));
+
+    let meters = players
+        .each_ref()
+        .map(|player| player.open_output_meter().expect("open meter"));
+    let [left_meter, right_meter] = &meters;
+    let watcher = left.open_output_meter().expect("second reader");
+    assert!(meters.iter().all(|meter| meter.latest().is_none()));
+    render(1024);
+    assert!(meters.iter().all(|meter| meter.poll().is_none()));
+    render(1024);
+    render(128);
+
+    let levels = |meter: &FfiOutputMeter| meter.latest().expect("complete window");
+    let left_levels = levels(left_meter);
+    let right_levels = levels(right_meter);
+    assert!((left_levels.left - 0.5).abs() < 0.001, "{left_levels:?}");
+    assert!(left_levels.right.abs() < 0.001, "{left_levels:?}");
+    assert!(right_levels.left.abs() < 0.001, "{right_levels:?}");
+    assert!(
+        (right_levels.right - 0.25).abs() < 0.001,
+        "{right_levels:?}"
+    );
+    assert_eq!(left_meter.poll(), Some(left_levels));
+    assert_eq!(left_meter.poll(), None, "one poll per window");
+    assert_eq!(
+        left_meter.latest(),
+        Some(left_levels),
+        "latest never consumes"
+    );
+    assert_eq!(watcher.poll(), Some(left_levels), "cursors are per reader");
+
+    left.set_muted(true).expect("mute only the left player");
+    for _ in 0..12 {
+        render(512);
+    }
+    let muted = left_meter.poll().expect("mute reports measured silence");
+    assert_eq!([muted.left, muted.right], [0.0, 0.0]);
+    let playing = right_meter.latest().expect("right player is still metered");
+    assert!(playing.left.abs() < 0.001);
+    assert!((playing.right - 0.25).abs() < 0.001);
+
+    left_meter.release();
+    left_meter.release();
+    assert_eq!(left_meter.latest(), None, "a released reader reads nothing");
+    assert_eq!(
+        watcher.latest(),
+        Some(muted),
+        "the other reader keeps reading"
+    );
+    drop(watcher);
+    let reopened = left.open_output_meter().expect("reopen");
+    render(1024);
+    assert_eq!(
+        reopened.latest(),
+        None,
+        "the last release ended the activation"
+    );
+    render(1024);
+    render(128);
+    assert_eq!(
+        reopened.poll().map(|fresh| [fresh.left, fresh.right]),
+        Some([0.0; 2])
+    );
+
+    let [left, right] = players;
+    drop(left);
+    assert_eq!(
+        reopened.latest(),
+        None,
+        "a closed player invalidates its readers"
+    );
+    reopened.release();
+    drop(meters);
+    drop(right);
 }

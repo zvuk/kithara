@@ -44,9 +44,9 @@ pub use kithara_render::{
         CrossfaderGain, CurveShape, CurveShapeError, DeckEqChange, DeckEvent, DeckFxChange,
         DeckMixSettings, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram, DeckProtocol,
         DeckRefusal, DeckSnapshot, EqSnapshot, FadeDir, FilterSnapshot, FxMix, FxTarget,
-        LayoutRevision, MixTapWriter, ParameterCurveError, ParameterKnot, ParameterSnapshot,
-        PlaybackFault, Returned, RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot,
-        SlotSnapshot, TrackClock, Trim,
+        LayoutRevision, MixTapWriter, OutputMeterReport, ParameterCurveError, ParameterKnot,
+        ParameterSnapshot, PlaybackFault, Returned, RtMetricsSnapshot, Slot, SlotGainProgram,
+        SlotOutputSnapshot, SlotSnapshot, TrackClock, Trim,
     },
     dispatch,
     rt::{

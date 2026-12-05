@@ -5,6 +5,7 @@ mod filter;
 mod filter_programs;
 mod legacy_fixture;
 mod no_sync_deadline;
+mod output_meter;
 mod player_processor_internal;
 mod programs;
 mod rt_click;

@@ -111,7 +111,7 @@ rule:
                             - pattern: "mod native;"
                             - pattern: "pub(crate) use core::registry;"
                             - pattern: "pub(crate) use native::{EventBridge, FFI_RUNTIME, Inner, Router};"
-                            - pattern: "pub use native::{asset, cipher, config, logging, salt};"
+                            - pattern: "pub use native::{asset, cipher, config, logging, meter, salt};"
                         - not:
                             follows:
                               all:

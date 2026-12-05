@@ -7,6 +7,7 @@ mod gain;
 mod handle;
 mod hosted;
 mod lifecycle;
+mod meter;
 #[cfg(all(not(target_arch = "wasm32"), test))]
 pub(crate) mod mock;
 mod slots;
@@ -23,6 +24,7 @@ pub(crate) use state::tests::{WorkerOwner, worker_owner};
 
 pub use self::{
     command::QueueCommand,
+    meter::OutputMeter,
     state::{Queue, QueueControl},
     types::{PlaybackView, Transition},
     view::QueueSnapshot,

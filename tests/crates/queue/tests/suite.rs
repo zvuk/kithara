@@ -20,6 +20,7 @@ mod local_file_recovery;
 mod local_track_plays;
 mod mp3_plays_to_its_end;
 mod next_crossfade_hands_over_transport;
+mod output_meter_readers;
 mod packaged_drm_seek;
 mod play_before_the_load_lands;
 mod player_queue_api_regressions;

@@ -28,6 +28,19 @@ pub struct DeckSnapshot {
     pub channels: [ParameterSnapshot; DeckParameter::CHANNELS],
     /// One entry per FX unit, in unit order.
     pub fx: Vec<FxSnapshot>,
+    /// Latest complete stereo peak window for the active measurement.
+    pub output_meter: Option<OutputMeterReport>,
+}
+
+/// One complete post-fader window of a deck's output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OutputMeterReport {
+    /// The batch that started this measurement.
+    pub activation: Seq,
+    /// Successive completed windows have distinct sequences.
+    pub sequence: u64,
+    /// Linear absolute sample peaks in left, right order.
+    pub peaks: [f32; 2],
 }
 
 /// One FX unit as its mixer last published it.
