@@ -3,11 +3,11 @@ use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use kithara_devtools::{
     common::project::TestCommandConfig,
@@ -372,9 +372,12 @@ pub(crate) fn lane_in(
         journal: resolve_journal_path(shared_root, var),
         base: var("CI_MERGE_REQUEST_DIFF_BASE_SHA").and_then(|value| value.into_string().ok()),
     };
+    let jobs = partial::repeated_jobs_in(var)?;
+    let required_checks = required_checks(kind, ci, jobs.as_ref(), var)?;
     let part = Part {
-        follows_draft: partial::follows_draft(),
-        jobs: partial::repeated_jobs()?,
+        follows_draft: partial::follows_draft_in(var),
+        jobs,
+        required_checks,
     };
     let sha = var("CI_COMMIT_SHA").and_then(|value| value.into_string().ok());
     judge(&common, (kind, &part), ci, test, sha.as_deref())
@@ -387,6 +390,132 @@ struct Part {
     follows_draft: bool,
     /// It repeats only these jobs.
     jobs: Option<BTreeSet<String>>,
+    /// Checks whose declared `JUnit` reports must be present and non-empty.
+    required_checks: BTreeSet<String>,
+}
+
+fn env_utf8(name: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Result<Option<String>> {
+    var(name)
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| anyhow!("{name} is not valid UTF-8"))
+        })
+        .transpose()
+}
+
+fn repeated_checks<'a>(
+    ci: &'a CiProjectConfig,
+    part_jobs: Option<&BTreeSet<String>>,
+) -> Option<BTreeSet<&'a str>> {
+    part_jobs.map(|jobs| {
+        ci.planning
+            .bindings
+            .iter()
+            .filter(|(entrypoint, _)| {
+                entrypoint
+                    .split_once("::")
+                    .is_some_and(|(_, job)| jobs.contains(job))
+            })
+            .flat_map(|(_, lanes)| lanes.iter().map(String::as_str))
+            .collect()
+    })
+}
+
+fn required_checks(
+    kind: PipelineKind,
+    ci: &CiProjectConfig,
+    part_jobs: Option<&BTreeSet<String>>,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<BTreeSet<String>> {
+    let mut checks = BTreeSet::new();
+    if let Some(raw) = env_utf8("KITHARA_REQUIRED_CHECKS", var)? {
+        for entry in raw
+            .split([',', ' ', '\t', '\n', '\r'])
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+        {
+            checks.insert(entry.to_owned());
+        }
+    }
+    let platforms = env_utf8("KITHARA_PLATFORMS", var)?;
+    if matches!(
+        kind,
+        PipelineKind::Platforms | PipelineKind::Main | PipelineKind::Nightly
+    ) && platforms.is_some_and(|platforms| {
+        platforms
+            .split(',')
+            .any(|platform| platform.trim() == "android")
+    }) {
+        checks.insert("android-test".to_owned());
+    }
+    if let Some(repeated) = repeated_checks(ci, part_jobs) {
+        checks.retain(|check| repeated.contains(check.as_str()));
+    }
+    Ok(checks)
+}
+
+fn declared_reports<'a>(ci: &'a CiProjectConfig, check_id: &str) -> Result<&'a BTreeSet<String>> {
+    if let Some(lane) = ci.lanes.get(check_id) {
+        let semantics = lane
+            .semantics
+            .as_ref()
+            .with_context(|| format!("required check `{check_id}` is missing CI semantics"))?;
+        return Ok(&semantics.reports);
+    }
+    if let Some(extra) = ci
+        .planning
+        .residuals
+        .get(check_id)
+        .or_else(|| ci.planning.dedicated.get(check_id))
+    {
+        return Ok(&extra.semantics.reports);
+    }
+    bail!("required check `{check_id}` is not declared in ext.ci")
+}
+
+fn report_artifact_file(check_id: &str, report_id: &str) -> Result<String> {
+    crate::config::validate_report_id(&format!("check `{check_id}` declared report"), report_id)?;
+    let Some(stem) = report_id
+        .strip_suffix("-junit")
+        .filter(|stem| !stem.is_empty())
+    else {
+        bail!("required check `{check_id}` declares non-JUnit report `{report_id}`");
+    };
+    let file = format!("{stem}.xml");
+    let mut components = Path::new(&file).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(file),
+        _ => {
+            bail!("required check `{check_id}` resolved report path is not a single file: `{file}`")
+        }
+    }
+}
+
+fn verify_required_reports(
+    reports_dir: &Path,
+    required: &BTreeSet<String>,
+    ci: &CiProjectConfig,
+) -> Result<()> {
+    for check_id in required {
+        let files: Vec<String> = declared_reports(ci, check_id)?
+            .iter()
+            .map(|report_id| report_artifact_file(check_id, report_id))
+            .collect::<Result<_>>()?;
+        if files.is_empty() {
+            bail!("required check `{check_id}` declares no JUnit report artifacts");
+        }
+        for file in files {
+            let path = reports_dir.join(&file);
+            let cases = read_report(&path).with_context(|| {
+                format!("missing or unreadable JUnit report for required check `{check_id}`")
+            })?;
+            if cases.is_empty() {
+                bail!("required check `{check_id}` report `{file}` has no test cases");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn judge(
@@ -400,6 +529,7 @@ fn judge(
     // A repeat of jobs none of which names a test can leave nothing behind
     // when they pass, and that is its verdict.
     if part.jobs.is_some()
+        && part.required_checks.is_empty()
         && expected.is_empty()
         && collect(&common.reports)?.is_empty()
         && failed_markers(&common.reports)?.is_empty()
@@ -407,6 +537,7 @@ fn judge(
         info!("the repeated jobs passed and reported nothing for the verdict to weigh");
         return Ok(());
     }
+    verify_required_reports(&common.reports, &part.required_checks, ci)?;
     let aliases = &ci.verdict.id_aliases;
     match journal_action(kind) {
         JournalAction::Record => {
@@ -638,18 +769,7 @@ fn expected_producers<'a>(
     kind: PipelineKind,
     part: &Part,
 ) -> Result<Vec<ExpectedProducer<'a>>> {
-    let repeated: Option<BTreeSet<&str>> = part.jobs.as_ref().map(|jobs| {
-        ci.planning
-            .bindings
-            .iter()
-            .filter(|(entrypoint, _)| {
-                entrypoint
-                    .split_once("::")
-                    .is_some_and(|(_, job)| jobs.contains(job))
-            })
-            .flat_map(|(_, lanes)| lanes.iter().map(String::as_str))
-            .collect()
-    });
+    let repeated = repeated_checks(ci, part.jobs.as_ref());
     let mut producers = Vec::new();
     for (name, lane) in &ci.lanes {
         if !lane
@@ -775,26 +895,58 @@ fn failed_markers(root: &Path) -> Result<BTreeSet<String>> {
 }
 
 fn collect(root: &Path) -> Result<Vec<CaseTiming>> {
-    if !root.exists() {
-        return Ok(Vec::new());
+    let root_meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("inspecting {}", root.display())),
+    };
+    if root_meta.file_type().is_symlink() {
+        bail!("refusing symlink in reports tree: {}", root.display());
+    }
+    if root_meta.is_file() {
+        return if root.extension().is_some_and(|kind| kind == "xml") {
+            read_report(root)
+        } else {
+            Ok(Vec::new())
+        };
+    }
+    if !root_meta.is_dir() {
+        bail!("unsupported non-directory reports path: {}", root.display());
     }
     let mut cases = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(path) = stack.pop() {
-        if path.is_dir() {
-            let entries =
-                fs::read_dir(&path).with_context(|| format!("reading {}", path.display()))?;
-            for entry in entries {
-                stack.push(entry.context("reading a report directory entry")?.path());
+        let entries = fs::read_dir(&path).with_context(|| format!("reading {}", path.display()))?;
+        for entry in entries {
+            let entry = entry.context("reading a report directory entry")?;
+            let entry_path = entry.path();
+            let file_type = entry
+                .file_type()
+                .with_context(|| format!("inspecting {}", entry_path.display()))?;
+            if file_type.is_symlink() {
+                bail!("refusing symlink in reports tree: {}", entry_path.display());
             }
-        } else if path.extension().is_some_and(|kind| kind == "xml") {
-            cases.extend(read_report(&path)?);
+            if file_type.is_dir() {
+                stack.push(entry_path);
+            } else if file_type.is_file()
+                && entry_path.extension().is_some_and(|kind| kind == "xml")
+            {
+                cases.extend(read_report(&entry_path)?);
+            }
         }
     }
     Ok(cases)
 }
 
 fn read_report(path: &Path) -> Result<Vec<CaseTiming>> {
+    let metadata =
+        fs::symlink_metadata(path).with_context(|| format!("inspecting {}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        bail!(
+            "report path {} must be a regular non-symlink file",
+            path.display()
+        );
+    }
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     parse_junit(&text).with_context(|| format!("parsing {}", path.display()))
 }
@@ -1401,6 +1553,7 @@ mod tests {
             let after_draft = Part {
                 follows_draft: true,
                 jobs: None,
+                ..Part::default()
             };
             for (part, xml, passes) in [
                 (&after_draft, "<testsuites/>", true),
@@ -1442,6 +1595,7 @@ mod tests {
             let repeat = |jobs: &[&str]| Part {
                 follows_draft: false,
                 jobs: Some(jobs.iter().map(|job| (*job).to_owned()).collect()),
+                ..Part::default()
             };
             for (part, apple_test, passes) in [
                 (repeat(&["apple:test", "verdict"]), true, true),
@@ -1564,6 +1718,364 @@ mod tests {
                 error.to_string().contains("is empty"),
                 "an unseeded journal must still fail when anything fails: {error}"
             );
+        }
+
+        fn judge_with_env(
+            common: &Common,
+            kind: PipelineKind,
+            part_jobs: Option<BTreeSet<String>>,
+            env_pairs: &[(&str, &str)],
+        ) -> Result<()> {
+            let (ci, test) = repository();
+            let env_map: BTreeMap<&str, &str> = env_pairs.iter().copied().collect();
+            let var = |key: &str| env_map.get(key).map(OsString::from);
+            let required_checks = required_checks(kind, &ci, part_jobs.as_ref(), &var)?;
+            let part = Part {
+                follows_draft: false,
+                jobs: part_jobs,
+                required_checks,
+            };
+            judge(common, (kind, &part), &ci, &test, Some("current"))
+        }
+
+        fn seeded_passing(files: &[&str]) -> (TempDir, Common) {
+            let (directory, common) = fixture(&[]);
+            snapshot(&common, true);
+            let apple = PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
+            fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
+            fs::write(
+                common.reports.join("apple-net-units.selection.json"),
+                r#"["workspace"]"#,
+            )
+            .unwrap();
+            fs::write(common.reports.join("apple-net-units.xml"), apple).unwrap();
+            for file in files {
+                fs::write(common.reports.join(file), PASSING).unwrap();
+            }
+            (directory, common)
+        }
+
+        #[test]
+        fn required_checks_enforce_declared_mobile_junit_reports() {
+            let (_dir, common) = seeded_passing(&["android-test.xml"]);
+            judge_with_env(
+                &common,
+                PipelineKind::MergeRequest,
+                None,
+                &[("KITHARA_REQUIRED_CHECKS", "android-test")],
+            )
+            .unwrap();
+
+            fs::remove_file(common.reports.join("android-test.xml")).unwrap();
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::MergeRequest,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "android-test")],
+                )
+                .is_err()
+            );
+
+            fs::write(common.reports.join("android-test.xml"), "<testsuites/>").unwrap();
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::MergeRequest,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "android-test")],
+                )
+                .is_err()
+            );
+
+            let (_dir, common) = seeded_passing(&["apple-ios-test.xml", "apple-ios-test-rust.xml"]);
+            judge_with_env(
+                &common,
+                PipelineKind::MergeRequest,
+                None,
+                &[("KITHARA_REQUIRED_CHECKS", "apple-ios-test")],
+            )
+            .unwrap();
+
+            fs::remove_file(common.reports.join("apple-ios-test-rust.xml")).unwrap();
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::MergeRequest,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "apple-ios-test")],
+                )
+                .is_err()
+            );
+
+            let (_dir, common) = seeded_passing(&[
+                "android-test.xml",
+                "apple-ios-test.xml",
+                "apple-ios-test-rust.xml",
+            ]);
+            judge_with_env(
+                &common,
+                PipelineKind::Quarantine,
+                None,
+                &[("KITHARA_REQUIRED_CHECKS", "android-test,apple-ios-test")],
+            )
+            .unwrap();
+
+            fs::remove_file(common.reports.join("apple-ios-test.xml")).unwrap();
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::Quarantine,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "android-test,apple-ios-test")],
+                )
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn platforms_android_requires_android_report_unless_repeat_omits_it() {
+            let (ci, test) = repository();
+            let (_dir, common) = seeded_passing(&[]);
+            let android_env =
+                |key: &str| (key == "KITHARA_PLATFORMS").then(|| OsString::from("android"));
+            let full_part = Part {
+                follows_draft: false,
+                jobs: None,
+                required_checks: required_checks(PipelineKind::Platforms, &ci, None, &android_env)
+                    .unwrap(),
+            };
+            assert!(
+                judge(
+                    &common,
+                    (PipelineKind::Platforms, &full_part),
+                    &ci,
+                    &test,
+                    Some("current")
+                )
+                .is_err()
+            );
+
+            fs::write(common.reports.join("android-test.xml"), PASSING).unwrap();
+            judge(
+                &common,
+                (PipelineKind::Platforms, &full_part),
+                &ci,
+                &test,
+                Some("current"),
+            )
+            .unwrap();
+
+            let (_dir, empty_common) = fixture(&[]);
+            let lint_jobs = Some(BTreeSet::from(["linux:lint".to_owned()]));
+            let repeat_lint = Part {
+                follows_draft: false,
+                jobs: lint_jobs.clone(),
+                required_checks: required_checks(
+                    PipelineKind::Platforms,
+                    &ci,
+                    lint_jobs.as_ref(),
+                    &android_env,
+                )
+                .unwrap(),
+            };
+            judge(
+                &empty_common,
+                (PipelineKind::Platforms, &repeat_lint),
+                &ci,
+                &test,
+                Some("current"),
+            )
+            .unwrap();
+
+            assert!(
+                judge_with_env(
+                    &common,
+                    PipelineKind::MergeRequest,
+                    None,
+                    &[("KITHARA_REQUIRED_CHECKS", "no-such-check")],
+                )
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn warm_cache_clears_stale_report_so_failing_mobile_run_cannot_pass() {
+            let (ci, test) = repository();
+            let root = tempfile::tempdir().unwrap();
+            let shared_root = tempfile::tempdir().unwrap();
+            let (_seed_dir, seeded) = seeded_passing(&[]);
+
+            let staged_dir = root.path().join(consts::REPORT_DIR);
+            fs::create_dir_all(&staged_dir).unwrap();
+            fs::write(staged_dir.join("android-test.xml"), PASSING).unwrap();
+
+            let raw = root
+                .path()
+                .join("target")
+                .join(produced_report("android-test").unwrap());
+            fs::create_dir_all(raw.parent().unwrap()).unwrap();
+            fs::write(&raw, PASSING).unwrap();
+
+            clear(root.path(), "android-test").unwrap();
+            let run_err = with_report(root.path(), "android-test", &raw, || {
+                bail!("android job crashed before writing junit")
+            })
+            .unwrap_err();
+            assert!(run_err.to_string().contains("crashed"), "{run_err}");
+            assert!(!staged_dir.join("android-test.xml").exists());
+            assert!(!raw.exists());
+
+            fs::create_dir_all(&staged_dir).unwrap();
+            for name in [
+                "apple-test.xml",
+                "apple-net-units.selection.json",
+                "apple-net-units.xml",
+            ] {
+                fs::copy(seeded.reports.join(name), staged_dir.join(name)).unwrap();
+            }
+
+            let env_var = |key: &str| match key {
+                "KITHARA_VERDICT_JOURNAL" => Some(seeded.journal.as_os_str().to_os_string()),
+                "KITHARA_REQUIRED_CHECKS" => Some(OsString::from("android-test")),
+                _ => None,
+            };
+            let err = lane_in(
+                root.path(),
+                shared_root.path(),
+                PipelineKind::MergeRequest,
+                &ci,
+                &test,
+                &env_var,
+            )
+            .unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(msg.contains("android-test"), "{msg}");
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn symlinks_in_reports_tree_or_required_files_are_rejected() {
+            use std::os::unix::fs::symlink;
+
+            let (ci, _) = repository();
+            let temp = tempfile::tempdir().unwrap();
+            let outside = temp.path().join("outside.xml");
+            fs::write(&outside, PASSING).unwrap();
+
+            let reports = temp.path().join("reports");
+            fs::create_dir_all(&reports).unwrap();
+            let linked_required = reports.join("android-test.xml");
+            symlink(&outside, &linked_required).unwrap();
+
+            let required = BTreeSet::from(["android-test".to_owned()]);
+            let err = verify_required_reports(&reports, &required, &ci).unwrap_err();
+            assert!(format!("{err:#}").contains("non-symlink"), "{err:#}");
+
+            let collect_err = collect(&reports).unwrap_err();
+            assert!(collect_err.to_string().contains("symlink"), "{collect_err}");
+
+            let linked_root = temp.path().join("reports-link");
+            symlink(&outside, &linked_root).unwrap();
+            assert!(collect(&linked_root).is_err());
+        }
+
+        #[test]
+        fn report_artifact_file_and_verify_required_reports_fail_closed() {
+            let (ci, _) = repository();
+            assert_eq!(
+                report_artifact_file("windows-arm64", "windows-arm64-junit").unwrap(),
+                "windows-arm64.xml"
+            );
+            assert_eq!(
+                report_artifact_file("windows-x64", "windows-x64-junit").unwrap(),
+                "windows-x64.xml"
+            );
+            assert!(report_artifact_file("windows", "cache-evidence").is_err());
+            assert!(report_artifact_file("evil", "../escape-junit").is_err());
+
+            let temp = tempfile::tempdir().unwrap();
+            let required = BTreeSet::from(["windows".to_owned()]);
+            let err = verify_required_reports(temp.path(), &required, &ci).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("non-JUnit report `cache-evidence`"),
+                "{err}"
+            );
+        }
+
+        #[test]
+        fn required_checks_unions_explicit_checks_with_platforms_android_and_filters_repeats() {
+            let (_dir, common) = seeded_passing(&["apple-ios-test.xml", "apple-ios-test-rust.xml"]);
+            let err = judge_with_env(
+                &common,
+                PipelineKind::Platforms,
+                None,
+                &[
+                    ("KITHARA_REQUIRED_CHECKS", "apple-ios-test"),
+                    ("KITHARA_PLATFORMS", "android"),
+                ],
+            )
+            .unwrap_err();
+            assert!(format!("{err:#}").contains("android-test"), "{err:#}");
+
+            fs::write(common.reports.join("android-test.xml"), PASSING).unwrap();
+            judge_with_env(
+                &common,
+                PipelineKind::Platforms,
+                None,
+                &[
+                    ("KITHARA_REQUIRED_CHECKS", "apple-ios-test"),
+                    ("KITHARA_PLATFORMS", "android"),
+                ],
+            )
+            .unwrap();
+
+            let (_dir, empty_common) = fixture(&[]);
+            judge_with_env(
+                &empty_common,
+                PipelineKind::Quarantine,
+                Some(BTreeSet::from(["linux:lint".to_owned()])),
+                &[("KITHARA_REQUIRED_CHECKS", "android-test")],
+            )
+            .unwrap();
+
+            let (_dir, android_only) = seeded_passing(&["android-test.xml"]);
+            judge_with_env(
+                &android_only,
+                PipelineKind::Quarantine,
+                Some(BTreeSet::from(["android:test".to_owned()])),
+                &[("KITHARA_REQUIRED_CHECKS", "android-test,apple-ios-test")],
+            )
+            .unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn non_utf8_verdict_env_vars_fail_closed() {
+            use std::os::unix::ffi::OsStringExt;
+
+            let (ci, test) = repository();
+            let temp = tempfile::tempdir().unwrap();
+            let shared = tempfile::tempdir().unwrap();
+
+            for key in [
+                "KITHARA_REQUIRED_CHECKS",
+                "KITHARA_PLATFORMS",
+                consts::QUARANTINE_JOBS_ENV,
+            ] {
+                let bad_var = |asked: &str| (asked == key).then(|| OsString::from_vec(vec![0xff]));
+                let err = lane_in(
+                    temp.path(),
+                    shared.path(),
+                    PipelineKind::MergeRequest,
+                    &ci,
+                    &test,
+                    &bad_var,
+                )
+                .unwrap_err();
+                assert!(err.to_string().contains("UTF-8"), "{key}: {err}");
+            }
         }
     }
 }

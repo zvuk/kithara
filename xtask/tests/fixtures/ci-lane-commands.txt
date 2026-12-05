@@ -221,7 +221,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
@@ -260,7 +260,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
@@ -299,7 +299,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
@@ -338,7 +338,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
@@ -377,7 +377,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
@@ -416,7 +416,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
@@ -455,7 +455,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
@@ -494,7 +494,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0
@@ -533,7 +533,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  cargo build -p kithara-integration-tests --bin test_server
+  cargo build -p kithara-integration-tests --no-default-features --features audio --bin test_server
     RUSTUP_TOOLCHAIN=1.100.0
   <root>/target/debug/test_server
     RUSTUP_TOOLCHAIN=1.100.0

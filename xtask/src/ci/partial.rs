@@ -3,22 +3,33 @@
 //! The bridge starts it with a pipeline variable; the lanes and the verdict
 //! read what it asks of them here.
 
-use std::{collections::BTreeSet, env};
+use std::{collections::BTreeSet, env, ffi::OsString};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 
 use crate::consts;
 
 /// Whether this run follows its draft's passed run of the same merge.
 pub(crate) fn follows_draft() -> bool {
-    env::var(consts::QUARANTINE_REUSED_ENV).is_ok_and(|value| value == "1")
+    follows_draft_in(&|key| env::var_os(key))
 }
 
-/// The jobs this run repeats, when it repeats only some.
-pub(crate) fn repeated_jobs() -> Result<Option<BTreeSet<String>>> {
-    env::var(consts::QUARANTINE_JOBS_ENV)
-        .ok()
-        .map(|pattern| jobs_of(&pattern))
+/// Whether a run reading variables from `var` follows its draft's passed run.
+pub(crate) fn follows_draft_in(var: &dyn Fn(&str) -> Option<OsString>) -> bool {
+    var(consts::QUARANTINE_REUSED_ENV).is_some_and(|value| value == "1")
+}
+
+/// The jobs a run reading variables from `var` repeats, when it repeats only some.
+pub(crate) fn repeated_jobs_in(
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<BTreeSet<String>>> {
+    var(consts::QUARANTINE_JOBS_ENV)
+        .map(|value| {
+            let pattern = value
+                .into_string()
+                .map_err(|_| anyhow!("{} is not valid UTF-8", consts::QUARANTINE_JOBS_ENV))?;
+            jobs_of(&pattern)
+        })
         .transpose()
 }
 
@@ -95,5 +106,16 @@ mod tests {
         for pattern in ["apple:test", "/^()$/", r"/^(apple\)$/"] {
             assert!(jobs_of(pattern).is_err(), "{pattern}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_quarantine_jobs_fails_closed() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let var = |key: &str| {
+            (key == consts::QUARANTINE_JOBS_ENV).then(|| OsString::from_vec(vec![0xff]))
+        };
+        assert!(repeated_jobs_in(&var).is_err());
     }
 }

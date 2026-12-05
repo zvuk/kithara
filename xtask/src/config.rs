@@ -40,6 +40,8 @@ pub(crate) struct CiCheckSemantics {
     pub(crate) capabilities: BTreeSet<String>,
     #[serde(default)]
     pub(crate) reports: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) path_globs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -438,10 +440,21 @@ impl CiProjectConfig {
             if lane.label.is_empty() {
                 bail!("ext.ci.lanes.{name} must carry a label to refuse under");
             }
-            for pattern in &lane.path_globs {
-                glob::Pattern::new(pattern).with_context(|| {
-                    format!("ext.ci.lanes.{name}.path_globs contains an invalid glob")
-                })?;
+            validate_path_globs(&format!("ext.ci.lanes.{name}.path_globs"), &lane.path_globs)?;
+            if let Some(semantics) = &lane.semantics {
+                if !lane.path_globs.is_empty() && !semantics.path_globs.is_empty() {
+                    bail!(
+                        "ext.ci.lanes.{name} cannot set both path_globs and semantics.path_globs"
+                    );
+                }
+                validate_path_globs(
+                    &format!("ext.ci.lanes.{name}.semantics.path_globs"),
+                    &semantics.path_globs,
+                )?;
+                validate_reports(
+                    &format!("ext.ci.lanes.{name}.semantics.reports"),
+                    &semantics.reports,
+                )?;
             }
             for check in &lane.checks {
                 if check.tool.is_empty() {
@@ -519,6 +532,26 @@ impl CiProjectConfig {
 
     pub(crate) fn validate(&self) -> Result<()> {
         self.validate_lanes()?;
+        for (name, extra) in &self.planning.residuals {
+            validate_path_globs(
+                &format!("ext.ci.planning.residuals.{name}.semantics.path_globs"),
+                &extra.semantics.path_globs,
+            )?;
+            validate_reports(
+                &format!("ext.ci.planning.residuals.{name}.semantics.reports"),
+                &extra.semantics.reports,
+            )?;
+        }
+        for (name, extra) in &self.planning.dedicated {
+            validate_path_globs(
+                &format!("ext.ci.planning.dedicated.{name}.semantics.path_globs"),
+                &extra.semantics.path_globs,
+            )?;
+            validate_reports(
+                &format!("ext.ci.planning.dedicated.{name}.semantics.reports"),
+                &extra.semantics.reports,
+            )?;
+        }
         for (old, new) in &self.verdict.id_aliases {
             if old.is_empty() || new.is_empty() || old == new {
                 bail!(
@@ -543,6 +576,39 @@ impl CiProjectConfig {
         }
         Ok(())
     }
+}
+
+pub(crate) fn validate_report_id(owner: &str, report_id: &str) -> Result<()> {
+    if report_id.is_empty()
+        || !report_id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+    {
+        bail!("{owner} contains invalid report ID `{report_id}`");
+    }
+    Ok(())
+}
+
+fn validate_reports(owner: &str, reports: &BTreeSet<String>) -> Result<()> {
+    for report_id in reports {
+        validate_report_id(owner, report_id)?;
+    }
+    Ok(())
+}
+
+fn validate_path_globs(owner: &str, patterns: &[String]) -> Result<()> {
+    for pattern in patterns {
+        if pattern.is_empty() {
+            bail!("{owner} contains an empty glob");
+        }
+        if pattern.ends_with("/**") {
+            bail!(
+                "{owner} contains trailing `/**` in `{pattern}`; use `/**/*` so single-component descendants match"
+            );
+        }
+        glob::Pattern::new(pattern).with_context(|| format!("{owner} contains an invalid glob"))?;
+    }
+    Ok(())
 }
 
 /// An artifact comes from one place. Only a GitHub job hands a captured
@@ -1866,5 +1932,75 @@ timeout_minutes = 30
         let m = validate("[\"main\"]").expect_err("merge-request");
         let ms = m.to_string();
         assert!(ms.contains("does not schedule `merge-request`"), "{ms}");
+    }
+
+    #[test]
+    fn semantics_reports_reject_traversal_separators_and_non_id_chars() {
+        for bad in [
+            "",
+            "../escape",
+            "dir/report",
+            "dir\\report",
+            "Android-junit",
+            "a.xml",
+        ] {
+            let lane_toml = format!(
+                "[ext.ci]\npins = \"ci-pins.toml\"\n[ext.ci.lanes.suite]\ncache_group = \"linux\"\n\
+                 label = \"Linux\"\nos = \"linux\"\nprogram = \"just\"\n\
+                 steps = [{{ args = [\"test\"], label = \"suite\" }}]\nrole = \"gate\"\n\
+                 kinds_gitlab = [\"main\"]\nkinds_github = []\ntimeout_minutes = 30\n\
+                 [ext.ci.lanes.suite.semantics]\nkind = \"validation\"\nacceptance = \"required\"\nreports = [\"{bad}\"]\n"
+            )
+            .replace('\\', "\\\\");
+            let err = KitharaExt::from_ctx(&ctx_from_config(&lane_toml))
+                .expect("parse lane reports")
+                .ci
+                .validate()
+                .expect_err("invalid lane report ID must fail");
+            assert!(err.to_string().contains("invalid report ID"), "{err}");
+
+            for section in ["residuals", "dedicated"] {
+                let planning_toml = format!(
+                    "[ext.ci]\npins = \"ci-pins.toml\"\n[ext.ci.planning.{section}.extra]\n\
+                     platforms = [\"linux\"]\nkinds = [\"main\"]\nowner = \"xtask/src/ci/run.rs\"\n\
+                     sources = [\"xtask/src/ci/run.rs\"]\n\
+                     [ext.ci.planning.{section}.extra.semantics]\n\
+                     kind = \"validation\"\nacceptance = \"required\"\nreports = [\"{bad}\"]\n"
+                )
+                .replace('\\', "\\\\");
+                let err = KitharaExt::from_ctx(&ctx_from_config(&planning_toml))
+                    .expect("parse planning reports")
+                    .ci
+                    .validate()
+                    .expect_err("invalid planning report ID must fail");
+                assert!(
+                    err.to_string().contains("invalid report ID"),
+                    "{section}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn path_globs_reject_empty_and_trailing_double_star() {
+        for bad in ["", "crates/foo/**"] {
+            let toml = format!(
+                "[ext.ci]\npins = \"ci-pins.toml\"\n[ext.ci.lanes.suite]\ncache_group = \"linux\"\n\
+                 label = \"Linux\"\nos = \"linux\"\nprogram = \"just\"\n\
+                 steps = [{{ args = [\"test\"], label = \"suite\" }}]\nrole = \"gate\"\n\
+                 kinds_gitlab = [\"main\"]\nkinds_github = []\ntimeout_minutes = 30\n\
+                 path_globs = [\"{bad}\"]\n"
+            );
+            let err = KitharaExt::from_ctx(&ctx_from_config(&toml))
+                .expect("parse glob config")
+                .ci
+                .validate()
+                .expect_err("invalid path_globs entry must fail");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("empty glob") || msg.contains("trailing `/**`"),
+                "{msg}"
+            );
+        }
     }
 }
