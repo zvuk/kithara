@@ -264,6 +264,24 @@ mod apple_factory_tests {
         .expect("MPEG-TS AAC uses the selected Apple codec")
     }
 
+    fn decoded_stats(decoder: &mut dyn Decoder) -> DecodeResult<(usize, f32)> {
+        let mut frames = 0;
+        let mut peak = 0.0_f32;
+        loop {
+            match decoder.next_chunk()? {
+                DecoderChunkOutcome::Chunk(chunk) => {
+                    frames += chunk.frames();
+                    for sample in chunk.samples.iter().copied() {
+                        assert!(sample.is_finite());
+                        peak = peak.max(sample.abs());
+                    }
+                }
+                DecoderChunkOutcome::Pending(_) => std::thread::yield_now(),
+                DecoderChunkOutcome::Eof => return Ok((frames, peak)),
+            }
+        }
+    }
+
     #[kithara::test(platform = apple)]
     #[case::lc(
         kithara_test_fixtures::assets::signal_mpegts_aac_saw_1s(),
@@ -288,21 +306,7 @@ mod apple_factory_tests {
         let mut decoder = mpeg_ts_decoder(asset.bytes().to_vec(), codec);
         assert_eq!(decoder.spec().sample_rate.get(), 44_100);
         assert_eq!(decoder.spec().channels, 2);
-        let mut frames = 0;
-        let mut peak = 0.0_f32;
-        loop {
-            match decoder.next_chunk().expect("MPEG-TS AAC PCM") {
-                DecoderChunkOutcome::Chunk(chunk) => {
-                    frames += chunk.frames();
-                    for sample in chunk.samples.iter().copied() {
-                        assert!(sample.is_finite());
-                        peak = peak.max(sample.abs());
-                    }
-                }
-                DecoderChunkOutcome::Pending(_) => std::thread::yield_now(),
-                DecoderChunkOutcome::Eof => break,
-            }
-        }
+        let (frames, peak) = decoded_stats(decoder.as_mut()).expect("MPEG-TS AAC PCM");
         let reference =
             kithara_test_fixtures::reference::audio(&source).expect("independent source PCM");
         let expected = reference.samples.len() / usize::from(reference.channels);
@@ -325,21 +329,12 @@ mod apple_factory_tests {
             .to_vec();
         bytes.pop().expect("nonempty MPEG-TS fixture");
         let mut decoder = mpeg_ts_decoder(bytes, AudioCodec::AacLc);
-        loop {
-            match decoder.next_chunk() {
-                Ok(DecoderChunkOutcome::Chunk(_) | DecoderChunkOutcome::Pending(_)) => {
-                    std::thread::yield_now();
-                }
-                Ok(DecoderChunkOutcome::Eof) => panic!("a truncated TS packet is not natural EOF"),
-                Err(error) => {
-                    assert!(
-                        error.to_string().contains("truncated MPEG-TS packet"),
-                        "{error}"
-                    );
-                    break;
-                }
-            }
-        }
+        let error =
+            decoded_stats(decoder.as_mut()).expect_err("a truncated TS packet is not natural EOF");
+        assert!(
+            error.to_string().contains("truncated MPEG-TS packet"),
+            "{error}"
+        );
     }
 
     struct PacketDemuxer {

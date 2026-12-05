@@ -1,10 +1,11 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
 use kithara_bufpool::HasPool;
+use kithara_platform::{sync::Arc, time::Duration as WallDuration};
 use kithara_resampler::ResamplerBackend;
 #[cfg(any(apple_backend, feature = "symphonia"))]
 use kithara_stream::AudioCodec;
-use kithara_stream::id3v2_tag_len;
+use kithara_stream::{ByteMap, id3v2_tag_len};
 use symphonia_codec_aac::AdtsReader;
 use symphonia_core::{
     errors::{Error, Result, SeekErrorKind},
@@ -81,7 +82,6 @@ pub(in crate::factory) fn track_with_profile(
     }
     Ok(track)
 }
-
 #[cfg(any(apple_backend, android_backend, feature = "symphonia"))]
 pub(in crate::factory) fn build_adts_decoder<B, S, C>(
     source: BoxedSource,
@@ -115,21 +115,20 @@ where
     source.read_exact(&mut header)?;
     let config_bytes = audio_specific_config(header)?;
     source.seek(SeekFrom::Start(audio_start))?;
+    let segment_source = config.byte_map.clone().map(|map| (map, audio_start));
     let demuxer = open_reader(source, config, None, |stream| {
         Ok(Box::new(
             AdtsFraming::open(stream, start_time, FormatOptions::default())
-                .map_err(DecodeError::backend)?,
+                .map_err(DecodeError::backend)?
+                .with_source(segment_source),
         ))
     })?;
     Ok((demuxer, config_bytes))
 }
 
-pub(crate) fn source_start(
-    layout: Option<&dyn kithara_stream::ByteMap>,
-    byte: u64,
-) -> DecodeResult<kithara_platform::time::Duration> {
+pub(crate) fn source_start(layout: Option<&dyn ByteMap>, byte: u64) -> DecodeResult<WallDuration> {
     layout.map_or_else(
-        || Ok(kithara_platform::time::Duration::ZERO),
+        || Ok(WallDuration::ZERO),
         |layout| {
             layout
                 .segment_at_byte(byte)
@@ -141,6 +140,8 @@ pub(crate) fn source_start(
     )
 }
 
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, with)]
 pub(crate) struct AdtsFraming {
     reader: MediaSourceStream<'static>,
     format: FormatInfo,
@@ -148,15 +149,16 @@ pub(crate) struct AdtsFraming {
     tracks: Vec<Track>,
     external_data: ExternalFormatData,
     first_frame: u64,
+    #[field(with = with_source, vis = "pub(crate)")]
+    segment_source: Option<(Arc<dyn ByteMap>, u64)>,
     first_timestamp: Timestamp,
     next_timestamp: Timestamp,
     pending_payload: Option<usize>,
 }
-
 impl AdtsFraming {
     pub(crate) fn open(
         stream: MediaSourceStream<'static>,
-        start: kithara_platform::time::Duration,
+        start: WallDuration,
         mut options: FormatOptions,
     ) -> Result<Self> {
         let external_data = std::mem::take(&mut options.external_data);
@@ -179,12 +181,13 @@ impl AdtsFraming {
             tracks,
             external_data,
             first_frame,
+            segment_source: None,
             first_timestamp,
             next_timestamp: first_timestamp,
             pending_payload: None,
         })
     }
-
+    const OUT_OF_RANGE: Error = Error::SeekError(SeekErrorKind::OutOfRange);
     fn read_error(error: io::Error) -> Error {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             Error::DecodeError("truncated ADTS frame or ID3 tag")
@@ -192,7 +195,6 @@ impl AdtsFraming {
             Error::IoError(error)
         }
     }
-
     fn payload_length(&mut self) -> Result<Option<usize>> {
         if let Some(length) = self.pending_payload.take() {
             return Ok(Some(length));
@@ -236,38 +238,66 @@ impl AdtsFraming {
             return Ok(Some(length - header_length));
         }
     }
-
+    fn position_for_seek(&mut self, required_ts: Timestamp) -> Result<()> {
+        if let Some((map, origin)) = &self.segment_source {
+            let base = self.tracks[0].time_base.ok_or(Self::OUT_OF_RANGE)?;
+            let time = base
+                .calc_time(required_ts)
+                .and_then(crate::symphonia::track::time_to_duration)
+                .ok_or(Self::OUT_OF_RANGE)?;
+            let segment = map
+                .segment_at_time(time)
+                .filter(|segment| segment.byte_range.end > *origin)
+                .ok_or(Self::OUT_OF_RANGE)?;
+            let timestamp = Time::try_from_nanos_u128(segment.decode_time.as_nanos())
+                .and_then(|time| base.calc_timestamp(time))
+                .ok_or(Self::OUT_OF_RANGE)?;
+            if required_ts < timestamp {
+                return Err(Self::OUT_OF_RANGE);
+            }
+            let byte = segment
+                .byte_range
+                .start
+                .saturating_sub(*origin)
+                .max(self.first_frame);
+            self.reader.seek(SeekFrom::Start(byte))?;
+            self.next_timestamp = timestamp;
+            self.pending_payload = None;
+        } else if required_ts < self.next_timestamp {
+            if !self.reader.is_seekable() {
+                return Err(Error::SeekError(SeekErrorKind::ForwardOnly));
+            }
+            self.reader.seek(SeekFrom::Start(self.first_frame))?;
+            self.next_timestamp = self.first_timestamp;
+            self.pending_payload = None;
+        }
+        Ok(())
+    }
     fn next_timestamp(&self) -> Result<Timestamp> {
         self.next_timestamp
             .checked_add(Duration::from(1024_u64))
             .ok_or(Error::DecodeError("ADTS timestamp overflow"))
     }
 }
-
 impl FormatReader for AdtsFraming {
     fn format_info(&self) -> &FormatInfo {
         &self.format
     }
-
     fn media_info(&self) -> &MediaInfo {
         &self.media
     }
-
     fn metadata(&mut self) -> Metadata<'_> {
         self.external_data
             .metadata
             .get_or_insert_default()
             .metadata()
     }
-
     fn chapters(&self) -> Option<&ChapterGroup> {
         self.external_data.chapters.as_ref()
     }
-
     fn tracks(&self) -> &[Track] {
         &self.tracks
     }
-
     fn next_packet(&mut self) -> Result<Option<Packet>> {
         let Some(length) = self.payload_length()? else {
             return Ok(None);
@@ -285,46 +315,32 @@ impl FormatReader for AdtsFraming {
         self.next_timestamp = next;
         Ok(Some(packet))
     }
-
     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
         let required_ts = match to {
             SeekTo::Timestamp { ts, .. } => ts,
             SeekTo::Time { time, .. } => self.tracks[0]
                 .time_base
                 .and_then(|base| base.calc_timestamp(time))
-                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?,
+                .ok_or(Self::OUT_OF_RANGE)?,
         };
         if required_ts < self.first_timestamp {
-            return Err(Error::SeekError(SeekErrorKind::OutOfRange));
+            return Err(Self::OUT_OF_RANGE);
         }
-        if required_ts < self.next_timestamp {
-            if !self.reader.is_seekable() {
-                return Err(Error::SeekError(SeekErrorKind::ForwardOnly));
-            }
-            self.reader.seek(SeekFrom::Start(self.first_frame))?;
-            self.next_timestamp = self.first_timestamp;
-            self.pending_payload = None;
-        }
+        self.position_for_seek(required_ts)?;
         while self.next_timestamp()? <= required_ts {
-            let length = self
-                .payload_length()?
-                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
+            let length = self.payload_length()?.ok_or(Self::OUT_OF_RANGE)?;
             self.reader
                 .ignore_bytes(length as u64)
                 .map_err(Self::read_error)?;
             self.next_timestamp = self.next_timestamp()?;
         }
-        self.pending_payload = Some(
-            self.payload_length()?
-                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?,
-        );
+        self.pending_payload = Some(self.payload_length()?.ok_or(Self::OUT_OF_RANGE)?);
         Ok(SeekedTo {
             track_id: 0,
             required_ts,
             actual_ts: self.next_timestamp,
         })
     }
-
     fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
     where
         Self: 's,
@@ -332,25 +348,30 @@ impl FormatReader for AdtsFraming {
         self.reader
     }
 }
-
 #[cfg(test)]
 mod tests {
     use std::{assert_matches, io::Cursor, sync::atomic::AtomicU64};
 
     use kithara_platform::{sync::Arc, time::Duration};
     use kithara_resampler::NoResamplerBackend;
-    use kithara_stream::ReaderControl;
     use kithara_test_fixtures::assets::signal_aac_sine440_60s;
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::{
-        CodecPriming, DecoderConfig, PrepareWait,
+        CodecPriming, DecoderConfig,
         demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
         symphonia::adapter::ReadSeekAdapter,
         test_pools::{TestPools, pools},
     };
 
+    #[cfg(feature = "symphonia")]
+    fn next_adts_frame(demuxer: &mut SymphoniaDemuxer) -> crate::demuxer::Frame<'_> {
+        match demuxer.next_frame().expect("ADTS packet") {
+            DemuxOutcome::Frame(frame) => frame,
+            outcome => panic!("expected resident ADTS frame: {outcome:?}"),
+        }
+    }
     #[kithara::test(native)]
     #[case::known(false)]
     #[case::unknown(true)]
@@ -390,7 +411,11 @@ mod tests {
         assert_eq!(frame.pts, landed_at);
         assert!(frame.pts <= target);
         let source_frame = (frame.pts.as_nanos() * u128::from(rate) + 500_000_000) / 1_000_000_000;
-        assert_eq!(source_frame % 1024, 0);
+        assert_eq!(
+            source_frame % 1024,
+            0,
+            "seek retains the access-unit sample grid"
+        );
     }
 
     #[kithara::test(native)]
@@ -413,13 +438,14 @@ mod tests {
         assert!(audio_specific_config(header).is_err());
     }
     #[kithara::test(native)]
-    #[case::truncated_tag(0, true)]
-    #[case::partial_tag_header(1, true)]
-    #[case::truncated_frame(2, true)]
-    #[case::invalid_tag_size(3, true)]
-    #[case::complete_final_tag(4, false)]
+    #[case::truncated_tag(b"ID3\x03\0\0\0\0\0\x64xx".as_slice(), false, true)]
+    #[case::partial_tag_header(b"ID3".as_slice(), false, true)]
+    #[case::truncated_frame(b"".as_slice(), true, true)]
+    #[case::invalid_tag_size(b"ID3\x03\0\0\0\0\0\x80".as_slice(), false, true)]
+    #[case::complete_final_tag(b"ID3\x03\0\0\0\0\0\0".as_slice(), false, false)]
     fn adts_incomplete_metadata_or_audio_is_not_natural_eof(
-        #[case] suffix: u8,
+        #[case] suffix: &[u8],
+        #[case] partial_frame: bool,
         #[case] malformed: bool,
     ) {
         let asset = signal_aac_sine440_60s();
@@ -429,14 +455,11 @@ mod tests {
             | usize::from(bytes[5] >> 5);
         let frame = &bytes[..length];
         let mut encoded = frame.to_vec();
-        match suffix {
-            0 => encoded.extend_from_slice(b"ID3\x03\0\0\0\0\0\x64xx"),
-            1 => encoded.extend_from_slice(b"ID3"),
-            2 => encoded.extend_from_slice(&frame[..length - 1]),
-            3 => encoded.extend_from_slice(b"ID3\x03\0\0\0\0\0\x80"),
-            4 => encoded.extend_from_slice(b"ID3\x03\0\0\0\0\0\0"),
-            _ => panic!("unknown fixture suffix"),
-        }
+        encoded.extend_from_slice(if partial_frame {
+            &frame[..length - 1]
+        } else {
+            suffix
+        });
         let mut config: DecoderConfig<NoResamplerBackend, TestPools> =
             DecoderConfig::builder().pools(pools()).build();
         let (mut demuxer, _) =
@@ -482,73 +505,126 @@ mod tests {
             assert_matches!(result, Err(Error::SeekError(SeekErrorKind::OutOfRange)));
         }
     }
-
+    #[cfg(feature = "symphonia")]
     #[kithara::test(native)]
-    #[case::open(false, 0, 120)]
-    #[case::endlist(true, 0, 120)]
-    #[case::fractional_head(false, 1, 120)]
-    #[case::reopened(false, 0, 2)]
-    fn retained_adts_demuxer_seeks_at_window_head(
+    #[case::native_original(0, false, true, Duration::ZERO, false)]
+    #[case::native_retained(1, false, true, Duration::ZERO, false)]
+    #[case::software_original(0, true, true, Duration::ZERO, false)]
+    #[case::software_retained(1, true, true, Duration::ZERO, false)]
+    #[case::unmapped_original(0, true, false, Duration::ZERO, false)]
+    #[case::unmapped_retained(1, true, false, Duration::ZERO, false)]
+    #[case::long_origin(0, false, true, Duration::from_secs(120), false)]
+    #[case::endlist(0, false, true, Duration::from_secs(120), true)]
+    #[case::fractional_origin(0, false, true, Duration::from_secs(120) + Duration::from_nanos(1), false)]
+    #[case::reopened_origin(0, false, true, Duration::from_secs(2), false)]
+    fn live_adts_backward_seek_anchors_in_the_current_window(
+        #[case] opened: u32,
+        #[case] software: bool,
+        #[case] mapped: bool,
+        #[case] start: Duration,
         #[case] complete: bool,
-        #[case] extra_ms: u64,
-        #[case] start_secs: u64,
     ) {
-        let source = ReadSeekAdapter::new(
-            Cursor::new(signal_aac_sine440_60s().bytes()),
-            (!complete).then(|| Arc::new(AtomicU64::new(0))),
-            true,
-        );
-        let start = Duration::from_secs(start_secs) + Duration::from_millis(extra_ms);
-        let reader = AdtsFraming::open(
-            MediaSourceStream::from(source),
-            start,
-            FormatOptions::default(),
-        )
-        .expect("retained frame reader");
-        let mut demuxer = SymphoniaDemuxer::from_reader_with_layout(
-            Box::new(reader),
-            None,
-            None,
-            None,
-            ReaderControl::new(None),
-        )
-        .expect("demuxer");
-        let DemuxOutcome::Frame(frame) = demuxer.next_frame().expect("retained first packet")
-        else {
-            panic!("retained audio");
+        use kithara_stream::{PendingReason, ReaderControl, SegmentDescriptor};
+
+        use crate::fmp4::test_layout::{FakeSegmented, LiveWindowSource};
+        let tag = b"ID3\x03\0\0\0\0\0\x08\xff\xf1P\x80\x01\x1f\xfc\0";
+        let span = u64::try_from(tag.len() + 8).expect("segment span");
+        let bytes = (0..4_u8)
+            .flat_map(|index| {
+                tag.iter()
+                    .copied()
+                    .chain([0xff, 0xf1, 0x54, 0x80, 1, 0x1f, 0xfc, index])
+            })
+            .collect();
+        let segments = (0..4_u32)
+            .map(|index| {
+                SegmentDescriptor::builder()
+                    .segment_index(index)
+                    .variant_index(0)
+                    .byte_range(u64::from(index) * span..u64::from(index + 1) * span)
+                    .decode_time(start + Duration::from_millis(u64::from(index) * 32))
+                    .duration(Duration::from_millis(32))
+                    .build()
+            })
+            .collect();
+        let layout = Arc::new(FakeSegmented::new(0..0, segments));
+        *layout.publication.lock() = (opened..4, complete);
+        let mut cursor = Cursor::new(bytes);
+        cursor.set_position(layout.segments[opened as usize].byte_range.start);
+        let source: BoxedSource = if mapped {
+            Box::new(LiveWindowSource {
+                inner: cursor,
+                layout: layout.clone(),
+                status: Ok(PendingReason::Retry),
+                withdraw_on_read: false,
+            })
+        } else {
+            Box::new(cursor)
         };
-        assert!(frame.pts.abs_diff(start) < Duration::from_micros(23));
-        let start = frame.pts;
-        let DemuxOutcome::Frame(next) = demuxer.next_frame().expect("second retained packet")
-        else {
-            panic!("retained audio");
+        let length = Arc::new(AtomicU64::new(if complete { span * 4 } else { 0 }));
+        let mut demuxer = if software {
+            SymphoniaDemuxer::open_file(
+                source,
+                crate::symphonia::FileOpen {
+                    byte_len_handle: mapped.then_some(length),
+                    byte_map: mapped.then(|| layout.clone() as Arc<dyn ByteMap>),
+                    container: Some(kithara_stream::ContainerFormat::Adts),
+                    hint: None,
+                    control: ReaderControl::new(None),
+                },
+            )
+            .expect("software ADTS")
+            .0
+        } else {
+            let mut config: DecoderConfig<NoResamplerBackend, TestPools> =
+                DecoderConfig::builder().pools(pools()).build();
+            config.byte_map = Some(layout.clone());
+            config.byte_len_handle = Some(length);
+            open_adts(source, &mut config).expect("native ADTS").0
         };
-        assert!(
-            next.pts
-                .abs_diff(start + Duration::from_secs_f64(1024.0 / 44100.0))
-                < Duration::from_nanos(2)
-        );
+        if !mapped {
+            for index in opened..4 {
+                assert_eq!(next_adts_frame(&mut demuxer).data, [index.to_le_bytes()[0]]);
+            }
+            assert_matches!(
+                demuxer.next_frame().expect("finite extent"),
+                DemuxOutcome::Eof
+            );
+            demuxer
+                .seek(Duration::ZERO, CodecPriming::default())
+                .expect("rewind retained origin");
+            assert_eq!(
+                next_adts_frame(&mut demuxer).data,
+                [opened.to_le_bytes()[0]]
+            );
+            return;
+        }
+        let origin = start + Duration::from_millis(u64::from(opened) * 32);
+        assert!(next_adts_frame(&mut demuxer).pts.abs_diff(origin) < Duration::from_nanos(2));
+        let next = next_adts_frame(&mut demuxer).pts;
+        assert!(next.abs_diff(origin + Duration::from_millis(32)) < Duration::from_nanos(2));
         if complete {
-            assert_matches!(demuxer.duration(), Some(crate::DecoderDuration::RawLength(end)) if end > start);
+            assert_matches!(demuxer.duration(), Some(crate::DecoderDuration::RawLength(end)) if end > origin);
         } else {
             assert_eq!(demuxer.duration(), None);
         }
-        assert!(
+        for first in opened + 1..3 {
             demuxer
-                .seek_with_wait(
-                    start - Duration::from_millis(1),
-                    CodecPriming::default(),
-                    PrepareWait::Wait
-                )
-                .is_err()
-        );
-        for offset in [0, 5] {
-            let target = start + Duration::from_millis(offset);
-            let result = demuxer
-                .seek_with_wait(target, CodecPriming::default(), PrepareWait::Wait)
-                .expect("seek retained head");
-            assert_matches!(result, DemuxSeekOutcome::Landed { landed_at, .. } if landed_at == start);
-            assert_matches!(demuxer.next_frame().expect("landed packet"), DemuxOutcome::Frame(frame) if frame.pts == start);
+                .seek(start + Duration::from_millis(96), CodecPriming::default())
+                .expect("seek tail");
+            assert_matches!(
+                demuxer.next_frame().expect("tail packet"),
+                DemuxOutcome::Frame(_)
+            );
+            *layout.publication.lock() = (first..4, complete);
+            let head = start + Duration::from_millis(u64::from(first) * 32);
+            assert!(
+                demuxer
+                    .seek(head - Duration::from_millis(1), CodecPriming::default())
+                    .is_err()
+            );
+            assert_matches!(demuxer.seek_with_wait(head, CodecPriming::default(), crate::PrepareWait::Wait).expect("seek retained head"), DemuxSeekOutcome::Landed { landed_at, .. } if landed_at.abs_diff(head) < Duration::from_nanos(2));
+            assert_matches!(demuxer.next_frame().expect("head packet"), DemuxOutcome::Frame(frame) if frame.pts.abs_diff(head) < Duration::from_nanos(2) && frame.data == [first.to_le_bytes()[0]]);
         }
     }
 }

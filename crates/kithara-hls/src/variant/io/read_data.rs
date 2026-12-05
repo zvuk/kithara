@@ -94,7 +94,7 @@ where
         while cursor < read_end {
             hang_tick!();
             let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
-                break;
+                return self.unmapped_read(cursor..read_end, written);
             };
             let seg_end = seg_off + seg_size;
             let slice_end = read_end.min(seg_end);
@@ -127,6 +127,13 @@ where
             }
         }
 
+        Ok(Self::wrap(written))
+    }
+
+    fn unmapped_read(&self, range: Range<u64>, written: usize) -> StreamResult<ReadOutcome> {
+        if written == 0 && self.range_has_failed(&range) {
+            return Err(StreamError::Source(HlsError::SegmentUnavailable.into()));
+        }
         Ok(Self::wrap(written))
     }
 

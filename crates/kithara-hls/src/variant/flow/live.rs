@@ -6,7 +6,7 @@ use kithara_stream::needs_exact_byte_sizes;
 use crate::{
     HlsError, HlsResult,
     playlist::{MediaPlaylist, SegmentState, VariantStream, parse::MediaSegment},
-    segment::{PlannedFetch, Segment, SegmentContent},
+    segment::{Segment, SegmentContent},
     variant::{HlsVariant, PlanCtx},
 };
 
@@ -140,14 +140,7 @@ where
                 .append_live(entries, playlist, reader, limit, forward_alias, || {
                     self.init_route_size()
                 })?;
-        self.flow.queue.set_window(window.clone());
-        let mut from = reader.saturating_sub(1);
-        for fetch in self.flow.queue.lock().iter() {
-            if let PlannedFetch::Segment(index) = fetch {
-                from = from.min(*index);
-            }
-        }
-        self.rebuild(ctx, from.max(window.start));
+        self.flow.queue.advance_window(window);
         ctx.signal.fire();
         Ok(())
     }

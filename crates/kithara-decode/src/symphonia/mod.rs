@@ -12,7 +12,7 @@ mod open;
 mod packets;
 #[cfg(all(test, feature = "symphonia"))]
 mod tests;
-mod track;
+pub(crate) mod track;
 
 #[cfg(feature = "symphonia")]
 pub(crate) use codec::{SymphoniaCodec, SymphoniaConfig};

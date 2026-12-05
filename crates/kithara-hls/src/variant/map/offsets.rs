@@ -338,45 +338,42 @@ impl Layout {
         forward_alias: Option<&AtomicSeekAlias>,
         init_size: impl FnOnce() -> u64,
     ) -> crate::HlsResult<std::ops::Range<u32>> {
-        let current = self.segments();
-        let reader_offset = reader.saturating_sub(current.first_segment) as usize;
-        let remove = reader_offset
-            .saturating_sub(1)
-            .min(current.segments.len().saturating_sub(1));
-        let retained = current.segments.len() - remove;
-        let predecessor = usize::from(retained > 0 && reader_offset > remove);
-        if retained - predecessor + entries.len() > limit {
-            return Err(crate::HlsError::SegmentNotFound(
-                "live reader exceeded its retained window".into(),
-            ));
-        }
-        let added = u32::try_from(entries.len())
-            .map_err(|_| crate::HlsError::PlaylistParse("too many live segments".into()))?;
-        let end = current
-            .segment_end
-            .checked_add(added)
-            .ok_or_else(|| crate::HlsError::PlaylistParse("live segment index overflow".into()))?;
-        let first = current.first_segment
-            + u32::try_from(remove).map_err(|_| {
-                crate::HlsError::PlaylistParse("too many retired live segments".into())
+        self.try_mutate_frame(init_size, |frame, init_size| {
+            let reader_offset = reader.saturating_sub(frame.first_segment) as usize;
+            let remove = reader_offset
+                .saturating_sub(1)
+                .min(frame.segments.len().saturating_sub(1));
+            let retained = frame.segments.len() - remove;
+            let predecessor = usize::from(retained > 0 && reader_offset > remove);
+            if !entries.is_empty() && retained - predecessor + entries.len() > limit {
+                return Err(crate::HlsError::SegmentNotFound(
+                    "live reader exceeded its retained window".into(),
+                ));
+            }
+            let added = u32::try_from(entries.len())
+                .map_err(|_| crate::HlsError::PlaylistParse("too many live segments".into()))?;
+            let end = frame.segment_end.checked_add(added).ok_or_else(|| {
+                crate::HlsError::PlaylistParse("live segment index overflow".into())
             })?;
-        drop(current);
-        self.mutate_frame(init_size, |frame, init_size| -> crate::HlsResult<()> {
+            let first = frame.first_segment
+                + u32::try_from(remove).map_err(|_| {
+                    crate::HlsError::PlaylistParse("too many retired live segments".into())
+                })?;
             if let Some(seek_alias) = forward_alias
                 && let Some(mut alias) = seek_alias.load().filter(|alias| alias.segment < first)
             {
-                let prefix = frame
-                    .segment_range(alias.segment as usize..first as usize)
+                let origin = alias
+                    .segment
+                    .checked_sub(frame.first_segment)
+                    .and_then(|index| frame.offsets.get(index as usize))
                     .ok_or_else(|| {
                         crate::HlsError::SegmentNotFound(
                             "live seek alias origin is not retained".into(),
                         )
                     })?;
-                alias.anchor = prefix
-                    .iter()
-                    .try_fold(alias.anchor, |offset, segment| {
-                        offset.checked_add(segment.len())
-                    })
+                alias.anchor = frame.offsets[remove]
+                    .checked_sub(*origin)
+                    .and_then(|length| alias.anchor.checked_add(length))
                     .ok_or_else(|| {
                         crate::HlsError::PlaylistParse("live seek alias offset overflow".into())
                     })?;
@@ -386,19 +383,19 @@ impl Layout {
             if remove > 0 {
                 frame.retired_media_bytes += frame.offsets[remove] - frame.offsets[0];
             }
-            let mut segments: Vec<Arc<Segment>> = Vec::with_capacity(retained + entries.len());
-            segments.extend(frame.segments[remove..].iter().cloned());
-            segments.extend(entries);
-            frame.segments = segments.into();
+            frame.segments = frame.segments[remove..]
+                .iter()
+                .cloned()
+                .chain(entries)
+                .collect();
             frame.first_segment = first;
             frame.segment_end = end;
             frame.served_from = frame.served_from.max(first);
             frame.served_until = end;
             frame.tail = PlaylistTail::from(playlist);
             frame.recompute(init_size);
-            Ok(())
-        })?;
-        Ok(first..end)
+            Ok(first..end)
+        })
     }
 
     pub(in crate::variant) fn new(
@@ -509,17 +506,37 @@ impl Layout {
         store: impl FnOnce() -> u64,
         f: impl FnOnce(&mut Frame, u64) -> T,
     ) -> T {
+        match self.try_mutate_frame(store, |frame, init| {
+            Ok::<_, std::convert::Infallible>(f(frame, init))
+        }) {
+            Ok(value) => value,
+            Err(never) => match never {},
+        }
+    }
+
+    fn try_mutate_frame<T, E>(
+        &self,
+        store: impl FnOnce() -> u64,
+        f: impl FnOnce(&mut Frame, u64) -> Result<T, E>,
+    ) -> Result<T, E> {
         let mut retired = self.write_lock.lock();
         self.begin_publication();
         let init_size = store();
         let mut frame = (**self.frame.load()).clone();
-        let result = f(&mut frame, init_size);
+        let result = match f(&mut frame, init_size) {
+            Ok(value) => value,
+            Err(error) => {
+                self.finish_publication();
+                return Err(error);
+            }
+        };
         let snapshot = frame.snapshot(init_size);
         let displaced = self.frame.swap(Arc::new(frame));
         self.republish(snapshot);
         self.finish_publication();
         retired.retire(displaced);
-        result
+        drop(retired);
+        Ok(result)
     }
 
     pub(in crate::variant) fn natural_offset(&self, idx: usize) -> Option<u64> {

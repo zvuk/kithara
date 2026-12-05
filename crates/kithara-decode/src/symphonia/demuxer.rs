@@ -865,7 +865,15 @@ impl Demuxer for SymphoniaDemuxer {
         let priming_secs = f64::from(u32::try_from(priming.frames).unwrap_or(u32::MAX)) / sr;
         let packet_secs = f64::from(mdct_packet_frames(self.track_info.codec)) / sr;
         let backup_duration = Duration::from_secs_f64(priming_secs.max(packet_secs));
-        if target < self.ts_to_duration(self.seek_start)? {
+        let seek_start = self
+            .byte_map
+            .as_ref()
+            .and_then(|map| map.segment_after_byte(map.init_segment_range().end))
+            .map_or(Ok(self.seek_start), |first| {
+                self.duration_to_native_timestamp(first.decode_time)
+                    .map(|timestamp| timestamp.max(self.seek_start))
+            })?;
+        if target < self.ts_to_duration(seek_start)? {
             return Err(DecodeError::SeekFailed {
                 detail: "seek target precedes the retained track start",
             });
@@ -883,7 +891,7 @@ impl Demuxer for SymphoniaDemuxer {
         let seek_to = SeekTo::Timestamp {
             ts: self
                 .duration_to_native_timestamp(effective_target)?
-                .max(self.seek_start),
+                .max(seek_start),
             track_id: self.track_id,
         };
         self.pending_seek = Some(priming);

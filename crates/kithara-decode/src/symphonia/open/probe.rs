@@ -84,7 +84,9 @@ where
     let mss = MediaSourceStream::from(adapter);
 
     tracing::debug!(?container, "Creating format reader directly (no probe)");
-    let format_reader = create_reader_for_container(mss, container, format_opts, start_time)?;
+    let segment_source = config.byte_map.clone().map(|map| (map, audio_start));
+    let format_reader =
+        create_reader_for_container(mss, container, format_opts, start_time, segment_source)?;
 
     seek_enabled_handle.store(true, Ordering::Release);
     tracing::debug!("Re-enabled seek after decoder initialization");
@@ -174,6 +176,7 @@ fn create_reader_for_container(
     container: ContainerFormat,
     format_opts: FormatOptions,
     start_time: kithara_platform::time::Duration,
+    segment_source: Option<(Arc<dyn kithara_stream::ByteMap>, u64)>,
 ) -> DecodeResult<Box<dyn FormatReader>> {
     match container {
         ContainerFormat::Mp4 => {
@@ -195,7 +198,8 @@ fn create_reader_for_container(
         }
         ContainerFormat::Adts => {
             let reader = crate::factory::AdtsFraming::open(mss, start_time, format_opts)
-                .map_err(DecodeError::backend)?;
+                .map_err(DecodeError::backend)?
+                .with_source(segment_source);
             Ok(Box::new(reader))
         }
         ContainerFormat::Flac => {
@@ -225,83 +229,5 @@ fn create_reader_for_container(
             tracing::warn!("MKV container - falling back to probe");
             Err(DecodeError::UnsupportedContainer { container })
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::{self, Cursor};
-
-    use kithara_test_fixtures::assets::signal_aac_saw_1s;
-    use kithara_test_utils::kithara;
-    use symphonia_core::{
-        formats::{SeekMode, SeekTo},
-        units::Timestamp,
-    };
-
-    use super::*;
-
-    struct RetainedInput {
-        bytes: Cursor<Vec<u8>>,
-        start: u64,
-    }
-
-    impl Read for RetainedInput {
-        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-            assert!(self.bytes.position() >= self.start, "retired prefix read");
-            self.bytes.read(out)
-        }
-    }
-
-    impl Seek for RetainedInput {
-        fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
-            let position = self.bytes.seek(target)?;
-            assert!(position >= self.start, "retired prefix seek");
-            Ok(position)
-        }
-    }
-
-    #[kithara::test(native)]
-    #[case::zero(0)]
-    #[case::retained(17)]
-    fn direct_symphonia_adts_preserves_origin_and_skips_id3_payload(#[case] origin: u64) {
-        let asset = signal_aac_saw_1s();
-        let bytes = asset.bytes();
-        let length = (usize::from(bytes[3] & 3) << 11)
-            | (usize::from(bytes[4]) << 3)
-            | usize::from(bytes[5] >> 5);
-        let frame = &bytes[..length];
-        let mut encoded = vec![0xaa; usize::try_from(origin).expect("origin")];
-        encoded.extend_from_slice(frame);
-        encoded.extend_from_slice(b"ID3\x03\0\0\0\0\0\x08\xff\xf1P\x80\x01\x1f\xfc\0");
-        encoded.extend_from_slice(frame);
-        let mut bytes = Cursor::new(encoded);
-        bytes.set_position(origin);
-        let mut opened = new_direct(
-            RetainedInput {
-                bytes,
-                start: origin,
-            },
-            &SymphoniaConfig::default(),
-            ContainerFormat::Adts,
-            FormatOptions::default(),
-        )
-        .expect("retained ADTS reader");
-        assert!(opened.byte_pos_handle.load(Ordering::Acquire) >= origin);
-        let reader = &mut opened.format_reader;
-        for _ in 0..2 {
-            assert!(reader.next_packet().expect("audio access unit").is_some());
-        }
-        assert!(reader.next_packet().expect("natural end").is_none());
-        reader
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Timestamp {
-                    ts: Timestamp::ZERO,
-                    track_id: 0,
-                },
-            )
-            .expect("seek logical audio origin");
-        assert!(reader.next_packet().expect("first frame again").is_some());
     }
 }

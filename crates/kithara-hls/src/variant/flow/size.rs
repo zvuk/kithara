@@ -89,7 +89,9 @@ where
     fn exact_byte_position_ready(&self, byte: u64) -> bool {
         self.layout
             .try_published(|| {
-                let ready = if self.init_descriptor_at(byte).is_some() {
+                let ready = if self.range_has_failed(&(byte..byte.saturating_add(1))) {
+                    true
+                } else if self.init_descriptor_at(byte).is_some() {
                     self.exact_init_complete()
                 } else if self.sizes_complete() && self.exact_init_complete() {
                     true

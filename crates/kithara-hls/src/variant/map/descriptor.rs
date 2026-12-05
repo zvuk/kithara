@@ -26,7 +26,10 @@ where
     /// fetch plan that must carry the init + first media bytes needed by a
     /// decoder recreate.
     pub(crate) fn demand_segment_at_offset(&self, byte_offset: u64) -> Option<u32> {
-        if self.init_descriptor_at(byte_offset).is_some() && !self.segments().is_empty() {
+        if (self.init_descriptor_at(byte_offset).is_some()
+            || (byte_offset == 0 && self.init_prefix_is_unsized()))
+            && !self.segments().is_empty()
+        {
             return Some(self.segments().first_segment());
         }
         self.find_at_offset(byte_offset).map(|(idx, _, _)| idx)

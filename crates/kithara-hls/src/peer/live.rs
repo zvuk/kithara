@@ -197,8 +197,8 @@ pub(super) mod tests {
         tokio::{sync::mpsc, task::yield_now},
     };
     use kithara_stream::{
-        ActivityWriter, AudioCodec, ContainerFormat, PlayheadState, ReaderInput, ReaderProfile,
-        ReaderWarmup, VariantControl,
+        ActivityWriter, ContainerFormat, PlayheadState, ReaderInput, ReaderProfile, ReaderWarmup,
+        VariantControl,
     };
     use kithara_test_utils::kithara;
 
@@ -208,8 +208,8 @@ pub(super) mod tests {
         stream::HlsCoordEnv,
         test_pools::TestPools,
         variant::{
-            PlaylistTail, VariantParts,
-            tests::{live_manifest, live_master, make_seg, test_ctx},
+            PlaylistTail,
+            tests::{live_manifest, live_master, radio_parts, test_ctx},
         },
     };
 
@@ -223,15 +223,11 @@ pub(super) mod tests {
             .map(|(index, &count)| {
                 let media = live_manifest(0, count, false);
                 let count = u32::try_from(count).expect("window size");
-                VariantParts {
-                    init: None,
-                    segments: (0..count)
-                        .map(|segment| make_seg(segment, 32, &ctx.scope))
-                        .collect(),
-                    codec: Some(AudioCodec::AacLc),
-                    container: Some(ContainerFormat::Adts),
-                }
-                .into_variant(index, ctx, PlaylistTail::from(&media))
+                radio_parts(ctx, ContainerFormat::Adts, count).into_variant(
+                    index,
+                    ctx,
+                    PlaylistTail::from(&media),
+                )
             })
             .collect::<Vec<_>>();
         let writer = ActivityWriter::new();

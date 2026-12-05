@@ -32,7 +32,6 @@ impl Membership {
             flags: window.map(|_| AtomicBool::new(false)).collect(),
         }
     }
-
     fn flag(&self, index: u32) -> Option<&AtomicBool> {
         self.flags.get((index as usize).checked_sub(self.first)?)
     }
@@ -66,12 +65,25 @@ impl PlanQueue {
         }
     }
 
-    pub(in crate::variant) fn set_window(&self, window: Range<u32>) {
+    pub(in crate::variant) fn advance_window(&self, window: Range<u32>) {
         let mut state = self.state.lock();
+        let previous_end = {
+            let members = self.segments_planned.load();
+            members.first + members.flags.len()
+        };
         state.queue.retain(|planned| match planned {
             PlannedFetch::Init => true,
             PlannedFetch::Segment(index) => window.contains(index),
         });
+        for index in window
+            .clone()
+            .filter(|index| *index as usize >= previous_end)
+        {
+            let fetch = PlannedFetch::Segment(index);
+            if !state.queue.contains(&fetch) {
+                state.queue.push_back(fetch);
+            }
+        }
         let members = Membership::new(window.start as usize..window.end as usize);
         for &planned in &state.queue {
             Self::mark(&self.init_planned, &members, planned, true);
@@ -200,6 +212,7 @@ impl PlanGuard<'_> {
     ) -> bool {
         if PlanRevision(self.revision.load(Ordering::Relaxed)) != revision
             || self.state.queue.contains(&planned)
+            || matches!(planned, PlannedFetch::Segment(index) if self.segments_planned.flag(index).is_none())
         {
             return false;
         }
@@ -241,22 +254,28 @@ mod tests {
             .replace_with([PlannedFetch::Segment(0), PlannedFetch::Segment(3)].into_iter());
         let held = queue.segments_planned.load_full();
         let retired = Arc::downgrade(&held);
-        queue.set_window(2..6);
+        let revision = queue.revision();
+        queue.advance_window(2..6);
+        assert!(
+            !queue
+                .lock()
+                .requeue_if_current(PlannedFetch::Segment(0), revision)
+        );
         assert!(!queue.planned(PlannedFetch::Segment(0)));
         assert!(queue.planned(PlannedFetch::Segment(3)));
-        queue.lock().push_back(PlannedFetch::Segment(5));
+        assert!(queue.planned(PlannedFetch::Segment(4)));
         assert!(queue.planned(PlannedFetch::Segment(5)));
         queue.lock().pop_front();
         assert!(!queue.planned(PlannedFetch::Segment(3)));
-        queue.set_window(4..8);
+        queue.advance_window(4..8);
         assert!(retired.upgrade().is_some());
         drop(held);
-        queue.set_window(5..9);
+        queue.advance_window(5..9);
         assert!(retired.upgrade().is_none());
         assert!(queue.planned(PlannedFetch::Segment(5)));
         assert_eq!(
             queue.lock().iter().copied().collect::<Vec<_>>(),
-            vec![PlannedFetch::Segment(5)]
+            (5..9).map(PlannedFetch::Segment).collect::<Vec<_>>()
         );
     }
 

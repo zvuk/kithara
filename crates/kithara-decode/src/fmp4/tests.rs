@@ -21,7 +21,9 @@ use kithara_stream::{ByteMap, ConstructionGate, NotReadyCause, PendingReason, Se
 use kithara_test_fixtures::unit_fixtures::{aac_init, aac_segment};
 use kithara_test_utils::kithara;
 
-use super::test_layout::{FakeSegmented, aac_five, aac_one, aac_three, flac_three};
+use super::test_layout::{
+    FakeSegmented, LiveWindowSource, aac_five, aac_one, aac_three, flac_three,
+};
 #[cfg(feature = "resample-rubato")]
 use crate::DecoderResamplerConfig;
 #[cfg(all(android_backend, not(feature = "symphonia")))]
@@ -1406,96 +1408,6 @@ fn aac_head_strip_exceeds_the_bias_the_timeline_models(aac_init: Vec<u8>, aac_se
 
 const SOURCE_PENDING: PendingReason = PendingReason::NotReady(NotReadyCause::SourcePending);
 
-struct LiveSegmentWindow {
-    inner: FakeSegmented,
-    publication: Mutex<(Range<u32>, bool)>,
-}
-
-impl LiveSegmentWindow {
-    fn new(inner: FakeSegmented, window: Range<u32>) -> Self {
-        Self {
-            inner,
-            publication: Mutex::new((window, false)),
-        }
-    }
-}
-
-impl ByteMap for LiveSegmentWindow {
-    fn init_segment_range(&self) -> Range<u64> {
-        self.inner.init_segment_range()
-    }
-    fn len(&self) -> Option<u64> {
-        self.publication
-            .lock()
-            .expect("publication")
-            .1
-            .then_some(self.inner.len())
-            .flatten()
-    }
-    fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
-        let publication = self.publication.lock().expect("publication");
-        if publication.0.contains(&index) {
-            self.inner.segment_at_index(index)
-        } else {
-            None
-        }
-    }
-    fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
-        self.publication
-            .lock()
-            .expect("publication")
-            .0
-            .clone()
-            .filter_map(|index| self.inner.segment_at_index(index))
-            .find(|segment| segment.byte_range.start >= byte)
-    }
-    fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {
-        let window = self.publication.lock().expect("publication").0.clone();
-        window
-            .filter_map(|index| self.inner.segment_at_index(index))
-            .take_while(|segment| segment.decode_time <= time)
-            .last()
-    }
-    fn segment_count(&self) -> Option<u32> {
-        let publication = self.publication.lock().expect("publication");
-        publication.1.then_some(publication.0.end)
-    }
-}
-
-struct LiveWindowSource {
-    inner: Cursor<Vec<u8>>,
-    layout: Arc<LiveSegmentWindow>,
-    status: Result<PendingReason, ErrorKind>,
-    withdraw_on_read: bool,
-}
-
-impl io::Read for LiveWindowSource {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let end = self.layout.segment_at_time(Duration::MAX).map_or_else(
-            || self.layout.init_segment_range().end,
-            |segment| segment.byte_range.end,
-        );
-        if self.inner.position() >= end {
-            return Err(match self.status {
-                Ok(reason) => io::Error::new(ErrorKind::Interrupted, reason),
-                Err(kind) => io::Error::new(kind, "live publication failed"),
-            });
-        }
-        let n = self.inner.read(buf)?;
-        if self.inner.position() > self.layout.init_segment_range().end
-            && std::mem::take(&mut self.withdraw_on_read)
-        {
-            *self.layout.publication.lock().expect("publication") = (0..0, false);
-        }
-        Ok(n)
-    }
-}
-impl Seek for LiveWindowSource {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        self.inner.seek(from)
-    }
-}
-
 #[kithara::test]
 #[case::initial(0, false, Ok(SOURCE_PENDING))]
 #[case::retained(1, false, Ok(SOURCE_PENDING))]
@@ -1510,7 +1422,8 @@ fn live_fmp4_window_waits_for_publication_until_endlist(
     #[case] status: Result<PendingReason, ErrorKind>,
 ) {
     let (blob, inner) = aac_three;
-    let layout = Arc::new(LiveSegmentWindow::new(inner, first..first + 1));
+    let layout = Arc::new(inner);
+    *layout.publication.lock() = (first..first + 1, false);
     let decoder = make_decoder_from_source(
         Box::new(Cursor::new(blob.clone())),
         layout.clone(),
@@ -1528,26 +1441,25 @@ fn live_fmp4_window_waits_for_publication_until_endlist(
     let mut demuxer = Fmp4SegmentDemuxer::open(Box::new(source), byte_map, pools(), None)
         .expect("live fMP4 demuxer");
     for available in first + 1..=3 {
-        *layout.publication.lock().expect("publication") = (available - 1..available, false);
+        *layout.publication.lock() = (available - 1..available, false);
         assert_eq!(demuxer.duration(), None);
         if withdraw_on_read && available == first + 1 {
-            *layout.publication.lock().expect("publication") = (0..0, false);
+            *layout.publication.lock() = (0..0, false);
             assert_matches!(
                 demuxer
                     .seek(Duration::ZERO, CodecPriming::default())
                     .expect("pending seek"),
                 DemuxSeekOutcome::Pending(_)
             );
-            *layout.publication.lock().expect("publication") = (0..1, false);
+            *layout.publication.lock() = (0..1, false);
             assert_matches!(
                 demuxer.prepare_seek().expect("resume seek"),
                 Some(DemuxSeekOutcome::Landed { .. })
             );
-            *layout.publication.lock().expect("publication") = (0..1, false);
+            *layout.publication.lock() = (0..1, false);
         }
         if available > first + 1 {
             let target = layout
-                .inner
                 .segment_at_index(available - 1)
                 .expect("new segment")
                 .decode_time;
@@ -1579,8 +1491,8 @@ fn live_fmp4_window_waits_for_publication_until_endlist(
         }
         assert!(frames > 0);
     }
-    *layout.publication.lock().expect("publication") = (2..3, true);
-    let last = layout.inner.segment_at_index(2).expect("final segment");
+    *layout.publication.lock() = (2..3, true);
+    let last = layout.segment_at_index(2).expect("final segment");
     let end = last.decode_time + last.duration;
     assert_eq!(demuxer.duration(), Some(DecoderDuration::MediaEnd(end)));
     assert_eq!(decoder.duration(), Some(DecoderDuration::MediaEnd(end)));
@@ -1593,10 +1505,11 @@ fn live_fmp4_window_waits_for_publication_until_endlist(
 #[kithara::test]
 fn live_fmp4_lagging_cursor_fails_after_retirement(aac_three: (Vec<u8>, FakeSegmented)) {
     let (blob, inner) = aac_three;
-    let layout = Arc::new(LiveSegmentWindow::new(inner, 0..1));
+    let layout = Arc::new(inner);
+    *layout.publication.lock() = (0..1, false);
     let mut demuxer =
         Fmp4SegmentDemuxer::open(Box::new(Cursor::new(blob)), layout.clone(), pools(), None)
             .expect("demuxer");
-    *layout.publication.lock().expect("publication") = (2..3, true);
+    *layout.publication.lock() = (2..3, true);
     assert_matches!(demuxer.next_frame(), Err(DecodeError::InvalidData { .. }));
 }

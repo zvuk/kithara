@@ -258,39 +258,31 @@ impl<R: Seek> Seek for ReadSeekAdapter<R> {
             self.byte_pos.store(physical, Ordering::Release);
             return Ok(physical - range.start);
         }
-        let physical_seek = match pos {
-            SeekFrom::Start(offset) => {
-                SeekFrom::Start(self.origin.checked_add(offset).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "source seek overflow")
-                })?)
-            }
-            current @ SeekFrom::Current(offset) => {
-                self.byte_pos
+        let physical_seek = if self.origin == 0 && matches!(pos, SeekFrom::End(_)) {
+            pos
+        } else {
+            let target = match pos {
+                SeekFrom::Start(offset) => self.origin.checked_add(offset),
+                SeekFrom::Current(offset) => self
+                    .byte_pos
                     .load(Ordering::Acquire)
-                    .checked_add_signed(offset)
-                    .filter(|target| *target >= self.origin)
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "seek before source origin")
-                    })?;
-                current
-            }
-            SeekFrom::End(offset) if self.origin > 0 => {
-                let end = self.byte_len.load(Ordering::Acquire);
-                if end == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "source length unknown",
-                    ));
+                    .checked_add_signed(offset),
+                SeekFrom::End(offset) => {
+                    let end = self.byte_len.load(Ordering::Acquire);
+                    if end == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "source length unknown",
+                        ));
+                    }
+                    end.checked_add_signed(offset)
                 }
-                let target = end
-                    .checked_add_signed(offset)
-                    .filter(|target| *target >= self.origin)
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "seek before source origin")
-                    })?;
-                SeekFrom::Start(target)
             }
-            other @ SeekFrom::End(_) => other,
+            .filter(|target| *target >= self.origin)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "seek outside source origin")
+            })?;
+            SeekFrom::Start(target)
         };
         let new_pos = self.inner.seek(physical_seek)?;
         if !matches!(pos, SeekFrom::Current(0)) {
@@ -309,11 +301,7 @@ impl<R: Read + Seek + Send + Sync> MediaSource for ReadSeekAdapter<R> {
             return Some(range.end - range.start);
         }
         let len = self.byte_len.load(Ordering::Acquire);
-        if len > 0 {
-            len.checked_sub(self.origin)
-        } else {
-            None
-        }
+        len.checked_sub(self.origin).filter(|_| len > 0)
     }
 
     fn is_seekable(&self) -> bool {

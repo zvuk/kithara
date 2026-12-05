@@ -30,6 +30,10 @@ pub(super) struct TransportAudio {
 }
 
 impl TransportAudio {
+    fn invalid_data(detail: &'static str) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, detail)
+    }
+
     pub(super) fn new(
         source: ReadSeekAdapter<BoxedSource>,
         layout: Option<Arc<dyn ByteMap>>,
@@ -71,10 +75,7 @@ impl TransportAudio {
                 return if self.filled == 0 {
                     Ok(false)
                 } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "truncated MPEG-TS packet",
-                    ))
+                    Err(Self::invalid_data("truncated MPEG-TS packet"))
                 };
             }
             self.filled += count;
@@ -88,10 +89,7 @@ impl TransportAudio {
             || (adaptation == 2 && adaptation_end > self.packet.len())
             || (adaptation == 3 && adaptation_end >= self.packet.len())
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid MPEG-TS packet",
-            ));
+            return Err(Self::invalid_data("invalid MPEG-TS packet"));
         }
         self.enter_segment()?;
         self.demux.push(&mut self.context, &self.packet);
@@ -107,20 +105,16 @@ impl TransportAudio {
             return Ok(());
         };
         let end = self.source.byte_pos_handle().load(Ordering::Acquire);
-        let start = end.checked_sub(Packet::SIZE as u64).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid MPEG-TS source position",
-            )
-        })?;
+        let start = end
+            .checked_sub(Packet::SIZE as u64)
+            .ok_or_else(|| Self::invalid_data("invalid MPEG-TS source position"))?;
         if let Some(segment) = &self.segment
             && segment.byte_range.contains(&start)
         {
             return if end <= segment.byte_range.end {
                 Ok(())
             } else {
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
+                Err(Self::invalid_data(
                     "MPEG-TS packet crosses a segment boundary",
                 ))
             };
@@ -128,12 +122,7 @@ impl TransportAudio {
         let segment = layout
             .segment_at_byte(start)
             .filter(|segment| end <= segment.byte_range.end)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "MPEG-TS packet has no source segment",
-                )
-            })?;
+            .ok_or_else(|| Self::invalid_data("MPEG-TS packet has no source segment"))?;
         if self.segment.is_some() {
             // PES continuity belongs to one TS segment; ADTS framing spans the byte stream.
             self.context.reset_program();
@@ -153,12 +142,8 @@ impl TransportAudio {
             }
             packets += 1;
         }
-        let header =
-            self.context.payload[..7]
-                .try_into()
-                .map_err(|_| DecodeError::InvalidData {
-                    detail: "incomplete MPEG-TS AAC header",
-                })?;
+        let mut header = [0; 7];
+        header.copy_from_slice(&self.context.payload[..7]);
         super::super::probe::audio_specific_config(header)
     }
 }
@@ -220,6 +205,12 @@ mod tests {
 
     fn transport(source: BoxedSource) -> TransportAudio {
         TransportAudio::new(ReadSeekAdapter::new(source, None, false), None)
+    }
+
+    fn transport_error(source: BoxedSource) -> io::Error {
+        transport(source)
+            .read_to_end(&mut Vec::new())
+            .expect_err("terminal transport input")
     }
 
     struct BrokenEnd(Cursor<Vec<u8>>);
@@ -292,10 +283,7 @@ mod tests {
     fn malformed_transport_packets_are_errors(#[case] index: usize, #[case] byte: u8) {
         let mut bytes = signal_mpegts_aac_saw_1s().bytes().to_vec();
         bytes[index] = byte;
-        let mut reader = transport(Box::new(Cursor::new(bytes)));
-        let error = reader
-            .read(&mut [0; 1])
-            .expect_err("invalid transport packet");
+        let error = transport_error(Box::new(Cursor::new(bytes)));
         assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
 
@@ -304,10 +292,7 @@ mod tests {
         let asset = signal_mpegts_aac_saw_1s();
         let mut bytes = asset.bytes().to_vec();
         bytes.extend_from_slice(asset.bytes());
-        let mut reader = transport(Box::new(Cursor::new(bytes)));
-        let error = reader
-            .read_to_end(&mut Vec::new())
-            .expect_err("unannounced continuity reset");
+        let error = transport_error(Box::new(Cursor::new(bytes)));
         assert_eq!(error.kind(), ErrorKind::InvalidData);
         assert_eq!(
             error.to_string(),
@@ -318,20 +303,14 @@ mod tests {
     #[kithara::test(native)]
     fn a_partial_transport_packet_is_not_a_clean_end() {
         let bytes = signal_mpegts_aac_saw_1s().bytes()[..187].to_vec();
-        let mut reader = transport(Box::new(Cursor::new(bytes)));
-        let error = reader
-            .read(&mut [0; 1])
-            .expect_err("partial transport packet");
+        let error = transport_error(Box::new(Cursor::new(bytes)));
         assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
 
     #[kithara::test(native)]
     fn an_input_error_at_a_packet_boundary_is_not_end_of_stream() {
         let bytes = signal_mpegts_aac_saw_1s().bytes().to_vec();
-        let mut reader = transport(Box::new(BrokenEnd(Cursor::new(bytes))));
-        let error = reader
-            .read_to_end(&mut Vec::new())
-            .expect_err("failed input");
+        let error = transport_error(Box::new(BrokenEnd(Cursor::new(bytes))));
         assert_eq!(error.kind(), ErrorKind::InvalidData);
         assert!(error.to_string().contains("injected transport end"));
     }

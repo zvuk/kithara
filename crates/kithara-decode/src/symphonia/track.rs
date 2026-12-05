@@ -109,7 +109,7 @@ fn calculate_track_duration(
     time_to_duration(time)
 }
 
-pub(super) fn time_to_duration(time: Time) -> Option<Duration> {
+pub(crate) fn time_to_duration(time: Time) -> Option<Duration> {
     if time < Time::ZERO {
         return None;
     }
