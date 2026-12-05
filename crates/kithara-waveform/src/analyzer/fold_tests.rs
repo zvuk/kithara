@@ -22,7 +22,9 @@ fn set(analyzer: &mut WaveformAnalyzer, column: u64, bytes: [u8; 8]) {
     let held: &mut Columns = analyzer
         .columns
         .entry(window(body))
-        .or_insert([[0; 8]; consts::COLUMNS]);
+        .or_insert_with(|| Some(Box::new([[0; 8]; consts::COLUMNS])))
+        .as_deref_mut()
+        .expect("peak columns");
     let offset = usize::try_from(column % width).expect("bounded column offset");
     held[offset] = bytes;
 }
@@ -201,7 +203,7 @@ fn unrepresentable_column_positions_are_a_shape_error(#[case] extent: Option<u64
     let mut analyzer = analyzer();
     analyzer
         .columns
-        .insert(u64::MAX - 1, [[0; 8]; consts::COLUMNS]);
+        .insert(u64::MAX - 1, Some(Box::new([[0; 8]; consts::COLUMNS])));
     assert_eq!(
         analyzer.snapshot(NonZeroU32::MIN, extent).err(),
         Some(AnalyzerError::Filter(FilterError::Shape))

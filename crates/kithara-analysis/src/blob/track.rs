@@ -56,8 +56,8 @@ impl TryFrom<&[u8]> for TrackAnalysis {
         let revision = reader.read_varint()?;
         let settled = reader.read_bool()?;
         let coverage: RangeSet<u64> = read_ranges(&mut reader)?.into_iter().collect();
-        let sections = Sections::read(&mut reader)?;
-        Ok(Self::builder()
+        let sections = Sections::read(&mut reader, source_sample_rate)?;
+        let analysis = Self::builder()
             .token(token.into())
             .revision(revision)
             .source_sample_rate(source_sample_rate)
@@ -71,7 +71,12 @@ impl TryFrom<&[u8]> for TrackAnalysis {
             .maybe_waveform(sections.waveform)
             .maybe_beat(sections.beat)
             .maybe_key(sections.key)
-            .build_snapshot())
+            .maybe_energy(sections.energy)
+            .maybe_loudness(sections.loudness)
+            .maybe_active_bounds(sections.bounds)
+            .build_snapshot();
+        analysis.validate_metrics()?;
+        Ok(analysis)
     }
 }
 
@@ -655,7 +660,7 @@ mod tests {
         oversized[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(decode(&oversized), Err(BlobError::TooLarge)));
         let original = read_frame(&bytes, *b"KAD\0").unwrap();
-        for id in [0, 3, 4, 5, 8, 255] {
+        for id in [0, 8, 255] {
             let mut body = original.clone();
             body.extend([id, 0, 0, 0, 0, 0, 0, 0, 0]);
             let mut corrupt = Vec::new();

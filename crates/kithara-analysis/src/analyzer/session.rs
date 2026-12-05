@@ -4,7 +4,6 @@ use std::{
 };
 
 use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_key::KeyError;
 use kithara_platform::time::Duration;
 use kithara_resampler::ResamplerBackend;
 #[cfg(feature = "analysis-beat")]
@@ -14,7 +13,7 @@ use num_traits::cast::ToPrimitive;
 use rangemap::RangeSet;
 use tracing::warn;
 
-use super::{AnalysisFingerprint, AnalysisToken, Extent, TrackAnalysis};
+use super::{AnalysisFingerprint, AnalysisToken, Extent, PassError, TrackAnalysis};
 use crate::{
     AnalysisProgress, BeatSnapshot, BeatState, BlobError,
     progress::{AnalysisResume, ResumeState},
@@ -125,7 +124,7 @@ where
         opens: Opens,
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
-    ) -> Result<Ingest, KeyError> {
+    ) -> Result<Ingest, PassError> {
         extent.deliver(&range);
         let seen = self.coverage.covers(&range);
         if !seen {
@@ -136,7 +135,7 @@ where
                 pcm,
                 channels.get(),
                 range.start,
-            );
+            )?;
             self.key.push(&self.pools, pcm, channels, range.start)?;
         }
         let analysed = self.beat.coverage(&self.coverage).covers(&range);
@@ -175,7 +174,7 @@ where
         ending: bool,
         chunk_frames: NonZeroU64,
         extent: Option<u64>,
-    ) -> Result<AnalysisProgress, KeyError> {
+    ) -> Result<AnalysisProgress, PassError> {
         let analysis = self.snapshot(detector, ending, extent)?;
         let resume = if analysis.is_settled() {
             None
@@ -183,11 +182,16 @@ where
             let waveform = waveform::write_resume(&self.waveform);
             let beat = self.beat.write_resume();
             let key = self.key.write_resume();
+            #[cfg(feature = "analysis-energy")]
+            let energy = self.waveform.write_energy_resume();
+            #[cfg(not(feature = "analysis-energy"))]
+            let energy: Option<Vec<u8>> = None;
             Some(AnalysisResume::capture(
                 chunk_frames,
                 waveform.as_deref(),
                 beat.as_deref(),
                 key.as_deref(),
+                energy.as_deref(),
             ))
         };
         Ok(AnalysisProgress::new(analysis, resume))
@@ -198,7 +202,7 @@ where
         chunk: &AudioChunk,
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
-    ) -> Result<Ingest, KeyError> {
+    ) -> Result<Ingest, PassError> {
         let rate = chunk.spec().sample_rate;
         if rate != self.source_sample_rate {
             warn!(
@@ -231,7 +235,7 @@ where
         span: crate::producer::ring::Span,
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
-    ) -> Result<Ingest, KeyError> {
+    ) -> Result<Ingest, PassError> {
         if !self.take_origins(span.media_origin, span.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
@@ -260,13 +264,15 @@ where
         {
             return Err(BlobError::Corrupt);
         }
-        #[cfg(not(feature = "analysis-waveform"))]
-        let waveform_resume = resume.waveform.as_ref();
-        #[cfg(feature = "analysis-waveform")]
-        let waveform_resume = resume.waveform;
-        waveform::restore(&mut self.waveform, &self.pools, waveform_resume)?;
+        waveform::restore(&mut self.waveform, &self.pools, resume.waveform)?;
         self.beat.restore(&self.pools, resume.beat)?;
         self.key.restore(&self.pools, resume.key)?;
+        #[cfg(feature = "analysis-energy")]
+        self.waveform.restore_energy(resume.energy)?;
+        #[cfg(not(feature = "analysis-energy"))]
+        if resume.energy.is_some() {
+            return Err(BlobError::Corrupt);
+        }
         self.coverage = analysis.coverage().clone();
         self.media_origin = analysis.media_origin();
         self.settled = false;
@@ -282,11 +288,15 @@ where
         detector: Option<&mut beat::Detector>,
         ending: bool,
         extent: Option<u64>,
-    ) -> Result<TrackAnalysis, KeyError> {
+    ) -> Result<TrackAnalysis, PassError> {
         let key = self.key.snapshot(self.settled, extent)?;
         self.revision = self.revision.saturating_add(1);
 
-        let waveform = waveform::snapshot(&mut self.waveform, extent);
+        let waveform = waveform::snapshot(&mut self.waveform, extent)?;
+        #[cfg(feature = "analysis-energy")]
+        let (energy, bounds) = (self.waveform.energy(extent)?, self.waveform.bounds(extent)?);
+        #[cfg(not(feature = "analysis-energy"))]
+        let (energy, bounds) = (None, None);
         let state = self.beat_state();
         let beat = self
             .beat
@@ -304,6 +314,8 @@ where
             .settled(self.settled)
             .maybe_waveform(waveform)
             .maybe_key(key)
+            .maybe_energy(energy)
+            .maybe_active_bounds(bounds)
             .maybe_beat(beat)
             .build())
     }

@@ -2,6 +2,7 @@ use std::{
     array,
     collections::BTreeMap,
     num::{NonZeroU32, NonZeroU64},
+    ops::Range,
 };
 
 use kithara_blob::{BlobError, Writer};
@@ -10,10 +11,9 @@ use kithara_dsp::filter::FilterError;
 use kithara_signal::CoverageWrite;
 use rangemap::RangeSet;
 
-use super::envelope::Envelope;
+use super::{BandPower, envelope::Envelope, power::PowerSink};
+pub(super) use crate::resume::Columns;
 use crate::{AnalysisParams, AnalyzerError, MAX_BUCKETS, Waveform, WaveformResume, consts};
-
-pub(super) type Columns = [[u8; 8]; consts::COLUMNS];
 
 pub(super) struct Partial {
     pub(super) written: RangeSet<u64>,
@@ -24,7 +24,8 @@ pub(super) struct Partial {
 /// Position-addressed stereo peak analysis with independent pre-rolled windows.
 pub struct WaveformAnalyzer {
     pub(super) envelope: Envelope,
-    pub(super) columns: BTreeMap<u64, Columns>,
+    pub(super) columns: BTreeMap<u64, Option<Box<Columns>>>,
+    pub(super) capture_peaks: bool,
     pub(super) partial: BTreeMap<u64, Partial>,
     pub(super) opened: u64,
     pub(super) column_frames: usize,
@@ -54,11 +55,55 @@ impl WaveformAnalyzer {
         let envelope = Envelope::new(sample_rate, params, column_frames, pools)?;
         Ok(Self {
             envelope,
+            capture_peaks: true,
             column_frames,
             columns: BTreeMap::new(),
             partial: BTreeMap::new(),
             opened: 0,
         })
+    }
+
+    /// Build the shared window pass without allocating display columns.
+    ///
+    /// # Errors
+    /// Invalid filter parameters or exhausted pooled scratch storage.
+    pub fn power_only<S>(
+        sample_rate: u32,
+        params: AnalysisParams,
+        pools: &PoolRegion<S>,
+    ) -> Result<Self, AnalyzerError>
+    where
+        S: HasPool<f32>,
+    {
+        let mut pass = Self::new(sample_rate, params, pools)?;
+        pass.capture_peaks = false;
+        Ok(pass)
+    }
+
+    /// Source frames in each pre-rolled window body.
+    #[must_use]
+    pub fn body_frames(&self) -> u64 {
+        self.hop() * 3
+    }
+
+    /// Accept PCM and emit each completed window's source range and stereo powers.
+    /// The same filter operation also produces display columns when enabled.
+    ///
+    /// # Errors
+    /// Nonfinite input, failed filtering or exhausted partial-window storage.
+    pub fn push_with_power<S, F>(
+        &mut self,
+        pools: &PoolRegion<S>,
+        pcm: &[f32],
+        channels: usize,
+        at: u64,
+        sink: &mut F,
+    ) -> Result<(), AnalyzerError>
+    where
+        S: HasPool<f32>,
+        F: FnMut(Range<u64>, BandPower),
+    {
+        self.push_inner(pools, pcm, channels, at, Some(sink))
     }
 
     /// Accepts complete interleaved frames at absolute source position `at`.
@@ -72,6 +117,20 @@ impl WaveformAnalyzer {
         pcm: &[f32],
         channels: usize,
         at: u64,
+    ) -> Result<(), AnalyzerError>
+    where
+        S: HasPool<f32>,
+    {
+        self.push_inner(pools, pcm, channels, at, None)
+    }
+
+    fn push_inner<S>(
+        &mut self,
+        pools: &PoolRegion<S>,
+        pcm: &[f32],
+        channels: usize,
+        at: u64,
+        mut sink: PowerSink<'_>,
     ) -> Result<(), AnalyzerError>
     where
         S: HasPool<f32>,
@@ -90,7 +149,7 @@ impl WaveformAnalyzer {
         let last = end.saturating_sub(1) / hop;
         for index in (first..=last).filter(|index| selected(*index)) {
             self.scatter(pools, index, pcm, channels, at, end)?;
-            self.reduce_if_complete(index)?;
+            self.reduce_if_complete(index, &mut sink)?;
             self.evict_overflow();
         }
         Ok(())
@@ -111,7 +170,10 @@ impl WaveformAnalyzer {
         }
         let mut columns = BTreeMap::new();
         for (index, values) in resume.columns {
-            if !selected(index) || columns.insert(index, values).is_some() {
+            if !selected(index)
+                || values.is_some() != self.capture_peaks
+                || columns.insert(index, values).is_some()
+            {
                 return Err(BlobError::Corrupt);
             }
         }
@@ -166,7 +228,37 @@ impl WaveformAnalyzer {
         fold: NonZeroU32,
         extent: Option<u64>,
     ) -> Result<Waveform, AnalyzerError> {
-        let tail = self.tail_columns(extent)?;
+        self.snapshot_inner(Some(fold), extent, None)?
+            .ok_or_else(|| FilterError::Shape.into())
+    }
+
+    /// Publish enabled display columns and emit the final covered power window.
+    /// `fold = None` keeps an energy-only pass free of display allocations.
+    ///
+    /// # Errors
+    /// Unrepresentable coordinates or failed filtering of the final partial window.
+    pub fn snapshot_with_power<F>(
+        &mut self,
+        fold: Option<NonZeroU32>,
+        extent: Option<u64>,
+        sink: &mut F,
+    ) -> Result<Option<Waveform>, AnalyzerError>
+    where
+        F: FnMut(Range<u64>, BandPower),
+    {
+        self.snapshot_inner(fold, extent, Some(sink))
+    }
+
+    fn snapshot_inner(
+        &mut self,
+        fold: Option<NonZeroU32>,
+        extent: Option<u64>,
+        mut sink: PowerSink<'_>,
+    ) -> Result<Option<Waveform>, AnalyzerError> {
+        let tail = self.tail_columns(extent, &mut sink)?;
+        let Some(fold) = fold.filter(|_| self.capture_peaks) else {
+            return Ok(None);
+        };
         let total = self.column_count(extent)?;
         let fold = NonZeroU64::from(fold);
         let stride = NonZeroU64::new(fold.get().max(total.div_ceil(MAX_BUCKETS as u64)))
@@ -179,11 +271,13 @@ impl WaveformAnalyzer {
         let count =
             usize::try_from(total.div_ceil(stride.get())).map_err(|_| FilterError::Shape)?;
         let mut out = vec![[0_u8; 8]; count];
-        let covered = self
-            .columns
-            .iter()
-            .map(|(&index, columns)| (index, columns))
-            .chain(tail.as_ref().map(|(index, columns)| (*index, columns)));
+        let covered =
+            self.columns
+                .iter()
+                .filter_map(|(&index, columns)| columns.as_deref().map(|columns| (index, columns)))
+                .chain(tail.as_ref().and_then(|(index, columns)| {
+                    columns.as_deref().map(|columns| (*index, columns))
+                }));
         for (index, columns) in covered {
             let start = body(index)
                 .checked_mul(consts::COLUMNS as u64)
@@ -198,7 +292,7 @@ impl WaveformAnalyzer {
                 *bucket = array::from_fn(|band| bucket[band].max(column[band]));
             }
         }
-        Ok(Waveform::analysed(out, span_frames))
+        Ok(Some(Waveform::analysed(out, span_frames)))
     }
 
     pub fn write_resume(&self, out: &mut Vec<u8>) {
@@ -206,8 +300,11 @@ impl WaveformAnalyzer {
         writer.write_len(self.columns.len());
         for (index, columns) in &self.columns {
             writer.write_u64(*index);
-            for column in columns {
-                writer.write_bytes(column);
+            writer.write_bool(columns.is_some());
+            if let Some(columns) = columns {
+                for column in columns.as_ref() {
+                    writer.write_bytes(column);
+                }
             }
         }
         writer.write_len(self.partial.len());
@@ -230,14 +327,15 @@ pub(super) const fn body(index: u64) -> u64 {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::{collections::BTreeMap, num::NonZeroU32};
 
     use kithara_blob::BlobError;
     use kithara_test_fixtures::analysis_fixtures::{
         analysis_silence, waveform_half, waveform_high, waveform_low, waveform_mid, waveform_mix,
-        waveform_tiny, waveform_tone,
+        waveform_peak_tones, waveform_tiny, waveform_tone,
     };
     use kithara_test_utils::kithara;
+    use num_traits::ToPrimitive;
     use rangemap::RangeSet;
 
     use super::{WaveformAnalyzer, selected};
@@ -304,7 +402,7 @@ mod tests {
                     .analyzer
                     .columns
                     .iter()
-                    .map(|(&index, &energy)| (index, energy))
+                    .map(|(&index, energy)| (index, energy.clone()))
                     .collect(),
                 partials: self
                     .analyzer
@@ -424,7 +522,7 @@ mod tests {
             }
             "a window that is both partial and already reduced" => {
                 let index = held.index;
-                resume.columns.push((index, [[0; 8]; 48]));
+                resume.columns.push((index, Some(Box::new([[0; 8]; 48]))));
             }
             "coverage reaching before the window starts" => {
                 let mut written = RangeSet::new();
@@ -488,6 +586,101 @@ mod tests {
                 .expect("finite windows")
                 .is_empty()
         );
+    }
+
+    #[kithara::test]
+    fn shared_windows_preserve_peaks_and_antiphase_power(waveform_peak_tones: [Vec<f32>; 5]) {
+        for (band, pcm) in [0, 2, 3, 4]
+            .into_iter()
+            .map(|index| &waveform_peak_tones[index])
+            .enumerate()
+        {
+            let stereo: Vec<_> = pcm.iter().flat_map(|sample| [*sample, -*sample]).collect();
+            let expected = Pass::new(flat!()).whole(&stereo, 2, 1);
+            let mut pass = Pass::new(flat!());
+            let mut powers = BTreeMap::new();
+            pass.analyzer
+                .push_with_power(&pass.pools, &stereo, 2, 0, &mut |span, power| {
+                    powers.insert(span.start, (span, power));
+                })
+                .expect("shared filter pass");
+            let wave = pass
+                .analyzer
+                .snapshot_with_power(
+                    Some(factor(1)),
+                    Some(pcm.len() as u64),
+                    &mut |span, power| {
+                        powers.insert(span.start, (span, power));
+                    },
+                )
+                .expect("final window")
+                .expect("peaks requested");
+            assert_eq!(wave.buckets().collect::<Vec<_>>(), expected);
+            for (span, power) in powers.values() {
+                let mean = power.mean_square();
+                assert_eq!(mean[0], mean[1], "antiphase must not cancel");
+                let raw = pcm[span.start.to_usize().expect("fixture start")
+                    ..span.end.to_usize().expect("fixture end")]
+                    .iter()
+                    .map(|sample| f64::from(*sample).powi(2))
+                    .sum::<f64>()
+                    / (span.end - span.start).to_f64().expect("fixture frames");
+                assert!((mean[0][0] - raw).abs() < 1e-10);
+                let dominant = mean[0][1..]
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                    .expect("four bands")
+                    .0;
+                assert_eq!(dominant, band);
+            }
+            assert!(!powers.is_empty());
+            let frequencies = [60.0, 401.6597700493015, 2688.842847934298, 18_000.0];
+            let tangent = (std::f64::consts::PI * frequencies[band] / f64::from(consts::SR)).tan();
+            let lowpass = flat!().band_edges_hz().map(|edge| {
+                let cutoff = (std::f64::consts::PI * edge / f64::from(consts::SR)).tan();
+                1.0 / (1.0 + (tangent / cutoff).powi(4))
+            });
+            let response = [
+                lowpass[0],
+                (1.0 - lowpass[0]) * lowpass[1],
+                (1.0 - lowpass[1]) * lowpass[2],
+                1.0 - lowpass[2],
+            ][band];
+            let measured = powers
+                .values()
+                .map(|(_, p)| p.mean_square()[0][band + 1] * f64::from(p.frames().get()))
+                .sum::<f64>()
+                / pcm.len().to_f64().expect("fixture frames");
+            let expected = pcm
+                .iter()
+                .map(|sample| f64::from(*sample).powi(2))
+                .sum::<f64>()
+                / pcm.len().to_f64().expect("fixture frames")
+                * response.powi(2);
+            assert!(
+                (10.0 * (measured / expected).log10()).abs() < 0.1,
+                "band {band}: {measured} vs {expected}"
+            );
+        }
+    }
+
+    #[kithara::test]
+    fn power_only_keeps_no_peak_columns(waveform_tone: Vec<f32>) {
+        let pools = pools();
+        let mut pass = WaveformAnalyzer::power_only(consts::SR, flat!(), &pools).expect("filter");
+        let mut windows = 0;
+        pass.push_with_power(&pools, &waveform_tone, 1, 0, &mut |_, _| windows += 1)
+            .expect("power pass");
+        assert!(
+            pass.snapshot_with_power(None, Some(waveform_tone.len() as u64), &mut |_, _| {
+                windows += 1;
+            })
+            .expect("tail")
+            .is_none()
+        );
+        assert!(windows > 0);
+        assert!(pass.columns.values().all(Option::is_none));
     }
 
     #[kithara::test]

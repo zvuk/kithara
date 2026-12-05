@@ -28,6 +28,8 @@ pub enum PassError {
     Waveform(#[from] AnalyzerError),
     #[error(transparent)]
     Key(#[from] KeyError),
+    #[error(transparent)]
+    Metrics(#[from] BlobError),
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -43,6 +45,7 @@ where
     waveform: Option<NonZeroU32>,
     /// Whether a key is estimated at all.
     key: bool,
+    energy: Option<NonZeroU32>,
     #[field(get, vis = "pub(crate)")]
     pools: PoolRegion<S>,
 }
@@ -60,6 +63,7 @@ where
             beat: Config::default(),
             waveform: None,
             key: false,
+            energy: None,
             beat_config: None,
         }
     }
@@ -71,6 +75,13 @@ where
         revision: u64,
         demand: AnalysisDemand,
     ) -> Result<TrackAnalyzers<B, S>, PassError> {
+        let waveform = match self.waveform.filter(|_| demand.waveform()) {
+            Some(fold) => waveform::Slot::try_from((fold, rate, &self.pools))?,
+            None => waveform::Slot::default(),
+        };
+        #[cfg(feature = "analysis-energy")]
+        let waveform =
+            waveform.enable_energy(rate, self.energy.filter(|_| demand.energy()), &self.pools)?;
         Ok(TrackAnalyzers {
             revision,
             token,
@@ -79,10 +90,7 @@ where
             } else {
                 Slot::default()
             },
-            waveform: match self.waveform.filter(|_| demand.waveform()) {
-                Some(fold) => waveform::Slot::try_from((fold, rate, &self.pools))?,
-                None => waveform::Slot::default(),
-            },
+            waveform,
             key: if self.key && demand.key() {
                 key::Slot::new(rate, &self.pools)?
             } else {
@@ -127,12 +135,22 @@ where
                     .flatten(),
             )
             .maybe_key(demand.key().then(|| key::cache_tag(self.key)).flatten())
+            .maybe_energy(
+                self.energy
+                    .filter(|_| demand.energy())
+                    .map(|windows| format!("energy:lr4:w{windows}:v1")),
+            )
+            .maybe_bounds(
+                self.energy
+                    .filter(|_| demand.energy())
+                    .map(|_| "active:rms48:lr4-window:v1"),
+            )
             .build()
     }
 
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.waveform.is_none() && !self.key && self.beat.is_empty()
+        self.waveform.is_none() && self.energy.is_none() && !self.key && self.beat.is_empty()
     }
 
     pub(crate) fn restore(
@@ -159,7 +177,8 @@ where
 
     pub(crate) fn resume_shape(&self) -> ResumeShape {
         ResumeShape {
-            waveform: self.waveform.is_some(),
+            waveform: self.waveform.is_some() || self.energy.is_some(),
+            energy: self.energy.is_some(),
             beat: !self.beat.is_empty(),
             key: self.key,
         }
@@ -217,6 +236,22 @@ where
         let mut builder = self;
         builder.key = true;
         builder
+    }
+
+    /// Enable energy analysis at four native windows per frame, about 250 ms.
+    #[must_use]
+    #[cfg(feature = "analysis-energy")]
+    pub const fn with_energy(self) -> Self {
+        self.with_energy_windows(NonZeroU32::MIN.saturating_add(3))
+    }
+
+    /// Enable energy analysis with this many native LR4 windows per energy frame.
+    /// Four windows give a 256 ms step at 48 kHz; one or two give finer resolution.
+    #[must_use]
+    #[cfg(feature = "analysis-energy")]
+    pub const fn with_energy_windows(mut self, windows: NonZeroU32) -> Self {
+        self.energy = Some(windows);
+        self
     }
 
     /// Enable waveform analysis, folding this many native windows per bucket.

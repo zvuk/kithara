@@ -1,0 +1,359 @@
+use std::{
+    fmt::Write,
+    num::{NonZeroU32, NonZeroU64},
+};
+
+use kithara_platform::time::Duration;
+use kithara_resampler::NoResamplerBackend;
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_test_fixtures::{
+    analysis_fixtures::{analysis_pcm, analysis_silence, waveform_peak_tones},
+    assets, reference,
+};
+use kithara_test_utils::{
+    bufpool::{pools, pools_with_budget, sample_buffer},
+    kithara,
+};
+use num_traits::ToPrimitive;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use super::fixtures::chunk;
+use crate::{
+    AnalysisDemand, AnalysisFingerprint, AnalyzerBuilder, TrackAnalysis, analyzer::Extent,
+};
+
+#[kithara::test]
+fn energy_order_gaps_combined_waveform_and_resume_match(analysis_pcm: &'static [f32]) {
+    let pools = pools();
+    let rate = NonZeroU32::new(44_100).expect("rate");
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
+        .with_energy_windows(NonZeroU32::new(4).expect("step"));
+    let frames = 44_100;
+    let mut sequential = builder
+        .build(rate, "energy".into(), 0, AnalysisDemand::ALL)
+        .expect("pass");
+    sequential
+        .push(
+            &chunk(&pools, &analysis_pcm[..frames * 2], 0),
+            &mut Extent::default(),
+            None,
+        )
+        .expect("PCM");
+    let expected = sequential
+        .snapshot(None, false, Some(frames as u64))
+        .expect("snapshot");
+    let combined = builder.clone().with_waveform(NonZeroU32::MIN);
+    let mut shuffled = combined
+        .build(rate, "energy".into(), 0, AnalysisDemand::ALL)
+        .expect("combined pass");
+    for (start, end) in [(0, 4096), (8192, frames)] {
+        shuffled
+            .push(
+                &chunk(&pools, &analysis_pcm[start * 2..end * 2], start as u64),
+                &mut Extent::default(),
+                None,
+            )
+            .expect("PCM");
+    }
+    let early = shuffled
+        .snapshot(None, false, Some(frames as u64))
+        .expect("snapshot");
+    assert!(!early.energy().expect("energy").coverage().contains(&4096));
+    let progress = shuffled
+        .progress(None, false, NonZeroU64::MIN, Some(frames as u64))
+        .expect("checkpoint");
+    let mut encoded = Vec::new();
+    progress.write_to(&mut encoded).expect("checkpoint bytes");
+    let progress = crate::AnalysisProgress::try_from((encoded.as_slice(), &combined.fingerprint()))
+        .expect("tagged checkpoint read");
+    assert_eq!(progress.analysis().energy(), early.energy());
+    let mut resumed = combined
+        .restore(&progress, NonZeroU64::MIN)
+        .expect("restore");
+    resumed
+        .push(
+            &chunk(&pools, &analysis_pcm[4096 * 2..8192 * 2], 4096),
+            &mut Extent::default(),
+            None,
+        )
+        .expect("fill gap");
+    let final_snapshot = resumed
+        .snapshot(None, false, Some(frames as u64))
+        .expect("snapshot");
+    assert_eq!(final_snapshot.energy(), expected.energy());
+    assert!(final_snapshot.waveform().is_some());
+}
+
+#[kithara::test]
+fn a_combined_pass_fits_storage_for_one_filter_bank(analysis_pcm: &'static [f32]) {
+    let pools = pools_with_budget(256 * 1024);
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
+        .with_waveform(NonZeroU32::MIN)
+        .with_energy_windows(NonZeroU32::MIN);
+    let mut pass = builder
+        .build(
+            NonZeroU32::new(44_100).expect("rate"),
+            "shared".into(),
+            0,
+            AnalysisDemand::ALL,
+        )
+        .expect("one filter bank");
+    pass.push(
+        &chunk(&pools, &analysis_pcm[..8192], 0),
+        &mut Extent::default(),
+        None,
+    )
+    .expect("one filter scratch plus input and partial window");
+    let snapshot = pass
+        .snapshot(None, false, Some(4096))
+        .expect("single shared tail reduction");
+    assert!(snapshot.waveform().is_some());
+    assert!(snapshot.energy().is_some());
+}
+
+#[kithara::test]
+fn energy_sine_bands_match_in_mono_stereo_and_antiphase(waveform_peak_tones: [Vec<f32>; 5]) {
+    let pools = pools();
+    let rate = NonZeroU32::new(44_100).expect("rate");
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
+    for (band, index) in [0, 2, 3, 4].into_iter().enumerate() {
+        let mono = &waveform_peak_tones[index];
+        let sources: [(u16, Vec<f32>); 3] = [
+            (1, mono.clone()),
+            (
+                2,
+                mono.iter().flat_map(|sample| [*sample, *sample]).collect(),
+            ),
+            (
+                2,
+                mono.iter().flat_map(|sample| [*sample, -*sample]).collect(),
+            ),
+        ];
+        let mut expected = None;
+        for (channels, pcm) in sources {
+            let mut pass = builder
+                .build(rate, "bands".into(), 0, AnalysisDemand::ALL)
+                .expect("pass");
+            let chunk = AudioChunk::new(
+                AudioChunkInfo {
+                    frames: u32::try_from(mono.len()).expect("frames"),
+                    spec: AudioSpec::new(channels, rate),
+                    ..Default::default()
+                },
+                sample_buffer(&pools, &pcm),
+            );
+            pass.push(&chunk, &mut Extent::default(), None)
+                .expect("PCM");
+            let snapshot = pass
+                .snapshot(None, false, Some(mono.len().to_u64().expect("frames")))
+                .expect("snapshot");
+            let map = snapshot.energy().expect("energy");
+            if let Some(expected) = &expected {
+                assert_eq!(map, expected);
+            } else {
+                expected = Some(map.clone());
+            }
+            let levels = map.mean_db_in_range(0.0..2.0).expect("measured tone");
+            let dominant = levels[1..]
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                .expect("four bands")
+                .0;
+            assert_eq!(dominant, band);
+        }
+    }
+}
+
+#[kithara::test]
+fn energy_active_bounds_trim_leading_and_trailing_silence(
+    analysis_pcm: &'static [f32],
+    analysis_silence: Vec<f32>,
+) {
+    let rate = NonZeroU32::new(44_100).expect("rate");
+    let head = 3 * 44_100;
+    let tail = 4 * 44_100;
+    let mut pcm: Vec<f32> = analysis_silence[..head]
+        .iter()
+        .flat_map(|sample| [*sample; 2])
+        .collect();
+    pcm.extend_from_slice(&analysis_pcm[..2 * 44_100 * 2]);
+    pcm.extend(
+        analysis_silence[..tail]
+            .iter()
+            .flat_map(|sample| [*sample; 2]),
+    );
+    let pools = pools();
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
+    let mut pass = builder
+        .build(rate, "bounds".into(), 0, AnalysisDemand::ALL)
+        .expect("pass");
+    pass.push(&chunk(&pools, &pcm, 0), &mut Extent::default(), None)
+        .expect("PCM");
+    pass.settle();
+    let snapshot = pass
+        .snapshot(None, true, Some(9 * 44_100))
+        .expect("snapshot");
+    let bounds = snapshot.active_bounds().expect("audible middle");
+    let first = bounds.first_sound_frame().to_f64().expect("frame") / f64::from(rate.get());
+    let last = (bounds.last_sound_frame() + 1).to_f64().expect("frame") / f64::from(rate.get());
+    assert!((first - 3.0).abs() < 0.07, "{first}");
+    assert!((last - 5.0).abs() < 0.07, "{last}");
+    assert_eq!(bounds.threshold_dbfs(), -48.0);
+    let mut bytes = Vec::new();
+    snapshot.write_to(&mut bytes).expect("bounds section");
+    let read = TrackAnalysis::try_from(bytes.as_slice()).expect("reader");
+    assert_eq!(read.active_bounds(), Some(bounds));
+}
+
+#[derive(Deserialize)]
+struct Corpus {
+    sample_rate: u32,
+    channels: u16,
+    source_frames: u64,
+    repetitions: u64,
+    total_frames: u64,
+    windows_per_step: u32,
+    step_frames: u32,
+    document: Metadata,
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    token: String,
+    revision: u64,
+    media_origin_ns: u64,
+    settled: bool,
+    energy_tag: String,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    asset: String,
+    sha256: String,
+    pcm_sha256: String,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").expect("string formatting");
+    }
+    out
+}
+
+#[kithara::test(native, tracing("kithara_analysis=info"))]
+#[case::ambient_dub(0)]
+#[case::trip_hop(1)]
+#[case::downtempo(2)]
+#[case::house(3)]
+#[case::techno(4)]
+#[case::breakbeat(5)]
+fn fixed_pcm_corpus_meets_the_complete_document_budget(#[case] index: usize) {
+    let corpus: Corpus =
+        serde_json::from_str(include_str!("../../tests/fixtures/energy-corpus.json"))
+            .expect("frozen corpus manifest");
+    let case = &corpus.cases[index];
+    let asset = assets::by_name(&case.asset).expect("existing rhythm source");
+    assert_eq!(hex(Sha256::digest(asset.bytes()).as_ref()), case.sha256);
+    let source = reference::source(&asset).expect("prepared decoded source PCM");
+    assert_eq!(
+        (source.sample_rate, source.channels),
+        (corpus.sample_rate, corpus.channels)
+    );
+    assert_eq!(
+        source.samples.len(),
+        corpus.source_frames.to_usize().expect("frames") * usize::from(corpus.channels)
+    );
+    let mut hash = Sha256::new();
+    for sample in &source.samples {
+        hash.update(sample.to_le_bytes());
+    }
+    assert_eq!(hex(hash.finalize().as_ref()), case.pcm_sha256);
+    assert_eq!(
+        corpus.source_frames * corpus.repetitions,
+        corpus.total_frames
+    );
+    let pools = pools();
+    let rate = NonZeroU32::new(corpus.sample_rate).expect("rate");
+    assert_eq!(corpus.windows_per_step, 4);
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
+    let mut pass = builder
+        .build(
+            rate,
+            corpus.document.token.clone().into(),
+            0,
+            AnalysisDemand::ALL,
+        )
+        .expect("energy-only pass");
+    let mut extent = Extent::default();
+    for repeat in 0..corpus.repetitions {
+        for (block, pcm) in source
+            .samples
+            .chunks(4096 * usize::from(corpus.channels))
+            .enumerate()
+        {
+            let frame_offset =
+                repeat * corpus.source_frames + block.to_u64().expect("block") * 4096;
+            let chunk = AudioChunk::new(
+                AudioChunkInfo {
+                    frames: u32::try_from(pcm.len() / usize::from(corpus.channels)).expect("chunk"),
+                    frame_offset,
+                    spec: AudioSpec::new(corpus.channels, rate),
+                    media_origin: Some(Duration::from_nanos(corpus.document.media_origin_ns)),
+                    visible_origin: Some(Duration::ZERO),
+                    ..Default::default()
+                },
+                sample_buffer(&pools, pcm),
+            );
+            pass.push(&chunk, &mut extent, None)
+                .expect("unaltered repeated PCM");
+        }
+    }
+    pass.settle();
+    let snapshot = pass
+        .snapshot(None, true, Some(corpus.total_frames))
+        .expect("measured map");
+    let map = snapshot.energy().expect("energy requested");
+    assert_eq!(map.step_frames().get(), corpus.step_frames);
+    assert_eq!(map.samples().len(), 938);
+    assert_eq!(
+        map.coverage().iter().collect::<Vec<_>>(),
+        vec![&(0..corpus.total_frames)]
+    );
+    assert_eq!(
+        snapshot.fingerprint().energy(),
+        Some(corpus.document.energy_tag.as_str())
+    );
+    let track = TrackAnalysis::builder()
+        .token(corpus.document.token.into())
+        .source_sample_rate(rate)
+        .extent(corpus.total_frames)
+        .media_origin(Duration::from_nanos(corpus.document.media_origin_ns))
+        .revision(corpus.document.revision)
+        .settled(corpus.document.settled)
+        .coverage(map.coverage().clone())
+        .fingerprint(
+            AnalysisFingerprint::builder()
+                .energy(corpus.document.energy_tag.clone())
+                .build(),
+        )
+        .energy(map.clone())
+        .build();
+    let mut bytes = Vec::new();
+    track
+        .write_to(&mut bytes)
+        .expect("production binary v1 writer");
+    tracing::info!(
+        asset = case.asset.as_str(),
+        sha256 = case.sha256.as_str(),
+        bytes = bytes.len(),
+        "energy corpus qualification"
+    );
+    assert!(bytes.len() <= 3072, "{}: {} bytes", case.asset, bytes.len());
+    let restored = TrackAnalysis::try_from(bytes.as_slice()).expect("engine-free binary reader");
+    assert_eq!(restored.energy(), Some(map));
+    assert_eq!(restored.coverage(), track.coverage());
+}

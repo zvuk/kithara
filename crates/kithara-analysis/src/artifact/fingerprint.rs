@@ -12,9 +12,32 @@ pub struct AnalysisFingerprint {
     waveform: Option<Arc<str>>,
     #[builder(into)]
     key: Option<Arc<str>>,
+    #[builder(into)]
+    energy: Option<Arc<str>>,
+    #[builder(into)]
+    loudness: Option<Arc<str>>,
+    #[builder(into)]
+    bounds: Option<Arc<str>>,
 }
 
 impl AnalysisFingerprint {
+    /// Loudness weighting, gating and true-peak measurement law.
+    #[must_use]
+    pub fn loudness(&self) -> Option<&str> {
+        self.loudness.as_deref()
+    }
+    /// Active-window geometry and RMS threshold.
+    #[must_use]
+    pub fn bounds(&self) -> Option<&str> {
+        self.bounds.as_deref()
+    }
+
+    /// Shared LR4 power window geometry and quantization.
+    #[must_use]
+    pub fn energy(&self) -> Option<&str> {
+        self.energy.as_deref()
+    }
+
     /// Beat backend, model, and artifact semantics.
     #[must_use]
     pub fn beat(&self) -> Option<&str> {

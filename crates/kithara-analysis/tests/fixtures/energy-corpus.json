@@ -1,0 +1,48 @@
+{
+  "cases": [
+    {
+      "asset": "rhythm_wav_ambient_dub_62_aligned",
+      "pcm_sha256": "dd9156d2bfd6af1617badaf4fc4d6ed194195a1193c2941507db605e4d4ba874",
+      "sha256": "5c826e95dae7b43e6b472485f3a2a9d88f072ea7e6a25bde9d071f5853b53dd0"
+    },
+    {
+      "asset": "rhythm_wav_trip_hop_74_aligned",
+      "pcm_sha256": "1b9cd62489febb28388bb724ffd17d0157cbe7e010d837cf9391e2a42f3ad556",
+      "sha256": "e685e9b08dcd6371be66bddb1e551a4cc6e4cdff429032b124bb962c9e46fe0c"
+    },
+    {
+      "asset": "rhythm_wav_downtempo_96_aligned",
+      "pcm_sha256": "14ce630ecd4e4507b075321c8a0c5e549b29f343bad79d3cf0f1e7e51fbd3d74",
+      "sha256": "0b95b4c4fa7b82842af57160ee3a3116d602e250a87e9cf63445e3cf5be12ab2"
+    },
+    {
+      "asset": "rhythm_wav_house_124_aligned",
+      "pcm_sha256": "c9d877d22edb66399b7e25709f3f8ffa5728fc72a9cbcbf822b3139baab187d9",
+      "sha256": "e47d06fe193c76dd5b6bf3dff0fd3215e79ae8966563d71ed717483a2ae1c3ea"
+    },
+    {
+      "asset": "rhythm_wav_techno_132_aligned",
+      "pcm_sha256": "70eb04ea57e38e9b64d874d8c581ae6286eb65c1e53034f7a162164fba2f81a6",
+      "sha256": "44b0e79e6db1a50879b9c4eb478376beb4e58252842d327724b7133ccbef0650"
+    },
+    {
+      "asset": "rhythm_wav_breakbeat_140_aligned",
+      "pcm_sha256": "132a43417be7c0cb022696f8fc2c227f2f57dddfad244782660bfaf9bc38e8fd",
+      "sha256": "a220a2529786d632e9cf8cba825a3023c69fb791e0c7eea157fe748e2b43bc65"
+    }
+  ],
+  "channels": 2,
+  "document": {
+    "energy_tag": "energy:lr4:w4:v1",
+    "media_origin_ns": 0,
+    "revision": 1,
+    "settled": true,
+    "token": "energy-corpus"
+  },
+  "repetitions": 20,
+  "sample_rate": 48000,
+  "source_frames": 576000,
+  "step_frames": 12288,
+  "total_frames": 11520000,
+  "windows_per_step": 4
+}

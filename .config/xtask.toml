@@ -743,7 +743,7 @@ features = ["kithara-net/client-host"]
 # packages, so Cargo can reuse every unchanged test binary while compiling the
 # shared product closure only once. Browser-only packages have their own lane.
 [test.lanes.workspace]
-default_features = []
+default_features = ["kithara-analysis/analysis-energy"]
 cargo.workspace = true
 cargo.exclude = [
   "kithara-fuzz",
@@ -1048,6 +1048,7 @@ cargo.profile = "test-release"
 
 [test.lanes.analysis]
 default_features = [
+  "kithara-analysis/analysis-energy",
   "kithara-beat/dsp",
   "kithara-key/dsp",
   "kithara-waveform/dsp",

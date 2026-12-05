@@ -13,14 +13,14 @@ use kithara_platform::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-use kithara_platform::thread;
 use kithara_platform::{
     CancelToken,
     sync::mpsc,
     time::{self, Duration, Instant},
     tokio::sync::watch,
 };
+#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+use kithara_platform::{thread, tokio::task::spawn_sync};
 #[cfg(feature = "analysis-waveform")]
 use kithara_resampler::NoResamplerBackend;
 use kithara_resampler::ResamplerBackend;
@@ -909,7 +909,7 @@ async fn empty_stream_yields_none() {
 }
 
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn a_slow_detector_does_not_stop_decoder_or_ring_progress(analysis_pcm: &'static [f32]) {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_for_detector = Arc::clone(&calls);
@@ -996,7 +996,7 @@ fn a_slow_detector_does_not_stop_decoder_or_ring_progress(analysis_pcm: &'static
 }
 
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn saturation_retries_the_exact_detection_payload_once(analysis_pcm: &'static [f32]) {
     let (detected, detected_rx) = mpsc::channel();
     let detector = Box::new(shareable(Unimock::new(
@@ -1074,7 +1074,7 @@ fn saturation_retries_the_exact_detection_payload_once(analysis_pcm: &'static [f
 }
 
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn cancelled_late_result_cannot_contaminate_the_same_token_next_pass(analysis_pcm: &'static [f32]) {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_for_detector = Arc::clone(&calls);
@@ -1177,7 +1177,7 @@ fn cancelled_late_result_cannot_contaminate_the_same_token_next_pass(analysis_pc
 }
 
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native)]
 fn final_publication_waits_for_trailing_detection(analysis_pcm: &'static [f32]) {
     let (started, started_rx) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
@@ -1248,86 +1248,88 @@ fn final_publication_waits_for_trailing_detection(analysis_pcm: &'static [f32]) 
 }
 
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[kithara::test(native, flash(false))]
-fn cancel_during_trailing_detection_never_settles(analysis_pcm: &'static [f32]) {
-    let (started, started_rx) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
-    let release_rx = Arc::new(Mutex::new(release_rx));
-    let detector = Box::new(shareable(Unimock::new(
-        BeatDetectorMock
-            .next_call(matching!(_))
-            .answers_arc(Arc::new(move |_, _| {
-                started.send(()).ok();
-                release_rx.lock().recv().ok();
-                Ok(raw_beat(0.5))
-            })),
-    )));
-    let builder = beat_waveform(detector, 2, 2);
-    let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
-    let (jobs, receiver) = mpsc::channel();
-    let cancel = CancelToken::root();
-    let (tx, mut results) = watch::channel(None);
-    let (report, reported) = kithara_platform::tokio::sync::oneshot::channel();
-    let completion = crate::AnalysisCompletion::new(reported, results.clone(), cancel.clone());
-    jobs.send(Job {
-        tx,
-        token: "trailing-track".into(),
-        reader: Box::new(FakeReader::chunked(
-            builder.pools(),
-            sine(analysis_pcm, frames),
-            1,
-        )),
-        cancel: cancel.clone(),
-        ingest: fixtures::idle_ingest(),
-        demand: AnalysisDemand::ALL,
-        revision: 0,
-        rate: fixtures::spec().sample_rate,
-        resume: None,
-        report: Some(report),
+#[kithara::test(tokio, native)]
+async fn cancel_during_trailing_detection_never_settles(analysis_pcm: &'static [f32]) {
+    let (completion, progress) = spawn_sync(move || {
+        let (started, started_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let detector = Box::new(shareable(Unimock::new(
+            BeatDetectorMock
+                .next_call(matching!(_))
+                .answers_arc(Arc::new(move |_, _| {
+                    started.send(()).ok();
+                    release_rx.lock().recv().ok();
+                    Ok(raw_beat(0.5))
+                })),
+        )));
+        let builder = beat_waveform(detector, 2, 2);
+        let frames = usize::try_from(fixtures::consts::FIXTURES_SR).expect("test rate fits usize");
+        let (jobs, receiver) = mpsc::channel();
+        let cancel = CancelToken::root();
+        let (tx, mut results) = watch::channel(None);
+        let (report, reported) = kithara_platform::tokio::sync::oneshot::channel();
+        let completion = crate::AnalysisCompletion::new(reported, results.clone(), cancel.clone());
+        jobs.send(Job {
+            tx,
+            token: "trailing-track".into(),
+            reader: Box::new(FakeReader::chunked(
+                builder.pools(),
+                sine(analysis_pcm, frames),
+                1,
+            )),
+            cancel: cancel.clone(),
+            ingest: fixtures::idle_ingest(),
+            demand: AnalysisDemand::ALL,
+            revision: 0,
+            rate: fixtures::spec().sample_rate,
+            resume: None,
+            report: Some(report),
+        })
+        .expect("analysis node accepts the test job");
+        let mut node = NodeHarness::new(builder, receiver);
+
+        let _ = node.tick();
+        let _ = node.tick();
+        started_rx
+            .recv_timeout(Instant::now() + Duration::from_secs(2))
+            .expect("EOF starts the short trailing window");
+        assert_eq!(node.tick(), TickResult::Backpressured);
+        let progress = results
+            .borrow_and_update()
+            .clone()
+            .expect("what the pass read is published when the reading ends");
+        assert!(
+            progress.analysis().is_complete(),
+            "the end of reading publishes the whole coverage: {:?}",
+            progress.analysis().missing()
+        );
+        assert!(
+            !progress.analysis().is_settled() && progress.is_resumable(),
+            "a pass still detecting is not settled: a restart resumes the detection"
+        );
+        assert!(
+            matches!(results.has_changed(), Ok(false)),
+            "the final sender remains alive while detection runs"
+        );
+
+        cancel.cancel();
+        release.send(()).expect("release trailing detection");
+        drive_until(&mut node, || results.has_changed().is_err());
+        let progress = results
+            .borrow_and_update()
+            .clone()
+            .expect("the final publication");
+        assert!(
+            !progress.analysis().is_settled(),
+            "cancellation during trailing detection never settles the pass"
+        );
+        assert!(progress.is_resumable(), "the cancelled pass can resume");
+        (completion, progress)
     })
-    .expect("analysis node accepts the test job");
-    let mut node = NodeHarness::new(builder, receiver);
-
-    let _ = node.tick();
-    let _ = node.tick();
-    started_rx
-        .recv_timeout(Instant::now() + Duration::from_secs(2))
-        .expect("EOF starts the short trailing window");
-    assert_eq!(node.tick(), TickResult::Backpressured);
-    let progress = results
-        .borrow_and_update()
-        .clone()
-        .expect("what the pass read is published when the reading ends");
-    assert!(
-        progress.analysis().is_complete(),
-        "the end of reading publishes the whole coverage: {:?}",
-        progress.analysis().missing()
-    );
-    assert!(
-        !progress.analysis().is_settled() && progress.is_resumable(),
-        "a pass still detecting is not settled: a restart resumes the detection"
-    );
-    assert!(
-        matches!(results.has_changed(), Ok(false)),
-        "the final sender remains alive while detection runs"
-    );
-
-    cancel.cancel();
-    release.send(()).expect("release trailing detection");
-    drive_until(&mut node, || results.has_changed().is_err());
-    let progress = results
-        .borrow_and_update()
-        .clone()
-        .expect("the final publication");
-    assert!(
-        !progress.analysis().is_settled(),
-        "cancellation during trailing detection never settles the pass"
-    );
-    assert!(progress.is_resumable(), "the cancelled pass can resume");
-    let outcome = kithara_platform::tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("test runtime")
-        .block_on(completion.outcome());
+    .await
+    .expect("native trailing cancellation scenario");
+    let outcome = completion.outcome().await;
     let crate::AnalysisOutcome::Cancelled { last: Some(last) } = outcome else {
         panic!("trailing cancellation reports the resumable publication");
     };
