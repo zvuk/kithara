@@ -249,7 +249,9 @@ where
         let (track, load) = if let Some(mut parked) = taken {
             let result = (|| {
                 if let Some(to) = self.held_position.and_then(SeekPosition::held) {
-                    parked.track.apply(TrackCommand::Seek { to }, out)?;
+                    if !Self::holds_position(&parked.track, to) {
+                        parked.track.apply(TrackCommand::Seek { to }, out)?;
+                    }
                     self.held_position = None;
                 }
                 parked.track.apply(

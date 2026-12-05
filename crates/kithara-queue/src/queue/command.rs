@@ -681,6 +681,12 @@ where
             return Ok(None);
         };
         let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+        if !matches!(self.held_position, Some(SeekPosition::Pending { .. }))
+            && Self::holds_position(&active.track, to)
+        {
+            self.held_position = None;
+            return Ok(None);
+        }
         if matches!(active.load, Some(LoadState::Opening(_))) {
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
@@ -695,6 +701,16 @@ where
             segment: None,
         });
         Ok(sent.map(SeekBatch::seq))
+    }
+
+    pub(super) fn holds_position(track: &F::Track, to: Position) -> bool {
+        let snapshot = track.snapshot();
+        let snapshot = snapshot.as_ref();
+        snapshot.position == to
+            && matches!(
+                snapshot.status,
+                PlayingStatus::Loading | PlayingStatus::Loaded | PlayingStatus::Paused { .. }
+            )
     }
 }
 
