@@ -22,12 +22,14 @@ pub fn inflate(bytes: &[u8], decoded_len: usize, ceiling: usize) -> Result<Vec<u
     if decoded_len > ceiling {
         return Err(BlobError::TooLarge);
     }
-    let limit = u64::try_from(decoded_len).map_err(|_| BlobError::TooLarge)?;
+    let limit = decoded_len.checked_add(1).ok_or(BlobError::TooLarge)?;
+    let limit = u64::try_from(limit).map_err(|_| BlobError::TooLarge)?;
+    let initial_cap = decoded_len.min(bytes.len().saturating_mul(4).max(crate::MAX_PREALLOC));
     let mut decoder = DeflateDecoder::new(bytes);
-    let mut decoded = Vec::with_capacity(decoded_len);
+    let mut decoded = Vec::with_capacity(initial_cap);
     decoder
         .by_ref()
-        .take(limit + 1)
+        .take(limit)
         .read_to_end(&mut decoded)
         .map_err(|_| BlobError::Corrupt)?;
     if decoded.len() != decoded_len || decoder.total_in() != bytes.len() as u64 {
@@ -41,6 +43,22 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    fn an_overflowing_read_limit_is_refused_before_allocation() {
+        assert!(matches!(
+            inflate(&[], usize::MAX, usize::MAX),
+            Err(BlobError::TooLarge)
+        ));
+    }
+
+    #[kithara::test]
+    fn a_tiny_corrupt_stream_cannot_supply_a_large_claim() {
+        assert!(matches!(
+            inflate(&[0xff], 16 * 1024 * 1024, 16 * 1024 * 1024),
+            Err(BlobError::Corrupt)
+        ));
+    }
 
     #[kithara::test]
     fn an_empty_incomplete_stream_is_not_a_complete_empty_body() {

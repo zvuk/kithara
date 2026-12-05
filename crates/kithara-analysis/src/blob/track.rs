@@ -310,11 +310,6 @@ mod tests {
             .build();
         let bytes = encode(&want);
         let legacy = legacy_v9(&want);
-        eprintln!(
-            "four_minute_48khz: v1={} v9={} buckets=180000",
-            bytes.len(),
-            legacy.len()
-        );
         assert!(bytes.len() * 10 < legacy.len());
         let got = decode(&bytes).unwrap();
         assert_eq!(got.waveform(), want.waveform());

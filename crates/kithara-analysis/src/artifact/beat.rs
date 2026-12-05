@@ -60,6 +60,7 @@ impl BeatArtifact {
     /// Markers arrive paired with their confidence so the two cannot be
     /// handed over misaligned: consumers never see two lists to reconcile.
     /// Confidence is canonicalized to the nearest normalized u16 value.
+    /// Non-finite confidence is zero; finite values are clamped to [0, 1].
     #[must_use]
     pub fn new(
         bpm: f64,
@@ -162,10 +163,13 @@ fn canonical_confidence(value: f32) -> f32 {
 }
 
 fn quantized_confidence(value: f32) -> u16 {
-    (value * f32::from(u16::MAX))
+    if !value.is_finite() {
+        return 0;
+    }
+    (value.clamp(0.0, 1.0) * f32::from(u16::MAX))
         .round()
         .to_u16()
-        .unwrap_or(u16::MAX)
+        .unwrap_or(0)
 }
 
 fn write_marks(w: &mut Writer<'_>, frames: &[u64], confidence: &[Option<f32>]) {
@@ -247,6 +251,21 @@ mod bytes_tests {
         let bytes = to_bytes(&artifact);
         let back = BeatArtifact::try_from(bytes.as_slice()).expect("valid blob round-trips");
         assert_eq!(back, artifact);
+    }
+
+    #[kithara::test]
+    fn invalid_confidences_are_uncertain_and_finite_values_are_clamped() {
+        for (value, expected) in [
+            (-0.1, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+            (1.5, 1.0),
+        ] {
+            let artifact = BeatArtifact::new(120.0, vec![(0, Some(value))], vec![(0, Some(value))]);
+            assert_eq!(artifact.beat_confidence()[0], Some(expected));
+            assert_eq!(artifact.downbeat_confidence()[0], Some(expected));
+        }
     }
 
     #[kithara::test]

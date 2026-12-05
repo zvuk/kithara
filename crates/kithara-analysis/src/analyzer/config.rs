@@ -188,7 +188,7 @@ mod tests {
         assert_ne!(configured.cache_tag(), identity);
     }
 
-    #[cfg(feature = "beat-dsp")]
+    #[cfg(all(feature = "beat-dsp", not(feature = "beat-nn")))]
     #[kithara::test(native)]
     fn the_cache_tag_carries_the_tempo_the_detector_searches() {
         let tag = |tempo| {

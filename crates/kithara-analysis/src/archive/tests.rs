@@ -380,11 +380,23 @@ fn update_rejects_stale_revision() {
 
 #[kithara::test]
 fn parse_rejects_fingerprint_axis_extent_and_chunk_drift() {
-    const SOURCE_SAMPLE_RATE_FIELD: usize = 16;
-    const EXTENT_FIELD: usize = 24;
-    const CHUNK_FRAMES_FIELD: usize = 32;
+    const SOURCE_SAMPLE_RATE_FIELD: usize = 20;
+    const EXTENT_FIELD: usize = 28;
+    const CHUNK_FRAMES_FIELD: usize = 36;
 
     let bytes = create_bytes(analysis(1, &[(0, 16)], false));
+    assert_eq!(
+        &bytes[SOURCE_SAMPLE_RATE_FIELD..SOURCE_SAMPLE_RATE_FIELD + 4],
+        &48_000_u32.to_le_bytes()
+    );
+    assert_eq!(
+        &bytes[EXTENT_FIELD..EXTENT_FIELD + 8],
+        &consts::ARCHIVE_EXTENT.to_le_bytes()
+    );
+    assert_eq!(
+        &bytes[CHUNK_FRAMES_FIELD..CHUNK_FRAMES_FIELD + 8],
+        &consts::ARCHIVE_CHUNK_FRAMES.to_le_bytes()
+    );
     let other_fingerprint = AnalysisFingerprint::builder()
         .beat("beat:other")
         .waveform("wave:other")
