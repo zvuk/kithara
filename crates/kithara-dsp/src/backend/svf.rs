@@ -6,7 +6,15 @@ use std::{
 use fearless_simd::{f64x2, prelude::*};
 use num_traits::ToPrimitive;
 
-use crate::{consts::SILENT_PEAK, filter::Response};
+use crate::{
+    backend::route::{route, table},
+    consts::SILENT_PEAK,
+    filter::Response,
+};
+
+pub(crate) fn svf_gains(cutoffs: &[f64], rate: f64, gains: &mut [f64]) {
+    route!(table::svf_gains => (cutoffs, rate, gains));
+}
 
 #[inline(always)]
 pub(super) fn step<S: Simd>(
@@ -96,8 +104,7 @@ pub(super) fn step_scalar(
 /// Scalar-`f64` channel-pair step, bit-exact with [`step_pair`]. This is the
 /// form the route selects on Apple Silicon.
 #[inline(always)]
-pub(crate) fn step_pair_scalar<S: Simd>(
-    simd: S,
+pub(crate) fn step_pair_scalar(
     samples: &mut [Option<&mut f32>],
     state1: &mut [f64],
     state2: &mut [f64],
@@ -105,7 +112,6 @@ pub(crate) fn step_pair_scalar<S: Simd>(
     damping: f64,
     response: Response,
 ) -> bool {
-    let _ = simd;
     let mut quiet = true;
     for (sample, (s1, s2)) in samples
         .iter_mut()
@@ -159,7 +165,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::backend::{platform, portable};
+    use crate::backend::{portable, route::table};
 
     fn cutoff_angles<S: Simd>(simd: S, cutoffs: &[f64], rate: f64, angles: &mut [f64]) -> usize {
         super::cutoff_angles(simd, cutoffs, rate, angles).len()
@@ -181,7 +187,7 @@ mod tests {
                 for (actual, cutoff) in output.iter().zip(&cutoffs) {
                     assert_eq!(actual.to_bits(), (PI * cutoff / 48_000.0).to_bits());
                 }
-                dispatch!(level, simd => portable::svf_gains(simd, &cutoffs, 48_000.0, &mut output));
+                dispatch!(level, simd => portable::svf_gains_kernel(simd, &cutoffs, 48_000.0, &mut output));
                 for (actual, cutoff) in output.iter().zip(&cutoffs) {
                     assert_eq!(actual.to_bits(), (PI * cutoff / 48_000.0).tan().to_bits());
                 }
@@ -209,17 +215,22 @@ mod tests {
                     .expect("positive float bits"),
             ),
         ];
-        let mut gains = [-7.0; 8];
-        dispatch!(Level::new(), simd => platform::svf_gains(simd, &cutoffs, 48_000.0, &mut gains));
-        for (actual, cutoff) in gains.iter().zip(cutoffs) {
-            let expected = (PI * cutoff / 48_000.0).tan();
-            if expected.abs() < f64::MIN_POSITIVE {
-                assert_eq!(actual.to_bits(), expected.to_bits());
-            } else {
-                assert!((actual - expected).abs() <= 8.0 * f64::EPSILON * expected.abs());
+        for (name, svf_gains) in table::svf_gains::routes() {
+            let mut gains = [-7.0; 8];
+            svf_gains(&cutoffs, 48_000.0, &mut gains);
+            for (actual, cutoff) in gains.iter().zip(cutoffs) {
+                let expected = (PI * cutoff / 48_000.0).tan();
+                if expected.abs() < f64::MIN_POSITIVE {
+                    assert_eq!(actual.to_bits(), expected.to_bits(), "{name}");
+                } else {
+                    assert!(
+                        (actual - expected).abs() <= 8.0 * f64::EPSILON * expected.abs(),
+                        "{name}"
+                    );
+                }
             }
+            assert_eq!(gains[7], -7.0, "{name}");
         }
-        assert_eq!(gains[7], -7.0);
     }
 
     #[kithara::test]
@@ -253,7 +264,6 @@ mod tests {
                         response,
                     );
                     scalar_quiet = step_pair_scalar(
-                        simd,
                         &mut scalar_samples,
                         &mut scalar_state1,
                         &mut scalar_state2,

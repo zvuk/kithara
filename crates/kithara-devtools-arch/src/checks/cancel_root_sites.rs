@@ -3,12 +3,11 @@ use std::{collections::BTreeSet, fs};
 use anyhow::Result;
 use kithara_devtools_context::common::scope::package_for_path;
 use kithara_devtools_ratchet::{
-    exclude::item_attrs,
+    exclude::{attrs_are_test_only, attrs_have_test_marker, cfg_test_byte_ranges},
     violation::Violation,
     walker::{relative_to, workspace_rs_files_scoped},
 };
-use quote::ToTokens;
-use syn::{Attribute, Item, Meta, meta::ParseNestedMeta, parse_file};
+use syn::Attribute;
 
 use super::{Check, Context};
 
@@ -139,30 +138,29 @@ pub(super) fn scan_source(content: &str, patterns: &[String]) -> Vec<(usize, Str
     {
         return Vec::new();
     }
-    let Ok(file) = parse_file(content) else {
+    let Some(test_ranges) = cfg_test_byte_ranges(content) else {
         return Vec::new();
     };
 
-    let mut test_ranges: Vec<(usize, usize)> = Vec::new();
-    collect_test_ranges(&file.items, &mut test_ranges);
-
     let mut hits = Vec::new();
-    for (idx, line) in content.lines().enumerate() {
+    let mut offset = 0;
+    for (idx, raw_line) in content.split_inclusive('\n').enumerate() {
+        let line_start = offset;
+        offset += raw_line.len();
+        let line = raw_line.trim_end_matches(['\r', '\n']);
         let code = strip_line_comment(line);
-        let Some(pattern) = patterns
-            .iter()
-            .find(|pattern| code.contains(pattern.as_str()))
-        else {
+        let Some(pattern) = patterns.iter().find(|pattern| {
+            code.match_indices(pattern.as_str()).any(|(pos, _)| {
+                let start = line_start + pos;
+                let end = start + pattern.len();
+                !test_ranges
+                    .iter()
+                    .any(|range| range.start <= start && end <= range.end)
+            })
+        }) else {
             continue;
         };
-        let line_num = idx + 1;
-        if test_ranges
-            .iter()
-            .any(|&(s, e)| line_num >= s && line_num <= e)
-        {
-            continue;
-        }
-        hits.push((line_num, pattern.clone()));
+        hits.push((idx + 1, pattern.clone()));
     }
     hits
 }
@@ -171,113 +169,14 @@ fn is_test_or_bench_path(rel_str: &str) -> bool {
     rel_str.starts_with("tests/") || rel_str.contains("/tests/") || rel_str.contains("/benches/")
 }
 
-fn collect_test_ranges(items: &[Item], out: &mut Vec<(usize, usize)>) {
-    for item in items {
-        let attrs = item_attrs(item);
-        let cfg_test = attrs_indicate_test(attrs);
-
-        if cfg_test && let Some(range) = item_line_range(item) {
-            out.push(range);
-        }
-        if let Item::Mod(m) = item
-            && let Some((_, inner)) = &m.content
-        {
-            collect_test_ranges(inner, out);
-        }
-    }
-}
-
 pub(super) fn attrs_indicate_test(attrs: &[Attribute]) -> bool {
-    for attr in attrs {
-        if attr.path().is_ident("cfg") {
-            let mut found = false;
-            let _ = attr.parse_nested_meta(|meta| {
-                if meta_contains_test(&meta) {
-                    found = true;
-                }
-                Ok(())
-            });
-            if found {
-                return true;
-            }
-            let s = quote_str(&attr.meta);
-            if attr_token_contains_test(&s) {
-                return true;
-            }
-        } else if attr.path().is_ident("test") || matches_path(&attr.meta, &["kithara", "test"]) {
-            return true;
-        }
-    }
-    false
-}
-
-fn meta_contains_test(meta: &ParseNestedMeta<'_>) -> bool {
-    if meta.path.is_ident("test") {
-        return true;
-    }
-    let mut nested_hit = false;
-    let _ = meta.parse_nested_meta(|inner| {
-        if meta_contains_test(&inner) {
-            nested_hit = true;
-        }
-        Ok(())
-    });
-    nested_hit
-}
-
-fn quote_str(meta: &Meta) -> String {
-    ToTokens::to_token_stream(meta).to_string()
-}
-
-fn attr_token_contains_test(s: &str) -> bool {
-    s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|tok| tok == "test")
-}
-
-fn matches_path(meta: &Meta, segments: &[&str]) -> bool {
-    let path = meta.path();
-    if path.segments.len() != segments.len() {
-        return false;
-    }
-    path.segments
-        .iter()
-        .zip(segments.iter())
-        .all(|(seg, expected)| seg.ident == *expected)
-}
-
-fn item_line_range(item: &Item) -> Option<(usize, usize)> {
-    let start_span = match item {
-        Item::Mod(i) => i.mod_token.span,
-        Item::Fn(i) => i.sig.fn_token.span,
-        Item::Impl(i) => i.impl_token.span,
-        Item::Const(i) => i.const_token.span,
-        Item::Static(i) => i.static_token.span,
-        _ => return None,
-    };
-    let start_line = start_span.start().line;
-    let end_line = item_end_line(item).unwrap_or(start_line);
-    Some((start_line, end_line))
-}
-
-fn item_end_line(item: &Item) -> Option<usize> {
-    let line = match item {
-        Item::Mod(i) => i.content.as_ref().map_or_else(
-            || i.mod_token.span.end().line,
-            |(b, _)| b.span.close().end().line,
-        ),
-        Item::Fn(i) => i.block.brace_token.span.close().end().line,
-        Item::Impl(i) => i.brace_token.span.close().end().line,
-        Item::Const(i) => i.semi_token.span.end().line,
-        Item::Static(i) => i.semi_token.span.end().line,
-        _ => return None,
-    };
-    Some(line)
+    attrs_are_test_only(attrs) || attrs_have_test_marker(attrs)
 }
 
 /// Strip the trailing `//` line comment so the pattern match only inspects code.
 /// Keeps the part before the first `//` that is not inside a string literal
 /// (best-effort: counts unescaped double-quotes).
-fn strip_line_comment(line: &str) -> &str {
+pub(super) fn strip_line_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_string = false;
     let mut prev_backslash = false;
@@ -428,5 +327,25 @@ mod tests {
         );
 
         assert_eq!(hits, vec![(1, "Shutdown::forever".to_owned())]);
+    }
+
+    #[test]
+    fn flags_cfg_not_test_and_any_test_in_production() {
+        let src = concat!(
+            "#[cfg(not(test))]\n",
+            "fn prod_only() { let _ = CancelToken::root(); }\n",
+            "#[cfg(any(test, feature = \"x\"))]\n",
+            "fn feature_or_test() { let _ = CancelToken::never(); }\n",
+            "#[cfg(all(test, unix))]\n",
+            "fn test_only() { let _ = CancelToken::root(); }\n",
+        );
+        let hits = scan_source(src, &patterns());
+        assert_eq!(
+            hits,
+            vec![
+                (2, "CancelToken::root".to_owned()),
+                (4, "CancelToken::never".to_owned()),
+            ]
+        );
     }
 }

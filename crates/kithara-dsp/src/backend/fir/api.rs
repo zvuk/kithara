@@ -1,4 +1,4 @@
-use fearless_simd::{Level, dispatch};
+use crate::backend::route::{route, table};
 
 /// Ordered polyphase reconstruction from separate preprocessed current/history and raw future.
 /// `HISTORY - 1` taps precede each interval's base; no samples are sanitized.
@@ -39,8 +39,7 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
     /// Complete channel tails/history and non-finite samples participate in the bound.
     /// Call once per external block, never at internal processing boundaries.
     pub fn begin_block(&mut self, channels: &[&mut [f32]], threshold: f32) -> bool {
-        dispatch!(Level::new(), simd => self.begin_block_kernel(simd, channels, threshold));
-        self.reconstruct
+        route!(table::fir_begin_block => (self, channels, threshold))
     }
 
     /// Write common-prefix sample/adjacent-interval peaks; invalid channels return zero.
@@ -55,9 +54,32 @@ impl<const TAPS: usize, const PHASES: usize, const CHANNELS: usize, const HISTOR
         peaks: &mut [f32],
     ) -> usize {
         if self.reconstruct {
-            return dispatch!(Level::new(), simd => self.process_kernel(simd, channel, raw, current, peaks));
+            Self::process_overloaded(self, channel, raw, current, peaks)
+        } else {
+            Self::process_quiet(self, channel, raw, current, peaks)
         }
-        dispatch!(Level::new(), simd => self.magnitude_kernel(simd, channel, raw, current, peaks))
+    }
+
+    #[inline(always)]
+    pub(in crate::backend) fn process_overloaded(
+        &mut self,
+        channel: usize,
+        raw: &[f32],
+        current: &[f32],
+        peaks: &mut [f32],
+    ) -> usize {
+        route!(table::fir_process => (self, channel, raw, current, peaks))
+    }
+
+    #[inline(always)]
+    pub(in crate::backend) fn process_quiet(
+        &mut self,
+        channel: usize,
+        raw: &[f32],
+        current: &[f32],
+        peaks: &mut [f32],
+    ) -> usize {
+        route!(table::fir_magnitude => (self, channel, raw, current, peaks))
     }
 
     /// Forget all input and interval state, preserving the coefficients.

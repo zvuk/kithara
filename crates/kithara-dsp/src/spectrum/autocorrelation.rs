@@ -3,7 +3,7 @@ use std::{iter, num::NonZeroUsize};
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 use num_traits::ToPrimitive;
 
-use crate::backend::platform;
+use crate::backend::route::{route, table};
 
 /// The autocorrelation of a frame over lags `0..N`, each lag divided by
 /// its number of products `N − lag`: the unbiased estimate.
@@ -44,7 +44,7 @@ impl Autocorrelation {
         let Some(kernel) = self.padded.get(..len) else {
             return 0;
         };
-        let lags = platform::correlate(&self.padded, kernel, output);
+        let lags = route!(table::correlate => (&self.padded, kernel, output));
         for (lag, value) in output.iter_mut().take(lags).enumerate() {
             *value /= len.saturating_sub(lag).to_f32().unwrap_or(f32::NAN);
         }
