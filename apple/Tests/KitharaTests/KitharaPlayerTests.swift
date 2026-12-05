@@ -8,6 +8,96 @@ import Testing
 struct KitharaPlayerTests {
     final class LegacyItem {}
 
+    @Test("Overlapping refused insertions preserve committed representations", arguments: [false, true], [false, true])
+    func overlappingRefusedInsertions(hasCommitted: Bool, firstFailsFirst: Bool) {
+        let item = KitharaPlayerItem(url: "https://example.invalid/registry.mp3")
+        let original = LegacyItem()
+        var registry = ItemRegistry()
+        if hasCommitted {
+            let version = registry.beginInsertion(item, representation: original)
+            withExtendedLifetime(registry.finishInsertion(version, accepted: true)) {}
+            _ = registry.finishMutation()
+        }
+
+        weak var firstRepresentation: LegacyItem?
+        weak var secondRepresentation: LegacyItem?
+        let first = {
+            let representation = LegacyItem()
+            firstRepresentation = representation
+            return registry.beginInsertion(item, representation: representation)
+        }()
+        let second = {
+            let representation = LegacyItem()
+            secondRepresentation = representation
+            return registry.beginInsertion(item, representation: representation)
+        }()
+        for version in firstFailsFirst ? [first, second] : [second, first] {
+            withExtendedLifetime(registry.finishInsertion(version, accepted: false)) {}
+            _ = registry.finishMutation()
+        }
+
+        let expectedItem: KitharaPlayerItem? = hasCommitted ? item : nil
+        let expectedRepresentation: LegacyItem? = hasCommitted ? original : nil
+        #expect(registry[item.ffiTrackId]?.item === expectedItem)
+        #expect((registry[item.ffiTrackId]?.representation as? LegacyItem) === expectedRepresentation)
+        #expect(firstRepresentation == nil, "the first refused stage is not retained")
+        #expect(secondRepresentation == nil, "the second refused stage is not retained")
+    }
+
+    @Test("Accepted representation survives another pending refusal", arguments: [false, true])
+    func acceptedRepresentationSurvivesRefusal(acceptsFirst: Bool) {
+        let item = KitharaPlayerItem(url: "https://example.invalid/registry.mp3")
+        let accepted = LegacyItem()
+        let refused = LegacyItem()
+        var registry = ItemRegistry()
+        let first = registry.beginInsertion(item, representation: accepted)
+        let second = registry.beginInsertion(item, representation: refused)
+        #expect(registry[item.ffiTrackId]?.representation === refused)
+
+        func finish(_ version: UInt64, accepted: Bool) {
+            withExtendedLifetime(registry.finishInsertion(version, accepted: accepted)) {}
+            _ = registry.finishMutation()
+        }
+        if acceptsFirst {
+            finish(first, accepted: true)
+            #expect(registry[item.ffiTrackId]?.representation === accepted)
+            finish(second, accepted: false)
+        } else {
+            finish(second, accepted: false)
+            finish(first, accepted: true)
+        }
+        #expect(registry[item.ffiTrackId]?.representation === accepted)
+        #expect(registry.entries.count == 1)
+    }
+
+    @Test("A nil representation inherits only committed state", arguments: [false, true])
+    func nilRepresentationNeverInheritsARefusedStage(hasCommitted: Bool) {
+        let item = KitharaPlayerItem(url: "https://example.invalid/registry.mp3")
+        let original = LegacyItem()
+        var registry = ItemRegistry()
+        if hasCommitted {
+            let version = registry.beginInsertion(item, representation: original)
+            withExtendedLifetime(registry.finishInsertion(version, accepted: true)) {}
+            _ = registry.finishMutation()
+        }
+        weak var failedRepresentation: LegacyItem?
+        let refused = {
+            let representation = LegacyItem()
+            failedRepresentation = representation
+            return registry.beginInsertion(item, representation: representation)
+        }()
+        let accepted = registry.beginInsertion(item, representation: nil)
+        withExtendedLifetime(registry.finishInsertion(refused, accepted: false)) {}
+        _ = registry.finishMutation()
+        withExtendedLifetime(registry.finishInsertion(accepted, accepted: true)) {}
+        _ = registry.finishMutation()
+
+        let expectedRepresentation: LegacyItem? = hasCommitted ? original : nil
+        #expect(registry[item.ffiTrackId]?.item === item)
+        #expect((registry[item.ffiTrackId]?.representation as? LegacyItem) === expectedRepresentation)
+        #expect(failedRepresentation == nil)
+    }
+
     init() throws {
         try setHostOutput(.null)
     }
