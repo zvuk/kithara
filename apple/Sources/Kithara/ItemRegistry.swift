@@ -32,6 +32,17 @@ struct ItemRegistry {
             .max { $0.version < $1.version }
     }
 
+    mutating func currentEntry(native current: KitharaFFI.TrackId?, queued ids: [KitharaFFI.TrackId]) -> Entry? {
+        if let current { selection = .native; return committed[current] }
+        if ids.isEmpty { selection = .initial(nil); return nil }
+        guard case .initial(let initial) = selection else { return nil }
+        let id = initial.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
+        selection = .initial(id)
+        return id.flatMap { committed[$0] }
+    }
+
+    func committedEntry(for id: KitharaFFI.TrackId) -> Entry? { committed[id] }
+
     mutating func beginMutation() -> UInt64 {
         pending += 1
         revision += 1

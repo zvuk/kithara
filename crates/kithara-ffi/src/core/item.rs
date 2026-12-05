@@ -461,22 +461,28 @@ impl AudioPlayerItem {
         }
     }
 
-    /// Subscribes before admission can emit events and commits wiring only on success.
+    /// Orders subscription, admission, and wiring per item; retires wiring outside the guard.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn admit_bridge(
         &self,
         bus: EventBus,
         admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
     ) -> Result<(), crate::types::FfiError> {
+        let mut active = self.event_bridge.lock();
         let bridge = ItemEventBridge::spawn(
             bus.subscribe(),
             ItemTracker::new(self.observer(), Arc::clone(&self.state)),
             CancelToken::never(),
         );
-        admit()?;
-        *self.bus.lock() = Some(bus);
-        *self.event_bridge.lock() = Some(bridge);
-        Ok(())
+        let result = admit();
+        let retired = if result.is_ok() {
+            (self.bus.lock().replace(bus), active.replace(bridge))
+        } else {
+            (Some(bus), Some(bridge))
+        };
+        drop(active);
+        drop(retired);
+        result
     }
 
     /// Wasm has no long-lived per-item bus bridge — the worker owns the
@@ -509,7 +515,33 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     use std::collections::HashMap;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara::{
+        assets::{AssetStore, StorageBackend},
+        events::EventBus,
+        host::HostConfig,
+        platform::{
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        },
+        play::{PlayWorkerConfig, ResourcePrep, ResourceSrc},
+        queue::QueueConfig,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara_audio::AudioEvent;
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara_config::Configure;
+    #[cfg(not(target_arch = "wasm32"))]
+    use kithara_test_utils::wait_until_blocking;
+
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use crate::{
+        core::event_set::ItemBusEvent,
+        native::pools::{self as native_pools, FfiQueue},
+        pools::{FfiResourceConfig, FfiTrackSource, FfiWorker},
+    };
 
     fn item_for(url: &str) -> Arc<AudioPlayerItem> {
         AudioPlayerItem::new(FfiItemConfig::for_test(url))
@@ -539,6 +571,106 @@ mod tests {
         fn on_event(&self, event: FfiItemEvent) {
             self.0.lock().push(event);
         }
+    }
+
+    #[kithara::test(native)]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2))]
+    fn remove_reinsert_keeps_the_current_resource_bridge() {
+        let pools = crate::pools::build().expect("pools");
+        let store = AssetStore::builder(pools.clone())
+            .backend(StorageBackend::Memory)
+            .build();
+        let worker = FfiWorker::new(
+            PlayWorkerConfig::builder(pools.clone())
+                .runtime(Some(crate::FFI_RUNTIME.clone()))
+                .build(),
+        );
+        let mut host = native_pools::host(HostConfig::offline(pools).build()).expect("Host");
+        let queue = FfiQueue::new(
+            QueueConfig::with_factory(native_pools::factory(host.settings()))
+                .prep(ResourcePrep::builder().worker(worker).build())
+                .runtime(crate::FFI_RUNTIME.clone())
+                .build(),
+        );
+        let owner = host.insert(queue).expect("queue");
+        let control = owner.control().clone();
+        let path = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_4096()
+            .path()
+            .expect("WAV");
+        let item = item_for(&path.to_string_lossy());
+        let observer = Arc::new(RecordingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+        let first_bus = EventBus::new(64);
+        let current_bus = EventBus::new(64);
+        let source = |bus: &EventBus| {
+            FfiTrackSource::Config(Box::new(
+                FfiResourceConfig::for_src(ResourceSrc::Path(path.clone()))
+                    .store(store.clone())
+                    .events(bus.clone())
+                    .build(),
+            ))
+        };
+        let (admitted, admission) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel();
+        let first_item = Arc::clone(&item);
+        let first_control = control.clone();
+        let first_source = source(&first_bus);
+        let first = thread::spawn(move || {
+            first_item.admit_bridge(first_bus, || {
+                first_control
+                    .append_with_id(first_item.track_id(), first_source)
+                    .expect("first admission");
+                admitted.send(()).expect("admitted gate");
+                resumed.recv().expect("resume gate");
+                Ok(())
+            })
+        });
+        hang_park!(|budget| admission
+            .recv_timeout(Instant::now() + budget)
+            .expect("admission"));
+        let removed = control.remove(item.track_id());
+        let wiring_is_ordered = item.event_bridge.try_lock().is_err();
+        let (started, reinsert) = mpsc::channel();
+        let next_item = Arc::clone(&item);
+        let next_source = source(&current_bus);
+        let next_bus = current_bus.clone();
+        let next = thread::spawn(move || {
+            started.send(()).expect("reinsert gate");
+            next_item.admit_bridge(next_bus, || {
+                control
+                    .append_with_id(next_item.track_id(), next_source)
+                    .expect("reinsert admission");
+                Ok(())
+            })
+        });
+        hang_park!(|budget| reinsert
+            .recv_timeout(Instant::now() + budget)
+            .expect("reinsert started"));
+        resume.send(()).expect("resume admission");
+        first.join().expect("first thread").expect("first wiring");
+        next.join()
+            .expect("reinsert thread")
+            .expect("current wiring");
+        removed.expect("remove while the first admission is awaiting wiring");
+        assert!(
+            wiring_is_ordered,
+            "the bridge slot must cover the complete admission transaction"
+        );
+        current_bus.publish(ItemBusEvent::Audio(AudioEvent::PlaybackProgress {
+            position_ms: 0,
+            total_ms: Some(43_000),
+            buffered_ms: None,
+        }));
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "current resource events", || {
+                observer
+                    .0
+                    .lock()
+                    .iter()
+                    .any(|event| matches!(event, FfiItemEvent::DurationChanged { seconds: 43.0 }))
+            })
+            .expect("the reinserted resource keeps its bridge");
+        });
     }
 
     #[kithara::test]

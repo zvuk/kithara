@@ -30,7 +30,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     private let _inner: AudioPlayer
     private let _eventSubject = PassthroughSubject<FfiPlayerEvent, Never>()
     private let _commandErrorSubject = PassthroughSubject<KitharaPlayerError, Never>()
-    private let _currentItemSubject = CurrentValueSubject<KitharaPlayerItem?, Never>(nil)
+    private let _currentItemPublication = CurrentItemPublication()
     private var _eventCancellable: AnyCancellable?
 #if canImport(AVFoundation) && (os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst))
     private var _audioSessionCancellables = Set<AnyCancellable>()
@@ -150,7 +150,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// starts, then follows Rust-side playback-current changes. Combine
     /// equivalent of an Rx `rxCurrentAudioItem` bridge.
     public var currentItem: AnyPublisher<KitharaPlayerItem?, Never> {
-        _currentItemSubject.eraseToAnyPublisher()
+        _currentItemPublication.items
     }
 
     /// Current playback rate publisher. `0.0` while paused, otherwise
@@ -240,16 +240,13 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// Current queue item visible to iOS-style clients, or `nil` when
     /// the queue is empty.
     public var currentAudioItem: KitharaPlayerItem? {
+        currentItemSnapshot()?.item
+    }
+
+    private func currentItemSnapshot() -> ItemRegistry.Entry? {
         let current = _inner.currentItem()?.queueId()
         let ids = current == nil ? _inner.items().map { $0.queueId() } : []
-        return _knownItems.withLock { state in
-            if let current { state.selection = .native; return state[current]?.item }
-            if ids.isEmpty { state.selection = .initial(nil); return nil }
-            guard case .initial(let initial) = state.selection else { return nil }
-            let id = initial.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
-            state.selection = .initial(id)
-            return id.flatMap { state[$0]?.item }
-        }
+        return _knownItems.withLock { $0.currentEntry(native: current, queued: ids) }
     }
 
     // MARK: - Ducking
@@ -623,10 +620,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     private func publishCurrentItem() {
         _currentItemDelivery.async { [weak self] in
             guard let self else { return }
-            let item = self.currentAudioItem
-            if self._currentItemSubject.value?.ffiTrackId != item?.ffiTrackId {
-                self._currentItemSubject.send(item)
-            }
+            self._currentItemPublication.publish(self.currentItemSnapshot())
         }
     }
 
@@ -647,7 +641,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// Current item represented as a caller-owned wrapper type, when the item
     /// was inserted through ``insert(_:representing:after:)``.
     public func currentItemRepresentation<T: AnyObject>(as type: T.Type = T.self) -> T? {
-        currentAudioItem.flatMap { item in _knownItems.withLock { $0[item.ffiTrackId]?.representation as? T } }
+        currentItemSnapshot()?.representation as? T
     }
 
     /// Current item representation publisher. Emits the caller-owned wrapper
@@ -655,19 +649,15 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     public func currentItemRepresentationPublisher<T: AnyObject>(
         as type: T.Type = T.self
     ) -> AnyPublisher<T?, Never> {
-        _currentItemSubject
-            .map { [weak self] item -> T? in
-                guard let self, let item else { return nil }
-                return self._knownItems.withLock { $0[item.ffiTrackId]?.representation as? T }
-            }
-            .eraseToAnyPublisher()
+        _currentItemPublication.representations(as: type)
     }
 
     /// Queue represented as caller-owned wrapper objects, preserving Rust queue
     /// order.
     public func itemRepresentations<T: AnyObject>(as type: T.Type = T.self) -> [T] {
         let ids = _inner.items().map { $0.queueId() }
-        return _knownItems.withLock { state in ids.compactMap { state[$0]?.representation as? T } }
+        let representations = _knownItems.withLock { state in ids.compactMap { state.committedEntry(for: $0)?.representation } }
+        return representations.compactMap { $0 as? T }
     }
 
     /// Insert an item into the queue.
@@ -766,7 +756,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     ///
     /// - Parameters:
     ///   - index: Queue index (0-based).
-    ///   - transition: How the switch plays — `.cut` for an immediate
+    ///   - transition: How the switch plays - `.cut` for an immediate
     ///     cut (AVQueuePlayer user-initiated-selection idiom — default),
     ///     `.crossfade` to use the player's configured duration.
     /// - Throws: ``KitharaError`` if the index is out of range or the item

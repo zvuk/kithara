@@ -275,7 +275,7 @@ public enum PlayerEvent: Sendable, Equatable {
 /// Transition style for a track switch.
 ///
 /// Mirrors Apple namespace-struct conventions (e.g. `UIBlurEffect.Style`):
-/// - ``cut`` — immediate cut. Matches AVQueuePlayer's user-initiated
+/// - ``cut`` - immediate cut. Matches AVQueuePlayer's user-initiated
 ///   selection idiom (tap an item in a list).
 /// - ``crossfade`` — use the player's configured crossfade duration.
 ///   Typical for Next/Prev buttons and auto-advance at track end.
