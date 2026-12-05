@@ -238,63 +238,46 @@ fn pending_input(error: &io::Error) -> Option<PendingReason> {
 
 impl<R: Seek> Seek for ReadSeekAdapter<R> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        if let Some(range) = &self.range {
-            let target = match pos {
-                SeekFrom::Start(offset) => range.start.checked_add(offset),
-                SeekFrom::End(offset) => range.end.checked_add_signed(offset),
-                SeekFrom::Current(offset) => self
-                    .byte_pos
-                    .load(Ordering::Acquire)
-                    .checked_add_signed(offset),
+        let range = self.range.as_ref();
+        let origin = range.map_or(self.origin, |range| range.start);
+        let validate = |target: Option<u64>| {
+            target
+                .filter(|pos| *pos >= origin && range.is_none_or(|range| *pos <= range.end))
+                .ok_or(io::ErrorKind::InvalidInput)
+        };
+        let new_pos = match pos {
+            SeekFrom::Current(_) | SeekFrom::End(_) if range.is_none() && origin == 0 => {
+                self.inner.seek(pos)
             }
-            .filter(|target| range.contains(target) || *target == range.end)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "seek outside input range")
-            })?;
-            let physical = self.inner.seek(SeekFrom::Start(target))?;
-            if !matches!(pos, SeekFrom::Current(0)) {
-                self.read_error = None;
-            }
-            self.byte_pos.store(physical, Ordering::Release);
-            return Ok(physical - range.start);
-        }
-        let physical_seek = if self.origin == 0 && matches!(pos, SeekFrom::End(_)) {
-            pos
-        } else {
-            let target = match pos {
-                SeekFrom::Start(offset) => self.origin.checked_add(offset),
-                SeekFrom::Current(offset) => self
-                    .byte_pos
-                    .load(Ordering::Acquire)
-                    .checked_add_signed(offset),
-                SeekFrom::End(offset) => {
-                    let end = self.byte_len.load(Ordering::Acquire);
-                    if end == 0 {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "source length unknown",
-                        ));
-                    }
-                    end.checked_add_signed(offset)
+            SeekFrom::Current(offset) => {
+                let current = self.inner.stream_position()?;
+                validate(current.checked_add_signed(offset))?;
+                if offset == 0 {
+                    Ok(current)
+                } else {
+                    self.inner.seek(pos)
                 }
             }
-            .filter(|target| *target >= self.origin)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "seek outside source origin")
-            })?;
-            match pos {
-                SeekFrom::Current(_) => pos,
-                _ => SeekFrom::Start(target),
+            SeekFrom::Start(offset) => self
+                .inner
+                .seek(SeekFrom::Start(validate(origin.checked_add(offset))?)),
+            SeekFrom::End(offset) => {
+                let end = range.map_or_else(|| self.byte_len.load(Ordering::Acquire), |r| r.end);
+                if end == 0 && range.is_none() {
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
+                self.inner
+                    .seek(SeekFrom::Start(validate(end.checked_add_signed(offset))?))
             }
-        };
-        let new_pos = self.inner.seek(physical_seek)?;
+        }?;
+        let logical = new_pos
+            .checked_sub(origin)
+            .ok_or(io::ErrorKind::InvalidInput)?;
         if !matches!(pos, SeekFrom::Current(0)) {
             self.read_error = None;
         }
         self.byte_pos.store(new_pos, Ordering::Release);
-        new_pos
-            .checked_sub(self.origin)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before source origin"))
+        Ok(logical)
     }
 }
 
@@ -323,27 +306,31 @@ mod tests {
     use super::*;
 
     #[kithara::test]
-    #[case::current(SeekFrom::Current(-1))]
-    #[case::end(SeekFrom::End(-9))]
-    fn rejected_seek_preserves_retained_origin(#[case] seek: SeekFrom) {
+    #[case::current_before_origin((8, 8, 8, SeekFrom::Current(-1), None))]
+    #[case::end_before_origin((8, 8, 8, SeekFrom::End(-9), None))]
+    #[case::advanced_backward((8, 8, 12, SeekFrom::Current(-1), Some(11)))]
+    #[case::advanced_query((8, 8, 12, SeekFrom::Current(0), Some(12)))]
+    #[case::advanced_forward((8, 8, 12, SeekFrom::Current(1), Some(13)))]
+    #[case::rewound_rejection((8, 13, 12, SeekFrom::Current(-5), None))]
+    #[case::zero_backward((0, 0, 12, SeekFrom::Current(-1), Some(11)))]
+    #[case::zero_query((0, 0, 12, SeekFrom::Current(0), Some(12)))]
+    #[case::zero_forward((0, 0, 12, SeekFrom::Current(1), Some(13)))]
+    fn relative_seeks(#[case] data: (u64, u64, u64, SeekFrom, Option<u64>)) {
+        let (origin, cached, inner, seek, expected) = data;
         let mut source = Cursor::new(vec![0; 16]);
-        source.set_position(8);
+        source.set_position(origin);
         let mut adapter = ReadSeekAdapter::new(source, None, true);
-        assert_eq!(
-            adapter.seek(seek).expect_err("pre-origin seek").kind(),
-            io::ErrorKind::InvalidInput
-        );
-        assert_eq!(adapter.inner.position(), 8);
-        assert_eq!(adapter.byte_pos_handle().load(Ordering::Acquire), 8);
-        assert_eq!(adapter.stream_position().expect("logical position"), 0);
-        for (delta, physical) in [(0, 12), (1, 13), (-1, 11)] {
-            adapter.inner.set_position(12);
-            let actual = adapter
-                .seek(SeekFrom::Current(delta))
-                .expect("relative seek");
-            assert_eq!(actual, physical - 8);
-            assert_eq!(adapter.inner.position(), physical);
-        }
+        adapter.inner.set_position(inner);
+        adapter.byte_pos.store(cached, Ordering::Release);
+        adapter.read_error = Some(io::ErrorKind::WouldBlock.into());
+        let actual = adapter.seek(seek).map_err(|error| error.kind());
+        let expected = expected.ok_or(io::ErrorKind::InvalidInput);
+        assert_eq!(actual, expected.map(|pos| pos - origin));
+        let (physical, published) = expected.map_or((inner, cached), |pos| (pos, pos));
+        assert_eq!(adapter.inner.position(), physical);
+        assert_eq!(adapter.byte_pos_handle().load(Ordering::Acquire), published);
+        let pending = expected.is_err() || matches!(seek, SeekFrom::Current(0));
+        assert_eq!(adapter.read_error.is_some(), pending);
     }
 
     struct PrefixErrorSource {
