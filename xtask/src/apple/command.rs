@@ -240,8 +240,13 @@ pub(crate) enum AppleCommand {
         #[arg(long)]
         skip_build: bool,
     },
-    /// Run all iOS integration regressions or one named test.
-    IntegrationRegressions { name: Option<String> },
+    /// Run all iOS integration regressions or one full method identifier.
+    IntegrationRegressions {
+        name: Option<String>,
+        /// Use the prepared debug framework without rebuilding Rust.
+        #[arg(long)]
+        skip_framework: bool,
+    },
     /// Build the combined Swift documentation archive.
     Doc { hosting_base: Option<String> },
     /// Build release Apple artifacts, strip/audit them, zip them, and print

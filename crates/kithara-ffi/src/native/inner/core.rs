@@ -16,9 +16,13 @@ use super::resource::ResourceFactory;
 use crate::{
     EventBridge, Router,
     config::FfiPlayerConfig,
-    native::session,
+    native::{
+        linked::PreparedQueue,
+        pools::{FfiQueue, factory},
+        session,
+    },
     observer::{FfiKeyProcessor, PlayerObserver},
-    pools::{FfiQueue, FfiQueueControl},
+    pools::FfiQueueControl,
     registry::ItemRegistry,
     types::{FfiError, FfiKeyRule},
 };
@@ -59,7 +63,8 @@ pub(crate) struct NativeInner {
     pub(super) shutdown: CancelToken,
     pub(super) queue: FfiQueueControl,
     /// The queue's seat in the process Host; taken only by `Drop`.
-    pub(super) queue_owner: Option<HostOwned<FfiQueue>>,
+    pub(super) queue_owner: Option<HostOwned<PreparedQueue>>,
+    pub(super) sync: kithara::platform::tokio::sync::watch::Receiver<crate::types::FfiSyncSnapshot>,
     pub(super) event_bridge: Mutex<Option<EventBridge>>,
     pub(super) observer: Mutex<Option<Arc<dyn PlayerObserver>>>,
 }
@@ -82,7 +87,8 @@ impl NativeInner {
         let playback_order = playback_order.try_into()?;
         let action_at_item_end = action_at_item_end.try_into()?;
         let crossfade = crossfade_settings.try_into()?;
-        let queue_owner = session::insert_with(|worker| {
+        let items = Arc::new(Mutex::new(ItemRegistry::default()));
+        let queue_owner = session::insert_with(|worker, settings| {
             let warp = player_warp();
             let track = TrackSettings::builder()
                 .controls(warp.available_controls(warp.controls()).unwrap_or_default())
@@ -92,7 +98,7 @@ impl NativeInner {
                 .warp(warp)
                 .cancel(cancel.child())
                 .build();
-            let queue_config = QueueConfig::builder()
+            let queue_config = QueueConfig::with_factory(factory(settings))
                 .mixer(
                     DeckMixerConfig::builder()
                         .eq_bands(eq_band_count as usize)
@@ -107,9 +113,10 @@ impl NativeInner {
                 .action_at_item_end(action_at_item_end)
                 .settings(QueueSettings::builder().crossfade(crossfade).build())
                 .build();
-            FfiQueue::new(queue_config)
+            PreparedQueue::new(FfiQueue::new(queue_config), Arc::clone(&items))
         })?;
-        let queue = queue_owner.control().clone();
+        let queue = queue_owner.control().queue.clone();
+        let sync = queue_owner.control().sync.clone();
         let net = default_net_options();
         let downloader = Downloader::new(
             DownloaderConfig::for_client(HttpClient::new(net, pools, cancel.child()))
@@ -121,10 +128,11 @@ impl NativeInner {
             resources,
             queue_owner: Some(queue_owner),
             queue,
+            sync,
             shutdown: cancel,
             observer: Mutex::default(),
             event_bridge: Mutex::default(),
-            items: Arc::new(Mutex::default()),
+            items,
         };
         inner.setup_network(auth_token);
         Ok(inner)
@@ -137,8 +145,9 @@ impl NativeInner {
             rx,
             Router::new(Arc::clone(&observer), Arc::clone(&self.items)),
             self.queue.clone(),
-            CancelToken::never(),
+            self.shutdown.child(),
         );
+        bridge.observe_sync(self.sync.clone(), Arc::clone(&observer));
 
         let mut eb = self.event_bridge.lock();
         let mut obs = self.observer.lock();

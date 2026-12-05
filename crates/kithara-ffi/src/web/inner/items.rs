@@ -102,7 +102,7 @@ impl WasmInner {
     }
 
     pub(crate) fn append(&self, item: &Arc<AudioPlayerItem>) -> Result<(), FfiError> {
-        let source = self.bridge.source(item.url())?;
+        let source = self.bridge.source(item)?;
         self.enqueue(
             Some(item),
             QueueCommand::Append {
@@ -128,7 +128,7 @@ impl WasmInner {
         after: Option<&Arc<AudioPlayerItem>>,
     ) -> Result<(), FfiError> {
         let after = after.map(|item| item.track_id());
-        let source = self.bridge.source(item.url())?;
+        let source = self.bridge.source(item)?;
         self.enqueue(
             Some(item),
             QueueCommand::Insert {
@@ -186,7 +186,7 @@ impl WasmInner {
             .checked_sub(1)
             .and_then(|index| tracks.get(index))
             .map(|track| track.id);
-        let source = self.bridge.source(item.url())?;
+        let source = self.bridge.source(item)?;
         let ticket = self.post(QueueCommand::Insert {
             id: item.track_id(),
             source,
@@ -244,24 +244,23 @@ mod tests {
 
     use super::*;
     use crate::{
-        pools::FfiQueue,
         types::FfiItemConfig,
-        web::{inner::core::answer, observer::router::Routes},
+        web::{bridge::WebQueue, inner::core::answer, observer::router::Routes},
     };
 
-    fn queue() -> FfiQueue {
+    fn queue() -> WebQueue {
         thread::set_wasm_shim_name("wasm-bindgen-test");
         let worker = PlayWorker::new(
             PlayWorkerConfig::builder(crate::pools::build().expect("queue pools")).build(),
         );
-        FfiQueue::new(
+        WebQueue::new(
             QueueConfig::builder()
                 .prep(ResourcePrep::builder().worker(worker).build())
                 .build(),
         )
     }
 
-    fn drain(queue: &mut FfiQueue) {
+    fn drain(queue: &mut WebQueue) {
         let config = HostedDeck::mixer_config(queue);
         let (mut ring, _inbox) = scoped_channel::<DeckProtocol, DeckProtocol>(
             ScopedConfig::builder()

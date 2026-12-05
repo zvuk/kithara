@@ -164,8 +164,10 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
     public nonisolated var didStall: AnyPublisher<Void, Never> {
         _eventSubject
             .compactMap { event -> Void? in
-                if case .didStall = event { return () }
-                return nil
+                switch event {
+                case .didStall, .underrunStarted: return ()
+                default: return nil
+                }
             }
             .eraseToAnyPublisher()
     }
@@ -213,6 +215,8 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
     ///     uses the internally allocated queue id converted to `Int`.
     ///   - uuid: Caller-facing queue item id. If `nil`, Kithara uses
     ///     its legacy generated handle.
+    ///   - beatGrid: A prepared synchronization document, independent of audio headers.
+    ///     Binary analysis must carry the decimal recording `audioId` as its token.
     ///   - additionalHeaders: Optional HTTP headers included in all requests for this item.
     ///   - preferredPeakBitrate: Peak bitrate ceiling in bits/sec. `0` means no cap.
     ///   - preferredPeakBitrateForExpensiveNetworks: Peak bitrate ceiling on
@@ -222,6 +226,7 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         url: String,
         audioId: TrackId? = nil,
         uuid: Int64? = nil,
+        beatGrid: BeatGridSource? = nil,
         additionalHeaders: [String: String]? = nil,
         preferredPeakBitrate: Double = 0,
         preferredPeakBitrateForExpensiveNetworks: Double = 0,
@@ -235,6 +240,7 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         }
         let config = FfiItemConfig(
             abrMode: ffiAbrMode,
+            beatGrid: beatGrid,
             audioId: audioId.map { Self.ffiTrackId(from: $0) },
             headers: additionalHeaders,
             uuidI64: uuid,

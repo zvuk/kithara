@@ -76,6 +76,10 @@ pub enum QueueEvent {
     TrackAnalysisChanged {
         id: TrackId,
     },
+    /// A prepared beat-grid read changed state for this occurrence.
+    TrackBeatGridChanged {
+        id: TrackId,
+    },
     /// The currently playing track changed.
     CurrentTrackChanged {
         id: Option<TrackId>,

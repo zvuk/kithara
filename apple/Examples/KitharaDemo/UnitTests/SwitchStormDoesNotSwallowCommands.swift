@@ -22,6 +22,7 @@ extension IntegrationRegressionsIOS {
         )
 
         let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+        player.isMuted = true
         let observation = PublicNextObservation()
         let audioSession = AVAudioSession.sharedInstance()
         try audioSession.setCategory(.playback)
@@ -71,7 +72,7 @@ extension IntegrationRegressionsIOS {
             )
         }
 
-        try player.selectItem(first, transition: .none)
+        try player.selectItem(first, transition: .cut)
         try await waitForPublicNextPlayback(
             of: first,
             player: player,

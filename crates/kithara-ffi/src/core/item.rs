@@ -77,12 +77,14 @@ impl ItemView {
 
     /// Folds the state an event carries into the view before observers
     /// see the event.
-    pub(crate) fn absorb(&mut self, event: &FfiItemEvent) {
+    pub(crate) fn absorb(&mut self, event: &FfiItemEvent) -> bool {
+        let pending = matches!(self.loading, LoadingState::Pending);
         match event {
             FfiItemEvent::DurationChanged { seconds } => self.resolve_duration(*seconds),
             FfiItemEvent::LoadedRangesChanged { ranges } => self.loaded_ranges.clone_from(ranges),
             _ => {}
         }
+        pending && self.is_ready()
     }
 
     /// Resolved duration in seconds; `None` while pending, failed, or
@@ -152,6 +154,21 @@ impl ItemView {
     }
 }
 
+/// Settles an item event before publishing its readiness transition and payload.
+pub(crate) fn deliver_item_event(
+    state: &Mutex<ItemView>,
+    observer: &dyn ItemObserver,
+    event: FfiItemEvent,
+) {
+    let became_ready = state.lock().absorb(&event);
+    if became_ready {
+        observer.on_event(FfiItemEvent::StatusChanged {
+            status: FfiItemStatus::ReadyToPlay,
+        });
+    }
+    observer.on_event(event);
+}
+
 /// Terminal failure delivered once: whichever source settles the item
 /// first emits the status/error pair, and any later source finds it
 /// already failed and stays silent. A protocol failure reaches the item
@@ -198,6 +215,7 @@ pub struct AudioPlayerItem {
     /// answer playable". Pre-insert / post-remove value is `false`.
     pub(crate) inserted: Mutex<bool>,
     config: FfiItemConfig,
+    beat_grid: Result<Option<kithara::play::BeatGridSource>, crate::core::grid::GridSourceError>,
     /// Per-item event bridge translating resource events into
     /// [`ItemObserver`] callbacks. Native-only: the wasm worker routes
     /// item events through the main-thread event router instead (Wave 5).
@@ -241,8 +259,15 @@ impl AudioPlayerItem {
         let uuid_i64 = config
             .uuid_i64
             .unwrap_or_else(|| derived_uuid_i64(&config.url, queue_id));
+        let mut config = config;
+        let beat_grid = config
+            .beat_grid
+            .take()
+            .map(|source| crate::core::grid::source(source, audio_id.to_string()))
+            .transpose();
         Arc::new(Self {
             config,
+            beat_grid,
             queue_id,
             audio_id,
             uuid_i64,
@@ -386,6 +411,15 @@ impl AudioPlayerItem {
 
 /// Internal methods not exported across FFI.
 impl AudioPlayerItem {
+    pub(crate) fn beat_grid(
+        &self,
+    ) -> Result<Option<&kithara::play::BeatGridSource>, crate::core::grid::GridSourceError> {
+        self.beat_grid
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|error| *error)
+    }
+
     /// The one place a queue-level track status reaches item state and
     /// item observers, on every platform.
     pub(crate) fn apply_track_status(&self, status: &FfiTrackStatus) {
@@ -405,8 +439,7 @@ impl AudioPlayerItem {
     /// The one entry for item events on every platform: folds `event`
     /// into item state, then delivers it to every registered observer.
     pub(crate) fn deliver(&self, event: FfiItemEvent) {
-        self.state.lock().absorb(&event);
-        self.observers.on_event(event);
+        deliver_item_event(&self.state, self.observers.as_ref(), event);
     }
 
     /// The observer set as one trait object, for bridges that own their
@@ -428,20 +461,22 @@ impl AudioPlayerItem {
         }
     }
 
-    /// (Re)subscribe the bridge to the currently-attached scoped bus.
-    /// Called from `AudioPlayer::insert` right after the bus is attached.
+    /// Subscribes before admission can emit events and commits wiring only on success.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn restart_bridge(&self) {
-        let Some(bus) = self.bus.lock().clone() else {
-            *self.event_bridge.lock() = None;
-            return;
-        };
+    pub(crate) fn admit_bridge(
+        &self,
+        bus: EventBus,
+        admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
+    ) -> Result<(), crate::types::FfiError> {
         let bridge = ItemEventBridge::spawn(
             bus.subscribe(),
             ItemTracker::new(self.observer(), Arc::clone(&self.state)),
             CancelToken::never(),
         );
+        admit()?;
+        *self.bus.lock() = Some(bus);
         *self.event_bridge.lock() = Some(bridge);
+        Ok(())
     }
 
     /// Wasm has no long-lived per-item bus bridge — the worker owns the
@@ -497,6 +532,54 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct RecordingObserver(Mutex<Vec<FfiItemEvent>>);
+
+    impl ItemObserver for RecordingObserver {
+        fn on_event(&self, event: FfiItemEvent) {
+            self.0.lock().push(event);
+        }
+    }
+
+    #[kithara::test]
+    #[case::duration_before_loaded(true)]
+    #[case::loaded_before_duration(false)]
+    fn either_readiness_delivery_order_announces_ready_exactly_once(#[case] duration_first: bool) {
+        let item = item_for("https://example.com/a.mp3");
+        let observer = Arc::new(RecordingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+        if duration_first {
+            item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
+            item.apply_track_status(&FfiTrackStatus::Loaded);
+        } else {
+            item.apply_track_status(&FfiTrackStatus::Loaded);
+            item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
+        }
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+        assert_eq!(item.state().duration_seconds, Some(42.0));
+        let events = observer.0.lock();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    FfiItemEvent::StatusChanged {
+                        status: FfiItemStatus::ReadyToPlay
+                    }
+                ))
+                .count(),
+            1,
+            "the Pending-to-Ready transition is announced in either causal order"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, FfiItemEvent::DurationChanged { seconds: 42.0 }))
+                .count(),
+            1
+        );
+    }
+
     #[kithara::test]
     fn every_registered_observer_sees_the_event_until_it_unsubscribes() {
         let item = item_for("https://example.com/a.mp3");
@@ -506,13 +589,13 @@ mod tests {
         item.add_observer(Arc::clone(&second) as Arc<dyn ItemObserver>);
 
         item.deliver(FfiItemEvent::DurationChanged { seconds: 1.0 });
-        assert_eq!(first.seen().len(), 1);
-        assert_eq!(second.seen().len(), 1);
+        assert_eq!(first.seen().len(), 2);
+        assert_eq!(second.seen().len(), 2);
 
         item.remove_observer(first_id);
         item.deliver(FfiItemEvent::DurationChanged { seconds: 2.0 });
-        assert_eq!(first.seen().len(), 1);
-        assert_eq!(second.seen().len(), 2);
+        assert_eq!(first.seen().len(), 2);
+        assert_eq!(second.seen().len(), 3);
     }
 
     #[kithara::test]

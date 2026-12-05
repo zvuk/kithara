@@ -151,7 +151,7 @@ data class CrossfadeSettings(
  */
 sealed interface Transition {
     /** Immediate cut. */
-    data object None : Transition
+    data object Cut : Transition
 
     /** Use the player's configured crossfade settings. */
     data object Crossfade : Transition

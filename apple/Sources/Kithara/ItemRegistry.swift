@@ -1,0 +1,73 @@
+import KitharaFFI
+
+struct ItemRegistry {
+    struct Entry {
+        let item: KitharaPlayerItem
+        let representation: AnyObject?
+        let version: UInt64
+    }
+
+    enum Selection { case initial(KitharaFFI.TrackId?), native }
+
+    private var committed: [KitharaFFI.TrackId: Entry] = [:]
+    private var staged: [UInt64: Entry] = [:]
+    var selection = Selection.initial(nil)
+    private var pending = 0
+    private var revision: UInt64 = 0
+
+    var entries: [KitharaFFI.TrackId: Entry] {
+        var snapshot = committed
+        for entry in staged.values {
+            let id = entry.item.ffiTrackId
+            if committed[id] == nil && (snapshot[id].map { $0.version < entry.version } ?? true) {
+                snapshot[id] = entry
+            }
+        }
+        return snapshot
+    }
+
+    subscript(id: KitharaFFI.TrackId) -> Entry? {
+        committed[id] ?? staged.values.lazy
+            .filter { $0.item.ffiTrackId == id }
+            .max { $0.version < $1.version }
+    }
+
+    mutating func beginMutation() -> UInt64 {
+        pending += 1
+        revision += 1
+        return revision
+    }
+
+    mutating func beginInsertion(_ item: KitharaPlayerItem, representation: AnyObject?) -> UInt64 {
+        let version = beginMutation()
+        let id = item.ffiTrackId
+        staged[version] = Entry(item: item, representation: representation ?? committed[id]?.representation, version: version)
+        return version
+    }
+
+    mutating func finishInsertion(_ version: UInt64, accepted: Bool) -> (Entry?, Entry?) {
+        guard let entry = staged.removeValue(forKey: version) else {
+            preconditionFailure("Insertion version must be pending")
+        }
+        let id = entry.item.ffiTrackId
+        let isLatest = committed[id].map { $0.version < version } ?? true
+        let previous = accepted && isLatest ? committed.updateValue(entry, forKey: id) : nil
+        return (entry, previous)
+    }
+
+    mutating func finishMutation() -> UInt64? {
+        pending -= 1
+        revision += 1
+        return pending == 0 ? revision : nil
+    }
+
+    mutating func reconcile(_ ids: [KitharaFFI.TrackId], at version: UInt64) -> [KitharaFFI.TrackId: Entry] {
+        guard pending == 0, revision == version else { return [:] }
+        let live = Set(ids)
+        let retired = committed.filter { !live.contains($0.key) }
+        for id in retired.keys { committed.removeValue(forKey: id) }
+        if ids.isEmpty { selection = .initial(nil) }
+        else if case .initial(let id) = selection, id.map(live.contains) != true { selection = .initial(ids.first) }
+        return retired
+    }
+}

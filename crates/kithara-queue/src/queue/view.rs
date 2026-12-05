@@ -423,6 +423,26 @@ where
         self.view.read().controls
     }
 
+    /// Renderer controls confirmed on the shown track, absent before a track opens.
+    #[must_use]
+    pub fn applied_controls(&self) -> Option<WarpControls> {
+        self.view
+            .read()
+            .track
+            .as_ref()
+            .filter(|track| {
+                matches!(
+                    track.status,
+                    PlayingStatus::Loaded
+                        | PlayingStatus::Playing { .. }
+                        | PlayingStatus::Paused { .. }
+                        | PlayingStatus::Faded { .. }
+                        | PlayingStatus::Ended { .. }
+                )
+            })
+            .map(|track| track.controls)
+    }
+
     /// Mix settings applied by the deck's last receipt.
     #[must_use]
     pub fn mix_settings(&self) -> DeckMixSettings {

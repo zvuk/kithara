@@ -28,6 +28,7 @@ extension IntegrationRegressionsIOS {
 
         do {
             let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+            player.isMuted = true
             defer { player.stop() }
 
             try player.insert(KitharaPlayerItem(url: trackURL.absoluteString))

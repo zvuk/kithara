@@ -150,7 +150,7 @@ public protocol KitharaPlayerProtocol: AnyObject, Sendable {
 
     /// Skip to the next item in the queue. No-op if already on the
     /// last item or the queue is empty.
-    func next() throws
+    func next(transition: Transition) throws
     func previous() throws
 
     /// Remove all items from the queue.
