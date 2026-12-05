@@ -25,4 +25,6 @@ pub use protocol::{
     DeckEqChange, DeckEvent, DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Fade, FadeDir,
     FxMix, PlaybackFault, Returned, Slot, SlotState, TrackClock,
 };
-pub use snapshot::{DeckSnapshot, EqSnapshot, FxSnapshot, ParameterSnapshot, SlotSnapshot};
+pub use snapshot::{
+    DeckSnapshot, EqSnapshot, FxSnapshot, OutputMeterReport, ParameterSnapshot, SlotSnapshot,
+};

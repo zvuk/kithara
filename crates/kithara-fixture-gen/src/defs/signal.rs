@@ -400,6 +400,20 @@ fn signal_aac(
     encode_signal!(Aac, wave, sample_rate, channels, total_frames, bit_rate)
 }
 
+#[kithara::asset(
+    ext = "ts",
+    content_type = "audio/mp2t",
+    fragment,
+    depends_on = ["signal_aac_saw_1s"]
+)]
+#[case::aac_saw_1s()]
+fn signal_mpegts(inputs: &[&[u8]]) -> Vec<u8> {
+    let [input] = inputs else {
+        panic!("MPEG-TS fixture requires one AAC input");
+    };
+    crate::reference::transport(input, "aac")
+}
+
 /// AAC-in-MP4 bodies the `/signal` route serves.
 #[kithara::asset(ext = "m4a", content_type = "audio/mp4")]
 #[case::saw_1s(

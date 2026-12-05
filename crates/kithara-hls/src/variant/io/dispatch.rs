@@ -164,8 +164,8 @@ where
             lookahead,
         } = tokens;
         lookahead.lock().retain(|segment, _| {
-            self.segments
-                .get(*segment as usize)
+            self.segments()
+                .segment(*segment as usize)
                 .is_some_and(|entry| entry.state().is_downloading())
         });
         let mut out: Vec<FetchCmd> = Vec::new();
@@ -198,10 +198,14 @@ where
                 }
             };
             hang_reset!();
-            let Some(entry) = (match planned {
+            let catalogue = self.segments();
+            let entry = match planned {
                 PlannedFetch::Init => self.init(),
-                PlannedFetch::Segment(seg_idx) => self.segments.get(seg_idx as usize),
-            }) else {
+                PlannedFetch::Segment(seg_idx) => {
+                    catalogue.segment(seg_idx as usize).map(AsRef::as_ref)
+                }
+            };
+            let Some(entry) = entry else {
                 continue;
             };
             let Some(handle) = entry.state().try_claim(
@@ -215,7 +219,7 @@ where
                 }
                 continue;
             };
-            if let Some(actual) = entry.committed_len(&self.segments.scope) {
+            if let Some(actual) = entry.committed_len(&self.resources.scope) {
                 handle.into_loaded(actual);
                 ctx.signal.fire();
                 continue;
@@ -250,7 +254,7 @@ where
 
     fn prioritize_waiting_segment(&self, wait_segment: Option<u32>) {
         if let Some(segment) = wait_segment
-            && let Some(entry) = self.segments.get(segment as usize)
+            && let Some(entry) = self.segments().segment(segment as usize)
             && !entry.state().is_loaded()
             && !entry.state().is_failed()
             && !entry.state().is_downloading()
@@ -270,7 +274,8 @@ where
         handle: FetchClaim<Downloading, S>,
         cancel: CancelToken,
     ) -> Option<FetchCmd> {
-        let entry = &self.segments[seg_idx as usize];
+        let catalogue = self.segments();
+        let entry = catalogue.segment(seg_idx as usize)?;
         self.build_fetch_cmd(ctx, entry, handle, cancel)
     }
 
@@ -281,7 +286,7 @@ where
         handle: FetchClaim<Downloading, S>,
         cancel: CancelToken,
     ) -> Option<FetchCmd> {
-        let resource_handle = entry.resource(&self.segments.scope);
+        let resource_handle = entry.resource(&self.resources.scope);
         let acquired = resource_handle.acquire(entry.content());
         kithara::probe_event!(segment_resource_acquired, acquired = acquired.is_ok());
         let resource = match acquired {

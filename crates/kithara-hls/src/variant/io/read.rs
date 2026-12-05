@@ -70,6 +70,15 @@ where
 
     /// Returns whether a resource covering `range` settled terminally.
     pub(in crate::variant) fn range_has_failed(&self, range: &Range<u64>) -> bool {
+        self.layout
+            .try_published(|| Some(self.range_has_failed_published(range)))
+            .unwrap_or(false)
+    }
+
+    fn range_has_failed_published(&self, range: &Range<u64>) -> bool {
+        if self.layout.live_failed() && range.start >= self.total_bytes() {
+            return true;
+        }
         if self.init_prefix_is_unsized() && self.init_failed() {
             return true;
         }
@@ -89,7 +98,12 @@ where
         }
         while cursor < end {
             let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
-                break;
+                let catalogue = self.segments();
+                return !self.init_prefix_is_unsized()
+                    && catalogue.first_segment() > 0
+                    && catalogue
+                        .segment_byte_offset(catalogue.first_segment())
+                        .is_some_and(|start| cursor < start);
             };
             if self.segment_failed(seg_idx) {
                 return true;
@@ -113,7 +127,7 @@ where
         let clamp_alias_to_eof = uses_seek_alias
             && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
             && self.eof_ready();
-        if !uses_seek_alias && total > 0 && range.start >= total && !self.sizes_complete() {
+        if !uses_seek_alias && total > 0 && range.start >= total && !self.eof_ready() {
             return false;
         }
         let end = if total > 0 && (!uses_seek_alias || clamp_alias_to_eof) {

@@ -1,4 +1,4 @@
-use std::str;
+use std::{ops::Range, str};
 
 use hls_m3u8::{
     Decryptable, MasterPlaylist as HlsMasterPlaylist, MediaPlaylist as HlsMediaPlaylist,
@@ -163,6 +163,10 @@ pub struct InitSegment {
 /// Parsed media playlist.
 #[derive(Debug, Clone)]
 pub struct MediaPlaylist {
+    /// Whether ENDLIST closes the media timeline.
+    pub has_end_list: bool,
+    /// Maximum segment duration advertised by the producer.
+    pub target_duration: Duration,
     /// Container format detected from segment/init URIs.
     pub detected_container: Option<ContainerFormat>,
     /// Optional initialization segment (for fMP4 streams).
@@ -178,8 +182,8 @@ pub struct MediaPlaylist {
 pub struct MediaSegment {
     /// Duration of the segment if known.
     pub duration: Duration,
-    /// Byte length from `#EXT-X-BYTERANGE` if present in the playlist.
-    pub byte_range_len: Option<u64>,
+    /// Resource byte range from `#EXT-X-BYTERANGE`.
+    pub byte_range: Option<Range<u64>>,
     /// Optional encryption information effective for this segment.
     pub key: Option<SegmentKey>,
     /// URL of the segment (absolute or relative to playlist URI).
@@ -311,6 +315,11 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
     let hls_media = HlsMediaPlaylist::try_from(input)
         .map_err(|e| crate::HlsError::PlaylistParse(truncate_error(&e.to_string())))?
         .into_owned();
+    if !hls_media.has_end_list && hls_media.target_duration.is_zero() {
+        return Err(crate::HlsError::PlaylistParse(
+            "live playlists require a positive target duration".into(),
+        ));
+    }
 
     let media_sequence = hls_media.media_sequence as u64;
 
@@ -340,7 +349,10 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
                 uri: seg.uri().to_string(),
                 duration: seg.duration.duration(),
                 key: seg_key,
-                byte_range_len: seg.byte_range.as_ref().map(|br| br.len() as u64),
+                byte_range: seg
+                    .byte_range
+                    .as_ref()
+                    .map(|range| (range.end() - range.len()) as u64..range.end() as u64),
             }
         })
         .collect();
@@ -375,6 +387,8 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
         });
 
     Ok(MediaPlaylist {
+        has_end_list: hls_media.has_end_list,
+        target_duration: hls_media.target_duration,
         detected_container,
         init_segment,
         url,
@@ -399,7 +413,7 @@ impl FromWithParams<&ParsedMaster, &[MediaPlaylist]> for Vec<VariantInfo> {
                     media_playlists
                         .get(idx)
                         .map_or(VariantDuration::Unknown, |playlist| {
-                            if playlist.segments.is_empty() {
+                            if !playlist.has_end_list || playlist.segments.is_empty() {
                                 VariantDuration::Unknown
                             } else {
                                 VariantDuration::Segmented(
@@ -477,6 +491,18 @@ mod tests {
 
         assert_eq!(media.segments[1].uri, "segment1.ts");
         assert_eq!(media.segments[1].sequence, 1);
+    }
+
+    #[kithara::test]
+    fn open_playlist_requires_a_positive_refresh_interval() {
+        let url = Url::parse("https://example.com/radio.m3u8").expect("URL");
+        let result = parse_media_playlist(
+            url,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:0\n#EXTINF:0.1,\ns0.aac\n",
+        );
+        assert!(
+            matches!(result, Err(HlsError::PlaylistParse(message)) if message == "live playlists require a positive target duration")
+        );
     }
 
     #[kithara::test]
@@ -674,7 +700,7 @@ mod tests {
             sequence,
             uri: uri.to_string(),
             duration: Duration::from_secs_f64(duration_secs),
-            byte_range_len: None,
+            byte_range: None,
             key: None,
         };
 
@@ -720,5 +746,28 @@ mod tests {
 
         let media = result.unwrap();
         assert_eq!(media.segments.len(), expected_segments);
+    }
+    #[kithara::test]
+    #[case::live(false)]
+    #[case::vod(true)]
+    fn variant_duration_is_known_only_after_endlist(#[case] complete: bool) {
+        let master = parse_master_playlist(
+            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n",
+        )
+        .expect("master");
+        let mut body = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\ns0.aac\n".to_owned();
+        if complete {
+            body.push_str("#EXT-X-ENDLIST\n");
+        }
+        let media = parse_media_playlist(
+            Url::parse("https://example.com/radio.m3u8").expect("URL"),
+            body.as_bytes(),
+        )
+        .expect("media");
+        let variants = Vec::<VariantInfo>::build(&master, &[media]);
+        assert_eq!(
+            matches!(variants[0].duration, VariantDuration::Unknown),
+            !complete
+        );
     }
 }

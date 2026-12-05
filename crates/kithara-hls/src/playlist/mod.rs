@@ -3,6 +3,7 @@
 //! Playlist fetch, parse, and parsed-state subsystem.
 
 pub(crate) mod keys;
+mod location;
 pub(crate) mod master;
 pub(crate) mod parse;
 pub(crate) mod playlist_cache;

@@ -140,7 +140,13 @@ where
             let headers = self.merged_headers(None);
             let key = self
                 .key_peer
-                .fetch_validated_in_transaction(cache_key, url, headers, validated_key_bytes)
+                .fetch_validated_in_transaction(
+                    cache_key,
+                    url,
+                    headers,
+                    validated_key_bytes,
+                    |_| true,
+                )
                 .await?;
             self.keys.insert(url.clone(), key.clone());
             return Ok(key);
@@ -259,7 +265,7 @@ where
             let headers = self.merged_headers(None);
             let key = self
                 .key_peer
-                .fetch_validated(&cache_key, url, headers, validated_key_bytes)
+                .fetch_validated(&cache_key, url, headers, validated_key_bytes, |_| true)
                 .await?;
             self.keys.insert(url.clone(), key.clone());
             return Ok(key);

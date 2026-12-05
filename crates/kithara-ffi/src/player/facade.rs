@@ -1,7 +1,5 @@
 use kithara::platform::sync::Arc;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::config::FfiPlayerConfig;
 use crate::{
     Inner,
     item::AudioPlayerItem,
@@ -11,6 +9,8 @@ use crate::{
         FfiPlaybackOrder, FfiPlayerSnapshot, FfiRepeatMode,
     },
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{config::FfiPlayerConfig, meter::FfiOutputMeter};
 
 /// FFI-facing audio player. A thin facade over the platform-selected
 /// `Inner` engine (`NativeInner` on Apple / Android, `WasmInner` on
@@ -242,6 +242,15 @@ impl AudioPlayer {
     /// was then.
     pub fn set_muted(&self, muted: bool) -> Result<(), FfiError> {
         self.inner.set_muted(muted)
+    }
+
+    /// Opens a reader of this player's output peaks after its volume and mute.
+    ///
+    /// # Errors
+    /// Returns a closed player.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_output_meter(&self) -> Result<Arc<FfiOutputMeter>, FfiError> {
+        self.inner.open_output_meter().map(Arc::new)
     }
 
     pub fn set_observer(self: &Arc<Self>, observer: Arc<dyn PlayerObserver>) {

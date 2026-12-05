@@ -11,5 +11,5 @@ pub fn flush_deferred(wake: &crate::Wake) -> bool {
 /// Wait up to `timeout` for the wake that starts the scheduler's next pass.
 #[must_use]
 pub fn wait_wake(wake: &crate::Wake, timeout: Duration) -> bool {
-    wake.wait_poll_timeout(timeout)
+    wake.wait_timeout(timeout)
 }

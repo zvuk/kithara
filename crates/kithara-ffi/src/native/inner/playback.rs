@@ -7,6 +7,7 @@ use kithara_command::When;
 
 use super::NativeInner;
 use crate::{
+    meter::FfiOutputMeter,
     observer::SeekCallback,
     types::{
         FfiActionAtItemEnd, FfiCrossfadeSettings, FfiError, FfiPlaybackOrder, FfiPlayerSnapshot,
@@ -89,6 +90,8 @@ impl NativeInner {
             pub(crate) fn repeat_mode(&self) -> FfiRepeatMode;
             #[expr($.map_err(FfiError::from))]
             pub(crate) fn reset_eq(&self) -> Result<(), FfiError>;
+            #[expr($.map(FfiOutputMeter::new).map_err(FfiError::from))]
+            pub(crate) fn open_output_meter(&self) -> Result<FfiOutputMeter, FfiError>;
         }
         to self.queue.mix_settings() {
             #[call(muted)]

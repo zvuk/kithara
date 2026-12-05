@@ -1,3 +1,5 @@
+use std::task::Poll;
+
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{AudioCodec, ByteMap, ConstructionGate, PendingReason};
@@ -5,12 +7,16 @@ use kithara_test_utils::kithara;
 
 use super::{
     parsing::{Fmp4Frame, Fmp4InitInfo, parse_init, parse_segment_frames},
-    reader::{FillStatus, LiveRange, SegmentReadState, fill_segment_buffer},
+    reader::{
+        FillStatus, LiveRange, SegmentReadState, fill_segment_buffer, read_publication_boundary,
+    },
 };
 use crate::{
     PrepareWait,
     codec::{CodecPriming, access_unit_frames, seek_warmup_access_units},
-    demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PrerollHint, TrackInfo},
+    demuxer::{
+        DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PrerollHint, TrackInfo,
+    },
     error::{DecodeError, DecodeResult},
     traits::BoxedSource,
 };
@@ -20,8 +26,10 @@ struct SegmentCursor {
     read: SegmentReadState,
     segment_index: u32,
     variant_index: usize,
+    decode_time: Duration,
 }
 
+#[derive(Clone, Copy)]
 struct SegmentSeek {
     target: Duration,
     reach: Duration,
@@ -72,19 +80,30 @@ where
     /// which failed the incoming generation of an ABR up-switch and discarded
     /// the transition for good. [`ByteMap::segment_count`] separates the two:
     /// an index the layout counts is a segment still owed.
-    fn ensure_cursor(&mut self) -> EnsureCursor {
+    fn ensure_cursor(&mut self) -> DecodeResult<EnsureCursor> {
         if self.cursor.is_some() {
-            return EnsureCursor::Ready;
+            return Ok(EnsureCursor::Ready);
+        }
+        self.track_info.duration = compute_duration(&self.segments, PrepareWait::Wait)
+            .map(crate::DecoderDuration::MediaEnd);
+        if let Some(first) = self
+            .segments
+            .segment_after_byte(self.segments.init_segment_range().end)
+            && self.next_segment_index < first.segment_index
+        {
+            return Err(DecodeError::InvalidData {
+                detail: "live reader fell behind the retained window",
+            });
         }
         let Some(desc) = self.segments.segment_at_index(self.next_segment_index) else {
             return if self
                 .segments
                 .segment_count()
-                .is_none_or(|count| self.next_segment_index >= count)
+                .is_some_and(|count| self.next_segment_index >= count)
             {
-                EnsureCursor::Eof
+                Ok(EnsureCursor::Eof)
             } else {
-                EnsureCursor::Pending
+                read_publication_boundary(&mut self.source).map(EnsureCursor::Pending)
             };
         };
         self.next_segment_index = desc.segment_index.saturating_add(1);
@@ -93,8 +112,9 @@ where
             frames: None,
             segment_index: desc.segment_index,
             variant_index: desc.variant_index,
+            decode_time: desc.decode_time,
         });
-        EnsureCursor::Ready
+        Ok(EnsureCursor::Ready)
     }
 
     /// Fill and parse the cursor's segment. After a seek, a segment whose own
@@ -137,6 +157,7 @@ where
                     frames: None,
                     segment_index: earlier.segment_index,
                     variant_index: earlier.variant_index,
+                    decode_time: earlier.decode_time,
                 };
                 continue;
             }
@@ -176,8 +197,11 @@ where
             return Err(DecodeError::Interrupted);
         }
         let init = parse_init(&init_state.buffer, &pools)?;
-        let duration = compute_duration(&segments);
+        let duration = compute_duration(&segments, PrepareWait::Wait);
         let track_info = build_track_info(&init, duration);
+        let next_segment_index = segments
+            .segment_after_byte(segments.init_segment_range().end)
+            .map_or(0, |first| first.segment_index);
         Ok(Self {
             init,
             track_info,
@@ -185,7 +209,7 @@ where
             construction_gate,
             segments,
             pools,
-            next_segment_index: 0,
+            next_segment_index,
             cursor: None,
             seek: None,
             pending: Some(PendingReason::Retry),
@@ -197,7 +221,7 @@ enum EnsureCursor {
     Ready,
     /// The layout has not described this index yet and has not published a
     /// final extent, so the segment after it is still owed.
-    Pending,
+    Pending(PendingReason),
     Eof,
 }
 
@@ -205,19 +229,16 @@ impl<S> Demuxer for Fmp4SegmentDemuxer<S>
 where
     S: HasPool<u8> + Send + Sync,
 {
-    delegate::delegate! {
-        to self.cursor {
-            #[expr($.map(|cursor| cursor.segment_index))]
-            #[call(as_ref)]
-            fn current_segment_index(&self) -> Option<u32>;
-            #[expr($.map(|cursor| cursor.variant_index))]
-            #[call(as_ref)]
-            fn current_variant_index(&self) -> Option<usize>;
-        }
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        Poll::Ready(PacketMetadata {
+            segment_index: self.cursor.as_ref().map(|cursor| cursor.segment_index),
+            variant_index: self.cursor.as_ref().map(|cursor| cursor.variant_index),
+            source_bytes: 0,
+        })
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {
-        self.track_info.duration
+        compute_duration(&self.segments, PrepareWait::Poll).map(crate::DecoderDuration::MediaEnd)
     }
 
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
@@ -267,9 +288,9 @@ where
             }) {
                 self.cursor = None;
             }
-            match self.ensure_cursor() {
-                EnsureCursor::Pending => {
-                    self.pending = Some(PendingReason::Retry);
+            match self.ensure_cursor()? {
+                EnsureCursor::Pending(reason) => {
+                    self.pending = Some(reason);
                     return Ok(());
                 }
                 EnsureCursor::Eof => {
@@ -311,37 +332,11 @@ where
         let seek_target =
             warmup_backoff(self.track_info.codec, self.track_info.sample_rate, &priming)
                 .map_or(target, |backoff| target.saturating_sub(backoff));
-        let Some(desc) = self.segments.segment_at_time(seek_target) else {
-            return Err(DecodeError::SeekFailed {
-                detail: "no segment covers the requested seek time",
-            });
-        };
-        if let Some(crate::DecoderDuration::MediaEnd(duration)) = self.track_info.duration
-            && desc.decode_time >= duration
-        {
-            self.seek = None;
-            self.cursor = None;
-            self.pending = None;
-            self.next_segment_index = desc.segment_index.saturating_add(1);
-            return Ok(DemuxSeekOutcome::PastEof { duration });
-        }
-        let skip_to = intra_segment_landing(
-            seek_target,
-            &priming,
-            self.track_info.codec,
-            self.track_info.sample_rate,
-        );
-        self.next_segment_index = desc.segment_index.saturating_add(1);
-        self.cursor = Some(SegmentCursor {
-            read: SegmentReadState::new(desc.byte_range, self.pools.get::<u8>()),
-            frames: None,
-            segment_index: desc.segment_index,
-            variant_index: desc.variant_index,
-        });
+        self.cursor = None;
         self.seek = Some(SegmentSeek {
             target,
             reach: seek_target,
-            skip_to: skip_to.filter(|skip| *skip > desc.decode_time),
+            skip_to: None,
             priming,
         });
         self.prepare_seek_with_wait(wait)?
@@ -358,18 +353,70 @@ where
         &mut self,
         wait: PrepareWait,
     ) -> DecodeResult<Option<DemuxSeekOutcome>> {
-        if self.seek.is_none() {
+        let Some(seek) = self.seek else {
             return Ok(None);
-        }
+        };
+        let (target, seek_target, priming) = (seek.target, seek.reach, seek.priming);
         let gate = self.construction_gate.clone();
         let _scope = gate
             .as_ref()
             .filter(|_| wait == PrepareWait::Poll)
             .map(ConstructionGate::nonblocking);
+        if self.cursor.is_some() {
+            return self.prepare_selected_seek().map(Some);
+        }
+        let Some(desc) = self.segments.segment_at_time(seek_target) else {
+            let reason = read_publication_boundary(&mut self.source)?;
+            self.pending = Some(reason);
+            return Ok(Some(DemuxSeekOutcome::Pending(reason)));
+        };
+        if let Some(duration) = compute_duration(&self.segments, PrepareWait::Wait)
+            && desc.decode_time >= duration
+        {
+            self.seek = None;
+            self.cursor = None;
+            self.pending = None;
+            self.next_segment_index = desc.segment_index.saturating_add(1);
+            return Ok(Some(DemuxSeekOutcome::PastEof { duration }));
+        }
+        let skip_to = intra_segment_landing(
+            seek_target,
+            &priming,
+            self.track_info.codec,
+            self.track_info.sample_rate,
+        );
+        self.next_segment_index = desc.segment_index.saturating_add(1);
+        self.cursor = Some(SegmentCursor {
+            read: SegmentReadState::new(desc.byte_range, self.pools.get::<u8>()),
+            frames: None,
+            segment_index: desc.segment_index,
+            variant_index: desc.variant_index,
+            decode_time: desc.decode_time,
+        });
+        self.seek = Some(SegmentSeek {
+            target,
+            reach: seek_target,
+            skip_to: skip_to.filter(|skip| *skip > desc.decode_time),
+            priming,
+        });
+        self.prepare_selected_seek().map(Some)
+    }
+
+    fn media_origin(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+
+    fn track_info(&self) -> &TrackInfo {
+        &self.track_info
+    }
+}
+
+impl<S: HasPool<u8>> Fmp4SegmentDemuxer<S> {
+    fn prepare_selected_seek(&mut self) -> DecodeResult<DemuxSeekOutcome> {
         match self.fill_cursor()? {
             FillStatus::Pending(reason) => {
                 self.pending = Some(reason);
-                return Ok(Some(DemuxSeekOutcome::Pending(reason)));
+                return Ok(DemuxSeekOutcome::Pending(reason));
             }
             FillStatus::Ready => self.pending = None,
         }
@@ -379,14 +426,9 @@ where
         let cursor = self.cursor.as_ref().ok_or(DecodeError::InvalidData {
             detail: "fMP4 seek cursor disappeared after reading",
         })?;
-        let desc = self.segments.segment_at_index(cursor.segment_index).ok_or(
-            DecodeError::InvalidData {
-                detail: "resolved fMP4 seek segment is missing from the layout",
-            },
-        )?;
         let preroll = match compute_preroll_byte(
             &PrerollProbe {
-                landed_at: desc.decode_time,
+                landed_at: cursor.decode_time,
                 target: seek.target,
                 segment_index: cursor.segment_index,
             },
@@ -398,19 +440,11 @@ where
             None if cursor.segment_index == 0 => PrerollHint::FirstSegment,
             None => PrerollHint::NotNeeded,
         };
-        Ok(Some(DemuxSeekOutcome::Landed {
-            landed_at: desc.decode_time,
+        Ok(DemuxSeekOutcome::Landed {
+            landed_at: cursor.decode_time,
             landed_byte: Some(cursor.read.range.start),
             preroll,
-        }))
-    }
-
-    fn media_origin(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
-    }
-
-    fn track_info(&self) -> &TrackInfo {
-        &self.track_info
+        })
     }
 }
 
@@ -485,8 +519,16 @@ fn build_track_info(init: &Fmp4InitInfo, duration: Option<Duration>) -> TrackInf
     }
 }
 
-fn compute_duration(segments: &Arc<dyn ByteMap>) -> Option<Duration> {
-    let last = segments.segment_at_time(Duration::from_secs(u64::MAX / 2))?;
+fn compute_duration(segments: &Arc<dyn ByteMap>, wait: PrepareWait) -> Option<Duration> {
+    segments.segment_count()?;
+    let time = Duration::from_secs(u64::MAX / 2);
+    let last = match wait {
+        PrepareWait::Wait => segments.segment_at_time(time),
+        PrepareWait::Poll => match segments.poll_segment_at_time(time) {
+            Poll::Ready(segment) => segment,
+            Poll::Pending => None,
+        },
+    }?;
     last.decode_time.checked_add(last.duration)
 }
 

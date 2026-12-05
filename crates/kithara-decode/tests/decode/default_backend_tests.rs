@@ -150,7 +150,7 @@ fn test_unsupported_container_returns_error() {
     let cursor = Cursor::new(data);
     let media_info = MediaInfo::builder()
         .maybe_codec(Some(AudioCodec::AacLc))
-        .maybe_container(Some(ContainerFormat::MpegTs))
+        .maybe_container(Some(ContainerFormat::Mkv))
         .build();
     let result = DecoderFactory::create_from_media_info(
         cursor,
@@ -158,10 +158,16 @@ fn test_unsupported_container_returns_error() {
         TestDecoderConfig::builder().pools(pools()).build(),
     );
     #[cfg(not(target_os = "android"))]
-    assert!(matches!(
-        result,
-        Err(DecodeError::UnsupportedContainer { .. })
-    ));
+    assert!(
+        matches!(
+            result,
+            Err(DecodeError::UnsupportedContainer {
+                container: ContainerFormat::Mkv
+            })
+        ),
+        "unexpected factory error: {:?}",
+        result.as_ref().err()
+    );
     #[cfg(target_os = "android")]
     assert!(matches!(
         result,
@@ -169,4 +175,27 @@ fn test_unsupported_container_returns_error() {
             codec: AudioCodec::AacLc
         })
     ));
+}
+
+#[kithara::test(platform = apple)]
+#[case::truncated_packet(100)]
+#[case::invalid_packet(188)]
+fn test_malformed_mpegts_returns_input_error(#[case] length: usize) {
+    let media_info = MediaInfo::builder()
+        .codec(AudioCodec::AacLc)
+        .container(ContainerFormat::MpegTs)
+        .build();
+    let result = DecoderFactory::create_from_media_info(
+        Cursor::new(vec![0u8; length]),
+        &media_info,
+        TestDecoderConfig::builder()
+            .backend(kithara_decode::DecoderBackend::Apple)
+            .pools(pools())
+            .build(),
+    );
+    assert!(
+        matches!(result, Err(DecodeError::Io { ref source }) if source.kind() == std::io::ErrorKind::InvalidData),
+        "malformed supported transport must fail input validation: {:?}",
+        result.as_ref().err()
+    );
 }

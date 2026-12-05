@@ -1341,3 +1341,22 @@ mod tests {
         assert!((ffi.duration_seconds - 5.0).abs() < 1e-9);
     }
 }
+
+/// Linear absolute sample peaks of one complete stereo output window.
+///
+/// Values are amplitudes, not dBFS: 1.0 is full scale and louder output
+/// reads above it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FfiOutputLevels {
+    pub left: f32,
+    pub right: f32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<[f32; 2]> for FfiOutputLevels {
+    fn from([left, right]: [f32; 2]) -> Self {
+        Self { left, right }
+    }
+}

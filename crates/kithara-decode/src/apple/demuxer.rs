@@ -1,6 +1,7 @@
 use std::{
     mem::size_of,
     sync::atomic::{AtomicU64, Ordering},
+    task::Poll,
 };
 
 use kithara_apple::audio_toolbox::{
@@ -16,7 +17,9 @@ use num_traits::ToPrimitive;
 use super::{consts, converter::derive_aac_asbd_from_esds, file::AppleAudioFile, flac::StreamInfo};
 use crate::{
     codec::CodecPriming,
-    demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PreparedPacket, TrackInfo},
+    demuxer::{
+        DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PreparedPacket, TrackInfo,
+    },
     error::{DecodeError, DecodeResult},
     traits::BoxedSource,
     types::checked_audio_spec,
@@ -384,24 +387,17 @@ impl AppleAudioFileDemuxer {
 }
 
 impl Demuxer for AppleAudioFileDemuxer {
-    fn current_segment_index(&self) -> Option<u32> {
-        let byte = self
-            .file
-            .packet_to_byte(self.next_packet.saturating_sub(1))?;
-        self.byte_map
-            .as_ref()?
-            .segment_at_byte(byte)
-            .map(|segment| segment.segment_index)
-    }
-
-    fn current_variant_index(&self) -> Option<usize> {
-        let byte = self
-            .file
-            .packet_to_byte(self.next_packet.saturating_sub(1))?;
-        self.byte_map
-            .as_ref()?
-            .segment_at_byte(byte)
-            .map(|segment| segment.variant_index)
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        let (Some(map), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
+            (&self.byte_map, &self.prepared)
+        else {
+            return Poll::Ready(PacketMetadata::default());
+        };
+        let Some(byte) = self.file.packet_to_byte(self.next_packet.saturating_sub(1)) else {
+            return Poll::Ready(PacketMetadata::default());
+        };
+        map.poll_segment_at_byte(byte)
+            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
     }
 
     fn duration(&self) -> Option<crate::DecoderDuration> {
@@ -599,6 +595,7 @@ impl AppleAudioFileDemuxer {
 #[cfg(test)]
 mod tests {
     use std::{
+        assert_matches,
         io::{self, Cursor, Error, ErrorKind, Read, Seek, SeekFrom},
         sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     };
@@ -617,6 +614,7 @@ mod tests {
     use crate::{
         codec::CodecPriming,
         demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
+        fmp4::test_layout::{FakeSegmented, aac_one},
         test_pools,
     };
 
@@ -626,6 +624,7 @@ mod tests {
     fn unknown_size_non_flac_packet_offsets_remain_unknown(
         #[case] hint: Option<u32>,
         tone_wav: &'static [u8],
+        aac_one: (Vec<u8>, FakeSegmented),
     ) {
         let total = u64::try_from(tone_wav.len()).expect("fixture length");
         let source = NotReadySource::unknown_size(tone_wav.to_vec(), total);
@@ -637,6 +636,21 @@ mod tests {
         for packet in [0, 1, 128] {
             assert_eq!(file.packet_to_byte(packet), None, "packet {packet}");
         }
+        let mut demuxer = AppleAudioFileDemuxer::open(
+            Box::new(NotReadySource::unknown_size(tone_wav.to_vec(), total)),
+            hint,
+            AudioCodec::Pcm,
+            SourceOpenMode::Streaming,
+            &pools,
+        )
+        .expect("unknown-size demuxer");
+        demuxer.set_byte_map(Some(Arc::new(aac_one.1)));
+        demuxer
+            .prepare_frame()
+            .expect("prepare unknown-size packet");
+        let (outcome, metadata) = demuxer.next_packet_prepared().expect("unmapped packet");
+        assert_matches!(outcome, DemuxOutcome::Frame(_));
+        assert!(metadata.segment_index.is_none());
     }
 
     #[kithara::test(platform = apple)]

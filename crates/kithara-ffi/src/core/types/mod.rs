@@ -2,6 +2,8 @@ mod convert;
 pub(crate) use convert::peak_bitrate_cap;
 mod records;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use records::FfiOutputLevels;
 pub use records::{
     FfiAbrMode, FfiActionAtItemEnd, FfiAdvanceReason, FfiAudioCodecKind, FfiCancelReason,
     FfiContainerKind, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiDecodeErrorClass,

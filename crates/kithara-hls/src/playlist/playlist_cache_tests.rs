@@ -127,6 +127,18 @@ fn commit(scope: &TestAssetScope, key: &ResourceKey, bytes: &[u8]) {
     writer.commit(Some(bytes.len() as u64)).expect("commit");
 }
 
+fn commit_vod_media(scope: &TestAssetScope, master_url: &Url) {
+    let url = master_url.join("audio.m3u8").expect("media URL");
+    let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\ns0.aac\n#EXT-X-ENDLIST\n";
+    assert!(
+        crate::parse_media_playlist(url.clone(), body)
+            .expect("VOD metadata")
+            .has_end_list
+    );
+    let key = scope.key(&AssetResource::Url(url)).expect("media key");
+    commit(scope, &key, body);
+}
+
 #[kithara::test(tokio)]
 async fn corrupt_persisted_playlist_is_invalidated_and_refetched_once() {
     let (server, requests) = playlist_server(Bytes::from_static(VALID_MASTER)).await;
@@ -157,6 +169,7 @@ async fn corrupt_persisted_playlist_is_invalidated_and_refetched_once() {
         .build();
     let scope = test_scope(&store, &url, "corrupt-playlist");
     assert!(scope.store().contains_range(&key, 0..corrupt.len() as u64));
+    commit_vod_media(&scope, &url);
 
     let parsed = test_cache(scope.clone())
         .master_playlist(&key, &url)
@@ -210,6 +223,7 @@ async fn empty_persisted_playlist_is_invalidated_and_refetched_once() {
         .cancel(CancelToken::never())
         .build();
     let scope = test_scope(&store, &url, "empty-playlist");
+    commit_vod_media(&scope, &url);
     let parsed = test_cache(scope.clone())
         .master_playlist(&key, &url)
         .await
@@ -248,6 +262,7 @@ async fn concurrent_caches_share_one_playlist_repair() {
         .key(&AssetResource::Url(url.clone()))
         .expect("playlist key");
     commit(&scope, &key, b"\x1b\xbf\x01\x00cached brotli bytes");
+    commit_vod_media(&scope, &url);
 
     let first_cache = test_cache(scope.clone());
     let second_cache = test_cache(scope);
@@ -353,4 +368,37 @@ async fn invalid_network_playlist_is_not_cached() {
         scope.store().resource_state(&key).expect("resource state"),
         AssetResourceState::Missing
     ));
+}
+
+#[kithara::test(tokio)]
+#[case::live(false)]
+#[case::vod(true)]
+async fn direct_media_is_fetched_once(#[case] finite: bool) {
+    let mut body = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\ns0.aac\n".to_owned();
+    if finite {
+        body.push_str("#EXT-X-ENDLIST\n");
+    }
+    let (server, requests) = playlist_server(Bytes::from(body)).await;
+    let url = server.url("/master.m3u8");
+    let store = AssetStore::builder(crate::test_pools::pools())
+        .backend(StorageBackend::Memory)
+        .build();
+    let scope = test_scope(&store, &url, "direct-media");
+    let key = scope.key(&AssetResource::Url(url.clone())).expect("key");
+    let cache = test_cache(scope);
+    let master = cache
+        .master_playlist(&key, &url)
+        .await
+        .expect("direct master");
+    assert_eq!(master.variants.len(), 1);
+    assert_eq!(master.variants[0].uri, url.as_str());
+    assert_eq!(
+        cache
+            .media_playlist(&key, &url, super::VariantId(0))
+            .await
+            .expect("direct media")
+            .has_end_list,
+        finite
+    );
+    assert_eq!(requests.load(Ordering::Acquire), 1);
 }

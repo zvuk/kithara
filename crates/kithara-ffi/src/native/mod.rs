@@ -7,6 +7,7 @@ pub mod config;
 pub(crate) mod inner;
 pub(crate) mod layout;
 pub mod logging;
+pub mod meter;
 mod runtime;
 pub mod salt;
 pub(crate) mod session;

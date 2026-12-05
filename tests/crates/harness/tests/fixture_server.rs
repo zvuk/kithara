@@ -109,3 +109,48 @@ async fn test_create_packaged_hls_returns_stable_typed_urls(
 async fn server() -> TestServerHelper {
     TestServerHelper::new().await
 }
+
+#[kithara::test(native, tokio, timeout(Duration::from_secs(5)), hang_timeout_secs(1))]
+async fn output_meter_fixture_has_left_right_and_silence_passages(
+    #[future(awt)] server: TestServerHelper,
+) {
+    let url = server.url("/signal/output_meter_wav_sequence.wav");
+    let wav = Client::new()
+        .get(url)
+        .send()
+        .await
+        .expect("serve the meter fixture")
+        .error_for_status()
+        .expect("fixture exists")
+        .bytes()
+        .await
+        .expect("read the WAV");
+
+    const HEADER_BYTES: usize = 44;
+    const PASSAGE_BYTES: usize = 44_100 * 4 * 4;
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    assert_eq!(&wav[20..24], &[1, 0, 2, 0]);
+    assert_eq!(&wav[24..28], &44_100_u32.to_le_bytes());
+    assert_eq!(&wav[34..36], &16_u16.to_le_bytes());
+    let pcm = &wav[HEADER_BYTES..];
+    assert_eq!(pcm.len(), 3 * PASSAGE_BYTES);
+    for (passage, expected) in
+        pcm.as_chunks::<PASSAGE_BYTES>()
+            .0
+            .iter()
+            .zip([[16_384, 0], [0, 8_192], [0, 0]])
+    {
+        let peaks = passage
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold([0, 0], |[left, right], frame| {
+                [
+                    left.max(i16::from_le_bytes([frame[0], frame[1]]).unsigned_abs()),
+                    right.max(i16::from_le_bytes([frame[2], frame[3]]).unsigned_abs()),
+                ]
+            });
+        assert_eq!(peaks, expected);
+    }
+}

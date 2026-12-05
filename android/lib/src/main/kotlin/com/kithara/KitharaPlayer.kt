@@ -178,6 +178,15 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
             }
         }
 
+    /** Opens a reader of this player's output peaks, after its volume and mute. Close it when done. */
+    @Throws(KitharaError::class)
+    fun openOutputMeter(): OutputMeter =
+        try {
+            OutputMeter(inner.openOutputMeter())
+        } catch (error: FfiException) {
+            throw KitharaError.fromFfi(error)
+        }
+
     /** Mute state; a refused change throws [KitharaError]. */
     var isMuted: Boolean
         get() = inner.isMuted()

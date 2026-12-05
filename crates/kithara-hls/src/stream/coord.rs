@@ -3,6 +3,7 @@
 use std::{
     ops::Range,
     sync::atomic::{AtomicU64, Ordering},
+    task::Poll,
 };
 
 use delegate::delegate;
@@ -132,6 +133,16 @@ where
             signal: env.signal,
             lane: env.lane,
             dispatch_generation: AtomicU64::default(),
+        }
+    }
+
+    pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
+        self.emit.enqueue(HlsEvent::Error {
+            error: crate::HlsFailure::Playlist(error.to_string()),
+        });
+        self.emit.flush();
+        for variant in self.variants.iter() {
+            variant.fail_live(ctx);
         }
     }
 
@@ -313,6 +324,10 @@ where
     }
 
     delegate! {
+        to self.sessions {
+            #[call(reader_floor)]
+            pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32>;
+        }
         to self.active_session() {
             #[call(variant)]
             pub(crate) fn active(&self) -> Arc<HlsVariant<S>>;
@@ -464,39 +479,24 @@ impl<S> ByteMap for HlsCoord<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
-        self.active().descriptor_after_byte(byte)
+    fn anchor_at_time(&self, position: Duration) -> StreamResult<Option<SourceSeekAnchor>> {
+        self.seek_time_anchor(position)
     }
-
-    fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
-        self.active().descriptor_at_byte(byte)
-    }
-
-    fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {
-        self.active().descriptor(segment_index as usize)
-    }
-
-    fn segment_at_time(&self, t: Duration) -> Option<SegmentDescriptor> {
-        self.active().descriptor_at_time(t)
-    }
-
-    delegate! {
-        to self {
-            #[call(seek_time_anchor)]
-            fn anchor_at_time(&self, position: Duration)
-            -> StreamResult<Option<SourceSeekAnchor>>;
-            #[expr($.init_byte_range())]
-            #[call(active)]
+    delegate::delegate! {
+        to self.active() {
             fn init_segment_range(&self) -> Range<u64>;
-            #[expr($.stream_len())]
-            #[call(active)]
             fn len(&self) -> Option<u64>;
-            #[expr(Some($.num_segments()))]
-            #[call(active)]
             fn segment_count(&self) -> Option<u32>;
+            fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor>;
+            fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
+            fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor>;
+            fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor>;
+            fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>>;
+            fn poll_segment_at_time(&self, time: Duration) -> Poll<Option<SegmentDescriptor>>;
         }
     }
 }
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::{
@@ -648,14 +648,14 @@ pub(super) mod tests {
                 codec: playlist.variant_codec(0),
                 container: playlist.variant_container(0),
             }
-            .into_variant(0, &ctx),
+            .into_variant(0, &ctx, crate::variant::PlaylistTail::Complete),
             VariantParts {
                 init: None,
                 segments: media_segments(&ctx, &v1_urls, &v1_slots),
                 codec: playlist.variant_codec(1),
                 container: playlist.variant_container(1),
             }
-            .into_variant(1, &ctx),
+            .into_variant(1, &ctx, crate::variant::PlaylistTail::Complete),
         ]);
         let abr_state = Arc::new(AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0)))));
         let peer: Arc<dyn Abr> = Arc::new(Unimock::new((
@@ -714,7 +714,7 @@ pub(super) mod tests {
             coord.cancel.clone(),
         ));
         let (_evict, eviction_rx) = unbounded_channel();
-        peer.activate(coord, eviction_rx);
+        peer.activate(coord, eviction_rx, None);
         let _scope = usdt::scope();
 
         let commands = poll_fn(|cx| peer.poll_next(cx, 1))
@@ -792,7 +792,7 @@ pub(super) mod tests {
                 codec: Some(AudioCodec::AacLc),
                 container: Some(ContainerFormat::Fmp4),
             }
-            .into_variant(index, ctx)
+            .into_variant(index, ctx, crate::variant::PlaylistTail::Complete)
         });
         let second = Arc::new(HlsCoord::new(
             HlsCoordEnv {
@@ -887,7 +887,7 @@ pub(super) mod tests {
             coord.cancel.clone(),
         ));
         let (_evict, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
-        peer.activate(coord, eviction_rx);
+        peer.activate(coord, eviction_rx, None);
         peer
     }
 
@@ -1064,6 +1064,7 @@ pub(super) mod tests {
         urls: &[url::Url],
     ) -> VariantState {
         VariantState {
+            has_end_list: true,
             codec: Some(codec),
             container: Some(container),
             init_url: None,

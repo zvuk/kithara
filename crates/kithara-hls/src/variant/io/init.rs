@@ -57,22 +57,22 @@ where
     /// Committed on-disk length of the (separately fetched) init segment, as
     /// [`committed_final_len`](Self::committed_final_len) for media.
     pub(in crate::variant) fn init_committed_final_len(&self) -> Option<u64> {
-        self.segments
+        self.resources
             .init
             .as_ref()?
-            .committed_len(&self.segments.scope)
+            .committed_len(&self.resources.scope)
     }
 
     /// Whether every byte in `range` is present on disk for the init segment.
     pub(in crate::variant) fn init_contains(&self, range: Range<u64>) -> bool {
-        self.segments
+        self.resources
             .init
             .as_ref()
-            .is_some_and(|seg| seg.size().is_exact() && seg.contains(&self.segments.scope, range))
+            .is_some_and(|seg| seg.size().is_exact() && seg.contains(&self.resources.scope, range))
     }
 
     pub(in crate::variant) fn init_downloading(&self) -> bool {
-        self.segments
+        self.resources
             .init
             .as_ref()
             .is_some_and(|seg| seg.state().is_downloading())
@@ -80,7 +80,7 @@ where
 
     /// Whether the declared init settled terminally (`Failed`).
     pub(crate) fn init_failed(&self) -> bool {
-        self.segments
+        self.resources
             .init
             .as_ref()
             .is_some_and(|seg| seg.state().is_failed())
@@ -88,7 +88,7 @@ where
 
     /// A declared unsized init reserves the addressable prefix even after a terminal failure.
     pub(in crate::variant) fn init_prefix_is_unsized(&self) -> bool {
-        self.has_init() && self.init_size() == 0 && self.served_from() == 0
+        self.has_init() && self.init_size() == 0 && self.header_is_addressable()
     }
 
     /// Read `range` of the init segment into `dst` via the [`Segment`]
@@ -99,11 +99,11 @@ where
         range: Range<u64>,
         dst: &mut [u8],
     ) -> StreamResult<Option<usize>> {
-        self.segments.init.as_ref().map_or_else(
+        self.resources.init.as_ref().map_or_else(
             || Ok(None),
             |seg| {
                 if seg.size().is_exact() {
-                    self.segments.read_at(seg, range, dst)
+                    self.resources.read_at(seg, range, dst)
                 } else {
                     Ok(None)
                 }
@@ -116,21 +116,21 @@ where
     /// the reader paths read the init through its segment resource.
     #[cfg(test)]
     pub(crate) fn init_resource(&self) -> Option<ResourceKey> {
-        Some(self.segments.init.as_ref()?.resource_id().clone())
+        Some(self.resources.init.as_ref()?.resource_id().clone())
     }
 
     /// Whether the next dispatch should issue the separate init fetch
     /// (CMAF `EXT-X-MAP`) — true only if the variant advertises a
     /// non-zero init segment that hasn't been loaded yet.
     pub(in crate::variant) fn needs_init_fetch(&self) -> bool {
-        self.segments
+        self.resources
             .init
             .as_ref()
             .is_some_and(|seg| !seg.state().is_loaded())
     }
 
     delegate::delegate! {
-        to self.segments.init {
+        to self.resources.init {
             /// Whether this variant declares a separately fetched `#EXT-X-MAP` init,
             /// regardless of whether its size is yet known.
             #[call(is_some)]

@@ -1,23 +1,24 @@
 #![forbid(unsafe_code)]
 
 use futures::future::try_join_all;
-use kithara_assets::{AssetResource, AssetScope, ResourceKey};
+use kithara_assets::{AssetScope, ResourceKey};
 use kithara_bufpool::HasPool;
 use url::Url;
 
 use super::{
+    location::PlaylistLocation,
     parse::{MediaPlaylist, VariantId, VariantStream},
     playlist_cache::PlaylistCache,
 };
 use crate::HlsResult;
 
+#[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
 pub(crate) struct VariantPlaylist<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     cache: PlaylistCache<S>,
-    key: ResourceKey,
-    url: Url,
+    location: PlaylistLocation,
     variant_id: VariantId,
 }
 
@@ -35,15 +36,10 @@ where
         variant: &VariantStream,
     ) -> HlsResult<Self> {
         let media_url = cache.resolve_url(master_url, &variant.uri)?;
-        let key = if &media_url == master_url {
-            master_key.clone()
-        } else {
-            scope.key(&AssetResource::Url(media_url.clone()))?
-        };
+        let location = PlaylistLocation::for_variant(scope, master_url, master_key, media_url)?;
         Ok(Self {
-            key,
+            location,
             cache: cache.clone(),
-            url: media_url,
             variant_id: VariantId(variant.id.0),
         })
     }
@@ -55,7 +51,13 @@ where
     /// Returns an error when fetching or parsing fails.
     pub(crate) async fn load(&self) -> HlsResult<MediaPlaylist> {
         self.cache
-            .media_playlist(&self.key, &self.url, self.variant_id)
+            .media_playlist(&self.location.key, &self.location.url, self.variant_id)
+            .await
+    }
+
+    pub(crate) async fn refresh(&self) -> HlsResult<MediaPlaylist> {
+        self.cache
+            .reload_media_playlist(&self.location.key, &self.location.url)
             .await
     }
 }
@@ -74,7 +76,7 @@ pub(crate) async fn load_variant_playlists<S>(
     master_url: &Url,
     master_key: &ResourceKey,
     variants: &[VariantStream],
-) -> HlsResult<Vec<MediaPlaylist>>
+) -> HlsResult<(Vec<MediaPlaylist>, Vec<VariantPlaylist<S>>)>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
@@ -82,5 +84,6 @@ where
         .iter()
         .map(|variant| VariantPlaylist::for_variant(cache, scope, master_url, master_key, variant))
         .collect::<HlsResult<Vec<_>>>()?;
-    try_join_all(loadables.iter().map(VariantPlaylist::load)).await
+    let media = try_join_all(loadables.iter().map(VariantPlaylist::load)).await?;
+    Ok((media, loadables))
 }
