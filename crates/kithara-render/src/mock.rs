@@ -289,7 +289,7 @@ mod tests {
                 .build(),
         );
         let scope = sender.open(config.slots().get()).expect("scope");
-        let (_ends, inputs) = MixerInputs::new(scope, config);
+        let (_ends, inputs) = MixerInputs::new(scope, config, Vec::new());
         let mut deck = MockDeck::new(inputs);
         let from = Slot::new(0);
         let to = Slot::new(1);
@@ -358,7 +358,7 @@ mod tests {
                 .build(),
         );
         let scope = sender.open(config.slots().get()).expect("scope");
-        let (_ends, inputs) = MixerInputs::new(scope, config);
+        let (_ends, inputs) = MixerInputs::new(scope, config, Vec::new());
         let mut deck = MockDeck::new(inputs);
         let slot = Slot::new(0);
         let segment = SegmentId::FIRST.next();

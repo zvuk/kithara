@@ -39,15 +39,15 @@ fn window_program(
     .expect("a window program")
 }
 
-/// A factory producing the effect a false-mode deck installs on FX unit 0.
+/// A factory producing the effect a false-mode deck is built with in FX unit 0.
 type EffectFactory = fn() -> Box<dyn DeckEffect>;
 
-/// Build a false-mode starvation deck, install `install` on FX unit 0 when
-/// present, and run the three withheld-segment windows, issuing a program on
+/// Build a false-mode starvation deck with `unit` in FX unit 0 open at its
+/// dry/wet when present, and run the three withheld-segment windows, issuing a program on
 /// whichever window `on_window` returns one for.
 async fn false_mode(
     cancel_token: CancelToken,
-    install: Option<(EffectFactory, FxMix)>,
+    unit: Option<(EffectFactory, FxMix)>,
     on_window: impl FnMut(&OfflinePlayer, usize) -> Option<ProgramPlan>,
 ) {
     let server = TestServerHelper::new().await;
@@ -70,7 +70,7 @@ async fn false_mode(
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .block_on_underrun(false)
-            .fx_units(2)
+            .fx(unit.iter().map(|(effect, _)| effect()).collect())
             .build(),
         44_100,
     )
@@ -90,26 +90,11 @@ async fn false_mode(
         .initial_abr_mode(AbrMode::manual(0))
         .build();
     let setup = async move |harness: &OfflinePlayer| {
-        if let Some((effect, mix)) = install {
+        if let Some((_, mix)) = unit {
             harness
-                .with_queue(move |queue| {
-                    queue.fx(
-                        When::Next,
-                        vec![
-                            DeckFxChange::Install {
-                                unit: 0,
-                                effect: effect(),
-                            },
-                            DeckFxChange::Mix {
-                                unit: 0,
-                                value: mix,
-                            },
-                            DeckFxChange::Power { unit: 0, on: true },
-                        ],
-                    )
-                })
+                .with_queue(move |queue| queue.fx(When::Next, open(0, mix)))
                 .await
-                .expect("the deck installs the effect on unit 0");
+                .expect("the deck opens unit 0");
         }
     };
     run_withheld_windows(harness, config, &withheld, setup, on_window).await;
@@ -126,12 +111,8 @@ async fn a_dry_wet_program_callback_returns_while_its_segment_gate_is_closed(
             if index != 0 {
                 return None;
             }
-            let layout = harness.deck_snapshot().fx[0]
-                .layout
-                .expect("unit 0 publishes its layout");
             let parameter = DeckParameter::Fx {
                 unit: 0,
-                layout,
                 target: FxTarget::Mix,
             };
             let program = window_program(harness, parameter, 0.0, 0.5);
@@ -153,12 +134,8 @@ async fn an_effect_parameter_program_callback_returns_while_its_segment_gate_is_
         if index != 0 {
             return None;
         }
-        let layout = harness.deck_snapshot().fx[0]
-            .layout
-            .expect("unit 0 publishes its layout");
         let parameter = DeckParameter::Fx {
             unit: 0,
-            layout,
             target: FxTarget::Param(0),
         };
         let program = window_program(harness, parameter, 1.0, 1.5);

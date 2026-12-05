@@ -90,6 +90,7 @@ impl DeckFixture {
             .build();
         let (TestMixer { mixer, inbox }, ends) = mixer_with_shape(
             config,
+            Vec::new(),
             16,
             StreamShape::new(NonZeroU32::new(1024).expect("block"), rate()),
         );

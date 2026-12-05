@@ -1,7 +1,7 @@
 use super::*;
 use crate::bridge::{
-    CurveShape, DeckEqChange, DeckFxChange, DeckParameter, DeckPart, DeckProgram, DeckRefusal,
-    LayoutRevision, ParameterKnot, Returned,
+    CurveShape, DeckEqChange, DeckParameter, DeckPart, DeckProgram, DeckRefusal, LayoutRevision,
+    ParameterKnot, Returned,
 };
 
 fn program(
@@ -96,7 +96,7 @@ fn every_channel_snapshot_reports_the_value_and_owner_of_its_audio_frame() {
 }
 
 #[kithara::test]
-fn layout_and_unit_revisions_leave_other_program_scopes_running_and_refuse_stale_batches() {
+fn layout_revisions_leave_other_program_scopes_running_and_refuse_stale_batches() {
     let (mut mixer, mut ends) =
         mixer_with_config(DeckMixerConfig::builder().eq_bands(1).build(), 64);
     start_dc(&mut mixer, &mut ends, &[A]);
@@ -139,16 +139,10 @@ fn layout_and_unit_revisions_leave_other_program_scopes_running_and_refuse_stale
             GainDb::DEFAULT,
         ])))],
     );
-    let cleared = send(
-        &mut ends,
-        at(BLOCK + 10),
-        vec![DeckPart::Fx(DeckFxChange::Clear { unit: 0 })],
-    );
     render_frames(&mut mixer, BLOCK, 21);
     let replies = receipts(&mut ends);
     assert_applied_at(outcome_of(&replies, eq_seq), BLOCK);
     assert_applied_at(outcome_of(&replies, replaced), BLOCK + 8);
-    assert_applied_at(outcome_of(&replies, cleared), BLOCK + 10);
     assert!(matches!(
         outcome_of(&replies, rejected),
         Outcome::Rejected(Rejection::Refused(DeckRefusal::ParameterOutdated {
@@ -166,11 +160,6 @@ fn layout_and_unit_revisions_leave_other_program_scopes_running_and_refuse_stale
     let volume = snapshot.parameter(DeckParameter::Volume).expect("volume");
     assert_eq!(volume.value(), Some(1.0));
     assert_eq!(volume.program(), None);
-    assert_eq!(
-        snapshot.fx[0].layout.expect("unit 0").instance(),
-        Some(cleared)
-    );
-    assert_eq!(snapshot.fx[1].layout.expect("unit 1").instance(), None);
     let new_layout: LayoutRevision = snapshot.eq.layout().expect("new layout");
     let bad = part(
         &mut ends,
