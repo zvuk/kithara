@@ -17,12 +17,20 @@ use crate::{
 use crate::{AnalyzerBuilder, Bucket, Waveform};
 
 mod consts {
-    pub(super) use crate::archive::file::consts::{
-        FINGERPRINT_MAX, HEADER_FIELDS_LEN, HEADER_LEN, INDEX_ENTRY_LEN,
-    };
+    pub(super) use crate::archive::file::consts::{HEADER_FIELDS_LEN, INDEX_ENTRY_LEN};
 
     pub(super) const ARCHIVE_EXTENT: u64 = 64;
     pub(super) const ARCHIVE_CHUNK_FRAMES: u64 = 16;
+}
+
+fn header_len() -> usize {
+    consts::HEADER_FIELDS_LEN
+        + 1
+        + [fingerprint().beat(), fingerprint().waveform()]
+            .into_iter()
+            .flatten()
+            .map(|tag| 5 + tag.len())
+            .sum::<usize>()
 }
 
 fn rate(value: u32) -> NonZeroU32 {
@@ -124,6 +132,18 @@ fn default_progress(analysis: TrackAnalysis) -> AnalysisProgress {
     progress(analysis, chunk_frames(consts::ARCHIVE_CHUNK_FRAMES))
 }
 
+#[kithara::test]
+fn compact_v1_archive_has_dynamic_tags() {
+    let progress = default_progress(analysis(1, &[(0, 64)], true));
+    let mut bytes = Vec::new();
+    apply(
+        &mut bytes,
+        &AnalysisFile::create(&spec(), &progress).unwrap(),
+    );
+    assert_eq!(&bytes[..6], b"KAF\0\x01\0");
+    assert!(bytes.len() < 3_000);
+}
+
 pub(crate) fn apply(bytes: &mut Vec<u8>, update: &AnalysisFileUpdate) {
     if let Some(initial) = update.initial_bytes() {
         assert!(bytes.is_empty(), "only create supplies initial bytes");
@@ -166,15 +186,15 @@ fn create_bytes(analysis: TrackAnalysis) -> Vec<u8> {
 
 #[cfg(all(feature = "beat-nn", feature = "analysis-waveform"))]
 #[kithara::test(native)]
-fn effective_application_fingerprint_fits_the_fixed_header() {
+fn effective_application_fingerprint_fits_the_compact_header() {
     let fingerprint =
         AnalyzerBuilder::<RubatoBackend, _>::new(kithara_test_utils::bufpool::pools())
             .with_beat()
             .with_waveform(NonZeroU32::MIN)
             .fingerprint();
     assert!(
-        fingerprint.beat().is_some_and(|value| value.len() > 256),
-        "fixture must exceed the former header limit"
+        fingerprint.beat().is_some_and(|value| value.len() <= 64),
+        "active tags must remain short and hardware agnostic"
     );
     let snapshot = analysis_with(
         1,
@@ -221,10 +241,7 @@ fn partial_unsettled_snapshot_round_trips() {
             .collect::<Vec<_>>(),
         [&(0..consts::ARCHIVE_CHUNK_FRAMES)]
     );
-    assert_eq!(
-        &bytes[consts::HEADER_LEN..consts::HEADER_LEN + 4],
-        &[1, 0, 0, 0]
-    );
+    assert_eq!(&bytes[header_len()..header_len() + 4], &[1, 0, 0, 0]);
 }
 
 #[kithara::test]
@@ -274,9 +291,8 @@ fn updates_replace_latest_snapshot_and_preserve_completed_index_entries() {
     let first = analysis(1, &[(0, 16), (32, 16)], false);
     let mut bytes = create_bytes(first);
     let first_len = bytes.len();
-    let payload_offset = consts::HEADER_LEN + 4 * consts::INDEX_ENTRY_LEN;
-    let first_entry =
-        bytes[consts::HEADER_LEN..consts::HEADER_LEN + consts::INDEX_ENTRY_LEN].to_vec();
+    let payload_offset = header_len() + 4 * consts::INDEX_ENTRY_LEN;
+    let first_entry = bytes[header_len()..header_len() + consts::INDEX_ENTRY_LEN].to_vec();
 
     let file = AnalysisFile::parse(&bytes, &fingerprint()).expect("first generation restores");
     let second_progress = default_progress(analysis(2, &[(0, 48)], false));
@@ -302,22 +318,22 @@ fn updates_replace_latest_snapshot_and_preserve_completed_index_entries() {
         .split_last()
         .expect("every generation ends with a header patch");
     assert_eq!(header_patch.offset(), 0);
-    let header_len = u64::try_from(consts::HEADER_LEN).expect("header length fits u64");
+    let index_start = u64::try_from(header_len()).expect("header length fits u64");
     assert!(
         index_patches
             .iter()
-            .all(|patch| patch.offset() >= header_len)
+            .all(|patch| patch.offset() >= index_start)
     );
     apply(&mut bytes, &second);
 
     assert_eq!(
-        &bytes[consts::HEADER_LEN..consts::HEADER_LEN + consts::INDEX_ENTRY_LEN],
+        &bytes[header_len()..header_len() + consts::INDEX_ENTRY_LEN],
         first_entry
     );
 
     let file = AnalysisFile::parse(&bytes, &fingerprint()).expect("second generation restores");
     let first_two_entries =
-        bytes[consts::HEADER_LEN..consts::HEADER_LEN + 2 * consts::INDEX_ENTRY_LEN].to_vec();
+        bytes[header_len()..header_len() + 2 * consts::INDEX_ENTRY_LEN].to_vec();
     let third_progress = default_progress(analysis(3, &[(0, consts::ARCHIVE_EXTENT)], true));
     let third = file
         .update(&third_progress)
@@ -326,7 +342,7 @@ fn updates_replace_latest_snapshot_and_preserve_completed_index_entries() {
     apply(&mut bytes, &third);
 
     assert_eq!(
-        &bytes[consts::HEADER_LEN..consts::HEADER_LEN + 2 * consts::INDEX_ENTRY_LEN],
+        &bytes[header_len()..header_len() + 2 * consts::INDEX_ENTRY_LEN],
         first_two_entries
     );
     let restored = AnalysisFile::parse(&bytes, &fingerprint()).expect("latest generation restores");
@@ -342,10 +358,7 @@ fn updates_replace_latest_snapshot_and_preserve_completed_index_entries() {
             .collect::<Vec<_>>(),
         [&(0..consts::ARCHIVE_EXTENT)]
     );
-    assert_eq!(
-        &bytes[consts::HEADER_LEN..consts::HEADER_LEN + 4],
-        &[1, 1, 1, 1]
-    );
+    assert_eq!(&bytes[header_len()..header_len() + 4], &[1, 1, 1, 1]);
 }
 
 #[kithara::test]
@@ -367,11 +380,23 @@ fn update_rejects_stale_revision() {
 
 #[kithara::test]
 fn parse_rejects_fingerprint_axis_extent_and_chunk_drift() {
-    const SOURCE_SAMPLE_RATE_FIELD: usize = 16;
-    const EXTENT_FIELD: usize = 24;
-    const CHUNK_FRAMES_FIELD: usize = 32;
+    const SOURCE_SAMPLE_RATE_FIELD: usize = 20;
+    const EXTENT_FIELD: usize = 28;
+    const CHUNK_FRAMES_FIELD: usize = 36;
 
     let bytes = create_bytes(analysis(1, &[(0, 16)], false));
+    assert_eq!(
+        &bytes[SOURCE_SAMPLE_RATE_FIELD..SOURCE_SAMPLE_RATE_FIELD + 4],
+        &48_000_u32.to_le_bytes()
+    );
+    assert_eq!(
+        &bytes[EXTENT_FIELD..EXTENT_FIELD + 8],
+        &consts::ARCHIVE_EXTENT.to_le_bytes()
+    );
+    assert_eq!(
+        &bytes[CHUNK_FRAMES_FIELD..CHUNK_FRAMES_FIELD + 8],
+        &consts::ARCHIVE_CHUNK_FRAMES.to_le_bytes()
+    );
     let other_fingerprint = AnalysisFingerprint::builder()
         .beat("beat:other")
         .waveform("wave:other")
@@ -515,9 +540,9 @@ fn update_rejects_completed_chunk_regression() {
 
 #[kithara::test]
 fn parser_rejects_truncation_corrupt_offsets_and_index_flags() {
-    const PAYLOAD_END_FIELD: usize = 64;
-    const LATEST_PAYLOAD_OFFSET_FIELD: usize = 72;
-    const HEADER_VERSION: u32 = 0x4b41_4605;
+    const PAYLOAD_END_FIELD: usize = 68;
+    const LATEST_PAYLOAD_OFFSET_FIELD: usize = 76;
+    const HEADER_VERSION: u32 = 1;
 
     let bytes = create_bytes(analysis(1, &[(0, 16)], false));
     for cut in [
@@ -525,8 +550,8 @@ fn parser_rejects_truncation_corrupt_offsets_and_index_flags() {
         16,
         48,
         consts::HEADER_FIELDS_LEN,
-        consts::HEADER_FIELDS_LEN + 4 + consts::FINGERPRINT_MAX,
-        consts::HEADER_LEN - 1,
+        header_len() - 3,
+        header_len() - 1,
         bytes.len() - 1,
     ] {
         assert!(
@@ -540,9 +565,9 @@ fn parser_rejects_truncation_corrupt_offsets_and_index_flags() {
 
     for corrupt_later_field in [false, true] {
         let mut wrong_version = bytes.clone();
-        wrong_version[..4].copy_from_slice(&(HEADER_VERSION + 1).to_le_bytes());
+        wrong_version[4..6].copy_from_slice(&2u16.to_le_bytes());
         if corrupt_later_field {
-            wrong_version[4] = 2;
+            wrong_version[8] = 2;
         }
         assert!(matches!(
             AnalysisFile::parse(&wrong_version, &fingerprint()),
@@ -552,13 +577,13 @@ fn parser_rejects_truncation_corrupt_offsets_and_index_flags() {
     }
 
     for (name, range, value) in [
-        ("settled byte", 4..5, 2),
-        ("identity padding", 5..8, 1),
-        ("geometry padding", 20..24, 1),
-        ("zero sample rate", 16..20, 0),
-        ("zero chunk size", 32..40, 0),
-        ("revision disagreement", 8..16, 0),
-        ("settled disagreement", 4..5, 1),
+        ("settled byte", 8..9, 2),
+        ("reserved flags", 6..8, 2),
+        ("geometry padding", 24..28, 1),
+        ("zero sample rate", 20..24, 0),
+        ("zero chunk size", 36..44, 0),
+        ("revision disagreement", 12..20, 0),
+        ("settled disagreement", 8..9, 1),
     ] {
         let mut corrupt = bytes.clone();
         corrupt[range].fill(value);
@@ -580,7 +605,7 @@ fn parser_rejects_truncation_corrupt_offsets_and_index_flags() {
     ));
 
     let mut invalid_entry = bytes.clone();
-    invalid_entry[consts::HEADER_LEN] = 2;
+    invalid_entry[header_len()] = 2;
     assert!(matches!(
         AnalysisFile::parse(&invalid_entry, &fingerprint()),
         Err(AnalysisFileError::Corrupt)
@@ -599,7 +624,7 @@ fn parser_rejects_truncation_corrupt_offsets_and_index_flags() {
 #[kithara::test]
 fn parser_rejects_index_coverage_disagreement() {
     let mut bytes = create_bytes(analysis(1, &[(0, 16)], false));
-    bytes[consts::HEADER_LEN..consts::HEADER_LEN + consts::INDEX_ENTRY_LEN].fill(0);
+    bytes[header_len()..header_len() + consts::INDEX_ENTRY_LEN].fill(0);
 
     assert!(matches!(
         AnalysisFile::parse(&bytes, &fingerprint()),

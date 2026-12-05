@@ -4,24 +4,21 @@ use crate::{
     progress::AnalysisResume,
 };
 
-mod consts {
-    pub(super) const ANALYSIS_PROGRESS_BYTES_VERSION: u32 = 0x4b41_5001;
-}
-
 impl AnalysisProgress {
     pub(crate) fn write_to(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
         let mut analysis = Vec::new();
         self.analysis().write_to(&mut analysis)?;
 
+        let mut resume = Vec::new();
+        if let Some(state) = self.resume() {
+            state.write_to(&mut resume)?;
+        }
         let mut writer = Writer::new(out);
-        writer.write_u32(consts::ANALYSIS_PROGRESS_BYTES_VERSION);
+        writer.write_header(*b"KAP\0", 0);
         writer.write_len(analysis.len());
         writer.write_bytes(&analysis);
-        let resume = self
-            .resume()
-            .map_or_else(Default::default, AnalysisResume::bytes);
         writer.write_len(resume.len());
-        writer.write_bytes(resume);
+        writer.write_bytes(&resume);
         Ok(())
     }
 }
@@ -31,13 +28,7 @@ impl TryFrom<(&[u8], &AnalysisFingerprint)> for AnalysisProgress {
 
     fn try_from((bytes, fingerprint): (&[u8], &AnalysisFingerprint)) -> Result<Self, Self::Error> {
         let mut reader = Reader::new(bytes);
-        let version = reader.read_u32()?;
-        if version != consts::ANALYSIS_PROGRESS_BYTES_VERSION {
-            return Err(BlobError::Version {
-                found: version,
-                expected: consts::ANALYSIS_PROGRESS_BYTES_VERSION,
-            });
-        }
+        reader.read_header(*b"KAP\0", 0)?;
         let analysis = narrow(
             &TrackAnalysis::try_from(reader.read_section()?)?,
             fingerprint,
@@ -68,6 +59,7 @@ fn narrow(
     let blank = *tags == AnalysisFingerprint::default()
         && stored.waveform().is_none()
         && stored.beat().is_none()
+        && stored.grid().is_none()
         && stored.key().is_none();
     if nothing_served && !(blank && *active == AnalysisFingerprint::default()) {
         return Err(BlobError::Fingerprint);
@@ -83,6 +75,8 @@ fn narrow(
         .maybe_waveform(stored.waveform().filter(|_| waveform.is_some()).cloned())
         .maybe_beat(stored.beat().filter(|_| beat.is_some()).cloned())
         .maybe_key(stored.key().filter(|_| key.is_some()))
+        .maybe_grid(stored.grid().filter(|_| beat.is_some()).cloned())
+        .maybe_grid_confidence(stored.grid_confidence().filter(|_| beat.is_some()))
         .fingerprint(
             AnalysisFingerprint::builder()
                 .maybe_waveform(waveform)
@@ -90,7 +84,7 @@ fn narrow(
                 .maybe_key(key)
                 .build(),
         )
-        .build())
+        .build_snapshot())
 }
 
 /// The stored tag when `active` is the configuration that wrote it.
@@ -145,6 +139,52 @@ mod tests {
             assert_eq!(got.is_resumable(), want.is_resumable());
             assert_eq!(got.analysis().is_settled(), want.analysis().is_settled());
         }
+    }
+
+    #[kithara::test]
+    fn v1_progress_and_resume_refuse_legacy_and_reserved_flags() {
+        let mut bytes = Vec::new();
+        resumable().write_to(&mut bytes).unwrap();
+        assert_eq!(&bytes[..6], b"KAP\0\x01\0");
+        let mut reader = Reader::new(&bytes);
+        reader.read_header(*b"KAP\0", 0).unwrap();
+        reader.read_section().unwrap();
+        let resume = reader.read_section().unwrap();
+        assert_eq!(&resume[..6], b"KAR\0\x01\0");
+        let mut reserved = resume.to_vec();
+        reserved[6] = 2;
+        assert!(matches!(
+            AnalysisResume::try_from(reserved.as_slice()),
+            Err(BlobError::Corrupt)
+        ));
+        let mut oversized = resume.to_vec();
+        oversized[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            AnalysisResume::try_from(oversized.as_slice()),
+            Err(BlobError::TooLarge)
+        ));
+        assert!(matches!(
+            AnalysisResume::try_from(0x4b41_5205u32.to_le_bytes().as_slice()),
+            Err(BlobError::Version {
+                found: 0x4b41_5205,
+                expected: 1
+            })
+        ));
+        bytes[6] = 1;
+        assert!(matches!(
+            AnalysisProgress::try_from((bytes.as_slice(), &AnalysisFingerprint::default())),
+            Err(BlobError::Corrupt)
+        ));
+        assert!(matches!(
+            AnalysisProgress::try_from((
+                0x4b41_5001u32.to_le_bytes().as_slice(),
+                &AnalysisFingerprint::default()
+            )),
+            Err(BlobError::Version {
+                found: 0x4b41_5001,
+                expected: 1
+            })
+        ));
     }
 
     #[kithara::test]

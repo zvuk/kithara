@@ -88,7 +88,7 @@ fn a_stereo_tone_matches_the_reference(analysis_pcm: &'static [f32]) {
 }
 
 #[kithara::test(native)]
-fn frozen_v1_reference_waveforms_are_version_errors() {
+fn frozen_legacy_reference_waveforms_are_rejected() {
     for name in ["reference_analysis_pcm.json", "reference_waveform_mix.json"] {
         let text = std::fs::read_to_string(fixture(name)).expect("frozen v1 heights");
         let heights: Vec<[f32; 3]> = serde_json::from_str(&text).expect("v1 three-band rows");
@@ -98,10 +98,15 @@ fn frozen_v1_reference_waveforms_are_version_errors() {
         }
         assert!(matches!(
             Waveform::try_from(bytes.as_slice()),
-            Err(kithara_blob::BlobError::Version {
-                found: 1,
-                expected: WAVEFORM_BYTES_VERSION
-            })
+            Err(kithara_blob::BlobError::Corrupt)
         ));
+        for version in [2_u32, 3] {
+            bytes[..4].copy_from_slice(&version.to_le_bytes());
+            assert!(matches!(
+                Waveform::try_from(bytes.as_slice()),
+                Err(kithara_blob::BlobError::Version { found, expected })
+                    if found == version && expected == WAVEFORM_BYTES_VERSION
+            ));
+        }
     }
 }

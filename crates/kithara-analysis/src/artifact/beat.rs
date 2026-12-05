@@ -1,6 +1,5 @@
-use std::mem::size_of;
-
 use kithara_platform::sync::Arc;
+use num_traits::ToPrimitive;
 
 use crate::{
     blob::{self, Blob, BlobError, MAX_PREALLOC, Reader, Writer},
@@ -60,6 +59,8 @@ impl BeatArtifact {
     ///
     /// Markers arrive paired with their confidence so the two cannot be
     /// handed over misaligned: consumers never see two lists to reconcile.
+    /// Confidence is canonicalized to the nearest normalized u16 value.
+    /// Non-finite confidence is zero; finite values are clamped to [0, 1].
     #[must_use]
     pub fn new(
         bpm: f64,
@@ -80,10 +81,17 @@ impl BeatArtifact {
         downbeats: Vec<MarkedBeat>,
         regions: Vec<FitRegion>,
     ) -> Self {
-        let beat_confidence = Arc::from_iter(beats.iter().map(|(_, confidence)| *confidence));
+        let beat_confidence = Arc::from_iter(
+            beats
+                .iter()
+                .map(|(_, confidence)| confidence.map(canonical_confidence)),
+        );
         let beats = Arc::from_iter(beats.into_iter().map(|(frame, _)| frame));
-        let downbeat_confidence =
-            Arc::from_iter(downbeats.iter().map(|(_, confidence)| *confidence));
+        let downbeat_confidence = Arc::from_iter(
+            downbeats
+                .iter()
+                .map(|(_, confidence)| confidence.map(canonical_confidence)),
+        );
         let downbeats = Arc::from_iter(downbeats.into_iter().map(|(frame, _)| frame));
         Self {
             beat_confidence,
@@ -116,7 +124,7 @@ impl Blob for BeatArtifact {
         let bpm = read_finite(r)?;
         let beats = read_marks(r)?;
         let downbeats = read_marks(r)?;
-        let region_count = r.read_len()?;
+        let region_count = r.read_count(24)?;
         let mut regions: Vec<FitRegion> = Vec::with_capacity(region_count.min(MAX_PREALLOC));
         for _ in 0..region_count {
             regions.push(FitRegion::new(
@@ -129,12 +137,6 @@ impl Blob for BeatArtifact {
     }
 
     fn encode(&self, w: &mut Writer<'_>) {
-        w.reserve(
-            size_of::<f64>()
-                + consts::LIST_COUNT * consts::LEN_PREFIX_BYTES
-                + consts::FRAME_BYTES * (self.beats.len() + self.downbeats.len())
-                + consts::SEGMENT_BYTES * self.regions.len(),
-        );
         w.write_f64(self.bpm);
         write_marks(w, &self.beats, &self.beat_confidence);
         write_marks(w, &self.downbeats, &self.downbeat_confidence);
@@ -156,31 +158,62 @@ fn read_finite(r: &mut Reader<'_>) -> Result<f64, BlobError> {
     }
 }
 
+fn canonical_confidence(value: f32) -> f32 {
+    f32::from(quantized_confidence(value)) / f32::from(u16::MAX)
+}
+
+fn quantized_confidence(value: f32) -> u16 {
+    if !value.is_finite() {
+        return 0;
+    }
+    (value.clamp(0.0, 1.0) * f32::from(u16::MAX))
+        .round()
+        .to_u16()
+        .unwrap_or(0)
+}
+
 fn write_marks(w: &mut Writer<'_>, frames: &[u64], confidence: &[Option<f32>]) {
-    w.write_len(frames.len());
-    for (frame, confidence) in frames.iter().zip(confidence.iter()) {
-        w.write_u64(*frame);
-        w.write_u32(u32::from(confidence.is_some()));
-        w.write_f32(confidence.unwrap_or(0.0));
+    w.write_varint(frames.len() as u64);
+    let mut previous = 0;
+    for &frame in frames {
+        w.write_varint(frame.wrapping_sub(previous));
+        previous = frame;
+    }
+    for chunk in confidence.chunks(8) {
+        let flags = chunk.iter().enumerate().fold(0, |flags, (bit, value)| {
+            flags | (u8::from(value.is_some()) << bit)
+        });
+        w.write_u8(flags);
+    }
+    for value in confidence.iter().flatten() {
+        w.write_u16(quantized_confidence(*value));
     }
 }
 
 fn read_marks(r: &mut Reader<'_>) -> Result<Vec<MarkedBeat>, BlobError> {
-    let count = r.read_len()?;
+    let count = usize::try_from(r.read_varint()?).map_err(|_| BlobError::Corrupt)?;
+    if count > r.remaining() {
+        return Err(BlobError::Corrupt);
+    }
     let mut out: Vec<MarkedBeat> = Vec::with_capacity(count.min(MAX_PREALLOC));
-    for _ in 0..count {
-        let frame = r.read_u64()?;
-        let present = r.read_u32()?;
-        let confidence = r.read_f32()?;
-        let confidence = match present {
-            0 => None,
-            1 => Some(confidence),
-            _ => return Err(BlobError::Corrupt),
-        };
-        if confidence.is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value)) {
+    let mut previous = 0u64;
+    for index in 0..count {
+        let delta = r.read_varint()?;
+        let frame = previous.checked_add(delta).ok_or(BlobError::Corrupt)?;
+        if index > 0 && delta == 0 {
             return Err(BlobError::Corrupt);
         }
-        out.push((frame, confidence));
+        out.push((frame, None));
+        previous = frame;
+    }
+    let flags = r.read_slice(count.div_ceil(8))?;
+    if !count.is_multiple_of(8) && flags.last().is_some_and(|byte| byte >> (count % 8) != 0) {
+        return Err(BlobError::Corrupt);
+    }
+    for (index, (_, confidence)) in out.iter_mut().enumerate() {
+        if flags[index / 8] & (1 << (index % 8)) != 0 {
+            *confidence = Some(f32::from(r.read_u16()?) / f32::from(u16::MAX));
+        }
     }
     Ok(out)
 }
@@ -221,20 +254,44 @@ mod bytes_tests {
     }
 
     #[kithara::test]
-    fn frozen_v2_fixture_decodes_and_reencodes_identically() {
-        let artifact =
-            BeatArtifact::try_from(consts::V2_FIXTURE).expect("frozen v2 artifact decodes");
+    fn invalid_confidences_are_uncertain_and_finite_values_are_clamped() {
+        for (value, expected) in [
+            (-0.1, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+            (1.5, 1.0),
+        ] {
+            let artifact = BeatArtifact::new(120.0, vec![(0, Some(value))], vec![(0, Some(value))]);
+            assert_eq!(artifact.beat_confidence()[0], Some(expected));
+            assert_eq!(artifact.downbeat_confidence()[0], Some(expected));
+        }
+    }
 
-        assert_eq!(artifact.bpm(), 120.0);
-        assert_eq!(artifact.beats(), [0, 22_050]);
-        assert_eq!(artifact.beat_confidence(), [Some(1.0), None]);
-        assert_eq!(artifact.downbeats(), [0]);
-        assert_eq!(artifact.downbeat_confidence(), [Some(1.0)]);
-        assert_eq!(artifact.regions(), [FitRegion::new(0, 44_100, 1.0)]);
+    #[kithara::test]
+    fn compact_v1_marks_use_deltas_and_a_presence_bitmap() {
+        let artifact = BeatArtifact::new(
+            120.0,
+            (0..512)
+                .map(|i| (i * 24_000, (i % 3 != 0).then_some(1.0)))
+                .collect(),
+            Vec::new(),
+        );
+        let bytes = to_bytes(&artifact);
+        assert_eq!(consts::VERSION, 1);
+        assert!(bytes.len() < 3_000, "{}", bytes.len());
+        assert_eq!(BeatArtifact::try_from(bytes.as_slice()).unwrap(), artifact);
+    }
 
-        let mut encoded = Vec::new();
-        artifact.write_to(&mut encoded);
-        assert_eq!(encoded, consts::V2_FIXTURE);
+    #[kithara::test]
+    fn frozen_v2_fixture_is_refused() {
+        assert!(matches!(
+            BeatArtifact::try_from(consts::V2_FIXTURE),
+            Err(BlobError::Version {
+                found: 2,
+                expected: 1
+            })
+        ));
     }
 
     #[kithara::test]
@@ -273,31 +330,17 @@ mod bytes_tests {
     }
 
     #[kithara::test]
-    fn rejects_a_confidence_no_detector_could_have_reported() {
-        // Header (u32) + bpm (f64) + list length (u64) + first frame (u64)
-        // puts the first marker's present flag here.
-        let flag = size_of::<u32>() + size_of::<f64>() + size_of::<u64>() + size_of::<u64>();
-
-        let mut bad_flag = to_bytes(&sample());
-        bad_flag[flag] = 7;
-        assert!(
-            matches!(
-                BeatArtifact::try_from(bad_flag.as_slice()),
-                Err(BlobError::Corrupt)
-            ),
-            "a present flag outside yes or no is corruption"
-        );
-
-        let mut out_of_range = to_bytes(&sample());
-        out_of_range[flag + size_of::<u32>()..flag + size_of::<u32>() + size_of::<f32>()]
-            .copy_from_slice(&2.0_f32.to_le_bytes());
-        assert!(
-            matches!(
-                BeatArtifact::try_from(out_of_range.as_slice()),
-                Err(BlobError::Corrupt)
-            ),
-            "a confidence above one is corruption"
-        );
+    fn confidence_quantization_is_bounded_and_reserved_bits_are_refused() {
+        let artifact = BeatArtifact::new(120.0, vec![(0, Some(0.9))], Vec::new());
+        let stored = artifact.beat_confidence()[0].unwrap();
+        assert!((stored - 0.9).abs() <= 0.5 / f32::from(u16::MAX));
+        let mut bytes = to_bytes(&artifact);
+        // u32 version, f64 BPM, one-byte count and one-byte frame delta.
+        bytes[14] |= 0x80;
+        assert!(matches!(
+            BeatArtifact::try_from(bytes.as_slice()),
+            Err(BlobError::Corrupt)
+        ));
     }
 
     #[kithara::test]

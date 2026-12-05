@@ -64,7 +64,8 @@ async fn waveform_buckets(audio: Box<dyn AudioReader>) -> Result<usize, Box<dyn 
   `with_key()` turns on the key estimate.
 - `AnalysisProducer` — non-blocking decoded-chunk ingress for an open pass.
 - `TrackAnalysis` — self-contained published snapshot: token, revision, source
-  axis, coverage, fingerprint, waveform, beat artifact, and key estimate
+  axis, coverage, fingerprint, stored beat grid with optional raw markers,
+  waveform, and key estimate
   (`KeyEstimate` from `kithara-key`, final once the snapshot is settled).
 - `Waveform` / `BeatArtifact` — analysis artifacts with versioned byte codecs.
 - `BlobError` - format, corruption, and pooled restore errors from the artifact
@@ -99,6 +100,12 @@ application; `write_to` serializes it as an analysis document, and
 `TrackAnalysis::try_from(&[u8])` reads every artifact under the tag it was
 written with. With `beat-cuda`, pass the caller-owned
 ONNX Runtime environment through `BeatAnalysisConfig::builder().cuda_environment(...)`.
+
+Binary v1 documents use fresh magic headers and bounded DEFLATE bodies (16 MiB
+maximum decoded size). Grids use the lossless beat-run wire law; raw marker
+confidence uses normalized u16 values. Waveform v1 transposes wrapping deltas
+into eight band planes before document compression. Archives carry only their
+variable-length tags. Older document and checkpoint versions are refused.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-analysis) for the scheduling, ingest, waveform, and codec
 contracts.

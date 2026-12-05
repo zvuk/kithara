@@ -17,6 +17,7 @@ publish = false
 [dependencies]
 arrayvec = { version = "0.7" }
 audioadapter-buffers = { version = "5" }
+crc32fast = { version = "1" }
 crossbeam-utils = { version = "0.8" }
 derive_more = { version = "2", features = ["as_ref", "debug", "deref", "deref_mut", "display", "error", "from", "into"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
@@ -37,6 +38,7 @@ ringbuf = { version = "0.5", features = ["portable-atomic"] }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "result", "std"] }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
 symphonia-metadata = { version = "0.6", default-features = false, features = ["ape", "flac", "id3v1", "riff-id3", "riff-info", "vorbis"] }
@@ -51,6 +53,7 @@ zerocopy = { version = "0.8", default-features = false, features = ["derive", "s
 [build-dependencies]
 arrayvec = { version = "0.7" }
 audioadapter-buffers = { version = "5" }
+crc32fast = { version = "1" }
 crossbeam-utils = { version = "0.8" }
 derive_more = { version = "2", features = ["as_ref", "debug", "deref", "deref_mut", "display", "error", "from", "into"] }
 derive_more-impl = { version = "2", features = ["as_ref", "debug", "deref", "deref_mut", "display", "error", "from", "into"] }
@@ -73,6 +76,7 @@ serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "result", "std"] }
 serde_derive = { version = "1" }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
 symphonia-metadata = { version = "0.6", default-features = false, features = ["ape", "flac", "id3v1", "riff-id3", "riff-info", "vorbis"] }
@@ -94,7 +98,6 @@ bitflags = { version = "2", default-features = false, features = ["std"] }
 bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics", "wasm_simd"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 digest = { version = "0.10", features = ["mac", "std"] }
 form_urlencoded = { version = "1" }
@@ -126,7 +129,6 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "time"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -147,7 +149,6 @@ cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 digest = { version = "0.10", features = ["mac", "std"] }
 form_urlencoded = { version = "1" }
@@ -179,7 +180,6 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "time"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -199,7 +199,6 @@ block2 = { version = "0.6" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
 form_urlencoded = { version = "1" }
@@ -231,7 +230,6 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -254,7 +252,6 @@ clang-sys = { version = "1", default-features = false, features = ["clang_11_0",
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
 form_urlencoded = { version = "1" }
@@ -286,7 +283,6 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -307,7 +303,6 @@ block2 = { version = "0.6" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
 form_urlencoded = { version = "1" }
@@ -339,7 +334,6 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -362,7 +356,6 @@ clang-sys = { version = "1", default-features = false, features = ["clang_11_0",
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
 form_urlencoded = { version = "1" }
@@ -394,7 +387,6 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -409,7 +401,6 @@ unicode-width = { version = "0.2" }
 [target.aarch64-apple-ios.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3" }
@@ -429,7 +420,6 @@ regex-automata = { version = "0.4", default-features = false, features = ["dfa-o
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -443,7 +433,6 @@ aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3" }
@@ -463,7 +452,6 @@ regex-automata = { version = "0.4", default-features = false, features = ["dfa-o
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -479,7 +467,6 @@ bit-vec = { version = "0.8" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
@@ -508,7 +495,6 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -527,7 +513,6 @@ cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
@@ -556,7 +541,6 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -573,7 +557,6 @@ bit-vec = { version = "0.8" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
@@ -602,7 +585,6 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -621,7 +603,6 @@ cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
-crc32fast = { version = "1" }
 dasp_sample = { version = "0.11" }
 form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
@@ -650,7 +631,6 @@ rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 serde_core = { version = "1" }
 serde_json = { version = "1", default-features = false, features = ["raw_value"] }
-simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }

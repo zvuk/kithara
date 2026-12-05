@@ -85,13 +85,22 @@ impl<'a> Reader<'a> {
         Ok(f64::from_le_bytes(self.read_array::<8>()?))
     }
 
-    /// Read a `u64` length prefix as a `usize`.
-    ///
-    /// # Errors
-    ///
-    /// Errors if the blob ends early or the length exceeds `usize`.
-    pub fn read_len(&mut self) -> Result<usize, BlobError> {
-        usize::try_from(self.read_u64()?).map_err(|_| BlobError::Corrupt)
+    delegate::delegate! {
+        to self {
+            /// Read a `u64` length prefix as a `usize`.
+            ///
+            /// # Errors
+            ///
+            /// Errors if the blob ends early or the length exceeds `usize`.
+            #[expr(usize::try_from($?).map_err(|_| BlobError::Corrupt))]
+            #[call(read_u64)]
+            pub fn read_len(&mut self) -> Result<usize, BlobError>;
+            /// # Errors
+            /// Rejects a truncated integer.
+            #[expr(Ok(u16::from_le_bytes($?)))]
+            #[call(read_array)]
+            pub fn read_u16(&mut self) -> Result<u16, BlobError>;
+        }
     }
 
     /// # Errors
@@ -135,7 +144,11 @@ impl<'a> Reader<'a> {
         self.read_slice(len)
     }
 
-    fn read_slice(&mut self, len: usize) -> Result<&'a [u8], BlobError> {
+    /// Read exactly `len` bytes without allocating.
+    ///
+    /// # Errors
+    /// Rejects a length that exceeds the remaining input.
+    pub fn read_slice(&mut self, len: usize) -> Result<&'a [u8], BlobError> {
         let end = self.cursor.checked_add(len).ok_or(BlobError::Corrupt)?;
         let slice = self.bytes.get(self.cursor..end).ok_or(BlobError::Corrupt)?;
         self.cursor = end;
@@ -158,6 +171,48 @@ impl<'a> Reader<'a> {
     /// Errors if fewer than four bytes are left.
     pub fn read_u32(&mut self) -> Result<u32, BlobError> {
         Ok(u32::from_le_bytes(self.read_array::<4>()?))
+    }
+
+    /// Read a canonical unsigned LEB128 integer.
+    ///
+    /// # Errors
+    /// Rejects truncation, overflow and redundant high zero groups.
+    pub fn read_varint(&mut self) -> Result<u64, BlobError> {
+        let mut value = 0;
+        for shift in (0..70).step_by(7) {
+            let byte = self.read_u8()?;
+            if shift == 63 && byte > 1 || shift > 0 && byte == 0 {
+                return Err(BlobError::Corrupt);
+            }
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+        }
+        Err(BlobError::Corrupt)
+    }
+
+    /// Read fresh magic, v1 and flags, refusing legacy headers before their body.
+    ///
+    /// # Errors
+    /// Rejects foreign magic/version, reserved flags and truncation.
+    pub fn read_header(&mut self, magic: [u8; 4], allowed: u16) -> Result<u16, BlobError> {
+        let found = self.read_u32()?;
+        if found != u32::from_le_bytes(magic) {
+            return Err(BlobError::Version { found, expected: 1 });
+        }
+        let version = self.read_u16()?;
+        if version != 1 {
+            return Err(BlobError::Version {
+                found: u32::from(version),
+                expected: 1,
+            });
+        }
+        let flags = self.read_u16()?;
+        if flags & !allowed != 0 {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(flags)
     }
 
     /// # Errors
@@ -184,5 +239,47 @@ impl<'a> Reader<'a> {
     #[must_use]
     pub const fn remaining(&self) -> usize {
         self.bytes.len() - self.cursor
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::Reader;
+    use crate::Writer;
+
+    #[kithara::test]
+    fn varints_are_canonical_and_refuse_overflow_and_truncation() {
+        let cases: &[(u64, &[u8])] = &[
+            (0, &[0]),
+            (127, &[0x7f]),
+            (128, &[0x80, 1]),
+            (16_384, &[0x80, 0x80, 1]),
+            (
+                u64::MAX,
+                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1],
+            ),
+        ];
+        for &(value, expected) in cases {
+            let mut bytes = Vec::new();
+            Writer::new(&mut bytes).write_varint(value);
+            assert_eq!(bytes.as_slice(), expected);
+            let mut reader = Reader::new(&bytes);
+            assert_eq!(reader.read_varint().unwrap(), value);
+            reader.finish().unwrap();
+            for cut in 0..bytes.len() {
+                assert!(Reader::new(&bytes[..cut]).read_varint().is_err());
+            }
+        }
+        let invalid: &[&[u8]] = &[
+            &[0x80, 0],
+            &[0x81, 0],
+            &[0x80; 10],
+            &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2],
+        ];
+        for bytes in invalid {
+            assert!(Reader::new(bytes).read_varint().is_err());
+        }
     }
 }

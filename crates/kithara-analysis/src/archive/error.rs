@@ -16,8 +16,8 @@ pub enum AnalysisFileError {
     /// A later snapshot stopped covering a chunk already marked complete.
     #[error("analysis coverage regressed at chunk {chunk}")]
     CoverageRegression { chunk: u64 },
-    /// A fixed header cannot hold this fingerprint verbatim.
-    #[error("analysis fingerprint length {len} exceeds fixed limit {max}")]
+    /// A fingerprint tag exceeds the admitted length limit.
+    #[error("analysis fingerprint length {len} exceeds limit {max}")]
     FingerprintTooLong { len: usize, max: usize },
     /// An offset, index, or payload length cannot be represented safely.
     #[error("analysis file is too large")]

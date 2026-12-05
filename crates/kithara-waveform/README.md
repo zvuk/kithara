@@ -20,6 +20,9 @@ and codec are built, for apps that display or transfer a waveform without
 analyzing audio. With `dsp`, the analyzer runs on `kithara-dsp` and can resume
 a stopped pass exactly where it left off.
 
+The v1 codec stores the eight quantized band channels in wrapping-delta planes.
+Analysis documents compress those bytes with portable DEFLATE.
+
 ## Usage
 
 Analyzing PCM requires the `dsp` feature; reading or decoding a serialized `Waveform` requires no optional features.
