@@ -330,15 +330,15 @@ impl TreePlan<MasonryHostedState> {
         };
         let skin = self.picture.borrow().skin().clone();
         let next = source.picture(ctx, &skin);
-        if *self.picture.borrow() == next {
+        if !replace_picture(&self.picture, next, |next| {
+            kithara::probe_event!(
+                masonry_tree_refreshed,
+                rows = next.row_count(),
+                query_chars = next.query().map_or(0, |query| query.chars().count())
+            );
+        }) {
             return false;
         }
-        kithara::probe_event!(
-            masonry_tree_refreshed,
-            rows = next.row_count(),
-            query_chars = next.query().map_or(0, |query| query.chars().count())
-        );
-        *self.picture.borrow_mut() = next;
         if let Some(projection) = self.projection() {
             projection.reconcile();
         }
@@ -346,15 +346,11 @@ impl TreePlan<MasonryHostedState> {
     }
 
     fn report_missing(&self, entry: &str) {
-        let mut reported = self.state.reported_missing.borrow_mut();
-        if reported.iter().any(|candidate| candidate == entry) {
-            return;
-        }
-        reported.push(entry.to_owned());
-        tracing::error!(
-            control_path = self.path,
-            engine_entry = entry,
-            "Tree projection is incomplete"
+        report_missing(
+            &self.state.reported_missing,
+            &self.path,
+            entry,
+            "Tree projection is incomplete",
         );
     }
 
@@ -536,23 +532,15 @@ impl TablePlan<MasonryHostedState> {
         };
         let skin = self.picture.borrow().skin().clone();
         let next = source.picture(ctx, &skin);
-        if *self.picture.borrow() == next {
-            return false;
-        }
-        *self.picture.borrow_mut() = next;
-        true
+        replace_picture(&self.picture, next, |_| {})
     }
 
     pub(crate) fn report_missing(&self, entry: &str) {
-        let mut reported = self.state.reported_missing.borrow_mut();
-        if reported.iter().any(|candidate| candidate == entry) {
-            return;
-        }
-        reported.push(entry.to_owned());
-        tracing::error!(
-            control_path = self.path,
-            engine_entry = entry,
-            "Table projection is incomplete"
+        report_missing(
+            &self.state.reported_missing,
+            &self.path,
+            entry,
+            "Table projection is incomplete",
         );
     }
 
@@ -653,6 +641,240 @@ impl TreeSource {
 
 struct MissingEntry<'a> {
     entry: &'a str,
+}
+
+fn replace_picture<P: PartialEq, F: FnOnce(&P)>(
+    picture: &RefCell<P>,
+    next: P,
+    before_publish: F,
+) -> bool {
+    if *picture.borrow() == next {
+        return false;
+    }
+    before_publish(&next);
+    *picture.borrow_mut() = next;
+    true
+}
+
+fn report_missing(reported: &RefCell<Vec<String>>, path: &str, entry: &str, message: &'static str) {
+    let mut reported = reported.borrow_mut();
+    if reported.iter().any(|candidate| candidate == entry) {
+        return;
+    }
+    reported.push(entry.to_owned());
+    tracing::error!(control_path = path, engine_entry = entry, "{message}");
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use kithara_test_utils::{flight, kithara, test::usdt};
+
+    use super::*;
+    use crate::{
+        builtin,
+        render::{Reads, document::probe},
+    };
+
+    struct Text(&'static str);
+
+    impl Reads for Text {
+        fn get(&self, _endpoint: &str) -> Option<ReadValue<'_>> {
+            Some(ReadValue::Text(self.0))
+        }
+    }
+
+    struct ObservedPicture<P> {
+        picture: Rc<RefCell<P>>,
+        reconciled: RefCell<Vec<P>>,
+    }
+
+    impl<P: Clone> ObservedPicture<P> {
+        fn new(picture: Rc<RefCell<P>>) -> Self {
+            Self {
+                picture,
+                reconciled: RefCell::default(),
+            }
+        }
+
+        fn record(&self) {
+            self.reconciled
+                .borrow_mut()
+                .push(self.picture.borrow().clone());
+        }
+    }
+
+    impl TreeProjection for ObservedPicture<Tree> {
+        fn project(&self, _plan: &TreePlan<MasonryHostedState>) -> Option<TreeDrawn> {
+            None
+        }
+
+        fn reconcile(&self) {
+            self.record();
+        }
+    }
+
+    impl TableProjection for ObservedPicture<TableFace> {
+        fn project(&self, _plan: &TablePlan<MasonryHostedState>) -> Option<Drawn> {
+            None
+        }
+
+        fn reconcile(&self) {
+            self.record();
+        }
+    }
+
+    fn tree_plan() -> TreePlan<MasonryHostedState> {
+        TreePlan {
+            path: "tree".to_owned(),
+            picture: Rc::new(RefCell::new(Tree::new(&[], Some(""), builtin::skin()))),
+            search_path: Some("tree/search".to_owned()),
+            toggle_path: None,
+            state: TreeState::default(),
+        }
+    }
+
+    fn table_plan() -> TablePlan<MasonryHostedState> {
+        TablePlan::new(
+            "table",
+            TableFace::new(
+                Vec::new(),
+                Vec::new(),
+                builtin::skin(),
+                TableFrame::new(0.0, 0.0, true),
+            ),
+        )
+    }
+
+    #[kithara::test]
+    fn tree_reconciles_only_changed_pictures_after_publication() {
+        let plan = tree_plan();
+        let _ = plan
+            .state
+            .source
+            .get_or_init(|| TreeSource::new(None, true, Some("query".to_owned())));
+        let observed = Rc::new(ObservedPicture::new(plan.picture.clone()));
+        let projection: Rc<dyn TreeProjection> = observed.clone();
+        let weak = Rc::downgrade(&projection);
+        plan.bind_projection(weak.clone());
+        drop(projection);
+        let _trace = usdt::scope();
+
+        assert!(!plan.refresh(probe(&Text(""))));
+        assert!(observed.reconciled.borrow().is_empty());
+        assert_eq!(usdt::count("masonry_tree_refreshed"), 0);
+
+        for query in ["Late", "Later"] {
+            assert!(plan.refresh(probe(&Text(query))));
+            let expected = Tree::new(&[], Some(query), builtin::skin());
+            assert_eq!(*plan.picture(), expected);
+            assert_eq!(observed.reconciled.borrow().last(), Some(&expected));
+            assert!(!plan.refresh(probe(&Text(query))));
+        }
+        assert_eq!(observed.reconciled.borrow().len(), 2);
+        assert_eq!(usdt::count("masonry_tree_refreshed"), 2);
+        let Some(event) = usdt::last("masonry_tree_refreshed") else {
+            panic!("a changed Tree picture must emit its refresh probe");
+        };
+        assert_eq!(event.field("rows"), Some(0));
+        assert_eq!(event.field("query_chars"), Some(5));
+
+        drop(observed);
+        assert!(weak.upgrade().is_none());
+        assert!(plan.refresh(probe(&Text("After drop"))));
+        assert!(plan.drawn().is_none());
+        assert_eq!(
+            &*plan.state.reported_missing.borrow(),
+            &["retained projection"]
+        );
+    }
+
+    #[kithara::test]
+    fn table_picture_only_refresh_defers_reconciliation() {
+        let plan = table_plan();
+        let _ = plan.state.source.get_or_init(|| TableSource {
+            columns_state: None,
+            rows: None,
+            status: Some("status".to_owned()),
+            frame: TableFrame::new(0.0, 0.0, true),
+            columns: Vec::new(),
+            width: None,
+        });
+        let observed = Rc::new(ObservedPicture::new(plan.picture.clone()));
+        let projection: Rc<dyn TableProjection> = observed.clone();
+        let weak = Rc::downgrade(&projection);
+        plan.bind_projection(weak.clone());
+        drop(projection);
+
+        assert!(!plan.refresh(probe(&Text(""))));
+        assert!(observed.reconciled.borrow().is_empty());
+        assert!(plan.refresh_picture(probe(&Text("Loading"))));
+        assert!(observed.reconciled.borrow().is_empty());
+        assert!(!plan.refresh(probe(&Text("Loading"))));
+        assert!(observed.reconciled.borrow().is_empty());
+
+        for status in ["Ready", "Empty"] {
+            assert!(plan.refresh(probe(&Text(status))));
+            let expected = TableFace::new(
+                Vec::new(),
+                Vec::new(),
+                builtin::skin(),
+                TableFrame::new(0.0, 0.0, true),
+            )
+            .with_status(Some(ReadValue::Text(status)));
+            assert_eq!(*plan.picture(), expected);
+            assert_eq!(observed.reconciled.borrow().last(), Some(&expected));
+            assert!(!plan.refresh(probe(&Text(status))));
+        }
+        assert_eq!(observed.reconciled.borrow().len(), 2);
+
+        drop(observed);
+        assert!(weak.upgrade().is_none());
+        assert!(plan.refresh(probe(&Text("After drop"))));
+        assert!(plan.drawn().is_none());
+        assert_eq!(
+            &*plan.state.reported_missing.borrow(),
+            &["retained projection"]
+        );
+    }
+
+    #[kithara::test(tracing("error"))]
+    fn missing_entries_are_reported_once_across_plan_clones() {
+        let tree = tree_plan();
+        let table = table_plan();
+        let engine = Engine::default();
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 200.0,
+            h: 180.0,
+        };
+
+        for plan in [tree.clone(), tree.clone()] {
+            assert!(!plan.refresh(probe(&Text(""))));
+            assert!(plan.drawn().is_none());
+            assert!(plan.view(&engine, None, bounds).is_none());
+        }
+        for plan in [table.clone(), table.clone()] {
+            assert!(!plan.refresh(probe(&Text(""))));
+            assert!(plan.drawn().is_none());
+            assert!(plan.view(&engine, None, bounds).is_none());
+        }
+
+        assert_eq!(
+            &*tree.state.reported_missing.borrow(),
+            &["tree source", "retained projection", "tree"]
+        );
+        assert_eq!(
+            &*table.state.reported_missing.borrow(),
+            &["track-list source", "retained projection", "table"]
+        );
+        let thread = format!("thread={:?} ", std::thread::current().id());
+        let diagnostics = flight::tail()
+            .into_iter()
+            .filter(|line| line.contains(&thread) && line.contains("projection is incomplete"))
+            .count();
+        assert_eq!(diagnostics, 6);
+    }
 }
 
 #[cfg(test)]
