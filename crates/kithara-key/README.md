@@ -73,7 +73,12 @@ assert_eq!(
 
 ## Key Types
 
-- `MusicalKey` - one of the 24 keys, a tonic and a mode, with semitone transposition and Open Key notation (`1d`..`12d`, `1m`..`12m`).
+- `MusicalKey` - one of the 24 keys, a tonic and a mode, with semitone transposition,
+  Open Key notation (`1d`..`12d`, `1m`..`12m`) and Camelot notation
+  (`1B`..`12B`, `1A`..`12A`). `Display` writes names such as `C major`,
+  `F# major` and `A minor`. `from_camelot` and `from_open_key` parse exact,
+  case-sensitive codes and return `KeyParseError` for invalid input. These
+  conversions need no `dsp` feature.
 - `KeyEstimate` - a key and its strength, as the estimator reports it.
 - `RawKey` - a key document as received. `MusicalKey` reads and writes JSON
   only through it, and a document of another schema version or with a tonic
@@ -83,6 +88,28 @@ assert_eq!(
 ```json
 { "schema_version": 1, "tonic": 9, "mode": "minor" }
 ```
+
+```rust
+use kithara_key::MusicalKey;
+
+let key = MusicalKey::from_camelot("8A")?;
+assert_eq!(key.open_key(), "1m");
+assert_eq!(key.to_string(), "A minor");
+assert_eq!(MusicalKey::from_open_key("1m")?, key);
+assert!(MusicalKey::from_camelot("13B").is_err());
+# Ok::<(), kithara_key::KeyParseError>(())
+```
+
+Run the notation example with a notation selector and a label, without the DSP
+feature:
+
+```sh
+cargo run -p kithara-key --no-default-features --example notations -- camelot 8A
+cargo run -p kithara-key --no-default-features --example notations -- open-key 1m
+```
+
+Both print `A minor: Camelot 8A, Open Key 1m`. Invalid labels, unknown selectors
+and missing or extra arguments produce an error and a nonzero exit status.
 
 ## Features
 
