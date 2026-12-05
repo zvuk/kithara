@@ -23,6 +23,7 @@ mod config;
 mod live;
 mod mailbox;
 mod protocol;
+mod publication;
 mod receipt;
 #[cfg(test)]
 mod wakes;
@@ -34,6 +35,7 @@ pub use config::ChannelConfig;
 pub use live::{Live, LiveError, SettledChange};
 pub use mailbox::{Answer, Mailbox, Post, PostError, Postbox, Refused, Ticket, mailbox};
 pub use protocol::{Batch, Protocol, Seq, Target, When};
+pub use publication::{Participant, Publication, PublicationState};
 pub use receipt::{Outcome, Receipt, Rejection};
 pub use scoped::{
     Closed, OpenError, ScopeId, ScopeSender, ScopedConfig, ScopedInbox, ScopedReceipt,

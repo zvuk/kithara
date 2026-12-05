@@ -214,7 +214,10 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(held.to_bits() == speed)
     }
 
-    fn native_cached_frames(&self, projection: &Projection) -> Result<usize, ElasticError> {
+    pub(super) fn native_cached_frames(
+        &self,
+        projection: &Projection,
+    ) -> Result<usize, ElasticError> {
         projection.buffers[0]
             .len()
             .checked_sub(projection.offset)

@@ -416,6 +416,7 @@ impl Player for ScriptedTrack {
                     reason: match reason {
                         Rejection::Late => Rejection::Late,
                         Rejection::Stale => Rejection::Stale,
+                        Rejection::Aborted => Rejection::Aborted,
                         Rejection::Unanswered => Rejection::Unanswered,
                         Rejection::Refused(_) => Rejection::Refused(PlayError::Full("lane")),
                     },

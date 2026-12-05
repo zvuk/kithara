@@ -47,6 +47,25 @@ impl<P: Protocol> Schedule<P> {
         timed.checked_sub(1).map(|index| self.items.remove(index))
     }
 
+    pub(super) fn take_proposal(&mut self) -> Option<Sent<P>> {
+        let index = self
+            .items
+            .iter()
+            .rposition(|sent| sent.publication.is_some())?;
+        Some(self.items.remove(index))
+    }
+
+    pub(super) fn take_proposal_if(
+        &mut self,
+        mut take: impl FnMut(&Sent<P>) -> bool,
+    ) -> Option<Sent<P>> {
+        let index = self
+            .items
+            .iter()
+            .rposition(|sent| sent.publication.is_some() && take(sent))?;
+        Some(self.items.remove(index))
+    }
+
     pub(super) fn take_outdated(&mut self, ledger: &Ledger) -> Option<Sent<P>> {
         let index = self
             .items

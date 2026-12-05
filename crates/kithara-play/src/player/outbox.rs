@@ -640,6 +640,7 @@ pub(crate) fn rejection<R>(
     match rejection {
         Rejection::Late => Rejection::Late,
         Rejection::Stale => Rejection::Stale,
+        Rejection::Aborted => Rejection::Aborted,
         Rejection::Unanswered => Rejection::Unanswered,
         Rejection::Refused(reason) => Rejection::Refused(refusal(reason)),
     }
