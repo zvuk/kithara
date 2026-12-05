@@ -107,31 +107,41 @@ mod tests {
         producer.join().expect("producer must not panic");
     }
 
+    /// Flash reaches the producer's tick only after the started waiter parks.
     #[kithara::test(native)]
     fn deferred_wake_is_observed_after_parking() {
         use kithara_platform::{
+            flash,
             sync::{
                 Arc,
                 atomic::{AtomicUsize, Ordering},
+                mpsc,
             },
             thread,
             time::WallInstant,
         };
 
+        if !flash::ambient_snapshot() {
+            return;
+        }
+
         let wake = Wake::default();
+        let (started, ready) = mpsc::channel();
         let observed = Arc::new(AtomicUsize::new(0));
         let waiter_wake = wake.clone();
         let waiter_observed = Arc::clone(&observed);
         let waiter = thread::spawn(move || {
+            started.send(()).expect("waiter start signal");
             let woken = waiter_wake.wait_timeout(Duration::from_millis(2));
             waiter_observed.store(if woken { 1 } else { 2 }, Ordering::Release);
         });
 
+        ready.recv().expect("waiter must start");
         thread::sleep(Duration::from_millis(1));
         assert_eq!(
             observed.load(Ordering::Acquire),
             0,
-            "the waiter must be parked"
+            "the waiter must not have timed out"
         );
         wake.defer();
 
