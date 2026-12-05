@@ -171,11 +171,10 @@ async fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
     let lane = SerialLane::default();
     let trace = usdt::scope();
     assert_eq!(lane.spawn(|| 3).await, Ok(3));
-    kithara_test_utils::wait_until(Duration::from_secs(5), "serial lane idle", || {
-        !trace.events_of("serial_lane_idle").is_empty()
-    })
-    .await
-    .expect("lane drain became idle");
+    trace
+        .wait_for(|events| events.iter().any(|event| event.probe == "serial_lane_idle"))
+        .await;
+    drop(trace);
 
     let submitter = std::thread::spawn(move || {
         assert!(crate::tokio::runtime::Handle::try_current().is_err());
