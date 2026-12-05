@@ -16,13 +16,10 @@ publish = false
 ### BEGIN HAKARI SECTION
 [dependencies]
 arrayvec = { version = "0.7" }
-audioadapter-buffers = { version = "5" }
 crc32fast = { version = "1" }
 crossbeam-utils = { version = "0.8" }
 derive_more = { version = "2", features = ["as_ref", "debug", "deref", "deref_mut", "display", "error", "from", "into"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
-firewheel = { version = "0.14", default-features = false, features = ["cpal", "scheduled_events", "tracing"] }
-firewheel-core = { version = "0.14", default-features = false, features = ["scheduled_events", "serde", "std"] }
 foldhash = { version = "0.2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
@@ -41,7 +38,6 @@ serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
 simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
-symphonia-metadata = { version = "0.6", default-features = false, features = ["ape", "flac", "id3v1", "riff-id3", "riff-info", "vorbis"] }
 tempfile = { version = "3" }
 thiserror = { version = "2" }
 thunderdome = { version = "0.6", default-features = false, features = ["std"] }
@@ -52,14 +48,11 @@ zerocopy = { version = "0.8", default-features = false, features = ["derive", "s
 
 [build-dependencies]
 arrayvec = { version = "0.7" }
-audioadapter-buffers = { version = "5" }
 crc32fast = { version = "1" }
 crossbeam-utils = { version = "0.8" }
 derive_more = { version = "2", features = ["as_ref", "debug", "deref", "deref_mut", "display", "error", "from", "into"] }
 derive_more-impl = { version = "2", features = ["as_ref", "debug", "deref", "deref_mut", "display", "error", "from", "into"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
-firewheel = { version = "0.14", default-features = false, features = ["cpal", "scheduled_events", "tracing"] }
-firewheel-core = { version = "0.14", default-features = false, features = ["scheduled_events", "serde", "std"] }
 foldhash = { version = "0.2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
@@ -79,7 +72,6 @@ serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
 simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
-symphonia-metadata = { version = "0.6", default-features = false, features = ["ape", "flac", "id3v1", "riff-id3", "riff-info", "vorbis"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
 tempfile = { version = "3" }
@@ -643,8 +635,6 @@ unicode-width = { version = "0.2" }
 [target.wasm32-unknown-unknown.dependencies]
 bevy_platform = { version = "0.19", default-features = false, features = ["std", "web"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-firewheel = { version = "0.14", default-features = false, features = ["wasm-bindgen"] }
-firewheel-graph = { version = "0.14", default-features = false, features = ["scheduled_events", "tracing", "wasm-bindgen"] }
 futures-channel = { version = "0.3" }
 futures-util = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng", "wasm_js"] }
@@ -667,8 +657,6 @@ web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Audi
 [target.wasm32-unknown-unknown.build-dependencies]
 bevy_platform = { version = "0.19", default-features = false, features = ["std", "web"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-firewheel = { version = "0.14", default-features = false, features = ["wasm-bindgen"] }
-firewheel-graph = { version = "0.14", default-features = false, features = ["scheduled_events", "tracing", "wasm-bindgen"] }
 futures-channel = { version = "0.3" }
 futures-util = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng", "wasm_js"] }
