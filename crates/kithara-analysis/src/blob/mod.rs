@@ -4,8 +4,10 @@
 //! nothing about what it carries; this module holds only the `Blob`
 //! implementations for analysis artifacts.
 
+pub(crate) mod frame;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod progress;
+mod sections;
 mod track;
 
 #[cfg(test)]

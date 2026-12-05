@@ -7,81 +7,12 @@ use kithara_waveform::WaveformResume;
 use rangemap::RangeSet;
 
 use crate::{
-    BlobError, TrackAnalysis,
-    blob::{MAX_PREALLOC, Reader, Writer},
+    BlobError,
+    blob::{
+        MAX_PREALLOC, Reader, Writer,
+        frame::{read_frame, write_frame},
+    },
 };
-
-mod consts {
-    pub(super) const RESUME_VERSION: u32 = 0x4b41_5205;
-}
-
-/// One atomic analysis publication and the opaque state needed to continue it.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct AnalysisProgress {
-    resume: Option<AnalysisResume>,
-    analysis: TrackAnalysis,
-}
-
-impl AnalysisProgress {
-    pub(crate) const fn new(analysis: TrackAnalysis, resume: Option<AnalysisResume>) -> Self {
-        Self { resume, analysis }
-    }
-
-    /// Renderable analysis snapshot, kept separate from the potentially large
-    /// resume payload so UI state can clone only this value.
-    #[must_use]
-    pub const fn analysis(&self) -> &TrackAnalysis {
-        &self.analysis
-    }
-
-    pub(crate) fn decode_resume(&self) -> Result<Option<ResumeState>, BlobError> {
-        self.validate_resume()?;
-        self.resume.as_ref().map(AnalysisResume::decode).transpose()
-    }
-
-    pub(crate) fn resume_meta(&self) -> Option<(NonZeroU64, ResumeShape)> {
-        self.resume
-            .as_ref()
-            .map(|resume| (resume.chunk_frames, resume.shape))
-    }
-
-    pub(crate) fn validate_resume(&self) -> Result<(), BlobError> {
-        match (self.analysis.is_settled(), &self.resume) {
-            (true, None) | (false, Some(_)) => Ok(()),
-            (true, Some(_)) | (false, None) => Err(BlobError::Corrupt),
-        }
-    }
-
-    delegate::delegate! {
-        to self.resume {
-            /// Whether this publication contains validated analyzer state that can be
-            /// resumed without decoding its covered source ranges again.
-            #[must_use]
-            #[call(is_some)]
-            pub const fn is_resumable(&self) -> bool;
-            #[call(as_ref)]
-            pub(crate) const fn resume(&self) -> Option<&AnalysisResume>;
-        }
-    }
-}
-
-impl TryFrom<TrackAnalysis> for AnalysisProgress {
-    type Error = BlobError;
-
-    fn try_from(analysis: TrackAnalysis) -> Result<Self, Self::Error> {
-        if !analysis.is_settled() {
-            return Err(BlobError::Corrupt);
-        }
-        Ok(Self::new(analysis, None))
-    }
-}
-
-impl From<AnalysisProgress> for TrackAnalysis {
-    fn from(progress: AnalysisProgress) -> Self {
-        progress.analysis
-    }
-}
 
 /// Which analyzers a resume record carries state for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,18 +22,19 @@ pub(crate) struct ResumeShape {
     pub(crate) key: bool,
 }
 
-#[derive(Clone, fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
-#[derive(derive_more::Debug)]
+#[derive(Clone, derive_more::Debug)]
 pub(crate) struct AnalysisResume {
     shape: ResumeShape,
-    #[field(get, vis = "pub(crate)")]
     #[debug("{:?}", self.bytes.len())]
     bytes: Arc<[u8]>,
     chunk_frames: NonZeroU64,
 }
 
 impl AnalysisResume {
+    pub(super) const fn meta(&self) -> (NonZeroU64, ResumeShape) {
+        (self.chunk_frames, self.shape)
+    }
+
     pub(crate) fn capture(
         chunk_frames: NonZeroU64,
         waveform: Option<&[u8]>,
@@ -111,7 +43,6 @@ impl AnalysisResume {
     ) -> Self {
         let mut bytes = Vec::new();
         let mut writer = Writer::new(&mut bytes);
-        writer.write_u32(consts::RESUME_VERSION);
         writer.write_u64(chunk_frames.get());
         write_section(&mut writer, waveform);
         write_section(&mut writer, beat);
@@ -127,13 +58,18 @@ impl AnalysisResume {
         }
     }
 
+    pub(crate) fn write_to(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
+        write_frame(out, *b"KAR\0", &self.bytes)
+    }
+
     pub(crate) fn decode(&self) -> Result<ResumeState, BlobError> {
         decode_resume(&self.bytes)
     }
 
     fn decode_bytes(bytes: &[u8]) -> Result<Self, BlobError> {
-        let bytes: Arc<[u8]> = Arc::from(bytes);
-        let state = decode_resume(&bytes)?;
+        let body = read_frame(bytes, *b"KAR\0")?;
+        let state = decode_resume(&body)?;
+        let bytes: Arc<[u8]> = Arc::from(body);
         Ok(Self {
             bytes,
             chunk_frames: state.chunk_frames,
@@ -299,13 +235,6 @@ fn write_section(writer: &mut Writer<'_>, bytes: Option<&[u8]>) {
 
 fn decode_resume(bytes: &[u8]) -> Result<ResumeState, BlobError> {
     let mut reader = Reader::new(bytes);
-    let version = reader.read_u32()?;
-    if version != consts::RESUME_VERSION {
-        return Err(BlobError::Version {
-            found: version,
-            expected: consts::RESUME_VERSION,
-        });
-    }
     let chunk_frames = NonZeroU64::new(reader.read_u64()?).ok_or(BlobError::Corrupt)?;
     let waveform = decode_section(&mut reader, WaveformResume::decode)?;
     let beat = decode_section(&mut reader, BeatResume::decode)?;

@@ -1,13 +1,13 @@
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
+use sha2::{Digest, Sha256};
 use tracing::warn;
 
 use crate::{
     BeatAnalysisConfig,
     beat::{
-        BeatDetectorKind, DETECTOR_AUDIO_TAG, GRID_SEMANTICS_TAG, GridParams, SELECTED_DETECTOR,
-        build_detector,
+        BeatDetectorKind, DETECTOR_AUDIO_TAG, GRID_SEMANTICS_TAG, SELECTED_DETECTOR, build_detector,
     },
 };
 
@@ -38,13 +38,51 @@ fn tag_for<B>(kind: BeatDetectorKind, config: &BeatAnalysisConfig<B>) -> String
 where
     B: ResamplerBackend,
 {
+    let mut semantic = Sha256::new();
+    semantic.update(DETECTOR_AUDIO_TAG);
+    semantic.update(GRID_SEMANTICS_TAG);
+    for value in [
+        config.target_rate,
+        config.detector_min_window_seconds,
+        config.detector_window_seconds,
+        config.detector_overlap_seconds,
+    ] {
+        semantic.update(value.to_le_bytes());
+    }
+    semantic.update(
+        u64::try_from(config.block_frames)
+            .unwrap_or(u64::MAX)
+            .to_le_bytes(),
+    );
+    semantic.update(config.resampler_backend().name());
+    semantic.update([match config.resampler_quality {
+        kithara_resampler::ResamplerQuality::Fast => 0,
+        kithara_resampler::ResamplerQuality::Normal => 1,
+        kithara_resampler::ResamplerQuality::Good => 2,
+        kithara_resampler::ResamplerQuality::High => 3,
+    }]);
+    #[cfg(feature = "beat-nn")]
+    {
+        semantic.update(config.beat.peak_threshold.to_le_bytes());
+        semantic.update(
+            u64::try_from(config.beat.dedup_width)
+                .unwrap_or(u64::MAX)
+                .to_le_bytes(),
+        );
+        semantic.update(
+            u64::try_from(config.beat.peak_half_width)
+                .unwrap_or(u64::MAX)
+                .to_le_bytes(),
+        );
+    }
+    #[cfg(feature = "beat-dsp")]
+    semantic.update(format!("{:?}", config.tempo()));
+    let digest = semantic.finalize();
+    let parameters = u64::from_le_bytes(std::array::from_fn(|index| digest[index]));
     format!(
-        "{kind}:{}:{}:{}:{:?}:{:?}",
+        "{}:sr{}:p{parameters:016x}:v1",
         kind.model_tag(),
-        DETECTOR_AUDIO_TAG,
-        GRID_SEMANTICS_TAG,
-        GridParams::default(),
-        config
+        config.target_rate
     )
 }
 
@@ -61,7 +99,32 @@ mod tests {
             .build()
     }
 
-    #[kithara::test(native, flash(false))]
+    #[kithara::test]
+    fn compact_tag_tracks_semantics_without_debug_fields() {
+        let initial = config();
+        let tag = tag(&initial);
+        assert!(tag.len() <= 64, "{tag}");
+        for forbidden in ["backend", "ort_library_path", "BeatAnalysisConfig", "{"] {
+            assert!(!tag.contains(forbidden), "{tag}");
+        }
+        let mut changed = initial.clone();
+        changed.detector_window_seconds += 1;
+        assert_ne!(tag, super::tag(&changed));
+    }
+
+    #[cfg(feature = "beat-cuda")]
+    #[kithara::test]
+    fn cpu_and_cuda_have_the_same_semantic_tag() {
+        let cpu = config();
+        let mut cuda = config();
+        cuda.beat = kithara_beat::BeatConfig::builder()
+            .backend(kithara_beat::BeatBackend::Cuda { device_id: 7 })
+            .ort_library_path(std::path::PathBuf::from("/custom/onnxruntime"))
+            .build();
+        assert_eq!(tag(&cpu), tag(&cuda));
+    }
+
+    #[kithara::test(native)]
     fn the_tag_names_the_detector_that_was_built() {
         let pools = kithara_test_utils::bufpool::pools();
         assert!(
@@ -70,13 +133,13 @@ mod tests {
         );
         let tag = tag(&config());
         assert!(
-            tag.starts_with(&format!("{SELECTED_DETECTOR}:")),
+            tag.starts_with(SELECTED_DETECTOR.model_tag()),
             "the fingerprint names the detector that ran, not another: {tag}"
         );
     }
 
     #[cfg(all(feature = "beat-nn", feature = "beat-dsp"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn each_detector_fingerprints_differently() {
         let config = config();
         assert_ne!(
@@ -87,7 +150,7 @@ mod tests {
     }
 
     #[cfg(feature = "beat-nn")]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn the_tag_names_the_model_the_network_carries() {
         let tag = tag_for(BeatDetectorKind::NnBeatThis, &config());
         assert!(
@@ -97,7 +160,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "beat-nn", feature = "beat-dsp"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native)]
     fn a_build_carrying_both_uses_the_network() {
         assert_eq!(SELECTED_DETECTOR, BeatDetectorKind::NnBeatThis);
     }

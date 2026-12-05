@@ -69,6 +69,24 @@ impl<'a> Writer<'a> {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    pub fn write_u16(&mut self, value: u16) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn write_varint(&mut self, mut value: u64) {
+        while value >= 0x80 {
+            self.write_u8((value & 0x7f) as u8 | 0x80);
+            value >>= 7;
+        }
+        self.write_u8(value.to_le_bytes()[0]);
+    }
+
+    pub fn write_header(&mut self, magic: [u8; 4], flags: u16) {
+        self.write_bytes(&magic);
+        self.write_u16(1);
+        self.write_u16(flags);
+    }
+
     pub fn write_u64(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }

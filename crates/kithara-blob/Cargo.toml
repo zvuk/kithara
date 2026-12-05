@@ -13,6 +13,7 @@ categories = ["encoding"]
 kithara-bufpool = { workspace = true }
 
 delegate = { workspace = true }
+flate2 = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]

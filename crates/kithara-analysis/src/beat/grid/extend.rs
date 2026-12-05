@@ -159,7 +159,7 @@ mod tests {
     }
 
     fn detected(frame: u64) -> (u64, Option<f32>) {
-        (frame, Some(0.9))
+        (frame, Some(f32::from(58_982u16) / f32::from(u16::MAX)))
     }
 
     #[kithara::test]
@@ -179,7 +179,7 @@ mod tests {
             if detected.contains(&frame) {
                 assert_eq!(
                     confidence,
-                    Some(0.9),
+                    Some(f32::from(58_982u16) / f32::from(u16::MAX)),
                     "a detected marker keeps what the detector said about it"
                 );
             } else {
@@ -285,7 +285,14 @@ mod tests {
         );
         assert_eq!(
             out.downbeat_confidence(),
-            [Some(0.9), None, Some(0.9), Some(0.9), Some(0.9), Some(0.9)],
+            [
+                Some(f32::from(58_982u16) / f32::from(u16::MAX)),
+                None,
+                Some(f32::from(58_982u16) / f32::from(u16::MAX)),
+                Some(f32::from(58_982u16) / f32::from(u16::MAX)),
+                Some(f32::from(58_982u16) / f32::from(u16::MAX)),
+                Some(f32::from(58_982u16) / f32::from(u16::MAX))
+            ],
             "the bar nothing detected claims no confidence"
         );
     }
@@ -299,7 +306,11 @@ mod tests {
                 .is_empty()
         );
 
-        let zero_tempo = BeatArtifact::new(0.0, vec![(100, Some(0.9))], Vec::new());
+        let zero_tempo = BeatArtifact::new(
+            0.0,
+            vec![(100, Some(f32::from(58_982u16) / f32::from(u16::MAX)))],
+            Vec::new(),
+        );
         assert_eq!(
             extend_over(zero_tempo, 441_000, consts::EXTEND_RATE).beats(),
             &[100],

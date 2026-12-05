@@ -1441,7 +1441,7 @@ async fn beat_slot_fills_the_beat_grid(analysis_pcm: &'static [f32]) {
         .expect("some publication carries a marker the detector reported");
     assert_eq!(
         marked.confidence(),
-        Some(0.9),
+        Some(f32::from(58_982u16) / f32::from(u16::MAX)),
         "the number the detector reported survives every stage between it and \
          the published snapshot"
     );

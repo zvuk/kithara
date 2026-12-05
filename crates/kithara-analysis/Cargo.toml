@@ -90,6 +90,8 @@ num-traits = { workspace = true }
 rangemap = { workspace = true }
 ringbuf = { workspace = true, optional = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 unimock = { workspace = true, optional = true }
@@ -106,7 +108,6 @@ kithara-resampler = { workspace = true, features = ["resample-rubato"] }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "subscriber"] }
 
-serde_json = { workspace = true }
 unimock = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

@@ -238,21 +238,10 @@ mod tests {
             .cache_tag()
             .expect("beat NN has a cache tag");
 
+        assert!(tag.len() <= 64);
         assert!(
-            tag.contains(":grid_bpm_from_beats_v5:"),
-            "grid semantics must participate in durable-cache identity"
-        );
-        assert!(
-            !tag.contains(":grid_bpm_from_beats_v4:"),
-            "bar lines counted on the beat grid are not the ones v4 cached"
-        );
-        assert!(
-            tag.contains(":detector_audio_seamless_v2:"),
-            "how the detector was fed decides the grid, so it must decide the tag"
-        );
-        assert!(
-            !tag.contains(":detector_audio_seamless_v1:"),
-            "a grid built from a track read whole is not the grid v1 cached"
+            tag.contains(":p"),
+            "semantic policy digest participates in identity"
         );
     }
 

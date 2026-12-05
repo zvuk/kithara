@@ -1,266 +1,124 @@
-use std::{num::NonZeroU32, ops::Range};
+use std::{num::NonZeroU32, ops::Range, str};
 
-use kithara_key::{KeyEstimate, Mode, MusicalKey, PitchClass};
 use kithara_platform::time::Duration;
-use kithara_signal::{CoverageRead, CoverageWrite, FrameSpan};
 use rangemap::RangeSet;
 
+use super::{
+    frame::{read_frame, write_frame},
+    sections::Sections,
+};
 use crate::{
-    AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis, Waveform,
-    blob::{BlobError, MAX_PREALLOC, Reader, Writer},
-    consts,
+    TrackAnalysis,
+    blob::{BlobError, Reader, Writer},
 };
 
 impl TrackAnalysis {
-    /// Append this snapshot to caller-owned storage using the durable analysis format.
+    /// Append the bounded compressed v1 snapshot document.
     ///
     /// # Errors
-    ///
-    /// Returns [`BlobError::TooLarge`] when a length does not fit the format.
+    /// Rejects a body exceeding the decoded size ceiling or a length the format cannot hold.
     pub fn write_to(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
-        let mut writer = Writer::new(out);
-        writer.write_u32(consts::TRACK_ANALYSIS_BYTES_VERSION);
-        writer.write_str(self.token().as_str())?;
+        let mut body = Vec::new();
+        let mut writer = Writer::new(&mut body);
+        writer.write_varint(self.token().as_str().len() as u64);
+        writer.write_bytes(self.token().as_str().as_bytes());
         writer.write_u32(self.source_sample_rate().get());
-        let origin = self.media_origin();
-        writer.write_bool(origin.is_some());
-        writer.write_u64(origin.map_or(0, |origin| origin.as_secs()));
-        writer.write_u32(origin.map_or(0, |origin| origin.subsec_nanos()));
-        writer.write_optional_u64(self.extent());
-        writer.write_u64(self.revision());
+        writer.write_bool(self.media_origin().is_some());
+        if let Some(origin) = self.media_origin() {
+            writer.write_u64(origin.as_secs());
+            writer.write_u32(origin.subsec_nanos());
+        }
+        writer.write_bool(self.extent().is_some());
+        if let Some(extent) = self.extent() {
+            writer.write_varint(extent);
+        }
+        writer.write_varint(self.revision());
         writer.write_bool(self.is_settled());
-        writer.write_coverage(self.coverage());
-
-        let fingerprint = self.fingerprint();
-        write_tagged(
-            &mut writer,
-            fingerprint.waveform(),
-            self.waveform(),
-            Waveform::write_to,
-        )?;
-        let beat = self.beat();
-        write_tagged(&mut writer, fingerprint.beat(), beat, |beat, out| {
-            beat.artifact().write_to(out);
-        })?;
-        writer.write_bool(beat.is_some_and(|beat| beat.state() == BeatState::Final));
-        write_ranges(&mut writer, beat.map_or(&[], BeatSnapshot::unanalysed));
-        write_tagged(&mut writer, fingerprint.key(), self.key(), write_key)
+        write_ranges(&mut writer, self.coverage().len(), self.coverage().iter());
+        Sections::write(&mut body, self)?;
+        write_frame(out, *b"KAD\0", &body)
     }
 }
 
 impl TryFrom<&[u8]> for TrackAnalysis {
     type Error = BlobError;
 
-    /// Read a snapshot as it was written: every artifact under the tag it
-    /// carries, whatever analyzers this build has.
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        let mut reader = Reader::new(bytes);
-        let version = reader.read_u32()?;
-        if version != consts::TRACK_ANALYSIS_BYTES_VERSION {
-            return Err(BlobError::Version {
-                found: version,
-                expected: consts::TRACK_ANALYSIS_BYTES_VERSION,
-            });
-        }
-        Self::try_from(RawTrackSnapshot::read(&mut reader)?)
-    }
-}
-
-struct RawTrackSnapshot<'a> {
-    token: String,
-    source_sample_rate: NonZeroU32,
-    media_origin: Option<Duration>,
-    extent: Option<u64>,
-    revision: u64,
-    settled: bool,
-    coverage: RangeSet<u64>,
-    waveform: Tagged<'a>,
-    beat: Tagged<'a>,
-    final_grid: bool,
-    unanalysed: Vec<Range<u64>>,
-    key: Tagged<'a>,
-}
-
-/// An artifact's fingerprint tag and the section holding its bytes.
-struct Tagged<'a> {
-    tag: String,
-    bytes: &'a [u8],
-}
-
-impl<'a> RawTrackSnapshot<'a> {
-    fn read(reader: &mut Reader<'a>) -> Result<Self, BlobError> {
-        let token = reader.read_str()?;
-        let (source_sample_rate, media_origin) = read_source_axis(reader)?;
-        let extent = reader.read_optional_u64()?;
-        let revision = reader.read_u64()?;
+        let body = read_frame(bytes, *b"KAD\0")?;
+        let mut reader = Reader::new(&body);
+        let token = read_token(&mut reader)?;
+        let source_sample_rate = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
+        let media_origin = read_origin(&mut reader)?;
+        let extent = reader
+            .read_bool()?
+            .then(|| reader.read_varint())
+            .transpose()?;
+        let revision = reader.read_varint()?;
         let settled = reader.read_bool()?;
-        let coverage = reader.read_coverage()?;
-        let waveform = Tagged::read(reader)?;
-        let beat = Tagged::read(reader)?;
-        let (final_grid, unanalysed) = read_beat_state(reader, &beat)?;
-        let key = Tagged::read(reader)?;
-        reader.finish()?;
-        Ok(Self {
-            token,
-            source_sample_rate,
-            media_origin,
-            extent,
-            revision,
-            settled,
-            coverage,
-            waveform,
-            beat,
-            final_grid,
-            unanalysed,
-            key,
-        })
-    }
-}
-
-impl TryFrom<RawTrackSnapshot<'_>> for TrackAnalysis {
-    type Error = BlobError;
-
-    fn try_from(raw: RawTrackSnapshot<'_>) -> Result<Self, Self::Error> {
-        let state = if raw.final_grid {
-            BeatState::Final
-        } else {
-            BeatState::Provisional
-        };
-        let grid = raw
-            .beat
-            .decode(|bytes| BeatArtifact::try_from(bytes).map_err(|_| BlobError::Corrupt))?;
-
+        let coverage: RangeSet<u64> = read_ranges(&mut reader)?.into_iter().collect();
+        let sections = Sections::read(&mut reader)?;
         Ok(Self::builder()
-            .token(raw.token.as_str().into())
-            .revision(raw.revision)
-            .source_sample_rate(raw.source_sample_rate)
-            .maybe_media_origin(raw.media_origin)
-            .maybe_extent(raw.extent)
-            .settled(raw.settled)
-            .coverage(raw.coverage)
-            .maybe_waveform(
-                raw.waveform
-                    .decode(|bytes| Waveform::try_from(bytes).map_err(|_| BlobError::Corrupt))?,
-            )
-            .maybe_key(raw.key.decode(read_key)?)
-            .maybe_beat(grid.map(|grid| BeatSnapshot::new(grid, state, raw.unanalysed)))
-            .fingerprint(
-                AnalysisFingerprint::builder()
-                    .maybe_beat(raw.beat.tag())
-                    .maybe_waveform(raw.waveform.tag())
-                    .maybe_key(raw.key.tag())
-                    .build(),
-            )
-            .build())
+            .token(token.into())
+            .revision(revision)
+            .source_sample_rate(source_sample_rate)
+            .maybe_media_origin(media_origin)
+            .maybe_extent(extent)
+            .settled(settled)
+            .coverage(coverage)
+            .fingerprint(sections.fingerprint)
+            .maybe_grid(sections.grid)
+            .maybe_grid_confidence(sections.confidence)
+            .maybe_waveform(sections.waveform)
+            .maybe_beat(sections.beat)
+            .maybe_key(sections.key)
+            .build_snapshot())
     }
 }
 
-impl<'a> Tagged<'a> {
-    fn read(reader: &mut Reader<'a>) -> Result<Self, BlobError> {
-        let tag = reader.read_str()?;
-        Ok(Self {
-            tag,
-            bytes: reader.read_section()?,
-        })
-    }
-
-    /// The tag this section was written under; an empty tag names none.
-    fn tag(&self) -> Option<&str> {
-        (!self.tag.is_empty()).then_some(self.tag.as_str())
-    }
-
-    /// The artifact this section holds; an empty section holds none.
-    fn decode<T>(
-        &self,
-        decode: impl FnOnce(&'a [u8]) -> Result<T, BlobError>,
-    ) -> Result<Option<T>, BlobError> {
-        (!self.bytes.is_empty())
-            .then_some(self.bytes)
-            .map(decode)
-            .transpose()
-    }
+fn read_token<'a>(reader: &mut Reader<'a>) -> Result<&'a str, BlobError> {
+    let len = usize::try_from(reader.read_varint()?).map_err(|_| BlobError::Corrupt)?;
+    str::from_utf8(reader.read_slice(len)?).map_err(|_| BlobError::Corrupt)
 }
 
-/// The final flag and unanalysed ranges of the beat artifact in `beat`. They
-/// belong to that artifact, so stating either without one is corrupt.
-fn read_beat_state(
-    reader: &mut Reader<'_>,
-    beat: &Tagged<'_>,
-) -> Result<(bool, Vec<Range<u64>>), BlobError> {
-    let final_grid = reader.read_bool()?;
-    let unanalysed = read_ranges(reader)?;
-    if beat.bytes.is_empty() && (final_grid || !unanalysed.is_empty()) {
+fn read_origin(reader: &mut Reader<'_>) -> Result<Option<Duration>, BlobError> {
+    if !reader.read_bool()? {
+        return Ok(None);
+    }
+    let seconds = reader.read_u64()?;
+    let nanos = reader.read_u32()?;
+    if nanos >= 1_000_000_000 {
         return Err(BlobError::Corrupt);
     }
-    Ok((final_grid, unanalysed))
+    Ok(Some(Duration::new(seconds, nanos)))
 }
 
-fn read_source_axis(reader: &mut Reader<'_>) -> Result<(NonZeroU32, Option<Duration>), BlobError> {
-    let source_sample_rate = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
-    let has_origin = reader.read_bool()?;
-    let origin_secs = reader.read_u64()?;
-    let origin_nanos = reader.read_u32()?;
-    if origin_nanos >= 1_000_000_000 || !has_origin && (origin_secs != 0 || origin_nanos != 0) {
-        return Err(BlobError::Corrupt);
-    }
-    Ok((
-        source_sample_rate,
-        has_origin.then(|| Duration::new(origin_secs, origin_nanos)),
-    ))
-}
-
-/// An artifact's fingerprint tag, then a section holding the artifact when
-/// there is one.
-fn write_tagged<T>(
+pub(super) fn write_ranges<'a>(
     writer: &mut Writer<'_>,
-    tag: Option<&str>,
-    artifact: Option<T>,
-    write: impl FnOnce(T, &mut Vec<u8>),
-) -> Result<(), BlobError> {
-    writer.write_str(tag.unwrap_or_default())?;
-    writer.write_section(|out| {
-        if let Some(artifact) = artifact {
-            write(artifact, out);
-        }
-    })
-}
-
-fn write_key(estimate: KeyEstimate, out: &mut Vec<u8>) {
-    let mut writer = Writer::new(out);
-    let key = estimate.key();
-    writer.write_u8(key.tonic.semitone());
-    writer.write_bool(key.mode == Mode::Minor);
-    writer.write_f32(estimate.strength());
-}
-
-fn read_key(bytes: &[u8]) -> Result<KeyEstimate, BlobError> {
-    let mut reader = Reader::new(bytes);
-    let tonic = PitchClass::try_from(reader.read_u8()?).map_err(|_| BlobError::Corrupt)?;
-    let mode = if reader.read_bool()? {
-        Mode::Minor
-    } else {
-        Mode::Major
-    };
-    let strength = reader.read_f32()?;
-    reader.finish()?;
-    KeyEstimate::new(MusicalKey { mode, tonic }, strength).ok_or(BlobError::Corrupt)
-}
-
-fn write_ranges(writer: &mut Writer<'_>, ranges: &[Range<u64>]) {
-    writer.write_len(ranges.len());
+    count: usize,
+    ranges: impl Iterator<Item = &'a Range<u64>>,
+) {
+    writer.write_varint(count as u64);
     for range in ranges {
-        writer.write_u64(range.start);
-        writer.write_u64(range.frames());
+        writer.write_varint(range.start);
+        writer.write_varint(range.end.saturating_sub(range.start));
     }
 }
 
-fn read_ranges(reader: &mut Reader<'_>) -> Result<Vec<Range<u64>>, BlobError> {
-    let count = reader.read_count(16)?;
-    let mut ranges: Vec<Range<u64>> = Vec::with_capacity(count.min(MAX_PREALLOC));
+pub(super) fn read_ranges(reader: &mut Reader<'_>) -> Result<Vec<Range<u64>>, BlobError> {
+    let count = usize::try_from(reader.read_varint()?).map_err(|_| BlobError::Corrupt)?;
+    if count > reader.remaining() / 2 {
+        return Err(BlobError::Corrupt);
+    }
+    let mut ranges: Vec<Range<u64>> = Vec::with_capacity(Reader::capacity_for(count));
     for _ in 0..count {
-        let start = reader.read_u64()?;
-        let frames = reader.read_u64()?;
-        ranges.push(start..start.saturating_add(frames));
+        let start = reader.read_varint()?;
+        let end = start
+            .checked_add(reader.read_varint()?)
+            .ok_or(BlobError::Corrupt)?;
+        if start >= end || ranges.last().is_some_and(|previous| previous.end > start) {
+            return Err(BlobError::Corrupt);
+        }
+        ranges.push(start..end);
     }
     Ok(ranges)
 }
@@ -273,7 +131,10 @@ mod tests {
     use rangemap::RangeSet;
 
     use super::*;
-    use crate::{Bucket, artifact::FitRegion};
+    use crate::{
+        AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, Bucket, KeyEstimate, Mode,
+        MusicalKey, PitchClass, Waveform, artifact::FitRegion, consts,
+    };
 
     fn fingerprint(wave: &str, beat: &str) -> AnalysisFingerprint {
         AnalysisFingerprint::builder()
@@ -364,6 +225,190 @@ mod tests {
         bytes
     }
 
+    #[kithara::test]
+    fn grid_only_document_preserves_geometry_and_confidence_without_markers() {
+        let source = analysis(Some(steady_grid()), None, 8 * consts::PERIOD_44_1);
+        let grid = source.grid().unwrap().clone();
+        let want = TrackAnalysis::builder()
+            .token("compact-grid".into())
+            .revision(2)
+            .source_sample_rate(rate())
+            .grid(grid.clone())
+            .grid_confidence(0.875)
+            .key(a_minor())
+            .fingerprint(active())
+            .build();
+        let got = decode(&encode(&want)).unwrap();
+        assert_eq!(got.grid(), Some(&grid));
+        assert_eq!(got.grid_confidence(), Some(0.875));
+        assert!(got.beat().is_none());
+        assert!(got.waveform().is_none());
+        assert_eq!(got.key(), Some(a_minor()));
+    }
+
+    #[kithara::test]
+    fn sections_preserve_absent_confidence_and_reject_duplicate_ids() {
+        let source = analysis(Some(steady_grid()), None, 8 * consts::PERIOD_44_1);
+        let want = TrackAnalysis::builder()
+            .token("compact-grid".into())
+            .revision(2)
+            .source_sample_rate(rate())
+            .grid(source.grid().unwrap().clone())
+            .beat(source.beat().unwrap().clone())
+            .fingerprint(active())
+            .build();
+        assert_eq!(want.grid_confidence(), None);
+        let bytes = encode(&want);
+        let got = decode(&bytes).unwrap();
+        assert_eq!(got.grid_confidence(), None);
+        let mut body = read_frame(&bytes, *b"KAD\0").unwrap();
+        let mut plain = Vec::new();
+        let mut writer = Writer::new(&mut plain);
+        writer.write_header(*b"KAD\0", 0);
+        writer.write_u32(u32::try_from(body.len()).unwrap());
+        writer.write_bytes(&body);
+        assert_eq!(decode(&plain).unwrap().grid(), want.grid());
+        body.extend([1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let mut duplicate = Vec::new();
+        write_frame(&mut duplicate, *b"KAD\0", &body).unwrap();
+        assert!(matches!(decode(&duplicate), Err(BlobError::Corrupt)));
+    }
+
+    #[kithara::test]
+    fn four_minute_48khz_document_is_smaller_and_bit_exact() {
+        let waveform = Waveform::try_new(
+            (0..180_000)
+                .map(|index| {
+                    Bucket::from(std::array::from_fn(|band| {
+                        u8::try_from((index / 64 + band * 23) % 256).unwrap()
+                    }))
+                })
+                .collect(),
+            NonZeroU64::new(64).unwrap(),
+        )
+        .unwrap();
+        let want = TrackAnalysis::builder()
+            .token("four-minute".into())
+            .revision(1)
+            .source_sample_rate(NonZeroU32::new(48_000).unwrap())
+            .media_origin(Duration::ZERO)
+            .extent(240 * 48_000)
+            .coverage(std::iter::once(0..240 * 48_000).collect())
+            .settled(true)
+            .fingerprint(active())
+            .waveform(waveform)
+            .beat(BeatSnapshot::new(
+                BeatArtifact::new(
+                    120.0,
+                    (0..480).map(|i| (i * 24_000, Some(0.8))).collect(),
+                    (0..120).map(|i| (i * 96_000, Some(0.8))).collect(),
+                ),
+                BeatState::Final,
+                Vec::new(),
+            ))
+            .key(a_minor())
+            .build();
+        let bytes = encode(&want);
+        let legacy = legacy_v9(&want);
+        eprintln!(
+            "four_minute_48khz: v1={} v9={} buckets=180000",
+            bytes.len(),
+            legacy.len()
+        );
+        assert!(bytes.len() * 10 < legacy.len());
+        let got = decode(&bytes).unwrap();
+        assert_eq!(got.waveform(), want.waveform());
+        assert_eq!(got.grid(), want.grid());
+        assert_eq!(got.grid_confidence(), want.grid_confidence());
+        assert_eq!(
+            got.beat().unwrap().artifact(),
+            want.beat().unwrap().artifact()
+        );
+        assert_eq!(got.key(), want.key());
+        assert_eq!(got.coverage(), want.coverage());
+    }
+
+    // Test-only writer for the frozen v9 layout, used to measure the same fixture.
+    fn legacy_v9(analysis: &TrackAnalysis) -> Vec<u8> {
+        use kithara_signal::CoverageWrite;
+        let mut bytes = Vec::new();
+        let mut writer = Writer::new(&mut bytes);
+        writer.write_u32(0x4b41_0009);
+        writer.write_str(analysis.token().as_str()).unwrap();
+        writer.write_u32(analysis.source_sample_rate().get());
+        writer.write_bool(analysis.media_origin().is_some());
+        writer.write_u64(analysis.media_origin().map_or(0, |v| v.as_secs()));
+        writer.write_u32(analysis.media_origin().map_or(0, |v| v.subsec_nanos()));
+        writer.write_optional_u64(analysis.extent());
+        writer.write_u64(analysis.revision());
+        writer.write_bool(analysis.is_settled());
+        writer.write_coverage(analysis.coverage());
+        writer
+            .write_str(analysis.fingerprint().waveform().unwrap_or_default())
+            .unwrap();
+        writer
+            .write_section(|out| {
+                let waveform = analysis.waveform().unwrap();
+                let mut writer = Writer::new(out);
+                writer.write_u32(3);
+                writer.write_u64(waveform.span_frames().get());
+                for bucket in waveform.quantized_buckets() {
+                    writer.write_bytes(bucket);
+                }
+            })
+            .unwrap();
+        writer
+            .write_str(analysis.fingerprint().beat().unwrap_or_default())
+            .unwrap();
+        writer
+            .write_section(|out| {
+                let beat = analysis.beat().unwrap().artifact();
+                let mut writer = Writer::new(out);
+                writer.write_u32(2);
+                writer.write_f64(beat.bpm());
+                for (frames, confidences) in [
+                    (beat.beats(), beat.beat_confidence()),
+                    (beat.downbeats(), beat.downbeat_confidence()),
+                ] {
+                    writer.write_len(frames.len());
+                    for (&frame, &confidence) in frames.iter().zip(confidences) {
+                        writer.write_u64(frame);
+                        writer.write_u32(u32::from(confidence.is_some()));
+                        writer.write_f32(confidence.unwrap_or(0.0));
+                    }
+                }
+                writer.write_len(0);
+            })
+            .unwrap();
+        writer.write_bool(true);
+        writer.write_len(0);
+        writer
+            .write_str(analysis.fingerprint().key().unwrap_or_default())
+            .unwrap();
+        writer
+            .write_section(|out| {
+                let key = analysis.key().unwrap();
+                let mut writer = Writer::new(out);
+                writer.write_u8(key.key().tonic.semitone());
+                writer.write_bool(key.key().mode == Mode::Minor);
+                writer.write_f32(key.strength());
+            })
+            .unwrap();
+        bytes
+    }
+
+    #[kithara::test]
+    fn compact_v1_magic_refuses_legacy_documents() {
+        let bytes = encode(&analysis(None, None, 0));
+        assert_eq!(&bytes[..6], b"KAD\0\x01\0");
+        for version in 5u32..=9 {
+            assert!(matches!(
+                decode(&(0x4b41_0000 | version).to_le_bytes()),
+                Err(BlobError::Version { .. })
+            ));
+        }
+    }
+
     fn decode(bytes: &[u8]) -> Result<TrackAnalysis, BlobError> {
         TrackAnalysis::try_from(bytes)
     }
@@ -386,37 +431,14 @@ mod tests {
     }
 
     #[kithara::test]
-    fn frozen_v9_fixture_decodes_and_reencodes_identically() {
-        let decoded = decode(consts::V9_FIXTURE).expect("v9 decodes");
-
-        assert_eq!(decoded.token().as_str(), "golden-v9");
-        assert_eq!(decoded.source_sample_rate().get(), 44_100);
-        assert_eq!(
-            decoded.media_origin(),
-            Some(Duration::from_nanos(25_056_689))
-        );
-        assert_eq!(decoded.extent(), Some(1_234));
-        assert_eq!(decoded.revision(), 9);
-        assert!(!decoded.is_settled());
-        assert_eq!(
-            decoded.coverage().iter().collect::<Vec<_>>(),
-            [&(0..100), &(200..250)]
-        );
-        assert_eq!(
-            decoded.fingerprint(),
-            &AnalysisFingerprint::builder()
-                .beat("beat:v1")
-                .waveform("wave:v1")
-                .key("key:v1")
-                .build()
-        );
-        assert!(decoded.waveform().is_none());
-        assert!(decoded.beat().is_none());
-        assert_eq!(decoded.key(), Some(a_minor()));
-
-        let mut encoded = Vec::new();
-        decoded.write_to(&mut encoded).expect("v9 re-encodes");
-        assert_eq!(encoded.as_slice(), consts::V9_FIXTURE);
+    fn frozen_v9_fixture_is_refused() {
+        assert!(matches!(
+            decode(consts::V9_FIXTURE),
+            Err(BlobError::Version {
+                found: 0x4b41_0009,
+                expected: 1
+            })
+        ));
     }
 
     /// A reader keeps no analyzer of its own: a density, a beat model and a
@@ -624,69 +646,35 @@ mod tests {
     }
 
     #[kithara::test]
-    fn rejects_non_boolean_flags_and_corrupt_sections() {
-        let bytes = encode(&analysis(Some(grid()), Some(wave()), 1));
-        let origin_flag = consts::TRACK_ANALYSIS_BYTES_VERSION.to_le_bytes().len()
-            + 4
-            + consts::TRACK_TOKEN.len()
-            + 4;
-        let (waveform_offset, grid_offset) = {
-            let mut reader = Reader::new(&bytes);
-            reader.read_u32().expect("version");
-            reader.read_str().expect("token");
-            read_source_axis(&mut reader).expect("source axis");
-            reader.read_optional_u64().expect("extent");
-            reader.read_u64().expect("revision");
-            reader.read_bool().expect("settled");
-            reader.read_coverage().expect("coverage");
-            reader.read_str().expect("waveform fingerprint");
-            let waveform_offset = bytes.len() - reader.remaining() + 8;
-            reader.read_section().expect("waveform");
-            reader.read_str().expect("beat fingerprint");
-            let grid_offset = bytes.len() - reader.remaining() + 8;
-            (waveform_offset, grid_offset)
-        };
-        for (name, offset) in [
-            ("non-boolean origin", origin_flag),
-            ("corrupt waveform", waveform_offset),
-            ("corrupt grid", grid_offset),
-        ] {
-            let mut corrupt = bytes.clone();
-            corrupt[offset] = 0xff;
-            assert!(
-                matches!(decode(&corrupt), Err(BlobError::Corrupt)),
-                "{name}"
-            );
-        }
-    }
-
-    /// A final flag or unanalysed ranges belong to a beat artifact, so a
-    /// snapshot stating either without one is corrupt.
-    #[kithara::test]
-    fn beat_state_without_a_beat_artifact_is_corrupt() {
+    fn rejects_reserved_flags_unknown_sections_and_oversized_claims() {
         let empty = TrackAnalysis::builder()
-            .token("empty-fingerprint".into())
-            .revision(1)
+            .token("".into())
+            .revision(0)
             .source_sample_rate(rate())
             .build();
         let bytes = encode(&empty);
-        let tail = 1 + 8 + 4 + 8;
-        for final_grid in [false, true] {
-            let mut inconsistent = bytes[..bytes.len() - tail].to_vec();
-            let mut writer = Writer::new(&mut inconsistent);
-            writer.write_bool(final_grid);
-            write_ranges(
-                &mut writer,
-                if final_grid {
-                    &[]
-                } else {
-                    &[Range { start: 0, end: 1 }]
-                },
+        let mut flags = bytes.clone();
+        flags[6] = 2;
+        assert!(matches!(decode(&flags), Err(BlobError::Corrupt)));
+        let mut oversized = bytes.clone();
+        oversized[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(decode(&oversized), Err(BlobError::TooLarge)));
+        let original = read_frame(&bytes, *b"KAD\0").unwrap();
+        for id in [0, 3, 4, 5, 8, 255] {
+            let mut body = original.clone();
+            body.extend([id, 0, 0, 0, 0, 0, 0, 0, 0]);
+            let mut corrupt = Vec::new();
+            write_frame(&mut corrupt, *b"KAD\0", &body).unwrap();
+            assert!(
+                matches!(decode(&corrupt), Err(BlobError::Corrupt)),
+                "id {id}"
             );
-            writer.write_str("").expect("an empty tag fits");
-            writer.write_len(0);
-            assert!(matches!(decode(&inconsistent), Err(BlobError::Corrupt)));
         }
+        let mut body = original;
+        body[5] = 2;
+        let mut corrupt = Vec::new();
+        write_frame(&mut corrupt, *b"KAD\0", &body).unwrap();
+        assert!(matches!(decode(&corrupt), Err(BlobError::Corrupt)));
     }
 
     #[kithara::test]
@@ -714,18 +702,13 @@ mod tests {
     }
 
     #[kithara::test]
-    fn media_origin_rejects_noncanonical_absence_and_nanoseconds() {
-        let want = analysis(Some(grid()), None, 0);
-        let origin_flag = 4 + 4 + consts::TRACK_TOKEN.len() + 4;
-        let original = encode(&want);
-        for (present, seconds, nanos) in
-            [(false, 1u64, 0u32), (false, 0, 1), (true, 0, 1_000_000_000)]
-        {
-            let mut bytes = original.clone();
-            bytes[origin_flag] = u8::from(present);
-            bytes[origin_flag + 1..origin_flag + 9].copy_from_slice(&seconds.to_le_bytes());
-            bytes[origin_flag + 9..origin_flag + 13].copy_from_slice(&nanos.to_le_bytes());
-            assert!(matches!(decode(&bytes), Err(BlobError::Corrupt)));
-        }
+    fn media_origin_rejects_invalid_nanoseconds() {
+        let original = encode(&analysis(Some(grid()), None, 0));
+        let mut body = read_frame(&original, *b"KAD\0").unwrap();
+        let offset = 1 + consts::TRACK_TOKEN.len() + 4 + 1 + 8;
+        body[offset..offset + 4].copy_from_slice(&1_000_000_000u32.to_le_bytes());
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, *b"KAD\0", &body).unwrap();
+        assert!(matches!(decode(&bytes), Err(BlobError::Corrupt)));
     }
 }

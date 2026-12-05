@@ -536,6 +536,21 @@ mod tests {
         .discriminator("persistence-test")
         .build();
         let target = AnalysisTarget::for_config(&resource).expect("fixture target is valid");
+        let legacy = 0x4b41_4605u32.to_le_bytes();
+        assert!(matches!(
+            AnalysisFile::parse(&legacy, &fingerprint()),
+            Err(AnalysisFileError::Version {
+                found: 0x4b41_4605,
+                expected: 1
+            })
+        ));
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(target.key(), None).unwrap()
+        else {
+            panic!("a new cache owns its writer");
+        };
+        writer.write_at(0, &legacy).unwrap();
+        drop(writer.commit(Some(legacy.len() as u64)).unwrap());
         let worker = Worker::new(WorkerConfig::new().with_runtime(Handle::current()));
         let persistence = AnalysisPersistence::new(
             AnalysisPersistenceConfig::builder()
@@ -583,6 +598,7 @@ mod tests {
         reader
             .read_into(&mut bytes)
             .expect("committed analysis reads");
+        assert_eq!(&bytes[..6], b"KAF\0\x01\0");
         let file = AnalysisFile::parse(&bytes, &fingerprint())
             .expect("replacement prefix and payload form a valid file");
         assert_eq!(file.latest().analysis().revision(), 2);

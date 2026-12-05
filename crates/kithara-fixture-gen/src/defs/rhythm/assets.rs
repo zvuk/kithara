@@ -512,3 +512,16 @@ fn write_at(destination: &mut [u8], offset: u64, source: &[u8]) {
         .expect("fixture analysis write stays in committed length")
         .copy_from_slice(source);
 }
+
+#[cfg(test)]
+mod format_tests {
+    use kithara_test_utils::kithara;
+
+    #[kithara::test]
+    fn compact_v1_format_changes_the_persistent_fixture_key() {
+        let bytes = super::analysis_format();
+        assert_eq!(&bytes[..6], b"KAF\0\x01\0");
+        assert_ne!(&bytes[..4], &0x4b41_4605u32.to_le_bytes());
+        assert_eq!(bytes, super::analysis_format());
+    }
+}
