@@ -324,9 +324,9 @@ mod spectrum_items {
                         simd: crate::backend::spectrum::Work;
                     }
                     runner: crate::backend::route::runners::FftRunner;
-                    kernel: fn(&mut crate::backend::route::runners::FftRunner, &[f32], [&mut [f32]; 2]) -> Result<(), crate::spectrum::SpectrumError>;
-                    platform_run: crate::backend::route::runners::FftRunner::run_platform;
-                    simd_run: crate::backend::route::runners::FftRunner::run_simd;
+                    kernel: for<'a> fn(&'a mut crate::backend::route::runners::FftRunner, &[f32]) -> Result<[&'a [f32]; 2], crate::spectrum::SpectrumError>;
+                    platform_run: crate::backend::route::runners::FftRunner::run_target;
+                    simd_run: crate::backend::route::runners::FftRunner::run_target;
                     simd_on_apple: false;
                     entry: crate::backend::route::runners::FftRunner::run_entry;
                     targets: [Platform, Simd, Simd];

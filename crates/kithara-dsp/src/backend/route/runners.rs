@@ -1,64 +1,32 @@
 use std::{num::NonZeroUsize, ops::Range};
 
 use crate::{
-    backend::{cascade::core::Cascade, route::table},
-    filter::{Coefficients, FilterError, in_f32},
+    backend::cascade::core::Cascade,
+    filter::{Biquad, Coefficients, FilterError, in_f32},
 };
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-mod platform_cascade {
-    use std::{num::NonZeroUsize, ops::Range};
-
-    use crate::{backend::accelerate, filter::FilterError};
-
-    pub(super) type State = accelerate::Cascade;
-
-    pub(super) fn new(
-        channels: NonZeroUsize,
-        sections: NonZeroUsize,
-        values: [f32; 5],
-    ) -> Result<State, FilterError> {
-        let mut inner = accelerate::Cascade::new(channels, sections)?;
-        for section in 0..sections.get() {
-            inner.set_section(section, 0..channels.get(), values)?;
+macro_rules! cascade_forms {
+    ($($name:ident => $field:ident),+) => {$(
+        pub(crate) fn $name(&mut self, planes: &mut [&mut [f32]], range: Range<usize>) -> Result<(), FilterError> {
+            self.$field.process(planes, range)
         }
-        Ok(inner)
-    }
-
-    pub(super) fn reset(state: &mut State) {
-        state.reset();
-    }
-
-    pub(super) fn process(
-        state: &mut State,
-        planes: &mut [&mut [f32]],
-        range: Range<usize>,
-    ) -> Result<(), FilterError> {
-        state.process(planes, range)
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
-mod platform_cascade {
-    pub(super) type State = ();
-
-    pub(super) const fn reset(_state: &mut State) {}
+    )+};
 }
 
 macro_rules! define_cascade_runner {
-    ($vis:vis) => {
-        /// Prepared stateful cascade runner sharing one signature across Accelerate, SIMD, and entry forms.
+    ($vis:vis $(, $field:ident: $platform:ty)?) => {
+        /// Independent native cascade states and the public Biquad entry lifecycle.
         $vis struct CascadeRunner {
-            platform: platform_cascade::State,
+            $($field: $platform,)?
             simd: Cascade,
-            entry: table::biquad_cascade::Cascade,
+            entry: Biquad,
         }
 
         impl CascadeRunner {
-            /// Initializes every cascade form with the same shape and section coefficients.
+            /// Initializes every form with the same shape and coefficients.
             ///
             /// # Errors
-            /// [`FilterError`] if the backend rejects the channel/section shape or coefficients.
+            /// Returns [`FilterError`] on refused shape, setup or coefficients.
             $vis fn new(
                 channels: NonZeroUsize,
                 sections: NonZeroUsize,
@@ -66,78 +34,46 @@ macro_rules! define_cascade_runner {
             ) -> Result<Self, FilterError> {
                 let values = in_f32(coefficients)?;
                 let mut simd = Cascade::new(channels, sections)?;
-                let mut entry = table::biquad_cascade::Cascade::new(channels, sections)?;
+                let mut entry = Biquad::new(channels, sections)?;
+                $(let mut $field = <$platform>::new(channels, sections)?;)?
                 for section in 0..sections.get() {
                     simd.set_section(section, 0..channels.get(), values)?;
-                    entry.set_section(section, 0..channels.get(), values)?;
+                    entry.retune(section, coefficients)?;
+                    $($field.set_section(section, 0..channels.get(), values)?;)?
                 }
-                Ok(Self {
-                    platform: $crate::backend::route::dispatch::if_apple_expr!(
-                        platform_cascade::new(channels, sections, values)?,
-                        ()
-                    ),
-                    simd,
-                    entry,
-                })
+                Ok(Self { $($field,)? simd, entry })
             }
 
-            /// Resets delay state across all held cascade instances.
+            /// Clears all held histories.
             $vis fn reset(&mut self) {
-                platform_cascade::reset(&mut self.platform);
+                $(self.$field.reset();)?
                 self.simd.reset();
                 self.entry.reset();
             }
+
+            $(pub(crate) fn run_platform(&mut self, planes: &mut [&mut [f32]], range: Range<usize>) -> Result<(), FilterError> {
+                self.$field.process(planes, range)
+            })?
+            cascade_forms!(run_simd => simd, run_entry => entry);
         }
     };
 }
 
-#[cfg(feature = "routes")]
+#[cfg(all(feature = "routes", any(target_os = "macos", target_os = "ios")))]
+define_cascade_runner!(pub, platform: crate::backend::accelerate::Cascade);
+#[cfg(all(not(feature = "routes"), any(target_os = "macos", target_os = "ios")))]
+define_cascade_runner!(pub(crate), platform: crate::backend::accelerate::Cascade);
+#[cfg(all(feature = "routes", not(any(target_os = "macos", target_os = "ios"))))]
 define_cascade_runner!(pub);
-#[cfg(not(feature = "routes"))]
+#[cfg(all(
+    not(feature = "routes"),
+    not(any(target_os = "macos", target_os = "ios"))
+))]
 define_cascade_runner!(pub(crate));
-
-impl CascadeRunner {
-    /// Processes `range` through Accelerate `Cascade`.
-    ///
-    /// # Errors
-    /// [`FilterError`] on shape mismatch.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    pub(crate) fn run_platform(
-        &mut self,
-        planes: &mut [&mut [f32]],
-        range: Range<usize>,
-    ) -> Result<(), FilterError> {
-        platform_cascade::process(&mut self.platform, planes, range)
-    }
-
-    /// Processes `range` through portable SIMD `Cascade`.
-    ///
-    /// # Errors
-    /// [`FilterError`] on shape mismatch.
-    pub(crate) fn run_simd(
-        &mut self,
-        planes: &mut [&mut [f32]],
-        range: Range<usize>,
-    ) -> Result<(), FilterError> {
-        self.simd.process(planes, range)
-    }
-
-    /// Processes `range` through the routed `table::biquad_cascade::Cascade` entry.
-    ///
-    /// # Errors
-    /// [`FilterError`] on shape mismatch.
-    pub(crate) fn run_entry(
-        &mut self,
-        planes: &mut [&mut [f32]],
-        range: Range<usize>,
-    ) -> Result<(), FilterError> {
-        self.entry.process(planes, range)
-    }
-}
 
 #[cfg(feature = "spectrum")]
 mod fft {
-    use kithara_bufpool::{HasPool, PoolRegion};
+    use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     use crate::backend::accelerate::{Dft as TargetDft, Work as TargetWork};
@@ -148,22 +84,6 @@ mod fft {
         spectrum::{Fft, FftLen, Spectrum, SpectrumError, hann},
     };
 
-    fn forward_target(
-        dft: &TargetDft,
-        work: &mut TargetWork,
-        window: &[f32],
-        frame: &[f32],
-        bins: [&mut [f32]; 2],
-    ) -> Result<(), SpectrumError> {
-        let (signal, padding) = work
-            .input_mut()
-            .split_at_mut_checked(frame.len())
-            .ok_or(SpectrumError::Shape)?;
-        let _ = route!(table::multiply => (frame, window, signal));
-        padding.fill(0.0);
-        dft.forward(work, bins)
-    }
-
     macro_rules! define_fft_runner {
         ($vis:vis) => {
             /// Prepared stateful DFT runner sharing one signature across available target forms and `entry`.
@@ -173,6 +93,7 @@ mod fft {
                 window: Box<[f32]>,
                 entry_fft: Fft,
                 entry_spectrum: Spectrum,
+                bins: [SampleBuffer; 2],
             }
 
             impl FftRunner {
@@ -191,13 +112,38 @@ mod fft {
                     let dft = TargetDft::try_from(len)?;
                     let work = dft.work(pools).map_err(|_| SpectrumError::Setup)?;
                     let window = hann(len, TargetDft::WINDOW_SCALE);
+                    let plane = || {
+                        pools
+                            .get_with_len::<f32>(len.bins())
+                            .map_err(|_| SpectrumError::Setup)
+                    };
                     Ok(Self {
                         dft,
                         work,
                         window,
                         entry_fft,
                         entry_spectrum,
+                        bins: [plane()?, plane()?],
                     })
+                }
+
+                pub(crate) fn run_target(&mut self, frame: &[f32]) -> Result<[&[f32]; 2], SpectrumError> {
+                    let [re, im] = &mut self.bins;
+                    let (signal, padding) = self
+                        .work
+                        .input_mut()
+                        .split_at_mut_checked(frame.len())
+                        .ok_or(SpectrumError::Shape)?;
+                    let _ = route!(table::multiply => (frame, &self.window, signal));
+                    padding.fill(0.0);
+                    self.dft.forward(&mut self.work, [re, im])?;
+                    Ok([re, im])
+                }
+
+                /// Runs public `Fft::forward` and borrows its spectrum without copying it.
+                pub(crate) fn run_entry(&mut self, frame: &[f32]) -> Result<[&[f32]; 2], SpectrumError> {
+                    self.entry_fft.forward(frame, &mut self.entry_spectrum)?;
+                    Ok([self.entry_spectrum.re(), self.entry_spectrum.im()])
                 }
             }
         };
@@ -208,51 +154,26 @@ mod fft {
     #[cfg(not(feature = "routes"))]
     define_fft_runner!(pub(crate));
 
-    impl FftRunner {
-        /// Executes the Apple Accelerate windowed forward DFT.
-        ///
-        /// # Errors
-        /// [`SpectrumError::Shape`] on mismatched frame or bin buffer length.
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        pub(crate) fn run_platform(
-            &mut self,
-            frame: &[f32],
-            bins: [&mut [f32]; 2],
-        ) -> Result<(), SpectrumError> {
-            forward_target(&self.dft, &mut self.work, &self.window, frame, bins)
-        }
+    #[cfg(test)]
+    mod tests {
+        use kithara_test_utils::{bufpool::pools, kithara};
 
-        /// Executes the portable `realfft` windowed forward DFT.
-        ///
-        /// # Errors
-        /// [`SpectrumError::Shape`] on mismatched frame or bin buffer length.
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        pub(crate) fn run_simd(
-            &mut self,
-            frame: &[f32],
-            bins: [&mut [f32]; 2],
-        ) -> Result<(), SpectrumError> {
-            forward_target(&self.dft, &mut self.work, &self.window, frame, bins)
-        }
+        use super::*;
 
-        /// Executes the public `Fft::forward` entry and copies bins out.
-        ///
-        /// # Errors
-        /// [`SpectrumError::Shape`] on mismatched frame or bin buffer length.
-        pub(crate) fn run_entry(
-            &mut self,
-            frame: &[f32],
-            [re, im]: [&mut [f32]; 2],
-        ) -> Result<(), SpectrumError> {
-            self.entry_fft.forward(frame, &mut self.entry_spectrum)?;
-            if re.len() != self.entry_spectrum.re().len()
-                || im.len() != self.entry_spectrum.im().len()
-            {
-                return Err(SpectrumError::Shape);
-            }
-            re.copy_from_slice(self.entry_spectrum.re());
-            im.copy_from_slice(self.entry_spectrum.im());
-            Ok(())
+        #[kithara::test]
+        fn fft_forms_borrow_their_output_storage() {
+            let mut runner =
+                FftRunner::new(FftLen::new(16).expect("length"), &pools()).expect("runner");
+            let native = runner.bins.each_ref().map(|p| p.as_ptr());
+            let public = [
+                runner.entry_spectrum.re().as_ptr(),
+                runner.entry_spectrum.im().as_ptr(),
+            ];
+            let out = runner.run_target(&[0.25; 16]).expect("native transform");
+            assert_eq!(out.map(<[f32]>::as_ptr), native);
+            let out = runner.run_entry(&[0.25; 16]).expect("entry transform");
+            assert_eq!(out.map(<[f32]>::as_ptr), public);
+            assert_eq!(runner.run_entry(&[0.0; 17]), Err(SpectrumError::Shape));
         }
     }
 }

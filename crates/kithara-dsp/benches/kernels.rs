@@ -893,19 +893,14 @@ fn spectrum(c: &mut Criterion) {
         let fft_len = FftLen::new(len).expect("bench lengths match supported FFT sizes");
         let mut runner = kithara_dsp::routes::fft_dft::Runner::new(fft_len, &region)
             .expect("routed fft runner builds");
-        let (mut re, mut im) = (vec![0.0_f32; fft_len.bins()], vec![0.0_f32; fft_len.bins()]);
         for (name, run) in kithara_dsp::routes::fft_dft::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("route_{name}_{len}"))),
                 &len,
                 |b, _| {
                     b.iter(|| {
-                        run(
-                            &mut runner,
-                            std::hint::black_box(&frame),
-                            [std::hint::black_box(&mut re), std::hint::black_box(&mut im)],
-                        )
-                        .is_ok()
+                        let _ =
+                            std::hint::black_box(run(&mut runner, std::hint::black_box(&frame)));
                     });
                 },
             );

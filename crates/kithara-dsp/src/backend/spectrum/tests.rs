@@ -117,9 +117,8 @@ fn every_routed_fft_dft_matches_the_windowed_direct_dft() {
         let want = oracle::dft(&windowed);
         let mut runner = table::fft_dft::Runner::new(len, &pools()).expect("fft runner");
         for (name, run) in table::fft_dft::routes() {
-            let (mut re, mut im) = (vec![UNWRITTEN; len.bins()], vec![UNWRITTEN; len.bins()]);
-            run(&mut runner, &signal, [&mut re, &mut im]).expect("routed forward DFT");
-            let snr = oracle::snr([&re, &im], &want);
+            let bins = run(&mut runner, &signal).expect("routed forward DFT");
+            let snr = oracle::snr(bins, &want);
             assert!(
                 snr >= oracle::DFT_SNR_DB,
                 "{name} at {}: {snr} dB",

@@ -16,7 +16,7 @@ use quote::ToTokens;
 use syn::{
     Arm, Attribute, Expr, ExprCall, ExprMethodCall, ExprPath, Ident, ImplItem, Item, LitBool,
     LitStr, Meta, Path as SynPath, Stmt, Token, parenthesized,
-    parse::{Parse, ParseStream, Parser as _},
+    parse::{Parse, ParseStream, Parser as _, discouraged::Speculative},
     parse_file, parse2,
     punctuated::Punctuated,
     spanned::Spanned,
@@ -104,20 +104,18 @@ fn scope_touches_path(ctx: &Context<'_>, target: &str, scoped: &[PathBuf]) -> bo
     if target.is_empty() {
         return false;
     }
-    if ctx.scope.key_in_scope(&target) || ctx.scope.key_in_scope(&format!("{target}/_")) {
-        return true;
-    }
-    let prefix = format!("{target}/");
-    let matches_path = |p: &Path| {
-        let rel = normalize_scope_path(&relative_to(ctx.workspace_root, p).to_string_lossy());
-        !rel.is_empty()
-            && (rel == target || rel.starts_with(&prefix) || target.starts_with(&format!("{rel}/")))
-    };
-    ctx.scope
-        .roots(ctx.workspace_root)
-        .iter()
-        .any(|r| matches_path(r))
-        || scoped.iter().any(|p| matches_path(p))
+    ctx.scope.key_in_scope(&target)
+        || ctx.scope.key_in_scope(&format!("{target}/_"))
+        || ctx
+            .scope
+            .roots(ctx.workspace_root)
+            .iter()
+            .chain(scoped)
+            .any(|p| {
+                let rel = relative_to(ctx.workspace_root, p);
+                !rel.as_os_str().is_empty()
+                    && (rel.starts_with(&target) || Path::new(&target).starts_with(rel))
+            })
 }
 
 fn check_out_of_table_selection(ctx: &Context<'_>, scoped: &[PathBuf]) -> Result<Violations> {
@@ -187,13 +185,12 @@ fn collect_routes_from_items(items: &[Item], out: &mut StrSet) {
                 }
             }
             Item::Macro(m) => {
-                let is_route = m
-                    .mac
+                if m.mac
                     .path
                     .segments
                     .last()
-                    .is_some_and(|s| is_route_macro(&s.ident.to_string()));
-                if is_route {
+                    .is_some_and(|s| is_route_macro(&s.ident.to_string()))
+                {
                     extract_table_entries(m.mac.tokens.clone(), out);
                 } else {
                     collect_routes_from_stream(m.mac.tokens.clone(), out);
@@ -365,11 +362,9 @@ fn collect_lit_strs(stream: &TokenStream, out: &mut Vec<String>) {
 }
 
 fn path_points_to_src(norm: &str) -> bool {
-    let t = norm.trim();
-    matches!(t, "src" | "../src")
-        || t.starts_with("src/")
-        || t.ends_with("/src")
-        || t.contains("/src/")
+    Path::new(norm.trim())
+        .components()
+        .any(|p| p.as_os_str() == "src")
 }
 
 fn collect_file_src_includes(content: &str) -> BTreeSet<usize> {
@@ -492,10 +487,6 @@ fn can_assign(atom: &str, val: bool, env: &Env) -> bool {
             _ => true,
         };
     }
-    can_assign_true(atom, env)
-}
-
-fn can_assign_true(atom: &str, env: &Env) -> bool {
     let req_fam = if is_unix_os(atom) {
         Some("target_family=unix")
     } else {
@@ -551,17 +542,17 @@ impl Cfg {
 fn force_truth(pred: &Cfg, want: bool, env: &mut Env, forced: &mut Vec<String>) -> bool {
     match pred {
         Cfg::Bool(v) => *v == want,
-        Cfg::Atom(a) => env.get(a).copied().map_or_else(
-            || {
-                can_assign(a, want, env)
-                    .then(|| {
-                        env.insert(a.clone(), want);
-                        forced.push(a.clone());
-                    })
-                    .is_some()
-            },
-            |v| v == want,
-        ),
+        Cfg::Atom(a) => {
+            if let Some(&v) = env.get(a) {
+                return v == want;
+            }
+            if !can_assign(a, want, env) {
+                return false;
+            }
+            env.insert(a.clone(), want);
+            forced.push(a.clone());
+            true
+        }
         Cfg::Not(inner) => force_truth(inner, !want, env, forced),
         Cfg::All(items) if want => items.iter().all(|i| force_truth(i, true, env, forced)),
         Cfg::Any(items) if !want => items.iter().all(|i| force_truth(i, false, env, forced)),
@@ -642,9 +633,7 @@ fn extract_cfg_predicates(attrs: &[Attribute]) -> Cfgs {
 }
 
 fn combined_cfgs(inherited: &[Cfg], attrs: &[Attribute]) -> Cfgs {
-    let mut out = inherited.to_vec();
-    out.extend(extract_cfg_predicates(attrs));
-    out
+    merge_cfgs(inherited, &extract_cfg_predicates(attrs))
 }
 
 fn cfg_sat(predicates: &[Cfg], test_build: Option<bool>) -> Option<bool> {
@@ -686,6 +675,9 @@ fn expr_attrs(expr: &Expr) -> &[Attribute] {
 #[derive(Default)]
 struct SymbolNode {
     cfgs: Cfgs,
+    scope: String,
+    owner: Option<String>,
+    parent: Option<usize>,
     route_calls: BTreeSet<TaggedName>,
     refs: BTreeSet<TaggedName>,
     local_children: BTreeMap<String, Vec<usize>>,
@@ -779,19 +771,50 @@ impl ReachWorklist {
 }
 
 impl CallGraph {
-    fn new_node(&mut self, cfgs: &[Cfg]) -> usize {
+    fn new_node(&mut self, ctx: FileCtx<'_>, cfgs: &[Cfg], parent: Option<usize>) -> usize {
         let id = self.nodes.len();
         self.nodes.push(SymbolNode {
             cfgs: merge_cfgs(cfgs, &[]),
+            scope: ctx.scope.into(),
+            owner: ctx.owner.map(str::to_owned),
+            parent,
             ..SymbolNode::default()
         });
         id
     }
 
-    fn register_named_node(&mut self, name: String, cfgs: &[Cfg]) -> usize {
-        let id = self.new_node(cfgs);
-        self.by_name.entry(name).or_default().push(id);
+    fn register_named_node(&mut self, name: &str, ctx: FileCtx<'_>, cfgs: &[Cfg]) -> usize {
+        let id = self.new_node(ctx, cfgs, None);
+        self.by_name
+            .entry(qualified(ctx.owner.unwrap_or(ctx.scope), name))
+            .or_default()
+            .push(id);
         id
+    }
+
+    fn resolve(&self, from: usize, name: &str) -> &[usize] {
+        let node = &self.nodes[from];
+        if !name.contains("::") {
+            let mut at = Some(from);
+            while let Some(id) = at {
+                if let Some(local) = self.nodes[id].local_children.get(name) {
+                    return local;
+                }
+                at = self.nodes[id].parent;
+            }
+        }
+        let key = if let Some(method) = name.strip_prefix("Self::") {
+            let Some(owner) = &node.owner else {
+                return &[];
+            };
+            format!("{owner}::{method}")
+        } else {
+            qualified(&node.scope, name)
+        };
+        self.by_name
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     fn reachable_routes(&self, roots: &[(usize, Cfgs)], test_build: Option<bool>) -> StrSet {
@@ -818,9 +841,7 @@ impl CallGraph {
             let mut edges: BTreeMap<usize, Cfgs> = BTreeMap::new();
             for (name, site_cfgs) in &node.refs {
                 let site_pred = to_pred(site_cfgs);
-                let local = node.local_children.get(name).into_iter().flatten().copied();
-                let global = self.by_name.get(name).into_iter().flatten().copied();
-                for target_id in local.chain(global) {
+                for &target_id in self.resolve(u, name) {
                     edges.entry(target_id).or_default().push(site_pred.clone());
                 }
             }
@@ -884,14 +905,19 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_> {
     }
 
     fn visit_expr_path(&mut self, expr_path: &'ast ExprPath) {
-        if let Some(last) = expr_path.path.segments.last() {
-            self.add_ref(&last.ident.to_string());
-        }
+        let name = if expr_path.qself.is_some() {
+            compact_tokens(expr_path)
+        } else {
+            path_name(&expr_path.path)
+        };
+        self.add_ref(&name);
         visit::visit_expr_path(self, expr_path);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        self.add_ref(&call.method.to_string());
+        if matches!(&*call.receiver, Expr::Path(p) if p.path.is_ident("self")) {
+            self.add_ref(&format!("Self::{}", call.method));
+        }
         visit::visit_expr_method_call(self, call);
     }
 
@@ -924,6 +950,13 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_> {
                 }
                 self.active_files.pop();
                 (self.ctx_path, self.base.is_root) = prev;
+            }
+            return;
+        }
+        if let Ok(args) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(mac.tokens.clone())
+        {
+            for arg in &args {
+                self.visit_expr(arg);
             }
             return;
         }
@@ -961,7 +994,14 @@ impl BodyVisitor<'_> {
     }
 
     fn with_local_child(&mut self, ident: &Ident, f: impl FnOnce(&mut Self)) {
-        let child_id = self.graph.new_node(&self.cfgs);
+        let child_id = self.graph.new_node(
+            FileCtx {
+                owner: None,
+                ..self.base
+            },
+            &self.cfgs,
+            Some(self.current),
+        );
         self.graph.nodes[self.current]
             .local_children
             .entry(ident.to_string())
@@ -990,25 +1030,11 @@ fn route_name_from_path(path: &SynPath) -> Option<String> {
 }
 
 fn scan_token_stream_calls(stream: &TokenStream, cfgs: &[Cfg], node: &mut SymbolNode) {
-    let trees: Vec<TokenTree> = stream.clone().into_iter().collect();
-    for (i, tree) in trees.iter().enumerate() {
-        if let TokenTree::Ident(route) = tree
-            && matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == ':')
-            && matches!(trees.get(i + 2), Some(TokenTree::Punct(p)) if p.as_char() == ':')
-            && matches!(trees.get(i + 3), Some(TokenTree::Ident(r)) if r == "routes")
-            && let Some(TokenTree::Group(group)) = trees.get(i + 4)
-            && group.delimiter() == Delimiter::Parenthesis
-            && group.stream().is_empty()
-        {
-            node.route_calls.insert((route.to_string(), cfgs.to_vec()));
+    for (path, called) in macro_paths(stream) {
+        if called && let Some(route) = route_name_from_path(&path) {
+            node.route_calls.insert((route, cfgs.to_vec()));
         }
-        match tree {
-            TokenTree::Ident(ident) => {
-                node.refs.insert((ident.to_string(), cfgs.to_vec()));
-            }
-            TokenTree::Group(group) => scan_token_stream_calls(&group.stream(), cfgs, node),
-            _ => {}
-        }
+        node.refs.insert((path_name(&path), cfgs.to_vec()));
     }
 }
 
@@ -1028,21 +1054,70 @@ fn record_test_attr_refs(attrs: &[Attribute], cfgs: &[Cfg], node: &mut SymbolNod
                 .any(|k| s.ident == k)
         });
         if !skip && let Meta::List(list) = &attr.meta {
-            collect_ident_tokens(&list.tokens, &site, &mut node.refs);
+            scan_token_stream_calls(&list.tokens, &site, node);
         }
     }
 }
 
-fn collect_ident_tokens(stream: &TokenStream, cfgs: &[Cfg], out: &mut BTreeSet<TaggedName>) {
-    for tree in stream.clone() {
-        match tree {
-            TokenTree::Ident(ident) => {
-                out.insert((ident.to_string(), cfgs.to_vec()));
+fn macro_paths(stream: &TokenStream) -> Vec<(SynPath, bool)> {
+    let mut out = Vec::new();
+    let parser = |input: ParseStream<'_>| -> syn::Result<()> {
+        while !input.is_empty() {
+            let fork = input.fork();
+            if let Ok(path) = fork.parse::<SynPath>() {
+                let called = matches!(fork.fork().parse::<TokenTree>(), Ok(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis && g.stream().is_empty());
+                input.advance_to(&fork);
+                out.push((path, called));
+            } else if let TokenTree::Group(group) = input.parse::<TokenTree>()? {
+                out.extend(macro_paths(&group.stream()));
             }
-            TokenTree::Group(group) => collect_ident_tokens(&group.stream(), cfgs, out),
-            _ => {}
         }
+        Ok(())
+    };
+    let _ = parser.parse2(stream.clone());
+    out
+}
+
+fn compact_tokens(value: &impl ToTokens) -> String {
+    value
+        .to_token_stream()
+        .to_string()
+        .replace(' ', "")
+        .replace("::<", "<")
+}
+
+fn path_name(path: &SynPath) -> String {
+    let mut path = path.clone();
+    if let Some(last) = path.segments.last_mut() {
+        last.arguments = syn::PathArguments::None;
     }
+    compact_tokens(&path)
+}
+
+fn qualified(scope: &str, name: &str) -> String {
+    if let Some(name) = name.strip_prefix("crate::") {
+        return name.into();
+    }
+    if name.starts_with("::") {
+        return name.into();
+    }
+    let (mut scope, mut name) = (scope, name.strip_prefix("self::").unwrap_or(name));
+    while let Some(rest) = name.strip_prefix("super::") {
+        scope = scope.rsplit_once("::").map_or("", |(parent, _)| parent);
+        name = rest;
+    }
+    if scope.is_empty() {
+        name.into()
+    } else {
+        format!("{scope}::{name}")
+    }
+}
+
+fn scoped_names(scope: &str, names: Vec<String>, cfgs: &[Cfg]) -> Vec<TaggedName> {
+    names
+        .into_iter()
+        .map(|name| (qualified(scope, &name), cfgs.to_vec()))
+        .collect()
 }
 
 fn target_roots(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -1121,6 +1196,8 @@ struct FileCtx<'a> {
     root_dir: &'a Path,
     is_root: bool,
     in_test: bool,
+    scope: &'a str,
+    owner: Option<&'a str>,
 }
 
 fn resolve_explicit_mod_path(ctx: FileCtx<'_>, rel: &str) -> Option<(PathBuf, PathBuf)> {
@@ -1217,6 +1294,8 @@ impl CoverageCollector {
             root_dir,
             is_root: true,
             in_test,
+            scope: "",
+            owner: None,
         };
         self.visit_file(ctx, &[])
     }
@@ -1272,7 +1351,7 @@ impl CoverageCollector {
                     if let Some(p) = resolve_include(sub, &m.mac) {
                         self.visit_file(FileCtx { path: &p, ..sub }, &cfgs)?;
                     } else if !self.is_parity() {
-                        self.register_macro(&m.mac, &cfgs);
+                        self.register_macro(sub, &m.mac, &cfgs);
                     }
                 }
                 Item::Fn(f) if in_test => {
@@ -1292,6 +1371,12 @@ impl CoverageCollector {
     }
 
     fn register_mod(&mut self, m: &syn::ItemMod, ctx: FileCtx<'_>, cfgs: &[Cfg]) -> Result<()> {
+        let scope = qualified(ctx.scope, &m.ident.to_string());
+        let ctx = FileCtx {
+            scope: &scope,
+            owner: None,
+            ..ctx
+        };
         for (rel, b_cfgs) in mod_path_branches(&m.attrs, cfgs, self.test_build()) {
             if let Some((_, inner)) = &m.content {
                 let d = ctx.mod_dir.join(rel.unwrap_or_else(|| m.ident.to_string()));
@@ -1318,7 +1403,9 @@ impl CoverageCollector {
     }
 
     fn register_expr_node(&mut self, ctx: FileCtx<'_>, ident: &Ident, expr: &Expr, cfgs: &[Cfg]) {
-        let current = self.graph.register_named_node(ident.to_string(), cfgs);
+        let current = self
+            .graph
+            .register_named_node(&ident.to_string(), ctx, cfgs);
         self.body_visitor(ctx, current, cfgs).visit_expr(expr);
     }
 
@@ -1331,7 +1418,7 @@ impl CoverageCollector {
     ) {
         let (ident, attrs, block) = fn_parts;
         let name = ident.to_string();
-        let node_id = self.graph.register_named_node(name.clone(), cfgs);
+        let node_id = self.graph.register_named_node(&name, ctx, cfgs);
         self.body_visitor(ctx, node_id, cfgs).visit_block(block);
         let site = merge_cfgs(cfgs, &[]);
         if self.is_parity() {
@@ -1340,7 +1427,9 @@ impl CoverageCollector {
                 self.roots.push((node_id, site));
             }
         } else if top_level {
-            if name == "main" || attrs.iter().any(|a| a.path().is_ident("bench")) {
+            if (name == "main" && ctx.scope.is_empty())
+                || attrs.iter().any(|a| a.path().is_ident("bench"))
+            {
                 self.roots.push((node_id, site.clone()));
             }
             for attr in attrs {
@@ -1349,9 +1438,9 @@ impl CoverageCollector {
                     && let Some((bench_id, targets)) = parse_metabench_attr(&list.tokens, &name)
                 {
                     self.metabench_defs
-                        .entry(bench_id)
+                        .entry(qualified(ctx.scope, &bench_id))
                         .or_default()
-                        .extend(targets.into_iter().map(|t| (t, site.clone())));
+                        .extend(scoped_names(ctx.scope, targets, &site));
                 }
             }
         }
@@ -1363,6 +1452,15 @@ impl CoverageCollector {
         item_impl: &syn::ItemImpl,
         inherited_cfgs: &[Cfg],
     ) {
+        let mut owner = compact_tokens(&item_impl.self_ty);
+        if let Some((path, _)) = &item_impl.trait_ {
+            owner = format!("<{owner}as{}>", compact_tokens(path));
+        }
+        let owner = qualified(ctx.scope, &owner);
+        let ctx = FileCtx {
+            owner: Some(&owner),
+            ..ctx
+        };
         let tb = self.test_build();
         for member in &item_impl.items {
             let attrs = match member {
@@ -1387,7 +1485,7 @@ impl CoverageCollector {
         }
     }
 
-    fn register_macro(&mut self, mac: &syn::Macro, cfgs: &[Cfg]) {
+    fn register_macro(&mut self, ctx: FileCtx<'_>, mac: &syn::Macro, cfgs: &[Cfg]) {
         let Some(last) = mac.path.segments.last() else {
             return;
         };
@@ -1396,40 +1494,41 @@ impl CoverageCollector {
             "criterion_group" => {
                 if let Some((group, targets)) = parse_criterion_group(&mac.tokens) {
                     self.criterion_groups
-                        .entry(group)
+                        .entry(qualified(ctx.scope, &group))
                         .or_default()
-                        .extend(targets.into_iter().map(|t| (t, site.clone())));
+                        .extend(scoped_names(ctx.scope, targets, &site));
                 }
             }
             "criterion_main" => {
-                self.criterion_mains.extend(
-                    idents_csv(&mac.tokens)
-                        .into_iter()
-                        .map(|g| (g, site.clone())),
-                );
+                self.criterion_mains.extend(scoped_names(
+                    ctx.scope,
+                    idents_csv(&mac.tokens),
+                    &site,
+                ));
             }
             "main" if mac.path.segments.iter().any(|s| s.ident == "metabench") => {
-                self.register_metabench_main(&mac.tokens, &site);
+                self.register_metabench_main(ctx, &mac.tokens, &site);
             }
             _ => {}
         }
     }
 
-    fn register_metabench_main(&mut self, tokens: &TokenStream, site: &[Cfg]) {
+    fn register_metabench_main(&mut self, ctx: FileCtx<'_>, tokens: &TokenStream, site: &[Cfg]) {
         for (key, rhs) in split_kv(tokens, ',') {
             if key == "criterion" {
                 if let Some(name) = last_path_ident(&rhs) {
-                    self.root_names.push((name, site.to_vec()));
+                    self.root_names
+                        .push((qualified(ctx.scope, &name), site.to_vec()));
                 }
             } else if key == "benchmarks"
                 && let Some(TokenTree::Group(group)) = rhs.into_iter().next()
                 && group.delimiter() == Delimiter::Bracket
             {
-                self.metabench_ids.extend(
-                    idents_csv(&group.stream())
-                        .into_iter()
-                        .map(|id| (id, site.to_vec())),
-                );
+                self.metabench_ids.extend(scoped_names(
+                    ctx.scope,
+                    idents_csv(&group.stream()),
+                    site,
+                ));
             }
         }
     }
@@ -1484,26 +1583,31 @@ fn check_parity_coverage(
     let ws = ctx.workspace_root;
     let canon_ws = ws.canonicalize().unwrap_or_else(|_| ws.to_path_buf());
     let src_dir = ws.join(&cfg.crate_src_dir);
-    let mut c = CoverageCollector {
-        parity_scope: Some((canon_ws, normalize_rel(&cfg.route_dir))),
-        ..Default::default()
+    let mut tested = StrSet::new();
+    let mut visit = |p: &Path, dir: &Path, root: &Path, in_test| -> Result<()> {
+        let mut c = CoverageCollector {
+            parity_scope: Some((canon_ws.clone(), normalize_rel(&cfg.route_dir))),
+            ..Default::default()
+        };
+        c.visit_root(p, dir, root, in_test)?;
+        tested.extend(c.graph.reachable_routes(&c.roots, Some(true)));
+        Ok(())
     };
     for name in ["lib.rs", "main.rs"] {
         let p = src_dir.join(name);
         if p.is_file() {
-            c.visit_root(&p, &src_dir, &src_dir, false)?;
+            visit(&p, &src_dir, &src_dir, false)?;
         }
     }
     let bin_dir = src_dir.join("bin");
     for e in target_roots(&bin_dir)? {
-        c.visit_root(&e, e.parent().unwrap_or(&bin_dir), &src_dir, false)?;
+        visit(&e, e.parent().unwrap_or(&bin_dir), &src_dir, false)?;
     }
     if let Some(tests_dir) = src_dir.parent().map(|r| r.join("tests")) {
         for e in target_roots(&tests_dir)? {
-            c.visit_root(&e, e.parent().unwrap_or(&tests_dir), &tests_dir, true)?;
+            visit(&e, e.parent().unwrap_or(&tests_dir), &tests_dir, true)?;
         }
     }
-    let tested = c.graph.reachable_routes(&c.roots, Some(true));
     emit_missing(routes, &tested, rel, "parity test", out);
     Ok(())
 }
@@ -1541,7 +1645,7 @@ fn split_kv(tokens: &TokenStream, separator: char) -> Vec<(String, TokenStream)>
 fn last_path_ident(stream: &TokenStream) -> Option<String> {
     parse2::<SynPath>(stream.clone())
         .ok()
-        .and_then(|p| p.segments.last().map(|s| s.ident.to_string()))
+        .map(|p| path_name(&p))
 }
 
 fn idents_csv(tokens: &TokenStream) -> Vec<String> {
@@ -1875,7 +1979,7 @@ mod tests {
             ("benches/sub/live.rs", bs),
         ];
         let gp = "#[cfg(test)] #[cfg_attr(test, path = \"actual.rs\")] mod dummy;\n#[cfg_attr(test, path = \"inline_dir\")] mod m { #[cfg(test)] mod sub; }";
-        let gb = "#[cfg_attr(all(), path = \"sub/live.rs\")] mod bench_dummy;\ncriterion_main!(benches);";
+        let gb = "#[cfg_attr(all(), path = \"sub/live.rs\")] mod bench_dummy;\ncriterion_main!(bench_dummy::benches);";
         ok(&ws(gp, "", gb, &gx)?)?;
         let conditional_helper = "#[cfg(not(feature = \"a\"))] fn f() { let _ = table::ramp::routes(); }\n#[test] fn p() { f(); }";
         let bx = [
@@ -1952,5 +2056,40 @@ mod tests {
             "ramp` has no parity test|ramp` has no benchmark row",
         );
         Ok(())
+    }
+    #[test]
+    fn helper_identity_keeps_modules_impls_and_targets_separate() -> Result<()> {
+        let calls = "let _ = (table::ramp::routes(), table::first_quiet::routes(), table::fft_dft::routes());";
+        for (decls, empty, live) in [
+            (
+                "mod a { pub fn helper() {} } mod b { pub fn helper() { ROWS } }",
+                "a",
+                "b",
+            ),
+            (
+                "struct A; struct B; impl A { pub fn helper() {} } impl B { pub fn helper() { Self::leaf(); } fn leaf() { ROWS } }",
+                "A",
+                "B",
+            ),
+        ] {
+            let decls = decls.replace("ROWS", calls);
+            let parity = |owner| format!("{decls} #[test] fn p() {{ {owner}::helper(); }}");
+            let bench = |owner| {
+                format!(
+                    "{} criterion_group!(g, {owner}::helper); criterion_main!(g);",
+                    decls.replace("table::", "dsp::routes::")
+                )
+            };
+            missing_both(&ok_ws(&parity(empty), &bench(empty))?)?;
+            ok(&ok_ws(&parity(live), &bench(live))?)?;
+        }
+        let extra = [
+            ("tests/a.rs", "fn helper() {} #[test] fn p() { helper(); }"),
+            (
+                "tests/b.rs",
+                "fn helper() { let _ = table::ramp::routes(); }",
+            ),
+        ];
+        missing_both(&ws("pub fn ok() {}", "", "fn main() {}", &extra)?)
     }
 }
