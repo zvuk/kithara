@@ -893,6 +893,53 @@ mod tests {
         rule_hits("perf.prefer-primitive-pool.yml", source)
     }
 
+    #[test]
+    fn text_conversion_rules_keep_distinct_grammars() {
+        for (name, source, expected) in [
+            (
+                "single text parser",
+                "impl Key { fn from_code(s: &str) -> Result<Self, Error> { todo!() } }",
+                (1, 0),
+            ),
+            (
+                "dual notation",
+                "impl Key { pub fn from_camelot(s: &str) -> Result<Self, Error> { todo!() } pub fn from_open_key(label: &str) -> Result<Self, Error> { todo!() } }",
+                (0, 0),
+            ),
+            (
+                "separate impls",
+                "impl A { fn from_a(s: &str) -> Option<Self> { todo!() } } impl B { fn from_b(s: &str) -> Option<Self> { todo!() } }",
+                (2, 0),
+            ),
+            (
+                "different input",
+                "impl Key { fn from_code(s: &str) -> Option<Self> { todo!() } fn from_number(n: u32) -> Option<Self> { todo!() } }",
+                (1, 1),
+            ),
+            (
+                "different output",
+                "impl Key { fn from_code(s: &str) -> Option<Self> { todo!() } fn from_name(s: &str) -> Option<Other> { todo!() } }",
+                (1, 0),
+            ),
+            (
+                "standard traits",
+                "impl FromStr for Key { type Err = Error; fn from_str(s: &str) -> Result<Self, Error> { todo!() } } impl TryFrom<&[u8]> for Key { type Error = Error; fn try_from(b: &[u8]) -> Result<Self, Error> { todo!() } }",
+                (0, 0),
+            ),
+            (
+                "byte conversion",
+                "impl Key { fn from_bytes(b: &[u8]) -> Result<Self, Error> { todo!() } }",
+                (0, 1),
+            ),
+        ] {
+            let actual = (
+                rule_hits("rust.prefer-fromstr.yml", source),
+                rule_hits("rust.prefer-tryfrom-trait.yml", source),
+            );
+            assert_eq!(actual, expected, "{name}");
+        }
+    }
+
     fn manual_pool_registration_hits(source: &str) -> usize {
         rule_hits("perf.no-manual-pool-registration.yml", source)
     }

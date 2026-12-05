@@ -27,9 +27,8 @@ message: |
   For C-like enums consider `#[derive(strum::EnumString)]` — the derive
   generates FromStr automatically with sensible defaults.
 
-  Suppress with `// ast-grep-ignore: rust.prefer-fromstr` when there is
-  a legitimate reason (e.g. multiple parsers for one type with different
-  semantics).
+  Keep explicit grammar names when the same inherent impl has distinct
+  single-&str parsers returning Self. A lone text parser belongs to FromStr.
 severity: error
 language: Rust
 files:
@@ -40,28 +39,29 @@ ignores:
   - "**/*_test.rs"
   - "**/*_tests.rs"
   - "**/tests.rs"
+utils:
+  named-text-parser:
+    all:
+      - kind: function_item
+      - has: { field: name, regex: '^from_[a-z][a-z0-9_]*$' }
+      - has:
+          field: parameters
+          pattern: { context: 'fn parse($_ARG: &str) {}', selector: parameters }
+      - has:
+          field: return_type
+          regex: '^(Result|Option|crate::Result|anyhow::Result)\s*<\s*Self\s*[,>]'
 rule:
   all:
-    - any:
-        - pattern: |
-            fn $NAME($ARG: &str) -> $RET {
-                $$$BODY
-            }
-        - pattern: |
-            pub fn $NAME($ARG: &str) -> $RET {
-                $$$BODY
-            }
-        - pattern: |
-            pub(crate) fn $NAME($ARG: &str) -> $RET {
-                $$$BODY
-            }
-    # A method a trait dictates the signature of is that trait, not a
-    # hand-rolled stand-in for one — `fn from_str` inside `impl FromStr`
-    # is the very shape this rule asks for.
+    - matches: named-text-parser
+    - has: { field: name, pattern: $NAME }
     - not:
         inside: { pattern: "impl $TRAIT for $TYPE { $$$ }", stopBy: end }
-constraints:
-  NAME:
-    regex: "^from_[a-z][a-z0-9_]*$"
-  RET:
-    regex: "^(Result<Self|Option<Self|crate::Result<Self)"
+    - not:
+        inside:
+          kind: declaration_list
+          inside: { kind: impl_item }
+          has:
+            all:
+              - matches: named-text-parser
+              - not:
+                  has: { field: name, pattern: $NAME }
