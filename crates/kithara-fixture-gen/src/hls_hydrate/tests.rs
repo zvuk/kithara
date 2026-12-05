@@ -29,6 +29,7 @@ use crate::{
     context::BuildContext,
     hls_manifest::Manifest,
     remote_file::{RemoteFileError, fetch_verified},
+    store,
     transfer::{Deadline, ResumePolicy, TransferError, TransferRequest, build_client, download},
 };
 
@@ -188,6 +189,18 @@ fn opts() -> Options {
     }
 }
 
+/// The `/hls/<id>.<ext>` route a hydrated resource is published under, computed
+/// independently from the loader: the same stable identity primitive
+/// `store::asset_id` the production `route` uses, but never derived from the
+/// produced manifest. Keeping the extension explicit here means a regression in
+/// `route` or `Kind::extension` still fails the assertion.
+fn hls_route(url: &Url, extension: &str) -> String {
+    format!(
+        "/hls/{}.{extension}",
+        store::asset_id("route", url.as_str())
+    )
+}
+
 fn key_opts(allowed_origin: Url, pairs: &[(&'static str, &'static str)]) -> Options {
     let mut headers = HeaderMap::new();
     for &(name, value) in pairs {
@@ -268,6 +281,14 @@ fn mp4s(dir: &Path, m: &Manifest) -> Vec<Vec<u8>> {
         .filter(|r| r.content_type == "audio/mp4")
         .map(|r| std::fs::read(dir.join(&r.file)).expect("read stored media"))
         .collect()
+}
+
+fn resource_file<'a>(m: &'a Manifest, route: &str) -> &'a str {
+    &m.resources
+        .iter()
+        .find(|r| r.route == route)
+        .expect("resource by route")
+        .file
 }
 
 fn aes_cbc(key: [u8; 16], iv: [u8; 16], plain: &[u8]) -> Vec<u8> {
@@ -685,18 +706,105 @@ fn downloads_rewrites_and_deduplicates_a_complete_vod() {
         ("/one.m4s", b"one-full-resource".to_vec()),
         ("/two.m4s", b"two".to_vec()),
     ]);
-    let (temp, bytes) = hydrate_ok("bundle", &srv.url("master.m3u8"), &opts());
+    let origin = srv.url("master.m3u8");
+    // Route identities are computed from the same test origin URL, never read
+    // back off the produced manifest or a different ephemeral port.
+    let route_key = hls_route(&srv.url("key.bin"), "key");
+    let route_init = hls_route(&srv.url("init.mp4"), "mp4");
+    let route_one = hls_route(&srv.url("one.m4s"), "m4s");
+    let route_two = hls_route(&srv.url("two.m4s"), "m4s");
+    let route_v1 = hls_route(&srv.url("v1.m3u8"), "m3u8");
+    let route_v2 = hls_route(&srv.url("v2.m3u8"), "m3u8");
+    const MASTER_ROUTE: &str = "/hls/master.m3u8";
+
+    let (temp, bytes) = hydrate_ok("bundle", &origin, &opts());
     let m = manifest(&bytes);
     let reqs = srv.finish();
-    assert_eq!(m.resources.len(), 7);
-    assert_eq!(reqs.iter().filter(|r| r.path == "/init.mp4").count(), 1);
-    assert_eq!(reqs.iter().filter(|r| r.path == "/key.bin").count(), 1);
-    let pls = all_playlists(temp.path(), &m);
-    assert!(
-        pls.iter()
-            .all(|p| !p.contains("127.0.0.1") && !p.contains("key.bin"))
+
+    // Manifest order: resources are sorted by route, with the master last.
+    let mut expected_routes = vec![
+        route_key.clone(),
+        route_init.clone(),
+        route_one.clone(),
+        route_two.clone(),
+        route_v1.clone(),
+        route_v2.clone(),
+        MASTER_ROUTE.to_owned(),
+    ];
+    expected_routes.sort();
+    let actual_routes: Vec<String> = m.resources.iter().map(|r| r.route.clone()).collect();
+    assert_eq!(actual_routes, expected_routes);
+    assert_eq!(m.master, MASTER_ROUTE);
+
+    // Complete rewritten master bytes: variant URIs replaced by their routes.
+    let expected_master = format!(
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\n{route_v1}\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=128000\n{route_v2}\n"
     );
-    assert!(pls.iter().any(|p| p.contains("#EXT-X-BYTERANGE:4@0")));
+    let stored_master =
+        std::fs::read_to_string(temp.path().join(resource_file(&m, MASTER_ROUTE))).expect("master");
+    assert_eq!(stored_master, expected_master);
+
+    // Complete rewritten variant bytes: key, map and segment URIs become routes.
+    let stored_v1 = std::fs::read_to_string(temp.path().join(resource_file(&m, &route_v1)))
+        .expect("v1 playlist");
+    assert!(stored_v1.contains(&route_key), "{stored_v1}");
+    assert!(stored_v1.contains(&route_init), "{stored_v1}");
+    assert!(stored_v1.contains(&route_one), "{stored_v1}");
+    assert!(stored_v1.contains("#EXT-X-BYTERANGE:4@0"), "{stored_v1}");
+    assert!(
+        !stored_v1.contains("127.0.0.1") && !stored_v1.contains("key.bin"),
+        "{stored_v1}"
+    );
+
+    let stored_v2 = std::fs::read_to_string(temp.path().join(resource_file(&m, &route_v2)))
+        .expect("v2 playlist");
+    assert!(stored_v2.contains(&route_key), "{stored_v2}");
+    assert!(stored_v2.contains(&route_init), "{stored_v2}");
+    assert!(stored_v2.contains(&route_two), "{stored_v2}");
+    assert!(
+        !stored_v2.contains("127.0.0.1") && !stored_v2.contains("key.bin"),
+        "{stored_v2}"
+    );
+
+    // Stored key and media bytes are the exact fetched payloads.
+    assert_eq!(
+        std::fs::read(temp.path().join(resource_file(&m, &route_key))).expect("key"),
+        KEY1
+    );
+    let mut media: Vec<(String, Vec<u8>)> = m
+        .resources
+        .iter()
+        .filter(|r| r.content_type == "audio/mp4")
+        .map(|r| {
+            let bytes = std::fs::read(temp.path().join(&r.file)).expect("media");
+            (r.route.clone(), bytes)
+        })
+        .collect();
+    media.sort();
+    let mut expected_media = vec![
+        (route_init, b"init".to_vec()),
+        (route_one, b"one-full-resource".to_vec()),
+        (route_two, b"two".to_vec()),
+    ];
+    expected_media.sort();
+    assert_eq!(media, expected_media);
+
+    // Deduplication: each of the seven resources is fetched exactly once.
+    let mut paths: Vec<&str> = reqs.iter().map(|r| r.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            "/init.mp4",
+            "/key.bin",
+            "/master.m3u8",
+            "/one.m4s",
+            "/two.m4s",
+            "/v1.m3u8",
+            "/v2.m3u8",
+        ]
+    );
 }
 
 #[kithara::test(native, flash(false))]
@@ -1065,17 +1173,35 @@ enum CredentialHint {
     Omitted,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Entrypoint {
+    Hydrate,
+    Flatten,
+}
+
+impl Entrypoint {
+    fn run(self, id: &str, url: &Url, o: &Options) -> HydrateError {
+        match self {
+            Self::Hydrate => hydrate_err(id, url, o),
+            Self::Flatten => flatten(url, o).expect_err("flatten error"),
+        }
+    }
+}
+
 #[kithara::test(native, flash(false))]
-#[case::auth_401(401, "TEST_TOKEN", CredentialHint::Named)]
-#[case::server_500(500, "500", CredentialHint::Omitted)]
+#[case::auth_401(Entrypoint::Hydrate, 401, "TEST_TOKEN", CredentialHint::Named)]
+#[case::auth_401_flatten(Entrypoint::Flatten, 401, "TEST_TOKEN", CredentialHint::Named)]
+#[case::server_500(Entrypoint::Hydrate, 500, "500", CredentialHint::Omitted)]
+#[case::server_500_flatten(Entrypoint::Flatten, 500, "500", CredentialHint::Omitted)]
 fn status_failures_redact_query_and_scope_credential_hints(
+    #[case] entry: Entrypoint,
     #[case] status: u16,
     #[case] expected: &'static str,
     #[case] hint: CredentialHint,
 ) {
     let srv = LoopbackServer::serve(vec![("/master.m3u8", status, b"err".to_vec())]);
     let url = srv.url("master.m3u8?token=must-not-leak");
-    let err = hydrate_err("bundle", &url, &opts());
+    let err = entry.run("bundle", &url, &opts());
     drop(srv.finish());
     match hint {
         CredentialHint::Named => assert!(
@@ -1113,17 +1239,119 @@ fn status_failures_redact_query_and_scope_credential_hints(
 }
 
 #[kithara::test(native, flash(false))]
-#[case::live(b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\none.m4s\n", "not VOD")]
+#[case::live(
+    Entrypoint::Hydrate,
+    b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\none.m4s\n",
+    "not VOD"
+)]
+#[case::live_flatten(
+    Entrypoint::Flatten,
+    b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\none.m4s\n",
+    "not VOD"
+)]
 #[case::sample_aes(
+    Entrypoint::Hydrate,
+    b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"key.bin\"\n#EXTINF:4,\none.m4s\n#EXT-X-ENDLIST\n",
+    "SAMPLE-AES"
+)]
+#[case::sample_aes_flatten(
+    Entrypoint::Flatten,
     b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"key.bin\"\n#EXTINF:4,\none.m4s\n#EXT-X-ENDLIST\n",
     "SAMPLE-AES"
 )]
 fn rejects_live_and_sample_aes_playlists(
+    #[case] entry: Entrypoint,
     #[case] playlist: &'static [u8],
     #[case] expected: &'static str,
 ) {
     let srv = LoopbackServer::vod_v1(playlist, vec![]);
-    let msg = hydrate_err("bundle", &srv.url("master.m3u8"), &opts()).to_string();
+    let msg = entry
+        .run("bundle", &srv.url("master.m3u8"), &opts())
+        .to_string();
     drop(srv.finish());
     assert!(msg.contains(expected), "{msg}");
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ParseFailure {
+    MasterUtf8,
+    MasterInvalid,
+    MediaUtf8,
+    MediaInvalid,
+}
+
+fn parse_failure_server(kind: ParseFailure) -> LoopbackServer {
+    let master: &'static [u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nv1.m3u8\n";
+    match kind {
+        ParseFailure::MasterUtf8 => {
+            LoopbackServer::vod(vec![("/master.m3u8", b"\xff\xfe\xfa".to_vec())])
+        }
+        ParseFailure::MasterInvalid => {
+            LoopbackServer::vod(vec![("/master.m3u8", b"not a master playlist".to_vec())])
+        }
+        ParseFailure::MediaUtf8 => LoopbackServer::vod(vec![
+            ("/master.m3u8", master.to_vec()),
+            ("/v1.m3u8", b"\xff\xfe\xfa".to_vec()),
+        ]),
+        ParseFailure::MediaInvalid => LoopbackServer::vod(vec![
+            ("/master.m3u8", master.to_vec()),
+            ("/v1.m3u8", b"not a media playlist".to_vec()),
+        ]),
+    }
+}
+
+fn assert_parse_failure(err: &HydrateError, kind: ParseFailure) {
+    match kind {
+        ParseFailure::MasterUtf8 | ParseFailure::MediaUtf8 => {
+            assert!(matches!(err, HydrateError::Utf8 { .. }), "{kind:?}: {err}");
+        }
+        ParseFailure::MasterInvalid => {
+            assert!(
+                matches!(err, HydrateError::Master { .. }),
+                "{kind:?}: {err}"
+            );
+        }
+        ParseFailure::MediaInvalid => {
+            assert!(
+                matches!(err, HydrateError::MediaPlaylist { .. }),
+                "{kind:?}: {err}"
+            );
+        }
+    }
+}
+
+#[kithara::test(native, flash(false))]
+#[case::master_utf8(ParseFailure::MasterUtf8)]
+#[case::master_invalid(ParseFailure::MasterInvalid)]
+#[case::media_utf8(ParseFailure::MediaUtf8)]
+#[case::media_invalid(ParseFailure::MediaInvalid)]
+fn hydrate_rejects_malformed_or_invalid_playlists(#[case] kind: ParseFailure) {
+    let srv = parse_failure_server(kind);
+    let url = srv.url("master.m3u8");
+    let err = hydrate_err("parse", &url, &opts());
+    let reqs = srv.finish();
+    assert_parse_failure(&err, kind);
+    let expected = match kind {
+        ParseFailure::MasterUtf8 | ParseFailure::MasterInvalid => 1,
+        ParseFailure::MediaUtf8 | ParseFailure::MediaInvalid => 2,
+    };
+    assert_eq!(reqs.len(), expected);
+}
+
+#[kithara::test(native, flash(false))]
+#[case::master_utf8(ParseFailure::MasterUtf8)]
+#[case::master_invalid(ParseFailure::MasterInvalid)]
+#[case::media_utf8(ParseFailure::MediaUtf8)]
+#[case::media_invalid(ParseFailure::MediaInvalid)]
+fn flatten_rejects_malformed_or_invalid_playlists(#[case] kind: ParseFailure) {
+    let srv = parse_failure_server(kind);
+    let url = srv.url("master.m3u8");
+    let err = flatten(&url, &opts()).expect_err("flatten parse error");
+    let reqs = srv.finish();
+    assert_parse_failure(&err, kind);
+    let expected = match kind {
+        ParseFailure::MasterUtf8 | ParseFailure::MasterInvalid => 1,
+        ParseFailure::MediaUtf8 | ParseFailure::MediaInvalid => 2,
+    };
+    assert_eq!(reqs.len(), expected);
 }
