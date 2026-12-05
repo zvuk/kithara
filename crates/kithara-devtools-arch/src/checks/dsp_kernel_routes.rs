@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::Result;
-use kithara_devtools_context::common::scope::Scope;
 use kithara_devtools_ratchet::{
     exclude::{attrs_are_test_only, attrs_have_test_marker, item_attrs, item_is_test_only},
     violation::Violation,
@@ -25,7 +24,13 @@ use syn::{
 };
 
 use super::{Check, Context, cancel_root_sites::scan_source};
-use crate::config::DspKernelRoutesThreshold;
+
+type Cfgs = Vec<Cfg>;
+type TaggedName = (String, Cfgs);
+type Env = BTreeMap<String, bool>;
+type StrSet = BTreeSet<String>;
+type PathBranch = (Option<String>, Cfgs);
+type Violations = Vec<Violation>;
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "dsp_kernel_routes";
@@ -44,59 +49,40 @@ impl Check for DspKernelRoutes {
         consts::ID
     }
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
+    fn run(&self, ctx: &Context<'_>) -> Result<Violations> {
         let cfg = &ctx.config.thresholds.dsp_kernel_routes;
         if !cfg.enabled {
             return Ok(Vec::new());
         }
-
-        let scoped_files = workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)?;
-        let mut violations = check_out_of_table_selection(ctx, cfg, &scoped_files)?;
-
-        let src_dir = normalize_scope_path(&cfg.crate_src_dir);
-        let bench_dir = normalize_scope_path(&cfg.bench_dir);
-        let table_rel = normalize_scope_path(&cfg.route_table);
-        let tests_dir = Path::new(&src_dir)
+        let scoped = workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)?;
+        let mut violations = check_out_of_table_selection(ctx, &scoped)?;
+        let src = normalize_scope_path(&cfg.crate_src_dir);
+        let bench = normalize_scope_path(&cfg.bench_dir);
+        let table = normalize_scope_path(&cfg.route_table);
+        let tests = Path::new(&src)
             .parent()
-            .map(|parent| normalize_scope_path(&parent.join("tests").to_string_lossy()));
-
-        let touches =
-            |target: &str| scope_touches_path(ctx.workspace_root, ctx.scope, target, &scoped_files);
-        let src_in_scope = touches(&src_dir);
-        let bench_in_scope = touches(&bench_dir);
-        let tests_in_scope = tests_dir.as_deref().is_some_and(touches);
-        let table_in_scope = touches(&table_rel);
-        let any_dsp_in_scope = table_in_scope || src_in_scope || tests_in_scope || bench_in_scope;
-
-        if bench_in_scope || table_in_scope {
-            check_bench_src_includes(ctx.workspace_root, cfg, &mut violations)?;
+            .map(|p| normalize_scope_path(&p.join("tests").to_string_lossy()));
+        let touches = |t: &str| scope_touches_path(ctx, t, &scoped);
+        let (src_in, bench_in, tests_in, table_in) = (
+            touches(&src),
+            touches(&bench),
+            tests.as_deref().is_some_and(touches),
+            touches(&table),
+        );
+        if bench_in || table_in {
+            check_bench_src_includes(ctx, &mut violations)?;
         }
-        if !any_dsp_in_scope {
+        if !(table_in || src_in || tests_in || bench_in) {
             return Ok(violations);
         }
-
-        let Some(routes) = parse_table_routes(ctx.workspace_root, &table_rel, &mut violations)
-        else {
+        let Some(routes) = parse_table_routes(ctx, &table, &mut violations) else {
             return Ok(violations);
         };
-
-        if table_in_scope || src_in_scope || tests_in_scope {
-            check_parity_coverage(
-                ctx.workspace_root,
-                cfg,
-                &table_rel,
-                &routes,
-                &mut violations,
-            )?;
+        if table_in || src_in || tests_in {
+            check_parity_coverage(ctx, &table, &routes, &mut violations)?;
         }
-        if table_in_scope || bench_in_scope {
-            check_bench_coverage(
-                ctx.workspace_root,
-                cfg,
-                &table_rel,
-                &routes,
-                &mut violations,
-            )?;
+        if table_in || bench_in {
+            check_bench_coverage(ctx, &table, &routes, &mut violations)?;
         }
         Ok(violations)
     }
@@ -113,63 +99,50 @@ fn normalize_scope_path(raw: &str) -> String {
         .to_owned()
 }
 
-fn paths_overlap(a: &str, b: &str) -> bool {
-    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
-}
-
-fn scope_touches_path(
-    workspace_root: &Path,
-    scope: &Scope,
-    target: &str,
-    scoped_files: &[PathBuf],
-) -> bool {
+fn scope_touches_path(ctx: &Context<'_>, target: &str, scoped: &[PathBuf]) -> bool {
     let target = normalize_scope_path(target);
     if target.is_empty() {
         return false;
     }
-    if scope.key_in_scope(&target) || scope.key_in_scope(&format!("{target}/_")) {
+    if ctx.scope.key_in_scope(&target) || ctx.scope.key_in_scope(&format!("{target}/_")) {
         return true;
     }
-    if scope.roots(workspace_root).iter().any(|root| {
-        let rel = normalize_scope_path(&relative_to(workspace_root, root).to_string_lossy());
-        !rel.is_empty() && paths_overlap(&rel, &target)
-    }) {
-        return true;
-    }
-    scoped_files.iter().any(|path| {
-        let rel = normalize_scope_path(&relative_to(workspace_root, path).to_string_lossy());
-        rel == target || rel.starts_with(&format!("{target}/"))
-    })
+    let prefix = format!("{target}/");
+    let matches_path = |p: &Path| {
+        let rel = normalize_scope_path(&relative_to(ctx.workspace_root, p).to_string_lossy());
+        !rel.is_empty()
+            && (rel == target || rel.starts_with(&prefix) || target.starts_with(&format!("{rel}/")))
+    };
+    ctx.scope
+        .roots(ctx.workspace_root)
+        .iter()
+        .any(|r| matches_path(r))
+        || scoped.iter().any(|p| matches_path(p))
 }
 
-fn check_out_of_table_selection(
-    ctx: &Context<'_>,
-    cfg: &DspKernelRoutesThreshold,
-    scoped_files: &[PathBuf],
-) -> Result<Vec<Violation>> {
-    let src_dir = normalize_rel(&cfg.crate_src_dir);
-    let route_dir = normalize_rel(&cfg.route_dir);
+fn check_out_of_table_selection(ctx: &Context<'_>, scoped: &[PathBuf]) -> Result<Violations> {
+    let cfg = &ctx.config.thresholds.dsp_kernel_routes;
+    let (src_dir, route_dir) = (
+        normalize_rel(&cfg.crate_src_dir),
+        normalize_rel(&cfg.route_dir),
+    );
     let mut violations = Vec::new();
-
-    for path in scoped_files {
+    for path in scoped {
         let rel = normalize_rel(&relative_to(ctx.workspace_root, path).to_string_lossy());
-        if !rel.starts_with(src_dir.as_str())
-            || rel.starts_with(route_dir.as_str())
+        if !rel.starts_with(&src_dir)
+            || rel.starts_with(&route_dir)
             || rel.ends_with("/tests.rs")
             || rel.contains("/tests/")
             || rel.contains("/benches/")
         {
             continue;
         }
-        let content = fs::read_to_string(path)?;
-        for (line, pattern) in scan_source(&content, &cfg.selection_patterns) {
+        for (line, pat) in scan_source(&fs::read_to_string(path)?, &cfg.selection_patterns) {
             violations.push(
                 Violation::deny(
                     consts::ID,
                     format!("{rel}:{line}"),
-                    format!(
-                        "backend selection `{pattern}` outside `{route_dir}` in production code"
-                    ),
+                    format!("backend selection `{pat}` outside `{route_dir}` in production code"),
                 )
                 .with_explanation(consts::SELECTION_EXPLANATION.into()),
             );
@@ -178,51 +151,52 @@ fn check_out_of_table_selection(
     Ok(violations)
 }
 
-fn parse_table_routes(
-    workspace_root: &Path,
-    table_rel: &str,
-    violations: &mut Vec<Violation>,
-) -> Option<BTreeSet<String>> {
+fn parse_table_routes(ctx: &Context<'_>, rel: &str, out: &mut Violations) -> Option<StrSet> {
     let mut deny = |msg: String| {
-        violations.push(Violation::deny(consts::ID, table_rel.to_owned(), msg));
+        out.push(Violation::deny(consts::ID, rel.to_owned(), msg));
         None
     };
-    let Ok(content) = fs::read_to_string(workspace_root.join(table_rel)) else {
-        return deny(format!("missing DSP route table `{table_rel}`"));
+    let Ok(content) = fs::read_to_string(ctx.workspace_root.join(rel)) else {
+        return deny(format!("missing DSP route table `{rel}`"));
     };
     let Ok(file) = parse_file(&content) else {
-        return deny(format!("failed to parse DSP route table `{table_rel}`"));
+        return deny(format!("failed to parse DSP route table `{rel}`"));
     };
     let mut routes = BTreeSet::new();
     collect_routes_from_items(&file.items, &mut routes);
     if routes.is_empty() {
-        return deny(format!("no routed kernels declared in `{table_rel}`"));
+        return deny(format!("no routed kernels declared in `{rel}`"));
     }
     Some(routes)
 }
 
-fn collect_routes_from_items(items: &[Item], out: &mut BTreeSet<String>) {
+fn path_is(path: &SynPath, name: &str) -> bool {
+    path.segments.last().is_some_and(|s| s.ident == name)
+}
+
+fn is_route_macro(name: &str) -> bool {
+    matches!(name, "routes" | "dispatch_routes" | "type_routes")
+}
+
+fn collect_routes_from_items(items: &[Item], out: &mut StrSet) {
     for item in items {
         match item {
-            Item::Mod(item_mod) => {
-                if let Some((_, inner)) = &item_mod.content {
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
                     collect_routes_from_items(inner, out);
                 }
             }
-            Item::Macro(item_macro) => {
-                let name = item_macro
+            Item::Macro(m) => {
+                let is_route = m
                     .mac
                     .path
                     .segments
                     .last()
-                    .map(|segment| segment.ident.to_string());
-                if matches!(
-                    name.as_deref(),
-                    Some("routes" | "dispatch_routes" | "type_routes")
-                ) {
-                    extract_table_entries(item_macro.mac.tokens.clone(), out);
+                    .is_some_and(|s| is_route_macro(&s.ident.to_string()));
+                if is_route {
+                    extract_table_entries(m.mac.tokens.clone(), out);
                 } else {
-                    collect_routes_from_stream(item_macro.mac.tokens.clone(), out);
+                    collect_routes_from_stream(m.mac.tokens.clone(), out);
                 }
             }
             _ => {}
@@ -230,49 +204,38 @@ fn collect_routes_from_items(items: &[Item], out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_routes_from_stream(stream: TokenStream, out: &mut BTreeSet<String>) {
+fn collect_routes_from_stream(stream: TokenStream, out: &mut StrSet) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
-    let mut index = 0;
-    while let Some(tree) = trees.get(index) {
+    let mut i = 0;
+    while let Some(tree) = trees.get(i) {
         if let TokenTree::Ident(ident) = tree
-            && matches!(
-                ident.to_string().as_str(),
-                "routes" | "dispatch_routes" | "type_routes"
-            )
-            && matches!(trees.get(index + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!')
-            && let Some(TokenTree::Group(group)) = trees.get(index + 2)
+            && is_route_macro(&ident.to_string())
+            && matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+            && let Some(TokenTree::Group(group)) = trees.get(i + 2)
         {
             extract_table_entries(group.stream(), out);
-            index += 3;
+            i += 3;
             continue;
         }
         if let TokenTree::Group(group) = tree {
             collect_routes_from_stream(group.stream(), out);
         }
-        index += 1;
+        i += 1;
     }
 }
 
-fn extract_table_entries(stream: TokenStream, out: &mut BTreeSet<String>) {
+fn extract_table_entries(stream: TokenStream, out: &mut StrSet) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
-    let mut index = 0;
-    while let Some(tree) = trees.get(index) {
+    let mut i = 0;
+    while let Some(tree) = trees.get(i) {
         match tree {
-            TokenTree::Punct(punct) if punct.as_char() == '@' => {
-                index += 2;
-            }
-            TokenTree::Punct(punct) if punct.as_char() == '$' => {
-                index = skip_macro_var(&trees, index);
-            }
-            TokenTree::Ident(ident)
-                if matches!(trees.get(index + 1), Some(TokenTree::Group(_))) =>
-            {
+            TokenTree::Punct(p) if p.as_char() == '@' => i += 2,
+            TokenTree::Punct(p) if p.as_char() == '$' => i = skip_macro_var(&trees, i),
+            TokenTree::Ident(ident) if matches!(trees.get(i + 1), Some(TokenTree::Group(_))) => {
                 out.insert(ident.to_string());
-                index = skip_to_body_end(&trees, index + 1);
+                i = skip_to_body_end(&trees, i + 1);
             }
-            _ => {
-                index += 1;
-            }
+            _ => i += 1,
         }
     }
 }
@@ -291,17 +254,16 @@ fn skip_macro_var(trees: &[TokenTree], start: usize) -> usize {
     next
 }
 
-fn skip_to_body_end(trees: &[TokenTree], start: usize) -> usize {
-    let mut index = start;
-    while let Some(tree) = trees.get(index) {
-        if let TokenTree::Group(group) = tree
-            && group.delimiter() == Delimiter::Brace
+fn skip_to_body_end(trees: &[TokenTree], mut i: usize) -> usize {
+    while let Some(tree) = trees.get(i) {
+        if let TokenTree::Group(g) = tree
+            && g.delimiter() == Delimiter::Brace
         {
-            return index + 1;
+            return i + 1;
         }
-        index += 1;
+        i += 1;
     }
-    index
+    i
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -309,8 +271,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         return Ok(());
     }
     for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
+        let path = entry?.path();
         if path.is_dir() {
             collect_rs_files(&path, out)?;
         } else if path.extension().and_then(OsStr::to_str) == Some("rs") {
@@ -327,13 +288,7 @@ struct SrcIncludeVisitor {
 
 impl<'ast> Visit<'ast> for SrcIncludeVisitor {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if mac
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| s.ident == "include")
-            && stream_points_to_src(&mac.tokens)
-        {
+        if path_is(&mac.path, "include") && stream_points_to_src(&mac.tokens) {
             self.lines.insert(mac.path.span().start().line);
         }
         scan_macro_stream_for_src_includes(&mac.tokens, &mut self.lines);
@@ -355,9 +310,9 @@ fn check_meta_for_src_path(meta: &Meta, lines: &mut BTreeSet<usize>) {
     }
     if let Meta::List(list) = meta
         && list.path.is_ident("cfg_attr")
-        && let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        && let Ok((_, nested)) = parse_cfg_attr(list.tokens.clone())
     {
-        for inner in nested.iter().skip(1) {
+        for inner in &nested {
             check_meta_for_src_path(inner, lines);
         }
     }
@@ -365,39 +320,41 @@ fn check_meta_for_src_path(meta: &Meta, lines: &mut BTreeSet<usize>) {
 
 fn scan_macro_stream_for_src_includes(stream: &TokenStream, lines: &mut BTreeSet<usize>) {
     let trees: Vec<TokenTree> = stream.clone().into_iter().collect();
-    let mut index = 0;
-    while let Some(tree) = trees.get(index) {
+    let mut i = 0;
+    while let Some(tree) = trees.get(i) {
         if let TokenTree::Ident(ident) = tree
             && ident == "include"
-            && matches!(trees.get(index + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!')
-            && let Some(TokenTree::Group(group)) = trees.get(index + 2)
+            && matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+            && let Some(TokenTree::Group(group)) = trees.get(i + 2)
         {
             if stream_points_to_src(&group.stream()) {
                 lines.insert(ident.span().start().line);
             }
             scan_macro_stream_for_src_includes(&group.stream(), lines);
-            index += 3;
+            i += 3;
             continue;
         }
         if let TokenTree::Group(group) = tree {
             scan_macro_stream_for_src_includes(&group.stream(), lines);
         }
-        index += 1;
+        i += 1;
     }
 }
 
 fn stream_points_to_src(stream: &TokenStream) -> bool {
     let mut literals = Vec::new();
     collect_lit_strs(stream, &mut literals);
-    literals_point_to_src(&literals)
+    literals
+        .iter()
+        .any(|l| path_points_to_src(&normalize_rel(l)))
+        || path_points_to_src(&normalize_rel(&literals.concat()))
 }
 
 fn collect_lit_strs(stream: &TokenStream, out: &mut Vec<String>) {
     for tree in stream.clone() {
         match tree {
             TokenTree::Literal(lit) => {
-                let ts: TokenStream = TokenTree::Literal(lit).into();
-                if let Ok(parsed) = parse2::<LitStr>(ts) {
+                if let Ok(parsed) = parse2::<LitStr>(TokenTree::Literal(lit).into()) {
                     out.push(parsed.value());
                 }
             }
@@ -407,24 +364,12 @@ fn collect_lit_strs(stream: &TokenStream, out: &mut Vec<String>) {
     }
 }
 
-fn literals_point_to_src(literals: &[String]) -> bool {
-    if literals
-        .iter()
-        .any(|lit| path_points_to_src(&normalize_rel(lit)))
-    {
-        return true;
-    }
-    let joined = literals.concat();
-    path_points_to_src(&normalize_rel(&joined))
-}
-
-fn path_points_to_src(normalized: &str) -> bool {
-    let trimmed = normalized.trim();
-    trimmed == "src"
-        || trimmed == "../src"
-        || trimmed.starts_with("src/")
-        || trimmed.ends_with("/src")
-        || trimmed.contains("/src/")
+fn path_points_to_src(norm: &str) -> bool {
+    let t = norm.trim();
+    matches!(t, "src" | "../src")
+        || t.starts_with("src/")
+        || t.ends_with("/src")
+        || t.contains("/src/")
 }
 
 fn collect_file_src_includes(content: &str) -> BTreeSet<usize> {
@@ -440,21 +385,18 @@ fn collect_file_src_includes(content: &str) -> BTreeSet<usize> {
     lines
 }
 
-fn check_bench_src_includes(
-    workspace_root: &Path,
-    cfg: &DspKernelRoutesThreshold,
-    violations: &mut Vec<Violation>,
-) -> Result<()> {
-    let bench_root = workspace_root.join(&cfg.bench_dir);
+fn check_bench_src_includes(ctx: &Context<'_>, out: &mut Violations) -> Result<()> {
     let mut files = Vec::new();
-    collect_rs_files(&bench_root, &mut files)?;
+    collect_rs_files(
+        &ctx.workspace_root
+            .join(&ctx.config.thresholds.dsp_kernel_routes.bench_dir),
+        &mut files,
+    )?;
     files.sort();
-
     for path in files {
-        let rel = normalize_rel(&relative_to(workspace_root, &path).to_string_lossy());
-        let content = fs::read_to_string(&path)?;
-        for line in collect_file_src_includes(&content) {
-            violations.push(Violation::deny(
+        let rel = normalize_rel(&relative_to(ctx.workspace_root, &path).to_string_lossy());
+        for line in collect_file_src_includes(&fs::read_to_string(&path)?) {
+            out.push(Violation::deny(
                 consts::ID,
                 format!("{rel}:{line}"),
                 "benchmark includes `src/` directly instead of measuring `kithara_dsp::routes`",
@@ -465,7 +407,7 @@ fn check_bench_src_includes(
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
-enum CfgPredicate {
+enum Cfg {
     Bool(bool),
     Atom(String),
     All(Vec<Self>),
@@ -473,7 +415,7 @@ enum CfgPredicate {
     Not(Box<Self>),
 }
 
-impl Parse for CfgPredicate {
+impl Parse for Cfg {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         if input.peek(LitBool) {
             return Ok(Self::Bool(input.parse::<LitBool>()?.value));
@@ -482,7 +424,7 @@ impl Parse for CfgPredicate {
         if input.peek(syn::token::Paren) {
             let content;
             parenthesized!(content in input);
-            let args: Vec<_> = Punctuated::<Self, Token![,]>::parse_terminated(&content)?
+            let args: Cfgs = Punctuated::<Self, Token![,]>::parse_terminated(&content)?
                 .into_iter()
                 .collect();
             return match key.to_string().as_str() {
@@ -500,11 +442,16 @@ impl Parse for CfgPredicate {
             let value: LitStr = input.parse()?;
             return Ok(Self::Atom(format!("{key}={}", value.value())));
         }
-        Ok(Self::Atom(key.to_string()))
+        let atom = match key.to_string().as_str() {
+            "unix" => "target_family=unix".to_owned(),
+            "windows" => "target_family=windows".to_owned(),
+            other => other.to_owned(),
+        };
+        Ok(Self::Atom(atom))
     }
 }
 
-fn merge_cfgs(a: &[CfgPredicate], b: &[CfgPredicate]) -> Cfgs {
+fn merge_cfgs(a: &[Cfg], b: &[Cfg]) -> Cfgs {
     let mut out = a.to_vec();
     out.extend_from_slice(b);
     out.sort();
@@ -512,56 +459,61 @@ fn merge_cfgs(a: &[CfgPredicate], b: &[CfgPredicate]) -> Cfgs {
     out
 }
 
+fn is_unix_os(atom: &str) -> bool {
+    atom.strip_prefix("target_os=").is_some_and(|os| {
+        "linux macos ios android freebsd netbsd openbsd dragonfly solaris illumos"
+            .split_whitespace()
+            .any(|u| u == os)
+    })
+}
+
 fn is_unix_atom(atom: &str) -> bool {
-    const UNIX_ATOMS: &[&str] = &[
-        "unix",
-        "target_family=unix",
-        "target_os=linux",
-        "target_os=macos",
-        "target_os=ios",
-        "target_os=android",
-        "target_os=freebsd",
-        "target_os=netbsd",
-        "target_os=openbsd",
-        "target_os=dragonfly",
-        "target_os=solaris",
-        "target_os=illumos",
-    ];
-    UNIX_ATOMS.contains(&atom)
+    atom == "target_family=unix" || is_unix_os(atom)
 }
 
 fn is_windows_atom(atom: &str) -> bool {
-    ["windows", "target_family=windows", "target_os=windows"].contains(&atom)
+    matches!(atom, "target_family=windows" | "target_os=windows")
 }
 
 fn single_valued_key(atom: &str) -> Option<&str> {
-    const KEYS: &[&str] = &[
-        "target_arch",
-        "target_os",
-        "target_env",
-        "target_abi",
-        "target_endian",
-        "target_pointer_width",
-        "target_vendor",
-    ];
-    atom.split_once('=')
-        .and_then(|(k, _)| KEYS.contains(&k).then_some(k))
+    atom.split_once('=').and_then(|(k, _)| {
+        "target_arch target_os target_env target_abi target_endian target_pointer_width target_vendor"
+            .split_whitespace()
+            .any(|v| v == k)
+            .then_some(k)
+    })
 }
 
-fn can_set_true(atom: &str, env: &BTreeMap<String, bool>) -> bool {
-    if let Some(key) = single_valued_key(atom)
-        && env
-            .iter()
-            .any(|(other, &v)| v && other != atom && single_valued_key(other) == Some(key))
-    {
+fn can_assign(atom: &str, val: bool, env: &Env) -> bool {
+    if !val {
+        return match atom {
+            "target_family=unix" => !env.iter().any(|(o, &v)| v && is_unix_os(o)),
+            "target_family=windows" => env.get("target_os=windows") != Some(&true),
+            _ => true,
+        };
+    }
+    can_assign_true(atom, env)
+}
+
+fn can_assign_true(atom: &str, env: &Env) -> bool {
+    let req_fam = if is_unix_os(atom) {
+        Some("target_family=unix")
+    } else {
+        (atom == "target_os=windows").then_some("target_family=windows")
+    };
+    if req_fam.is_some_and(|f| env.get(f) == Some(&false)) {
         return false;
     }
-    !(is_unix_atom(atom) && env.iter().any(|(o, &v)| v && is_windows_atom(o))
-        || is_windows_atom(atom) && env.iter().any(|(o, &v)| v && is_unix_atom(o)))
+    let key = single_valued_key(atom);
+    !env.iter().any(|(o, &v)| {
+        v && (key.is_some_and(|k| o != atom && single_valued_key(o) == Some(k))
+            || (is_unix_atom(atom) && is_windows_atom(o))
+            || (is_windows_atom(atom) && is_unix_atom(o)))
+    })
 }
 
-impl CfgPredicate {
-    fn eval_env(&self, env: &BTreeMap<String, bool>) -> Option<bool> {
+impl Cfg {
+    fn eval_env(&self, env: &Env) -> Option<bool> {
         match self {
             Self::Bool(v) => Some(*v),
             Self::Atom(a) => env.get(a).copied(),
@@ -581,7 +533,7 @@ impl CfgPredicate {
         }
     }
 
-    fn first_unassigned(&self, env: &BTreeMap<String, bool>) -> Option<String> {
+    fn first_unassigned(&self, env: &Env) -> Option<String> {
         if self.eval_env(env).is_some() {
             return None;
         }
@@ -590,38 +542,30 @@ impl CfgPredicate {
             Self::Atom(a) => (!env.contains_key(a)).then(|| a.clone()),
             Self::Not(inner) => inner.first_unassigned(env),
             Self::All(items) | Self::Any(items) => {
-                items.iter().find_map(|item| item.first_unassigned(env))
+                items.iter().find_map(|i| i.first_unassigned(env))
             }
         }
     }
 }
 
-fn force_truth(
-    pred: &CfgPredicate,
-    want: bool,
-    env: &mut BTreeMap<String, bool>,
-    forced: &mut Vec<String>,
-) -> bool {
+fn force_truth(pred: &Cfg, want: bool, env: &mut Env, forced: &mut Vec<String>) -> bool {
     match pred {
-        CfgPredicate::Bool(v) => *v == want,
-        CfgPredicate::Atom(a) => env.get(a).copied().map_or_else(
+        Cfg::Bool(v) => *v == want,
+        Cfg::Atom(a) => env.get(a).copied().map_or_else(
             || {
-                if want && !can_set_true(a, env) {
-                    false
-                } else {
-                    env.insert(a.clone(), want);
-                    forced.push(a.clone());
-                    true
-                }
+                can_assign(a, want, env)
+                    .then(|| {
+                        env.insert(a.clone(), want);
+                        forced.push(a.clone());
+                    })
+                    .is_some()
             },
             |v| v == want,
         ),
-        CfgPredicate::Not(inner) => force_truth(inner, !want, env, forced),
-        CfgPredicate::All(items) if want => items.iter().all(|i| force_truth(i, true, env, forced)),
-        CfgPredicate::Any(items) if !want => {
-            items.iter().all(|i| force_truth(i, false, env, forced))
-        }
-        CfgPredicate::All(items) | CfgPredicate::Any(items) => match items.as_slice() {
+        Cfg::Not(inner) => force_truth(inner, !want, env, forced),
+        Cfg::All(items) if want => items.iter().all(|i| force_truth(i, true, env, forced)),
+        Cfg::Any(items) if !want => items.iter().all(|i| force_truth(i, false, env, forced)),
+        Cfg::All(items) | Cfg::Any(items) => match items.as_slice() {
             [] => false,
             [only] => force_truth(only, want, env, forced),
             _ => pred.eval_env(env) != Some(!want),
@@ -629,122 +573,114 @@ fn force_truth(
     }
 }
 
-fn sat_search(pred: &CfgPredicate, env: &mut BTreeMap<String, bool>, budget: &mut usize) -> bool {
-    let Some(next) = budget.checked_sub(1) else {
-        return false;
-    };
-    *budget = next;
+fn sat_search(pred: &Cfg, env: &mut Env, budget: &mut usize) -> Option<bool> {
+    *budget = budget.checked_sub(1)?;
     let mut forced = Vec::new();
-    let ok = force_truth(pred, true, env, &mut forced)
-        && pred.eval_env(env).unwrap_or_else(|| {
-            pred.first_unassigned(env).is_some_and(|atom| {
-                [true, false].into_iter().any(|val| {
-                    if val && !can_set_true(&atom, env) {
-                        return false;
+    let res = if !force_truth(pred, true, env, &mut forced) {
+        Some(false)
+    } else if let Some(v) = pred.eval_env(env) {
+        Some(v)
+    } else if let Some(atom) = pred.first_unassigned(env) {
+        let (mut unknown, mut sat) = (false, false);
+        for val in [true, false] {
+            if can_assign(&atom, val, env) {
+                env.insert(atom.clone(), val);
+                let child = sat_search(pred, env, budget);
+                env.remove(&atom);
+                match child {
+                    Some(true) => {
+                        sat = true;
+                        break;
                     }
-                    env.insert(atom.clone(), val);
-                    let res = sat_search(pred, env, budget);
-                    env.remove(&atom);
-                    res
-                })
-            })
-        });
+                    Some(false) => {}
+                    None => unknown = true,
+                }
+            }
+        }
+        sat.then_some(true).or_else(|| (!unknown).then_some(false))
+    } else {
+        Some(false)
+    };
     for key in forced {
         env.remove(&key);
     }
-    ok
+    res
 }
 
-fn meta_to_cfg_predicate(meta: &Meta) -> Option<CfgPredicate> {
+fn parse_cfg_attr(tokens: TokenStream) -> syn::Result<(Cfg, Vec<Meta>)> {
+    (|input: ParseStream<'_>| {
+        let cond: Cfg = input.parse()?;
+        let _: Token![,] = input.parse()?;
+        let attrs = Punctuated::<Meta, Token![,]>::parse_terminated(input)?;
+        Ok((cond, attrs.into_iter().collect()))
+    })
+    .parse2(tokens)
+}
+
+fn meta_to_cfg_predicate(meta: &Meta) -> Option<Cfg> {
     let Meta::List(list) = meta else {
         return None;
     };
     if list.path.is_ident("cfg") {
-        return Some(parse2(list.tokens.clone()).unwrap_or(CfgPredicate::Bool(false)));
+        return Some(parse2(list.tokens.clone()).unwrap_or(Cfg::Bool(false)));
     }
     if !list.path.is_ident("cfg_attr") {
         return None;
     }
-    let Ok((cond, attrs)) = (|input: ParseStream<'_>| {
-        let cond: CfgPredicate = input.parse()?;
-        let _: Token![,] = input.parse()?;
-        let attrs = Punctuated::<Meta, Token![,]>::parse_terminated(input)?;
-        Ok((cond, attrs))
-    })
-    .parse2(list.tokens.clone()) else {
-        return Some(CfgPredicate::Bool(false));
+    let Ok((cond, attrs)) = parse_cfg_attr(list.tokens.clone()) else {
+        return Some(Cfg::Bool(false));
     };
-    let nested: Vec<_> = attrs.iter().filter_map(meta_to_cfg_predicate).collect();
-    (!nested.is_empty()).then(|| {
-        CfgPredicate::Any(vec![
-            CfgPredicate::Not(Box::new(cond)),
-            CfgPredicate::All(nested),
-        ])
-    })
+    let nested: Cfgs = attrs.iter().filter_map(meta_to_cfg_predicate).collect();
+    (!nested.is_empty()).then(|| Cfg::Any(vec![Cfg::Not(Box::new(cond)), Cfg::All(nested)]))
 }
 
 fn extract_cfg_predicates(attrs: &[Attribute]) -> Cfgs {
     attrs
         .iter()
-        .filter_map(|attr| meta_to_cfg_predicate(&attr.meta))
+        .filter_map(|a| meta_to_cfg_predicate(&a.meta))
         .collect()
 }
 
-fn combined_cfgs(inherited: &[CfgPredicate], attrs: &[Attribute]) -> Cfgs {
+fn combined_cfgs(inherited: &[Cfg], attrs: &[Attribute]) -> Cfgs {
     let mut out = inherited.to_vec();
     out.extend(extract_cfg_predicates(attrs));
     out
 }
 
-fn cfg_is_satisfiable(predicates: &[CfgPredicate], test_build: Option<bool>) -> bool {
+fn cfg_sat(predicates: &[Cfg], test_build: Option<bool>) -> Option<bool> {
     if predicates.is_empty() {
-        return true;
+        return Some(true);
     }
-    let mut env = BTreeMap::new();
+    let mut env = Env::new();
     if let Some(b) = test_build {
         env.insert("test".to_owned(), b);
     }
-    let mut budget = 4096;
-    sat_search(
-        &CfgPredicate::All(predicates.to_vec()),
-        &mut env,
-        &mut budget,
-    )
+    sat_search(&Cfg::All(predicates.to_vec()), &mut env, &mut 4096)
+}
+
+fn cfg_is_satisfiable(predicates: &[Cfg], test_build: Option<bool>) -> bool {
+    cfg_sat(predicates, test_build) == Some(true)
 }
 
 fn stmt_attrs(stmt: &Stmt) -> &[Attribute] {
     match stmt {
-        Stmt::Local(local) => &local.attrs,
-        Stmt::Item(item) => item_attrs(item),
-        Stmt::Macro(mac) => &mac.attrs,
+        Stmt::Local(l) => &l.attrs,
+        Stmt::Item(i) => item_attrs(i),
+        Stmt::Macro(m) => &m.attrs,
         Stmt::Expr(_, _) => &[],
     }
 }
 
 fn expr_attrs(expr: &Expr) -> &[Attribute] {
-    match expr {
-        Expr::Block(e) => &e.attrs,
-        Expr::Call(e) => &e.attrs,
-        Expr::MethodCall(e) => &e.attrs,
-        Expr::Macro(e) => &e.attrs,
-        Expr::If(e) => &e.attrs,
-        Expr::Match(e) => &e.attrs,
-        Expr::ForLoop(e) => &e.attrs,
-        Expr::While(e) => &e.attrs,
-        Expr::Loop(e) => &e.attrs,
-        Expr::Closure(e) => &e.attrs,
-        Expr::Tuple(e) => &e.attrs,
-        Expr::Array(e) => &e.attrs,
-        Expr::Path(e) => &e.attrs,
-        Expr::Assign(e) => &e.attrs,
-        Expr::Return(e) => &e.attrs,
-        Expr::Unsafe(e) => &e.attrs,
-        Expr::Async(e) => &e.attrs,
-        Expr::Let(e) => &e.attrs,
-        Expr::Paren(e) => &e.attrs,
-        Expr::Group(e) => &e.attrs,
-        _ => &[],
+    macro_rules! a {
+        ($e:expr; $($v:ident),+) => {
+            match $e {
+                $(Expr::$v(x) => &x.attrs,)+
+                _ => &[],
+            }
+        };
     }
+    a!(expr; Block, Call, MethodCall, Macro, If, Match, ForLoop, While, Loop, Closure, Tuple, Array, Path, Assign, Return, Unsafe, Async, Let, Paren, Group)
 }
 
 #[derive(Default)]
@@ -761,8 +697,89 @@ struct CallGraph {
     by_name: BTreeMap<String, Vec<usize>>,
 }
 
+fn simplify_not(pred: Cfg) -> Cfg {
+    match pred {
+        Cfg::Bool(v) => Cfg::Bool(!v),
+        Cfg::Not(inner) => *inner,
+        other => Cfg::Not(Box::new(other)),
+    }
+}
+
+fn simplify_nary(is_or: bool, mut stack: Cfgs) -> Cfg {
+    let mut flat = Cfgs::new();
+    stack.reverse();
+    while let Some(cur) = stack.pop() {
+        match cur {
+            Cfg::Bool(v) if v == is_or => return Cfg::Bool(is_or),
+            Cfg::Bool(_) => {}
+            Cfg::Any(inner) if is_or => stack.extend(inner.into_iter().rev()),
+            Cfg::All(inner) if !is_or => stack.extend(inner.into_iter().rev()),
+            other => flat.push(other),
+        }
+    }
+    flat.sort();
+    flat.dedup();
+    if flat
+        .iter()
+        .any(|p| flat.binary_search(&simplify_not(p.clone())).is_ok())
+    {
+        return Cfg::Bool(is_or);
+    }
+    if flat.len() <= 1 {
+        return flat.pop().unwrap_or(Cfg::Bool(!is_or));
+    }
+    if is_or {
+        Cfg::Any(flat)
+    } else {
+        Cfg::All(flat)
+    }
+}
+
+fn to_pred(cfgs: &[Cfg]) -> Cfg {
+    simplify_nary(false, cfgs.to_vec())
+}
+
+struct ReachWorklist {
+    reach: Vec<Option<Cfg>>,
+    in_queue: Vec<bool>,
+    queue: VecDeque<usize>,
+    test_build: Option<bool>,
+}
+
+impl ReachWorklist {
+    fn push(&mut self, id: usize, cand: Cfg) {
+        if matches!(self.reach[id], Some(Cfg::Bool(true)))
+            || !cfg_is_satisfiable(std::slice::from_ref(&cand), self.test_build)
+        {
+            return;
+        }
+        let mut next = match &self.reach[id] {
+            Some(existing)
+                if cfg_sat(
+                    &[cand.clone(), simplify_not(existing.clone())],
+                    self.test_build,
+                ) != Some(true) =>
+            {
+                return;
+            }
+            Some(existing) => simplify_nary(true, vec![existing.clone(), cand]),
+            None => cand,
+        };
+        if !matches!(next, Cfg::Bool(true))
+            && cfg_sat(&[simplify_not(next.clone())], self.test_build) == Some(false)
+        {
+            next = Cfg::Bool(true);
+        }
+        self.reach[id] = Some(next);
+        if !self.in_queue[id] {
+            self.in_queue[id] = true;
+            self.queue.push_back(id);
+        }
+    }
+}
+
 impl CallGraph {
-    fn new_node(&mut self, cfgs: &[CfgPredicate]) -> usize {
+    fn new_node(&mut self, cfgs: &[Cfg]) -> usize {
         let id = self.nodes.len();
         self.nodes.push(SymbolNode {
             cfgs: merge_cfgs(cfgs, &[]),
@@ -771,55 +788,61 @@ impl CallGraph {
         id
     }
 
-    fn register_named_node(&mut self, name: String, cfgs: &[CfgPredicate]) -> usize {
+    fn register_named_node(&mut self, name: String, cfgs: &[Cfg]) -> usize {
         let id = self.new_node(cfgs);
         self.by_name.entry(name).or_default().push(id);
         id
     }
 
-    fn reachable_routes(
-        &self,
-        roots: &[(usize, Cfgs)],
-        test_build: Option<bool>,
-    ) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        let mut queue = VecDeque::new();
+    fn reachable_routes(&self, roots: &[(usize, Cfgs)], test_build: Option<bool>) -> StrSet {
+        let mut wl = ReachWorklist {
+            reach: vec![None; self.nodes.len()],
+            in_queue: vec![false; self.nodes.len()],
+            queue: VecDeque::new(),
+            test_build,
+        };
         for (id, root_cfgs) in roots {
-            let Some(node) = self.nodes.get(*id) else {
-                continue;
-            };
-            let merged = merge_cfgs(root_cfgs, &node.cfgs);
-            if cfg_is_satisfiable(&merged, test_build) && seen.insert((*id, merged.clone())) {
-                queue.push_back((*id, merged));
+            if let Some(node) = self.nodes.get(*id) {
+                wl.push(
+                    *id,
+                    simplify_nary(false, vec![to_pred(root_cfgs), to_pred(&node.cfgs)]),
+                );
             }
         }
-        while let Some((id, path_cfgs)) = queue.pop_front() {
-            let Some(node) = self.nodes.get(id) else {
+        while let Some(u) = wl.queue.pop_front() {
+            wl.in_queue[u] = false;
+            let Some(path_pred) = wl.reach[u].clone() else {
                 continue;
             };
-            for (route, site_cfgs) in &node.route_calls {
-                if cfg_is_satisfiable(&merge_cfgs(&path_cfgs, site_cfgs), test_build) {
-                    out.insert(route.clone());
-                }
-            }
+            let node = &self.nodes[u];
+            let mut edges: BTreeMap<usize, Cfgs> = BTreeMap::new();
             for (name, site_cfgs) in &node.refs {
-                let edge_cfgs = merge_cfgs(&path_cfgs, site_cfgs);
-                if !cfg_is_satisfiable(&edge_cfgs, test_build) {
-                    continue;
-                }
+                let site_pred = to_pred(site_cfgs);
                 let local = node.local_children.get(name).into_iter().flatten().copied();
                 let global = self.by_name.get(name).into_iter().flatten().copied();
                 for target_id in local.chain(global) {
-                    let Some(target) = self.nodes.get(target_id) else {
-                        continue;
-                    };
-                    let next_cfgs = merge_cfgs(&edge_cfgs, &target.cfgs);
-                    if seen.len() < 4096
-                        && cfg_is_satisfiable(&next_cfgs, test_build)
-                        && seen.insert((target_id, next_cfgs.clone()))
-                    {
-                        queue.push_back((target_id, next_cfgs));
+                    edges.entry(target_id).or_default().push(site_pred.clone());
+                }
+            }
+            for (target_id, sites) in edges {
+                let target = &self.nodes[target_id];
+                let cand = simplify_nary(
+                    false,
+                    vec![
+                        path_pred.clone(),
+                        simplify_nary(true, sites),
+                        to_pred(&target.cfgs),
+                    ],
+                );
+                wl.push(target_id, cand);
+            }
+        }
+        let mut out = StrSet::new();
+        for (node, path_opt) in self.nodes.iter().zip(&wl.reach) {
+            if let Some(path_pred) = path_opt {
+                for (route, site_cfgs) in &node.route_calls {
+                    if cfg_is_satisfiable(&[path_pred.clone(), to_pred(site_cfgs)], test_build) {
+                        out.insert(route.clone());
                     }
                 }
             }
@@ -830,6 +853,9 @@ impl CallGraph {
 
 struct BodyVisitor<'a> {
     graph: &'a mut CallGraph,
+    active_files: &'a mut Vec<PathBuf>,
+    ctx_path: PathBuf,
+    base: FileCtx<'a>,
     current: usize,
     cfgs: Cfgs,
     test_build: Option<bool>,
@@ -870,6 +896,37 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if let Some(resolved) = resolve_include(
+            FileCtx {
+                path: &self.ctx_path,
+                ..self.base
+            },
+            mac,
+        ) {
+            if !self.active_files.contains(&resolved)
+                && let Ok(content) = fs::read_to_string(&resolved)
+            {
+                let prev = (
+                    std::mem::replace(&mut self.ctx_path, resolved.clone()),
+                    std::mem::replace(&mut self.base.is_root, false),
+                );
+                self.active_files.push(resolved);
+                if let Ok(expr) = syn::parse_str::<Expr>(&content) {
+                    self.visit_expr(&expr);
+                } else if let Ok(block) = syn::parse_str::<syn::Block>(&format!("{{{content}}}")) {
+                    self.visit_block(&block);
+                } else if let Ok(file) = parse_file(&content) {
+                    self.with_attrs(&file.attrs, |this| {
+                        for item in &file.items {
+                            this.with_attrs(item_attrs(item), |t| t.visit_local_item(item));
+                        }
+                    });
+                }
+                self.active_files.pop();
+                (self.ctx_path, self.base.is_root) = prev;
+            }
+            return;
+        }
         let site = merge_cfgs(&self.cfgs, &[]);
         scan_token_stream_calls(&mac.tokens, &site, &mut self.graph.nodes[self.current]);
         visit::visit_macro(self, mac);
@@ -910,17 +967,17 @@ impl BodyVisitor<'_> {
             .entry(ident.to_string())
             .or_default()
             .push(child_id);
-        let prev = self.current;
-        self.current = child_id;
+        let prev = std::mem::replace(&mut self.current, child_id);
         f(self);
         self.current = prev;
     }
 
     fn visit_local_item(&mut self, item: &Item) {
         match item {
-            Item::Fn(f) => self.with_local_child(&f.sig.ident, |this| this.visit_block(&f.block)),
-            Item::Const(c) => self.with_local_child(&c.ident, |this| this.visit_expr(&c.expr)),
-            Item::Static(s) => self.with_local_child(&s.ident, |this| this.visit_expr(&s.expr)),
+            Item::Fn(f) => self.with_local_child(&f.sig.ident, |t| t.visit_block(&f.block)),
+            Item::Const(c) => self.with_local_child(&c.ident, |t| t.visit_expr(&c.expr)),
+            Item::Static(s) => self.with_local_child(&s.ident, |t| t.visit_expr(&s.expr)),
+            Item::Macro(m) => self.visit_macro(&m.mac),
             _ => {}
         }
     }
@@ -928,20 +985,18 @@ impl BodyVisitor<'_> {
 
 fn route_name_from_path(path: &SynPath) -> Option<String> {
     let mut segments = path.segments.iter().rev();
-    let last = segments.next()?;
-    let route = segments.next()?;
+    let (last, route) = (segments.next()?, segments.next()?);
     (last.ident == "routes").then(|| route.ident.to_string())
 }
 
-fn scan_token_stream_calls(stream: &TokenStream, cfgs: &[CfgPredicate], node: &mut SymbolNode) {
+fn scan_token_stream_calls(stream: &TokenStream, cfgs: &[Cfg], node: &mut SymbolNode) {
     let trees: Vec<TokenTree> = stream.clone().into_iter().collect();
-    let mut index = 0;
-    while let Some(tree) = trees.get(index) {
+    for (i, tree) in trees.iter().enumerate() {
         if let TokenTree::Ident(route) = tree
-            && matches!(trees.get(index + 1), Some(TokenTree::Punct(p)) if p.as_char() == ':')
-            && matches!(trees.get(index + 2), Some(TokenTree::Punct(p)) if p.as_char() == ':')
-            && matches!(trees.get(index + 3), Some(TokenTree::Ident(r)) if r == "routes")
-            && let Some(TokenTree::Group(group)) = trees.get(index + 4)
+            && matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+            && matches!(trees.get(i + 2), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+            && matches!(trees.get(i + 3), Some(TokenTree::Ident(r)) if r == "routes")
+            && let Some(TokenTree::Group(group)) = trees.get(i + 4)
             && group.delimiter() == Delimiter::Parenthesis
             && group.stream().is_empty()
         {
@@ -954,52 +1009,31 @@ fn scan_token_stream_calls(stream: &TokenStream, cfgs: &[CfgPredicate], node: &m
             TokenTree::Group(group) => scan_token_stream_calls(&group.stream(), cfgs, node),
             _ => {}
         }
-        index += 1;
     }
 }
 
 fn is_test_entrypoint(attrs: &[Attribute]) -> bool {
     attrs_have_test_marker(attrs)
-        || attrs.iter().any(|attr| {
-            attr.path().segments.last().is_some_and(|s| {
-                matches!(s.ident.to_string().as_str(), "rstest" | "wasm_bindgen_test")
-            })
-        })
+        || attrs
+            .iter()
+            .any(|a| path_is(a.path(), "rstest") || path_is(a.path(), "wasm_bindgen_test"))
 }
 
-fn record_test_attr_refs(attrs: &[Attribute], cfgs: &[CfgPredicate], node: &mut SymbolNode) {
-    const SKIP: &[&str] = &[
-        "cfg",
-        "cfg_attr",
-        "doc",
-        "allow",
-        "expect",
-        "warn",
-        "deny",
-        "forbid",
-        "ignore",
-        "should_panic",
-        "inline",
-        "must_use",
-    ];
+fn record_test_attr_refs(attrs: &[Attribute], cfgs: &[Cfg], node: &mut SymbolNode) {
     let site = merge_cfgs(cfgs, &[]);
     for attr in attrs {
-        let skip = attr
-            .path()
-            .segments
-            .last()
-            .is_some_and(|s| SKIP.contains(&s.ident.to_string().as_str()));
+        let skip = attr.path().segments.last().is_some_and(|s| {
+            "cfg cfg_attr doc allow expect warn deny forbid ignore should_panic inline must_use"
+                .split_whitespace()
+                .any(|k| s.ident == k)
+        });
         if !skip && let Meta::List(list) = &attr.meta {
             collect_ident_tokens(&list.tokens, &site, &mut node.refs);
         }
     }
 }
 
-fn collect_ident_tokens(
-    stream: &TokenStream,
-    cfgs: &[CfgPredicate],
-    out: &mut BTreeSet<TaggedName>,
-) {
+fn collect_ident_tokens(stream: &TokenStream, cfgs: &[Cfg], out: &mut BTreeSet<TaggedName>) {
     for tree in stream.clone() {
         match tree {
             TokenTree::Ident(ident) => {
@@ -1014,40 +1048,70 @@ fn collect_ident_tokens(
 fn target_roots(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut all = Vec::new();
     collect_rs_files(dir, &mut all)?;
+    all.retain(|p| {
+        p.parent() == Some(dir)
+            || (p.file_name() == Some(OsStr::new("main.rs"))
+                && p.parent().and_then(Path::parent) == Some(dir))
+    });
     all.sort();
-    Ok(all
-        .into_iter()
-        .filter(|path| {
-            path.parent() == Some(dir)
-                || path.file_name() == Some(OsStr::new("main.rs"))
-                    && path.parent().and_then(Path::parent) == Some(dir)
-        })
-        .collect())
+    Ok(all)
 }
 
 fn inside_root(candidate: &Path, root: &Path) -> Option<PathBuf> {
     if !candidate.is_file() {
         return None;
     }
-    let canon_root = root.canonicalize().ok()?;
-    let canon_target = candidate.canonicalize().ok()?;
-    canon_target
-        .starts_with(&canon_root)
-        .then_some(canon_target)
+    let canon = candidate.canonicalize().ok()?;
+    canon
+        .starts_with(&root.canonicalize().ok()?)
+        .then_some(canon)
 }
 
-fn explicit_path_attr(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| {
-        if attr.path().is_ident("path")
-            && let Meta::NameValue(nv) = &attr.meta
-            && let Expr::Lit(expr_lit) = &nv.value
-            && let syn::Lit::Str(lit) = &expr_lit.lit
-        {
-            Some(lit.value())
-        } else {
-            None
+fn collect_meta_paths(meta: &Meta, prefix: &mut Cfgs, out: &mut Vec<(Cfgs, String)>) {
+    if meta.path().is_ident("path")
+        && let Meta::NameValue(nv) = meta
+        && let Expr::Lit(expr_lit) = &nv.value
+        && let syn::Lit::Str(lit) = &expr_lit.lit
+    {
+        out.push((prefix.clone(), lit.value()));
+        return;
+    }
+    if let Meta::List(list) = meta
+        && list.path.is_ident("cfg_attr")
+        && let Ok((cond, attrs)) = parse_cfg_attr(list.tokens.clone())
+    {
+        prefix.push(cond);
+        for inner in &attrs {
+            collect_meta_paths(inner, prefix, out);
         }
-    })
+        prefix.pop();
+    }
+}
+
+fn mod_path_branches(attrs: &[Attribute], cfgs: &[Cfg], tb: Option<bool>) -> Vec<PathBranch> {
+    let (mut specs, mut prefix) = (Vec::new(), Vec::new());
+    for attr in attrs {
+        collect_meta_paths(&attr.meta, &mut prefix, &mut specs);
+    }
+    let (mut branches, mut default_cfgs, mut has_uncond) = (Vec::new(), cfgs.to_vec(), false);
+    for (conds, rel) in specs {
+        if conds.is_empty() {
+            has_uncond = true;
+        } else {
+            default_cfgs.push(Cfg::Not(Box::new(Cfg::All(conds.clone()))));
+        }
+        let branch_cfgs = merge_cfgs(cfgs, &conds);
+        if cfg_is_satisfiable(&branch_cfgs, tb) {
+            branches.push((Some(rel), branch_cfgs));
+        }
+    }
+    if !has_uncond {
+        let default_cfgs = merge_cfgs(&default_cfgs, &[]);
+        if cfg_is_satisfiable(&default_cfgs, tb) {
+            branches.push((None, default_cfgs));
+        }
+    }
+    branches
 }
 
 #[derive(Clone, Copy)]
@@ -1056,19 +1120,20 @@ struct FileCtx<'a> {
     mod_dir: &'a Path,
     root_dir: &'a Path,
     is_root: bool,
+    in_test: bool,
 }
 
-fn resolve_external_mod(ctx: FileCtx<'_>, item_mod: &syn::ItemMod) -> Option<(PathBuf, PathBuf)> {
-    if let Some(rel) = explicit_path_attr(&item_mod.attrs) {
-        let resolved = inside_root(&ctx.mod_dir.join(&rel), ctx.root_dir).or_else(|| {
-            ctx.path
-                .parent()
-                .and_then(|p| inside_root(&p.join(&rel), ctx.root_dir))
-        })?;
-        let child_dir = resolved.parent()?.to_path_buf();
-        return Some((resolved, child_dir));
-    }
-    let name = item_mod.ident.to_string();
+fn resolve_explicit_mod_path(ctx: FileCtx<'_>, rel: &str) -> Option<(PathBuf, PathBuf)> {
+    let resolved = inside_root(&ctx.mod_dir.join(rel), ctx.root_dir).or_else(|| {
+        ctx.path
+            .parent()
+            .and_then(|p| inside_root(&p.join(rel), ctx.root_dir))
+    })?;
+    Some((resolved.clone(), resolved.parent()?.to_path_buf()))
+}
+
+fn resolve_default_mod_path(ctx: FileCtx<'_>, ident: &Ident) -> Option<(PathBuf, PathBuf)> {
+    let name = ident.to_string();
     let mut candidates = vec![
         ctx.mod_dir.join(format!("{name}.rs")),
         ctx.mod_dir.join(&name).join("mod.rs"),
@@ -1082,37 +1147,22 @@ fn resolve_external_mod(ctx: FileCtx<'_>, item_mod: &syn::ItemMod) -> Option<(Pa
     }
     let resolved = candidates
         .into_iter()
-        .find_map(|candidate| inside_root(&candidate, ctx.root_dir))?;
-    let child_dir = if resolved.file_name() == Some(OsStr::new("mod.rs")) {
+        .find_map(|c| inside_root(&c, ctx.root_dir))?;
+    let dir = if resolved.file_name() == Some(OsStr::new("mod.rs")) {
         resolved.parent()?.to_path_buf()
     } else {
         resolved.with_extension("")
     };
-    Some((resolved, child_dir))
+    Some((resolved, dir))
 }
 
 fn resolve_include(ctx: FileCtx<'_>, mac: &syn::Macro) -> Option<PathBuf> {
-    if !mac
-        .path
-        .segments
-        .last()
-        .is_some_and(|s| s.ident == "include")
-    {
+    if !path_is(&mac.path, "include") {
         return None;
     }
     let lit = parse2::<LitStr>(mac.tokens.clone()).ok()?;
     inside_root(&ctx.path.parent()?.join(lit.value()), ctx.root_dir)
 }
-
-fn inline_child_dir(mod_dir: &Path, item_mod: &syn::ItemMod) -> PathBuf {
-    explicit_path_attr(&item_mod.attrs).map_or_else(
-        || mod_dir.join(item_mod.ident.to_string()),
-        |p| mod_dir.join(p),
-    )
-}
-
-type Cfgs = Vec<CfgPredicate>;
-type TaggedName = (String, Cfgs);
 
 #[derive(Default)]
 struct CoverageCollector {
@@ -1136,17 +1186,47 @@ impl CoverageCollector {
         self.is_parity().then_some(true)
     }
 
-    fn visit_file(
+    fn body_visitor<'a>(
+        &'a mut self,
+        base: FileCtx<'a>,
+        current: usize,
+        cfgs: &[Cfg],
+    ) -> BodyVisitor<'a> {
+        let test_build = self.test_build();
+        BodyVisitor {
+            graph: &mut self.graph,
+            active_files: &mut self.active_files,
+            ctx_path: base.path.to_path_buf(),
+            base,
+            current,
+            cfgs: cfgs.to_vec(),
+            test_build,
+        }
+    }
+
+    fn visit_root(
         &mut self,
-        ctx: FileCtx<'_>,
-        in_test_ctx: bool,
-        inherited_cfgs: &[CfgPredicate],
+        path: &Path,
+        mod_dir: &Path,
+        root_dir: &Path,
+        in_test: bool,
     ) -> Result<()> {
+        let ctx = FileCtx {
+            path,
+            mod_dir,
+            root_dir,
+            is_root: true,
+            in_test,
+        };
+        self.visit_file(ctx, &[])
+    }
+
+    fn visit_file(&mut self, ctx: FileCtx<'_>, inherited_cfgs: &[Cfg]) -> Result<()> {
         let Ok(canon) = ctx.path.canonicalize() else {
             return Ok(());
         };
-        if let Some((canon_workspace, route_dir)) = &self.parity_scope {
-            let rel = normalize_rel(&relative_to(canon_workspace, &canon).to_string_lossy());
+        if let Some((canon_ws, route_dir)) = &self.parity_scope {
+            let rel = normalize_rel(&relative_to(canon_ws, &canon).to_string_lossy());
             if rel.starts_with(route_dir.as_str()) {
                 return Ok(());
             }
@@ -1154,25 +1234,21 @@ impl CoverageCollector {
         if self.active_files.contains(&canon) {
             return Ok(());
         }
-        let content = fs::read_to_string(&canon)?;
-        let Ok(file) = parse_file(&content) else {
+        let Ok(file) = parse_file(&fs::read_to_string(&canon)?) else {
             return Ok(());
         };
         let cfgs = combined_cfgs(inherited_cfgs, &file.attrs);
         if !cfg_is_satisfiable(&cfgs, self.test_build()) {
             return Ok(());
         }
-        let next_ctx = in_test_ctx || (self.is_parity() && attrs_are_test_only(&file.attrs));
+        let in_test = ctx.in_test || (self.is_parity() && attrs_are_test_only(&file.attrs));
         self.active_files.push(canon.clone());
-        self.register_items(
-            &file.items,
-            FileCtx {
-                path: &canon,
-                ..ctx
-            },
-            next_ctx,
-            &cfgs,
-        )?;
+        let file_ctx = FileCtx {
+            path: &canon,
+            in_test,
+            ..ctx
+        };
+        self.register_items(&file.items, file_ctx, &cfgs)?;
         self.active_files.pop();
         Ok(())
     }
@@ -1181,91 +1257,82 @@ impl CoverageCollector {
         &mut self,
         items: &[Item],
         ctx: FileCtx<'_>,
-        in_test_ctx: bool,
-        inherited_cfgs: &[CfgPredicate],
+        inherited_cfgs: &[Cfg],
     ) -> Result<()> {
         for item in items {
             let cfgs = combined_cfgs(inherited_cfgs, item_attrs(item));
             if !cfg_is_satisfiable(&cfgs, self.test_build()) {
                 continue;
             }
-            let child_ctx = in_test_ctx || (self.is_parity() && item_is_test_only(item));
+            let in_test = ctx.in_test || (self.is_parity() && item_is_test_only(item));
+            let sub = FileCtx { in_test, ..ctx };
             match item {
-                Item::Mod(m) => {
-                    if let Some((_, inner)) = &m.content {
-                        let d = inline_child_dir(ctx.mod_dir, m);
-                        self.register_items(
-                            inner,
-                            FileCtx {
-                                mod_dir: &d,
-                                is_root: false,
-                                ..ctx
-                            },
-                            child_ctx,
-                            &cfgs,
-                        )?;
-                    } else if let Some((p, d)) = resolve_external_mod(ctx, m) {
-                        self.visit_file(
-                            FileCtx {
-                                path: &p,
-                                mod_dir: &d,
-                                is_root: false,
-                                ..ctx
-                            },
-                            child_ctx,
-                            &cfgs,
-                        )?;
-                    }
-                }
+                Item::Mod(m) => self.register_mod(m, sub, &cfgs)?,
                 Item::Macro(m) => {
-                    if let Some(p) = resolve_include(ctx, &m.mac) {
-                        self.visit_file(FileCtx { path: &p, ..ctx }, child_ctx, &cfgs)?;
+                    if let Some(p) = resolve_include(sub, &m.mac) {
+                        self.visit_file(FileCtx { path: &p, ..sub }, &cfgs)?;
                     } else if !self.is_parity() {
                         self.register_macro(&m.mac, &cfgs);
                     }
                 }
-                Item::Fn(f) if child_ctx => {
-                    self.register_fn_node(&f.sig.ident, &f.attrs, &f.block, &cfgs, true);
+                Item::Fn(f) if in_test => {
+                    self.register_fn_node(sub, (&f.sig.ident, &f.attrs, &f.block), &cfgs, true);
                 }
-                Item::Impl(item_impl) => self.register_impl(item_impl, child_ctx, &cfgs),
-                Item::Const(c) if child_ctx => self.register_expr_node(&c.ident, &c.expr, &cfgs),
-                Item::Static(s) if child_ctx => self.register_expr_node(&s.ident, &s.expr, &cfgs),
+                Item::Impl(i) => self.register_impl(sub, i, &cfgs),
+                Item::Const(c) if in_test => {
+                    self.register_expr_node(sub, &c.ident, &c.expr, &cfgs);
+                }
+                Item::Static(s) if in_test => {
+                    self.register_expr_node(sub, &s.ident, &s.expr, &cfgs);
+                }
                 _ => {}
             }
         }
         Ok(())
     }
 
-    fn register_expr_node(&mut self, ident: &Ident, expr: &Expr, cfgs: &[CfgPredicate]) {
-        let current = self.graph.register_named_node(ident.to_string(), cfgs);
-        let tb = self.test_build();
-        BodyVisitor {
-            graph: &mut self.graph,
-            current,
-            cfgs: cfgs.to_vec(),
-            test_build: tb,
+    fn register_mod(&mut self, m: &syn::ItemMod, ctx: FileCtx<'_>, cfgs: &[Cfg]) -> Result<()> {
+        for (rel, b_cfgs) in mod_path_branches(&m.attrs, cfgs, self.test_build()) {
+            if let Some((_, inner)) = &m.content {
+                let d = ctx.mod_dir.join(rel.unwrap_or_else(|| m.ident.to_string()));
+                let sub = FileCtx {
+                    mod_dir: &d,
+                    is_root: false,
+                    ..ctx
+                };
+                self.register_items(inner, sub, &b_cfgs)?;
+            } else if let Some((p, d)) = rel.map_or_else(
+                || resolve_default_mod_path(ctx, &m.ident),
+                |r| resolve_explicit_mod_path(ctx, &r),
+            ) {
+                let sub = FileCtx {
+                    path: &p,
+                    mod_dir: &d,
+                    is_root: false,
+                    ..ctx
+                };
+                self.visit_file(sub, &b_cfgs)?;
+            }
         }
-        .visit_expr(expr);
+        Ok(())
+    }
+
+    fn register_expr_node(&mut self, ctx: FileCtx<'_>, ident: &Ident, expr: &Expr, cfgs: &[Cfg]) {
+        let current = self.graph.register_named_node(ident.to_string(), cfgs);
+        self.body_visitor(ctx, current, cfgs).visit_expr(expr);
     }
 
     fn register_fn_node(
         &mut self,
-        ident: &Ident,
-        attrs: &[Attribute],
-        block: &syn::Block,
-        cfgs: &[CfgPredicate],
+        ctx: FileCtx<'_>,
+        fn_parts: (&Ident, &[Attribute], &syn::Block),
+        cfgs: &[Cfg],
         top_level: bool,
     ) {
+        let (ident, attrs, block) = fn_parts;
         let name = ident.to_string();
         let node_id = self.graph.register_named_node(name.clone(), cfgs);
-        let tb = self.test_build();
-        BodyVisitor {
-            graph: &mut self.graph,
-            current: node_id,
-            cfgs: cfgs.to_vec(),
-            test_build: tb,
-        }
-        .visit_block(block);
+        self.body_visitor(ctx, node_id, cfgs).visit_block(block);
         let site = merge_cfgs(cfgs, &[]);
         if self.is_parity() {
             if is_test_entrypoint(attrs) {
@@ -1273,15 +1340,11 @@ impl CoverageCollector {
                 self.roots.push((node_id, site));
             }
         } else if top_level {
-            if name == "main" || attrs.iter().any(|attr| attr.path().is_ident("bench")) {
+            if name == "main" || attrs.iter().any(|a| a.path().is_ident("bench")) {
                 self.roots.push((node_id, site.clone()));
             }
             for attr in attrs {
-                if attr
-                    .path()
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.ident == "benchmark")
+                if path_is(attr.path(), "benchmark")
                     && let Meta::List(list) = &attr.meta
                     && let Some((bench_id, targets)) = parse_metabench_attr(&list.tokens, &name)
                 {
@@ -1296,9 +1359,9 @@ impl CoverageCollector {
 
     fn register_impl(
         &mut self,
+        ctx: FileCtx<'_>,
         item_impl: &syn::ItemImpl,
-        in_test_ctx: bool,
-        inherited_cfgs: &[CfgPredicate],
+        inherited_cfgs: &[Cfg],
     ) {
         let tb = self.test_build();
         for member in &item_impl.items {
@@ -1311,45 +1374,63 @@ impl CoverageCollector {
             if !cfg_is_satisfiable(&cfgs, tb) {
                 continue;
             }
-            let allow_member = !self.is_parity() || in_test_ctx || attrs_are_test_only(attrs);
+            let allow = !self.is_parity() || ctx.in_test || attrs_are_test_only(attrs);
             match member {
-                ImplItem::Fn(m) if allow_member || attrs_have_test_marker(attrs) => {
-                    self.register_fn_node(&m.sig.ident, attrs, &m.block, &cfgs, false);
+                ImplItem::Fn(m) if allow || attrs_have_test_marker(attrs) => {
+                    self.register_fn_node(ctx, (&m.sig.ident, attrs, &m.block), &cfgs, false);
                 }
-                ImplItem::Const(c) if allow_member => {
-                    self.register_expr_node(&c.ident, &c.expr, &cfgs);
+                ImplItem::Const(c) if allow => {
+                    self.register_expr_node(ctx, &c.ident, &c.expr, &cfgs);
                 }
                 _ => {}
             }
         }
     }
 
-    fn register_macro(&mut self, mac: &syn::Macro, cfgs: &[CfgPredicate]) {
+    fn register_macro(&mut self, mac: &syn::Macro, cfgs: &[Cfg]) {
         let Some(last) = mac.path.segments.last() else {
             return;
         };
-        let name = last.ident.to_string();
         let site = merge_cfgs(cfgs, &[]);
-        if name == "criterion_group" {
-            if let Some((group, targets)) = parse_criterion_group(&mac.tokens) {
-                self.criterion_groups
-                    .entry(group)
-                    .or_default()
-                    .extend(targets.into_iter().map(|t| (t, site.clone())));
+        match last.ident.to_string().as_str() {
+            "criterion_group" => {
+                if let Some((group, targets)) = parse_criterion_group(&mac.tokens) {
+                    self.criterion_groups
+                        .entry(group)
+                        .or_default()
+                        .extend(targets.into_iter().map(|t| (t, site.clone())));
+                }
             }
-        } else if name == "criterion_main" {
-            self.criterion_mains.extend(
-                parse_criterion_main(&mac.tokens)
-                    .into_iter()
-                    .map(|g| (g, site.clone())),
-            );
-        } else if name == "main" && mac.path.segments.iter().any(|s| s.ident == "metabench") {
-            parse_metabench_main(
-                &mac.tokens,
-                &site,
-                &mut self.root_names,
-                &mut self.metabench_ids,
-            );
+            "criterion_main" => {
+                self.criterion_mains.extend(
+                    idents_csv(&mac.tokens)
+                        .into_iter()
+                        .map(|g| (g, site.clone())),
+                );
+            }
+            "main" if mac.path.segments.iter().any(|s| s.ident == "metabench") => {
+                self.register_metabench_main(&mac.tokens, &site);
+            }
+            _ => {}
+        }
+    }
+
+    fn register_metabench_main(&mut self, tokens: &TokenStream, site: &[Cfg]) {
+        for (key, rhs) in split_kv(tokens, ',') {
+            if key == "criterion" {
+                if let Some(name) = last_path_ident(&rhs) {
+                    self.root_names.push((name, site.to_vec()));
+                }
+            } else if key == "benchmarks"
+                && let Some(TokenTree::Group(group)) = rhs.into_iter().next()
+                && group.delimiter() == Delimiter::Bracket
+            {
+                self.metabench_ids.extend(
+                    idents_csv(&group.stream())
+                        .into_iter()
+                        .map(|id| (id, site.to_vec())),
+                );
+            }
         }
     }
 
@@ -1381,18 +1462,12 @@ impl CoverageCollector {
     }
 }
 
-fn emit_missing(
-    routes: &BTreeSet<String>,
-    covered: &BTreeSet<String>,
-    table_rel: &str,
-    what: &str,
-    violations: &mut Vec<Violation>,
-) {
+fn emit_missing(routes: &StrSet, covered: &StrSet, rel: &str, what: &str, out: &mut Violations) {
     for route in routes {
         if !covered.contains(route) {
-            violations.push(Violation::deny(
+            out.push(Violation::deny(
                 consts::ID,
-                format!("{table_rel}:{route}"),
+                format!("{rel}:{route}"),
                 format!("routed kernel `{route}` has no {what} calling `{route}::routes()`"),
             ));
         }
@@ -1400,66 +1475,41 @@ fn emit_missing(
 }
 
 fn check_parity_coverage(
-    workspace_root: &Path,
-    cfg: &DspKernelRoutesThreshold,
-    table_rel: &str,
-    routes: &BTreeSet<String>,
-    violations: &mut Vec<Violation>,
+    ctx: &Context<'_>,
+    rel: &str,
+    routes: &StrSet,
+    out: &mut Violations,
 ) -> Result<()> {
-    let canon_workspace = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    let src_dir = workspace_root.join(&cfg.crate_src_dir);
-    let mut collector = CoverageCollector {
-        parity_scope: Some((canon_workspace, normalize_rel(&cfg.route_dir))),
+    let cfg = &ctx.config.thresholds.dsp_kernel_routes;
+    let ws = ctx.workspace_root;
+    let canon_ws = ws.canonicalize().unwrap_or_else(|_| ws.to_path_buf());
+    let src_dir = ws.join(&cfg.crate_src_dir);
+    let mut c = CoverageCollector {
+        parity_scope: Some((canon_ws, normalize_rel(&cfg.route_dir))),
         ..Default::default()
     };
-    let mut entry_roots = Vec::new();
-    for path in [src_dir.join("lib.rs"), src_dir.join("main.rs")]
-        .into_iter()
-        .filter(|p| p.is_file())
-    {
-        entry_roots.push((path, src_dir.clone(), src_dir.clone(), false));
-    }
-    for (dir, root, is_test) in [
-        (src_dir.join("bin"), src_dir.clone(), false),
-        (
-            src_dir.parent().unwrap_or(&src_dir).join("tests"),
-            src_dir.parent().unwrap_or(&src_dir).join("tests"),
-            true,
-        ),
-    ] {
-        for entry in target_roots(&dir)? {
-            entry_roots.push((
-                entry.clone(),
-                entry.parent().unwrap_or(&dir).to_path_buf(),
-                root.clone(),
-                is_test,
-            ));
+    for name in ["lib.rs", "main.rs"] {
+        let p = src_dir.join(name);
+        if p.is_file() {
+            c.visit_root(&p, &src_dir, &src_dir, false)?;
         }
     }
-    for (path, mod_dir, root_dir, is_test) in &entry_roots {
-        collector.visit_file(
-            FileCtx {
-                path,
-                mod_dir,
-                root_dir,
-                is_root: true,
-            },
-            *is_test,
-            &[],
-        )?;
+    let bin_dir = src_dir.join("bin");
+    for e in target_roots(&bin_dir)? {
+        c.visit_root(&e, e.parent().unwrap_or(&bin_dir), &src_dir, false)?;
     }
-    let tested = collector
-        .graph
-        .reachable_routes(&collector.roots, Some(true));
-    emit_missing(routes, &tested, table_rel, "parity test", violations);
+    if let Some(tests_dir) = src_dir.parent().map(|r| r.join("tests")) {
+        for e in target_roots(&tests_dir)? {
+            c.visit_root(&e, e.parent().unwrap_or(&tests_dir), &tests_dir, true)?;
+        }
+    }
+    let tested = c.graph.reachable_routes(&c.roots, Some(true));
+    emit_missing(routes, &tested, rel, "parity test", out);
     Ok(())
 }
 
 fn split_top_level(stream: &TokenStream, separator: char) -> Vec<TokenStream> {
-    let mut parts = Vec::new();
-    let mut current = TokenStream::new();
+    let (mut parts, mut current) = (Vec::new(), TokenStream::new());
     for tree in stream.clone() {
         if matches!(&tree, TokenTree::Punct(p) if p.as_char() == separator) {
             if !current.is_empty() {
@@ -1491,7 +1541,14 @@ fn split_kv(tokens: &TokenStream, separator: char) -> Vec<(String, TokenStream)>
 fn last_path_ident(stream: &TokenStream) -> Option<String> {
     parse2::<SynPath>(stream.clone())
         .ok()
-        .and_then(|path| path.segments.last().map(|s| s.ident.to_string()))
+        .and_then(|p| p.segments.last().map(|s| s.ident.to_string()))
+}
+
+fn idents_csv(tokens: &TokenStream) -> Vec<String> {
+    split_top_level(tokens, ',')
+        .into_iter()
+        .filter_map(|t| last_path_ident(&t))
+        .collect()
 }
 
 fn parse_criterion_group(tokens: &TokenStream) -> Option<(String, Vec<String>)> {
@@ -1500,9 +1557,7 @@ fn parse_criterion_group(tokens: &TokenStream) -> Option<(String, Vec<String>)> 
         .into_iter()
         .any(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == '='))
     {
-        let mut iter = split_top_level(tokens, ',')
-            .into_iter()
-            .filter_map(|t| last_path_ident(&t));
+        let mut iter = idents_csv(tokens).into_iter();
         return Some((iter.next()?, iter.collect()));
     }
     let (mut group, mut targets) = (None, Vec::new());
@@ -1510,51 +1565,15 @@ fn parse_criterion_group(tokens: &TokenStream) -> Option<(String, Vec<String>)> 
         if key == "name" {
             group = last_path_ident(&rhs);
         } else if key == "targets" {
-            targets.extend(
-                split_top_level(&rhs, ',')
-                    .into_iter()
-                    .filter_map(|t| last_path_ident(&t)),
-            );
+            targets.extend(idents_csv(&rhs));
         }
     }
     Some((group?, targets))
 }
 
-fn parse_criterion_main(tokens: &TokenStream) -> Vec<String> {
-    split_top_level(tokens, ',')
-        .into_iter()
-        .filter_map(|t| last_path_ident(&t))
-        .collect()
-}
-
-fn parse_metabench_main(
-    tokens: &TokenStream,
-    cfgs: &[CfgPredicate],
-    root_names: &mut Vec<TaggedName>,
-    metabench_ids: &mut Vec<TaggedName>,
-) {
-    for (key, rhs) in split_kv(tokens, ',') {
-        if key == "criterion" {
-            if let Some(name) = last_path_ident(&rhs) {
-                root_names.push((name, cfgs.to_vec()));
-            }
-        } else if key == "benchmarks"
-            && let Some(TokenTree::Group(group)) = rhs.into_iter().next()
-            && group.delimiter() == Delimiter::Bracket
-        {
-            for t in split_top_level(&group.stream(), ',') {
-                if let Some(id) = last_path_ident(&t) {
-                    metabench_ids.push((id, cfgs.to_vec()));
-                }
-            }
-        }
-    }
-}
-
 fn parse_metabench_attr(tokens: &TokenStream, fn_name: &str) -> Option<(String, Vec<String>)> {
-    let bench_id = split_top_level(tokens, ',')
-        .first()
-        .and_then(last_path_ident)?;
+    let parts = split_top_level(tokens, ',');
+    let bench_id = parts.first().and_then(last_path_ident)?;
     let mut targets = vec![fn_name.to_owned()];
     targets.extend(
         split_kv(tokens, ',')
@@ -1565,28 +1584,22 @@ fn parse_metabench_attr(tokens: &TokenStream, fn_name: &str) -> Option<(String, 
 }
 
 fn check_bench_coverage(
-    workspace_root: &Path,
-    cfg: &DspKernelRoutesThreshold,
-    table_rel: &str,
-    routes: &BTreeSet<String>,
-    violations: &mut Vec<Violation>,
+    ctx: &Context<'_>,
+    rel: &str,
+    routes: &StrSet,
+    out: &mut Violations,
 ) -> Result<()> {
-    let bench_root = workspace_root.join(&cfg.bench_dir);
-    let mut benched = BTreeSet::new();
-    for entry in target_roots(&bench_root)? {
-        let mut collector = CoverageCollector::default();
-        let mod_dir = entry.parent().unwrap_or(&bench_root);
-        let ctx = FileCtx {
-            path: &entry,
-            mod_dir,
-            root_dir: &bench_root,
-            is_root: true,
-        };
-        collector.visit_file(ctx, true, &[])?;
-        let roots = collector.resolve_bench_roots();
-        benched.extend(collector.graph.reachable_routes(&roots, None));
+    let root = ctx
+        .workspace_root
+        .join(&ctx.config.thresholds.dsp_kernel_routes.bench_dir);
+    let mut benched = StrSet::new();
+    for entry in target_roots(&root)? {
+        let mut c = CoverageCollector::default();
+        c.visit_root(&entry, entry.parent().unwrap_or(&root), &root, true)?;
+        let roots = c.resolve_bench_roots();
+        benched.extend(c.graph.reachable_routes(&roots, None));
     }
-    emit_missing(routes, &benched, table_rel, "benchmark row", violations);
+    emit_missing(routes, &benched, rel, "benchmark row", out);
     Ok(())
 }
 
@@ -1608,41 +1621,34 @@ mod tests {
         config::{ArchConfig, DspKernelRoutesThreshold},
     };
 
-    const PARITY_ALL: &str = "#[test]\nfn parity() { let _ = (table::ramp::routes(), table::first_quiet::routes(), table::fft_dft::routes()); }";
-    const BENCH_ALL: &str = "fn b() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);";
-    const BENCH_SRC_INC: &str = "include!(\"../src/internal.rs\");\nfn bench_rows() { let _ = dsp::routes::ramp::routes(); }\ncriterion_group!(benches, bench_rows);\ncriterion_main!(benches);";
+    const P_ALL: &str = "#[test]\nfn parity() { let _ = (table::ramp::routes(), table::first_quiet::routes(), table::fft_dft::routes()); }";
+    const B_ALL: &str = "fn b() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);";
+    const B_SRC_INC: &str = "include!(\"../src/internal.rs\");\nfn bench_rows() { let _ = dsp::routes::ramp::routes(); }\ncriterion_group!(benches, bench_rows);\ncriterion_main!(benches);";
     const TABLE_RS: &str = concat!(
         "macro_rules! v { ($($m:tt)*) => { crate::route::routes! { $($m)* ramp(o: &mut [f32]) -> usize { simd: crate::r; entry: crate::r; targets: [Simd, Simd, Simd]; } } }; }\n",
         "macro_rules! d { ($($m:tt)*) => { crate::route::dispatch_routes! { $($m)* first_quiet[P](p: &[P]) -> usize => (p: &[&[f32]]) -> usize { simd: crate::q; entry: crate::q; targets: [Simd, Simd, Simd]; } } }; }\n",
         "mod s { macro_rules! t { ($($m:tt)*) => { crate::route::type_routes! { $($m)* fft_dft { runner: crate::R; kernel: fn(&mut crate::R); entry: crate::R::e; targets: [Platform, Simd, Simd]; } } }; } }\n",
     );
 
-    fn ws(
-        prod: &str,
-        test_body: &str,
-        bench_body: &str,
-        extra: &[(&str, &str)],
-    ) -> Result<TempDir> {
+    fn ws(prod: &str, t: &str, b: &str, extra: &[(&str, &str)]) -> Result<TempDir> {
         let dir = tempdir()?;
         let root = dir.path();
-        fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers=[\"crates/dsp\"]\nresolver=\"2\"\n",
-        )?;
+        let ws_toml = "[workspace]\nmembers=[\"crates/dsp\"]\nresolver=\"2\"\n";
+        fs::write(root.join("Cargo.toml"), ws_toml)?;
         let lib = format!(
-            "pub mod route;\n{prod}\n#[cfg(test)]\nmod tests {{\n    fn allow_fallback() {{ let _ = Level::fallback(); }}\n    {test_body}\n}}\n"
+            "pub mod route;\n{prod}\n#[cfg(test)]\nmod tests {{\n    fn allow_fallback() {{ let _ = Level::fallback(); }}\n    {t}\n}}\n"
         );
-        let bench = format!("{bench_body}\n");
-        let base = [
-            (
-                "Cargo.toml",
-                "[package]\nname=\"dsp\"\nversion=\"0.1.0\"\nedition=\"2024\"\n",
-            ),
+        let bench = format!("{b}\n");
+        let pkg = "[package]\nname=\"dsp\"\nversion=\"0.1.0\"\nedition=\"2024\"\n";
+        for &(rel, body) in [
+            ("Cargo.toml", pkg),
             ("src/route/table.rs", TABLE_RS),
-            ("src/lib.rs", lib.as_str()),
-            ("benches/kernels.rs", bench.as_str()),
-        ];
-        for &(rel, body) in base.iter().chain(extra.iter()) {
+            ("src/lib.rs", &lib),
+            ("benches/kernels.rs", &bench),
+        ]
+        .iter()
+        .chain(extra.iter())
+        {
             let p = root.join("crates/dsp").join(rel);
             if let Some(parent) = p.parent() {
                 fs::create_dir_all(parent)?;
@@ -1652,59 +1658,58 @@ mod tests {
         Ok(dir)
     }
 
-    fn ok_ws(test_body: &str, bench_body: &str) -> Result<TempDir> {
-        ws("pub fn ok() {}", test_body, bench_body, &[])
+    fn ws0(prod: &str, t: &str, b: &str) -> Result<TempDir> {
+        ws(prod, t, b, &[])
+    }
+    fn ok_ws(t: &str, b: &str) -> Result<TempDir> {
+        ws("pub fn ok() {}", t, b, &[])
     }
 
     fn check(root: &Path, crates: &[&str], paths: &[&str]) -> Result<Vec<String>> {
-        let metadata = MetadataCommand::new()
+        let md = MetadataCommand::new()
             .manifest_path(root.join("Cargo.toml"))
             .no_deps()
             .exec()?;
-        let mut config = ArchConfig::default();
-        config.thresholds.dsp_kernel_routes = DspKernelRoutesThreshold {
+        let mut cfg = ArchConfig::default();
+        let pats = "Level::new,Level::fallback,dispatch!,platform::,as platform";
+        cfg.thresholds.dsp_kernel_routes = DspKernelRoutesThreshold {
             enabled: true,
-            crate_src_dir: "crates/dsp/src/".to_owned(),
-            route_dir: "crates/dsp/src/route/".to_owned(),
-            route_table: "crates/dsp/src/route/table.rs".to_owned(),
-            bench_dir: "crates/dsp/benches/".to_owned(),
-            selection_patterns: "Level::new,Level::fallback,dispatch!,platform::,as platform"
-                .split(',')
-                .map(str::to_owned)
-                .collect(),
+            crate_src_dir: "crates/dsp/src/".into(),
+            route_dir: "crates/dsp/src/route/".into(),
+            route_table: "crates/dsp/src/route/table.rs".into(),
+            bench_dir: "crates/dsp/benches/".into(),
+            selection_patterns: pats.split(',').map(Into::into).collect(),
         };
-        let scope = Scope::new(
-            crates.iter().map(|s| (*s).to_owned()).collect(),
-            paths.iter().map(PathBuf::from).collect(),
-        );
-        let ctx = Context::new(&config, &metadata, root, &scope);
-        Ok(DspKernelRoutes
-            .run(&ctx)?
+        let cv = crates.iter().map(|s| (*s).into()).collect();
+        let pv = paths.iter().map(PathBuf::from).collect();
+        let res = DspKernelRoutes.run(&Context::new(&cfg, &md, root, &Scope::new(cv, pv)))?;
+        Ok(res
             .into_iter()
             .map(|v| format!("{} :: {}", v.key, v.message))
             .collect())
     }
 
-    fn rep(dir: &TempDir) -> Result<String> {
-        Ok(check(dir.path(), &[], &[])?.join("\n"))
+    fn rep(d: &TempDir) -> Result<String> {
+        Ok(check(d.path(), &[], &[])?.join("\n"))
     }
-
     fn has(out: &str, needles: &str) {
         for n in needles.split('|') {
             assert!(out.contains(n), "missing `{n}` in:\n{out}");
         }
     }
-
     fn missing_all(out: &str, kind: &str) {
         for r in ["ramp", "first_quiet", "fft_dft"] {
-            assert!(
-                out.contains(&format!("`{r}` has no {kind}")),
-                "missing `{r}` ({kind}) in:\n{out}"
-            );
+            let msg = format!("`{r}` has no {kind}");
+            assert!(out.contains(&msg), "missing `{r}` ({kind}) in:\n{out}");
         }
     }
-
-    fn chk_empty(d: &TempDir) -> Result<()> {
+    fn missing_both(d: &TempDir) -> Result<()> {
+        let r = rep(d)?;
+        missing_all(&r, "parity test");
+        missing_all(&r, "benchmark row");
+        Ok(())
+    }
+    fn ok(d: &TempDir) -> Result<()> {
         let out = check(d.path(), &[], &[])?;
         assert!(out.is_empty(), "{out:?}");
         Ok(())
@@ -1712,38 +1717,25 @@ mod tests {
 
     #[test]
     fn clean_fixture_passes_all_subchecks() -> Result<()> {
-        let d = ok_ws(
-            "fn quiet_rows() { let _ = table::first_quiet::routes(); }\n#[kithara::test]\n#[case::routed(quiet_rows)]\nfn parity(#[case] rows: fn()) { rows(); let _ = (table::ramp::routes(), table::fft_dft::routes()); }",
-            BENCH_ALL,
-        )?;
-        chk_empty(&d)
+        let t = "fn quiet_rows() { let _ = table::first_quiet::routes(); }\n#[kithara::test]\n#[case::routed(quiet_rows)]\nfn parity(#[case] rows: fn()) { rows(); let _ = (table::ramp::routes(), table::fft_dft::routes()); }";
+        ok(&ok_ws(t, B_ALL)?)
     }
 
     #[test]
     fn metabench_and_sibling_includes_satisfy_bench_coverage() -> Result<()> {
         let b = "include!(\"suite.rs\");\nfn prepare_fft() { let _ = dsp::routes::fft_dft::routes(); }\n#[metabench::benchmark(BENCH_FFT, \"fft\", \"case\", gungraun_setup = prepare_fft)]\n#[bench::n256(256)]\nfn run_fft() {}\nmetabench::main!(criterion = criterion_benches, benchmarks = [BENCH_FFT]);";
         let s = "fn criterion_benches(c: &mut Criterion) { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes()); }";
-        chk_empty(&ws(
-            "pub fn ok() {}",
-            PARITY_ALL,
-            b,
-            &[("benches/suite.rs", s)],
-        )?)
+        ok(&ws("pub fn ok() {}", P_ALL, b, &[("benches/suite.rs", s)])?)
     }
 
     #[test]
     fn catches_out_of_table_selection_and_missing_parity_and_bench_and_src_includes() -> Result<()>
     {
-        let d = ws(
-            "pub fn bad() { let _ = Level::new(); }",
-            "#[test]\nfn parity() { let _ = table::ramp::routes(); }",
-            BENCH_SRC_INC,
-            &[],
-        )?;
-        has(
-            &rep(&d)?,
-            "crates/dsp/src/lib.rs:2|first_quiet` has no parity test|fft_dft` has no parity test|first_quiet` has no benchmark row|fft_dft` has no benchmark row|crates/dsp/benches/kernels.rs:1",
-        );
+        let prod = "pub fn bad() { let _ = Level::new(); }";
+        let par = "#[test]\nfn parity() { let _ = table::ramp::routes(); }";
+        let d = ws0(prod, par, B_SRC_INC)?;
+        let n = "crates/dsp/src/lib.rs:2|first_quiet` has no parity test|fft_dft` has no parity test|first_quiet` has no benchmark row|fft_dft` has no benchmark row|crates/dsp/benches/kernels.rs:1";
+        has(&rep(&d)?, n);
         Ok(())
     }
 
@@ -1752,11 +1744,8 @@ mod tests {
         let d = ok_ws("", "")?;
         fs::remove_file(d.path().join("crates/dsp/src/route/table.rs"))?;
         assert!(rep(&d)?.contains("missing DSP route table"));
-        assert!(
-            check(d.path(), &["dsp"], &[])?
-                .join("\n")
-                .contains("missing DSP route table")
-        );
+        let out = check(d.path(), &["dsp"], &[])?.join("\n");
+        assert!(out.contains("missing DSP route table"));
         assert!(check(d.path(), &["other"], &[])?.is_empty());
         Ok(())
     }
@@ -1764,22 +1753,19 @@ mod tests {
     #[test]
     fn benches_only_scope_catches_src_includes_and_missing_benches_even_without_table() -> Result<()>
     {
-        let d = ok_ws(
-            "#[test]\nfn only_ramp() { let _ = table::ramp::routes(); }",
-            BENCH_SRC_INC,
-        )?;
-        let scope_b = |dir: &TempDir| {
-            Ok::<_, anyhow::Error>(check(dir.path(), &[], &["crates/dsp/benches"])?.join("\n"))
-        };
-        let with_tbl = scope_b(&d)?;
+        let t = "#[test]\nfn only_ramp() { let _ = table::ramp::routes(); }";
+        let d = ok_ws(t, B_SRC_INC)?;
+        let p = "crates/dsp/benches";
+        let w = check(d.path(), &[], &[p])?.join("\n");
         has(
-            &with_tbl,
+            &w,
             "crates/dsp/benches/kernels.rs:1|first_quiet` has no benchmark row",
         );
-        assert!(!with_tbl.contains("has no parity test"), "{with_tbl}");
+        assert!(!w.contains("has no parity test"), "{w}");
         fs::remove_file(d.path().join("crates/dsp/src/route/table.rs"))?;
+        let w2 = check(d.path(), &[], &[p])?.join("\n");
         has(
-            &scope_b(&d)?,
+            &w2,
             "crates/dsp/benches/kernels.rs:1|missing DSP route table",
         );
         Ok(())
@@ -1787,13 +1773,8 @@ mod tests {
 
     #[test]
     fn cfg_not_test_and_any_test_production_selection_are_flagged() -> Result<()> {
-        let d = ws(
-            "#[cfg(not(test))]\nfn kernel() { let _ = Level::new(); }\n#[cfg(any(test, feature = \"routes\"))]\nfn gated() { let _ = Level::fallback(); }",
-            PARITY_ALL,
-            BENCH_ALL,
-            &[],
-        )?;
-        let r = rep(&d)?;
+        let p = "#[cfg(not(test))]\nfn kernel() { let _ = Level::new(); }\n#[cfg(any(test, feature = \"routes\"))]\nfn gated() { let _ = Level::fallback(); }";
+        let r = rep(&ws0(p, P_ALL, B_ALL)?)?;
         has(&r, "crates/dsp/src/lib.rs:3|crates/dsp/src/lib.rs:5");
         assert!(!r.contains("allow_fallback"), "{r}");
         Ok(())
@@ -1801,117 +1782,175 @@ mod tests {
 
     #[test]
     fn string_literals_and_uncalled_helpers_do_not_satisfy_coverage() -> Result<()> {
-        let d = ok_ws(
-            "fn dead_helper() { let _ = table::first_quiet::routes(); }\n#[test]\nfn fake_parity() {\n    fn nested_dead() { let _ = table::fft_dft::routes(); }\n    let _ = (\"table::ramp::routes()\", \"table::first_quiet::routes()\", \"table::fft_dft::routes()\");\n}",
-            "fn dead_bench() { let _ = dsp::routes::ramp::routes(); }\nfn unlinked_group() { let _ = dsp::routes::first_quiet::routes(); }\ncriterion_group!(orphan, unlinked_group);\nfn registered() { fn nested_dead() { let _ = dsp::routes::fft_dft::routes(); } let _ = \"dsp::routes::ramp::routes()\"; }\ncriterion_group!(benches, registered);\ncriterion_main!(benches);",
-        )?;
-        let r = rep(&d)?;
-        missing_all(&r, "parity test");
-        missing_all(&r, "benchmark row");
-        Ok(())
+        let t = "fn dead_helper() { let _ = table::first_quiet::routes(); }\n#[test]\nfn fake_parity() {\n    fn nested_dead() { let _ = table::fft_dft::routes(); }\n    let _ = (\"table::ramp::routes()\", \"table::first_quiet::routes()\", \"table::fft_dft::routes()\");\n}";
+        let b = "fn dead_bench() { let _ = dsp::routes::ramp::routes(); }\nfn unlinked_group() { let _ = dsp::routes::first_quiet::routes(); }\ncriterion_group!(orphan, unlinked_group);\nfn registered() { fn nested_dead() { let _ = dsp::routes::fft_dft::routes(); } let _ = \"dsp::routes::ramp::routes()\"; }\ncriterion_group!(benches, registered);\ncriterion_main!(benches);";
+        missing_both(&ok_ws(t, b)?)
     }
 
     #[test]
     fn multiline_src_includes_and_path_attrs_are_caught() -> Result<()> {
-        let d = ok_ws(
-            PARITY_ALL,
-            "include!(concat!(\n    env!(\"CARGO_MANIFEST_DIR\"),\n    \"/src/backend/portable.rs\"\n));\n#[path =\n    \"../src/internal.rs\"]\nmod internal;\n#[cfg_attr(\n    all(),\n    path = \"../src/other.rs\"\n)]\nmod other;\nfn b() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);",
-        )?;
-        has(
-            &rep(&d)?,
-            "crates/dsp/benches/kernels.rs:1|crates/dsp/benches/kernels.rs:5|crates/dsp/benches/kernels.rs:10",
-        );
+        let b = "include!(concat!(\n    env!(\"CARGO_MANIFEST_DIR\"),\n    \"/src/backend/portable.rs\"\n));\n#[path =\n    \"../src/internal.rs\"]\nmod internal;\n#[cfg_attr(\n    all(),\n    path = \"../src/other.rs\"\n)]\nmod other;\nfn b() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);";
+        let n = "crates/dsp/benches/kernels.rs:1|crates/dsp/benches/kernels.rs:5|crates/dsp/benches/kernels.rs:10";
+        has(&rep(&ok_ws(P_ALL, b)?)?, n);
         Ok(())
     }
 
     #[test]
     fn disabled_test_cfgs_do_not_satisfy_parity_coverage() -> Result<()> {
-        let disabled = format!("#![cfg(not(test))]\n{PARITY_ALL}\n");
+        let dis = format!("#![cfg(not(test))]\n{P_ALL}\n");
         let dead = "#[cfg(not(test))] #[test] fn f1() { let _ = table::ramp::routes(); }\n#[cfg(all(feature = \"routes\", not(test)))] #[test] fn f2() { let _ = table::ramp::routes(); }\n#[cfg(not(any(test, feature = \"routes\")))] #[test] fn f3() { let _ = table::first_quiet::routes(); }\n#[cfg(any())] #[test] fn f4() { let _ = table::first_quiet::routes(); }\n#[cfg(false)] #[test] fn f5() { let _ = table::first_quiet::routes(); }\n#[cfg_attr(test, cfg(not(test)))] #[test] fn f6() { let _ = table::fft_dft::routes(); }\n#[cfg(feature = \"a\")] mod c { #[cfg(not(feature = \"a\"))] #[test] fn f7() { let _ = table::fft_dft::routes(); } }\n#[cfg(not(test))] mod m { #[test] fn f8() { let _ = table::ramp::routes(); } }\n#[test] fn inner() { #[cfg(not(test))] { let _ = table::fft_dft::routes(); } }\n";
-        let d = ws(
-            "#[cfg(not(test))]\n#[test]\nfn top() { let _ = table::ramp::routes(); }",
-            dead,
-            BENCH_ALL,
-            &[("tests/disabled.rs", &disabled)],
-        )?;
+        let top = "#[cfg(not(test))]\n#[test]\nfn top() { let _ = table::ramp::routes(); }";
+        let d = ws(top, dead, B_ALL, &[("tests/disabled.rs", &dis)])?;
         missing_all(&rep(&d)?, "parity test");
-
-        let live = ok_ws(
-            "#[cfg(any(not(test), feature = \"routes\"))] #[test] fn p1() { let _ = table::ramp::routes(); }\n#[cfg(all(test, feature = \"routes\"))] #[test] fn p2() { let _ = table::first_quiet::routes(); }\n#[cfg(not(all(not(test), feature = \"routes\")))] #[test] fn p3() { let _ = table::fft_dft::routes(); }",
-            BENCH_ALL,
-        )?;
-        chk_empty(&live)
+        let live = "#[cfg(any(not(test), feature = \"routes\"))] #[test] fn p1() { let _ = table::ramp::routes(); }\n#[cfg(all(test, feature = \"routes\"))] #[test] fn p2() { let _ = table::first_quiet::routes(); }\n#[cfg(not(all(not(test), feature = \"routes\")))] #[test] fn p3() { let _ = table::fft_dft::routes(); }";
+        ok(&ok_ws(live, B_ALL)?)
     }
 
     #[test]
     fn disabled_external_mods_and_includes_do_not_satisfy_coverage() -> Result<()> {
-        let (p, b) = (PARITY_ALL, BENCH_ALL);
-        let d = ws(
-            "#[cfg(any())] mod dead_mod;\n#[cfg(any())] include!(\"dead_inc.rs\");",
-            "",
-            "#[cfg(any())] mod dead_bench;\n#[cfg(any())] include!(\"sub/dead_suite.rs\");\nfn empty() {}\ncriterion_group!(benches, empty);\ncriterion_main!(benches);",
-            &[
-                ("src/dead_mod.rs", p),
-                ("src/dead_inc.rs", p),
-                ("src/orphan_tests.rs", p),
-                ("benches/kernels/dead_bench.rs", b),
-                ("benches/sub/dead_suite.rs", b),
-                ("benches/sub/orphan_bench.rs", b),
-            ],
-        )?;
-        let r = rep(&d)?;
-        missing_all(&r, "parity test");
-        missing_all(&r, "benchmark row");
-
+        let dx = [
+            ("src/dead_mod.rs", P_ALL),
+            ("src/dead_inc.rs", P_ALL),
+            ("src/orphan_tests.rs", P_ALL),
+            ("benches/kernels/dead_bench.rs", B_ALL),
+            ("benches/sub/dead_suite.rs", B_ALL),
+            ("benches/sub/orphan_bench.rs", B_ALL),
+        ];
+        let dp = "#[cfg(any())] mod dead_mod;\n#[cfg(any())] include!(\"dead_inc.rs\");";
+        let db = "#[cfg(any())] mod dead_bench;\n#[cfg(any())] include!(\"sub/dead_suite.rs\");\nfn empty() {}\ncriterion_group!(benches, empty);\ncriterion_main!(benches);";
+        missing_both(&ws(dp, "", db, &dx)?)?;
         let lm = "pub fn b_mod() { let _ = dsp::routes::ramp::routes(); }";
         let ls = "fn b() { live_mod::b_mod(); let _ = (dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(benches, b);";
-        chk_empty(&ws(
+        let lx = [
+            ("src/live_tests.rs", P_ALL),
+            ("benches/kernels/live_mod.rs", lm),
+            ("benches/sub/live_suite.rs", ls),
+        ];
+        let lb = "mod live_mod;\ninclude!(\"sub/live_suite.rs\");\ncriterion_main!(benches);";
+        ok(&ws(
             "pub fn ok() {}\n#[cfg(test)] mod live_tests;",
             "",
-            "mod live_mod;\ninclude!(\"sub/live_suite.rs\");\ncriterion_main!(benches);",
-            &[
-                ("src/live_tests.rs", p),
-                ("benches/kernels/live_mod.rs", lm),
-                ("benches/sub/live_suite.rs", ls),
-            ],
+            lb,
+            &lx,
         )?)
     }
 
     #[test]
     fn mutually_exclusive_cfg_call_paths_do_not_satisfy_coverage() -> Result<()> {
-        let prod = "#[cfg(target_os = \"windows\")] mod win_mod;\n#[cfg(target_os = \"linux\")] #[cfg(test)] fn lin_fn() { let _ = table::ramp::routes(); }";
-        let tests = "#[cfg(target_os = \"windows\")] fn win_only() { let _ = table::ramp::routes(); }\n#[cfg(target_os = \"linux\")] #[test] fn t_os() { win_only(); }\n#[cfg(windows)] fn win_fam() { let _ = table::first_quiet::routes(); }\nfn mid() { win_fam(); }\n#[cfg(unix)] #[test] fn t_fam() { mid(); }\nfn no_feat() { #[cfg(not(feature = \"a\"))] { let _ = table::fft_dft::routes(); } }\n#[cfg(feature = \"a\")] #[test] fn t_feat() { no_feat(); }\n";
-        let bench = "#[cfg(target_os = \"windows\")] fn b_win() { let _ = dsp::routes::ramp::routes(); }\n#[cfg(target_os = \"linux\")] fn b_lin() { b_win(); }\ncriterion_group!(g_lin, b_lin);\ncriterion_main!(g_lin);\n#[cfg(target_os = \"windows\")] include!(\"sub/win_group.rs\");\n#[cfg(target_os = \"linux\")] criterion_main!(g_win);\n";
+        let p = "#[cfg(target_os = \"windows\")] mod win_mod;\n#[cfg(target_os = \"linux\")] #[cfg(test)] fn lin_fn() { let _ = table::ramp::routes(); }";
+        let t = "#[cfg(target_os = \"windows\")] fn win_only() { let _ = table::ramp::routes(); }\n#[cfg(target_os = \"linux\")] #[test] fn t_os() { win_only(); }\n#[cfg(windows)] fn win_fam() { let _ = table::first_quiet::routes(); }\nfn mid() { win_fam(); }\n#[cfg(unix)] #[test] fn t_fam() { mid(); }\nfn no_feat() { #[cfg(not(feature = \"a\"))] { let _ = table::fft_dft::routes(); } }\n#[cfg(feature = \"a\")] #[test] fn t_feat() { no_feat(); }\n";
+        let b = "#[cfg(target_os = \"windows\")] fn b_win() { let _ = dsp::routes::ramp::routes(); }\n#[cfg(target_os = \"linux\")] fn b_lin() { b_win(); }\ncriterion_group!(g_lin, b_lin);\ncriterion_main!(g_lin);\n#[cfg(target_os = \"windows\")] include!(\"sub/win_group.rs\");\n#[cfg(target_os = \"linux\")] criterion_main!(g_win);\n";
         let wg = "fn b_wg() { let _ = (dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(g_win, b_wg);";
-        let d = ws(
-            prod,
-            tests,
-            bench,
-            &[
-                ("src/win_mod.rs", "#[test] fn t_ext() { crate::lin_fn(); }"),
-                ("benches/sub/win_group.rs", wg),
-            ],
-        )?;
-        let r = rep(&d)?;
-        missing_all(&r, "parity test");
-        missing_all(&r, "benchmark row");
-        Ok(())
+        let mx = [
+            ("src/win_mod.rs", "#[test] fn t_ext() { crate::lin_fn(); }"),
+            ("benches/sub/win_group.rs", wg),
+        ];
+        missing_both(&ws(p, t, b, &mx)?)
     }
 
     #[test]
     fn many_atom_impossible_cfg_fails_closed_for_parity_and_benches() -> Result<()> {
-        let features: String = (1..=12).map(|i| format!("feature = \"f{i}\", ")).collect();
-        let bad = format!("#[cfg(all({features}unix, not(unix)))]");
-        let r = rep(&ok_ws(
-            &format!("{bad}\n{PARITY_ALL}"),
-            &format!("{bad}\n{BENCH_ALL}\n#[cfg(any())] fn b() {{}}"),
-        )?)?;
-        missing_all(&r, "parity test");
-        missing_all(&r, "benchmark row");
-        let good = format!("#[cfg(all({features}feature = \"routes\"))]");
-        chk_empty(&ok_ws(
-            &format!("{good}\n{PARITY_ALL}"),
-            &format!("{good}\n{BENCH_ALL}"),
-        )?)
+        let fs: String = (1..=12).map(|i| format!("feature = \"f{i}\", ")).collect();
+        let bad = format!("#[cfg(all({fs}unix, not(unix)))]");
+        let (bp, bb) = (
+            format!("{bad}\n{P_ALL}"),
+            format!("{bad}\n{B_ALL}\n#[cfg(any())] fn b() {{}}"),
+        );
+        missing_both(&ok_ws(&bp, &bb)?)?;
+        let good = format!("#[cfg(all({fs}feature = \"routes\"))]");
+        let (gp, gb) = (format!("{good}\n{P_ALL}"), format!("{good}\n{B_ALL}"));
+        ok(&ok_ws(&gp, &gb)?)
+    }
+
+    #[test]
+    fn cfg_attr_path_mods_respect_conditions_and_override_defaults() -> Result<()> {
+        let pm =
+            "#[test] fn p1() { let _ = (table::ramp::routes(), table::first_quiet::routes()); }";
+        let ps = "#[test]\nfn p2() { let _ = table::fft_dft::routes(); }";
+        let bs = "fn b() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(benches, b);";
+        let gx = [
+            ("src/actual.rs", pm),
+            ("src/dummy.rs", ""),
+            ("src/inline_dir/sub.rs", ps),
+            ("benches/sub/live.rs", bs),
+        ];
+        let gp = "#[cfg(test)] #[cfg_attr(test, path = \"actual.rs\")] mod dummy;\n#[cfg_attr(test, path = \"inline_dir\")] mod m { #[cfg(test)] mod sub; }";
+        let gb = "#[cfg_attr(all(), path = \"sub/live.rs\")] mod bench_dummy;\ncriterion_main!(benches);";
+        ok(&ws(gp, "", gb, &gx)?)?;
+        let conditional_helper = "#[cfg(not(feature = \"a\"))] fn f() { let _ = table::ramp::routes(); }\n#[test] fn p() { f(); }";
+        let bx = [
+            ("src/dummy.rs", P_ALL),
+            ("src/empty.rs", ""),
+            ("src/empty_mod.rs", ""),
+            ("src/dead.rs", P_ALL),
+            ("src/fallback.rs", ""),
+            ("src/a.rs", conditional_helper),
+        ];
+        let bp = "#[cfg(test)] #[cfg_attr(test, path = \"empty.rs\")] mod dummy;\n#[cfg_attr(any(), path = \"dead.rs\")] mod empty_mod;\n#[cfg(test)] #[cfg_attr(feature = \"a\", path = \"a.rs\")] mod fallback;";
+        let bb = "fn b() {}\ncriterion_group!(benches, b);\ncriterion_main!(benches);";
+        missing_all(&rep(&ws(bp, "", bb, &bx)?)?, "parity test");
+        Ok(())
+    }
+
+    #[test]
+    fn function_body_includes_respect_cfgs_and_satisfy_coverage() -> Result<()> {
+        let st = "let _ = table::first_quiet::routes();\nfn inner() { let _ = table::fft_dft::routes(); }\ninner();";
+        let bb = "let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes());";
+        let gx = [
+            ("src/expr.rs", "table::ramp::routes()"),
+            ("src/stmts.rs", st),
+            ("benches/sub/b_body.rs", bb),
+        ];
+        let gt = "#[test]\nfn p() { let _ = include!(\"expr.rs\"); include!(\"stmts.rs\"); }";
+        let gb = "fn b() { include!(\"sub/b_body.rs\"); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);";
+        ok(&ws("pub fn ok() {}", gt, gb, &gx)?)?;
+        let br = "let _ = dsp::routes::ramp::routes();";
+        let cyc = "include!(\"cyc.rs\");";
+        let bx = [
+            ("src/expr.rs", "table::ramp::routes()"),
+            ("src/cyc.rs", cyc),
+            ("benches/sub/b_body.rs", br),
+        ];
+        let bt = "#[test]\nfn p() { #[cfg(not(test))] { let _ = include!(\"expr.rs\"); } #[cfg(test)] { include!(\"cyc.rs\"); } }";
+        let b2 = "#[cfg(target_os = \"linux\")] fn b() { #[cfg(target_os = \"windows\")] { include!(\"sub/b_body.rs\"); } }\ncriterion_group!(benches, b);\ncriterion_main!(benches);";
+        missing_both(&ws("pub fn ok() {}", bt, b2, &bx)?)
+    }
+
+    #[test]
+    fn target_aliases_and_os_family_implications_are_enforced() -> Result<()> {
+        let bt = "#[cfg(all(unix, not(target_family = \"unix\")))] #[test] fn t1() { let _ = table::ramp::routes(); }\n#[cfg(all(target_os = \"linux\", not(unix)))] #[test] fn t2() { let _ = table::first_quiet::routes(); }\n#[cfg(all(not(unix), target_os = \"macos\"))] #[test] fn t3() { let _ = table::fft_dft::routes(); }\n#[cfg(all(windows, not(target_family = \"windows\")))] #[test] fn t4() { let _ = table::ramp::routes(); }\n#[cfg(all(target_os = \"windows\", not(windows)))] #[test] fn t5() { let _ = table::first_quiet::routes(); }\n#[cfg(target_os = \"linux\")] fn lin() { let _ = table::fft_dft::routes(); }\n#[cfg(not(unix))] #[test] fn t6() { lin(); }\n";
+        let bb = "#[cfg(all(unix, not(target_family = \"unix\")))] fn b1() { let _ = dsp::routes::ramp::routes(); }\n#[cfg(all(target_os = \"linux\", not(unix)))] fn b2() { let _ = dsp::routes::first_quiet::routes(); }\n#[cfg(all(windows, not(windows)))] fn b3() { let _ = dsp::routes::fft_dft::routes(); }\n#[cfg(target_os = \"windows\")] fn w() { let _ = dsp::routes::ramp::routes(); }\n#[cfg(not(windows))] fn b4() { w(); }\ncriterion_group!(benches, b1, b2, b3, b4);\ncriterion_main!(benches);";
+        missing_both(&ok_ws(bt, bb)?)?;
+        let ot = "#[cfg(all(target_os = \"linux\", unix))] #[test] fn p1() { let _ = (table::ramp::routes(), table::first_quiet::routes()); }\n#[cfg(all(not(unix), target_os = \"windows\"))] #[test] fn p2() { let _ = table::fft_dft::routes(); }";
+        let ob = "#[cfg(all(target_os = \"linux\", unix))] fn b1() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes()); }\n#[cfg(all(not(unix), target_os = \"windows\"))] fn b2() { let _ = dsp::routes::fft_dft::routes(); }\ncriterion_group!(benches, b1, b2);\ncriterion_main!(benches);";
+        ok(&ok_ws(ot, ob)?)
+    }
+
+    #[test]
+    fn deep_cfg_diamonds_and_cycles_do_not_drop_coverage() -> Result<()> {
+        let mk = |call: &str, last: &str, root: &str, attr: &str| {
+            let mut s = String::new();
+            for i in 0..12 {
+                s.push_str(&format!("fn h{i}() {{ a{i}(); b{i}(); }}\n#[cfg(feature = \"d{i}\")] fn a{i}() {{ h{}(); }}\n#[cfg(not(feature = \"d{i}\"))] fn b{i}() {{ h{}(); }}\n", i + 1, i + 1));
+            }
+            format!(
+                "{s}{last} fn h12() {{ let _ = {call}; }}\n{root} {attr} fn entry() {{ h0(); }}"
+            )
+        };
+        let ct = "fn c1() { c2(); let _ = table::first_quiet::routes(); }\nfn c2() { c1(); let _ = table::fft_dft::routes(); }\n#[test] fn pt() { c1(); }";
+        let cb = "fn bc1() { bc2(); let _ = dsp::routes::first_quiet::routes(); }\nfn bc2() { bc1(); let _ = dsp::routes::fft_dft::routes(); }\ncriterion_group!(benches, entry, bc1);\ncriterion_main!(benches);";
+        let (r, br) = ("table::ramp::routes()", "dsp::routes::ramp::routes()");
+        let lt = format!("{}\n{ct}", mk(r, "", "", "#[test]"));
+        let lb = format!("{}\n{cb}", mk(br, "", "", ""));
+        ok(&ok_ws(&lt, &lb)?)?;
+        let c0 = "#[cfg(not(feature = \"d12\"))]";
+        let c1 = "#[cfg(feature = \"d12\")]";
+        let dt = format!("{}\n{ct}", mk(r, c0, c1, "#[test]"));
+        let db = format!("{}\n{cb}", mk(br, c0, c1, ""));
+        has(
+            &rep(&ok_ws(&dt, &db)?)?,
+            "ramp` has no parity test|ramp` has no benchmark row",
+        );
+        Ok(())
     }
 }
