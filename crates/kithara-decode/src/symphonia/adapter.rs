@@ -90,6 +90,7 @@ impl<R: Seek> ReadSeekAdapter<R> {
         Arc::clone(&self.byte_pos)
     }
 
+    #[cfg(feature = "symphonia")]
     pub(crate) fn resolve_byte_len(&mut self) {
         if self.byte_len.load(Ordering::Acquire) == 0
             && let Some(len) = Self::probe_byte_len(&mut self.inner)
