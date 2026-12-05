@@ -35,6 +35,52 @@ fn prepare_runtime_test(root: &Path, package: &str) {
     );
 }
 
+fn architecture_output_dir(root: &Path) -> PathBuf {
+    let dir = single_subdir(&root.join("target/architecture"));
+    let name = dir
+        .file_name()
+        .expect("dir name")
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        name.starts_with("unversioned-"),
+        "expected unversioned source identity dir, got {name}"
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(dir.join("manifest.json")).expect("read architecture manifest"),
+    )
+    .expect("parse architecture manifest JSON");
+    assert_eq!(manifest["revision"], name);
+    assert_eq!(manifest["source_identity"]["provenance"], "unversioned");
+    assert_eq!(manifest["source_identity"]["directory"], name);
+    dir
+}
+
+fn single_subdir(base: &Path) -> PathBuf {
+    let entries: Vec<PathBuf> = fs::read_dir(base)
+        .expect("read artifact base directory")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "expected a single source-identity dir under {}, got {entries:?}",
+        base.display()
+    );
+    entries.into_iter().next().expect("single dir")
+}
+
+#[cfg(unix)]
+fn similarity_command() -> CoreCommand {
+    let command = CoreCommand::augment_subcommands(clap::Command::new("xtask"));
+    let matches = command
+        .try_get_matches_from(["xtask", "similarity"])
+        .expect("parse similarity command");
+    CoreCommand::from_arg_matches(&matches).expect("build similarity command")
+}
+
 fn copy_tree(source: &Path, target: &Path) {
     fs::create_dir_all(target).expect("create fixture directory");
     for entry in fs::read_dir(source).expect("read fixture directory") {
@@ -167,9 +213,7 @@ fn workspace_lod_zero_shows_every_crate_without_internal_nodes() {
 
     kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("workspace LOD 0 run");
 
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let document = fs::read_to_string(&output).expect("architecture document");
     let crate_document = fs::read_to_string(
         output
@@ -223,9 +267,7 @@ fn focused_crate_hides_workspace_dependencies_and_incoming_neighbors() {
 
     kithara_devtools::run(&crate_lod_command("flow", "1"), &ctx).expect("crate LOD 1 run");
 
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let document = fs::read_to_string(&output).expect("architecture document");
     let projection: serde_json::Value = serde_json::from_slice(
         &fs::read(output.with_file_name("projection.json")).expect("projection"),
@@ -264,9 +306,7 @@ fn workspace_filters_remove_crates_modules_edges_and_report_findings() {
 
     kithara_devtools::run(&filtered_workspace_command(), &ctx).expect("filtered workspace run");
 
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let document = fs::read_to_string(&output).expect("architecture document");
     let manifest: serde_json::Value = serde_json::from_slice(
         &fs::read(output.with_file_name("manifest.json")).expect("manifest"),
@@ -391,9 +431,6 @@ fn automatic_lod_follows_workspace_crate_and_module_scope() {
     copy_tree(&fixture, temp.path());
     let manifest_path = temp.path().join("Cargo.toml");
     let ctx = Ctx::load_from_manifest(&manifest_path).expect("load fixture context");
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/manifest.json");
 
     for (scope, expected) in [
         (&[][..], 0),
@@ -401,6 +438,7 @@ fn automatic_lod_follows_workspace_crate_and_module_scope() {
         (&["--crate", "flow", "--module", "runtime"][..], 2),
     ] {
         kithara_devtools::run(&auto_lod_command(scope), &ctx).expect("automatic LOD run");
+        let output = architecture_output_dir(temp.path()).join("manifest.json");
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(&output).expect("manifest")).expect("manifest JSON");
         assert_eq!(manifest["lod"], expected);
@@ -417,9 +455,7 @@ fn crate_lod_one_contracts_modules_into_subsystems() {
 
     kithara_devtools::run(&crate_lod_command("flow", "1"), &ctx).expect("crate LOD 1 run");
 
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let projection: serde_json::Value = serde_json::from_slice(
         &fs::read(output.with_file_name("projection.json")).expect("projection"),
     )
@@ -469,25 +505,15 @@ fn workspace_metrics_are_explainable_and_machine_readable() {
 
     kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("workspace metrics run");
 
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/metrics.json");
+    let output = architecture_output_dir(temp.path()).join("metrics.json");
     let metrics: serde_json::Value =
         serde_json::from_slice(&fs::read(output).expect("metrics")).expect("metrics JSON");
     let contours: serde_json::Value = serde_json::from_slice(
-        &fs::read(
-            temp.path()
-                .join("target/architecture/working-tree/contours.json"),
-        )
-        .expect("contours"),
+        &fs::read(architecture_output_dir(temp.path()).join("contours.json")).expect("contours"),
     )
     .expect("contours JSON");
     let manifest: serde_json::Value = serde_json::from_slice(
-        &fs::read(
-            temp.path()
-                .join("target/architecture/working-tree/manifest.json"),
-        )
-        .expect("manifest"),
+        &fs::read(architecture_output_dir(temp.path()).join("manifest.json")).expect("manifest"),
     )
     .expect("manifest JSON");
 
@@ -527,13 +553,13 @@ fn workspace_metrics_are_explainable_and_machine_readable() {
     assert_eq!(manifest["partition"]["state"], "hierarchical");
     assert_eq!(manifest["files"]["workspace_mermaid"], "workspace.mmd");
     assert!(
-        temp.path()
-            .join("target/architecture/working-tree/workspace.mmd")
+        architecture_output_dir(temp.path())
+            .join("workspace.mmd")
             .is_file()
     );
     assert!(
-        temp.path()
-            .join("target/architecture/working-tree/crates/flow.mmd")
+        architecture_output_dir(temp.path())
+            .join("crates/flow.mmd")
             .is_file()
     );
     let pages = manifest["partition"]["pages"]
@@ -554,9 +580,7 @@ fn crate_lod_two_groups_methods_into_architectural_abstractions() {
 
     kithara_devtools::run(&crate_lod_command("flow", "2"), &ctx).expect("crate LOD 2 run");
 
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let document = fs::read_to_string(&output).expect("architecture document");
     let manifest: serde_json::Value = serde_json::from_slice(
         &fs::read(output.with_file_name("manifest.json")).expect("manifest"),
@@ -621,9 +645,7 @@ fn crate_lod_three_reveals_constructor_and_boundary_methods() {
 
     kithara_devtools::run(&crate_lod_command("flow", "3"), &ctx).expect("crate LOD 3 run");
 
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let document = fs::read_to_string(&output).expect("architecture document");
 
     assert!(document.contains("subgraph "));
@@ -643,11 +665,9 @@ fn crate_lod_one_and_four_bound_the_detail_range() {
     copy_tree(&fixture, temp.path());
     let manifest = temp.path().join("Cargo.toml");
     let ctx = Ctx::load_from_manifest(&manifest).expect("load fixture context");
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
 
     kithara_devtools::run(&crate_lod_command("flow", "1"), &ctx).expect("crate LOD 1 run");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let modules = fs::read_to_string(&output).expect("module architecture document");
     assert!(modules.contains("[\"runtime\"]"));
     assert!(!modules.contains("[\"Primary\"]"));
@@ -698,9 +718,7 @@ fn portable_workspace_produces_stable_mermaid_artifacts() {
     let ctx = Ctx::load_from_manifest(&manifest).expect("load fixture context");
 
     kithara_devtools::run(&viz_command("off"), &ctx).expect("first viz run");
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let first = fs::read_to_string(&output).expect("architecture document");
     assert!(first.contains("flowchart LR"));
     assert!(first.contains("flow"));
@@ -722,19 +740,13 @@ fn portable_workspace_produces_stable_mermaid_artifacts() {
     assert_eq!(first, second);
     assert_eq!(
         first_metrics,
-        fs::read(
-            temp.path()
-                .join("target/architecture/working-tree/metrics.json")
-        )
-        .expect("second metrics")
+        fs::read(architecture_output_dir(temp.path()).join("metrics.json"))
+            .expect("second metrics")
     );
     assert_eq!(
         first_contours,
-        fs::read(
-            temp.path()
-                .join("target/architecture/working-tree/contours.json")
-        )
-        .expect("second contours")
+        fs::read(architecture_output_dir(temp.path()).join("contours.json"))
+            .expect("second contours")
     );
 }
 
@@ -748,9 +760,7 @@ fn configured_runtime_scenario_enriches_the_same_graph() {
     let ctx = Ctx::load_from_manifest(&manifest).expect("load fixture context");
 
     kithara_devtools::run(&viz_command("off"), &ctx).expect("static viz run");
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let static_metrics: serde_json::Value = serde_json::from_slice(
         &fs::read(output.with_file_name("metrics.json")).expect("static metrics"),
     )
@@ -832,9 +842,7 @@ path = "missing.jsonl"
             .to_string()
             .contains("explicitly requested architecture evidence degraded")
     );
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/manifest.json");
+    let output = architecture_output_dir(temp.path()).join("manifest.json");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output).expect("preserved manifest"))
             .expect("manifest JSON");
@@ -879,9 +887,7 @@ timeout_secs = 30
     kithara_devtools::run(&workspace_lod_command_with_runtime("3", "auto"), &ctx)
         .expect("runtime evidence from excluded harness");
 
-    let output = temp
-        .path()
-        .join("target/architecture/working-tree/architecture.md");
+    let output = architecture_output_dir(temp.path()).join("architecture.md");
     let document = fs::read_to_string(&output).expect("architecture document");
     let graph: serde_json::Value =
         serde_json::from_slice(&fs::read(output.with_file_name("graph.json")).expect("graph"))
@@ -907,4 +913,131 @@ timeout_secs = 30
             .iter()
             .all(|node| node["id"]["package"] != "harness")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn cross_tool_parity_resolves_identical_source_identity_across_git_and_unversioned() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path();
+    let fixture = package_root().join("tests/fixtures/architecture-workspace");
+    copy_tree(&fixture, root);
+    fs::write(root.join(".gitignore"), "/target/\n").expect("write gitignore");
+    fs::create_dir_all(root.join(".config")).expect("create .config");
+    fs::write(
+        root.join(".config/xtask.toml"),
+        "[project]\nname = \"portable-flow\"\n\n[tools.similarity-rs]\nprogram = \"true\"\n",
+    )
+    .expect("write xtask.toml");
+    fs::write(
+        root.join(".config/similarity.toml"),
+        "[gate]\nmin_behavior = 0.9\n",
+    )
+    .expect("write similarity.toml");
+    let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load fixture context");
+
+    kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("unversioned viz");
+    kithara_devtools::run(&similarity_command(), &ctx).expect("unversioned similarity");
+    let unv_viz_dir = single_subdir(&root.join("target/architecture"));
+    let unv_sim_dir = single_subdir(&root.join("target/similarity"));
+    assert_eq!(unv_viz_dir.file_name(), unv_sim_dir.file_name());
+    let unv_viz_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(unv_viz_dir.join("manifest.json")).expect("viz json"))
+            .expect("viz json");
+    let unv_sim_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(unv_sim_dir.join("manifest.json")).expect("sim json"))
+            .expect("sim json");
+    assert_eq!(
+        unv_viz_manifest["source_identity"],
+        unv_sim_manifest["source_identity"]
+    );
+    assert_eq!(
+        unv_viz_manifest["source_identity"]["provenance"],
+        "unversioned"
+    );
+
+    // Clean target before initializing Git so each Git phase creates one clear dir.
+    fs::remove_dir_all(root.join("target")).expect("clean target");
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile", "--quiet", "--manifest-path"])
+            .arg(root.join("Cargo.toml"))
+            .status()
+            .expect("generate fixture lockfile")
+            .success()
+    );
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.email", "test@example.com"],
+        vec!["config", "user.name", "Tester"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "initial"],
+    ] {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(&args)
+            .status()
+            .expect("git init fixture");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("clean viz");
+    kithara_devtools::run(&similarity_command(), &ctx).expect("clean similarity");
+    let clean_viz_dir = single_subdir(&root.join("target/architecture"));
+    let clean_sim_dir = single_subdir(&root.join("target/similarity"));
+    assert_eq!(clean_viz_dir.file_name(), clean_sim_dir.file_name());
+    let clean_viz_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(clean_viz_dir.join("manifest.json")).expect("viz json"))
+            .expect("viz json");
+    let clean_sim_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(clean_sim_dir.join("manifest.json")).expect("sim json"))
+            .expect("sim json");
+    assert_eq!(
+        clean_viz_manifest["source_identity"],
+        clean_sim_manifest["source_identity"]
+    );
+    assert_eq!(
+        clean_viz_manifest["source_identity"]["provenance"],
+        "git_clean"
+    );
+
+    fs::remove_dir_all(root.join("target")).expect("clean target");
+    let edited_file = root.join("flow/src/lib.rs");
+    let original = fs::read_to_string(&edited_file).expect("read flow lib");
+    fs::write(
+        &edited_file,
+        format!("{original}\npub fn parity_marker_one() -> u32 {{ 1 }}\n"),
+    )
+    .expect("dirty edit one");
+    kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("dirty viz one");
+    kithara_devtools::run(&similarity_command(), &ctx).expect("dirty similarity one");
+    let dirty_one_viz = single_subdir(&root.join("target/architecture"));
+    let dirty_one_sim = single_subdir(&root.join("target/similarity"));
+    assert_eq!(dirty_one_viz.file_name(), dirty_one_sim.file_name());
+    let dirty_one_name = dirty_one_viz
+        .file_name()
+        .expect("dir name")
+        .to_string_lossy()
+        .into_owned();
+    assert!(dirty_one_name.contains("-dirty-"));
+
+    fs::remove_dir_all(root.join("target")).expect("clean target");
+    fs::write(
+        &edited_file,
+        format!("{original}\npub fn parity_marker_two() -> u32 {{ 2 }}\n"),
+    )
+    .expect("dirty edit two");
+    kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("dirty viz two");
+    kithara_devtools::run(&similarity_command(), &ctx).expect("dirty similarity two");
+    let dirty_two_viz = single_subdir(&root.join("target/architecture"));
+    let dirty_two_sim = single_subdir(&root.join("target/similarity"));
+    assert_eq!(dirty_two_viz.file_name(), dirty_two_sim.file_name());
+    let dirty_two_name = dirty_two_viz
+        .file_name()
+        .expect("dir name")
+        .to_string_lossy()
+        .into_owned();
+    assert!(dirty_two_name.contains("-dirty-"));
+    assert_ne!(dirty_one_name, dirty_two_name);
 }

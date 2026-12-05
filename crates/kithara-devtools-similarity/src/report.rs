@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use serde::Serialize;
 
 use super::{
@@ -45,6 +46,9 @@ struct GraphEdge {
 struct Manifest<'a> {
     roots: &'a [String],
     revision: &'a str,
+    source_identity: &'a SourceStamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_drift: Option<&'a SourceDrift>,
     status: &'static str,
     files: BTreeMap<&'static str, &'static str>,
     profile: Profile,
@@ -58,39 +62,50 @@ struct Manifest<'a> {
     scanned_files: usize,
 }
 
-pub(super) fn write(
-    output: &Path,
-    revision: &str,
-    profile: Profile,
-    roots: &[String],
-    include_default_excluded: bool,
-    report: &AnalysisReport,
-    chains: &ChainReport,
-) -> Result<ArtifactSet> {
+#[derive(Clone, Copy)]
+pub(super) struct ReportRequest<'a> {
+    pub(super) output: &'a Path,
+    pub(super) source_identity: &'a SourceStamp,
+    pub(super) source_drift: Option<&'a SourceDrift>,
+    pub(super) profile: Profile,
+    pub(super) roots: &'a [String],
+    pub(super) include_default_excluded: bool,
+    pub(super) report: &'a AnalysisReport,
+    pub(super) chains: &'a ChainReport,
+}
+
+pub(super) fn write(request: &ReportRequest<'_>) -> Result<ArtifactSet> {
+    let output = request.output;
+    let revision = request.source_identity.directory();
     fs::create_dir_all(output)
         .with_context(|| format!("create similarity output: {}", output.display()))?;
-    write_json(&output.join("report.json"), report)?;
-    write_json(&output.join("graph.json"), &graph(report))?;
-    write_json(&output.join("chains.json"), chains)?;
+    write_json(&output.join("report.json"), request.report)?;
+    write_json(&output.join("graph.json"), &graph(request.report))?;
+    write_json(&output.join("chains.json"), request.chains)?;
+    let status = if request.source_drift.is_some() {
+        "incomplete"
+    } else if request.report.candidates.is_empty() && request.chains.chains.is_empty() {
+        "clean"
+    } else {
+        "findings"
+    };
     write_json(
         &output.join("manifest.json"),
         &Manifest {
             revision,
-            profile,
-            roots,
-            include_default_excluded,
+            source_identity: request.source_identity,
+            source_drift: request.source_drift,
+            profile: request.profile,
+            roots: request.roots,
+            include_default_excluded: request.include_default_excluded,
             schema_version: consts::SIMILARITY_SCHEMA_VERSION,
-            status: if report.candidates.is_empty() && chains.chains.is_empty() {
-                "clean"
-            } else {
-                "findings"
-            },
-            scanned_files: report.scanned_files,
-            abstractions: report.abstractions,
-            candidates: report.candidates.len(),
-            chains: chains.chains.len(),
-            interned_shapes: report.interned_shapes,
-            cached_comparisons: report.cached_comparisons,
+            status,
+            scanned_files: request.report.scanned_files,
+            abstractions: request.report.abstractions,
+            candidates: request.report.candidates.len(),
+            chains: request.chains.chains.len(),
+            interned_shapes: request.report.interned_shapes,
+            cached_comparisons: request.report.cached_comparisons,
             files: BTreeMap::from([
                 ("chains", "chains.json"),
                 ("document", "report.md"),
@@ -101,9 +116,14 @@ pub(super) fn write(
         },
     )?;
     let document = output.join("report.md");
-    let mut text = markdown(revision, profile, report);
+    let mut text = markdown(
+        revision,
+        request.source_drift,
+        request.profile,
+        request.report,
+    );
     text.push('\n');
-    text.push_str(&chains::markdown(chains));
+    text.push_str(&chains::markdown(request.chains));
     write_text(&document, &text)?;
     Ok(ArtifactSet { document })
 }
@@ -138,10 +158,23 @@ fn graph(report: &AnalysisReport) -> Graph<'_> {
     }
 }
 
-fn markdown(revision: &str, profile: Profile, report: &AnalysisReport) -> String {
+fn markdown(
+    revision: &str,
+    source_drift: Option<&SourceDrift>,
+    profile: Profile,
+    report: &AnalysisReport,
+) -> String {
+    let drift_line = source_drift.map_or_else(String::new, |drift| {
+        format!(
+            "- Source drift: `{}` -> `{}` (`incomplete`)\n",
+            drift.before().directory(),
+            drift.after().directory()
+        )
+    });
     let mut output = format!(
         "# Behavioral similarity\n\n\
          - Revision: `{revision}`\n\
+         {drift_line}\
          - Profile: `{}`\n\
          - Rust files: {}\n\
          - Abstractions: {}\n\
@@ -357,6 +390,9 @@ fn write_text(path: &Path, value: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use kithara_devtools_context::common::scope::Scope;
+    use kithara_devtools_ratchet::source_identity::{self, CaptureRequest};
+
     use super::*;
     use crate::{analysis::analyze_source, chains::ChainConfig};
 
@@ -370,17 +406,22 @@ mod tests {
         let sources = [("crates/demo/src/lib.rs".to_owned(), source.to_owned())];
         let chains = chains::detect(&sources, &ChainConfig::default()).expect("chain report");
         let temp = tempfile::tempdir().expect("tempdir");
+        let scope = Scope::default();
+        let source_identity =
+            source_identity::capture(&CaptureRequest::new(temp.path(), &scope, &[]))
+                .expect("capture source identity");
 
         let roots = vec!["crates/demo/src".to_owned()];
-        let artifacts = write(
-            temp.path(),
-            "abc123",
-            Profile::Advisory,
-            &roots,
-            false,
-            &report,
-            &chains,
-        )
+        let artifacts = write(&ReportRequest {
+            output: temp.path(),
+            source_identity: &source_identity,
+            source_drift: None,
+            profile: Profile::Advisory,
+            roots: &roots,
+            include_default_excluded: false,
+            report: &report,
+            chains: &chains,
+        })
         .expect("write artifacts");
 
         assert_eq!(artifacts.document, temp.path().join("report.md"));
@@ -409,5 +450,7 @@ mod tests {
         assert_eq!(manifest["schema_version"], 3);
         assert_eq!(manifest["roots"][0], "crates/demo/src");
         assert_eq!(manifest["include_default_excluded"], false);
+        assert_eq!(manifest["revision"], source_identity.directory());
+        assert_eq!(manifest["source_identity"]["provenance"], "unversioned");
     }
 }

@@ -1,11 +1,14 @@
 use std::{
     io::{self, Write as _},
-    process::Command,
     time::Duration,
 };
 
 use anyhow::{Result, bail};
-use kithara_devtools_context::{Ctx, common::project::ArchitectureFilterConfig};
+use kithara_devtools_context::{
+    Ctx,
+    common::{project::ArchitectureFilterConfig, scope::Scope},
+};
+use kithara_devtools_ratchet::source_identity::{self, CaptureRequest, ClosingCheck};
 
 use super::{
     cli::{Lod, RuntimeMode, SemanticMode, ViewName, VizArgs},
@@ -26,6 +29,11 @@ use super::{
 /// # Errors
 /// Returns an error if metadata loading, tracing, projection, or writing output fails.
 pub fn run(args: &VizArgs, ctx: &Ctx) -> Result<()> {
+    let excluded_outputs = source_identity::default_excluded_outputs(ctx);
+    let capture_scope = Scope::default();
+    let capture_request = CaptureRequest::new(&ctx.root, &capture_scope, &excluded_outputs);
+    let start_source = source_identity::capture(&capture_request)?;
+
     let metadata = ctx.metadata()?;
     if let Some(package) = args.krate.as_deref()
         && !metadata
@@ -61,8 +69,10 @@ pub fn run(args: &VizArgs, ctx: &Ctx) -> Result<()> {
     {
         bail!("selected module scope is excluded: {module}");
     }
-    let revision = revision(&ctx.root);
-    let output = ctx.root.join("target/architecture").join(&revision);
+    let output = ctx
+        .root
+        .join("target/architecture")
+        .join(start_source.directory());
     let runtime = scenario::run(
         &RunRequest {
             metadata,
@@ -119,21 +129,25 @@ pub fn run(args: &VizArgs, ctx: &Ctx) -> Result<()> {
     }
     let diagrams = mermaid::render_set(&model, details)?;
     let filter_summary = filter.summary(&graph);
-    let artifacts = manifest::write(&ArtifactRequest {
-        args,
-        budgets: &ctx.config.architecture.render,
-        root: &ctx.root,
-        revision: &revision,
-        project: &ctx.config.project.name,
-        graph: &graph,
-        model: &model,
-        diagrams: &diagrams,
-        metrics: &metrics,
-        semantic: &semantic,
-        runtime: &runtime,
-        filter: &filter,
-        filters: &filter_summary,
-    })?;
+    let artifacts = finalize_artifacts(
+        &capture_request,
+        &ArtifactRequest {
+            args,
+            budgets: &ctx.config.architecture.render,
+            root: &ctx.root,
+            source_identity: &start_source,
+            source_drift: None,
+            project: &ctx.config.project.name,
+            graph: &graph,
+            model: &model,
+            diagrams: &diagrams,
+            metrics: &metrics,
+            semantic: &semantic,
+            runtime: &runtime,
+            filter: &filter,
+            filters: &filter_summary,
+        },
+    )?;
     writeln!(io::stdout().lock(), "==> {}", artifacts.document.display())?;
     let warnings = degradation_warnings(args.semantic, &semantic, &runtime);
     if !warnings.is_empty() {
@@ -280,25 +294,248 @@ const fn view_kind(view: ViewName) -> ViewKind {
     }
 }
 
-fn revision(root: &std::path::Path) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .output();
-    output
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|revision| revision.trim().to_string())
-        .filter(|revision| !revision.is_empty())
-        .unwrap_or_else(|| "working-tree".to_string())
+fn finalize_artifacts(
+    capture_request: &CaptureRequest<'_>,
+    request: &ArtifactRequest<'_>,
+) -> Result<manifest::ArtifactSet> {
+    match source_identity::verify_closing(capture_request, request.source_identity)? {
+        ClosingCheck::Unchanged(_) => manifest::write(request),
+        ClosingCheck::Drifted(drift) => {
+            manifest::write(&ArtifactRequest {
+                source_drift: Some(&drift),
+                ..*request
+            })?;
+            bail!(
+                "source identity drifted during architecture projection: {} -> {}",
+                drift.before().directory(),
+                drift.after().directory()
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, process::Command};
+
     use super::*;
-    use crate::{scenario::ScenarioState, trace::TraceSummary};
+    use crate::{
+        cli::{Lod, ViewName},
+        scenario::ScenarioState,
+        trace::TraceSummary,
+    };
+
+    fn init_viz_git_fixture() -> (tempfile::TempDir, String) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("crates/demo/src")).expect("create demo");
+        fs::write(root.join(".gitignore"), "/target/\n").expect("write gitignore");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/demo\"]\nresolver = \"2\"\n",
+        )
+        .expect("write workspace");
+        fs::write(
+            root.join("crates/demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write demo cargo");
+        fs::write(
+            root.join("crates/demo/src/lib.rs"),
+            "pub fn answer() -> u32 { 1 }\n",
+        )
+        .expect("write demo lib");
+        assert!(
+            Command::new("cargo")
+                .args(["metadata", "--quiet", "--manifest-path"])
+                .arg(root.join("Cargo.toml"))
+                .status()
+                .expect("run cargo metadata")
+                .success()
+        );
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Tester"],
+            vec![
+                "add",
+                ".gitignore",
+                "Cargo.toml",
+                "Cargo.lock",
+                "crates/demo/Cargo.toml",
+                "crates/demo/src/lib.rs",
+            ],
+            vec!["commit", "-q", "-m", "initial"],
+        ] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(&args)
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        }
+        let head = String::from_utf8(
+            Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["rev-parse", "--verify", "HEAD"])
+                .output()
+                .expect("git rev-parse")
+                .stdout,
+        )
+        .expect("utf8 head")
+        .trim()
+        .to_owned();
+        (temp, head)
+    }
+
+    fn static_viz_args() -> VizArgs {
+        VizArgs {
+            lod: Lod::Auto,
+            krate: None,
+            module: None,
+            scenario: None,
+            trace: None,
+            runtime: RuntimeMode::Off,
+            semantic: SemanticMode::Off,
+            exclude_crates: Vec::new(),
+            exclude_modules: Vec::new(),
+            view: ViewName::Overview,
+            include_default_excluded: false,
+        }
+    }
+
+    #[test]
+    fn dirty_same_head_edits_produce_distinct_architecture_directories() {
+        let (temp, head) = init_viz_git_fixture();
+        let root = temp.path();
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load ctx");
+        let args = static_viz_args();
+
+        fs::write(
+            root.join("crates/demo/src/lib.rs"),
+            "pub fn answer() -> u32 { 2 }\n",
+        )
+        .expect("first dirty edit");
+        run(&args, &ctx).expect("first viz run");
+
+        fs::write(
+            root.join("crates/demo/src/lib.rs"),
+            "pub fn answer() -> u32 { 3 }\n",
+        )
+        .expect("second dirty edit");
+        run(&args, &ctx).expect("second viz run");
+
+        let mut dirs: Vec<String> = fs::read_dir(root.join("target/architecture"))
+            .expect("read target/architecture")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        dirs.sort();
+        assert_eq!(dirs.len(), 2, "expected two distinct dirty dirs: {dirs:?}");
+        for dir in &dirs {
+            assert!(dir.starts_with(&format!("{}-dirty-", &head[..12])));
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &fs::read(
+                    root.join("target/architecture")
+                        .join(dir)
+                        .join("manifest.json"),
+                )
+                .expect("read manifest"),
+            )
+            .expect("parse manifest");
+            assert_eq!(manifest["revision"], dir.as_str());
+            assert_eq!(manifest["source_identity"]["provenance"], "git_dirty");
+            assert_eq!(manifest["source_identity"]["git_head"], head);
+            assert_eq!(manifest["source_identity"]["directory"], dir.as_str());
+        }
+    }
+
+    #[test]
+    fn closing_drift_marks_architecture_manifest_incomplete_and_errors() {
+        let (temp, _) = init_viz_git_fixture();
+        let root = temp.path();
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load ctx");
+        let excluded = source_identity::default_excluded_outputs(&ctx);
+        let scope = Scope::default();
+        let capture_request = CaptureRequest::new(root, &scope, &excluded);
+        let start_source = source_identity::capture(&capture_request).expect("starting stamp");
+
+        let args = static_viz_args();
+        let metadata = ctx.metadata().expect("metadata");
+        let filter = ArchitectureFilter::new(&ctx.config.architecture.filters, &[], &[], metadata)
+            .expect("filter");
+        let graph = source::collect(&ctx).expect("graph");
+        let runtime = RuntimeSummary::default();
+        let semantic = SemanticSummary::static_only("semantic resolution disabled");
+        let view_request = ViewRequest {
+            kind: view_kind(args.view),
+            package: None,
+            module: None,
+            scenario: None,
+            lod: detail_level(&args),
+            filter: filter.clone(),
+        };
+        let projector = Projector::new(&graph);
+        let model = projector.project(&view_request);
+        let details = hierarchy::plan(&projector, &view_request, &model);
+        let analyzer = MetricsAnalyzer::new(&graph, &filter, projector.contours());
+        let metrics = analyzer.analyze(&model, None, None);
+        let diagrams = mermaid::render_set(&model, details).expect("diagrams");
+        let filter_summary = filter.summary(&graph);
+
+        fs::write(
+            root.join("crates/demo/src/lib.rs"),
+            "pub fn answer() -> u32 { 99 }\n",
+        )
+        .expect("drift edit");
+
+        let error = finalize_artifacts(
+            &capture_request,
+            &ArtifactRequest {
+                args: &args,
+                budgets: &ctx.config.architecture.render,
+                root,
+                source_identity: &start_source,
+                source_drift: None,
+                project: &ctx.config.project.name,
+                graph: &graph,
+                model: &model,
+                diagrams: &diagrams,
+                metrics: &metrics,
+                semantic: &semantic,
+                runtime: &runtime,
+                filter: &filter,
+                filters: &filter_summary,
+            },
+        )
+        .expect_err("drift must fail");
+
+        assert!(error.to_string().contains("source identity drifted"));
+        let output = root
+            .join("target/architecture")
+            .join(start_source.directory());
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("manifest.json")).expect("read manifest"))
+                .expect("parse manifest");
+        assert_eq!(manifest["status"], "incomplete");
+        assert_eq!(manifest["revision"], start_source.directory());
+        assert_eq!(
+            manifest["source_identity"]["directory"],
+            start_source.directory()
+        );
+        assert_eq!(
+            manifest["source_drift"]["before"]["directory"],
+            start_source.directory()
+        );
+        assert_ne!(
+            manifest["source_drift"]["after"]["directory"],
+            start_source.directory()
+        );
+        let document = fs::read_to_string(output.join("architecture.md")).expect("read md");
+        assert!(document.contains("Source drift:"));
+    }
 
     #[test]
     fn warnings_name_every_degraded_overlay_and_its_diagnostic() {

@@ -5,6 +5,7 @@ pub mod imports;
 pub mod parse;
 pub mod report;
 pub mod scan;
+pub mod source_identity;
 pub mod suppress;
 pub mod verdict_cache;
 pub mod violation;

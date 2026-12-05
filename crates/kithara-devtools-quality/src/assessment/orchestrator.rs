@@ -13,6 +13,7 @@ use kithara_devtools_context::{
     common::project::QualityAssessmentStageConfig,
     stages::{SharedStage, StageCommand},
 };
+use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 
 use super::{
     AssessArgs, AssessmentDepth, AssessmentProfile,
@@ -34,14 +35,19 @@ struct ArtifactStamp {
     len: u64,
 }
 
-pub(super) fn refresh(args: &AssessArgs, ctx: &Ctx, output: &Path) -> Result<Vec<StageEvidence>> {
+pub(super) fn refresh(
+    args: &AssessArgs,
+    ctx: &Ctx,
+    source: &SourceStamp,
+    output: &Path,
+) -> Result<Vec<StageEvidence>> {
     let logs = output.join("logs");
     let stages = output.join("stages");
     fs::create_dir_all(&logs)
         .with_context(|| format!("create assessment logs: {}", logs.display()))?;
     fs::create_dir_all(&stages)
         .with_context(|| format!("create assessment stages: {}", stages.display()))?;
-    let plans = plan(args, ctx)?;
+    let plans = plan(args, ctx, source)?;
     let mut evidence = Vec::with_capacity(plans.len());
     for stage in plans {
         let result = execute(&stage, &ctx.root, &logs)?;
@@ -85,13 +91,20 @@ pub(super) fn reuse(output: &Path) -> Result<Vec<StageEvidence>> {
 pub(super) fn record_revision_drift(
     root: &Path,
     output: &Path,
-    before: &str,
-    after: &str,
+    drift: &SourceDrift,
 ) -> Result<StageEvidence> {
+    fs::create_dir_all(output.join("logs"))
+        .with_context(|| format!("create assessment logs: {}", output.display()))?;
+    fs::create_dir_all(output.join("stages"))
+        .with_context(|| format!("create assessment stages: {}", output.display()))?;
     let log_path = output.join("logs/working-tree-stability.log");
     fs::write(
         &log_path,
-        format!("working tree changed during assessment\nbefore: {before}\nafter: {after}\n"),
+        format!(
+            "working tree changed during assessment\nbefore: {}\nafter: {}\n",
+            drift.before().directory(),
+            drift.after().directory()
+        ),
     )
     .with_context(|| format!("write assessment integrity log: {}", log_path.display()))?;
     let evidence = StageEvidence {
@@ -109,9 +122,9 @@ pub(super) fn record_revision_drift(
     Ok(evidence)
 }
 
-fn plan(args: &AssessArgs, ctx: &Ctx) -> Result<Vec<StagePlan>> {
-    let head = revision(&ctx.root).unwrap_or_else(|| "working-tree".to_owned());
-    let full_revision = full_revision(&ctx.root).unwrap_or_else(|| head.clone());
+fn plan(args: &AssessArgs, ctx: &Ctx, source: &SourceStamp) -> Result<Vec<StagePlan>> {
+    let head = source.directory();
+    let full_revision = source.git_head().unwrap_or(head);
     let mut stages = if args.depth == AssessmentDepth::Deep {
         let mut stages = vec![health_plan(ctx)];
         stages.extend(supplemental_plans(ctx, false));
@@ -119,8 +132,8 @@ fn plan(args: &AssessArgs, ctx: &Ctx) -> Result<Vec<StagePlan>> {
     } else {
         standard_plans(ctx)
     };
-    stages.push(similarity_plan(args, ctx, &head)?);
-    stages.push(architecture_plan(args, ctx, &head)?);
+    stages.push(similarity_plan(args, ctx, head)?);
+    stages.push(architecture_plan(args, ctx, head)?);
     if args.depth == AssessmentDepth::Deep {
         for configured in &ctx.config.quality.assessment.deep_stages {
             if configured.complete_only && args.profile != AssessmentProfile::Complete
@@ -128,12 +141,7 @@ fn plan(args: &AssessArgs, ctx: &Ctx) -> Result<Vec<StagePlan>> {
             {
                 continue;
             }
-            stages.push(configured_plan(
-                configured,
-                &ctx.root,
-                &full_revision,
-                &head,
-            ));
+            stages.push(configured_plan(configured, &ctx.root, full_revision, head));
         }
     }
     Ok(stages)
@@ -516,6 +524,19 @@ fn execute(plan: &StagePlan, root: &Path, logs: &Path) -> Result<StageEvidence> 
         .collect::<Vec<_>>();
     let expected_complete = plan.expected_artifacts.is_empty()
         || evidence_artifacts.len() == plan.expected_artifacts.len();
+    let incomplete_manifest = plan
+        .expected_artifacts
+        .iter()
+        .filter(|path| {
+            path.file_name().is_some_and(|name| name == "manifest.json") && path.is_file()
+        })
+        .try_fold(false, |incomplete, path| -> Result<bool> {
+            let bytes = fs::read(path)
+                .with_context(|| format!("read child manifest: {}", path.display()))?;
+            let manifest: serde_json::Value = serde_json::from_slice(&bytes)
+                .with_context(|| format!("parse child manifest: {}", path.display()))?;
+            Ok(incomplete || manifest["status"].as_str() == Some("incomplete"))
+        })?;
     let environment_failure = fs::read_to_string(&log_path).ok().is_some_and(|log| {
         [
             "no such command:",
@@ -527,6 +548,11 @@ fn execute(plan: &StagePlan, root: &Path, logs: &Path) -> Result<StageEvidence> 
         .any(|marker| log.to_ascii_lowercase().contains(marker))
     });
     let (stage_status, exit_code, note) = match status {
+        Ok(status) if incomplete_manifest => (
+            StageStatus::Broken,
+            status.code(),
+            "stage produced an incomplete manifest".to_owned(),
+        ),
         Ok(status) if status.success() && expected_complete => (
             StageStatus::Clean,
             status.code(),
@@ -598,38 +624,6 @@ fn platform_matches(platforms: &[String]) -> bool {
             .any(|platform| platform == std::env::consts::OS)
 }
 
-fn revision(root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|revision| revision.trim().to_owned())
-        .filter(|revision| !revision.is_empty())
-}
-
-fn full_revision(root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|revision| revision.trim().to_owned())
-        .filter(|revision| !revision.is_empty())
-}
-
 fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -641,9 +635,62 @@ fn relative(root: &Path, path: &Path) -> String {
 mod tests {
     use std::fs;
 
+    use kithara_devtools_ratchet::source_identity::ClosingCheck;
     use tempfile::tempdir;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_child_manifest_breaks_successful_and_failed_stages() {
+        let temp = tempdir().expect("tempdir");
+        let logs = temp.path().join("logs");
+        fs::create_dir_all(&logs).expect("logs");
+        for exit in [0, 1] {
+            let root = temp.path().join(format!("child-{exit}"));
+            fs::create_dir_all(&root).expect("child directory");
+            let plan = StagePlan {
+                name: format!("child-{exit}"),
+                command: vec![
+                    "sh".to_owned(),
+                    "-c".to_owned(),
+                    format!(
+                        "printf '%s' '{{\"status\":\"incomplete\"}}' > manifest.json; exit {exit}"
+                    ),
+                ],
+                expected_artifacts: vec![root.join("manifest.json")],
+                tools: vec!["architecture".to_owned()],
+                hard_invariant: false,
+            };
+            let evidence = execute(&plan, &root, &logs).expect("stage evidence");
+            assert_eq!(evidence.status, StageStatus::Broken, "exit {exit}");
+            assert_eq!(evidence.exit_code, Some(exit));
+            assert_eq!(evidence.evidence_artifacts, ["manifest.json"]);
+            assert_eq!(evidence.note, "stage produced an incomplete manifest");
+        }
+    }
+
+    #[test]
+    fn revision_drift_creates_directories_without_saved_stages() {
+        let (temp, ctx) = context("");
+        let before = super::super::collect::capture_source(&ctx).expect("starting source");
+        fs::write(temp.path().join("demo/src/lib.rs"), "pub struct Changed;\n")
+            .expect("source change");
+        let ClosingCheck::Drifted(drift) =
+            super::super::collect::verify_closing_source(&ctx, &before).expect("closing source")
+        else {
+            panic!("expected drift");
+        };
+        let output = temp.path().join("target/quality-assessment/new");
+        assert!(!output.exists());
+        let evidence = record_revision_drift(temp.path(), &output, &drift).expect("drift evidence");
+        assert_eq!(evidence.status, StageStatus::Broken);
+        assert!(output.join("logs/working-tree-stability.log").is_file());
+        assert!(output.join("stages/working-tree-stability.json").is_file());
+        let saved = reuse(&output).expect("saved drift stage");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].status, StageStatus::Broken);
+    }
 
     fn context(config: &str) -> (tempfile::TempDir, Ctx) {
         let temp = tempdir().expect("tempdir");
@@ -685,7 +732,8 @@ complete_only = true
             reuse_existing: false,
         };
 
-        let plan = plan(&args, &ctx).expect("assessment plan");
+        let source = super::super::collect::capture_source(&ctx).expect("source");
+        let plan = plan(&args, &ctx, &source).expect("assessment plan");
         let names = plan
             .iter()
             .map(|stage| stage.name.as_str())
@@ -727,7 +775,8 @@ complete_only = true
             reuse_existing: false,
         };
 
-        let plan = plan(&args, &ctx).expect("assessment plan");
+        let source = super::super::collect::capture_source(&ctx).expect("source");
+        let plan = plan(&args, &ctx, &source).expect("assessment plan");
         let names = plan
             .iter()
             .map(|stage| stage.name.as_str())

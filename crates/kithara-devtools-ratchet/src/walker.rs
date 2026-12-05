@@ -1,7 +1,7 @@
 use std::{
     fs,
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, ErrorKind},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -13,10 +13,11 @@ use kithara_devtools_context::common::{project::ProjectConfig, scope::Scope};
 use crate::exclude::module_files;
 
 /// Recursively collect all `.rs` files under `dir`, returning them sorted.
+/// An absent initial root contains no sources.
 ///
 /// # Errors
 ///
-/// Returns an error if a directory entry cannot be read while walking `dir`.
+/// Returns an error if an existing root or any descendant cannot be inspected.
 pub fn walk_rs_files(root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     collect_rs_files(root, &mut out)?;
@@ -32,21 +33,32 @@ fn is_rs_file(path: &Path) -> bool {
 /// come from `--path`, which accepts a file, so a root that is not a directory
 /// must still be collected rather than silently yielding nothing.
 fn collect_rs_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    if is_rs_file(root) && root.is_file() {
-        out.push(root.to_path_buf());
+    let metadata = match fs::metadata(root) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("inspect Rust source root {}", root.display()));
+        }
+    };
+    if metadata.is_file() {
+        if is_rs_file(root) {
+            out.push(root.to_path_buf());
+        }
         return Ok(());
     }
     walk_rs_files_inner(root, out)
 }
 
 fn walk_rs_files_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(());
-    };
+    let entries = fs::read_dir(dir)
+        .with_context(|| format!("read Rust source directory {}", dir.display()))?;
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        let metadata = fs::metadata(&path)
+            .with_context(|| format!("inspect Rust source entry {}", path.display()))?;
+        if metadata.is_dir() {
             walk_rs_files_inner(&path, out)?;
         } else if is_rs_file(&path) {
             out.push(path);
@@ -277,6 +289,43 @@ impl WorkspaceScanExcludes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_enumeration_errors_are_propagated() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let file = root.path().join("not-a-directory");
+        fs::write(&file, "content").expect("file");
+        let mut files = Vec::new();
+        let error = walk_rs_files_inner(&file, &mut files).expect_err("enumeration must fail");
+        assert!(error.downcast_ref::<std::io::Error>().is_some());
+        assert!(files.is_empty());
+    }
+
+    #[test]
+    fn absent_initial_roots_yield_no_sources() {
+        let root = tempfile::tempdir().expect("tempdir");
+        for path in [root.path().join("missing"), root.path().join("missing.rs")] {
+            assert!(
+                walk_rs_files(&path)
+                    .expect("absent optional root")
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn absent_additional_workspace_roots_do_not_hide_selected_sources() {
+        let root = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(root.path().join("src")).expect("source directory");
+        let file = root.path().join("src/lib.rs");
+        fs::write(&file, "pub struct Source;\n").expect("source");
+        let mut scope = Scope::new(Vec::new(), vec![PathBuf::from("src")]);
+        scope.extra_roots = vec![PathBuf::from("tests"), PathBuf::from("xtask")];
+        assert_eq!(
+            workspace_rs_files_scoped(root.path(), &scope).expect("sources"),
+            [file]
+        );
+    }
 
     #[test]
     fn a_file_root_yields_that_file() {

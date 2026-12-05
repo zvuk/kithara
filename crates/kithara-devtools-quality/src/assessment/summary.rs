@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use clap::Args;
 use kithara_devtools_context::{Ctx, common::project::QualityRenderBudgets};
 use serde::Deserialize;
@@ -53,18 +53,16 @@ pub struct SummaryArgs {
 ///
 /// Returns an error if reading assessment artifacts or writing stdout fails.
 pub fn run(args: &SummaryArgs, ctx: &Ctx) -> Result<()> {
-    let directory = args.directory.clone().unwrap_or_else(|| {
-        let revision = collect::revision(&ctx.root);
-        collect::output_directory(&ctx.root, &revision.directory, args.profile, args.depth)
-    });
-    let crap_report = adapters::git_revision(&ctx.root, false).map(|revision| {
-        ctx.root
-            .join("target/quality-lab")
-            .join(revision)
-            .join("cargo-crap/report.json")
-    });
+    let directory = if let Some(directory) = &args.directory {
+        directory.clone()
+    } else {
+        let source = collect::capture_source(ctx)?;
+        collect::output_directory(&ctx.root, source.directory(), args.profile, args.depth)
+    };
+    let assessment = artifact::read(&directory)?;
+    let crap_report = crap_report_path(&ctx.root, &assessment)?;
     let output = render(
-        &directory,
+        &assessment,
         crap_report.as_deref(),
         &ctx.config.quality.render,
     )?;
@@ -72,17 +70,43 @@ pub fn run(args: &SummaryArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+fn crap_report_path(root: &Path, assessment: &Assessment) -> Result<Option<PathBuf>> {
+    let Some(source) = &assessment.source_identity else {
+        return Ok(None);
+    };
+    let Some(revision) = source.git_head() else {
+        return Ok(None);
+    };
+    ensure!(
+        !revision.is_empty() && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "invalid Git revision in saved assessment source identity"
+    );
+    let directory = root.join("target/quality-lab").join(revision);
+    let current = adapters::current_artifact(
+        &assessment.stages,
+        "coverage-risk",
+        root,
+        &directory.join("coverage-summary.json"),
+    ) && assessment
+        .tool_coverage
+        .iter()
+        .any(|tool| tool.tool == "cargo-crap" && tool.status == CoverageStatus::Executed);
+    if !source.is_clean_git() && !current {
+        return Ok(None);
+    }
+    Ok(Some(directory.join("cargo-crap/report.json")))
+}
+
 fn render(
-    directory: &Path,
+    assessment: &Assessment,
     crap_report: Option<&Path>,
     budgets: &QualityRenderBudgets,
 ) -> Result<String> {
-    let assessment = artifact::read(directory)?;
-    let mut output = header(&assessment);
-    append_crap(&mut output, &assessment, crap_report, budgets)?;
-    append_architecture(&mut output, &assessment, budgets)?;
+    let mut output = header(assessment);
+    append_crap(&mut output, assessment, crap_report, budgets)?;
+    append_architecture(&mut output, assessment, budgets)?;
     super::lcom::append(&mut output, &assessment.lcom4, budgets.summary_rows);
-    append_evidence_gaps(&mut output, &assessment, budgets)?;
+    append_evidence_gaps(&mut output, assessment, budgets)?;
     output.push_str(
         "Full details are in the uploaded quality assessment artifact (`assessment.md` and `assessment.json`).\n",
     );
@@ -312,10 +336,178 @@ fn append_evidence_gaps(
 mod tests {
     use std::{env, fs};
 
+    use kithara_devtools_context::common::project::ProjectConfig;
     use serde_json::{Value, json};
     use tempfile::tempdir;
 
     use super::*;
+
+    fn render(
+        directory: &Path,
+        crap_report: Option<&Path>,
+        budgets: &QualityRenderBudgets,
+    ) -> Result<String> {
+        super::render(&artifact::read(directory)?, crap_report, budgets)
+    }
+
+    #[test]
+    fn explicit_summary_uses_saved_source_without_reading_live_git() {
+        let temp = tempdir().expect("tempdir");
+        let directory = write_assessment(temp.path(), &[]);
+        let path = directory.join("assessment.json");
+        let mut saved: Value =
+            serde_json::from_slice(&fs::read(&path).expect("assessment")).expect("assessment JSON");
+        let head = "1234567890abcdef1234567890abcdef12345678";
+        saved["source_identity"] = json!({
+            "provenance": "git_clean", "git_head": head, "directory": &head[..12]
+        });
+        write_json(&path, &saved);
+        let assessment = artifact::read(&directory).expect("saved assessment");
+        let report = temp
+            .path()
+            .join("target/quality-lab")
+            .join(head)
+            .join("cargo-crap/report.json");
+        fs::create_dir_all(report.parent().expect("report parent")).expect("report directory");
+        write_json(
+            &report,
+            &json!({ "entries": [{
+            "file": "saved.rs", "function": "saved_source", "line": 1,
+            "crap": 42.0, "cyclomatic": 7.0, "coverage": null
+        }] }),
+        );
+        let selected = crap_report_path(temp.path(), &assessment).expect("saved report path");
+        assert_eq!(selected.as_deref(), Some(report.as_path()));
+        let output = super::render(
+            &assessment,
+            selected.as_deref(),
+            &QualityRenderBudgets::default(),
+        )
+        .expect("saved summary");
+        assert!(output.contains("| saved_source | saved.rs:1 |"));
+
+        fs::create_dir_all(temp.path().join(".git")).expect("Git directory");
+        fs::write(temp.path().join(".git/HEAD"), "broken Git metadata").expect("broken Git HEAD");
+        let ctx = Ctx::new(temp.path().to_path_buf(), ProjectConfig::default());
+        assert!(collect::capture_source(&ctx).is_err());
+        run(
+            &SummaryArgs {
+                directory: Some(directory),
+                profile: AssessmentProfile::Product,
+                depth: AssessmentDepth::Standard,
+            },
+            &ctx,
+        )
+        .expect("explicit summary is independent of live source");
+    }
+
+    #[test]
+    fn saved_dirty_summary_requires_its_own_quality_lab_stage() {
+        let temp = tempdir().expect("tempdir");
+        let directory = write_assessment(temp.path(), &[]);
+        let path = directory.join("assessment.json");
+        let mut saved: Value =
+            serde_json::from_slice(&fs::read(&path).expect("assessment")).expect("assessment JSON");
+        let head = "1234567890abcdef1234567890abcdef12345678";
+        saved["source_identity"] = json!({
+            "provenance": "git_dirty", "git_head": head,
+            "directory": "1234567890ab-dirty-0123456789abcdef", "content_digest": "0123456789abcdef"
+        });
+        saved["tool_coverage"][0]["status"] = json!("executed");
+        write_json(&path, &saved);
+        let mut assessment = artifact::read(&directory).expect("saved assessment");
+        assert_eq!(
+            crap_report_path(temp.path(), &assessment).expect("dirty lookup"),
+            None
+        );
+        for stage in ["coverage-risk", "quality-lab"] {
+            saved["stages"] = json!([{
+                "name": stage, "command": ["analyzer"], "tools": ["cargo-crap"],
+                "status": "clean", "exit_code": 0, "hard_invariant": false,
+                "note": "completed", "log": "logs/coverage.log",
+                "evidence_artifacts": [format!("target/quality-lab/{head}/coverage-summary.json")]
+            }]);
+            write_json(&path, &saved);
+            assessment = artifact::read(&directory).expect("stage assessment");
+            let report = temp
+                .path()
+                .join("target/quality-lab")
+                .join(head)
+                .join("cargo-crap/report.json");
+            assert_eq!(
+                crap_report_path(temp.path(), &assessment).expect("current report"),
+                (stage == "coverage-risk").then_some(report)
+            );
+            assessment.stages[0].evidence_artifacts.clear();
+            assert_eq!(
+                crap_report_path(temp.path(), &assessment).expect("missing receipt"),
+                None
+            );
+            assessment.stages[0].evidence_artifacts =
+                vec![format!("target/quality-lab/{head}/coverage-summary.json")];
+            assessment.tool_coverage[0].status = CoverageStatus::EvidenceGap;
+            assert_eq!(
+                crap_report_path(temp.path(), &assessment).expect("failed coverage tool"),
+                None
+            );
+            assessment.tool_coverage[0].status = CoverageStatus::Executed;
+            assessment.stages[0].status = StageStatus::Broken;
+            assert_eq!(
+                crap_report_path(temp.path(), &assessment).expect("broken stage"),
+                None
+            );
+        }
+        saved["source_identity"]["provenance"] = json!("git_clean");
+        saved["source_identity"]["git_head"] = json!("../../other-report");
+        write_json(&path, &saved);
+        let invalid = artifact::read(&directory).expect("invalid source fixture");
+        assert!(crap_report_path(temp.path(), &invalid).is_err());
+    }
+
+    #[test]
+    fn manual_stage_does_not_authorize_saved_stale_coverage() {
+        let temp = tempdir().expect("tempdir");
+        let directory = write_assessment(temp.path(), &[]);
+        let path = directory.join("assessment.json");
+        let mut saved: Value =
+            serde_json::from_slice(&fs::read(&path).expect("assessment")).expect("assessment JSON");
+        let head = "1234567890abcdef1234567890abcdef12345678";
+        saved["source_identity"] = json!({
+            "provenance":"git_dirty","git_head":head,"content_digest":"0123456789abcdef",
+            "directory":"1234567890ab-dirty-0123456789abcdef"
+        });
+        saved["tool_coverage"][0]["status"] = json!("executed");
+        saved["stages"] = json!([
+            {"name":"quality-lab","command":["manual"],"tools":["cha"],"status":"clean",
+             "exit_code":0,"hard_invariant":false,"note":"manual","log":"logs/manual.log",
+             "evidence_artifacts":[format!("target/quality-lab/{head}/manual-summary.json")]},
+            {"name":"coverage-risk","command":["coverage"],"tools":["cargo-crap"],"status":"broken",
+             "exit_code":1,"hard_invariant":false,"note":"failed","log":"logs/coverage.log",
+             "evidence_artifacts":[]}
+        ]);
+        write_json(&path, &saved);
+        let assessment = artifact::read(&directory).expect("manual success and broken coverage");
+        let report = temp
+            .path()
+            .join("target/quality-lab")
+            .join(head)
+            .join("cargo-crap/report.json");
+        fs::create_dir_all(report.parent().expect("parent")).expect("stale report directory");
+        write_json(
+            &report,
+            &json!({"entries":[{"file":"stale.rs","function":"stale_coverage",
+            "line":1,"coverage":null,"crap":42.0,"cyclomatic":7.0}]}),
+        );
+        let selected = crap_report_path(temp.path(), &assessment).expect("coverage admission");
+        assert_eq!(selected, None);
+        let output = super::render(
+            &assessment,
+            selected.as_deref(),
+            &QualityRenderBudgets::default(),
+        )
+        .expect("summary without stale coverage");
+        assert!(!output.contains("stale_coverage"));
+    }
 
     #[test]
     fn manifest_assessment_renders_decision_and_verdict() {
