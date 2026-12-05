@@ -962,6 +962,11 @@ mod tests {
             "#[test]\nfn t() { r#block_on(timer_future); }\n",
             "#[test]\nfn t() { assert_eq!(runtime.r#block_on(fut), 1); }\n",
             "#[test]\nfn t() { (futures_lite::future::r#block_on)(timer_future); }\n",
+            "#[test]\nfn t() { (&futures_lite::future::block_on)(timer_future); }\n",
+            "#[test]\nfn t() { (&block_on)(fut); }\n",
+            "#[test]\nfn t() { (&runtime.block_on)(fut); }\n",
+            "#[test]\nfn t() { (&mut futures_lite::future::block_on)(timer_future); }\n",
+            "#[test]\nfn t() { assert_eq!((&futures_lite::future::block_on)(timer_future), ()); }\n",
             "#[test]\nfn t() {\n    runtime.\n        block_on(fut);\n}\n",
             "#[test]\n#[ignore]\nfn t() { runtime.block_on(fut); }\n",
             "#[test]\n/// doc\nfn t() { runtime.block_on(fut); }\n",
@@ -983,6 +988,8 @@ mod tests {
             "#[test]\nfn t() { let s = \"block_on(fut)\"; }\n",
             "#[test]\nfn t() { /* block_on(fut) */ }\n",
             "#[test]\nfn t() { assert_eq!(some_fn(block_on), 1); }\n",
+            "#[test]\nfn t() { assert_eq!(some_fn(block_on), other()); }\n",
+            "#[test]\nfn t() { assert_eq!(some_fn(block_on), some_fn2(block_on)); }\n",
         ] {
             assert_eq!(
                 rule_hits("arch.no-raw-test-block-on.yml", source),
@@ -1003,6 +1010,21 @@ mod tests {
                 .expect("unchanged source"),
             source,
             "block_on test must not be rewritten to #[kithara::test(native)]",
+        );
+    }
+
+    #[test]
+    fn raw_test_with_a_borrowed_block_on_callee_is_not_autofixed() {
+        let source = "#[test]\nfn t() { (&futures_lite::future::block_on)(timer_future); }\n";
+        let (root, ctx, mut args) = grouped_fixture(source, "error");
+        install_raw_test_rules(&root);
+        args.fix = true;
+        super::run_native(&args, &ctx).expect("native rewrite");
+        assert_eq!(
+            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
+                .expect("unchanged source"),
+            source,
+            "borrowed block_on callee must not be rewritten to #[kithara::test(native)]",
         );
     }
 

@@ -27,8 +27,8 @@ rule:
     # A parenthesized callee inside a macro
     # (`assert_eq!((futures_lite::future::block_on)(timer_future), ())`) ends
     # the identifier's own group, so the identifier precedes nothing. Its
-    # enclosing group is itself the callee because a call's argument group
-    # follows it.
+    # enclosing group is the callee when the call's argument group follows it
+    # immediately, which keeps an argument such as `some_fn(block_on)` out.
     - kind: identifier
       regex: '^(r#)?block_on$'
       inside:
@@ -36,4 +36,8 @@ rule:
         stopBy: end
         precedes:
           kind: token_tree
-          stopBy: end
+          stopBy:
+            not:
+              any:
+                - kind: line_comment
+                - kind: block_comment

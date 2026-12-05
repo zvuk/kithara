@@ -25,3 +25,8 @@ rule:
     - kind: parenthesized_expression
       has:
         matches: block-on-fn-ref
+    # Borrowed callee: `(&block_on)(fut)`; the borrow wraps the reference.
+    - kind: reference_expression
+      has:
+        field: value
+        matches: block-on-fn-ref
