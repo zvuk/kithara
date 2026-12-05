@@ -146,10 +146,8 @@ fn output_meter_reads_the_effect_tail_after_the_source_ends() {
 
     let config = DeckMixerConfig::builder()
         .eq_bands(0)
-        .fx_units(1)
         .mix(DeckMixSettings::builder().volume(0.5.into()).build())
         .build();
-    let (mut mixer, mut ends) = mixer_with_config(config, 64);
     let delay = FeedbackDelay::new(
         FeedbackDelayConfig::builder()
             .sample_rate(shape().sample_rate)
@@ -161,14 +159,11 @@ fn output_meter_reads_the_effect_tail_after_the_source_ends() {
         &pools(),
     )
     .expect("delay fits the pool");
+    let (mut mixer, mut ends) = mixer_with_shape(config, vec![Box::new(delay)], 64, shape());
     send(
         &mut ends,
         When::Next,
         vec![
-            DeckPart::Fx(crate::bridge::DeckFxChange::Install {
-                unit: 0,
-                effect: Box::new(delay),
-            }),
             DeckPart::Fx(crate::bridge::DeckFxChange::Mix {
                 unit: 0,
                 value: crate::bridge::FxMix::MAX,

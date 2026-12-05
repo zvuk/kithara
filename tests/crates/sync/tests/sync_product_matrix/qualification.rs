@@ -20,7 +20,10 @@ use kithara_integration_tests::{
     },
     grid::Start,
     kithara,
-    offline::effect_reference::{capture_effect, pre_effect_reference},
+    offline::{
+        effect_reference::{capture_effect, pre_effect_reference},
+        host::TapProbe,
+    },
     pcm_oracle::Audio,
     usdt_trace,
 };
@@ -40,6 +43,8 @@ use super::{
 const RATE: u32 = 48_000;
 const HOST_TEMPO: f64 = 132.0;
 const TONE: f64 = 880.0;
+/// Pre-effect input frames each deck's capture holds.
+const CAPTURE_FRAMES: usize = RATE as usize * 4;
 
 fn track_settings(key_lock: bool) -> TrackSettings {
     TrackSettings::builder()
@@ -55,11 +60,12 @@ fn track_settings(key_lock: bool) -> TrackSettings {
         .build()
 }
 
-async fn install_delay(rig: &ProductHarness) {
+/// Opens every deck's built-in effect fully wet.
+async fn open_effects(rig: &ProductHarness) {
     for deck in &rig.decks {
         let control = deck.control().clone();
         rig.host
-            .run(move || configure_effect(&control, Box::new(delay()), FxMix::MAX))
+            .run(move || configure_effect(&control, FxMix::MAX))
             .await;
     }
 }
@@ -81,12 +87,11 @@ fn effect(reverb: bool) -> Box<dyn DeckEffect> {
     }
 }
 
-fn configure_effect(control: &QueueControl<TestPools>, effect: Box<dyn DeckEffect>, wet: FxMix) {
+fn configure_effect(control: &QueueControl<TestPools>, wet: FxMix) {
     control
         .fx(
             When::Next,
             vec![
-                DeckFxChange::Install { unit: 0, effect },
                 DeckFxChange::Mix {
                     unit: 0,
                     value: wet,
@@ -118,7 +123,7 @@ fn active(snapshot: &DeckSnapshot, speed: f32, pcm: &[f32]) -> Result<(), &'stat
     if snapshot
         .fx
         .first()
-        .is_none_or(|fx| fx.layout.is_none() || fx.mix.value().is_none_or(|mix| mix <= 0.0))
+        .is_none_or(|fx| fx.mix.value().is_none_or(|mix| mix <= 0.0))
     {
         return Err(
             "FX publication and a positive wet target are required before the PCM reference",
@@ -186,6 +191,12 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
         ..SEQUENTIAL_SYNC
     }
     .gridded();
+    let (fx, inputs): (Vec<_>, Vec<_>) = (0..decks)
+        .map(|_| {
+            let (captured, input) = capture_effect(effect(reverb), CAPTURE_FRAMES * 2);
+            (vec![captured], input)
+        })
+        .unzip();
     let (primary, stems, references) = primary_capture(
         ProductHarness::new_with_track(
             case,
@@ -193,11 +204,12 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
             Start::Seconds(3.25),
             Audible::Mix,
             track_settings(key_lock),
+            fx,
         )
         .await,
         case,
         key_lock,
-        reverb,
+        inputs,
     )
     .await;
     let pcm = &primary[RATE as usize * 2..];
@@ -216,11 +228,14 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
     .expect("key-lock replay analysis joins");
     let gain = CrossfaderGain::checked(super::control::CONTROL_GAIN).expect("original gain");
     let mix = DeckMixSettings::builder().crossfader(gain).build();
-    let wet = pre_effect_reference(&stems, mix, move |control| {
-        configure_effect(control, effect(reverb), FxMix::MAX);
-    })
+    let wet = pre_effect_reference(
+        &stems,
+        mix,
+        move || vec![effect(reverb)],
+        |control| configure_effect(control, FxMix::MAX),
+    )
     .await;
-    let bypass = pre_effect_reference(&stems, mix, |_| {}).await;
+    let bypass = pre_effect_reference(&stems, mix, Vec::new, |_| {}).await;
     assert_eq!(primary.len(), wet.samples.len());
     let expected = &wet.samples[RATE as usize * 2..];
     let bypass = &bypass.samples[RATE as usize * 2..];
@@ -342,6 +357,9 @@ async fn synced_active_delay_keeps_the_requested_pitch_mode(#[case] key_lock: bo
             Start::Seconds(0.0),
             Audible::Deck(0),
             track_settings(key_lock),
+            (0..case.decks)
+                .map(|_| vec![Box::new(delay()) as Box<dyn DeckEffect>])
+                .collect(),
         )
         .await,
         case,
@@ -354,19 +372,11 @@ async fn primary_capture(
     mut rig: ProductHarness,
     case: SyncCase,
     key_lock: bool,
-    reverb: bool,
+    mut inputs: Vec<TapProbe>,
 ) -> (Vec<f32>, Vec<Audio>, Vec<KeylockReference>) {
     rig.request_sync(case).await;
-    let frames = RATE as usize * 4;
-    let mut inputs = Vec::new();
-    for deck in &rig.decks {
-        let (captured, input) = capture_effect(effect(reverb), frames * 2);
-        let control = deck.control().clone();
-        rig.host
-            .run(move || configure_effect(&control, captured, FxMix::MAX))
-            .await;
-        inputs.push(input);
-    }
+    let frames = CAPTURE_FRAMES;
+    open_effects(&rig).await;
     let mut primary = rig.capture_paced(case, RATE as usize).await;
     let pcm = rig.capture_paced(case, RATE as usize * 3).await;
     assert_active(&rig, &pcm);
@@ -505,7 +515,7 @@ async fn primary_capture(
 
 async fn check_pitch_capture(mut rig: ProductHarness, case: SyncCase, key_lock: bool) {
     rig.request_sync(case).await;
-    install_delay(&rig).await;
+    open_effects(&rig).await;
     let _ = rig.capture_paced(case, RATE as usize).await;
     let pcm = rig.capture_paced(case, RATE as usize * 2).await;
     assert_active(&rig, &pcm);

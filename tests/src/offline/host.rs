@@ -88,6 +88,7 @@ where
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
+            fn take_fx(&mut self) -> Vec<Box<dyn kithara::play::DeckEffect>>;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: std::task::Waker);
             fn release(&mut self);

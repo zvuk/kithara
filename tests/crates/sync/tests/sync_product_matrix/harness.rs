@@ -531,6 +531,14 @@ fn segment_custody(
     })
 }
 
+/// What every deck a harness builds starts with.
+#[derive(Default)]
+struct DeckSetup {
+    track: Option<TrackSettings>,
+    /// One effect list per deck, or none for decks without effects.
+    fx: Vec<Vec<Box<dyn kithara::effects::DeckEffect>>>,
+}
+
 fn linked_mixer() -> kithara::play::DeckMixerConfig {
     kithara::play::DeckMixerConfig::builder()
         .eq_bands(0)
@@ -552,6 +560,7 @@ fn linked_queue(
     observation: &Arc<Mutex<LinkObservation>>,
     block_frames: usize,
     track: Option<TrackSettings>,
+    fx: Vec<Box<dyn kithara::effects::DeckEffect>>,
 ) -> kithara_integration_tests::offline::linked::LinkedQueue<TestPools> {
     Queue::new(
         QueueConfig::with_factory(LinkedFactory::new(
@@ -562,6 +571,7 @@ fn linked_queue(
                 .build(),
         ))
         .mixer(linked_mixer())
+        .fx(fx)
         .track(track.unwrap_or_default())
         .should_autoplay(false)
         .prep(
@@ -660,7 +670,16 @@ impl ProductHarness {
         start: Start,
         audible: Audible,
     ) -> Self {
-        Self::build(case, prepared, start, audible, BLOCK_FRAMES, None, None).await
+        Self::build(
+            case,
+            prepared,
+            start,
+            audible,
+            BLOCK_FRAMES,
+            None,
+            DeckSetup::default(),
+        )
+        .await
     }
 
     pub(crate) async fn new_for_block(
@@ -670,7 +689,16 @@ impl ProductHarness {
         audible: Audible,
         block_frames: usize,
     ) -> Self {
-        Self::build(case, prepared, start, audible, block_frames, None, None).await
+        Self::build(
+            case,
+            prepared,
+            start,
+            audible,
+            block_frames,
+            None,
+            DeckSetup::default(),
+        )
+        .await
     }
 
     pub(crate) async fn new_with_decoder(
@@ -687,17 +715,20 @@ impl ProductHarness {
             audible,
             BLOCK_FRAMES,
             Some(decoder),
-            None,
+            DeckSetup::default(),
         )
         .await
     }
 
+    /// A harness whose decks play with `track` and are built with `fx`: one
+    /// effect list per deck, or none for decks without effects.
     pub(super) async fn new_with_track(
         case: SyncCase,
         prepared: &PreparedSources,
         start: Start,
         audible: Audible,
         track: TrackSettings,
+        fx: Vec<Vec<Box<dyn kithara::effects::DeckEffect>>>,
     ) -> Self {
         Self::build(
             case,
@@ -706,7 +737,10 @@ impl ProductHarness {
             audible,
             BLOCK_FRAMES,
             None,
-            Some(track),
+            DeckSetup {
+                track: Some(track),
+                fx,
+            },
         )
         .await
     }
@@ -730,8 +764,15 @@ impl ProductHarness {
         audible: Audible,
         block_frames: usize,
         decoder: Option<DecoderBackend>,
-        track: Option<TrackSettings>,
+        setup: DeckSetup,
     ) -> Self {
+        let DeckSetup { track, fx } = setup;
+        assert!(
+            fx.is_empty() || fx.len() == case.decks,
+            "{}: one effect list per deck",
+            case.id
+        );
+        let mut fx = fx.into_iter();
         let provider = prepared.provider();
         let sources: Vec<_> = prepared
             .paths
@@ -809,6 +850,7 @@ impl ProductHarness {
                 &observation,
                 block_frames,
                 track,
+                fx.next().unwrap_or_default(),
             );
             let deck = host
                 .insert_linked(queue, observation)
@@ -1005,6 +1047,7 @@ impl ProductHarness {
             &observation,
             self.block_frames,
             self.track,
+            Vec::new(),
         );
         let deck = self
             .host
@@ -3205,6 +3248,7 @@ mod tests {
                 super::Start::Seconds(0.42),
                 super::Audible::Deck(0),
                 super::TrackSettings::default(),
+                Vec::new(),
             )
             .await;
             harness.seek_staggered(super::ONE_DECK).await;

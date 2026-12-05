@@ -4,7 +4,7 @@ use kithara_signal::SessionFrame;
 
 use super::{ParameterCurve, ParameterCurveError, ParameterKnot};
 
-/// Identity of the layout that gives an EQ band or FX unit address its meaning.
+/// Identity of the layout that gives an EQ band address its meaning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LayoutRevision {
     scope: ScopeId,
@@ -37,22 +37,15 @@ pub enum FxTarget {
 }
 
 /// A continuous channel control, one band in its observed EQ layout, or a
-/// target of one FX unit under its observed effect.
+/// target of one FX unit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeckParameter {
     Trim,
     Volume,
     Crossfader,
     Filter,
-    EqBand {
-        band: usize,
-        layout: LayoutRevision,
-    },
-    Fx {
-        unit: usize,
-        layout: LayoutRevision,
-        target: FxTarget,
-    },
+    EqBand { band: usize, layout: LayoutRevision },
+    Fx { unit: usize, target: FxTarget },
 }
 
 impl DeckParameter {

@@ -53,7 +53,7 @@ fn spec() -> AudioSpec {
 
 fn processor(block_frames: u32) -> (DeadlineMixer, TestEnds) {
     let shape = StreamShape::new(non_zero(block_frames, "block frames"), spec().sample_rate);
-    let (mixer, ends) = mixer_with_shape(DeckMixerConfig::default(), 64, shape);
+    let (mixer, ends) = mixer_with_shape(DeckMixerConfig::default(), Vec::new(), 64, shape);
     (
         DeadlineMixer {
             mixer,

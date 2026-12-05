@@ -3,7 +3,7 @@ use std::fmt;
 use kithara_audio::TrackFailureKind;
 use kithara_command::{Protocol, Seq, Target};
 use kithara_derive::Ranged;
-use kithara_effects::{DeckEffect, FxParamChange, GainDb, eq::EqLayout};
+use kithara_effects::{FxParamChange, GainDb, eq::EqLayout};
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_signal::{FrameCount, SegmentId, SessionFrame};
@@ -87,11 +87,6 @@ pub enum DeckRefusal {
         unit: usize,
     },
     EqLayoutCapacity,
-    /// An installed effect declares more parameters than the deck has program
-    /// room for in each unit.
-    FxParamCapacity {
-        unit: usize,
-    },
     ParameterOutdated {
         parameter: DeckParameter,
     },
@@ -214,11 +209,6 @@ pub enum Returned {
         slot: Slot,
         resume: Option<SlotMark>,
     },
-    /// The effect an install or clear took out of `unit`.
-    Fx {
-        unit: usize,
-        effect: Box<dyn DeckEffect>,
-    },
 }
 
 #[derive(Debug)]
@@ -243,16 +233,9 @@ pub enum DeckEqChange {
 pub struct FxMix(f32);
 
 /// A change of one of the deck's FX units, which run in series after its
-/// equaliser.
+/// equaliser, each holding its effect for the deck's lifetime.
 #[derive(Debug)]
 pub enum DeckFxChange {
-    /// Puts `effect` in `unit`, returning the effect it held.
-    Install {
-        unit: usize,
-        effect: Box<dyn DeckEffect>,
-    },
-    /// Empties `unit`, returning the effect it held.
-    Clear { unit: usize },
     /// Switches `unit` on, its effect reset, or off to pass its input.
     Power { unit: usize, on: bool },
     /// Ramps the dry/wet of `unit` to `value`.
@@ -266,11 +249,7 @@ impl DeckFxChange {
     #[must_use]
     pub const fn unit(&self) -> usize {
         match self {
-            Self::Install { unit, .. }
-            | Self::Clear { unit }
-            | Self::Power { unit, .. }
-            | Self::Mix { unit, .. }
-            | Self::Param { unit, .. } => *unit,
+            Self::Power { unit, .. } | Self::Mix { unit, .. } | Self::Param { unit, .. } => *unit,
         }
     }
 }
@@ -434,7 +413,6 @@ impl fmt::Debug for Returned {
                 .field("slot", slot)
                 .field("resume", resume)
                 .finish(),
-            Self::Fx { unit, .. } => formatter.debug_struct("Fx").field("unit", unit).finish(),
         }
     }
 }

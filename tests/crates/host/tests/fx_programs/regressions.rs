@@ -78,6 +78,7 @@ impl HostedDeck<TestPools> for EqInbox {
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;
             fn mixer_config(&self) -> DeckMixerConfig;
+            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: std::task::Waker);
             fn release(&mut self);
@@ -89,7 +90,7 @@ impl HostedDeck<TestPools> for EqInbox {
 #[case::mix(FxTarget::Mix)]
 #[case::parameter(FxTarget::Param(0))]
 async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: FxTarget) {
-    let harness = prepared_with(64, None, tone, FxMix::MIN).await;
+    let harness = prepared_with(64, tone, FxMix::MIN).await;
     let mut decks = Vec::new();
     for _ in 0..2 {
         let (changes, inbox) = unbounded_channel();
@@ -97,6 +98,7 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
         let queue = Queue::new(
             QueueConfig::builder()
                 .store(memory_asset_store())
+                .fx(vec![tone()])
                 .prep(
                     ResourcePrep::builder()
                         .worker(harness.worker().clone())
@@ -116,19 +118,10 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
         let control = member.control().clone();
         harness
             .run(&control, |queue| {
-                queue.fx(
-                    When::Next,
-                    vec![
-                        DeckFxChange::Install {
-                            unit: 0,
-                            effect: tone(),
-                        },
-                        DeckFxChange::Power { unit: 0, on: true },
-                    ],
-                )
+                queue.fx(When::Next, vec![DeckFxChange::Power { unit: 0, on: true }])
             })
             .await
-            .expect("install declared effect");
+            .expect("power on the declared effect");
         decks.push((member, snapshot, changes, receipts));
     }
     let _ = render(&harness, 64, 64).await;
@@ -136,10 +129,9 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
     let mut addresses = Vec::new();
     for (member, snapshot, _, _) in &decks {
         let snapshot = snapshot.lock().clone();
-        let layout = snapshot.fx[0].layout.expect("FX scope");
         let parameters = vec![
-            (fx(0, layout, FxTarget::Mix), [0.25, 0.75]),
-            (fx(0, layout, FxTarget::Param(0)), [0.5, 1.0]),
+            (fx(0, FxTarget::Mix), [0.25, 0.75]),
+            (fx(0, FxTarget::Param(0)), [0.5, 1.0]),
             (
                 DeckParameter::EqBand {
                     band: 0,
@@ -179,13 +171,8 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
                 .collect::<Vec<_>>()
         })
         .collect();
-    let config = DeckMixerConfig::default();
-    let band = config.eq_bands()
-        + if target == FxTarget::Mix {
-            0
-        } else {
-            config.fx_units()
-        };
+    // Past the EQ bands lie the deck's one unit's dry/wet, then its parameters.
+    let band = DeckMixerConfig::default().eq_bands() + usize::from(target != FxTarget::Mix);
     decks[0]
         .2
         .send(DeckEqChange::Gain {
@@ -240,36 +227,6 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
             .program(),
         owners[1][2].0
     );
-    harness
-        .run(decks[0].0.control(), |queue| {
-            queue.fx(
-                When::Next,
-                vec![DeckFxChange::Install {
-                    unit: 0,
-                    effect: tone(),
-                }],
-            )
-        })
-        .await
-        .expect("replace the running effect");
-    let _ = render(&harness, 128, 64).await;
-    let mut returned = Vec::new();
-    while let Ok(parameter) = decks[0].3.try_recv() {
-        returned.push(parameter);
-    }
-    assert_eq!(returned.len(), 2);
-    assert!(returned.contains(&addresses[0][0]) && returned.contains(&addresses[0][1]));
-    for (index, &parameter) in addresses[1].iter().enumerate() {
-        assert_eq!(
-            decks[1]
-                .1
-                .lock()
-                .parameter(parameter)
-                .expect("other deck")
-                .program(),
-            owners[1][index].0
-        );
-    }
     drop(decks);
     harness.close().await;
 }
@@ -319,7 +276,7 @@ fn tail() -> Box<dyn DeckEffect> {
 }
 
 async fn tail_take(callback: usize) -> Vec<f32> {
-    let harness = prepared_with(callback, None, tail, FxMix::MAX).await;
+    let harness = prepared_with(callback, tail, FxMix::MAX).await;
     harness
         .with_queue(|queue| {
             queue.fx(
@@ -355,7 +312,7 @@ async fn tail_take(callback: usize) -> Vec<f32> {
             .iter()
             .all(|slot| slot.state != SlotState::Playing)
     );
-    let parameter = mix(0, layout(&harness, 0));
+    let parameter = mix(0);
     assert_eq!(
         harness
             .deck_snapshot()
@@ -465,8 +422,8 @@ fn extreme() -> Box<dyn DeckEffect> {
 
 #[kithara::test(tokio, platform = all)]
 async fn finite_extreme_program_values_stay_inside_the_effect_descriptor() {
-    let harness = prepared_with(64, None, extreme, FxMix::MAX).await;
-    let parameter = fx(0, layout(&harness, 0), FxTarget::Param(0));
+    let harness = prepared_with(64, extreme, FxMix::MAX).await;
+    let parameter = fx(0, FxTarget::Param(0));
     let start = after(harness.deck_snapshot().at, 64);
     let program = DeckProgram::new(
         parameter,

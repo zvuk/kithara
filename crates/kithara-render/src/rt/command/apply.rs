@@ -117,7 +117,10 @@ impl Deck {
                 self.programs.begin(program.parameter(), seq);
                 Some(DeckPart::Returned(Returned::Program(program)))
             }
-            DeckPart::Fx(change) => self.render.change_fx(change, self.sample_rate),
+            DeckPart::Fx(change) => {
+                self.render.change_fx(&change);
+                Some(DeckPart::Fx(change))
+            }
             DeckPart::GainProgram {
                 slot,
                 binding,
