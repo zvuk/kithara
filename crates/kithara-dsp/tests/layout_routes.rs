@@ -1,9 +1,14 @@
 #![cfg(feature = "routes")]
 #![forbid(unsafe_code)]
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::{
+    num::{NonZeroU32, NonZeroUsize},
+    ops::Range,
+};
 
-use kithara_dsp::routes::{layout_deinterleave_major, layout_downmix, layout_interleave};
+use kithara_dsp::routes::{
+    layout_deinterleave, layout_deinterleave_major, layout_downmix, layout_interleave,
+};
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer};
 use kithara_test_utils::{bufpool::pools, kithara};
 
@@ -65,6 +70,36 @@ fn layout_forms_share_bits_shapes_and_guards() {
                 }
                 assert_eq!(actual.last(), Some(&-1.0));
             }
+            for (name, form) in layout_deinterleave::routes() {
+                let mut planes = vec![vec![-1.0; stride]; count.get()];
+                let written = {
+                    let mut slices: Vec<&mut [f32]> =
+                        planes.iter_mut().map(Vec::as_mut_slice).collect();
+                    form(
+                        &reference[..frames * count.get()],
+                        count,
+                        &mut slices,
+                        3..3 + frames,
+                    )
+                };
+                assert_eq!(written, frames, "{name}");
+                for (channel, plane) in planes.iter().enumerate() {
+                    assert_eq!(plane[..3], [-1.0; 3], "{name}");
+                    assert_eq!(
+                        plane[3..3 + frames]
+                            .iter()
+                            .map(|v| v.to_bits())
+                            .collect::<Vec<_>>(),
+                        view.channel(channel)
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.to_bits())
+                            .collect::<Vec<_>>(),
+                        "{name}"
+                    );
+                    assert!(plane[3 + frames..].iter().all(|v| *v == -1.0), "{name}");
+                }
+            }
         }
     }
 }
@@ -105,7 +140,12 @@ fn split_forms_bound_short_shapes_and_preserve_unused_planes() {
         let count = NonZeroUsize::new(channels).unwrap();
         for outputs in [0, 1, channels, channels + 1] {
             for stride in [1usize, 3, 7] {
-                for range in [0..usize::MAX, 1..9, 3..2, usize::MAX..usize::MAX] {
+                for range in [
+                    0..usize::MAX,
+                    1..9,
+                    Range { start: 3, end: 2 },
+                    usize::MAX..usize::MAX,
+                ] {
                     let input: Vec<f32> = (0..5 * channels + 1)
                         .map(|i| f32::from(u16::try_from(i).unwrap()))
                         .collect();

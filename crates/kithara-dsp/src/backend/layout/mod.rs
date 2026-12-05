@@ -10,4 +10,4 @@ pub(super) mod strided;
 mod tests;
 
 pub(crate) use api::{downmix, interleave, major, split};
-pub(crate) use job::Split;
+use job::Split;

@@ -226,6 +226,14 @@ macro_rules! dispatch_routes {
                 entry: |filter: &mut crate::filter::StateVariableFilter<2>, planes: &mut [&mut [f32]], range, cutoffs, (rate, q, response)| filter.process(planes, range, cutoffs, rate, q, response);
                 targets: [Scalar, Simd, Simd];
             }
+            layout_deinterleave[Vout: AsMut<[f32]>](input: &[f32], channels: std::num::NonZeroUsize, output: &mut [Vout], range: std::ops::Range<usize>) -> usize
+            => (input: &[f32], channels: std::num::NonZeroUsize, output: &mut [&mut [f32]], range: std::ops::Range<usize>) -> usize {
+                simd: crate::backend::layout::api::split_kernel;
+                scalar: crate::backend::layout::api::split_scalar;
+                platform: crate::backend::layout::platform::split_variable;
+                entry: crate::backend::layout::split::<&mut [f32]>;
+                targets: [Platform, Scalar, Simd];
+            }
         }
     };
 }
@@ -359,16 +367,4 @@ pub mod measured {
     pub use super::spectrum_items::measured::{
         correlate, fft_dft, multiply, prediction_difference,
     };
-}
-
-routes! { @export
-    layout_deinterleave['input, 'output, I: ExactSizeIterator<Item = &'output mut [f32]>](
-        job: crate::backend::layout::Split<'input, I>,
-    ) -> usize {
-        simd: crate::backend::layout::api::split_native;
-        scalar: crate::backend::layout::scalar::split;
-        platform: crate::backend::layout::platform::split;
-        entry: crate::backend::layout::api::split_prepared;
-        targets: [Platform, Scalar, Simd];
-    }
 }
