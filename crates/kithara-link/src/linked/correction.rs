@@ -247,8 +247,14 @@ impl<P: Track> Linked<P> {
         plan: Option<(SessionFrame, kithara_sync::Coverage)>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
+        let pending_seek = self.relocation.is_some_and(|seek| {
+            matches!(seek.sent, Some(Reissued::Lane(seq)) if self.inner.seek_applied(seq).is_none())
+        });
         let sent = self.inner.cue(position, speed, out)?;
-        if sent.is_some() {
+        if let Some(seq) = sent {
+            if pending_seek && let Some(relocation) = &mut self.relocation {
+                relocation.sent = Some(Reissued::Lane(seq));
+            }
             match plan {
                 Some((at, coverage)) => self.plan_sent(at, coverage),
                 None => self.plan_end = None,
