@@ -88,7 +88,34 @@ pub(super) fn build(
 }
 
 impl Binary {
-    fn command(&self, data: &Path) -> Command {
+    pub(super) fn native_artifact(&self) -> (&Path, &Path) {
+        (&self.executable, &self.target_dir)
+    }
+
+    pub(super) fn native_reuse(
+        executable: &Path,
+        target_dir: &Path,
+        root: &Path,
+        ctx: &Ctx,
+        log: &mut Log,
+    ) -> Result<Self> {
+        let output = log.output(
+            cargo::rustc(ctx.config.tools.program("rustc")).args(["--print", "target-libdir"]),
+            true,
+        )?;
+        let libraries = cargo::library_path(
+            executable,
+            Path::new(String::from_utf8(output.stdout)?.trim()),
+        )?;
+        Ok(Self {
+            libraries,
+            executable: executable.to_owned(),
+            root: root.to_owned(),
+            target_dir: target_dir.to_owned(),
+        })
+    }
+
+    pub(super) fn command(&self, data: &Path) -> Command {
         let mut command = Command::new(&self.executable);
         command
             .current_dir(&self.root)

@@ -539,16 +539,17 @@ mod tests {
         let tolerance = Duration::from_nanos(if rate == 44_100 { 22_676 } else { 2 });
         let config_byte = if rate == 44_100 { 0x50 } else { 0x54 };
         let priming = CodecPriming::default();
+        const SEGMENTS: u32 = 8;
         let tag = b"ID3\x03\0\0\0\0\0\x08\xff\xf1P\x80\x01\x1f\xfc\0";
         let span = u64::try_from(tag.len() + 8).expect("segment span");
-        let bytes = (0..4_u8)
+        let bytes = (0..u8::try_from(SEGMENTS).expect("segment byte"))
             .flat_map(|index| {
                 tag.iter()
                     .copied()
                     .chain([0xff, 0xf1, config_byte, 0x80, 1, 0x1f, 0xfc, index])
             })
             .collect();
-        let segments = (0..4_u32)
+        let segments = (0..SEGMENTS)
             .map(|index| {
                 SegmentDescriptor::builder()
                     .segment_index(index)
@@ -560,7 +561,7 @@ mod tests {
             })
             .collect();
         let layout = Arc::new(FakeSegmented::new(0..0, segments));
-        *layout.publication.lock() = (0..4, complete || !mapped);
+        *layout.publication.lock() = (0..SEGMENTS, complete || !mapped);
         let mut cursor = Cursor::new(bytes);
         cursor.set_position(layout.segments[opened as usize].byte_range.start);
         let source: BoxedSource = Box::new(LiveWindowSource {
@@ -569,7 +570,11 @@ mod tests {
             status: Ok(PendingReason::Retry),
             withdraw_on_read: false,
         });
-        let length = Arc::new(AtomicU64::new(if complete { span * 4 } else { 0 }));
+        let length = Arc::new(AtomicU64::new(if complete {
+            span * u64::from(SEGMENTS)
+        } else {
+            0
+        }));
         let mut demuxer = if software {
             let open = crate::symphonia::FileOpen {
                 byte_len_handle: mapped.then_some(length),
@@ -589,7 +594,7 @@ mod tests {
             open_adts(source, &mut config).expect("native ADTS").0
         };
         if !mapped {
-            for index in opened..4 {
+            for index in opened..SEGMENTS {
                 assert_eq!(next_adts_frame(&mut demuxer).data, [index.to_le_bytes()[0]]);
             }
             let tail = demuxer.next_frame().expect("finite extent");
@@ -615,7 +620,7 @@ mod tests {
         for first in opened + 1..3 {
             demuxer.seek(at(3), priming).expect("seek tail");
             next_adts_frame(&mut demuxer);
-            *layout.publication.lock() = (first..4, complete);
+            *layout.publication.lock() = (first..SEGMENTS, complete);
             let head = at(first);
             let before = head - Duration::from_millis(1);
             assert!(demuxer.seek(before, priming).is_err());

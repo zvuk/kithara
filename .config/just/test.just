@@ -415,7 +415,7 @@ rtsan-callback-tail:
     [ -n "$binary" ] && [ -f "$binary" ] && otool -l "$binary" | grep -q "sectname __dof_kithara" || { echo "missing __dof_kithara DOF section" >&2; exit 1; }
     inventory="$(RUSTFLAGS="$flags" RUSTDOCFLAGS="$flags" cargo ${toolchain:+"$toolchain"} nextest list --profile rtsan -p kithara-host --lib --features kithara-host/usdt --target "$target" --run-ignored=all)"
     for t in f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan; do
-        printf '%s\n' "$inventory" | grep -Fq "session::native_engine::stream::tests::$t" || { echo "missing test: $t" >&2; exit 1; }
+        printf '%s\n' "$inventory" | grep -Fq "session::native_engine::cpal::tests::$t" || { echo "missing test: $t" >&2; exit 1; }
     done
     just test _rtsan "-p kithara-host --lib" "kithara-host/usdt" \
         "f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls"

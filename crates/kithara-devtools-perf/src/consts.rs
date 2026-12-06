@@ -10,11 +10,11 @@ pub(crate) const fn operation_id(name: &str) -> u64 {
 }
 
 pub(crate) const OP_OUTPUT_CALLBACK_BEGIN: u64 =
-    operation_id("kithara_host::session::native_engine::stream::output_callback_begin");
+    operation_id("kithara_host::session::native_engine::cpal::output_callback_begin");
 pub(crate) const OP_OUTPUT_CALLBACK_END: u64 =
-    operation_id("kithara_host::session::native_engine::stream::output_callback_end");
+    operation_id("kithara_host::session::native_engine::cpal::output_callback_end");
 pub(crate) const OP_OUTPUT_STREAM_ERROR: u64 =
-    operation_id("kithara_host::session::native_engine::stream::output_stream_error");
+    operation_id("kithara_host::session::native_engine::cpal::output_stream_error");
 pub(crate) const CALLBACK_GEOMETRY_CHANNELS_SHIFT: u32 = 16;
 pub(crate) const CALLBACK_GEOMETRY_FORMAT_MASK: u64 = 0xffff;
 pub(crate) const CALLBACK_END_SUBCHUNKS_SHIFT: u32 = 32;

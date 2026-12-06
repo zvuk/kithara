@@ -18,6 +18,7 @@ use super::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Target {
+    pub(super) native: bool,
     pub(super) bench: String,
     pub(super) package: String,
     pub(super) features: Vec<String>,
@@ -41,6 +42,8 @@ pub(super) fn targets(metadata: &Metadata) -> Vec<Target> {
             let mut features = target.required_features.clone();
             features.sort();
             targets.push(Target {
+                native: package.metadata["kithara"]["bench"][&target.name]["mode"]
+                    == "native-decode",
                 features,
                 bench: target.name.clone(),
                 package: package.name.to_string(),
@@ -61,7 +64,18 @@ pub(super) fn target_parts(selector: &str) -> Result<Vec<&str>> {
 }
 
 pub(super) fn select(metadata: &Metadata, selector: &str) -> Result<Vec<Target>> {
-    let available = targets(metadata);
+    select_mode(metadata, selector, false)
+}
+
+pub(super) fn select_native(metadata: &Metadata, selector: &str) -> Result<Vec<Target>> {
+    select_mode(metadata, selector, true)
+}
+
+fn select_mode(metadata: &Metadata, selector: &str, native: bool) -> Result<Vec<Target>> {
+    let available: Vec<_> = targets(metadata)
+        .into_iter()
+        .filter(|target| target.native == native)
+        .collect();
     if selector.is_empty() {
         return Ok(available);
     }
@@ -307,4 +321,23 @@ pub(super) fn build_provenance(
         }
     }
     Ok(proof)
+}
+
+pub(super) fn clean_commit(root: &Path, log: &mut Log) -> Result<Option<String>> {
+    let status = log.output(
+        Command::new("git")
+            .args(["status", "--porcelain", "--untracked-files=normal"])
+            .current_dir(root),
+        true,
+    )?;
+    if !status.stdout.is_empty() {
+        return Ok(None);
+    }
+    let commit = log.output(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(root),
+        true,
+    )?;
+    Ok(Some(String::from_utf8(commit.stdout)?.trim().to_owned()))
 }

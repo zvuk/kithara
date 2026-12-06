@@ -19,7 +19,7 @@ use symphonia_core::{
 
 use super::{
     error::{classify_seek_err, pending_reason},
-    packets::Packets,
+    packets::{PacketLayout, Packets},
     track::{build_track_info, time_to_duration, timestamp_origin},
 };
 use crate::{
@@ -700,9 +700,11 @@ mod ogg_raw_clock_tests {
 
 impl SymphoniaDemuxer {
     fn current_byte(&self) -> Option<u64> {
-        self.byte_pos_handle
-            .as_ref()
-            .map(|h| h.load(Ordering::Acquire))
+        self.format_reader.byte_pos().or_else(|| {
+            self.byte_pos_handle
+                .as_ref()
+                .map(|h| h.load(Ordering::Acquire))
+        })
     }
 
     fn dur_to_duration(&self, dur: SymphoniaDuration) -> DecodeResult<Duration> {
@@ -759,9 +761,12 @@ impl SymphoniaDemuxer {
         };
         let format_reader = Packets::new(
             format_reader,
-            track_id,
-            &native_params,
-            wav_block_align,
+            PacketLayout {
+                track_id,
+                params: &native_params,
+                wav_block_align,
+                byte_pos_handle: byte_pos_handle.clone(),
+            },
             control,
         )?;
         Ok(Self {

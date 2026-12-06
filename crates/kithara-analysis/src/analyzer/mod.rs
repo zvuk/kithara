@@ -1,5 +1,7 @@
 mod config;
 mod demand;
+#[cfg(feature = "analysis-energy")]
+pub(crate) mod energy;
 mod extent;
 mod session;
 mod set;

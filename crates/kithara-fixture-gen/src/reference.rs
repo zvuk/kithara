@@ -6,6 +6,7 @@ use std::{
 use kithara_fixture_media::reference::AudioReference;
 use kithara_platform::tokio::process::Command;
 
+#[cfg(any(feature = "packaged", feature = "signal"))]
 pub(crate) fn transport(input: &[u8], ext: &str) -> Vec<u8> {
     let directory = tempfile::tempdir().expect("MPEG-TS fixture directory");
     let path = directory.path().join(format!("input.{ext}"));

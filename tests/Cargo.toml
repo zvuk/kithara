@@ -7,6 +7,9 @@ license.workspace = true
 publish = false
 autotests = false
 
+[package.metadata.kithara.bench.native_decode]
+mode = "native-decode"
+
 [[bin]]
 name = "test_server"
 path = "bin/test_server.rs"
@@ -314,6 +317,10 @@ kithara-render = { workspace = true }
 criterion = { workspace = true }
 metabench = { workspace = true }
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true }
+symphonia = { workspace = true }
+
 [[test]]
 name = "suite_light"
 path = "crates/integration/tests/suite_light.rs"
@@ -365,4 +372,12 @@ harness = false
 
 [[bench]]
 name = "session_perf"
+harness = false
+
+[[bench]]
+name = "native_decode"
+harness = false
+
+[[bench]]
+name = "native_decode_cases"
 harness = false

@@ -2,67 +2,90 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_waveform::{AnalyzerError, WaveformResume};
-use tracing::warn;
+use rangemap::RangeSet;
 
+#[cfg(feature = "analysis-energy")]
+use crate::{
+    ActiveBounds, EnergyMap, PassError, analyzer::energy::EnergyAnalyzer, progress::EnergyResume,
+};
 use crate::{AnalysisParams, BlobError, Waveform, WaveformAnalyzer};
 
-/// The analyzer and the fold factor its snapshots use.
+/// One source-window owner feeds the requested display and power artifacts.
 #[derive(Default)]
-pub(crate) struct Slot(Option<(WaveformAnalyzer, NonZeroU32)>);
+pub(crate) struct Slot {
+    analyzer: Option<WaveformAnalyzer>,
+    fold: Option<NonZeroU32>,
+    #[cfg(feature = "analysis-energy")]
+    energy: Option<EnergyAnalyzer>,
+}
 
-/// Builds the pass that folds columns by `fold`. The caller decides whether a
-/// waveform is wanted at all; reaching here means it is.
 impl<S> TryFrom<(NonZeroU32, NonZeroU32, &PoolRegion<S>)> for Slot
 where
     S: HasPool<f32>,
 {
     type Error = AnalyzerError;
-
     fn try_from(
         (fold, rate, pools): (NonZeroU32, NonZeroU32, &PoolRegion<S>),
     ) -> Result<Self, Self::Error> {
-        WaveformAnalyzer::new(rate.get(), AnalysisParams::default(), pools)
-            .map(|analyzer| Self(Some((analyzer, fold))))
+        Ok(Self {
+            analyzer: Some(WaveformAnalyzer::new(
+                rate.get(),
+                AnalysisParams::default(),
+                pools,
+            )?),
+            fold: Some(fold),
+            #[cfg(feature = "analysis-energy")]
+            energy: None,
+        })
     }
 }
 
-/// The tag names the requested fold factor; an absent factor disables the waveform.
 pub(crate) fn cache_tag(fold: Option<NonZeroU32>) -> Option<String> {
     fold.map(|fold| format!("wave:fold{fold}:v3"))
 }
 
-pub(crate) fn push<S>(slot: &mut Slot, pools: &PoolRegion<S>, pcm: &[f32], channels: usize, at: u64)
+pub(crate) fn push<S>(
+    slot: &mut Slot,
+    pools: &PoolRegion<S>,
+    pcm: &[f32],
+    channels: usize,
+    at: u64,
+) -> Result<(), AnalyzerError>
 where
     S: HasPool<f32>,
 {
-    let failure = slot
-        .0
-        .as_mut()
-        .and_then(|(analyzer, _)| analyzer.push(pools, pcm, channels, at).err());
-    if let Some(error) = failure {
-        warn!(?error, "waveform input failed; waveform disabled");
-        slot.0 = None;
+    let Some(analyzer) = slot.analyzer.as_mut() else {
+        return Ok(());
+    };
+    #[cfg(feature = "analysis-energy")]
+    if let Some(energy) = &mut slot.energy {
+        return analyzer.push_with_power(pools, pcm, channels, at, &mut |span, power| {
+            energy.record(span, power);
+        });
     }
+    analyzer.push(pools, pcm, channels, at)
 }
 
-pub(crate) fn snapshot(slot: &mut Slot, extent: Option<u64>) -> Option<Waveform> {
-    let result = slot
-        .0
-        .as_mut()
-        .map(|(analyzer, fold)| analyzer.snapshot(*fold, extent));
-    match result {
-        Some(Ok(waveform)) => Some(waveform),
-        Some(Err(error)) => {
-            warn!(?error, "waveform window failed; waveform disabled");
-            slot.0 = None;
-            None
-        }
-        None => None,
+pub(crate) fn snapshot(
+    slot: &mut Slot,
+    extent: Option<u64>,
+) -> Result<Option<Waveform>, AnalyzerError> {
+    let Some(analyzer) = slot.analyzer.as_mut() else {
+        return Ok(None);
+    };
+    #[cfg(feature = "analysis-energy")]
+    if let Some(energy) = &mut slot.energy {
+        return analyzer.snapshot_with_power(slot.fold, extent, &mut |span, power| {
+            energy.record(span, power);
+        });
     }
+    slot.fold
+        .map(|fold| analyzer.snapshot(fold, extent))
+        .transpose()
 }
 
 pub(crate) fn write_resume(slot: &Slot) -> Option<Vec<u8>> {
-    slot.0.as_ref().map(|(analyzer, _)| {
+    slot.analyzer.as_ref().map(|analyzer| {
         let mut out = Vec::new();
         analyzer.write_resume(&mut out);
         out
@@ -73,11 +96,67 @@ pub(crate) fn restore<S>(
     slot: &mut Slot,
     pools: &PoolRegion<S>,
     resume: Option<WaveformResume>,
+    coverage: &RangeSet<u64>,
+    extent: Option<u64>,
 ) -> Result<(), BlobError>
 where
     S: HasPool<f32>,
 {
-    super::restore(slot.0.as_mut(), resume, |(analyzer, _), resume| {
-        analyzer.restore(pools, resume)
+    super::restore(slot.analyzer.as_mut(), resume, |analyzer, resume| {
+        analyzer.restore(pools, resume, coverage, extent)
     })
+}
+
+#[cfg(feature = "analysis-energy")]
+impl Slot {
+    pub(crate) fn enable_energy<S>(
+        mut self,
+        rate: NonZeroU32,
+        windows: Option<NonZeroU32>,
+        pools: &PoolRegion<S>,
+    ) -> Result<Self, PassError>
+    where
+        S: HasPool<f32>,
+    {
+        if let Some(windows) = windows {
+            if self.analyzer.is_none() {
+                self.analyzer = Some(WaveformAnalyzer::power_only(
+                    rate.get(),
+                    AnalysisParams::default(),
+                    pools,
+                )?);
+            }
+            if let Some(analyzer) = &self.analyzer {
+                let body = u32::try_from(analyzer.body_frames())
+                    .ok()
+                    .and_then(NonZeroU32::new)
+                    .ok_or(BlobError::Corrupt)?;
+                self.energy = Some(EnergyAnalyzer::new(rate, body, windows)?);
+            }
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn energy(&self, extent: Option<u64>) -> Result<Option<EnergyMap>, BlobError> {
+        self.energy
+            .as_ref()
+            .map(|energy| energy.snapshot(extent))
+            .transpose()
+    }
+
+    pub(crate) fn bounds(&self, extent: Option<u64>) -> Result<Option<ActiveBounds>, BlobError> {
+        self.energy
+            .as_ref()
+            .map(|energy| energy.active_bounds(extent))
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    pub(crate) fn write_energy_resume(&self) -> Option<Vec<u8>> {
+        self.energy.as_ref().map(EnergyAnalyzer::write_resume)
+    }
+
+    pub(crate) fn restore_energy(&mut self, resume: Option<EnergyResume>) -> Result<(), BlobError> {
+        super::restore(self.energy.as_mut(), resume, EnergyAnalyzer::restore)
+    }
 }

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
+use crate::bench::source;
 
 pub(in super::super) fn command(root: &Path, program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
@@ -381,6 +382,25 @@ fn bench_metadata_owns_targets_and_required_features() {
     ] {
         assert!(select(metadata, invalid).is_err(), "{invalid}");
     }
+}
+
+#[test]
+fn native_manifest_companions_do_not_join_ordinary_bench_selection() {
+    let (temp, ctx, _) = fixture("group/a", "group/a");
+    let mut log = Log::create(&temp.path().join("source-pin.log")).unwrap();
+    assert!(source::clean_commit(&ctx.root, &mut log).unwrap().is_some());
+    let path = ctx.root.join("Cargo.toml");
+    let mut manifest = fs::read_to_string(&path).unwrap();
+    manifest.push_str("\n[package.metadata.kithara.bench.kernel]\nmode = 'native-decode'\n");
+    fs::write(&path, manifest).unwrap();
+    assert!(source::clean_commit(&ctx.root, &mut log).unwrap().is_none());
+    let metadata = metadata(&ctx.root, "cargo").unwrap();
+    assert!(select(&metadata, "").unwrap().is_empty());
+    assert!(select(&metadata, "fixture-bench:kernel").is_err());
+    assert_eq!(
+        source::select_native(&metadata, "fixture-bench:kernel").unwrap(),
+        targets(&metadata)
+    );
 }
 
 #[test]

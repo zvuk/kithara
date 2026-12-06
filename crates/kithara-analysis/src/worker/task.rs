@@ -185,11 +185,7 @@ where
                     self.revision,
                     self.demand,
                 )
-                .and_then(|analyzers| {
-                    analyzers
-                        .push(&chunk, &mut self.extent, detector)
-                        .map_err(PassError::from)
-                });
+                .and_then(|analyzers| analyzers.push(&chunk, &mut self.extent, detector));
                 let outcome = match pushed {
                     Ok(outcome) => outcome,
                     Err(error) => {
@@ -371,7 +367,7 @@ where
                 Some(progress)
             }
             Err(error) => {
-                self.fail(error.into());
+                self.fail(error);
                 None
             }
         }
