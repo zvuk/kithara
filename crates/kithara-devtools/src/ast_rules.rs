@@ -68,8 +68,8 @@ impl Rules {
         }
         Ok(Self {
             catalog,
-            config,
             scan_all,
+            config,
         })
     }
 
