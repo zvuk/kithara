@@ -3,6 +3,7 @@ mod command;
 mod dispatch;
 mod executable;
 mod observation;
+mod qualification;
 mod result;
 mod source;
 

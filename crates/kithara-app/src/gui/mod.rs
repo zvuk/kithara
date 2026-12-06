@@ -24,6 +24,8 @@ mod theme;
 mod ui;
 mod update;
 mod view;
+#[cfg(all(test, feature = "zvuk", not(target_arch = "wasm32")))]
+mod zvuk_tests;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use desktop::{Host, run};

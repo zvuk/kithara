@@ -141,5 +141,17 @@ third-party = [
 # `force_support_fallback` to pin the scalar level; in the hack that test-only
 # feature would add a fallback arm to every production `dispatch!`, so
 # fearless_simd stays out of the shared surface too.
+# Firewheel's graph, nodes and DSP must not enter document-only readers through
+# the hack. Symphonia metadata also pulls symphonia-core's DSP/FFT back in despite
+# the traversal exclusion. Keep both unions traversed for actual engine consumers.
+# Audio buffer adapters expose channel RMS/peak analysis and belong there too.
 [final-excludes]
-third-party = [{ name = "reqwest" }, { name = "fearless_simd" }]
+third-party = [
+  { name = "reqwest" },
+  { name = "fearless_simd" },
+  { name = "audioadapter-buffers" },
+  { name = "firewheel" },
+  { name = "firewheel-core" },
+  { name = "firewheel-graph" },
+  { name = "symphonia-metadata" },
+]

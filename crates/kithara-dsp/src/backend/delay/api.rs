@@ -13,6 +13,15 @@ pub(crate) fn blend(newer: &[f32], older: &[f32], fraction: f32, output: &mut [f
     route!(table::delay_blend => (newer, older, fraction, output))
 }
 
+pub(crate) fn read_modulated(
+    plane: &[f32],
+    cursor: usize,
+    delays: &[f64],
+    output: &mut [f32],
+) -> usize {
+    route!(table::delay_read_modulated => (plane, cursor, delays, output))
+}
+
 /// Pairs contiguous spans on either side of the two read cursors' wraps.
 pub(crate) fn read(
     plane: &[f32],

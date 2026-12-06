@@ -1246,3 +1246,134 @@ async fn deck_fx_delay_mismatched_param_refuses_batch() {
         "every invalid descriptor change refuses its whole batch",
     );
 }
+
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_chorus_follows_audio_time() {
+    use kithara::effects::chorus::{Chorus, ChorusConfig, Depth, Rate};
+
+    const CHANGE_AT: usize = LEAD + 1000 + 37;
+
+    let asset = assets::sine_wav_a440_2s;
+    let make_chorus = || {
+        Chorus::new(
+            NonZeroU32::new(SAMPLE_RATE).expect("fixture rate"),
+            NonZeroU32::new(96_000).expect("max rate"),
+            ChorusConfig::default(),
+            &pools(),
+        )
+        .expect("prepared chorus fits test pools")
+    };
+    let make_changes = || {
+        vec![
+            DeckFxChange::Param {
+                unit: 0,
+                change: FxParamChange {
+                    index: 1,
+                    value: f64::from(Rate::MAX),
+                },
+            },
+            DeckFxChange::Param {
+                unit: 0,
+                change: FxParamChange {
+                    index: 2,
+                    value: f64::from(Depth::MAX),
+                },
+            },
+        ]
+    };
+
+    let dry = plain_take(asset(), Vec::new()).await;
+    let unchanged = plain_take(asset(), vec![Box::new(make_chorus())]).await;
+    let regular = take(
+        deck(vec![Box::new(make_chorus())], DeckMixSettings::default()).await,
+        asset(),
+        wet_units(1),
+        vec![(CHANGE_AT, make_changes())],
+        None,
+        TAKE,
+    )
+    .await;
+
+    let harness = deck(vec![Box::new(make_chorus())], DeckMixSettings::default()).await;
+    send(&harness, When::Next, wet_units(1)).await;
+    let harness = load_source(harness, asset_source(&asset()).into()).await;
+    let base = harness.host().position();
+    let mut irregular = render(&harness, LEAD).await;
+    send(&harness, at(base, CHANGE_AT), make_changes()).await;
+    let mut rendered = LEAD;
+    for &block in [37, 64, 13, 50, 1, 63].iter().cycle() {
+        if rendered >= TAKE {
+            break;
+        }
+        let block = block.min(TAKE - rendered);
+        irregular.extend(render(&harness, block).await);
+        rendered += block;
+    }
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
+
+    let mut reference = make_chorus();
+    let mut expected_wet = wet(&mut reference, &dry[..CHANGE_AT * CHANNELS]);
+    reference
+        .set(FxParamChange {
+            index: 1,
+            value: f64::from(Rate::MAX),
+        })
+        .expect("valid max rate");
+    reference
+        .set(FxParamChange {
+            index: 2,
+            value: f64::from(Depth::MAX),
+        })
+        .expect("valid max depth");
+    expected_wet.extend(wet(&mut reference, &dry[CHANGE_AT * CHANNELS..]));
+
+    assert_eq!(
+        regular.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+        irregular.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+        "chorus output is bit-identical regardless of block partition"
+    );
+    assert_same(
+        &regular,
+        &expected_wet,
+        "regular chorus matches the standalone reference",
+    );
+    assert_eq!(
+        regular[..CHANGE_AT * CHANNELS]
+            .iter()
+            .map(|s| s.to_bits())
+            .collect::<Vec<_>>(),
+        unchanged[..CHANGE_AT * CHANNELS]
+            .iter()
+            .map(|s| s.to_bits())
+            .collect::<Vec<_>>(),
+        "before CHANGE_AT the chorus output matches the unchanged take"
+    );
+    let first_diff_frame = regular
+        .as_chunks::<CHANNELS>()
+        .0
+        .iter()
+        .zip(unchanged.as_chunks::<CHANNELS>().0)
+        .position(|(r, u)| r[0].to_bits() != u[0].to_bits() || r[1].to_bits() != u[1].to_bits());
+    assert_eq!(
+        first_diff_frame,
+        Some(CHANGE_AT),
+        "the chorus diverges from unchanged right at CHANGE_AT"
+    );
+    assert!(
+        regular
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|frame| frame[0].to_bits() != frame[1].to_bits()),
+        "stereo phase separation: left and right channels differ"
+    );
+    assert!(
+        regular.iter().all(|s| s.is_finite()),
+        "chorus output is finite"
+    );
+    assert!(
+        regular.iter().any(|s| s.abs() > FLOOR),
+        "chorus output is not silent"
+    );
+}
