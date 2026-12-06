@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 use syn::{
     Attribute, Expr, ItemFn, ItemMod, Lit, LitStr, Macro, Meta,
     parse::{Parse, Parser},
@@ -159,12 +159,7 @@ impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
                 SourceQuery::Test { ident, prefix } => {
                     attrs_declare_platform(&node.attrs, ident, true)
                         || (attrs_have_test_marker(&node.attrs)
-                            && (node.sig.ident.to_string().starts_with(prefix)
-                                || node
-                                    .sig
-                                    .ident
-                                    .to_string()
-                                    .starts_with(PlatformSelector::ALL_PREFIX)))
+                            && matches_platform_name(&node.sig.ident, prefix, true))
                 }
                 SourceQuery::AppleCfg => {
                     attrs_declare_platform(&node.attrs, "apple", false)
@@ -367,6 +362,11 @@ fn selection_matches(entries: &[PlatformEntry], platform: &str, include_shared: 
         })
 }
 
+fn matches_platform_name(name: &Ident, prefix: &str, include_shared: bool) -> bool {
+    let name = name.to_string();
+    name.starts_with(prefix) || (include_shared && name.starts_with(PlatformSelector::ALL_PREFIX))
+}
+
 fn tokens_declare_platform(
     tokens: TokenStream,
     platform_ident: &str,
@@ -396,9 +396,7 @@ fn tokens_declare_platform(
                 }
                 if attrs_have_test_marker(&attributes)
                     && let Some(TokenTree::Ident(name)) = items.peek()
-                    && (name.to_string().starts_with(platform_prefix)
-                        || (include_shared
-                            && name.to_string().starts_with(PlatformSelector::ALL_PREFIX)))
+                    && matches_platform_name(name, platform_prefix, include_shared)
                 {
                     return true;
                 }
