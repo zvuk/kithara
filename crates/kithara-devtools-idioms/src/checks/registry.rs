@@ -107,7 +107,7 @@ mod per_file_declaration_tests {
     /// file is beside it, so its verdict depends on what else was scanned.
     struct Neighbourly;
 
-    impl Check<crate::config::IdiomsConfig> for Neighbourly {
+    impl Check<IdiomsConfig> for Neighbourly {
         fn id(&self) -> &'static str {
             "neighbourly"
         }

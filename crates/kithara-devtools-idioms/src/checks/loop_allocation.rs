@@ -484,7 +484,7 @@ fn f() {
             workspace_root: dir.path(),
             scan: &scan,
             scope: &scope,
-            redundant_accessors: |_, _, _| Ok(std::collections::BTreeSet::new()),
+            redundant_accessors: Some(|_, _, _| Ok(std::collections::BTreeSet::new())),
         };
 
         let violations = LoopAllocation.run(&ctx).expect("run check");
@@ -547,7 +547,7 @@ fn f() {
             workspace_root: dir.path(),
             scan: &scan,
             scope: &scope,
-            redundant_accessors: |_, _, _| Ok(std::collections::BTreeSet::new()),
+            redundant_accessors: Some(|_, _, _| Ok(std::collections::BTreeSet::new())),
         };
 
         let violations = LoopAllocation.run(&ctx).expect("run check");

@@ -424,7 +424,7 @@ mod tests {
     /// that sorts its findings does.
     struct EveryFile;
 
-    impl Check<crate::config::IdiomsConfig> for EveryFile {
+    impl Check<IdiomsConfig> for EveryFile {
         fn id(&self) -> &'static str {
             "every_file"
         }

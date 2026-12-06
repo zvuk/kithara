@@ -1,6 +1,3 @@
-#[cfg(test)]
-use std::fs;
-
 use anyhow::{Context as _, Result, anyhow};
 use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
 use proc_macro2::{TokenStream, TokenTree};
