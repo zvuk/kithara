@@ -148,34 +148,7 @@ pub fn run_with_checks(
     };
 
     if args.fix {
-        let mut outcome = kithara_devtools_ratchet::fix::FixOutcome::default();
-        for check in &registry {
-            if let Some(filter) = &filter
-                && !filter.contains(check.id())
-            {
-                continue;
-            }
-            if !check.is_fixable() {
-                continue;
-            }
-            let o = check.fix(&ctx, args.apply)?;
-            outcome.writes += o.writes;
-            outcome.skipped.extend(o.skipped);
-            outcome.changes.extend(o.changes);
-        }
-        outcome.changes.sort();
-        for c in &outcome.changes {
-            println!("  - {c}");
-        }
-        let verb = if args.apply { "wrote" } else { "would change" };
-        println!("{verb} {} file(s)", outcome.writes);
-        for s in &outcome.skipped {
-            println!("  skipped: {s}");
-        }
-        if !args.apply {
-            println!("(dry run — pass --apply to write)");
-        }
-        return Ok(());
+        return run_fix(&registry, &filter, &ctx, args.apply);
     }
 
     let cache = kithara_devtools_ratchet::verdict_cache::VerdictCache::open(
@@ -266,6 +239,42 @@ pub fn run_with_checks(
             diff.regressions.len(),
             diff.new_violations.len(),
         );
+    }
+    Ok(())
+}
+
+fn run_fix(
+    registry: &[Box<dyn Check<ArchConfig> + '_>],
+    filter: &Option<HashSet<&str>>,
+    ctx: &Context<'_>,
+    apply: bool,
+) -> Result<()> {
+    let mut outcome = kithara_devtools_ratchet::fix::FixOutcome::default();
+    for check in registry {
+        if let Some(filter) = filter
+            && !filter.contains(check.id())
+        {
+            continue;
+        }
+        if !check.is_fixable() {
+            continue;
+        }
+        let o = check.fix(ctx, apply)?;
+        outcome.writes += o.writes;
+        outcome.skipped.extend(o.skipped);
+        outcome.changes.extend(o.changes);
+    }
+    outcome.changes.sort();
+    for c in &outcome.changes {
+        println!("  - {c}");
+    }
+    let verb = if apply { "wrote" } else { "would change" };
+    println!("{verb} {} file(s)", outcome.writes);
+    for s in &outcome.skipped {
+        println!("  skipped: {s}");
+    }
+    if !apply {
+        println!("(dry run — pass --apply to write)");
     }
     Ok(())
 }

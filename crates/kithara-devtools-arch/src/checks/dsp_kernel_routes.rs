@@ -126,7 +126,7 @@ fn check_out_of_table_selection(ctx: &Context<'_>, scoped: &[PathBuf]) -> Result
     );
     let mut violations = Vec::new();
     for path in scoped {
-        let rel = normalize_rel(&relative_to(ctx.workspace_root, &path).to_string_lossy());
+        let rel = normalize_rel(&relative_to(ctx.workspace_root, path).to_string_lossy());
         if !rel.starts_with(&src_dir)
             || rel.starts_with(&route_dir)
             || rel.ends_with("/tests.rs")

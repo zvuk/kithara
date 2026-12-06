@@ -32,7 +32,7 @@ impl Check<crate::config::ArchConfig> for ModuleFanOut {
             let file = &parsed;
             let rel = relative_to(ctx.workspace_root, path);
             let key = rel.to_string_lossy().replace('\\', "/");
-            let warn = package_for_path(ctx.metadata, &path)
+            let warn = package_for_path(ctx.metadata, path)
                 .and_then(|package| cfg.overrides.get(package.name.as_str()).copied())
                 .unwrap_or(cfg.warn);
 
