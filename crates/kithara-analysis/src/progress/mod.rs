@@ -1,3 +1,5 @@
+mod energy;
+pub(crate) use energy::EnergyResume;
 mod core;
 mod resume;
 

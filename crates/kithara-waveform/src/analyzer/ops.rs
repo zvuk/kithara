@@ -1,4 +1,4 @@
-use std::collections::btree_map::Entry;
+use std::{collections::btree_map::Entry, ops::Range};
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_dsp::filter::FilterError;
@@ -8,9 +8,10 @@ use tracing::debug;
 
 use super::{
     WaveformAnalyzer,
-    waveform::{Columns, Partial, body},
+    power::PowerSink,
+    waveform::{Partial, body},
 };
-use crate::{AnalyzerError, consts};
+use crate::{AnalyzerError, consts, resume::ReducedWindow};
 
 impl WaveformAnalyzer {
     pub(super) fn column_count(&self, extent: Option<u64>) -> Result<u64, AnalyzerError> {
@@ -45,7 +46,11 @@ impl WaveformAnalyzer {
         }
     }
 
-    pub(super) fn reduce_if_complete(&mut self, index: u64) -> Result<(), AnalyzerError> {
+    pub(super) fn reduce_if_complete(
+        &mut self,
+        index: u64,
+        sink: &mut PowerSink<'_>,
+    ) -> Result<(), AnalyzerError> {
         let start = index.saturating_mul(self.hop());
         let end = start.saturating_add(self.size());
         if !self
@@ -58,9 +63,22 @@ impl WaveformAnalyzer {
         let Some(held) = self.partial.remove(&index) else {
             return Ok(());
         };
-        let columns = self
-            .envelope
-            .reduce(&held.samples, index == 0, self.window_size())?;
+        let (columns, power) = self.envelope.reduce(
+            &held.samples,
+            index == 0,
+            self.window_size(),
+            self.capture_peaks,
+            sink.is_some(),
+        )?;
+        if let Some(sink) = sink {
+            let start = body(index)
+                .checked_mul(self.body_frames())
+                .ok_or(FilterError::Shape)?;
+            let end = start
+                .checked_add(u64::from(power.frames().get()))
+                .ok_or(FilterError::Shape)?;
+            sink(start..end, power);
+        }
         self.columns.insert(index, columns);
         Ok(())
     }
@@ -120,7 +138,8 @@ impl WaveformAnalyzer {
     pub(super) fn tail_columns(
         &mut self,
         extent: Option<u64>,
-    ) -> Result<Option<(u64, Columns)>, AnalyzerError> {
+        sink: &mut PowerSink<'_>,
+    ) -> Result<Option<ReducedWindow>, AnalyzerError> {
         let Some(extent) = extent.filter(|extent| *extent > 0) else {
             return Ok(None);
         };
@@ -134,10 +153,58 @@ impl WaveformAnalyzer {
             return Ok(None);
         }
         let frames = usize::try_from(extent - start).map_err(|_| FilterError::Shape)?;
-        Ok(Some((
-            index,
-            self.envelope.reduce(&held.samples, index == 0, frames)?,
-        )))
+        let (columns, power) = self.envelope.reduce(
+            &held.samples,
+            index == 0,
+            frames,
+            self.capture_peaks,
+            sink.is_some(),
+        )?;
+        if let Some(sink) = sink {
+            let start = super::waveform::body(index)
+                .checked_mul(self.body_frames())
+                .ok_or(FilterError::Shape)?;
+            let end = start
+                .checked_add(u64::from(power.frames().get()))
+                .ok_or(FilterError::Shape)?;
+            sink(start..end, power);
+        }
+        Ok(Some((index, columns)))
+    }
+
+    pub(super) fn partial_covered(
+        &self,
+        index: u64,
+        written: &RangeSet<u64>,
+        coverage: &RangeSet<u64>,
+        extent: Option<u64>,
+    ) -> bool {
+        self.window_span(index).is_some_and(|span| {
+            written.iter().all(|run| {
+                run.start >= span.start
+                    && run.end <= span.end
+                    && coverage.covers(run)
+                    && extent.is_none_or(|limit| run.end <= limit)
+            })
+        })
+    }
+
+    pub(super) fn window_covered(
+        &self,
+        index: u64,
+        coverage: &RangeSet<u64>,
+        extent: Option<u64>,
+    ) -> bool {
+        self.window_span(index).is_some_and(|span| {
+            coverage.covers(&span) && extent.is_none_or(|limit| span.end <= limit)
+        })
+    }
+
+    pub(super) fn window_span(&self, index: u64) -> Option<Range<u64>> {
+        let start = index
+            .checked_mul(self.hop())
+            .filter(|_| super::waveform::selected(index))?;
+        Some(start..start.checked_add(self.size())?)
     }
 
     pub(super) fn window_size(&self) -> usize {
