@@ -117,13 +117,12 @@ impl TraceWriter {
 mod tests {
     use std::fs;
 
-    use kithara_test_utils::kithara;
     use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
 
-    #[kithara::test(native)]
+    #[test]
     fn writer_preserves_records_as_versioned_json_lines() {
         let temp = tempdir().expect("tempdir");
         let path = temp.path().join("trace.jsonl");
@@ -172,7 +171,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native)]
+    #[test]
     fn records_default_optional_fields_and_reject_unknown_fields() {
         let minimal = r#"{"name":"send","kind":"send","schema_version":1,"sequence":1}"#;
         let record: TraceRecord = serde_json::from_str(minimal).expect("minimal record");

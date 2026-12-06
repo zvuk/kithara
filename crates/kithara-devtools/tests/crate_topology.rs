@@ -246,3 +246,43 @@ fn all_devtools_crates_are_excluded_from_hakari_traversal() {
         }
     }
 }
+
+#[test]
+fn devtools_crates_do_not_depend_on_kithara_runtime_or_test_utils() {
+    let metadata = load_metadata();
+    let forbidden = BTreeSet::from([
+        "kithara-config",
+        "kithara-platform",
+        "kithara-derive",
+        "kithara-test-utils",
+    ]);
+
+    for pkg in metadata.workspace_packages() {
+        let name = pkg.name.as_str();
+        if !name.starts_with("kithara-devtools") {
+            continue;
+        }
+        let mut transitive_hits: Vec<_> = normal_transitive_deps(name, &metadata, false)
+            .into_iter()
+            .filter(|dep| forbidden.contains(dep.as_str()))
+            .collect();
+        transitive_hits.sort();
+        assert!(
+            transitive_hits.is_empty(),
+            "devtools crate `{name}` transitively depends on forbidden runtime/test crates: {transitive_hits:?}"
+        );
+
+        let mut direct_hits: Vec<_> = pkg
+            .dependencies
+            .iter()
+            .map(|dep| dep.name.as_str())
+            .filter(|dep| forbidden.contains(dep))
+            .collect();
+        direct_hits.sort_unstable();
+        direct_hits.dedup();
+        assert!(
+            direct_hits.is_empty(),
+            "devtools crate `{name}` directly depends on forbidden runtime/test crates: {direct_hits:?}"
+        );
+    }
+}
