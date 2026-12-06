@@ -86,7 +86,7 @@ impl PlayerImpl {
             .poll_ready(&mut Context::from_waker(out.waker()))
         {
             Poll::Pending => {
-                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate))
+                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
             }
             Poll::Ready(PublicationState::Ready) if candidate.decision.publish().is_ok() => {
                 let when = When::At(candidate.at);
