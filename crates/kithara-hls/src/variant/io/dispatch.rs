@@ -264,6 +264,7 @@ where
             && !entry.state().is_loaded()
             && !entry.state().is_failed()
             && !entry.state().is_downloading()
+            && !entry.state().is_unpublished()
         {
             self.flow.queue.lock().prioritize_segment(segment);
         }
@@ -365,7 +366,7 @@ where
 }
 
 fn should_defer(entry: &Segment) -> bool {
-    !entry.state().is_loaded() && !entry.state().is_failed()
+    !entry.state().is_loaded() && !entry.state().is_failed() && !entry.state().is_unpublished()
 }
 
 fn is_owed_planned(planned: PlannedFetch, audible: bool, owed_through: Option<u32>) -> bool {

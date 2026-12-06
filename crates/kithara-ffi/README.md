@@ -86,7 +86,10 @@ advances the playlist through a 70-second pause while the short case waits only
 one second. Output windows, media time and the paused rate are checked; separate
 stereo channels identify the two fixture stations after switching.
 
-The manual profile leaves CI timeouts unchanged. Run all formats for 30 minutes:
+The manual profile leaves CI timeouts unchanged.
+Long fixtures use 0.96-second segments to keep playlist generation bounded;
+the short cases retain 0.25-second segments and the same accelerated expiry.
+Run all formats for 30 minutes:
 
 ```sh
 KITHARA_RADIO_TEST_SECONDS=1800 \

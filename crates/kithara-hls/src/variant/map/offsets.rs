@@ -351,6 +351,15 @@ impl Layout {
             let retained = frame.segments.len() - remove;
             let predecessor = usize::from(retained > 0 && reader_offset > remove);
             if !entries.is_empty() && retained - predecessor + entries.len() > limit {
+                tracing::debug!(
+                    reader,
+                    first = frame.first_segment,
+                    end = frame.segment_end,
+                    retained,
+                    incoming = entries.len(),
+                    limit,
+                    "live catalogue admission waits for the reader"
+                );
                 return Ok(ControlFlow::Break(None));
             }
             let added = u32::try_from(entries.len())

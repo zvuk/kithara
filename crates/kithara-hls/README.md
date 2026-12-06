@@ -67,6 +67,10 @@ the timeline. Live metadata retention uses `ephemeral_cache_max_media_window`,
 with room for at least one advertised window plus one predecessor for decoder
 preroll. A held reader backpressures catalogue publication at that bound; the
 reader's byte coordinates remain valid and refresh continues when it advances.
+An advertised live media segment may precede its body publication. A 404 waits
+for a newer admitted playlist: a still-advertised resource returns to the fetch
+plan, while an expired resource fails. Unchanged playlists and cache eviction
+do not rearm that wait. Init resources and finite-media 404s remain terminal.
 Disjoint newer windows are ordered by program date/time or media sequence and
 appended without manufacturing samples for the missed interval. A new source refreshes masters whose cached media playlists
 are incomplete or absent, so live session references are not reused. Masters

@@ -119,6 +119,14 @@ where
         self.segments().live_playlist().is_some()
     }
 
+    pub(crate) fn announces_live_media(&self, segment: u32) -> bool {
+        let catalogue = self.segments();
+        catalogue.live_playlist().is_some_and(|playlist| {
+            let end = catalogue.segment_end() as usize;
+            (end.saturating_sub(playlist.segments.len())..end).contains(&(segment as usize))
+        })
+    }
+
     pub(crate) fn fail_live(&self, ctx: &PlanCtx<S>) {
         self.layout.fail_live(|| self.init_route_size());
         ctx.signal.fire();
@@ -205,7 +213,17 @@ where
         else {
             return Ok(());
         };
+        let advertised = advertised_first as usize..window.end as usize;
         self.flow.queue.advance_window(window);
+        let mut rearmed = false;
+        for (index, segment) in self.segments().entries() {
+            rearmed |= segment
+                .state()
+                .apply_publication(advertised.contains(&index));
+        }
+        if rearmed {
+            self.rebuild(ctx, reader);
+        }
         ctx.signal.fire();
         Ok(())
     }

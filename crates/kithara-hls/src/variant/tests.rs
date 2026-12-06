@@ -1,6 +1,6 @@
 use std::{
     assert_matches,
-    num::NonZeroU64,
+    num::{NonZeroU16, NonZeroU64},
     sync::{Barrier, OnceLock, atomic::Ordering},
     thread,
 };
@@ -4360,6 +4360,107 @@ fn refresh_live(variant: &HlsVariant, ctx: &PlanCtx, media: &MediaPlaylist, read
             Some(reader),
         )
         .expect("refresh live window");
+}
+
+#[kithara::test(tokio)]
+#[case::published_on_next_window(false, 1, false)]
+#[case::expired_from_next_window(false, 5, false)]
+#[case::finite_resource(true, 0, false)]
+#[case::cache_eviction_keeps_publication_wait(false, 1, true)]
+async fn live_media_404_waits_for_publication(
+    #[case] finite: bool,
+    #[case] next_first: usize,
+    #[case] evicted: bool,
+) {
+    let ctx = test_ctx(5);
+    let media = live_manifest(0, 5, finite);
+    let variant = build_live_variant(&ctx, &live_master(), &media);
+    variant.rebuild(&ctx, 0);
+    let session = active_session(&variant, &ctx, 0);
+    let mut commands = session.dispatch(&ctx, 5);
+    assert_eq!(commands.len(), 5);
+    let target = variant.segments()[4].clone();
+    let range = variant.descriptor(4).expect("announced segment").byte_range;
+    let mut pending = commands.pop().expect("publication frontier");
+    assert_eq!(pending.url(), target.url());
+    for mut command in commands {
+        command.take_writer().expect("body writer")(&[9; 32]).expect("body");
+        command.take_on_complete().expect("completion")(32, None, None);
+    }
+    let error = kithara_net::NetError::Status {
+        status: NonZeroU16::new(404).expect("HTTP status"),
+        url: Some(target.url().clone()),
+        body: None,
+    };
+    pending.take_on_complete().expect("404 completion")(0, None, Some(&error));
+    assert_eq!(target.state().is_failed(), finite);
+    assert!(
+        session.dispatch(&ctx, 5).is_empty(),
+        "no immediate request loop"
+    );
+    if finite {
+        return;
+    }
+    assert!(matches!(
+        variant.wait_range(range.clone(), Some(Duration::ZERO)),
+        Err(StreamError::Source(SourceError::WaitBudgetExceeded))
+    ));
+    if evicted {
+        assert_eq!(variant.on_evict(target.resource_id()), Some(4));
+        variant.rebuild(&ctx, 0);
+    }
+    refresh_live(&variant, &ctx, &media, 0);
+    assert!(
+        session.dispatch(&ctx, 5).is_empty(),
+        "the same publication does not rearm the slot"
+    );
+    assert!(!queue_seg_indices(&variant).contains(&4));
+    refresh_live(&variant, &ctx, &live_manifest(next_first, 5, false), 0);
+    if next_first > 4 {
+        assert!(
+            target.state().is_failed(),
+            "expired unavailable media is terminal"
+        );
+        assert!(matches!(
+            variant.wait_range(range, Some(Duration::ZERO)),
+            Err(StreamError::Source(SourceError::SegmentUnavailable))
+        ));
+        return;
+    }
+    let mut commands = session.dispatch(&ctx, 5);
+    let command = commands
+        .iter_mut()
+        .find(|command| command.url() == target.url())
+        .expect("still-announced media is requested again");
+    command.take_writer().expect("published body writer")(&[7; 32]).expect("published body");
+    command.take_on_complete().expect("published completion")(32, None, None);
+    assert_eq!(
+        variant
+            .wait_range(range, Some(Duration::ZERO))
+            .expect("published media"),
+        WaitOutcome::Ready
+    );
+}
+
+#[kithara::test(tokio)]
+async fn expired_live_404_stays_terminal() {
+    let ctx = test_ctx(1);
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 1, false));
+    variant.rebuild(&ctx, 0);
+    let session = active_session(&variant, &ctx, 0);
+    let mut command = session.dispatch(&ctx, 1).pop().expect("announced fetch");
+    let target = variant.segments()[0].clone();
+    refresh_live(&variant, &ctx, &live_manifest(1, 1, false), 0);
+    let error = kithara_net::NetError::Status {
+        status: NonZeroU16::new(404).expect("HTTP status"),
+        url: Some(target.url().clone()),
+        body: None,
+    };
+    command.take_on_complete().expect("late 404")(0, None, Some(&error));
+    assert!(
+        target.state().is_failed(),
+        "expired media cannot wait for publication"
+    );
 }
 
 fn advance_live(variant: &Arc<HlsVariant>, ctx: &PlanCtx, media: &mut MediaPlaylist, reader: u32) {

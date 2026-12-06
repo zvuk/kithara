@@ -132,12 +132,20 @@ where
             let variant = &coord.variants[index];
             let result = result.and_then(|playlist| {
                 let decrypt = resolve_variant_decrypt_contexts(&self.keys, &playlist);
+                let reader_floor = coord.resident_reader_floor(index, reader);
+                tracing::debug!(
+                    variant = index,
+                    ?reader_floor,
+                    first_sequence = playlist.segments.first().map(|segment| segment.sequence),
+                    last_sequence = playlist.segments.last().map(|segment| segment.sequence),
+                    "refreshed live rendition"
+                );
                 variant.refresh_playlist(
                     &playlist,
                     &self.master.variants[index],
                     &decrypt,
                     ctx,
-                    coord.resident_reader_floor(index, reader),
+                    reader_floor,
                 )?;
                 if variant.is_open_live() {
                     let interval = playlist.target_duration / 2;

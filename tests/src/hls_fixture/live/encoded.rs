@@ -42,12 +42,18 @@ impl LiveRadio {
         container: ContainerFormat,
         codec: AudioCodec,
         fixed_sequence: bool,
-        seconds: u64,
+        scenario_seconds: u64,
     ) -> Self {
         let (directory, left, right) = spawn_sync(move || {
             let directory = TestTempDir::new();
-            let left = encode(directory.path(), "left", container, codec, seconds);
-            let right = encode(directory.path(), "right", container, codec, seconds);
+            let left = encode(directory.path(), "left", container, codec, scenario_seconds);
+            let right = encode(
+                directory.path(),
+                "right",
+                container,
+                codec,
+                scenario_seconds,
+            );
             (directory, left, right)
         })
         .await
@@ -162,7 +168,7 @@ fn encode(
     name: &str,
     container: ContainerFormat,
     codec: AudioCodec,
-    seconds: u64,
+    scenario_seconds: u64,
 ) -> Station {
     let root = directory.join(name);
     fs::create_dir(&root).expect("create station directory");
@@ -171,6 +177,13 @@ fn encode(
         "pan=stereo|c0=0*c0|c1=c0"
     } else {
         "pan=stereo|c0=c0|c1=0*c0"
+    };
+    let seconds = scenario_seconds + 100;
+    // At 48 kHz, 0.96 seconds contains 45 AAC frames or 40 MP3 frames.
+    let segment_time = if scenario_seconds > 30 {
+        "0.96"
+    } else {
+        "0.25"
     };
     let mut command = Command::new("ffmpeg");
     command
@@ -215,7 +228,7 @@ fn encode(
                 "-f",
                 "segment",
                 "-segment_time",
-                "0.25",
+                segment_time,
                 "-segment_list_type",
                 "m3u8",
                 "-segment_list",
@@ -231,7 +244,7 @@ fn encode(
                 "-f",
                 "hls",
                 "-hls_time",
-                "0.25",
+                segment_time,
                 "-hls_list_size",
                 "0",
                 "-hls_flags",

@@ -85,7 +85,7 @@ async fn live_radio_endurance(
     let seconds = seconds();
     let external = external_urls();
     let radio = if external.is_none() {
-        Some(LiveRadio::encoded(container, codec, fixed_sequence, seconds + 100).await)
+        Some(LiveRadio::encoded(container, codec, fixed_sequence, seconds).await)
     } else {
         None
     };
