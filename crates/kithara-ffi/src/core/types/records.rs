@@ -17,6 +17,8 @@ use kithara_audio::{
 use kithara_file::TotalBytesSource;
 use kithara_hls::{KeyFailureStage, KeySource};
 
+use super::FfiBeatGridSource;
+
 /// FFI-friendly error type bridging playback failures into platform bindings.
 #[derive(Clone, Debug, thiserror::Error)]
 #[cfg_attr(
@@ -98,6 +100,7 @@ pub struct FfiKeyRule {
 #[config(builder(none), fields(value))]
 pub struct FfiItemConfig {
     pub abr_mode: Option<FfiAbrMode>,
+    pub beat_grid: Option<FfiBeatGridSource>,
     /// Optional caller-facing content id. When absent, the item exposes
     /// its internally allocated queue id as `audioId` for the standalone
     /// Kithara API.
@@ -132,6 +135,7 @@ impl FfiItemConfig {
     pub(crate) fn for_test(url: &str) -> Self {
         Self {
             abr_mode: None,
+            beat_grid: None,
             audio_id: None,
             headers: None,
             uuid_i64: None,
@@ -404,6 +408,12 @@ pub struct FfiTimeRange {
     derive(uniffi::Enum)
 )]
 pub enum FfiPlayerEvent {
+    SynchronizationChanged {
+        state: super::FfiSyncSnapshot,
+    },
+    SessionTempoChanged {
+        beats_per_minute: f64,
+    },
     TimeChanged {
         seconds: f64,
     },
@@ -530,7 +540,7 @@ pub enum FfiPlayerEvent {
 
 /// Transition style for a track switch.
 ///
-/// Mirrors [`kithara::queue::Transition`]. Use [`FfiTransition::None`]
+/// Mirrors [`kithara::queue::Transition`]. Use [`FfiTransition::Cut`]
 /// for immediate cuts (`AVQueuePlayer` user-initiated-selection idiom),
 /// [`FfiTransition::Crossfade`] to use the player's configured
 /// duration (typical for auto-advance and Next/Prev buttons), or
@@ -541,7 +551,7 @@ pub enum FfiPlayerEvent {
     derive(uniffi::Enum)
 )]
 pub enum FfiTransition {
-    None,
+    Cut,
     Crossfade,
     CrossfadeWith { settings: FfiCrossfadeSettings },
 }

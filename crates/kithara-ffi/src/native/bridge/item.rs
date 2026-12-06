@@ -11,7 +11,7 @@ use kithara_audio::AudioEvent;
 use super::pump::spawn_event_pump;
 use crate::{
     core::event_set::ItemBusEvent,
-    item::{ItemView, settle_failed},
+    item::{ItemView, deliver_item_event, settle_failed},
     observer::ItemObserver,
     types::{FfiError, FfiItemEvent, FfiVariant},
 };
@@ -50,8 +50,7 @@ impl ItemTracker {
     /// Same contract as `AudioPlayerItem::deliver`: state settles before
     /// observers see the event.
     fn deliver(&self, event: FfiItemEvent) {
-        self.state.lock().absorb(&event);
-        self.observer.on_event(event);
+        deliver_item_event(&self.state, self.observer.as_ref(), event);
     }
 
     fn dispatch(&mut self, event: &ItemBusEvent) {
@@ -243,6 +242,7 @@ mod tests {
     fn item_state() -> Arc<Mutex<ItemView>> {
         Arc::clone(
             &AudioPlayerItem::new(FfiItemConfig {
+                beat_grid: None,
                 abr_mode: None,
                 audio_id: None,
                 headers: None,

@@ -22,6 +22,7 @@ fn item_for_url(url: String) -> Arc<AudioPlayerItem> {
     AudioPlayerItem::new(FfiItemConfig {
         url,
         abr_mode: None,
+        beat_grid: None,
         headers: None,
         audio_id: None,
         uuid_i64: None,
@@ -215,8 +216,7 @@ impl AudioPlayer {
 
     #[wasm_bindgen(js_name = next)]
     pub fn next_js(&self) -> Result<(), JsValue> {
-        self.inner
-            .advance_to_next_item()
+        self.next(FfiTransition::Cut)
             .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
@@ -363,7 +363,7 @@ impl AudioPlayer {
             .item_by_id(id)
             .ok_or_else(|| JsValue::from_str("unknown track id"))?;
         self.inner
-            .select(&item, FfiTransition::None)
+            .select(&item, FfiTransition::Cut)
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 

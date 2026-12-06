@@ -13,15 +13,17 @@ use kithara_command::Ticket;
 use wasm_bindgen::JsValue;
 
 use crate::{
-    pools::{
-        FfiHost, FfiPools, FfiQueue, FfiQueueControl, FfiTrackSource, Pools, build as build_pools,
-    },
+    item::AudioPlayerItem,
+    pools::{FfiPools, FfiQueueControl, FfiTrackSource, Pools, build as build_pools},
     types::{FfiError, FfiKeyRule},
     web::{analysis::AnalysisRequest, resources::ResourceBuilder},
 };
 
+pub(in crate::web) type WebHost = kithara::host::Host<FfiPools>;
+pub(in crate::web) type WebQueue = kithara::queue::Queue<FfiPools>;
+
 struct HostChannel {
-    _host: FfiHost,
+    _host: WebHost,
     receiver: wasm::HostReceiver<FfiPools>,
     sender: wasm::HostSender<FfiPools>,
     pools: Pools,
@@ -42,7 +44,7 @@ fn ensure_host_channel() -> Result<(wasm::HostSender<FfiPools>, Pools), JsValue>
 
     let pools = build_pools()
         .map_err(|error| JsValue::from_str(&format!("pool construction failed: {error}")))?;
-    let host = FfiHost::new(HostConfig::builder(pools.clone()).build())
+    let host = WebHost::new(HostConfig::builder(pools.clone()).build())
         .map_err(|error| JsValue::from_str(&format!("host construction failed: {error}")))?;
     let (sender, receiver) = wasm::worker_host_channel(&host)
         .map_err(|error| JsValue::from_str(&format!("host channel failed: {error}")))?;
@@ -95,7 +97,7 @@ impl QueueBridge {
                 .unwrap_or_else(|| "host construction failed".into()),
         })?;
         let resources = ResourceBuilder::new(pools.clone());
-        let queue = FfiQueue::new(
+        let queue = WebQueue::new(
             QueueConfig::builder()
                 .prep(
                     ResourcePrep::builder()
@@ -162,11 +164,15 @@ impl QueueBridge {
         }
     }
 
-    pub(in crate::web) fn source(&self, url: String) -> Result<FfiTrackSource, FfiError> {
+    pub(in crate::web) fn source(
+        &self,
+        item: &AudioPlayerItem,
+    ) -> Result<FfiTrackSource, FfiError> {
+        let beat_grid = item.beat_grid().ok().flatten().cloned();
         self.engine()?
             .resources
             .lock()
-            .source(url)
+            .source(item.url(), beat_grid)
             .map_err(|reason| FfiError::InvalidArgument { reason })
     }
 

@@ -169,7 +169,7 @@ impl TryFrom<FfiTransition> for Transition {
     type Error = FfiError;
     fn try_from(t: FfiTransition) -> Result<Self, Self::Error> {
         Ok(match t {
-            FfiTransition::None => Self::None,
+            FfiTransition::Cut => Self::None,
             FfiTransition::Crossfade => Self::Crossfade,
             FfiTransition::CrossfadeWith { settings } => Self::CrossfadeWith {
                 settings: settings.try_into()?,

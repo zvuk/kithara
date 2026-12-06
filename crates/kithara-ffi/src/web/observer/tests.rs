@@ -246,6 +246,7 @@ fn caller_item(url: &str) -> Arc<AudioPlayerItem> {
     AudioPlayerItem::new(FfiItemConfig {
         url: url.to_owned(),
         abr_mode: None,
+        beat_grid: None,
         headers: None,
         audio_id: None,
         uuid_i64: None,
@@ -605,6 +606,33 @@ fn stretch_backend_event_preserves_kind_and_backend() {
         Some(FfiPlayerEvent::DjStretchBackendChanged {
             kind: FfiStretchBackendKind::Bungee
         })
+    ));
+
+    let tempo = encode::encode(&FfiPlayerEvent::SessionTempoChanged {
+        beats_per_minute: 128.5,
+    });
+    assert!(matches!(
+        decode::decode(&tempo),
+        Some(FfiPlayerEvent::SessionTempoChanged {
+            beats_per_minute
+        }) if (beats_per_minute - 128.5).abs() < f64::EPSILON
+    ));
+
+    let sync_state = types::FfiSyncSnapshot {
+        requested: true,
+        key_lock: Some(true),
+        tracks: vec![types::FfiTrackSync {
+            item: TrackId(MAX_SAFE_INTEGER),
+            status: types::FfiSyncStatus::WaitingForGrid,
+            reason: Some("loading".to_owned()),
+        }],
+    };
+    let encoded_sync = encode::encode(&FfiPlayerEvent::SynchronizationChanged {
+        state: sync_state.clone(),
+    });
+    assert!(matches!(
+        decode::decode(&encoded_sync),
+        Some(FfiPlayerEvent::SynchronizationChanged { state }) if state == sync_state
     ));
 }
 

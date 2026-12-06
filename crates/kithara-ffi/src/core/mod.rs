@@ -1,5 +1,6 @@
 pub mod analysis;
 pub(crate) mod convert;
+pub(crate) mod grid;
 pub mod item;
 pub mod layout;
 pub mod observer;

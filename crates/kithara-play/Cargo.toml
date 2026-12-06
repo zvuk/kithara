@@ -79,6 +79,7 @@ kithara-analysis = { workspace = true }
 kithara-assets = { workspace = true }
 # Kithara sub-crates
 kithara-audio = { workspace = true, default-features = false }
+kithara-beat = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
@@ -117,6 +118,7 @@ num-traits = { workspace = true }
 
 # Async & channels
 serde = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

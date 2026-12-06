@@ -7,9 +7,9 @@ final class LockedValue<T>: @unchecked Sendable {
 
     init(_ value: T) { self.value = value }
 
-    func withLock<R>(_ body: (inout T) -> R) -> R {
+    func withLock<R>(_ body: (inout T) throws -> R) rethrows -> R {
         lock.lock()
         defer { lock.unlock() }
-        return body(&value)
+        return try body(&value)
     }
 }

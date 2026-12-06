@@ -2,7 +2,7 @@ use kithara::{
     assets::AssetStore,
     bufpool::{OverallBudget, Pool, PoolConfig, PoolError, PoolRegion, PoolSlot},
     play::{PlayWorker, PlaybackResamplerBackend, ResourceConfig},
-    queue::{Queue, QueueControl, TrackSource},
+    queue::{QueueControl, TrackSource},
 };
 
 use crate::consts;
@@ -18,13 +18,8 @@ pub struct FfiPools {
 pub type Pools = PoolRegion<FfiPools>;
 
 pub(crate) type FfiStore = AssetStore<FfiPools>;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type FfiHost = kithara::host::Host<FfiPools>;
-#[cfg(target_arch = "wasm32")]
-pub(crate) type FfiHost = kithara::host::Host<FfiPools>;
 pub(crate) type FfiWorker = PlayWorker<FfiPools>;
 pub(crate) type FfiResourceConfig<B = PlaybackResamplerBackend> = ResourceConfig<FfiPools, B>;
-pub(crate) type FfiQueue = Queue<FfiPools>;
 pub(crate) type FfiQueueControl = QueueControl<FfiPools>;
 pub(crate) type FfiTrackSource = TrackSource<FfiPools>;
 

@@ -170,9 +170,8 @@ mod tests {
     use crate::{
         observer::PlayerObserver,
         player::AudioPlayer,
-        pools::FfiQueue,
         types::{FfiError, FfiPlayerEvent},
-        web::inner::core::answer,
+        web::{bridge::WebQueue, inner::core::answer},
     };
 
     struct EventRecorder(Arc<Mutex<Vec<FfiPlayerEvent>>>);
@@ -183,19 +182,19 @@ mod tests {
         }
     }
 
-    fn queue() -> FfiQueue {
+    fn queue() -> WebQueue {
         thread::set_wasm_shim_name("wasm-bindgen-test");
         let worker = PlayWorker::new(
             PlayWorkerConfig::builder(crate::pools::build().expect("queue pools")).build(),
         );
-        FfiQueue::new(
+        WebQueue::new(
             QueueConfig::builder()
                 .prep(ResourcePrep::builder().worker(worker).build())
                 .build(),
         )
     }
 
-    fn drain(queue: &mut FfiQueue) {
+    fn drain(queue: &mut WebQueue) {
         let config = HostedDeck::mixer_config(queue);
         let (mut ring, _inbox) = scoped_channel::<DeckProtocol, DeckProtocol>(
             ScopedConfig::builder()
