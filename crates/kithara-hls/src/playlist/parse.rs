@@ -1,6 +1,5 @@
 use std::{borrow::Cow, ops::Range, str};
 
-use chrono::{DateTime, FixedOffset};
 use hls_m3u8::{
     Decryptable, MasterPlaylist as HlsMasterPlaylist, MediaPlaylist as HlsMediaPlaylist,
     tags::VariantStream as HlsVariantStreamTag,
@@ -9,6 +8,7 @@ use hls_m3u8::{
 use kithara_abr::{VariantDuration, VariantIndex, VariantInfo};
 use kithara_platform::{time::Duration, traits::FromWithParams};
 use kithara_stream::{AudioCodec, ContainerFormat};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 
 use crate::{HlsResult, consts};
@@ -208,7 +208,7 @@ pub struct MediaPlaylist {
 #[derive(Debug, Clone)]
 pub struct MediaSegment {
     /// Absolute first-sample timestamp advertised by the producer.
-    pub program_date_time: Option<DateTime<FixedOffset>>,
+    pub program_date_time: Option<OffsetDateTime>,
     /// Duration of the segment if known.
     pub duration: Duration,
     /// Resource byte range from `#EXT-X-BYTERANGE`.
@@ -374,8 +374,15 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
                     key_info: Some(ki),
                 });
 
-            MediaSegment {
-                program_date_time: seg.program_date_time.as_ref().map(|date| date.date_time),
+            Ok(MediaSegment {
+                program_date_time: seg
+                    .program_date_time
+                    .as_ref()
+                    .map(|date| {
+                        OffsetDateTime::parse(&date.date_time, &Rfc3339)
+                            .map_err(|error| crate::HlsError::PlaylistParse(error.to_string()))
+                    })
+                    .transpose()?,
                 sequence: media_sequence + index as u64,
                 uri: seg.uri().to_string(),
                 duration: seg.duration.duration(),
@@ -384,9 +391,9 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
                     .byte_range
                     .as_ref()
                     .map(|range| (range.end() - range.len()) as u64..range.end() as u64),
-            }
+            })
         })
-        .collect();
+        .collect::<HlsResult<_>>()?;
 
     let init_segment = hls_media.segments.iter().find_map(|(_, seg)| {
         seg.map.as_ref().map(|m| {
@@ -474,6 +481,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+    use crate::HlsError;
 
     #[kithara::test]
     #[case::before_epoch("1969-12-31T23:59:59.125Z", -875_000_000)]
@@ -493,11 +501,10 @@ mod tests {
             playlist.segments[0]
                 .program_date_time
                 .expect("program date")
-                .timestamp_nanos_opt(),
-            Some(nanos)
+                .unix_timestamp_nanos(),
+            i128::from(nanos)
         );
     }
-    use crate::HlsError;
 
     #[kithara::test]
     fn test_variant_id_creation() {
