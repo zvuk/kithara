@@ -33,7 +33,7 @@ pub(super) fn pack(directory: &Path, output: &Path) -> Result<String> {
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
+        .unwrap_or_else(|| Path::new("."))
         .canonicalize()?;
     ensure!(
         !parent.starts_with(&directory),

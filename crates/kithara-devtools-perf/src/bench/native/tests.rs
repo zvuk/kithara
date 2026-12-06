@@ -223,11 +223,22 @@ fn source_optimization_cannot_change_the_frozen_pcm_contract() {
     assert!(!validate(d));
 }
 
-
 #[test]
 fn native_evidence_commands_require_explicit_destination_and_trusted_digest() {
-    assert!(Cli::try_parse_from(["perf","bench","native-seal","run","--output","sealed"]).is_ok());
-    assert!(Cli::try_parse_from(["perf","bench","native-seal","run"]).is_err());
-    assert!(Cli::try_parse_from(["perf","bench","native-report","sealed","--receipt-sha256",&"a".repeat(64)]).is_ok());
-    assert!(Cli::try_parse_from(["perf","bench","native-report","sealed"]).is_err());
+    assert!(
+        Cli::try_parse_from(["perf", "bench", "native-seal", "run", "--output", "sealed"]).is_ok()
+    );
+    assert!(Cli::try_parse_from(["perf", "bench", "native-seal", "run"]).is_err());
+    assert!(
+        Cli::try_parse_from([
+            "perf",
+            "bench",
+            "native-report",
+            "sealed",
+            "--receipt-sha256",
+            &"a".repeat(64)
+        ])
+        .is_ok()
+    );
+    assert!(Cli::try_parse_from(["perf", "bench", "native-report", "sealed"]).is_err());
 }

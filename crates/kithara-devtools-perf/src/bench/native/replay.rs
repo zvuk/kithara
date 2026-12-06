@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, result};
 
 use anyhow::{Context, Result, ensure};
 use num_traits::AsPrimitive as _;
@@ -137,12 +137,9 @@ fn reproduce(
         }
     }
     let admission = admit(case, declaration, path, run);
-    let admitted = match admission {
-        Ok(v) => v,
-        Err(_) => Verdict::Invalid,
-    };
+    let admitted = admission.unwrap_or(Verdict::Invalid);
     let started: Vec<_> = fs::read_dir(path)?
-        .filter_map(|e| e.ok())
+        .filter_map(result::Result::ok)
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.starts_with("block-") || n.starts_with("warmup-"))
