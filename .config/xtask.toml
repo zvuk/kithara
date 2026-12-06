@@ -774,7 +774,7 @@ cargo.exclude = [
 cargo.profile = "test-release"
 
 [test.lanes.apple]
-default_features = ["kithara-analysis/analysis-energy"]
+default_features = ["kithara-ffi/apple", "kithara-analysis/analysis-energy"]
 cargo.packages = [
   "kithara-app",
   "kithara-app-document",
