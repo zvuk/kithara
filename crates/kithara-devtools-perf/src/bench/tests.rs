@@ -6,7 +6,7 @@ use tempfile::TempDir;
 
 use super::*;
 
-fn command(root: &Path, program: &str, args: &[&str]) -> String {
+pub(in super::super) fn command(root: &Path, program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
         .args(args)
         .current_dir(root)

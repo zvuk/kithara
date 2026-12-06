@@ -5,6 +5,7 @@ use std::{
     process::Command,
 };
 
+use kithara_devtools_context::Ctx;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -13,7 +14,7 @@ use crate::{
     bench::{
         command::{
             sha256,
-            tests::{qualification_declaration, qualification_fixture},
+            tests::{command, qualification_declaration, qualification_fixture},
         },
         result::AllocatorPolicy,
         source::select,
@@ -147,15 +148,21 @@ fn a_frozen_declaration_binds_both_arms_to_one_case_contract() {
 
 #[test]
 fn omitted_manifest_features_are_rejected_before_building() {
+    check_omitted_features_child("omitted_manifest_features_child");
+}
+
+#[test]
+fn candidate_omitted_features_are_rejected_before_either_build() {
+    check_omitted_features_child("candidate_omitted_features_child");
+}
+
+fn check_omitted_features_child(child: &str) {
     let mut declaration = qualification_declaration();
     declaration["system"]["target"] = json!("fixture-bench:kernel");
     declaration["candidate"]["target"] = json!("fixture-bench:alt");
     Declaration::parse(&declaration.to_string()).unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(crate::testing::child_test_args(
-            module_path!(),
-            "omitted_manifest_features_child",
-        ))
+        .args(crate::testing::child_test_args(module_path!(), child))
         .env("BENCH_QUALIFICATION", declaration.to_string())
         .output()
         .unwrap();
@@ -173,7 +180,43 @@ fn omitted_manifest_features_child() {
     let (_temp, ctx) = qualification_fixture(IDENTITY);
     let targets = select(ctx.metadata().unwrap(), "fixture-bench:kernel").unwrap();
     assert_eq!(targets[0].features, ["portable", "spectrum"]);
-    let error = super::run(&ctx).unwrap_err();
+    check_missing_features_before_build(&ctx, "system");
+}
+
+#[test]
+#[ignore = "invoked by the candidate omitted-feature parent"]
+fn candidate_omitted_features_child() {
+    let (_temp, ctx) = qualification_fixture(IDENTITY);
+    let manifest = ctx.root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        text.replacen("required-features = [\"spectrum\", \"portable\"]\n", "", 1),
+    )
+    .unwrap();
+    command(&ctx.root, "git", &["add", "Cargo.toml"]);
+    command(
+        &ctx.root,
+        "git",
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "-m",
+            "featureless system",
+        ],
+    );
+    let ctx = Ctx::load_from_manifest(&manifest).unwrap();
+    let system = select(ctx.metadata().unwrap(), "fixture-bench:kernel").unwrap();
+    let candidate = select(ctx.metadata().unwrap(), "fixture-bench:alt").unwrap();
+    assert!(system[0].features.is_empty());
+    assert_eq!(candidate[0].features, ["portable", "spectrum"]);
+    check_missing_features_before_build(&ctx, "candidate");
+}
+
+fn check_missing_features_before_build(ctx: &Ctx, arm: &str) {
+    let error = super::run(ctx).unwrap_err();
     let results = fs::read_dir(ctx.root.join("bench-results"))
         .unwrap()
         .next()
@@ -182,7 +225,13 @@ fn omitted_manifest_features_child() {
         .path();
     let log = fs::read_to_string(results.join("run.log")).unwrap();
     assert!(!log.contains("\"--no-run\""), "{log}");
-    assert!(!results.join("pair-001").exists());
+    assert!(evidence::directories(&results).unwrap().is_empty());
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("qualification arm {arm:?} target ")),
+        "{error:#}"
+    );
     assert!(
         error
             .to_string()

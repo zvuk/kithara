@@ -71,15 +71,17 @@ fn prepare<'a>(
     results: &Path,
     log: &mut Log,
 ) -> Result<[BuiltArm<'a>; 2]> {
-    fs::create_dir(results.join("binaries"))?;
     fs::write(results.join("declaration.json"), raw)?;
     let provenance = build_provenance(ctx, sources, &sha256(raw.as_bytes()), log)?;
     fs::write(results.join("provenance.txt"), provenance)?;
     let metadata = metadata(&sources.head, ctx.config.tools.program("cargo"))?;
+    let system_target = resolve_arm(&metadata, &declaration.system, "system")?;
+    let candidate_target = resolve_arm(&metadata, &declaration.candidate, "candidate")?;
+    fs::create_dir(results.join("binaries"))?;
     let system = build_arm(
         ctx,
         sources,
-        &metadata,
+        system_target,
         &declaration.system,
         "system",
         results,
@@ -88,7 +90,7 @@ fn prepare<'a>(
     let candidate = build_arm(
         ctx,
         sources,
-        &metadata,
+        candidate_target,
         &declaration.candidate,
         "candidate",
         results,
@@ -97,15 +99,7 @@ fn prepare<'a>(
     Ok([system, candidate])
 }
 
-fn build_arm<'a>(
-    ctx: &Ctx,
-    sources: &Sources,
-    metadata: &Metadata,
-    arm: &'a Arm,
-    name: &'static str,
-    results: &Path,
-    log: &mut Log,
-) -> Result<BuiltArm<'a>> {
+fn resolve_arm(metadata: &Metadata, arm: &Arm, name: &str) -> Result<Target> {
     let mut selected = select(metadata, &arm.target)?;
     ensure!(
         selected.len() == 1,
@@ -122,6 +116,18 @@ fn build_arm<'a>(
         "qualification arm {name:?} target {} must declare its manifest-required features",
         arm.target
     );
+    Ok(target)
+}
+
+fn build_arm<'a>(
+    ctx: &Ctx,
+    sources: &Sources,
+    target: Target,
+    arm: &'a Arm,
+    name: &'static str,
+    results: &Path,
+    log: &mut Log,
+) -> Result<BuiltArm<'a>> {
     let binary = build(
         &sources.head,
         &target,
