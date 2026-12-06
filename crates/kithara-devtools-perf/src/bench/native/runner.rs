@@ -332,27 +332,11 @@ fn admit(
         ("candidate", &case.candidate),
     ] {
         let binary = &built[&arm.source];
-        let entry = binary
-            .inventory
-            .as_array()
-            .context("native inventory")?
-            .iter()
-            .find(|e| e["id"].as_str() == Some(&arm.id))
-            .context("declared workload missing from native inventory")?;
-        if entry["status"] == "unavailable" {
+        if !admission::arm_available(&binary.inventory, arm)? {
             return Ok(Verdict::Unavailable);
         }
-        ensure!(
-            entry["precision"].as_str() == Some(&arm.precision),
-            "native inventory precision mismatch"
-        );
         if let Some(sdk) = &arm.sdk {
             sdk.read()?;
-        } else {
-            ensure!(
-                !arm.id.contains("yuby"),
-                "available Yuby requires SDK identity"
-            );
         }
         let truth = arm.truth.artifact.read()?;
         let capture = directory.join(format!("{name}.pcm"));

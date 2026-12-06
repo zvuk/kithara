@@ -252,3 +252,90 @@ fn native_seal_rejects_symlink_evidence_and_existing_output() {
     std::os::unix::fs::symlink(f.run.join("declaration.json"), f.run.join("alias")).unwrap();
     assert!(receipt::pack(&f.run, &f.temp.path().join("symlink")).is_err());
 }
+
+fn available_yuby(f: &mut Fixture, sdk: Option<&Path>) {
+    f.declaration["cases"][0]["candidate"]["id"] = json!("native_decode/case/yuby");
+    f.declaration["cases"][0]["candidate"]["sdk"] = sdk.map_or(
+        Value::Null,
+        |path| json!({"path":path,"sha256":sha256(&fs::read(path).unwrap())}),
+    );
+    let path = f.run.join("head-inventory.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    inventory[0]["id"] = json!("native_decode/case/yuby");
+    write(&path, &inventory);
+    f.declaration["builds"]["head"]["inventory_sha256"] = json!(sha256(&fs::read(&path).unwrap()));
+    let producer = f.temp.path().join("original/producer");
+    write(&producer.join("head-inventory.json"), &inventory);
+    for path in [
+        f.run.join("head-build.json"),
+        producer.join("head-build.json"),
+    ] {
+        write(&path, &f.declaration["builds"]["head"]);
+    }
+    invocation(f, "admit-candidate", true, true);
+    finish(f, true, None, Verdict::Control);
+}
+
+#[test]
+fn native_replay_requires_sdk_identity_for_available_yuby() {
+    let mut f = fixture(false);
+    available_yuby(&mut f, None);
+    let output = f.temp.path().join("missing-sdk");
+    let digest = receipt::pack(&f.run, &output).unwrap();
+    assert!(replay::inspect(&output, &digest).is_err());
+}
+
+#[test]
+fn native_replay_checks_bound_external_sdk_without_original_file() {
+    let mut f = fixture(false);
+    let sdk = f.temp.path().join("original/sdk.bin");
+    fs::write(&sdk, b"synthetic external SDK identity").unwrap();
+    available_yuby(&mut f, Some(&sdk));
+    let output = f.temp.path().join("bound-sdk");
+    let digest = receipt::pack(&f.run, &output).unwrap();
+    let sdk_digest = sha256(&fs::read(&sdk).unwrap());
+    let receipt_path = output.join("receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    assert_eq!(receipt["external_sdks"][sdk.to_str().unwrap()], sdk_digest);
+    fs::rename(&sdk, sdk.with_extension("retired")).unwrap();
+    assert_eq!(
+        replay::inspect(&output, &digest).unwrap()["verdict"],
+        "Control"
+    );
+    receipt["external_sdks"][sdk.to_str().unwrap()] = json!("0".repeat(64));
+    write(&receipt_path, &receipt);
+    let mismatched = sha256(&fs::read(&receipt_path).unwrap());
+    assert!(replay::inspect(&output, &mismatched).is_err());
+}
+
+#[test]
+fn native_replay_keeps_direct_child_memory_separate_from_descendants_and_host() {
+    let f = fixture(true);
+    let path = f.run.join("case-000/block-00-0/memory.jsonl");
+    let rows = [
+        json!({"kind":"start"}),
+        json!({"kind":"sample","phase":"periodic","pid":10,"lifetime_peak_physical_footprint_bytes":100}),
+        json!({"kind":"descendant_sample","phase":"periodic","pid":20,"lifetime_peak_physical_footprint_bytes":9000}),
+        json!({"kind":"host","lifetime_peak_physical_footprint_bytes":20000}),
+        json!({"kind":"sample","phase":"final_after_exit_before_reap","pid":10,"physical_footprint_bytes":128,"lifetime_peak_physical_footprint_bytes":200}),
+        json!({"kind":"descendant_sample","phase":"final_after_exit_before_reap","pid":20,"lifetime_peak_physical_footprint_bytes":10000}),
+        json!({"kind":"exit"}),
+    ];
+    let raw = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(path, raw).unwrap();
+    let output = f.temp.path().join("memory-scope");
+    let digest = receipt::pack(&f.run, &output).unwrap();
+    let report = replay::inspect(&output, &digest).unwrap();
+    let memory = &report["observations"][0]["observations"]["raw"][0]["os_memory"];
+    assert_eq!(memory["status"], "measured");
+    assert_eq!(memory["lifetime_peak_physical_footprint_bytes"], 200);
+    assert_eq!(memory["final_after_exit_before_reap"]["pid"], 10);
+    assert_eq!(
+        memory["final_after_exit_before_reap"]["physical_footprint_bytes"],
+        128
+    );
+}

@@ -185,19 +185,9 @@ fn admit(case: &Case, declaration: &Declaration, path: &Path, run: &Path) -> Res
     ] {
         let raw = fs::read(run.join(format!("{}-inventory.json", arm.source)))?;
         let inventory = admission::inventory(&raw)?;
-        let entry = inventory
-            .as_array()
-            .context("native inventory")?
-            .iter()
-            .find(|e| e["id"] == arm.id)
-            .context("native declared arm absent")?;
-        if entry["status"] == "unavailable" {
+        if !admission::arm_available(&inventory, arm)? {
             return Ok(Verdict::Unavailable);
         }
-        ensure!(
-            entry["precision"] == arm.precision,
-            "native inventory precision mismatch"
-        );
         let Some((record, _)) = runner::read_invocation(
             &path.join(format!("admit-{name}")),
             arm,
@@ -308,6 +298,9 @@ fn memory(directory: &Path) -> Result<Value> {
     let mut peak: Option<u64> = None;
     for line in fs::read_to_string(path)?.lines() {
         let row: Value = serde_json::from_str(line)?;
+        if row["kind"] != "sample" {
+            continue;
+        }
         if let Some(value) = row["lifetime_peak_physical_footprint_bytes"].as_u64() {
             peak = Some(peak.map_or(value, |previous| previous.max(value)));
         }

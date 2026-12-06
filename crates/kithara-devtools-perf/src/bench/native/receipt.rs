@@ -186,7 +186,8 @@ pub(super) fn verify(directory: &Path, digest: &str) -> Result<Receipt> {
     );
     for name in receipt.files.keys().chain(receipt.materials.values()) {
         ensure!(
-            !Path::new(name).is_absolute()
+            !name.is_empty()
+                && !Path::new(name).is_absolute()
                 && Path::new(name)
                     .components()
                     .all(|c| matches!(c, Component::Normal(_))),
