@@ -8,7 +8,7 @@ use kithara_platform::time::Duration;
 use kithara_play::{
     Bound, DeckEvent, DeckPart, Outbox, PlayError, PlaybackFault, Player, PlayerConfig, Settled,
     Slot, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings, TrackSettingsChange,
-    TrackSnapshot, TrackStatus as PlayerTrackStatus,
+    TrackSnapshot, TrackStatus as PlayerTrackStatus, WarpControls,
 };
 use kithara_render::LaneFrame;
 use kithara_signal::{AudioSpec, FrameCount, SessionFrame};
@@ -38,6 +38,7 @@ impl TrackFactory for SnapshotFactory {
     fn track(&self, config: PlayerConfig) -> Result<Self::Track, PlayError> {
         Ok(SnapshotTrack(
             TrackSnapshot {
+                controls: WarpControls::default(),
                 output: kithara_play::SlotOutputSnapshot::default(),
                 item: config.item,
                 slot: config.slot,
@@ -547,6 +548,7 @@ fn selected_second() -> (TestQueue, TrackId, TrackId) {
         factory: SnapshotFactory,
         downloader: None,
         mixer: DeckMixerConfig::default(),
+        fx: Vec::new(),
         settings: QueueSettings::default(),
         preload_lead: Duration::from_millis(3_500),
         track: TrackSettings::default(),

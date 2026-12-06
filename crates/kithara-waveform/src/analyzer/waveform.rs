@@ -161,6 +161,8 @@ impl WaveformAnalyzer {
         &mut self,
         pools: &PoolRegion<S>,
         resume: WaveformResume,
+        coverage: &RangeSet<u64>,
+        extent: Option<u64>,
     ) -> Result<(), BlobError>
     where
         S: HasPool<f32>,
@@ -170,8 +172,8 @@ impl WaveformAnalyzer {
         }
         let mut columns = BTreeMap::new();
         for (index, values) in resume.columns {
-            if !selected(index)
-                || values.is_some() != self.capture_peaks
+            if values.is_some() != self.capture_peaks
+                || !self.window_covered(index, coverage, extent)
                 || columns.insert(index, values).is_some()
             {
                 return Err(BlobError::Corrupt);
@@ -179,17 +181,11 @@ impl WaveformAnalyzer {
         }
         let mut partial = BTreeMap::new();
         for held in resume.partials {
-            let start = held.index.saturating_mul(self.hop());
-            let end = start.saturating_add(self.size());
-            if !selected(held.index)
-                || held.samples.len() != self.window_size() * 2
+            if held.samples.len() != self.window_size() * 2
                 || held.samples.iter().any(|x| !x.is_finite())
                 || held.seq >= resume.opened
                 || columns.contains_key(&held.index)
-                || held
-                    .written
-                    .iter()
-                    .any(|run| run.start < start || run.end > end)
+                || !self.partial_covered(held.index, &held.written, coverage, extent)
             {
                 return Err(BlobError::Corrupt);
             }
@@ -391,7 +387,12 @@ mod tests {
 
     impl Pass {
         fn restore(&mut self, resume: WaveformResume) -> Result<(), BlobError> {
-            self.analyzer.restore(&self.pools, resume)
+            self.analyzer.restore(
+                &self.pools,
+                resume,
+                &RangeSet::from_iter(std::iter::once(0..u64::MAX)),
+                None,
+            )
         }
 
         /// The resume record this pass would hand its successor, rebuilt from

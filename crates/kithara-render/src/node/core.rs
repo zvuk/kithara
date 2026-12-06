@@ -295,7 +295,7 @@ mod tests {
                 .build(),
         );
         let scope = sender.open(config.slots().get()).expect("deck scope");
-        let (ends, inputs) = MixerInputs::new(scope, config);
+        let (ends, inputs) = MixerInputs::new(scope, config, Vec::new());
         (
             PlayerNode::new(inputs, pools()),
             ends,

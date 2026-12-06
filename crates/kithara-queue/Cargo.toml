@@ -41,6 +41,7 @@ kithara-abr = { workspace = true, default-features = false }
 kithara-analysis = { workspace = true }
 kithara-assets = { workspace = true, default-features = false }
 kithara-audio = { workspace = true, default-features = false }
+kithara-beat = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }

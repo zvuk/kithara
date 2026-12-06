@@ -24,10 +24,10 @@ pub fn deinterleave_variable<Vout: AsMut<[f32]>>(
         frame_bound(&output_range, input.len() / num_in_channels),
         |frames, channel| frames.min(channel.as_mut().len().saturating_sub(output_range.start)),
     );
-    layout::split(
+    let _ = layout::split(
         input,
         num_in_channels,
-        channels.iter_mut().map(AsMut::as_mut),
+        channels,
         output_range.start..output_range.start.saturating_add(frames),
     );
 }

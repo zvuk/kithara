@@ -2,6 +2,7 @@ use std::{convert::Infallible, num::NonZeroU32};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_waveform::{AnalyzerError, WaveformResume};
+use rangemap::RangeSet;
 
 use crate::{BlobError, Waveform};
 
@@ -53,6 +54,8 @@ pub(crate) fn restore<S>(
     slot: &mut Slot,
     _pools: &PoolRegion<S>,
     resume: Option<WaveformResume>,
+    _coverage: &RangeSet<u64>,
+    _extent: Option<u64>,
 ) -> Result<(), BlobError>
 where
     S: HasPool<f32>,

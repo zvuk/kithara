@@ -1123,7 +1123,7 @@ mod tests {
             .expect("graph channel")
             .open(deck.slots().get())
             .expect("fixture scope");
-        let (_ends, inputs) = MixerInputs::new(scope, deck);
+        let (_ends, inputs) = MixerInputs::new(scope, deck, Vec::new());
         let id = BeatGridId::allocate().expect("fixture deck id");
         let refused = install_deck(&mut state, id, inputs, pools(), None)
             .expect_err("a deck has no output chain to join on a stopped context");

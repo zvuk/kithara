@@ -1,6 +1,9 @@
 use std::num::NonZeroUsize;
 
-use crate::backend::{self, platform};
+use crate::backend::{
+    self,
+    route::{route, table},
+};
 
 /// Index of the last sample with `abs(x) > limit`; `None` if no sample matches.
 /// `NaN` values do not match. No sanitization or allocation.
@@ -15,7 +18,7 @@ pub fn last_loud(samples: &[f32], limit: f32) -> Option<usize> {
 /// through: the kernel never sanitizes.
 #[must_use]
 pub fn sum_squares(samples: &[f32]) -> f32 {
-    platform::sum_squares(samples)
+    route!(table::sum_squares => (samples))
 }
 
 /// `output[i] = start + i*step`, rounded once while `i` stays below 2^24;
@@ -45,19 +48,19 @@ pub fn scale_in_place(samples: &mut [f32], gain: f32) -> usize {
 /// `samples[i] = samples[i]*scale + offset`, within 1 ulp of the exact
 /// value; returns `samples.len()`.
 pub fn affine(samples: &mut [f32], scale: f32, offset: f32) -> usize {
-    platform::affine(samples, scale, offset)
+    route!(table::affine => (samples, scale, offset))
 }
 
 /// `x[i] -= y[i]` over the common prefix, correctly rounded; returns its
 /// length.
 pub fn sub(x: &mut [f32], y: &[f32]) -> usize {
-    platform::sub(x, y)
+    route!(table::sub => (x, y))
 }
 
 /// `acc[i] += x[i]*gain` over the common prefix, within 1 ulp of the exact
 /// value; returns its length.
 pub fn scale_add(x: &[f32], gain: f32, acc: &mut [f32]) -> usize {
-    platform::scale_add(x, gain, acc)
+    route!(table::scale_add => (x, gain, acc))
 }
 
 /// `acc[i] += x[i]*y[i]`, rounded once, over the common prefix of the three
@@ -69,7 +72,7 @@ pub fn mul_add(x: &[f32], y: &[f32], acc: &mut [f32]) -> usize {
 /// `acc[i] += x[i]` over the common prefix, correctly rounded; returns its
 /// length.
 pub fn add(x: &[f32], acc: &mut [f32]) -> usize {
-    platform::add(x, acc)
+    route!(table::add => (x, acc))
 }
 
 /// Blends the common whole-frame prefix of two interleaved signals; returns its frame count.
@@ -94,7 +97,7 @@ pub fn crossfade_linear(
 /// over the common prefix; returns its length and leaves the tail untouched.
 #[inline(always)]
 pub fn multiply_in_place(samples: &mut [f32], gains: &[f32]) -> usize {
-    platform::multiply_in_place(samples, gains)
+    route!(table::multiply_in_place => (samples, gains))
 }
 
 /// Write `(first + i) / divisor`, forming the saturating integer numerator before f64 conversion.
@@ -105,7 +108,7 @@ pub fn ratio_ramp(output: &mut [f64], first: u64, divisor: std::num::NonZeroU64)
 
 /// Round f64 values to f32 over the common prefix, leaving the output tail untouched.
 pub fn narrow_f64(input: &[f64], output: &mut [f32]) -> usize {
-    platform::narrow_f64(input, output)
+    route!(table::narrow_f64 => (input, output))
 }
 
 /// `samples[i] = (samples[i] * (square[i] * square[i])) * gains[i]`, with ordered,

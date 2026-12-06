@@ -87,23 +87,21 @@ pub(super) fn tone() -> Box<dyn DeckEffect> {
 }
 
 /// A deck of two FX units playing a constant `INPUT`, called back `callback`
-/// frames at a time, with the halving effect installed on each unit, powered
-/// on and fully dry. Opts into offline blocking, so its zero-underrun
+/// frames at a time, built with the halving effect in each unit, powered on
+/// and fully dry. Opts into offline blocking, so its zero-underrun
 /// assertions are offline references; the deck-program callback returning
 /// under a withheld segment with zero PCM wait is proven in `nonblocking`.
 pub(super) async fn prepared(callback: usize) -> OfflinePlayer {
-    prepared_with(callback, None, halving, FxMix::MIN).await
+    prepared_with(callback, halving, FxMix::MIN).await
 }
 
-/// The same deck with `effect` on each unit at `mix`, and room for
-/// `parameters` effect parameters in each unit, the mixer default when unset.
+/// The same deck built with `effect` in each of two units, open at `mix`.
 /// The effect leaves the constant as it is until a program moves it. Opts into
 /// offline blocking, so its zero-underrun assertions are offline references;
 /// the false-mode proof that a program callback returns while its segment gate
 /// is closed lives in `nonblocking`.
 pub(super) async fn prepared_with(
     callback: usize,
-    parameters: Option<usize>,
     effect: fn() -> Box<dyn DeckEffect>,
     mix: FxMix,
 ) -> OfflinePlayer {
@@ -118,23 +116,13 @@ pub(super) async fn prepared_with(
                     .render_quantum_frames(NonZeroUsize::new(callback).expect("nonzero quantum"))
                     .build(),
             )
-            .fx_units(2)
-            .maybe_fx_parameters(parameters)
+            .fx(vec![effect(), effect()])
             .build(),
         SAMPLE_RATE,
     )
     .await;
-    let mut changes = Vec::new();
-    for unit in 0..2 {
-        changes.extend([
-            DeckFxChange::Install {
-                unit,
-                effect: effect(),
-            },
-            DeckFxChange::Mix { unit, value: mix },
-            DeckFxChange::Power { unit, on: true },
-        ]);
-    }
+    let mut changes = open(0, mix);
+    changes.extend(open(1, mix));
     harness
         .with_queue(move |queue| queue.fx(When::Next, changes))
         .await
@@ -174,22 +162,12 @@ pub(super) fn after(at: SessionFrame, frames: i64) -> SessionFrame {
     SessionFrame::new(i64::from(at).saturating_add(frames))
 }
 
-pub(super) fn layout(harness: &OfflinePlayer, unit: usize) -> LayoutRevision {
-    harness.deck_snapshot().fx[unit]
-        .layout
-        .expect("the deck reports each unit's revision")
+pub(super) fn fx(unit: usize, target: FxTarget) -> DeckParameter {
+    DeckParameter::Fx { unit, target }
 }
 
-pub(super) fn fx(unit: usize, layout: LayoutRevision, target: FxTarget) -> DeckParameter {
-    DeckParameter::Fx {
-        unit,
-        layout,
-        target,
-    }
-}
-
-pub(super) fn mix(unit: usize, layout: LayoutRevision) -> DeckParameter {
-    fx(unit, layout, FxTarget::Mix)
+pub(super) fn mix(unit: usize) -> DeckParameter {
+    fx(unit, FxTarget::Mix)
 }
 
 /// A program moving `parameter` linearly from `from` at `start` to `to`

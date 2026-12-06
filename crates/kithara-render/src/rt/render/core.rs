@@ -28,7 +28,8 @@ pub(crate) struct RenderPass {
     control_buffers: [SampleBuffer; DeckParameter::CHANNELS],
     /// The deck's equaliser, after its trim.
     eq: StereoEq,
-    /// The deck's FX units, after its equaliser.
+    /// The deck's FX units, after its equaliser; built from the deck's
+    /// effects once the stream is prepared.
     pub(super) units: Box<[FxUnit]>,
     /// The deck filter, after the FX units; transparent at its center.
     filter: FilterEffect,
@@ -75,14 +76,7 @@ impl RenderPass {
             output_current: mix.output_gain(),
             output_owners: [None; DeckParameter::CHANNELS],
             eq,
-            units: (0..config.fx_units())
-                .map(|_| FxUnit {
-                    effect: None,
-                    mix: smoothed(0.0, shape.sample_rate),
-                    on: false,
-                    delivered: vec![None; config.fx_parameters()].into_boxed_slice(),
-                })
-                .collect(),
+            units: Box::default(),
             wet: [
                 pools.get_with_len::<f32>(capacity)?,
                 pools.get_with_len::<f32>(capacity)?,
@@ -269,11 +263,7 @@ impl RenderPass {
         !self.filter.tail_exhausted()
             || self.units.iter().enumerate().any(|(index, unit)| {
                 unit.running(programs.and_then(|rows| rows.mix_values(index, frames)))
-                    && (!unit.mix.has_settled()
-                        || unit
-                            .effect
-                            .as_ref()
-                            .is_some_and(|effect| !effect.tail_exhausted()))
+                    && (!unit.mix.has_settled() || !unit.effect.tail_exhausted())
             })
     }
 
@@ -315,9 +305,7 @@ impl RenderPass {
         retune(&mut self.output, sample_rate);
         for unit in &mut self.units {
             retune(&mut unit.mix, sample_rate);
-            if let Some(effect) = &mut unit.effect {
-                effect.update_sample_rate(sample_rate);
-            }
+            unit.effect.update_sample_rate(sample_rate);
         }
         self.eq.update_sample_rate(sample_rate);
         self.filter.update_sample_rate(sample_rate);
@@ -420,7 +408,7 @@ fn apply_gain(state: Option<SmoothedParam>, left: &mut [f32], right: &mut [f32],
     }
 }
 
-fn smoothed(value: f32, sample_rate: NonZeroU32) -> SmoothedParam {
+pub(super) fn smoothed(value: f32, sample_rate: NonZeroU32) -> SmoothedParam {
     SmoothedParam::new(value, GAIN_SPAN, SmootherConfig::default(), sample_rate)
 }
 
@@ -580,7 +568,7 @@ mod tests {
     }
 
     #[kithara::test]
-    fn an_installed_effect_runs_at_the_deck_sample_rate() {
+    fn a_held_effect_runs_at_the_deck_sample_rate() {
         let rate = |hz| NonZeroU32::new(hz).expect("rate");
         let mut render = RenderPass::new(
             &pools(),
@@ -589,14 +577,7 @@ mod tests {
         )
         .expect("deck chain");
         let tuned = Arc::new(Mutex::new(Vec::new()));
-        let install = DeckFxChange::Install {
-            unit: 0,
-            effect: Box::new(Tuned(Arc::clone(&tuned), 0.0)),
-        };
-        assert!(
-            render.change_fx(install, rate(48_000)).is_none(),
-            "an empty unit returns nothing"
-        );
+        render.hold_fx(vec![Box::new(Tuned(Arc::clone(&tuned), 0.0))], rate(48_000));
         render.update_sample_rate(rate(96_000));
         assert_eq!(*tuned.lock(), [48_000, 96_000]);
     }
@@ -613,16 +594,18 @@ mod tests {
             DeckMixerConfig::builder().eq_bands(1).mix(mix).build(),
         )
         .expect("one-band deck");
-        let effect = Box::new(Tuned(Arc::new(Mutex::new(Vec::new())), 0.25));
+        render.hold_fx(
+            vec![Box::new(Tuned(Arc::new(Mutex::new(Vec::new())), 0.25))],
+            rate,
+        );
         for change in [
-            DeckFxChange::Install { unit: 0, effect },
             DeckFxChange::Power { unit: 0, on: true },
             DeckFxChange::Mix {
                 unit: 0,
                 value: FxMix::checked(1.0).expect("fully wet"),
             },
         ] {
-            render.change_fx(change, rate);
+            render.change_fx(&change);
         }
         render.idle();
         let start = SessionFrame::new(32);
@@ -637,7 +620,7 @@ mod tests {
                 .build(),
         );
         let scope = sender.open(1).expect("scope");
-        let mut programs = DeckPrograms::new(scope, [1, 2, 0], 4);
+        let mut programs = DeckPrograms::new(scope, 1, &[], 4);
         programs.write_curve(DeckParameter::eq_index(0), &program, start, 4);
         let (mut left, mut right) = ([0.125; 4], [-0.5; 4]);
         render
@@ -707,7 +690,7 @@ mod tests {
                 .collect(),
         )
         .expect("prepared gain program");
-        let mut programs = DeckPrograms::new(scope, [2, config.fx_units(), 0], 3);
+        let mut programs = DeckPrograms::new(scope, 2, &[], 3);
         programs.write_curve(DeckParameter::eq_index(0), &curve, start, 3);
         actual.advance(3, &programs).expect("quiet gain rows");
         actual.idle();
@@ -812,13 +795,12 @@ mod tests {
                 DeckMixerConfig::builder().eq_bands(0).build(),
             )
             .expect("deck chain");
-            let effect = Box::new(Tuned(Arc::new(Mutex::new(Vec::new())), 0.0));
-            for change in [
-                DeckFxChange::Install { unit: 0, effect },
-                DeckFxChange::Power { unit: 0, on: true },
-                dry_wet(mix_from),
-            ] {
-                render.change_fx(change, rate(from));
+            render.hold_fx(
+                vec![Box::new(Tuned(Arc::new(Mutex::new(Vec::new())), 0.0))],
+                rate(from),
+            );
+            for change in [DeckFxChange::Power { unit: 0, on: true }, dry_wet(mix_from)] {
+                render.change_fx(&change);
             }
             for change in levels(level_from) {
                 render.set_mix(change);
@@ -827,7 +809,7 @@ mod tests {
             for change in levels(level_to) {
                 render.set_mix(change);
             }
-            render.change_fx(dry_wet(mix_to), rate(from));
+            render.change_fx(&dry_wet(mix_to));
             block(&mut render);
             render.update_sample_rate(rate(to));
             let ramp = Duration::from_secs_f32(DEFAULT_SMOOTH_SECONDS).as_nanos() * u128::from(to);

@@ -124,4 +124,17 @@ fn registered_layout_forms_execute_the_same_prepared_block() {
         assert_eq!(form(&expected, count, &mut actual), 5, "{name}");
         assert_eq!(actual, mean, "{name}");
     }
+    for (name, form) in table::layout_deinterleave::routes() {
+        let mut planes = [[0.0_f32; 7]; 3];
+        let written = {
+            let mut slices = planes.each_mut().map(<[f32; 7]>::as_mut_slice);
+            form(&expected, count, &mut slices, 1..6)
+        };
+        assert_eq!(written, 5, "{name}");
+        for (plane, original) in planes.iter().zip(source.view().channels()) {
+            assert_eq!(plane.get(..1), Some([0.0_f32; 1].as_slice()), "{name}");
+            assert_eq!(plane.get(1..6), Some(original), "{name}");
+            assert_eq!(plane.get(6..), Some([0.0_f32; 1].as_slice()), "{name}");
+        }
+    }
 }

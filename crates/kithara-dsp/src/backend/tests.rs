@@ -18,7 +18,7 @@ use super::{
     curve::{self, fade},
     delay,
     layout::{pair as layout_pair, strided},
-    platform, portable, route, simd, window,
+    route, simd, window,
 };
 use crate::{
     curve::Progression,
@@ -54,7 +54,9 @@ fn finite_admission_matches_scalar_at_every_level() {
         for value in SPECIALS {
             let samples = vec![value; size];
             let expected = samples.iter().all(|sample| sample.is_finite());
-            assert_eq!(super::all_finite(&samples), expected);
+            for (name, check) in route::table::all_finite::routes() {
+                assert_eq!(check(&samples), expected, "all_finite {name}");
+            }
             dispatch!(Level::fallback(), simd => assert_eq!(window::all_finite_kernel(simd, &samples), expected));
         }
     }
@@ -73,15 +75,20 @@ fn last_loud_matches_scalar_at_native_and_fallback_levels() {
                     .collect();
                 let samples = samples.get(offset..).expect("fixture includes its offset");
                 let expected = samples.iter().rposition(|sample| sample.abs() > limit);
-                for level in [Level::fallback(), Level::new()] {
-                    let actual =
-                        dispatch!(level, simd => simd::last_loud_kernel(simd, samples, limit));
+                for (name, search) in route::table::last_loud::routes() {
                     assert_eq!(
-                        actual, expected,
-                        "size={size} offset={offset} limit={limit}"
+                        search(samples, limit),
+                        expected,
+                        "{name}: size={size} offset={offset} limit={limit}"
                     );
                 }
-                assert_eq!(crate::last_loud(samples, limit), expected);
+                dispatch!(Level::fallback(), simd => {
+                    assert_eq!(
+                        simd::last_loud_kernel(simd, samples, limit),
+                        expected,
+                        "fallback: size={size} offset={offset} limit={limit}"
+                    );
+                });
             }
         }
     }
@@ -116,11 +123,8 @@ fn last_loud_finds_every_position_across_full_blocks_and_a_partial_tail() {
 
 #[kithara::test]
 fn scalar_gain_matches_ieee_multiplication_at_every_level() {
-    let fallback = |samples: &mut [f32], gain: f32| dispatch!(Level::fallback(), simd => simd::scale_in_place_kernel(simd, samples, gain));
-    for scale in [
-        crate::scale_in_place as fn(&mut [f32], f32) -> usize,
-        fallback,
-    ] {
+    let fallback: fn(&mut [f32], f32) -> usize = |samples, gain| dispatch!(Level::fallback(), simd => simd::scale_in_place_kernel(simd, samples, gain));
+    for (_name, scale) in route::table::scale_in_place::routes().chain([("fallback", fallback)]) {
         for gain in [0.7, -1.5].into_iter().chain(SPECIALS) {
             for size in SIZES {
                 for offset in OFFSETS {
@@ -496,13 +500,10 @@ fn scatter_and_gather_match_the_oracle() {
 
 #[kithara::test]
 fn sanitize_matches_the_oracle_at_every_level() {
-    let fallback = |samples: &mut [f32]| {
+    let fallback: fn(&mut [f32]) = |samples| {
         dispatch!(Level::fallback(), simd => simd::sanitize_kernel(simd, samples));
     };
-    for (name, sanitize) in [
-        ("native", simd::sanitize as fn(&mut [f32])),
-        ("fallback", fallback),
-    ] {
+    for (name, sanitize) in route::table::sanitize::routes().chain([("fallback", fallback)]) {
         for size in SIZES {
             for offset in OFFSETS {
                 let mut want = signal(size.saturating_add(offset), sine_440());
@@ -766,7 +767,7 @@ macro_rules! handover_run {
 fn portable_fallback_run(planes: &mut [Vec<f32>], halves: &[Vec<[f32; 5]>; 2]) {
     let channels = NonZeroUsize::new(planes.len()).expect("channels");
     let sections = NonZeroUsize::new(halves[0].len()).expect("sections");
-    let mut cascade = cascade::Cascade::new(channels, sections).expect("cascade");
+    let mut cascade = cascade::core::Cascade::new(channels, sections).expect("cascade");
     let frames = planes.first().map_or(0, Vec::len);
     let half = frames.wrapping_div(2);
     for (range, set) in [(0..half, &halves[0]), (half..frames, &halves[1])] {
@@ -775,7 +776,15 @@ fn portable_fallback_run(planes: &mut [Vec<f32>], halves: &[Vec<[f32; 5]>; 2]) {
                 .set_section(section, 0..channels.get(), *coefficients)
                 .expect("section");
         }
-        dispatch!(Level::fallback(), simd => cascade::cascade_kernel(simd, &mut cascade, planes, range));
+        let mut refs: Vec<&mut [f32]> = planes.iter_mut().map(Vec::as_mut_slice).collect();
+        dispatch!(Level::fallback(), simd => cascade::core::cascade_kernel(
+            simd,
+            &cascade.coefficients,
+            &mut cascade.state,
+            cascade.sections,
+            &mut refs,
+            range,
+        ));
     }
 }
 
@@ -783,7 +792,7 @@ fn cascade_runs() -> Vec<(&'static str, RunCascade)> {
     Vec::from([
         (
             "portable-native",
-            handover_run!(cascade::Cascade) as RunCascade,
+            handover_run!(cascade::core::Cascade) as RunCascade,
         ),
         ("portable-fallback", portable_fallback_run),
     ])
@@ -827,14 +836,26 @@ fn every_cascade_backend_tracks_the_f64_oracle_across_a_retune(
     }
 }
 
-type CascadeCall = fn(&mut cascade::Cascade, &mut [Vec<f32>], Range<usize>);
+type CascadeCall = fn(&mut cascade::core::Cascade, &mut [Vec<f32>], Range<usize>);
 
-fn native_call(cascade: &mut cascade::Cascade, planes: &mut [Vec<f32>], range: Range<usize>) {
+fn native_call(cascade: &mut cascade::core::Cascade, planes: &mut [Vec<f32>], range: Range<usize>) {
     cascade.process(planes, range).expect("shape matches");
 }
 
-fn fallback_call(cascade: &mut cascade::Cascade, planes: &mut [Vec<f32>], range: Range<usize>) {
-    dispatch!(Level::fallback(), simd => cascade::cascade_kernel(simd, cascade, planes, range));
+fn fallback_call(
+    cascade: &mut cascade::core::Cascade,
+    planes: &mut [Vec<f32>],
+    range: Range<usize>,
+) {
+    let mut refs: Vec<&mut [f32]> = planes.iter_mut().map(Vec::as_mut_slice).collect();
+    dispatch!(Level::fallback(), simd => cascade::core::cascade_kernel(
+        simd,
+        &cascade.coefficients,
+        &mut cascade.state,
+        cascade.sections,
+        &mut refs,
+        range,
+    ));
 }
 
 /// Channel 0 plays a tone while channel 1 rings out from one impulse through
@@ -856,7 +877,7 @@ fn a_silent_channel_beside_a_playing_one_never_reaches_subnormals() {
         ("portable-fallback", fallback_call),
     ];
     for (name, call) in runs {
-        let mut cascade = cascade::Cascade::new(stride(2), stride(1)).expect("cascade");
+        let mut cascade = cascade::core::Cascade::new(stride(2), stride(1)).expect("cascade");
         cascade.set_section(0, 0..2, section).expect("section");
         assert_eq!(sine_440().len(), CALL.saturating_mul(CALLS));
         let subnormal: usize = sine_440()
@@ -906,42 +927,47 @@ struct Vectors {
 }
 
 fn vectors() -> Vec<Vectors> {
-    Vec::from([
-        Vectors {
-            name: "portable-native",
-            #[cfg(feature = "spectrum")]
-            multiply: portable::multiply,
-            sum_squares: portable::sum_squares,
-            affine: portable::affine,
-            sub: portable::sub,
-            scale_add: portable::scale_add,
-            add: portable::add,
-        },
-        Vectors {
-            name: "portable-fallback",
-            #[cfg(feature = "spectrum")]
-            multiply: |a, b, output| dispatch!(Level::fallback(), simd => portable::multiply_kernel(simd, a, b, output)),
-            sum_squares: |samples| dispatch!(Level::fallback(), simd => portable::sum_squares_kernel(simd, samples)),
-            affine: |samples, scale, offset| dispatch!(Level::fallback(), simd => portable::affine_kernel(simd, samples, scale, offset)),
-            sub: |x, y| dispatch!(Level::fallback(), simd => portable::sub_kernel(simd, x, y)),
-            scale_add: |x, gain, acc| dispatch!(Level::fallback(), simd => portable::scale_add_kernel(simd, x, gain, acc)),
-            add: |x, acc| dispatch!(Level::fallback(), simd => portable::add_kernel(simd, x, acc)),
-        },
-    ])
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn accelerate_vectors() -> Vec<Vectors> {
-    Vec::from([Vectors {
-        name: "accelerate",
+    #[cfg(feature = "spectrum")]
+    let mut mults = route::table::multiply::routes();
+    let mut rows: Vec<Vectors> = route::table::sum_squares::routes()
+        .zip(route::table::affine::routes())
+        .zip(route::table::sub::routes())
+        .zip(route::table::scale_add::routes())
+        .zip(route::table::add::routes())
+        .map(
+            |(((((name, sum_squares), (_, affine)), (_, sub)), (_, scale_add)), (_, add))| {
+                Vectors {
+                    name,
+                    #[cfg(feature = "spectrum")]
+                    multiply: mults.next().expect("matching multiply route").1,
+                    sum_squares,
+                    affine,
+                    sub,
+                    scale_add,
+                    add,
+                }
+            },
+        )
+        .collect();
+    rows.push(Vectors {
+        name: "fallback",
         #[cfg(feature = "spectrum")]
-        multiply: accelerate::multiply,
-        sum_squares: accelerate::sum_squares,
-        affine: accelerate::affine,
-        sub: accelerate::sub,
-        scale_add: accelerate::scale_add,
-        add: accelerate::add,
-    }])
+        multiply: |a, b, output| {
+            dispatch!(Level::fallback(), simd => super::portable::multiply_kernel(simd, a, b, output))
+        },
+        sum_squares: |samples| {
+            dispatch!(Level::fallback(), simd => super::portable::sum_squares_kernel(simd, samples))
+        },
+        affine: |samples, scale, offset| {
+            dispatch!(Level::fallback(), simd => super::portable::affine_kernel(simd, samples, scale, offset))
+        },
+        sub: |x, y| dispatch!(Level::fallback(), simd => super::portable::sub_kernel(simd, x, y)),
+        scale_add: |x, gain, acc| {
+            dispatch!(Level::fallback(), simd => super::portable::scale_add_kernel(simd, x, gain, acc))
+        },
+        add: |x, acc| dispatch!(Level::fallback(), simd => super::portable::add_kernel(simd, x, acc)),
+    });
+    rows
 }
 
 /// Measured ramp forms and the fallback parity reference.
@@ -964,8 +990,7 @@ fn same(got: f32, want: f32) -> bool {
 
 #[cfg(feature = "spectrum")]
 #[kithara::test]
-#[case::portable(vectors)]
-#[case::accelerate(platform = apple, accelerate_vectors)]
+#[case::routed(vectors)]
 fn multiply_matches_the_scalar_product_on_every_backend(#[case] rows: fn() -> Vec<Vectors>) {
     for row in rows() {
         let name = row.name;
@@ -995,8 +1020,7 @@ fn multiply_matches_the_scalar_product_on_every_backend(#[case] rows: fn() -> Ve
 /// `Σx²` within the reduction bound `N·ε·Σx²` of the `f64` sum (spec,
 /// reduction level); a `NaN` or an infinity carries through.
 #[kithara::test]
-#[case::portable(vectors)]
-#[case::accelerate(platform = apple, accelerate_vectors)]
+#[case::routed(vectors)]
 fn sum_squares_tracks_the_f64_sum_on_every_backend(#[case] rows: fn() -> Vec<Vectors>) {
     for row in rows() {
         let name = row.name;
@@ -1079,11 +1103,7 @@ fn interp_oracle(method: Interpolation, window: &[f32], position: f32) -> f64 {
 
 #[kithara::test]
 fn every_interpolation_backend_tracks_the_f64_oracle() {
-    let backends: Vec<(&str, Interp)> = Vec::from([
-        ("portable", portable::interpolate as Interp),
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        ("accelerate", accelerate::interpolate),
-    ]);
+    let backends: Vec<(&str, Interp)> = route::table::interpolate::routes().collect();
     let window: Vec<f32> = signal(
         usize::from(INTERP_WINDOW).saturating_add(SPECIALS.len()),
         sine_440(),
@@ -1134,11 +1154,7 @@ const CANCELLING_POSITION: f32 = 1.947_738_2;
 
 #[kithara::test]
 fn every_interpolation_backend_rounds_once_on_a_cancelling_window() {
-    let backends: Vec<(&str, Interp)> = Vec::from([
-        ("portable", portable::interpolate as Interp),
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        ("accelerate", accelerate::interpolate),
-    ]);
+    let backends: Vec<(&str, Interp)> = route::table::interpolate::routes().collect();
     let peak = CANCELLING_WINDOW
         .iter()
         .fold(0.0_f64, |peak, sample| peak.max(f64::from(sample.abs())));
@@ -1320,8 +1336,7 @@ fn routed_vector_forms_keep_bits_and_untouched_tails() {
 }
 
 #[kithara::test]
-#[case::portable(vectors)]
-#[case::accelerate(platform = apple, accelerate_vectors)]
+#[case::routed(vectors)]
 fn affine_rounds_within_one_ulp_on_every_backend(#[case] rows: fn() -> Vec<Vectors>) {
     for row in rows() {
         let name = row.name;
@@ -1353,8 +1368,7 @@ fn affine_rounds_within_one_ulp_on_every_backend(#[case] rows: fn() -> Vec<Vecto
 }
 
 #[kithara::test]
-#[case::portable(vectors)]
-#[case::accelerate(platform = apple, accelerate_vectors)]
+#[case::routed(vectors)]
 fn sub_rounds_within_one_ulp_on_every_backend(#[case] rows: fn() -> Vec<Vectors>) {
     for row in rows() {
         let name = row.name;
@@ -1384,8 +1398,7 @@ fn sub_rounds_within_one_ulp_on_every_backend(#[case] rows: fn() -> Vec<Vectors>
 }
 
 #[kithara::test]
-#[case::portable(vectors)]
-#[case::accelerate(platform = apple, accelerate_vectors)]
+#[case::routed(vectors)]
 fn scale_add_rounds_within_one_ulp_on_every_backend(#[case] rows: fn() -> Vec<Vectors>) {
     for row in rows() {
         let name = row.name;
@@ -1471,8 +1484,7 @@ fn mul_add_rounds_within_one_ulp_at_every_level() {
 const CANCELLING_TRIPLE: [f32; 3] = [1.000_244_1, 1.000_244_1, -1.000_488_3];
 
 #[kithara::test]
-#[case::portable(vectors)]
-#[case::accelerate(platform = apple, accelerate_vectors)]
+#[case::routed(vectors)]
 fn every_multiply_add_rounds_once_on_a_cancelling_triple(#[case] rows: fn() -> Vec<Vectors>) {
     let [x, y, acc] = CANCELLING_TRIPLE;
     let exact = f64::from(x).mul_add(f64::from(y), f64::from(acc));
@@ -1500,8 +1512,7 @@ fn every_multiply_add_rounds_once_on_a_cancelling_triple(#[case] rows: fn() -> V
 }
 
 #[kithara::test]
-#[case::portable(vectors)]
-#[case::accelerate(platform = apple, accelerate_vectors)]
+#[case::routed(vectors)]
 fn add_rounds_within_one_ulp_on_every_backend(#[case] rows: fn() -> Vec<Vectors>) {
     for row in rows() {
         let name = row.name;
@@ -1532,15 +1543,11 @@ fn add_rounds_within_one_ulp_on_every_backend(#[case] rows: fn() -> Vec<Vectors>
 
 type Crossfade = fn(&[f32], &mut [f32], NonZeroUsize, usize, usize) -> usize;
 
-fn crossfades() -> [(&'static str, Crossfade); 3] {
-    [
-        ("native", simd::crossfade_linear),
-        (
-            "fallback",
-            |old, output, channels, first, frames| dispatch!(Level::fallback(), simd => simd::crossfade_linear_kernel(simd, old, output, channels, first, frames)),
-        ),
-        ("public", crate::crossfade_linear),
-    ]
+fn crossfades() -> Vec<(&'static str, Crossfade)> {
+    let fallback: Crossfade = |old, output, channels, first, frames| dispatch!(Level::fallback(), simd => simd::crossfade_linear_kernel(simd, old, output, channels, first, frames));
+    route::table::crossfade_linear::routes()
+        .chain([("fallback", fallback)])
+        .collect()
 }
 
 #[kithara::test]
@@ -1665,8 +1672,7 @@ fn crossfade_linear_preserves_identity_and_integer_frame_gains() {
 
 /// A target shorter than its inputs bounds the prefix on every backend.
 #[kithara::test]
-#[case::portable(vectors)]
-#[case::accelerate(platform = apple, accelerate_vectors)]
+#[case::routed(vectors)]
 fn a_short_target_bounds_every_elementwise_kernel(#[case] rows: fn() -> Vec<Vectors>) {
     let input = signal(9, sine_440());
     for row in rows() {
@@ -1785,15 +1791,10 @@ const CURVES: [FadeCurve; 4] = [
 #[kithara::test]
 fn in_place_product_preserves_ieee_prefixes_at_every_level() {
     type Product = fn(&mut [f32], &[f32]) -> usize;
-    let fallback: Product = |samples, gains| dispatch!(Level::fallback(), simd => portable::multiply_in_place_kernel(simd, samples, gains));
-    let mut products: Vec<(&str, Product)> = vec![
-        ("native", portable::multiply_in_place),
-        ("fallback", fallback),
-        ("public", crate::multiply_in_place),
-    ];
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
-        products.push(("platform", platform::multiply_in_place));
-    }
+    let fallback: Product = |samples, gains| dispatch!(Level::fallback(), simd => super::portable::multiply_in_place_kernel(simd, samples, gains));
+    let products: Vec<(&str, Product)> = route::table::multiply_in_place::routes()
+        .chain([("fallback", fallback)])
+        .collect();
     for (name, product) in products {
         for size in SIZES {
             for offset in OFFSETS {
@@ -1836,7 +1837,7 @@ type Gains = fn(FadeCurve, &[f32], &mut [f32], &mut [f32]) -> usize;
 fn fade_gains_track_the_f64_curves_at_every_level() {
     let fallback: Gains = |curve, positions, outgoing, incoming| dispatch!(Level::fallback(), simd => fade::gains_kernel(simd, curve, positions, outgoing, incoming));
     let positions = fade_positions();
-    for (name, gains) in [("native", fade::gains as Gains), ("fallback", fallback)] {
+    for (name, gains) in route::table::fade_gains::routes().chain([("fallback", fallback)]) {
         for curve in CURVES {
             for size in SIZES.into_iter().chain([positions.len()]) {
                 for offset in OFFSETS {
@@ -1973,6 +1974,23 @@ fn native_and_fallback_interpolation_keep_scalar_order_and_endpoints() {
                             "{name}: endpoints {endpoints:?}, offset {offset}, length {length}"
                         );
                     }
+                    if let Progression::Cubic { first, second } = shape {
+                        for (name, kernel) in route::table::parameter_cubic::routes() {
+                            let mut actual = native.clone();
+                            kernel(
+                                actual.get_mut(offset..end).expect("prepared prefix"),
+                                endpoints,
+                                first,
+                                second,
+                            );
+                            assert!(
+                                actual.iter().zip(&fallback).all(|(actual, fallback)| actual
+                                    .to_bits()
+                                    == fallback.to_bits()),
+                                "{name}: endpoints {endpoints:?}, offset {offset}, length {length}"
+                            );
+                        }
+                    }
                     curve::interpolate(
                         shape,
                         native.get_mut(offset..end).expect("prepared prefix"),
@@ -2055,21 +2073,27 @@ fn native_and_fallback_ratio_and_conversion_keep_integer_precision_and_prefix() 
                         "{name}: first {first}, divisor {divisor}, length {length}"
                     );
                 }
-                let mut narrow = vec![-17.0; length.saturating_add(3)];
-                let mut fallback_narrow = narrow.clone();
-                let mut platform_narrow = narrow.clone();
-                let mut scalar = narrow.clone();
-                for (out, value) in scalar.iter_mut().zip(&expected) {
+                let mut expected_bits = vec![-17.0_f32; length.saturating_add(3)];
+                for (out, value) in expected_bits.iter_mut().zip(&expected) {
                     *out = value.as_();
                 }
-                assert_eq!(portable::narrow_f64(&native, &mut narrow), length);
+                let expected: Vec<_> = expected_bits.into_iter().map(f32::to_bits).collect();
+                let mut fallback_narrow = vec![-17.0; length.saturating_add(3)];
                 dispatch!(Level::fallback(), simd => simd::narrow_kernel(simd, &native, &mut fallback_narrow));
-                assert_eq!(platform::narrow_f64(&native, &mut platform_narrow), length);
-                let expected: Vec<_> = scalar.into_iter().map(f32::to_bits).collect();
-                for actual in [narrow, fallback_narrow, platform_narrow] {
+                assert_eq!(
+                    fallback_narrow
+                        .into_iter()
+                        .map(f32::to_bits)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                for (name, narrow_f64) in route::table::narrow_f64::routes() {
+                    let mut actual = vec![-17.0; length.saturating_add(3)];
+                    assert_eq!(narrow_f64(&native, &mut actual), length, "{name}");
                     assert_eq!(
                         actual.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
-                        expected
+                        expected,
+                        "{name}"
                     );
                 }
             }
@@ -2092,18 +2116,22 @@ fn native_and_fallback_narrowing_preserve_ieee_bits_and_untouched_tails() {
     ];
     for count in 0..=input.len() {
         let prefix = input.get(..count).expect("bounded input prefix");
-        let mut native = [17.0; 12];
-        let mut fallback = native;
-        let mut platform_values = native;
-        let mut expected = native;
+        let seed = [17.0; 12];
+        let mut expected = seed;
         for (output, value) in expected.iter_mut().zip(prefix) {
             *output = value.as_();
         }
-        assert_eq!(portable::narrow_f64(prefix, &mut native), count);
+        let mut fallback = seed;
         dispatch!(Level::fallback(), simd => simd::narrow_kernel(simd, prefix, &mut fallback));
-        assert_eq!(platform::narrow_f64(prefix, &mut platform_values), count);
-        for actual in [native, fallback, platform_values] {
-            assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        assert_eq!(fallback.map(f32::to_bits), expected.map(f32::to_bits));
+        for (name, narrow_f64) in route::table::narrow_f64::routes() {
+            let mut actual = seed;
+            assert_eq!(narrow_f64(prefix, &mut actual), count, "{name}");
+            assert_eq!(
+                actual.map(f32::to_bits),
+                expected.map(f32::to_bits),
+                "{name}"
+            );
         }
     }
 }
@@ -2119,11 +2147,97 @@ fn native_and_fallback_squared_product_keep_scalar_order_prefix_and_tail() {
         for ((value, square), gain) in expected.iter_mut().zip(square).zip(gain) {
             *value = (*value * (square * square)) * gain;
         }
-        for level in [Level::new(), Level::fallback()] {
+        let mut fallback = input;
+        let written = dispatch!(Level::fallback(), simd => simd::multiply_squared_kernel(simd, &mut fallback, square, &gain));
+        assert_eq!(written, count);
+        assert_eq!(fallback.map(f32::to_bits), expected.map(f32::to_bits));
+        for (name, multiply_squared) in route::table::multiply_squared_in_place::routes() {
             let mut actual = input;
-            let written = dispatch!(level, simd => simd::multiply_squared_kernel(simd, &mut actual, square, &gain));
-            assert_eq!(written, count);
-            assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            let written = multiply_squared(&mut actual, square, &gain);
+            assert_eq!(written, count, "{name}");
+            assert_eq!(
+                actual.map(f32::to_bits),
+                expected.map(f32::to_bits),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[kithara::test]
+fn every_routed_first_quiet_matches_fallback_bit_for_bit() {
+    let limit = crate::consts::SILENT_PEAK;
+    for frames in [0_usize, 1, 7, 15, 32, 64, 129, 257] {
+        let mut ch0 = vec![0.0_f32; frames];
+        let mut ch1 = vec![0.0_f32; frames];
+        if frames > 5 {
+            if let Some(slot) = ch0.get_mut(frames / 3) {
+                *slot = 0.25;
+            }
+            if let Some(slot) = ch1.get_mut(frames.saturating_sub(2)) {
+                *slot = -limit * 2.0;
+            }
+        }
+        let planes: [&[f32]; 2] = [&ch0, &ch1];
+        for start in [0_usize, frames.min(3), frames] {
+            let range = start..frames;
+            let expected = dispatch!(Level::fallback(), simd => simd::first_quiet_kernel(simd, &planes, range.clone(), limit));
+            for (name, run) in route::table::first_quiet::routes() {
+                assert_eq!(
+                    run(&planes, range.clone(), limit),
+                    expected,
+                    "first_quiet {name}: frames={frames}, start={start}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "spectrum")]
+#[kithara::test]
+fn every_routed_prediction_difference_matches_fallback() {
+    let mut re = vec![0.25_f32; 257];
+    let mut im = vec![-0.125_f32; 257];
+    for index in 0..re.len() {
+        let step = f32::from(u16::try_from(index).expect("small len")) * 0.01;
+        *re.get_mut(index).expect("re bin") = (step * 1.3).sin();
+        *im.get_mut(index).expect("im bin") = (step * 0.7).cos();
+    }
+    let init_history: [Vec<f32>; 4] = std::array::from_fn(|lane| {
+        vec![0.1 * f32::from(u8::try_from(lane.saturating_add(1)).expect("lane")); 257]
+    });
+    let [prev_re, prev_im, ..] = &init_history;
+    let scale: f64 = re
+        .iter()
+        .zip(&im)
+        .zip(prev_re.iter().zip(prev_im))
+        .map(|((x, y), (px, py))| {
+            f64::from(*x).hypot(f64::from(*y)) + f64::from(*px).hypot(f64::from(*py))
+        })
+        .sum();
+    let bound = PARITY * scale + f64::from(f32::MIN_POSITIVE);
+    let mut baseline_history = init_history.clone();
+    let baseline = dispatch!(Level::fallback(), simd => {
+        super::bins::prediction_kernel(
+            simd,
+            [&re, &im],
+            baseline_history.each_mut().map(Vec::as_mut_slice),
+        )
+    });
+    for (name, run) in route::table::prediction_difference::routes() {
+        let mut history = init_history.clone();
+        let got = run([&re, &im], history.each_mut().map(Vec::as_mut_slice));
+        let error = (f64::from(got) - f64::from(baseline)).abs();
+        assert!(
+            error <= bound,
+            "prediction_difference {name}: got {got} vs baseline {baseline} (error {error} > bound {bound})"
+        );
+        for (got_lane, want_lane) in history.iter().zip(&baseline_history) {
+            assert_eq!(
+                got_lane.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                want_lane.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "prediction_difference {name}"
+            );
         }
     }
 }

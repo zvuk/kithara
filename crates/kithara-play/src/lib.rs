@@ -31,7 +31,7 @@ pub use error::PlayError;
 pub use kithara_assets::{AssetLayout, DefaultLayout};
 pub use kithara_audio::SeekOutcome;
 pub use kithara_effects::{
-    GainDb,
+    DeckEffect, GainDb,
     eq::EqBandConfig,
     filter::{Cutoff, FilterKnob, FilterSettings, Q},
 };
@@ -66,9 +66,10 @@ pub use player::{
     TrackStatus,
 };
 pub use resource::{
-    ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState, Cover,
-    MAX_ARTIFACT_BYTES, OpenedTrack, PlaybackResamplerBackend, Resource, ResourceConfig,
-    ResourceLane, ResourceLoad, ResourcePrep, ResourcePrepPatch, ResourceSrc, SourceType,
+    ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
+    BeatGridSource, Cover, MAX_ARTIFACT_BYTES, OpenedTrack, PlaybackResamplerBackend, Resource,
+    ResourceConfig, ResourceLane, ResourceLoad, ResourcePrep, ResourcePrepPatch, ResourceSrc,
+    SourceType,
 };
 pub use session::{OutputSnapshot, PlayerId, SessionError, SessionOutputView, SessionSampleRate};
 mod consts;

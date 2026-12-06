@@ -20,8 +20,83 @@ use sha2::{Digest, Sha256};
 
 use super::fixtures::chunk;
 use crate::{
-    AnalysisDemand, AnalysisFingerprint, AnalyzerBuilder, TrackAnalysis, analyzer::Extent,
+    AnalysisDemand, AnalysisFingerprint, AnalyzerBuilder, BlobError, TrackAnalysis,
+    analyzer::Extent,
 };
+
+#[kithara::test]
+fn energy_resume_rejects_uncovered_native_windows(analysis_pcm: &'static [f32]) {
+    let pools = pools();
+    let rate = NonZeroU32::new(44_100).expect("rate");
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
+    let mut pass = builder
+        .build(rate, "resume-coverage".into(), 0, AnalysisDemand::ALL)
+        .expect("pass");
+    pass.push(
+        &chunk(&pools, &analysis_pcm[..8192], 0),
+        &mut Extent::default(),
+        None,
+    )
+    .expect("PCM");
+    let progress = pass
+        .progress(None, false, NonZeroU64::MIN, Some(10240))
+        .expect("checkpoint");
+    builder
+        .restore(&progress, NonZeroU64::MIN)
+        .expect("healthy restore");
+    for (at, frames) in [(3072, 1024), (6144, 3072), (12288, 3072)] {
+        let mut resume = progress.decode_resume().expect("decode").expect("resume");
+        let windows = &mut resume.energy.as_mut().expect("energy state").windows;
+        assert_eq!(windows.len(), 1);
+        assert_eq!((windows[0].0, windows[0].1), (0, 3072));
+        windows[0].0 = at;
+        windows[0].1 = frames;
+        let mut restored = builder
+            .build(rate, "resume-coverage".into(), 0, AnalysisDemand::ALL)
+            .expect("restore target");
+        assert!(matches!(
+            restored.restore(progress.analysis(), resume, NonZeroU64::MIN),
+            Err(BlobError::Corrupt)
+        ));
+    }
+    let mut encoded = Vec::new();
+    progress
+        .resume()
+        .expect("state")
+        .write_to(&mut encoded)
+        .expect("KAR");
+    let body = crate::blob::frame::read_frame(&encoded, *b"KAR\0").expect("frame");
+    let mut reader = crate::blob::Reader::new(&body);
+    assert_eq!(reader.read_u64().expect("chunk size"), 1);
+    let mut waveform = reader.read_section().expect("waveform section").to_vec();
+    let mut reader = crate::blob::Reader::new(&waveform);
+    assert_eq!(reader.read_u64().expect("reduced count"), 1);
+    assert_eq!(reader.read_u64().expect("reduced index"), 0);
+    assert!(!reader.read_bool().expect("power-only marker"));
+    assert_eq!(reader.read_u64().expect("partial count"), 1);
+    let index = waveform.len() - reader.remaining();
+    assert_eq!(reader.read_u64().expect("partial index"), 2);
+    assert_eq!(reader.read_samples().expect("PCM").len(), 8192);
+    assert_eq!(reader.read_u64().expect("written count"), 1);
+    let start = waveform.len() - reader.remaining();
+    assert_eq!(reader.read_u64().expect("written start"), 2048);
+    assert_eq!(reader.read_u64().expect("written frames"), 2048);
+    for (offset, value) in [(index, 8_u64), (start, 8192)] {
+        waveform[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut resume = progress.decode_resume().expect("decode").expect("resume");
+    resume.waveform = Some(
+        kithara_waveform::WaveformResume::decode(&mut crate::blob::Reader::new(&waveform))
+            .expect("locally valid shifted partial"),
+    );
+    let mut restored = builder
+        .build(rate, "resume-coverage".into(), 0, AnalysisDemand::ALL)
+        .expect("restore target");
+    assert!(matches!(
+        restored.restore(progress.analysis(), resume, NonZeroU64::MIN),
+        Err(BlobError::Corrupt)
+    ));
+}
 
 #[kithara::test]
 fn energy_order_gaps_combined_waveform_and_resume_match(analysis_pcm: &'static [f32]) {

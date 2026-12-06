@@ -3,9 +3,12 @@ use std::{
     ops::{DerefMut, Range},
 };
 
-use fearless_simd::{Level, dispatch, prelude::*};
+use fearless_simd::prelude::*;
 
-use crate::filter::FilterError;
+use crate::{
+    backend::route::{route, table},
+    filter::FilterError,
+};
 
 mod consts {
     /// Section memory below this on every entry restarts from zero at the
@@ -20,9 +23,9 @@ mod consts {
 /// stops ringing before subnormals.
 pub(crate) struct Cascade {
     channels: NonZeroUsize,
-    sections: NonZeroUsize,
-    coefficients: Box<[[f32; 5]]>,
-    state: Box<[[f32; 4]]>,
+    pub(in crate::backend) sections: NonZeroUsize,
+    pub(in crate::backend) coefficients: Box<[[f32; 5]]>,
+    pub(in crate::backend) state: Box<[[f32; 4]]>,
 }
 
 impl Cascade {
@@ -75,10 +78,11 @@ impl Cascade {
         {
             return Err(FilterError::Shape);
         }
-        dispatch!(Level::new(), simd => cascade_kernel(simd, self, planes, range));
+        route!(table::cascade_process => (&self.coefficients, &mut self.state, self.sections, planes, range));
         Ok(())
     }
 
+    #[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
     pub(crate) fn process_window(&mut self, samples: &mut [f32]) -> Result<(), FilterError> {
         if !samples.len().is_multiple_of(self.channels.get()) {
             return Err(FilterError::Shape);
@@ -100,6 +104,7 @@ impl Cascade {
         self.state.fill([0.0; 4]);
     }
 
+    #[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
     pub(crate) fn copy_state_from(&mut self, source: &Self) -> Result<(), FilterError> {
         if self.channels != source.channels || self.state.len() != source.state.len() {
             return Err(FilterError::Shape);
@@ -134,16 +139,12 @@ fn section_coefficients<S: Simd>(
 #[inline(always)]
 pub(in crate::backend) fn cascade_kernel<S: Simd, P: DerefMut<Target = [f32]>>(
     simd: S,
-    cascade: &mut Cascade,
+    coefficients: &[[f32; 5]],
+    state: &mut [[f32; 4]],
+    sections: NonZeroUsize,
     planes: &mut [P],
     range: Range<usize>,
 ) {
-    let Cascade {
-        coefficients,
-        state,
-        sections,
-        ..
-    } = cascade;
     let lanes = S::f32s::LEN;
     let sections = sections.get();
     let zero = S::f32s::splat(simd, 0.0);

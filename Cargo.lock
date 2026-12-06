@@ -5894,6 +5894,7 @@ dependencies = [
  "kithara-file",
  "kithara-hls",
  "kithara-platform",
+ "kithara-signal",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "num-traits",
@@ -6335,6 +6336,7 @@ dependencies = [
 name = "kithara-key"
 version = "0.0.1-alpha5"
 dependencies = [
+ "delegate",
  "kithara-blob",
  "kithara-bufpool",
  "kithara-dsp",
@@ -6522,6 +6524,7 @@ dependencies = [
  "kithara-analysis",
  "kithara-assets",
  "kithara-audio",
+ "kithara-beat",
  "kithara-bufpool",
  "kithara-command",
  "kithara-config",
@@ -6549,6 +6552,7 @@ dependencies = [
  "kithara-workspace-hack",
  "num-traits",
  "serde",
+ "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tracing",
@@ -6649,6 +6653,7 @@ dependencies = [
  "kithara-analysis",
  "kithara-assets",
  "kithara-audio",
+ "kithara-beat",
  "kithara-bufpool",
  "kithara-command",
  "kithara-config",

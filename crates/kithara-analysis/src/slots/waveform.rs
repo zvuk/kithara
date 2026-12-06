@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_waveform::{AnalyzerError, WaveformResume};
+use rangemap::RangeSet;
 
 #[cfg(feature = "analysis-energy")]
 use crate::{
@@ -95,12 +96,14 @@ pub(crate) fn restore<S>(
     slot: &mut Slot,
     pools: &PoolRegion<S>,
     resume: Option<WaveformResume>,
+    coverage: &RangeSet<u64>,
+    extent: Option<u64>,
 ) -> Result<(), BlobError>
 where
     S: HasPool<f32>,
 {
     super::restore(slot.analyzer.as_mut(), resume, |analyzer, resume| {
-        analyzer.restore(pools, resume)
+        analyzer.restore(pools, resume, coverage, extent)
     })
 }
 

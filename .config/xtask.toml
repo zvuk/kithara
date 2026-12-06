@@ -1427,13 +1427,14 @@ default_features = ["kithara-broadcast-tests/broadcast"]
 default_flash = true
 default_no_block = true
 
-# Integration regression tests are red by design and stay outside the main gate.
+# Paced native I/O needs its process backstop independently of the virtual clock.
 [test.lanes.integration-regressions]
 cargo.packages = ["kithara-integration-tests"]
 cargo.profile = "test-release"
 cargo.tests = ["suite_integration_regressions"]
 default_features = ["integration-regressions"]
 default_flash = true
+env.NEXTEST_PROFILE = "fast"
 
 [test.lanes.usdt-warp]
 cargo.packages = ["kithara-warp-tests"]
@@ -4800,7 +4801,7 @@ semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds =
 cache_group = "macos"
 label = "deep Apple"
 os = "macos"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 steps = [
   { args = [
@@ -4832,7 +4833,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 artifact = { name = "rtsan-junit-fast", path = "target/nextest/rtsan/junit.xml", when = "always" }
 steps = [
@@ -4853,7 +4854,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 artifact = { name = "rtsan-junit-file", path = "target/nextest/rtsan/junit.xml", when = "always" }
 steps = [
@@ -4874,7 +4875,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 artifact = { name = "rtsan-junit-hls", path = "target/nextest/rtsan/junit.xml", when = "always" }
 steps = [
@@ -4989,7 +4990,7 @@ semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds =
 cache_group = "macos"
 label = "deep Apple"
 os = "macos"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 steps = [
   { args = [
@@ -5019,7 +5020,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 steps = [{ args = ["test", "ui"], label = "UI suite and host parity" }]
 role = "deep"
@@ -5100,7 +5101,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 steps = [
   { args = [
@@ -5125,7 +5126,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 steps = [
   { args = [
@@ -5150,7 +5151,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 steps = [
   { args = [
@@ -5175,7 +5176,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 steps = [
   { args = [
@@ -5274,7 +5275,7 @@ github_runner = "kithara-test-simulated"
 github_runner_main = "kithara-trusted-snapshot"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 # A virtual-clock wedge outlives the `ci` profile's 120s backstop and is then
 # killed from outside the process, so the test writes nothing about itself.
@@ -5335,7 +5336,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { args = [
@@ -5360,7 +5361,7 @@ artifact = { name = "hang-dumps-tooling", path = ".ci-artifacts/hang", when = "f
 cache_group = "host"
 label = "tooling"
 os = ["macos", "linux"]
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { program = "cargo", args = [
@@ -5392,7 +5393,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { args = [
@@ -5412,7 +5413,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { args = [
@@ -5439,7 +5440,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { args = [
@@ -5461,7 +5462,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { args = [
@@ -5480,7 +5481,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { args = [
@@ -5531,7 +5532,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { args = [
@@ -5555,7 +5556,7 @@ cache_group = "linux"
 target_snapshot = "linux-lint"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 publishes_sources = true
 steps = [{ args = ["lint", "full"], label = "workspace lint gate" }]
@@ -5648,7 +5649,7 @@ cache_group = "linux"
 github_runner = "kithara-test-real"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 artifact = { name = "hang-dumps-real-clock", path = ".ci-artifacts/hang", when = "failure" }
 steps = [
@@ -5671,7 +5672,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just", "sccache", "kache"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
 steps = [
   { args = [
@@ -5729,7 +5730,7 @@ label = "Linux"
 os = "linux"
 history = true
 queue = "heavy-linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 artifact = { name = "quality-assessment", path = "target/quality-assessment/\ntarget/quality-report/\ntarget/quality-lab/" }
 steps = [
@@ -5791,7 +5792,7 @@ semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
-tools = ["cargo", "just"]
+tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 artifact = { name = "coverage-risk", path = "target/quality-lab/\ncoverage/" }
 steps = [
@@ -5882,7 +5883,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "windows"
 label = "Windows"
 os = "windows"
-tools = ["cargo", "rustup", "sccache", "cmake", "ninja"]
+tools = ["cargo", "cargo-nextest", "rustup", "sccache", "cmake", "ninja"]
 program = "<xtask>"
 steps = [
   { args = [
@@ -5917,7 +5918,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "windows"
 label = "Windows"
 os = "windows"
-tools = ["cargo", "rustup", "sccache", "cmake", "ninja"]
+tools = ["cargo", "cargo-nextest", "rustup", "sccache", "cmake", "ninja"]
 program = "<xtask>"
 steps = [
   { args = [
@@ -6015,7 +6016,17 @@ timeout_minutes = 45
 cache_group = "host"
 label = "Android"
 os = ["macos", "linux"]
-tools = ["cargo", "curl", "ffmpeg", "java", "just", "make", "pkg-config", "tar"]
+tools = [
+  "cargo",
+  "cargo-nextest",
+  "curl",
+  "ffmpeg",
+  "java",
+  "just",
+  "make",
+  "pkg-config",
+  "tar",
+]
 program = "just"
 steps = [
   { args = [
@@ -6259,7 +6270,7 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "macos"
 label = "Apple network units"
 os = "macos"
-tools = ["cargo", "just", "sccache", "kache", "xcodebuild"]
+tools = ["cargo", "cargo-nextest", "just", "sccache", "kache", "xcodebuild"]
 checks = [
   { tool = "xcodebuild", args = [
     "-version",
@@ -6304,7 +6315,16 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "macos"
 label = "Apple"
 os = "macos"
-tools = ["cargo", "just", "sccache", "kache", "swift", "xcodebuild", "xcodegen"]
+tools = [
+  "cargo",
+  "cargo-nextest",
+  "just",
+  "sccache",
+  "kache",
+  "swift",
+  "xcodebuild",
+  "xcodegen",
+]
 checks = [
   { tool = "xcodebuild", args = [
     "-version",
@@ -6364,7 +6384,16 @@ semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
 cache_group = "macos"
 label = "Apple"
 os = "macos"
-tools = ["cargo", "just", "sccache", "kache", "swift", "xcodebuild", "xcodegen"]
+tools = [
+  "cargo",
+  "cargo-nextest",
+  "just",
+  "sccache",
+  "kache",
+  "swift",
+  "xcodebuild",
+  "xcodegen",
+]
 checks = [
   { tool = "xcodebuild", args = [
     "-version",

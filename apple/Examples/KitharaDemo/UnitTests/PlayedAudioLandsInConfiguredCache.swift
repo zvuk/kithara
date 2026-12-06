@@ -20,6 +20,7 @@ extension IntegrationRegressionsIOS {
         )
 
         let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+        player.isMuted = true
         let item = KitharaPlayerItem(url: fixtureURL.absoluteString)
         defer {
             player.stop()

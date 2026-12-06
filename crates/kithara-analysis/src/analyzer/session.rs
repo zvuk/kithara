@@ -264,11 +264,22 @@ where
         {
             return Err(BlobError::Corrupt);
         }
-        waveform::restore(&mut self.waveform, &self.pools, resume.waveform)?;
+        waveform::restore(
+            &mut self.waveform,
+            &self.pools,
+            resume.waveform,
+            analysis.coverage(),
+            analysis.extent(),
+        )?;
         self.beat.restore(&self.pools, resume.beat)?;
         self.key.restore(&self.pools, resume.key)?;
         #[cfg(feature = "analysis-energy")]
-        self.waveform.restore_energy(resume.energy)?;
+        {
+            if let Some(energy) = &resume.energy {
+                energy.validate_snapshot(analysis)?;
+            }
+            self.waveform.restore_energy(resume.energy)?;
+        }
         #[cfg(not(feature = "analysis-energy"))]
         if resume.energy.is_some() {
             return Err(BlobError::Corrupt);

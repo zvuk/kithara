@@ -78,7 +78,12 @@ fn document(directory: &TestTempDir, id: &str) -> TrackAnalysis {
 
 /// The stderr line that names `id`.
 fn diagnostic(output: &Output, id: &str) -> String {
-    String::from_utf8_lossy(&output.stderr)
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains('\u{1b}'),
+        "piped diagnostics contain ANSI escapes: {stderr}"
+    );
+    stderr
         .lines()
         .find(|line| line.contains(&format!("id={id}")))
         .unwrap_or_else(|| {

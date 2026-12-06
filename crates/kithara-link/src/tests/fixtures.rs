@@ -17,7 +17,7 @@ use kithara_play::{
     Bound, DeckMixSettings, DeckPass, HostedDeck, Outbox, OutputSnapshot, PlayError, PlayWorker,
     Player, Position, ResourceConfig, ResourceLoad, ResourceSrc, Settled, Track, TrackClock,
     TrackCommand, TrackReceipt, TrackSettings, TrackSettingsChange, TrackSnapshot, TrackStatus,
-    mock::DeckRig,
+    WarpControls, mock::DeckRig,
 };
 use kithara_render::{
     LaneFrame,
@@ -605,6 +605,9 @@ impl HostedDeck<TestPools> for ScriptedTrack {
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>> {
+        Vec::new()
+    }
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         Player::settle(self, receipt, out);
@@ -720,6 +723,7 @@ impl Rig {
 pub(super) fn ordinary() -> (ScriptedTrack, Control) {
     let control = Control(Arc::new(Mutex::new(Script {
         snapshot: TrackSnapshot {
+            controls: WarpControls::default(),
             output: kithara_play::SlotOutputSnapshot::default(),
             item: TrackId::allocate(),
             slot: Some(Slot::new(0)),

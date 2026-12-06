@@ -1,8 +1,9 @@
 use kithara_analysis::TrackAnalysis;
+use kithara_beat::BeatGridModel;
 use kithara_bufpool::HasPool;
 use kithara_events::TrackId;
 use kithara_platform::{CancelToken, sync::Arc};
-use kithara_play::{ArtifactRequest, ResourceConfig};
+use kithara_play::{ArtifactRequest, BeatGridSource, ResourceConfig};
 
 use crate::error::QueueError;
 
@@ -29,6 +30,23 @@ pub enum LoadReport {
         read: u64,
         analysis: Option<Arc<TrackAnalysis>>,
     },
+    /// One prepared grid answer, accepted only for its still-live read.
+    BeatGrid {
+        id: TrackId,
+        read: u64,
+        grid: Result<Arc<BeatGridModel>, String>,
+    },
+}
+
+pub(crate) struct BeatGridRead<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    pub(crate) id: TrackId,
+    pub(crate) number: u64,
+    pub(crate) token: CancelToken,
+    pub(crate) config: ResourceConfig<S>,
+    pub(crate) source: BeatGridSource,
 }
 
 /// One read of a track's analysis document, as the queue hands it to the
@@ -45,16 +63,16 @@ where
     pub(crate) request: ArtifactRequest,
 }
 
-/// A track's hold on its current analysis read: the read's token, a child of
+/// A track's hold on one artifact read: the read's token, a child of
 /// the queue's master cancel, and its number. Dropping it cancels the read,
 /// so removing the track or replacing its request ends the read it no longer
 /// wants.
-pub(crate) struct AnalysisClaim {
+pub(crate) struct ArtifactClaim {
     token: CancelToken,
     number: u64,
 }
 
-impl AnalysisClaim {
+impl ArtifactClaim {
     pub(crate) const fn new(token: CancelToken, number: u64) -> Self {
         Self { token, number }
     }
@@ -65,7 +83,7 @@ impl AnalysisClaim {
     }
 }
 
-impl Drop for AnalysisClaim {
+impl Drop for ArtifactClaim {
     fn drop(&mut self) {
         self.token.cancel();
     }

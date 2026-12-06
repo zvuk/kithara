@@ -1,4 +1,4 @@
-use std::collections::btree_map::Entry;
+use std::{collections::btree_map::Entry, ops::Range};
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_dsp::filter::FilterError;
@@ -170,6 +170,41 @@ impl WaveformAnalyzer {
             sink(start..end, power);
         }
         Ok(Some((index, columns)))
+    }
+
+    pub(super) fn partial_covered(
+        &self,
+        index: u64,
+        written: &RangeSet<u64>,
+        coverage: &RangeSet<u64>,
+        extent: Option<u64>,
+    ) -> bool {
+        self.window_span(index).is_some_and(|span| {
+            written.iter().all(|run| {
+                run.start >= span.start
+                    && run.end <= span.end
+                    && coverage.covers(run)
+                    && extent.is_none_or(|limit| run.end <= limit)
+            })
+        })
+    }
+
+    pub(super) fn window_covered(
+        &self,
+        index: u64,
+        coverage: &RangeSet<u64>,
+        extent: Option<u64>,
+    ) -> bool {
+        self.window_span(index).is_some_and(|span| {
+            coverage.covers(&span) && extent.is_none_or(|limit| span.end <= limit)
+        })
+    }
+
+    pub(super) fn window_span(&self, index: u64) -> Option<Range<u64>> {
+        let start = index
+            .checked_mul(self.hop())
+            .filter(|_| super::waveform::selected(index))?;
+        Some(start..start.checked_add(self.size())?)
     }
 
     pub(super) fn window_size(&self) -> usize {

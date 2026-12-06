@@ -1,7 +1,6 @@
 use biquad::Hertz;
-use fearless_simd::{Level, dispatch};
 
-use crate::{backend::platform, filter::FilterError};
+use crate::{backend::svf_gains, filter::FilterError};
 
 pub(super) fn validate(
     frequencies: impl Iterator<Item = Hertz<f64>>,
@@ -25,9 +24,7 @@ pub(super) fn validate(
 pub(super) fn gain(frequency: Hertz<f64>, sample_rate: Hertz<f64>) -> Result<f64, FilterError> {
     validate(std::iter::once(frequency), sample_rate)?;
     let mut output = [0.0];
-    dispatch!(Level::new(), simd => {
-        platform::svf_gains(simd, &[frequency.hz()], sample_rate.hz(), &mut output);
-    });
+    svf_gains(&[frequency.hz()], sample_rate.hz(), &mut output);
     if output[0].is_finite() && output[0] > 0.0 {
         Ok(output[0])
     } else {

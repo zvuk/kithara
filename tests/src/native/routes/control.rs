@@ -3,11 +3,11 @@ use std::io;
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use bytes::Bytes;
@@ -61,6 +61,7 @@ pub(crate) enum DeliverySpec {
     Range,
     EarlyClose { after_bytes: usize },
     StallAfter { after_bytes: usize },
+    Gated { after_bytes: usize },
     Throttle { chunk: usize, delay_ms: u64 },
 }
 
@@ -74,6 +75,12 @@ pub(crate) fn router() -> Router<Arc<TestServerState>> {
     Router::new()
         .route("/control/network", post(set_network))
         .route("/control/behavior", post(create_behavior))
+        .route("/control/behavior/{token}/release", post(release_behavior))
+        .route("/control/behavior/{token}/pending", get(pending_behavior))
+        .route(
+            "/control/behavior/{token}/requested",
+            get(requested_behavior),
+        )
 }
 
 async fn set_network(
@@ -140,6 +147,7 @@ const fn delivery_from_spec(spec: DeliverySpec) -> Delivery {
         DeliverySpec::Range => Delivery::Range,
         DeliverySpec::EarlyClose { after_bytes } => Delivery::EarlyClose { after_bytes },
         DeliverySpec::StallAfter { after_bytes } => Delivery::StallAfter { after_bytes },
+        DeliverySpec::Gated { after_bytes } => Delivery::Gated { after_bytes },
         DeliverySpec::Throttle { chunk, delay_ms } => Delivery::Throttle { chunk, delay_ms },
     }
 }
@@ -151,6 +159,37 @@ fn register_behavior_spec(state: &TestServerState, spec: BehaviorSpec) -> String
         content,
         delivery: delivery_from_spec(spec.delivery),
     })
+}
+
+async fn requested_behavior(
+    State(state): State<Arc<TestServerState>>,
+    Path(token): Path<String>,
+) -> Result<Json<u64>, StatusCode> {
+    state
+        .behavior_body_gate(&token)
+        .map(|gate| Json(gate.requested()))
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn pending_behavior(
+    State(state): State<Arc<TestServerState>>,
+    Path(token): Path<String>,
+) -> Result<Json<usize>, StatusCode> {
+    state
+        .behavior_body_gate(&token)
+        .map(|gate| Json(gate.pending()))
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn release_behavior(
+    State(state): State<Arc<TestServerState>>,
+    Path(token): Path<String>,
+) -> StatusCode {
+    let Some(gate) = state.behavior_body_gate(&token) else {
+        return StatusCode::NOT_FOUND;
+    };
+    gate.release();
+    StatusCode::NO_CONTENT
 }
 
 async fn create_behavior(

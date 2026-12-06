@@ -21,9 +21,9 @@ impl NativeInner {
         }
     }
 
-    pub(crate) fn advance_to_next_item(&self) -> Result<(), FfiError> {
+    pub(crate) fn next(&self, transition: crate::types::FfiTransition) -> Result<(), FfiError> {
         self.queue
-            .next(Transition::None)
+            .next(transition.try_into()?)
             .map(|_| ())
             .map_err(|error| FfiError::Internal {
                 description: error.to_string(),

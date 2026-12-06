@@ -1,5 +1,10 @@
 use std::num::NonZeroU32;
 
+#[cfg(feature = "analysis-energy")]
+use kithara_signal::FrameCoverage;
+
+#[cfg(feature = "analysis-energy")]
+use crate::TrackAnalysis;
 use crate::{BlobError, blob::Reader};
 
 /// Source-window powers, kept at native precision so resumed coarse bins do not drift.
@@ -34,6 +39,27 @@ impl EnergyResume {
         };
         resume.validate()?;
         Ok(resume)
+    }
+
+    #[cfg(feature = "analysis-energy")]
+    pub(crate) fn validate_snapshot(&self, analysis: &TrackAnalysis) -> Result<(), BlobError> {
+        let energy = analysis.energy().ok_or(BlobError::Corrupt)?;
+        if self.step != energy.step_frames() {
+            return Err(BlobError::Corrupt);
+        }
+        for (at, frames, _) in &self.windows {
+            let end = at
+                .checked_add(u64::from(*frames))
+                .ok_or(BlobError::Corrupt)?;
+            let span = *at..end;
+            if !analysis.coverage().covers(&span)
+                || !energy.coverage().covers(&span)
+                || analysis.extent().is_some_and(|extent| end > extent)
+            {
+                return Err(BlobError::Corrupt);
+            }
+        }
+        Ok(())
     }
 
     fn validate(&self) -> Result<(), BlobError> {

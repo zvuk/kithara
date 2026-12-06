@@ -12,6 +12,7 @@ mod context;
 pub(crate) mod dead_exports;
 mod declaration_index;
 pub(crate) mod direction;
+pub(crate) mod dsp_kernel_routes;
 pub(crate) mod duplicate_error_enums;
 pub(crate) mod facade_pool_owner;
 pub(crate) mod field_always_constant;
