@@ -26,29 +26,24 @@ use crate::consts;
 /// Crate exclusions for similarity scans, loaded from
 /// `.config/similarity.toml`. Project-agnostic: when the file is absent
 /// no crates are excluded - every project supplies its own list.
-#[derive(Clone, Debug, Default, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub(crate) struct SimilarityConfig {
     #[serde(skip)]
     pub(super) active_dependencies: BTreeSet<String>,
     #[serde(skip)]
     pub(super) workspace_dependencies: BTreeMap<String, BTreeSet<String>>,
-    #[config(nested)]
     gate: GateConfig,
     #[serde(default)]
-    #[config(nested)]
     pub(super) types: TypeConfig,
     #[serde(default)]
-    #[config(nested)]
     chains: ChainConfig,
     #[serde(default)]
     excluded_crates: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 struct GateConfig {
     min_behavior: f64,
 }
@@ -59,25 +54,22 @@ impl Default for GateConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub(crate) struct TypeConfig {
     pub(super) families: BTreeMap<String, TypeFamilyConfig>,
     pub(super) relations: Vec<TypeRelationConfig>,
 }
 
-#[derive(Clone, Debug, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub(crate) struct TypeFamilyConfig {
     pub(super) members: Vec<String>,
     pub(super) default_similarity: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub(crate) struct TypeRelationConfig {
     pub(super) direction: Direction,
     pub(super) left: String,

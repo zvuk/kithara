@@ -9,7 +9,6 @@ rust-version = "1.88"
 description = "Idiomatic Rust AST lint checks and autofix rules for devtools"
 
 [dependencies]
-kithara-config = { workspace = true }
 kithara-devtools-context = { workspace = true }
 kithara-devtools-ratchet = { workspace = true }
 
