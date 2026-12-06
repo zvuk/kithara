@@ -477,7 +477,7 @@ async fn pending_fade_batch_rebases_on_pre_start_tempo_edit_and_keeps_interval_o
         wait_for_loader_done(member.control(), second, Duration::from_secs(30))
             .await
             .expect("incoming ready");
-        host.render(block).await;
+        host.render(1_024).await;
 
         let base = usize::try_from(host.position()).expect("cursor");
         let start = base + 48_000 + 37;

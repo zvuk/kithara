@@ -1,91 +1,15 @@
 use kithara_command::{Due, LevelInbox, Target};
 use kithara_signal::SessionFrame;
 use kithara_sync::SessionAnchor;
-use kithara_warp::RenderContext;
 
 use super::{
     super::{
         processor::Deck,
         track::{PlayerTrack, ReadPcm},
     },
-    state::{Armed, EndAction, shifted_slot},
+    state::{Armed, EndAction, RenderClock, shifted_slot},
 };
-use crate::{
-    CrossfadeEnvelope,
-    bridge::{DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Fade, Slot},
-};
-
-#[derive(Clone, Copy)]
-pub(crate) enum RenderClock<'a, 'spans> {
-    Live(Option<&'a RenderContext<'spans>>),
-    Prepared,
-}
-
-impl RenderClock<'_, '_> {
-    const fn is_valid(self) -> bool {
-        match self {
-            Self::Live(context) => context.is_some(),
-            Self::Prepared => true,
-        }
-    }
-
-    fn musical_anchor(
-        self,
-        commands: &[DeckPart],
-        at: SessionFrame,
-    ) -> Result<Option<SessionAnchor>, DeckRefusal> {
-        let Self::Live(context) = self else {
-            return Ok(None);
-        };
-        let mut musical = commands
-            .iter()
-            .filter_map(part_envelope)
-            .filter(|envelope| envelope.beats().is_some())
-            .peekable();
-        if musical.peek().is_none() {
-            return Ok(None);
-        }
-        let anchor = context
-            .and_then(|context| context.anchor_at(at))
-            .ok_or(DeckRefusal::CrossfadeClock)?;
-        for envelope in musical {
-            envelope
-                .rebase_at(anchor, at)
-                .ok_or(DeckRefusal::CrossfadeClock)?;
-        }
-        Ok(Some(anchor))
-    }
-}
-
-fn part_envelope(part: &DeckPart) -> Option<CrossfadeEnvelope> {
-    match part {
-        DeckPart::Start {
-            fade: Fade::Crossfade(envelope),
-            ..
-        }
-        | DeckPart::Stop {
-            fade: Fade::Crossfade(envelope),
-            ..
-        }
-        | DeckPart::Fade { envelope, .. } => Some(*envelope),
-        _ => None,
-    }
-}
-
-fn part_envelope_mut(part: &mut DeckPart) -> Option<&mut CrossfadeEnvelope> {
-    match part {
-        DeckPart::Start {
-            fade: Fade::Crossfade(envelope),
-            ..
-        }
-        | DeckPart::Stop {
-            fade: Fade::Crossfade(envelope),
-            ..
-        }
-        | DeckPart::Fade { envelope, .. } => Some(envelope),
-        _ => None,
-    }
-}
+use crate::bridge::{DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Slot};
 
 impl Deck {
     pub(crate) fn arrivals(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
@@ -131,7 +55,7 @@ impl Deck {
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
     ) {
-        let musical_anchor = match clock.musical_anchor(due.commands(), due.at()) {
+        let musical_anchor = match self.validate_due(due.commands(), due.at(), clock) {
             Ok(anchor) => anchor,
             Err(reason) => {
                 due.refuse(reason);
@@ -139,33 +63,6 @@ impl Deck {
             }
         };
         let context_valid = clock.is_valid();
-        if due
-            .commands()
-            .iter()
-            .any(|part| matches!(part, DeckPart::Chain { .. }))
-        {
-            due.refuse(DeckRefusal::Deferral);
-            return;
-        }
-        if let Err(reason) = self.validate(due.commands()) {
-            due.refuse(reason);
-            return;
-        }
-        if let Err(reason) = Self::validate_program_at(due.commands(), due.at()) {
-            due.refuse(reason);
-            return;
-        }
-        if !context_valid
-            && due.commands().iter().any(|part| {
-                matches!(
-                    part,
-                    DeckPart::GainProgram { .. } | DeckPart::Program { .. }
-                )
-            })
-        {
-            due.refuse(DeckRefusal::AxisRestarted);
-            return;
-        }
         let cut = match self.prepare_continuation(&mut due, context_valid, prefix) {
             Ok(super::continuation::Preparation::Ready(cut)) => cut,
             Ok(super::continuation::Preparation::Pending { from, prefix }) => {
@@ -187,16 +84,7 @@ impl Deck {
             }
         };
         let at = due.at();
-        if let Some(anchor) = musical_anchor {
-            for part in due.commands_mut() {
-                if let Some(envelope) = part_envelope_mut(part)
-                    && envelope.beats().is_some()
-                    && let Some((rebased, _)) = envelope.rebase_at(anchor, at)
-                {
-                    *envelope = rebased;
-                }
-            }
-        }
+        RenderClock::rebase_parts(musical_anchor, due.commands_mut(), at);
         let seq = due.seq();
         let length = due.commands().len();
         for remaining in (0..length).rev() {
@@ -217,6 +105,34 @@ impl Deck {
         } else {
             due.apply(());
         }
+    }
+
+    fn validate_due(
+        &mut self,
+        commands: &[DeckPart],
+        at: SessionFrame,
+        clock: RenderClock<'_, '_>,
+    ) -> Result<Option<SessionAnchor>, DeckRefusal> {
+        let musical_anchor = clock.musical_anchor(commands, at)?;
+        if commands
+            .iter()
+            .any(|part| matches!(part, DeckPart::Chain { .. }))
+        {
+            return Err(DeckRefusal::Deferral);
+        }
+        self.validate(commands)?;
+        Self::validate_program_at(commands, at)?;
+        if !clock.is_valid()
+            && commands.iter().any(|part| {
+                matches!(
+                    part,
+                    DeckPart::GainProgram { .. } | DeckPart::Program { .. }
+                )
+            })
+        {
+            return Err(DeckRefusal::AxisRestarted);
+        }
+        Ok(musical_anchor)
     }
 
     pub(crate) fn resolve_armed(

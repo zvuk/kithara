@@ -250,7 +250,7 @@ fn queued_musical_fade_batch_rebases_both_voices_on_pre_start_tempo_edit() {
         let progress = ((f64::from(actual_tempo.beat_at(session)) - f64::from(expected_start))
             / 8.0)
             .clamp(0.0, 1.0);
-        let expected = 1.0 * (1.0 - progress) + 0.5 * progress;
+        let expected = (1.0 - progress) + 0.5 * progress;
         assert!(
             (f64::from(sample) - expected).abs() < 1.0e-6,
             "frame {frame}: {sample} != {expected}"

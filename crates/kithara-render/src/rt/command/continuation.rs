@@ -8,8 +8,7 @@ use super::{
         processor::Deck,
         track::{CutPlan, CutPoint, CutPrefix, PlayerResource, PlayerTrack, same_motion, scan_cut},
     },
-    arrivals::RenderClock,
-    state::EndAction,
+    state::{EndAction, RenderClock},
 };
 use crate::{
     PcmPacket, PcmReceiver,

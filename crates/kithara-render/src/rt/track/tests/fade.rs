@@ -427,8 +427,6 @@ fn pre_start_tempo_edit_rebases_both_voices_while_mid_fade_edit_keeps_interval()
     use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
     use kithara_warp::RenderContext;
 
-    use crate::CrossfadeCurve;
-
     let rate = NonZeroU32::new(1_000).expect("rate");
     let admission_tempo = TempoTrajectory::new(
         TempoStep {
@@ -574,8 +572,6 @@ fn pre_start_tempo_speedup_rebases_instead_of_cutting() {
     use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
     use kithara_warp::RenderContext;
 
-    use crate::CrossfadeCurve;
-
     let rate = NonZeroU32::new(1_000).expect("rate");
     let admission_tempo = TempoTrajectory::new(
         TempoStep {
@@ -605,6 +601,7 @@ fn pre_start_tempo_speedup_rebases_instead_of_cutting() {
         )
         .expect("speedup step");
     let fast_anchor = fast_tempo.anchor_at(SessionFrame::new(5_000));
+    let fast_anchors = [fast_anchor];
     let fast_context = RenderContext::new(
         OutputContext::new(
             SessionFrame::new(10_000)..SessionFrame::new(12_500),
@@ -613,7 +610,7 @@ fn pre_start_tempo_speedup_rebases_instead_of_cutting() {
             None,
         )
         .expect("output"),
-        &[fast_anchor],
+        &fast_anchors,
     )
     .expect("fast context");
     let mut fade = TrackFade::default();
