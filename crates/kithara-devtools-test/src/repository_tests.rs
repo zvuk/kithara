@@ -787,7 +787,6 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
     assert!(!apple.cargo.workspace);
     assert!(apple.cargo.lib);
     for excluded in [
-        "kithara-app",
         "kithara-app-document",
         "kithara-app-library",
         "kithara-effects-tests",
@@ -806,6 +805,7 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         );
     }
     for required in [
+        "kithara-app",
         "kithara-apple",
         "kithara-decode",
         "kithara-dsp",
@@ -832,6 +832,32 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
             apple.cargo.tests
         );
     }
+
+    let ios_request = TestRequest::parse(
+        &[
+            "--lane=apple",
+            "--platform=ios",
+            "--net-backend=apple",
+            "--profile",
+            "ios",
+        ]
+        .map(str::to_owned),
+    )
+    .expect("parse ios request");
+    let ios = requested_lane_for_workspace(
+        &project.test,
+        &root,
+        "apple",
+        &ios_request,
+        test_targets_for_platform,
+    )
+    .expect("narrow ios lane");
+    assert!(!ios.cargo.workspace);
+    assert!(
+        !ios.cargo.packages.iter().any(|pkg| pkg == "kithara-app"),
+        "apple --platform=ios must drop kithara-app: {:?}",
+        ios.cargo.packages
+    );
 
     let net_request = TestRequest::parse(
         &[

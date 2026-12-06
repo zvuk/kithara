@@ -74,6 +74,8 @@ assert_eq!(samples, [0.0, 0.5]);
 
 <tr><td><code>sum_squares</code></td><td>Sum of the squares of a slice; an empty slice is <code>+0.0</code></td></tr>
 
+<tr><td><code>sine_f64</code></td><td>Vectorized double-precision sine over [0, TAU) and arbitrary angles; uses vForce vvsin on Apple and scalar f64::sin elsewhere</td></tr>
+
 <tr><td><code>filter::Biquad</code></td><td>Biquad sections in cascade over planar channels; <code>new</code> allocates, <code>retune</code>, <code>process</code>, <code>settle</code> and <code>copy_state</code> do not, and silence resets the state</td></tr>
 
 <tr><td><code>filter::SvfDesign</code></td><td>Checked LP/HP fixed-cutoff design and its strict cutoff ceiling; <code>StateVariableFilter::process_fixed</code> runs prepared gains without carrying policy</td></tr>
@@ -100,7 +102,7 @@ assert_eq!(samples, [0.0, 0.5]);
 
 <tr><td><code>spectrum::Autocorrelation</code></td><td>Unbiased autocorrelation of a frame over lags <code>0..N</code>; <code>new</code> takes its zero padding from the caller's pool region, <code>process</code> does not allocate</td></tr>
 
-<tr><td><code>delay::DelayLine</code></td><td>Planar frame history with one cursor for every channel, read before each write at a <code>Tap</code> of <code>1..=capacity</code> frames, integer or as the chord toward the older frame, in spans no longer than the delay; <code>new</code> takes the history from the caller's pool region, <code>read</code>, <code>write</code> and <code>reset</code> do not allocate</td></tr>
+<tr><td><code>delay::DelayLine</code></td><td>Planar frame history with one cursor for every channel, read before each write at a <code>Tap</code> of <code>1..=capacity</code> frames, integer or as the chord toward the older frame, in spans no longer than the delay; <code>read_modulated</code> reads per-frame modulated delays; <code>new</code> takes the history from the caller's pool region, <code>read</code>, <code>write</code> and <code>reset</code> do not allocate</td></tr>
 
 <tr><td><code>delay::DelayDiffuser</code></td><td>Freeverb-form diffusion on prepared delay storage; <code>retime</code> changes the tap within that capacity without allocation or clearing history</td></tr>
 

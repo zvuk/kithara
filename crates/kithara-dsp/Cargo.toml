@@ -86,3 +86,8 @@ required-features = ["routes"]
 name = "biquad_planes"
 harness = false
 required-features = ["routes"]
+
+[[bench]]
+name = "chorus_primitives"
+harness = false
+required-features = ["routes"]

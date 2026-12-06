@@ -572,7 +572,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / branch
   <require os> macos
@@ -581,7 +581,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / platforms
   <require os> macos
@@ -590,7 +590,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / merge-request
   <require os> macos
@@ -599,7 +599,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / quarantine
   <require os> macos
@@ -608,7 +608,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / main
   <require os> macos
@@ -617,7 +617,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / nightly
   <require os> macos
@@ -626,7 +626,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / weekly
   <require os> macos
@@ -635,7 +635,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-lint / release
   <require os> macos
@@ -644,7 +644,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis
+  just check clippy --lane=apple --apple-cfg --features=kithara-integration-tests/analysis,kithara-app/system-log
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-msrv / bench
   <require os> macos
@@ -959,7 +959,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --features=kithara-app/system-log --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple-doc
@@ -972,7 +972,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --draft --lane=apple --platform=apple --selection-output=.ci-artifacts/junit/apple-test.selection.json --flash=on --no-block=on --profile ci
+  just test run --draft --lane=apple --platform=apple --selection-output=.ci-artifacts/junit/apple-test.selection.json --features=kithara-app/system-log --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=apple-doc
@@ -985,7 +985,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --features=kithara-app/system-log --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple-doc
@@ -998,7 +998,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --features=kithara-app/system-log --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple-doc
@@ -1011,7 +1011,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --features=kithara-app/system-log --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple-doc
@@ -1024,7 +1024,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --features=kithara-app/system-log --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple-doc
@@ -1037,7 +1037,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --features=kithara-app/system-log --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple-doc
@@ -1052,7 +1052,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  just test run --lane=apple --platform=apple --flash=on --no-block=on --profile ci
+  just test run --lane=apple --platform=apple --features=kithara-app/system-log --flash=on --no-block=on --profile ci
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=apple-doc

@@ -24,7 +24,9 @@ either = { version = "1", default-features = false, features = ["use_std"] }
 firewheel = { version = "0.14", default-features = false, features = ["cpal", "scheduled_events", "tracing"] }
 firewheel-core = { version = "0.14", default-features = false, features = ["scheduled_events", "serde", "std"] }
 foldhash = { version = "0.2", default-features = false, features = ["std"] }
+form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
+futures-core = { version = "0.3" }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
@@ -32,20 +34,22 @@ indexmap = { version = "2", features = ["serde"] }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128", "libm"] }
 once_cell = { version = "1" }
+percent-encoding = { version = "2" }
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "float", "require-cas", "std"] }
 regex-syntax = { version = "0.8" }
 ringbuf = { version = "0.5", features = ["portable-atomic"] }
 serde = { version = "1", features = ["alloc", "derive"] }
-serde_core = { version = "1", default-features = false, features = ["alloc", "result", "std"] }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+serde_core = { version = "1", features = ["alloc"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
 simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
 symphonia-metadata = { version = "0.6", default-features = false, features = ["ape", "flac", "id3v1", "riff-id3", "riff-info", "vorbis"] }
+sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tempfile = { version = "3" }
 thiserror = { version = "2" }
 thunderdome = { version = "0.6", default-features = false, features = ["std"] }
-tracing = { version = "0.1" }
+tracing = { version = "0.1", features = ["log"] }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
 url = { version = "2", features = ["serde"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
@@ -61,7 +65,9 @@ either = { version = "1", default-features = false, features = ["use_std"] }
 firewheel = { version = "0.14", default-features = false, features = ["cpal", "scheduled_events", "tracing"] }
 firewheel-core = { version = "0.14", default-features = false, features = ["scheduled_events", "serde", "std"] }
 foldhash = { version = "0.2", default-features = false, features = ["std"] }
+form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
+futures-core = { version = "0.3" }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 hashbrown-9067fe90e8c1f593 = { package = "hashbrown", version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
@@ -69,23 +75,25 @@ indexmap = { version = "2", features = ["serde"] }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128", "libm"] }
 once_cell = { version = "1" }
+percent-encoding = { version = "2" }
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "float", "require-cas", "std"] }
 regex-syntax = { version = "0.8" }
 ringbuf = { version = "0.5", features = ["portable-atomic"] }
 serde = { version = "1", features = ["alloc", "derive"] }
-serde_core = { version = "1", default-features = false, features = ["alloc", "result", "std"] }
+serde_core = { version = "1", features = ["alloc"] }
 serde_derive = { version = "1" }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
 simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
 symphonia-metadata = { version = "0.6", default-features = false, features = ["ape", "flac", "id3v1", "riff-id3", "riff-info", "vorbis"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
+sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tempfile = { version = "3" }
 thiserror = { version = "2" }
 thunderdome = { version = "0.6", default-features = false, features = ["std"] }
-tracing = { version = "0.1" }
+tracing = { version = "0.1", features = ["log"] }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
 url = { version = "2", features = ["serde"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
@@ -100,10 +108,8 @@ clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 dasp_sample = { version = "0.11" }
 digest = { version = "0.10", features = ["mac", "std"] }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
@@ -121,21 +127,16 @@ log = { version = "0.4", default-features = false, features = ["std"] }
 num-complex = { version = "0.4", features = ["bytemuck"] }
 num-rational = { version = "0.4", features = ["num-bigint-std", "serde"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "time"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
 unicode-width = { version = "0.2" }
 zeroize = { version = "1", features = ["derive"] }
 
@@ -151,10 +152,8 @@ clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 dasp_sample = { version = "0.11" }
 digest = { version = "0.10", features = ["mac", "std"] }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
@@ -172,21 +171,16 @@ log = { version = "0.4", default-features = false, features = ["std"] }
 num-complex = { version = "0.4", features = ["bytemuck"] }
 num-rational = { version = "0.4", features = ["num-bigint-std", "serde"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "time"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
 unicode-width = { version = "0.2" }
 zeroize = { version = "1", features = ["derive"] }
 
@@ -201,10 +195,8 @@ clap_builder = { version = "4", default-features = false, features = ["color", "
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -221,24 +213,20 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAler
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSAppleEventDescriptor", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSException", "NSFileManager", "NSFormatter", "NSGeometry", "NSKeyValueObserving", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSRange", "NSString", "NSThread", "NSURL", "NSUUID", "NSUndoManager", "NSUserActivity", "NSValue", "objc2-core-foundation", "std"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", default-features = false, features = ["decompression-br", "decompression-deflate", "decompression-gzip", "decompression-zstd", "follow-redirect"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
+tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 
 [target.x86_64-apple-darwin.build-dependencies]
@@ -254,10 +242,8 @@ clap_builder = { version = "4", default-features = false, features = ["color", "
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -274,24 +260,20 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAler
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSAppleEventDescriptor", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSException", "NSFileManager", "NSFormatter", "NSGeometry", "NSKeyValueObserving", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSRange", "NSString", "NSThread", "NSURL", "NSUUID", "NSUndoManager", "NSUserActivity", "NSValue", "objc2-core-foundation", "std"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", default-features = false, features = ["decompression-br", "decompression-deflate", "decompression-gzip", "decompression-zstd", "follow-redirect"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
+tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 
 [target.aarch64-apple-darwin.dependencies]
@@ -305,10 +287,8 @@ clap_builder = { version = "4", default-features = false, features = ["color", "
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -325,24 +305,20 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAler
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSAppleEventDescriptor", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSException", "NSFileManager", "NSFormatter", "NSGeometry", "NSKeyValueObserving", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSRange", "NSString", "NSThread", "NSURL", "NSUUID", "NSUndoManager", "NSUserActivity", "NSValue", "objc2-core-foundation", "std"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", default-features = false, features = ["decompression-br", "decompression-deflate", "decompression-gzip", "decompression-zstd", "follow-redirect"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
+tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 
 [target.aarch64-apple-darwin.build-dependencies]
@@ -358,10 +334,8 @@ clap_builder = { version = "4", default-features = false, features = ["color", "
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -378,33 +352,27 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAler
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSAppleEventDescriptor", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSException", "NSFileManager", "NSFormatter", "NSGeometry", "NSKeyValueObserving", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSRange", "NSString", "NSThread", "NSURL", "NSUUID", "NSUndoManager", "NSUserActivity", "NSValue", "objc2-core-foundation", "std"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 rustls-pki-types = { version = "1", features = ["std"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
 tower-http = { version = "0.6", default-features = false, features = ["decompression-br", "decompression-deflate", "decompression-gzip", "decompression-zstd", "follow-redirect"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
+tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 
 [target.aarch64-apple-ios.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 dasp_sample = { version = "0.11" }
-form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper = { version = "1", features = ["client", "http1", "server"] }
@@ -414,19 +382,14 @@ itertools = { version = "0.13" }
 libc = { version = "0.2", features = ["extra_traits"] }
 objc2-foundation = { version = "0.3" }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustix = { version = "1", features = ["fs", "termios"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
 
 [target.aarch64-apple-ios.build-dependencies]
 aho-corasick = { version = "1" }
@@ -434,9 +397,7 @@ bitflags = { version = "2", default-features = false, features = ["std"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 dasp_sample = { version = "0.11" }
-form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper = { version = "1", features = ["client", "http1", "server"] }
@@ -446,19 +407,14 @@ itertools = { version = "0.13" }
 libc = { version = "0.2", features = ["extra_traits"] }
 objc2-foundation = { version = "0.3" }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustix = { version = "1", features = ["fs", "termios"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
 
 [target.aarch64-linux-android.dependencies]
 aho-corasick = { version = "1" }
@@ -468,10 +424,8 @@ bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 dasp_sample = { version = "0.11" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -487,21 +441,16 @@ libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 ndk = { version = "0.9", features = ["audio"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
 unicode-width = { version = "0.2" }
 
 [target.aarch64-linux-android.build-dependencies]
@@ -514,10 +463,8 @@ clang-sys = { version = "1", default-features = false, features = ["clang_11_0",
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 dasp_sample = { version = "0.11" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -533,21 +480,16 @@ libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 ndk = { version = "0.9", features = ["audio"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
 unicode-width = { version = "0.2" }
 
 [target.x86_64-linux-android.dependencies]
@@ -558,10 +500,8 @@ bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 dasp_sample = { version = "0.11" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -577,21 +517,16 @@ libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 ndk = { version = "0.9", features = ["audio"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
 unicode-width = { version = "0.2" }
 
 [target.x86_64-linux-android.build-dependencies]
@@ -604,10 +539,8 @@ clang-sys = { version = "1", default-features = false, features = ["clang_11_0",
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 dasp_sample = { version = "0.11" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-sink = { version = "0.3" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -623,21 +556,16 @@ libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 ndk = { version = "0.9", features = ["audio"] }
 parking_lot = { version = "0.12", features = ["send_guard"] }
-percent-encoding = { version = "2" }
 raw-window-handle = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 rustc-hash = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
-serde_core = { version = "1" }
-serde_json = { version = "1", default-features = false, features = ["raw_value"] }
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 slab = { version = "0.4" }
-sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec", "io"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tracing = { version = "0.1", default-features = false, features = ["log"] }
 unicode-width = { version = "0.2" }
 
 [target.wasm32-unknown-unknown.dependencies]

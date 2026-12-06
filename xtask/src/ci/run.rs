@@ -1012,6 +1012,7 @@ mod tests {
                     "run",
                     "--lane=apple",
                     "--platform=apple",
+                    "--features=kithara-app/system-log",
                     "--flash=on",
                     "--no-block=on",
                     "--profile",
@@ -1062,6 +1063,7 @@ mod tests {
                 "--lane=apple",
                 "--platform=apple",
                 "--selection-output=.ci-artifacts/junit/apple-test.selection.json",
+                "--features=kithara-app/system-log",
                 "--flash=on",
                 "--no-block=on",
                 "--profile",
@@ -1109,7 +1111,7 @@ mod tests {
                     "clippy",
                     "--lane=apple",
                     "--apple-cfg",
-                    "--features=kithara-integration-tests/analysis",
+                    "--features=kithara-integration-tests/analysis,kithara-app/system-log",
                 ]
             );
             assert_eq!(label, "Apple Clippy gate");

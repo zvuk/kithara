@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -213,11 +213,11 @@ fn run_repeat(
         "[perf matrix] {} rep{repeat}: exact inventory prepared in {preparation_secs:.3}s",
         lane.name
     );
-    let started_unix_ms = unix_ms()?;
+    let started_unix_ms = evidence::unix_ms()?;
     let clock = Instant::now();
     let status = run_output(&mut command, &dir.join("run.log"))?;
     let duration_secs = clock.elapsed().as_secs_f64();
-    let finished_unix_ms = unix_ms()?;
+    let finished_unix_ms = evidence::unix_ms()?;
     let (junit_sha256, nextest_run_id) = if junit_path.is_file() {
         let xml = read_bounded_utf8(
             &junit_path,
@@ -451,13 +451,6 @@ fn ensure_source(root: &Path, expected: &str) -> Result<()> {
         String::from_utf8_lossy(&status.stdout)
     );
     Ok(())
-}
-
-fn unix_ms() -> Result<u64> {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("clock before epoch")?;
-    u64::try_from(elapsed.as_millis()).context("measurement timestamp overflows")
 }
 
 #[cfg(test)]
