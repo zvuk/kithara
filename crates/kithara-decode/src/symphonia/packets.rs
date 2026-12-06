@@ -727,9 +727,8 @@ impl Worker<'_> {
         }
         loop {
             match self.requests.try_recv() {
-                Ok(Request::Retire) | Err(mpsc::TryRecvError::Disconnected) => {
-                    return Some(BatchStop::Exit);
-                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Ok(Request::Retire) | Err(_) => return Some(BatchStop::Exit),
                 Ok(Request::Stop { generation: stop }) if stop == generation => {
                     return Some(send_stopped(self.completed, self.control, generation));
                 }
@@ -738,7 +737,6 @@ impl Worker<'_> {
                     self.queued = Some(other);
                     return Some(send_stopped(self.completed, self.control, generation));
                 }
-                Err(mpsc::TryRecvError::Empty) => break,
             }
         }
         if retained_bytes >= NATIVE_PARSER_ENCODED_BYTE_TARGET {
