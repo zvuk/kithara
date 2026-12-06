@@ -27,6 +27,8 @@ pub(super) struct QualityLabConfig {
 #[serde(deny_unknown_fields)]
 #[config(builder(none), fields(nested))]
 pub(super) struct Profiles {
+    #[serde(rename = "audio-callback-tails")]
+    pub(super) audio_callback_tails: ProfileConfig,
     pub(super) coverage: ProfileConfig,
     pub(super) manual: ProfileConfig,
     pub(super) scheduled: ProfileConfig,
@@ -38,6 +40,7 @@ impl Profiles {
             Profile::Coverage => &self.coverage,
             Profile::Scheduled => &self.scheduled,
             Profile::Manual => &self.manual,
+            Profile::AudioCallbackTails => &self.audio_callback_tails,
         }
     }
 }
@@ -114,7 +117,12 @@ impl QualityLabConfig {
         {
             bail!("Quality Lab output_dir must be a relative path below target/");
         }
-        for profile in [Profile::Coverage, Profile::Scheduled, Profile::Manual] {
+        for profile in [
+            Profile::Coverage,
+            Profile::Scheduled,
+            Profile::Manual,
+            Profile::AudioCallbackTails,
+        ] {
             let config = self.profiles.get(profile);
             if config.timeout_secs == 0 {
                 bail!("Quality Lab profile `{profile}` timeout_secs must be positive");
@@ -123,6 +131,9 @@ impl QualityLabConfig {
             if unique.len() != config.tools.len() {
                 bail!("Quality Lab profile `{profile}` contains duplicate tools");
             }
+        }
+        if !self.profiles.audio_callback_tails.tools.is_empty() {
+            bail!("Quality Lab audio-callback-tails profile must not configure external tools");
         }
         for tool in Tool::ALL {
             let config = self.tools.get(tool);

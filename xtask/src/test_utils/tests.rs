@@ -341,6 +341,13 @@ if test -f runtime-fails; then exit 7; fi
             forbidden["target"]["crate_types"] = serde_json::json!(["lib"]);
             records.push(forbidden);
         }
+        "usdt-in-off-build" => {
+            let mut forbidden = macros;
+            forbidden["target"]["name"] = "usdt".into();
+            forbidden["target"]["kind"] = serde_json::json!(["lib"]);
+            forbidden["target"]["crate_types"] = serde_json::json!(["lib"]);
+            records.push(forbidden);
+        }
         "test-input" => inputs.push_str(" /source/src/test/compiler.rs"),
         "asset-input" => inputs.push_str(" /source/src/asset/compiler.rs"),
         "fixture-input" => inputs.push_str(" /source/src/fixture.rs"),
@@ -529,6 +536,7 @@ fn instrumentation_rejects_invalid_build_artifacts_and_failed_children() -> Resu
             "test-args",
             "test argument compiler reached production instrumentation",
         ),
+        ("usdt-in-off-build", "USDT-off build pulled in usdt/DTrace"),
         (
             "test-input",
             "test-only compiler inputs reached production instrumentation",

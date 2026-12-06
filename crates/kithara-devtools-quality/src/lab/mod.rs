@@ -8,4 +8,5 @@ mod orchestrator;
 mod report;
 mod workspace;
 
-pub use cli::{LabCommand, run};
+pub use cli::{LabCommand, run, run_with_callback_tail};
+pub use manifest::{CallbackTailRunner, LabProfileOutcome};

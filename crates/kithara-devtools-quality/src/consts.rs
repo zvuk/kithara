@@ -39,6 +39,10 @@ tools = ["cha", "rustqual", "cargo-dupes"]
 timeout_secs = 1800
 tools = ["cha", "rustqual", "cargo-dupes", "pmat"]
 
+[profiles.audio-callback-tails]
+timeout_secs = 300
+tools = []
+
 [tools.cargo-crap]
 version = "0.3.1"
 timeout_secs = 300

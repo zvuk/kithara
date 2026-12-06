@@ -38,6 +38,26 @@ mod native {
 
     /// Thread name for the device-free paced realtime output loop.
     pub(crate) const PACED_OUTPUT_THREAD: &str = "host-paced-output";
+
+    #[cfg(feature = "backend-cpal")]
+    pub(crate) const OP_OUTPUT_CALLBACK_BEGIN: u64 = kithara_test_utils::probe::operation_id(
+        "kithara_host::session::native_engine::cpal::output_callback_begin",
+    );
+    #[cfg(feature = "backend-cpal")]
+    pub(crate) const OP_OUTPUT_CALLBACK_END: u64 = kithara_test_utils::probe::operation_id(
+        "kithara_host::session::native_engine::cpal::output_callback_end",
+    );
+    #[cfg(feature = "backend-cpal")]
+    pub(crate) const OP_OUTPUT_STREAM_ERROR: u64 = kithara_test_utils::probe::operation_id(
+        "kithara_host::session::native_engine::cpal::output_stream_error",
+    );
+
+    #[cfg(feature = "backend-cpal")]
+    pub(crate) const CALLBACK_GEOMETRY_CHANNELS_SHIFT: u32 = 16;
+    #[cfg(feature = "backend-cpal")]
+    pub(crate) const CALLBACK_END_SUBCHUNKS_SHIFT: u32 = 32;
+    #[cfg(feature = "backend-cpal")]
+    pub(crate) const CALLBACK_FLAG_INFERRED_UNDERFLOW: u64 = 1;
 }
 
 #[cfg(not(target_arch = "wasm32"))]

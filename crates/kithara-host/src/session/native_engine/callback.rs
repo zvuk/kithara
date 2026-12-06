@@ -8,6 +8,12 @@ use ringbuf::{HeapCons, traits::Consumer};
 
 use crate::session::processor::SessionProcessor;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CallbackOutcome {
+    pub(super) inferred_underflow: bool,
+    pub(super) inferred_dropped_frames: u64,
+}
+
 pub(super) struct OutputCallback {
     processor: Option<SessionProcessor>,
     incoming: HeapCons<SessionProcessor>,
@@ -36,12 +42,22 @@ impl OutputCallback {
     }
 
     /// Processes one device output block through the installed session processor.
-    pub(super) fn process(&mut self, output: &mut [f32], callback: &cpal::OutputCallbackInfo) {
+    pub(super) fn process(
+        &mut self,
+        output: &mut [f32],
+        callback: &cpal::OutputCallbackInfo,
+    ) -> CallbackOutcome {
         let now = Instant::now();
         let frames = output.len() / self.channels;
         let timestamp = callback.timestamp();
         let delay = timestamp.playback.duration_since(timestamp.callback);
         let process_info = self.build_process_info(frames, now, delay);
+        let outcome = CallbackOutcome {
+            inferred_underflow: process_info
+                .output_stream_status
+                .contains(StreamStatus::OUTPUT_UNDERFLOW),
+            inferred_dropped_frames: u64::from(process_info.dropped_frames),
+        };
         if self.processor.is_none() {
             self.processor = self.incoming.try_pop();
         }
@@ -49,6 +65,7 @@ impl OutputCallback {
             .as_mut()
             .expect("the acquired stream starts only after processor installation")
             .render(output, process_info);
+        outcome
     }
 
     fn build_process_info(

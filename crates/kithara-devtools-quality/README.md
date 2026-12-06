@@ -23,10 +23,11 @@ Consumed by `kithara-devtools` (`just quality` and `just ci report`).
 ```sh
 just quality assess
 just quality lab list
+just quality lab run audio-callback-tails
 just ci report --artifacts target/ci-artifacts
 ```
 
-Prints assessment scores, available Quality Lab analyzers/budgets, or the consolidated Markdown CI report path.
+Prints assessment scores, available Quality Lab analyzers/budgets (or runs the native macOS `audio-callback-tails` USDT/DTrace collector, failing non-zero on findings or unavailable collection), or the consolidated Markdown CI report path.
 
 ## Key Types
 

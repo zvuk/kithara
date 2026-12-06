@@ -16,6 +16,12 @@ path = "bin/test_server.rs"
 test = false
 required-features = ["audio"]
 
+[[bin]]
+name = "callback_tail_probe"
+path = "bin/callback_tail_probe.rs"
+test = false
+required-features = ["all", "usdt"]
+
 [features]
 default = ["all", "usdt"]
 # The complete cross-component suite keeps the feature graph it had before the

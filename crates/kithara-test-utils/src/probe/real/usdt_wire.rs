@@ -14,7 +14,7 @@ mod prov {
 }
 
 #[cfg_attr(
-    feature = "usdt",
+    all(target_os = "macos", feature = "usdt", not(miri)),
     expect(
         clippy::cast_possible_truncation,
         clippy::items_after_statements,
@@ -28,7 +28,7 @@ pub fn fire_0(operation: u64) {
 }
 
 #[cfg_attr(
-    feature = "usdt",
+    all(target_os = "macos", feature = "usdt", not(miri)),
     expect(
         clippy::cast_possible_truncation,
         clippy::items_after_statements,
@@ -42,7 +42,7 @@ pub fn fire_1(operation: u64, a0: u64) {
 }
 
 #[cfg_attr(
-    feature = "usdt",
+    all(target_os = "macos", feature = "usdt", not(miri)),
     expect(
         clippy::cast_possible_truncation,
         clippy::items_after_statements,
@@ -56,7 +56,7 @@ pub fn fire_2(operation: u64, a0: u64, a1: u64) {
 }
 
 #[cfg_attr(
-    feature = "usdt",
+    all(target_os = "macos", feature = "usdt", not(miri)),
     expect(
         clippy::cast_possible_truncation,
         clippy::items_after_statements,
@@ -70,7 +70,7 @@ pub fn fire_3(operation: u64, a0: u64, a1: u64, a2: u64) {
 }
 
 #[cfg_attr(
-    feature = "usdt",
+    all(target_os = "macos", feature = "usdt", not(miri)),
     expect(
         clippy::cast_possible_truncation,
         clippy::items_after_statements,
@@ -84,7 +84,7 @@ pub fn fire_4(operation: u64, a0: u64, a1: u64, a2: u64, a3: u64) {
 }
 
 #[cfg_attr(
-    feature = "usdt",
+    all(target_os = "macos", feature = "usdt", not(miri)),
     expect(
         clippy::cast_possible_truncation,
         clippy::items_after_statements,

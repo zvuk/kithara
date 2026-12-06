@@ -123,6 +123,16 @@ full-cycle audio admission, native host sampling throughout the workload and
 ordinary app/FFI corroboration remain required before a shipping allocator
 verdict. This command does not change shipping defaults.
 
+### Audio callback-tail observations
+
+`just _xtask perf callback-tail controls` runs deterministic collector and
+verdict controls over raw USDT callback-begin/end and stream-error events. Each
+hardware run records period-normalized cost ratios (p50, p95, p99, max),
+hard misses, inferred scheduling gaps vs. device-reported errors, unavailable
+hardware xrun counters, bounded off-core collection losses, topology scope, and
+overhead notes into retained per-attempt artifacts without changing allocator
+`host_policy` or qualification decisions (`callback_tail` on `CanonicalCase`).
+
 ## Key Types
 
 - `PerfArgs` and `run`: CLI arguments and execution entry point for performance suites.
