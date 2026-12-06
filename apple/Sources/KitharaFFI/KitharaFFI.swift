@@ -749,6 +749,9 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
 
     func items()  -> [AudioPlayerItem]
 
+    /**
+     * Resolve item metadata using this player's resource configuration.
+     */
     func loadItem(item: AudioPlayerItem, callback: ItemLoadCallback)
 
     /**
@@ -1298,6 +1301,9 @@ open func items() -> [AudioPlayerItem]  {
 })
 }
 
+    /**
+     * Resolve item metadata using this player's resource configuration.
+     */
 open func loadItem(item: AudioPlayerItem, callback: ItemLoadCallback)  {try! rustCall() {
     uniffi_kithara_ffi_fn_method_audioplayer_load_item(
             self.uniffiCloneHandle(),
@@ -10587,7 +10593,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayer_items() != 23485) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayer_load_item() != 54299) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_load_item() != 50171) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_open_output_meter() != 4798) {

@@ -618,9 +618,10 @@ mod item_load_and_early_seek_tests {
         tokio::sync::oneshot,
     };
     use kithara_test_fixtures::assets;
-    use kithara_test_utils::{TestHttpServer, kithara};
+    use kithara_test_utils::{TestHttpServer, TestTempDir, kithara};
 
     use crate::{
+        asset::{FfiAssetLayoutRegistry, FfiAssetStore},
         config::FfiPlayerConfig,
         item::AudioPlayerItem,
         observer::{ItemLoadCallback, PlayerObserver, SeekCallback},
@@ -654,6 +655,18 @@ mod item_load_and_early_seek_tests {
         (cb, rx)
     }
 
+    fn isolated_player() -> (TestTempDir, Arc<AudioPlayer>) {
+        let dir = TestTempDir::new();
+        let mut config = FfiPlayerConfig::for_test();
+        config.store = FfiAssetStore::new(
+            Some(dir.path().to_string_lossy().into_owned()),
+            FfiAssetLayoutRegistry::new(),
+        );
+        let player = AudioPlayer::new(config).expect("create FFI player");
+        (dir, player)
+    }
+
+    #[kithara::flash(io)]
     fn recv_within<T>(
         rx: &mpsc::Receiver<T>,
         timeout: Duration,
@@ -754,7 +767,7 @@ mod item_load_and_early_seek_tests {
         }
         state.media_requests.fetch_add(1, Ordering::SeqCst);
         let body = if state.encrypted {
-            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\"\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\",IV=0x00000000000000000000000000000000\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
         } else {
             "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
         };
@@ -770,11 +783,20 @@ mod item_load_and_early_seek_tests {
     }
 
     async fn handle_segment(State(state): State<FixtureState>, headers: HeaderMap) -> Response {
+        const ENCRYPTED_ZERO_SEGMENT: [u8; 32] = [
+            0x35, 0xa6, 0x11, 0xc6, 0x75, 0xab, 0x60, 0x4a, 0xc3, 0x28, 0xdc, 0x75, 0x15, 0x21,
+            0x82, 0xc0, 0x52, 0x9b, 0x83, 0x0e, 0xc1, 0x8f, 0x0d, 0x0b, 0xfc, 0x0f, 0x5a, 0x68,
+            0x72, 0xff, 0x05, 0x1e,
+        ];
         if let Err(status) = state.authorize(&headers) {
             return status.into_response();
         }
         state.segment_requests.fetch_add(1, Ordering::SeqCst);
-        bytes_response("video/mp2t", vec![0_u8; 188])
+        if state.encrypted {
+            bytes_response("video/mp2t", ENCRYPTED_ZERO_SEGMENT.to_vec())
+        } else {
+            bytes_response("video/mp2t", vec![0_u8; 188])
+        }
     }
 
     async fn handle_wav(State(state): State<FixtureState>, headers: HeaderMap) -> Response {
@@ -892,7 +914,7 @@ mod item_load_and_early_seek_tests {
     fn player_load_item_uses_auth_header_and_shares_playlist_cache_with_insert() {
         crate::mock::offline();
         let server = HlsHttpFixture::start(true, Some("secret-token"), None);
-        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        let (_cache_dir, player) = isolated_player();
         player.setup_network("secret-token".to_owned());
 
         let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
@@ -911,14 +933,13 @@ mod item_load_and_early_seek_tests {
         player
             .insert(Arc::clone(&item), None)
             .expect("insert item after player.load_item()");
-        let deadline = Instant::now() + Duration::from_secs(3);
         let scope = CancelScope::new(None);
         let mut cursor = 0;
-        while server.key_requests.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        super::wait_for_publication(|| {
             crate::mock::render(cursor..cursor + 512, &scope.token()).expect("offline pull");
             cursor += 512;
-            kithara_platform::thread::sleep(Duration::from_millis(5));
-        }
+            server.key_requests.load(Ordering::SeqCst) > 0
+        });
         assert_eq!(
             server.key_requests.load(Ordering::SeqCst),
             1,
@@ -943,7 +964,7 @@ mod item_load_and_early_seek_tests {
             .path()
             .expect("local WAV fixture");
         let server = HlsHttpFixture::start(false, None, None);
-        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        let (_cache_dir, player) = isolated_player();
 
         let first = AudioPlayerItem::new(FfiItemConfig::for_test(
             path.to_str().expect("UTF-8 fixture path"),
@@ -976,7 +997,7 @@ mod item_load_and_early_seek_tests {
         assert!(!first.is_playable);
         assert_ne!(item.state().status, FfiItemStatus::Failed);
 
-        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        let (_cache_dir, player) = isolated_player();
         let (loaded_tx, loaded_rx) = mpsc::channel();
         player.set_observer(Arc::new(CollectPlayerEvents {
             events: Mutex::new(Vec::new()),
@@ -1003,7 +1024,7 @@ mod item_load_and_early_seek_tests {
         let (release_tx, release_rx) = oneshot::channel();
         let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)));
         let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
-        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        let (_cache_dir, player) = isolated_player();
         player
             .insert(Arc::clone(&item), None)
             .expect("insert gated");
@@ -1035,7 +1056,7 @@ mod item_load_and_early_seek_tests {
         let path = assets::sine_wav_a440_100_frames()
             .path()
             .expect("local WAV fixture");
-        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        let (_cache_dir, player) = isolated_player();
         let (loaded_tx, loaded_rx) = mpsc::channel();
         player.set_observer(Arc::new(CollectPlayerEvents {
             events: Mutex::new(Vec::new()),
