@@ -982,9 +982,6 @@ fn approach_failure_and_recovery_parity(#[case] mapping: Mapping, #[case] steps:
 
 #[kithara::test]
 fn approach_transient_underflow_and_non_monotonic_recover_in_lockstep() {
-    // `linear < correction` underflow at t=3 followed by recovery at t=4,5:
-    // verifies `frame` and `linear_num` stay in lockstep while `current`
-    // remains intact across failures.
     let underflow_curve =
         ExponentialApproach::new(2.0_f64.powi(-200), 1.0 + f64::EPSILON, 2.0_f64.powi(60))
             .expect("underflow curve");
@@ -1014,7 +1011,6 @@ fn approach_transient_underflow_and_non_monotonic_recover_in_lockstep() {
         "must recover after linear < correction underflow"
     );
 
-    // `next_q < current_q` non-monotonic A3 failure at t=6_291_457.
     let drop_curve =
         ExponentialApproach::new(2.0_f64.powi(-200), 1.0 + f64::EPSILON, 2.0_f64.powi(57))
             .expect("non-monotonic curve");

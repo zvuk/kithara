@@ -15,7 +15,8 @@ impl<F: FnMut()> NativeWork<F> {
 }
 
 fn prepare_resampler(index: usize) -> NativeWork<impl FnMut()> {
-    let (source_rate, target_rate, frames) = [(44_100, 44_100, 4_096), (48_000, 44_100, 8_192)][index];
+    let (source_rate, target_rate, frames) =
+        [(44_100, 44_100, 4_096), (48_000, 44_100, 8_192)][index];
     let mut resampler = build_resampler(source_rate, target_rate, frames);
     let input = make_planar(frames);
     let mut output = make_output(&*resampler);
@@ -151,9 +152,7 @@ fn prepare_layout_interleave(channels: u16) -> NativeWork<impl FnMut()> {
     let planar = PlanarBuffer::new(&pools, spec, frames).expect("planar");
     let mut interleaved = vec![0.0_f32; LAYOUT_FRAMES * width];
     NativeWork::new(move || {
-        interleave_into(planar
-            .view(), std::hint::black_box(&mut interleaved))
-            .expect("interleave");
+        interleave_into(planar.view(), std::hint::black_box(&mut interleaved)).expect("interleave");
     })
 }
 
@@ -403,7 +402,9 @@ fn prepare_filter_chain(index: usize) -> NativeWork<impl FnMut()> {
     let fixture = make_pcm(frames, 2);
     let mut planes = filter_chain::input_planes(&pools, &fixture);
     NativeWork::new(move || {
-        filter.process(std::hint::black_box(&mut planes), 0..frames).expect("planes");
+        filter
+            .process(std::hint::black_box(&mut planes), 0..frames)
+            .expect("planes");
     })
 }
 
@@ -421,7 +422,9 @@ fn prepare_filter_chain_burst() -> NativeWork<impl FnMut()> {
     ];
     NativeWork::new(move || {
         for planes in &mut inputs {
-            filter.process(std::hint::black_box(planes), 0..257).expect("planes");
+            filter
+                .process(std::hint::black_box(planes), 0..257)
+                .expect("planes");
         }
     })
 }
