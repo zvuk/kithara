@@ -444,7 +444,9 @@ where
         };
         let (track, load) = if let Some(mut parked) = taken {
             if let Some(to) = self.held_position.and_then(SeekPosition::held) {
-                if let Err(error) = parked.track.apply(TrackCommand::Seek { to }, out) {
+                if !Self::holds_position(&parked.track, to)
+                    && let Err(error) = parked.track.apply(TrackCommand::Seek { to }, out)
+                {
                     if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
                         warn!(%error, "a refused background seek waits to release");
                     }
