@@ -310,21 +310,24 @@ fn encoder_delay_resampled_sbr_settles_geometry_and_prepared_origin(#[case] decl
         .build();
     let mut decoder = DecoderFactory::create_with_probe(Cursor::new(bytes), None, config)
         .expect("implicit SBR with output resampling");
-    let mut record = EncoderDelays::default();
+    let record = EncoderDelays::default();
     record
-        .resolve(&mut *decoder, 0, None, &control, |_| {
+        .resolve(&mut *decoder, 0, None, &control, |_, _| {
             unreachable!("single file has no comparison input")
         })
-        .expect("settled source and output geometry");
+        .expect("resolve source metadata");
+    while !decoder.has_prepared_result() {
+        decoder.prepare_next_chunk();
+    }
+    record
+        .settle_prepared(&mut *decoder, 0)
+        .expect("settle the prepared native profile");
     let delay = record.get(0).expect("resolved delay");
     let native_rate = NonZeroU32::new(48_000).expect("native output rate");
     let native_frames =
         kithara::signal::rescale_frame_round(delay.frames, delay.sample_rate, native_rate)
             .expect("native delay");
     assert_eq!(native_frames, if declared { leading } else { 4_224 });
-    decoder
-        .prepare_encoder_delay()
-        .expect("prepared output geometry");
     assert_eq!(
         decoder
             .track_info()
@@ -345,9 +348,9 @@ fn encoder_delay_resampled_sbr_settles_geometry_and_prepared_origin(#[case] decl
     };
     assert_eq!(first.meta.spec.sample_rate, target_rate);
     assert_eq!(first.meta.media_origin, expected_origin);
-    decoder
-        .prepare_encoder_delay()
-        .expect("next prepared output");
+    while !decoder.has_prepared_result() {
+        decoder.prepare_next_chunk();
+    }
     let DecoderChunkOutcome::Chunk(next) = decoder.next_chunk_prepared().expect("next output")
     else {
         panic!("next output PCM");

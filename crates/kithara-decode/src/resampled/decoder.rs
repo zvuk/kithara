@@ -581,6 +581,14 @@ where
         }
     }
 
+    fn prepared_encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
+        if matches!(self.prepared, Some(Ok(DecoderChunkOutcome::Chunk(_)))) {
+            self.decoder.encoder_delay()
+        } else {
+            None
+        }
+    }
+
     fn set_encoder_delay(&mut self, delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
         self.decoder.set_encoder_delay(delay)?;
         let origin = self.decoder.media_origin();
@@ -596,25 +604,6 @@ where
         }
         if let Some(Ok(DecoderChunkOutcome::Chunk(chunk))) = &mut self.prepared {
             chunk.meta.media_origin = origin;
-        }
-        Ok(())
-    }
-
-    fn prepare_encoder_delay(&mut self) -> DecodeResult<()> {
-        loop {
-            self.prepare_next_chunk();
-            if !matches!(
-                self.prepared,
-                Some(Ok(DecoderChunkOutcome::Pending(PendingReason::Retry)))
-            ) {
-                break;
-            }
-        }
-        if matches!(self.prepared, Some(Ok(DecoderChunkOutcome::Pending(_)))) {
-            return Err(DecodeError::Interrupted);
-        }
-        if let Some(Err(error)) = self.prepared.take_if(|result| result.is_err()) {
-            return Err(error);
         }
         Ok(())
     }

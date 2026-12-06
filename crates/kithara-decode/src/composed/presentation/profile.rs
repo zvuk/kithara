@@ -13,37 +13,43 @@ where
     C: FrameCodec,
     S: HasPool<f32>,
 {
-    pub(in crate::composed) fn codec_delay_profile(&self) -> crate::delay::DelayProfile {
+    pub(in crate::composed) fn codec_delay_profile(&self) -> Option<crate::delay::DelayProfile> {
         let codec = self
             .codec
             .decoded_codec()
             .unwrap_or_else(|| self.demuxer.track_info().codec);
-        crate::delay::DelayProfile {
+        let sample_rate = self
+            .codec
+            .native_sample_rate()
+            .unwrap_or(self.spec.sample_rate);
+        Some(crate::delay::DelayProfile {
             codec,
-            sample_rate: self
-                .codec
-                .native_sample_rate()
-                .unwrap_or(self.spec.sample_rate),
+            sample_rate,
             decoder_frames: self.codec.decoder_algo_delay(codec),
-        }
+            removed_frames: kithara_signal::AudioSpec::new(self.spec.channels, sample_rate)
+                .frame_at(self.codec.media_time_rebase()?)
+                .ok()?,
+        })
     }
 
-    pub(in crate::composed) fn resolved_delay(&self) -> EncoderDelay {
+    pub(in crate::composed) fn resolved_delay(&self) -> Option<EncoderDelay> {
         if let Some(delay) = self.encoder_delay {
-            return delay;
+            return Some(delay);
         }
-        let profile = self.codec_delay_profile();
+        let profile = self.codec_delay_profile()?;
         if let Some(declared) = self.demuxer.track_info().gapless {
-            return EncoderDelay {
-                frames: declared
-                    .info
-                    .leading_frames
-                    .saturating_add(profile.decoder_frames),
+            let backend = kithara_signal::rescale_frame_round(
+                profile.decoder_frames,
+                profile.sample_rate,
+                declared.rate,
+            )?;
+            return Some(EncoderDelay {
+                frames: declared.info.leading_frames.checked_add(backend)?,
                 sample_rate: declared.rate,
                 level: DelayLevel::Declared,
-            };
+            });
         }
-        EncoderDelay {
+        Some(EncoderDelay {
             frames: profile.table_frames(),
             sample_rate: profile.sample_rate,
             level: if profile.is_lossless() {
@@ -53,6 +59,6 @@ where
                     reason: DelayReason::NoAnchor,
                 }
             },
-        }
+        })
     }
 }

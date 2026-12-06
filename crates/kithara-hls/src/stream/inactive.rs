@@ -3,7 +3,10 @@ use std::io;
 use arc_swap::ArcSwapOption;
 use kithara_bufpool::HasPool;
 use kithara_download::FetchCmd;
-use kithara_platform::sync::{Arc, Mutex, Retired};
+use kithara_platform::{
+    CancelToken,
+    sync::{Arc, Mutex, Retired},
+};
 use kithara_stream::{OpenedReader, ReaderControl, SourceError, StreamError, StreamResult};
 
 use super::{
@@ -61,8 +64,12 @@ impl<S> HlsCoord<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(super) fn open_delay_reader(&self, index: usize) -> StreamResult<Option<OpenedReader>> {
-        if self.cancel.is_cancelled() {
+    pub(super) fn open_delay_reader(
+        &self,
+        index: usize,
+        cancel: CancelToken,
+    ) -> StreamResult<Option<OpenedReader>> {
+        if self.cancel.is_cancelled() || cancel.is_cancelled() {
             return Err(StreamError::Source(SourceError::Cancelled));
         }
         let Some(variant) = self.variants.get(index) else {
@@ -79,7 +86,7 @@ where
         let Some(projection) = variant.inactive_projection(&ctx) else {
             return Ok(None);
         };
-        let control = ReaderControl::new(Some(self.cancel.clone()));
+        let control = ReaderControl::new(Some(cancel));
         let session = Arc::new(HlsSession::inactive(
             control.cancel_token(),
             self.signal(),
@@ -111,13 +118,37 @@ mod tests {
     use kithara_test_utils::kithara;
 
     #[kithara::test(tokio)]
+    async fn encoder_delay_reader_is_retired_with_its_caller_only() {
+        let (coord, _, ctx, _) = crate::stream::coord::tests::switch_coord();
+        let caller = kithara_stream::ReaderControl::new(None);
+        let first = coord
+            .open_inactive_reader(1, caller.cancel_token())
+            .expect("open")
+            .expect("reader");
+        let first_control = first.control();
+        assert!(!first_control.is_cancelled());
+        caller.cancel();
+        assert!(first_control.is_cancelled());
+        assert!(coord.dispatch_inactive(&ctx, 1).is_none());
+        assert!(!coord.active_session().is_retired());
+        let next_caller = kithara_stream::ReaderControl::new(None);
+        let next = coord
+            .open_inactive_reader(1, next_caller.cancel_token())
+            .expect("replacement")
+            .expect("reader");
+        drop(first);
+        assert!(!next.control().is_cancelled());
+        assert!(!coord.active_session().is_retired());
+    }
+
+    #[kithara::test(tokio)]
     async fn encoder_delay_reader_keeps_active_cursor_and_abr_intent() {
         let (coord, _, ctx, _) = crate::stream::coord::tests::switch_coord();
         let active = coord.active_session();
         active.set_position(123);
         let variant = coord.variant_index();
         let mut reader = coord
-            .open_inactive_reader(1)
+            .open_inactive_reader(1, kithara_stream::ReaderControl::new(None).cancel_token())
             .expect("inactive open")
             .expect("complete metadata")
             .into_inner();

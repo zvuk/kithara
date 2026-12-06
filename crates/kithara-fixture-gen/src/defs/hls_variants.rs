@@ -357,9 +357,13 @@ fn inputs() -> Vec<VariantInput> {
         profile.bit_rates.fill(bit_rate);
         profiles.push(profile);
     }
-    for signal in [
-        Wave::sine(441.0),
-        Wave::sweep(80.0, 8_000.0, 16 * 22_050, SweepMode::Linear),
+    for (signal, gapless) in [
+        (Wave::sine(441.0), GaplessEncoding::None),
+        (Wave::sine(441.0), GaplessEncoding::Edts),
+        (
+            Wave::sweep(80.0, 8_000.0, 16 * 22_050, SweepMode::Linear),
+            GaplessEncoding::None,
+        ),
     ] {
         let mut profile = Profile::new(
             &[AudioCodec::AacLc, AudioCodec::AacLc, AudioCodec::Flac],
@@ -368,7 +372,7 @@ fn inputs() -> Vec<VariantInput> {
         );
         profile.signal = signal;
         profile.bit_rates = vec![64_000, 256_000, 768_000];
-        profile.gapless = GaplessEncoding::None;
+        profile.gapless = gapless;
         profiles.push(profile);
     }
     let mut edit_listed = Profile::new(&[AudioCodec::AacHeV2, AudioCodec::Flac], 30, 2.0);

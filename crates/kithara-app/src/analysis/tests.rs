@@ -212,6 +212,7 @@ async fn a_cached_key_is_a_track_fact_after_the_deck_lets_go(tone_mp3: String) {
 #[kithara::test(native, tokio)]
 #[case::v1("wave:native:max524288:v1")]
 #[case::v2("wave:fold1:v2")]
+#[case::v3("wave:fold1:v3")]
 async fn an_earlier_waveform_cache_miss_starts_a_native_column_pass(
     #[case] old_tag: &str,
     tone_mp3: String,
@@ -220,7 +221,7 @@ async fn an_earlier_waveform_cache_miss_starts_a_native_column_pass(
     let mut owner = owner(&cancel);
     assert_eq!(owner.config.waveform_fold, NonZeroU32::MIN);
     let fingerprint = owner.runner.fingerprint();
-    assert_eq!(fingerprint.waveform(), Some("wave:fold1:v3"));
+    assert_eq!(fingerprint.waveform(), Some("wave:fold1:v4"));
     let (host, queue) = queue_off().await;
     let (track_id, source) = track(&host, 1, &tone_mp3).await;
     let target = target_of(&owner, &source);
@@ -244,7 +245,7 @@ async fn an_earlier_waveform_cache_miss_starts_a_native_column_pass(
     let rx = owner.subscribe(queue, track_id, source, axis());
     assert!(
         rx.borrow().is_none(),
-        "earlier tag is not served as a v3 hit"
+        "earlier tag is not served as a v4 hit"
     );
     assert_eq!(running_track(&owner), Some(track_id));
     cancel.cancel();

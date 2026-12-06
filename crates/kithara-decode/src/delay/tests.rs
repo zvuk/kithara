@@ -19,6 +19,7 @@ pub(super) fn head(delay: usize, silence: usize) -> DelayHead {
             .chain(signal)
             .collect(),
         sample_rate: NonZeroU32::new(48_000).expect("test rate"),
+        removed_frames: 0,
     }
 }
 
@@ -65,7 +66,7 @@ fn encoder_delay_rejects_silence_and_over_bound_measurements() {
 
 #[kithara::test]
 fn encoder_delay_incomplete_resolution_is_stable_across_later_metadata() {
-    let mut delays = EncoderDelays::default();
+    let delays = EncoderDelays::default();
     let initial = EncoderDelay {
         frames: 6_144,
         sample_rate: NonZeroU32::new(48_000).expect("test rate"),
@@ -89,4 +90,23 @@ fn encoder_delay_incomplete_resolution_is_stable_across_later_metadata() {
         initial
     );
     assert_eq!(delays.get(2), Some(initial));
+}
+
+#[kithara::test]
+#[case::playing_removed(true)]
+#[case::anchor_removed(false)]
+fn encoder_delay_measurement_keeps_the_raw_zero_after_codec_strip(#[case] playing_removed: bool) {
+    let mut playing = head(if playing_removed { 576 } else { 4_224 }, 500);
+    let mut anchor = head(if playing_removed { 0 } else { 576 }, 500);
+    let (anchor_delay, expected) = if playing_removed {
+        playing.removed_frames = 529;
+        (0, 1_105)
+    } else {
+        anchor.removed_frames = 529;
+        (1_105, 4_224)
+    };
+    assert_eq!(
+        measure(&playing, &anchor, anchor_delay, 6_144),
+        Ok(expected)
+    );
 }

@@ -210,6 +210,11 @@ pub trait Decoder: Send + 'static {
         None
     }
 
+    /// Delay in successfully prepared PCM, without consuming its retained chunk.
+    fn prepared_encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
+        None
+    }
+
     /// Install a settled track decision before exposing PCM.
     ///
     /// # Errors
@@ -218,15 +223,6 @@ pub trait Decoder: Send + 'static {
         Err(crate::DecodeError::InvalidData {
             detail: "decoder cannot project encoder delay",
         })
-    }
-
-    /// Settle the original PCM geometry and surface active input failures.
-    ///
-    /// # Errors
-    /// Returns the active source or decoder preparation error.
-    fn prepare_encoder_delay(&mut self) -> DecodeResult<()> {
-        self.prepare_next_chunk();
-        Ok(())
     }
 
     /// Original physical PCM position and its content-comparison basis.

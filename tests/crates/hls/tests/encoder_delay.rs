@@ -111,9 +111,15 @@ async fn encoder_delay_he_v2_ladder_uses_declared_or_measured_content_zero(
                 DecoderFactory::create_with_probe(reader.into_inner(), None, config)
             };
         let mut playing = open(active).expect("active decoder");
-        let mut record = EncoderDelays::default();
+        let record = EncoderDelays::default();
         record
-            .resolve(&mut *playing, 0, Some(&*variants), &control, open)
+            .resolve(
+                &mut *playing,
+                0,
+                Some(&*variants),
+                &control,
+                |reader, _info| open(reader),
+            )
             .expect("resolve actual ladder");
         let delay = record.get(0).expect("settled track delay");
         let origin = playing.media_origin().expect("content zero");

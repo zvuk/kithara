@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use kithara_platform::time::Duration;
+use kithara_platform::{CancelToken, time::Duration};
 
 use crate::{
     OpenedReader, StreamResult, VariantPromotion, VariantReaderPlan, VariantReaderTake,
@@ -21,13 +21,17 @@ pub trait VariantControl: Send + Sync + 'static {
     }
 
     /// Open byte zero of one variant without changing playback, its seek
-    /// projection or ABR intent. The reader owns its cancellation lifetime;
+    /// projection or ABR intent. The reader derives its lifetime from the caller;
     /// reads and seeks use the source's scheduler and shared asset store.
     /// `None` retains metadata-unavailable, rather than declaration-absent.
     ///
     /// # Errors
     /// Returns source acquisition errors and track cancellation.
-    fn open_inactive_reader(&self, _variant: usize) -> StreamResult<Option<OpenedReader>> {
+    fn open_inactive_reader(
+        &self,
+        _variant: usize,
+        _cancel: CancelToken,
+    ) -> StreamResult<Option<OpenedReader>> {
         Ok(None)
     }
 

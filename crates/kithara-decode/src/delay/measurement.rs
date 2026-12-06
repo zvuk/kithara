@@ -6,6 +6,7 @@ use super::DelayReason;
 pub(super) struct DelayHead {
     pub(super) samples: Vec<f32>,
     pub(super) sample_rate: NonZeroU32,
+    pub(super) removed_frames: u64,
 }
 
 /// Compare two raw heads. The anchor's known delay restores the common content clock.
@@ -21,6 +22,12 @@ pub(super) fn measure(
     if playing.sample_rate != anchor.sample_rate {
         return Err(DelayReason::DifferentRates);
     }
+    let anchor_delay = anchor_delay
+        .checked_sub(anchor.removed_frames)
+        .ok_or(DelayReason::OutsideBound)?;
+    let bound = bound
+        .checked_sub(playing.removed_frames)
+        .ok_or(DelayReason::OutsideBound)?;
     let onset = |samples: &[f32]| samples.iter().position(|sample| sample.abs() > 0.001);
     let playing_onset = onset(&playing.samples).ok_or(DelayReason::SilentHead)?;
     let anchor_onset = onset(&anchor.samples).ok_or(DelayReason::SilentHead)?;
@@ -31,6 +38,31 @@ pub(super) fn measure(
         .samples
         .get(anchor_onset..anchor_onset + 4_096)
         .ok_or(DelayReason::ShortHead)?;
+    let lag = refine(&playing.samples, reference, anchor_at, coarse)?;
+    let delay = i128::from(anchor_delay) + i128::from(lag);
+    let delay = u64::try_from(delay).map_err(|_| DelayReason::OutsideBound)?;
+    tracing::debug!(
+        relative_delay = delay,
+        bound,
+        playing_removed = playing.removed_frames,
+        anchor_removed = anchor.removed_frames,
+        anchor_delay,
+        "encoder delay head comparison"
+    );
+    if delay > bound {
+        return Err(DelayReason::OutsideBound);
+    }
+    delay
+        .checked_add(playing.removed_frames)
+        .ok_or(DelayReason::OutsideBound)
+}
+
+fn refine(
+    playing: &[f32],
+    reference: &[f32],
+    anchor_at: i64,
+    coarse: i64,
+) -> Result<i64, DelayReason> {
     let reference_energy: f64 = reference
         .iter()
         .map(|sample| f64::from(*sample).powi(2))
@@ -43,7 +75,7 @@ pub(super) fn measure(
         else {
             continue;
         };
-        let Some(window) = playing.samples.get(start..start + reference.len()) else {
+        let Some(window) = playing.get(start..start + reference.len()) else {
             continue;
         };
         let (dot, energy) =
@@ -68,10 +100,5 @@ pub(super) fn measure(
     if correlation < 0.5 {
         return Err(DelayReason::Uncorrelated);
     }
-    let delay = i128::from(anchor_delay) + i128::from(lag);
-    let delay = u64::try_from(delay).map_err(|_| DelayReason::OutsideBound)?;
-    if delay > bound {
-        return Err(DelayReason::OutsideBound);
-    }
-    Ok(delay)
+    Ok(lag)
 }

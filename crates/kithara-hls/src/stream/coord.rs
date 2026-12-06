@@ -458,8 +458,12 @@ where
         )
     }
 
-    fn open_inactive_reader(&self, variant: usize) -> StreamResult<Option<OpenedReader>> {
-        self.open_delay_reader(variant)
+    fn open_inactive_reader(
+        &self,
+        variant: usize,
+        cancel: CancelToken,
+    ) -> StreamResult<Option<OpenedReader>> {
+        self.open_delay_reader(variant, cancel)
     }
 
     fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader {
@@ -575,8 +579,7 @@ pub(super) mod tests {
     type TestHlsVariant = HlsVariant<crate::test_pools::TestPools>;
     type TestPlanCtx = PlanCtx<crate::test_pools::TestPools>;
 
-    pub(in crate::stream) fn switch_coord()
-    -> (Arc<TestHlsCoord>, EventBus, TestPlanCtx, Arc<AbrState>) {
+    pub(crate) fn switch_coord() -> (Arc<TestHlsCoord>, EventBus, TestPlanCtx, Arc<AbrState>) {
         switch_coord_with_reason(AbrReason::ManualOverride)
     }
 

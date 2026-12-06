@@ -1,13 +1,18 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
 
+use kithara_platform::sync::Mutex;
 use kithara_stream::AudioCodec;
 
-/// Decoded profile and backend delay, before any output resampling.
+use crate::{DecodeResult, Decoder};
+
+/// Decoded profile, backend delay and stripped prefix in the native PCM clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DelayProfile {
     pub codec: AudioCodec,
     pub sample_rate: NonZeroU32,
     pub decoder_frames: u64,
+    pub removed_frames: u64,
 }
 
 impl DelayProfile {
@@ -37,6 +42,7 @@ impl DelayProfile {
 
 /// Why a comparison could not establish an encoder delay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DelayReason {
     NoAnchor,
     SilentHead,
@@ -53,6 +59,7 @@ pub enum DelayReason {
 
 /// Evidence that prevented completing candidate discovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiscoveryFailure {
     MetadataUnavailable,
     ReaderUnavailable,
@@ -62,6 +69,7 @@ pub enum DiscoveryFailure {
 
 /// Evidence that fixed a variant's content zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DelayLevel {
     Declared,
     Lossless,
@@ -71,6 +79,7 @@ pub enum DelayLevel {
 
 /// One settled encoder delay in its original reference clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EncoderDelay {
     pub frames: u64,
     pub sample_rate: NonZeroU32,
@@ -78,19 +87,85 @@ pub struct EncoderDelay {
 }
 
 /// Write-once variant resolutions owned by one track.
-#[derive(Debug, Default)]
+#[derive(Default, derive_more::Debug)]
+#[non_exhaustive]
 pub struct EncoderDelays {
-    variants: BTreeMap<usize, EncoderDelay>,
+    #[debug(skip)]
+    variants: Mutex<BTreeMap<usize, Resolution>>,
+}
+
+enum Resolution {
+    PendingProfile(DelayReason),
+    Settled(EncoderDelay),
 }
 
 impl EncoderDelays {
     #[must_use]
     pub fn get(&self, variant: usize) -> Option<EncoderDelay> {
-        self.variants.get(&variant).copied()
+        self.variants
+            .lock()
+            .get(&variant)
+            .and_then(|state| match state {
+                Resolution::Settled(delay) => Some(*delay),
+                Resolution::PendingProfile(_) => None,
+            })
     }
 
     /// Retain the first audible decision, including incomplete discovery.
-    pub(super) fn settle(&mut self, variant: usize, delay: EncoderDelay) -> EncoderDelay {
-        *self.variants.entry(variant).or_insert(delay)
+    pub(super) fn settle(&self, variant: usize, delay: EncoderDelay) -> EncoderDelay {
+        match self
+            .variants
+            .lock()
+            .entry(variant)
+            .or_insert(Resolution::Settled(delay))
+        {
+            Resolution::Settled(saved) => *saved,
+            state @ Resolution::PendingProfile(_) => {
+                *state = Resolution::Settled(delay);
+                delay
+            }
+        }
+    }
+    pub(super) fn pending_profile(&self, variant: usize) -> Option<DelayReason> {
+        self.variants
+            .lock()
+            .get(&variant)
+            .and_then(|state| match state {
+                Resolution::PendingProfile(reason) => Some(*reason),
+                Resolution::Settled(_) => None,
+            })
+    }
+
+    pub(super) fn defer_profile(
+        &self,
+        variant: usize,
+        reason: DelayReason,
+    ) -> Option<EncoderDelay> {
+        let mut variants = self.variants.lock();
+        match variants
+            .entry(variant)
+            .or_insert(Resolution::PendingProfile(reason))
+        {
+            Resolution::Settled(delay) => Some(*delay),
+            Resolution::PendingProfile(_) => None,
+        }
+    }
+
+    /// Settle a pending profile after native PCM preparation, returning whether it was applied.
+    ///
+    /// # Errors
+    /// Returns presentation errors without replacing a pending decode failure.
+    pub fn settle_prepared(&self, decoder: &mut dyn Decoder, variant: usize) -> DecodeResult<bool> {
+        let Some(reason) = self.pending_profile(variant) else {
+            return Ok(false);
+        };
+        let Some(mut delay) = decoder.prepared_encoder_delay() else {
+            return Ok(false);
+        };
+        if !matches!(delay.level, DelayLevel::Declared | DelayLevel::Lossless) {
+            delay.level = DelayLevel::Profile { reason };
+        }
+        decoder.set_encoder_delay(self.settle(variant, delay))?;
+        Ok(true)
     }
 }

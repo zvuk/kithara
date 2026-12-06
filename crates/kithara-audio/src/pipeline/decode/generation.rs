@@ -7,9 +7,9 @@ use std::{
 
 use kithara_decode::{
     DecodeError, DecodeResult, Decoder, DecoderChunkOutcome, GaplessMode, GaplessProfile,
-    PcmOrigin, PrepareWait,
+    PcmOrigin, PrepareWait, delay::EncoderDelays,
 };
-use kithara_platform::time::Duration;
+use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
 use kithara_stream::{ConstructionGate, MediaInfo};
 #[cfg(test)]
@@ -55,9 +55,11 @@ pub(crate) enum StageOutput {
 }
 
 #[derive(fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
+#[fieldwork(opt_in, get, with)]
 pub(crate) struct DecoderGeneration {
     decoder: Box<dyn Decoder>,
+    #[field(with, vis = "pub(crate)")]
+    encoder_delays: Option<Arc<EncoderDelays>>,
     construction_gate: Option<ConstructionGate>,
     #[field(get, vis = "pub(crate)", copy)]
     gapless_profile: GaplessProfile,
@@ -163,6 +165,7 @@ impl DecoderGeneration {
         );
         Self {
             decoder,
+            encoder_delays: None,
             media_info,
             base_offset,
             construction_gate,
@@ -655,6 +658,32 @@ mod tests {
         let output = generation.next().expect("output after priming trim");
         assert_eq!(output.meta.frame_offset, 1_024);
         assert_eq!(output.frames(), 1_024);
+    }
+
+    #[kithara::test]
+    fn encoder_delay_partial_leading_trim_survives_preparation_without_admitted_pcm() {
+        let pools = pools();
+        let spec = spec(1, 44_100);
+        let mut generation = priming_generation(spec, GaplessMode::CodecPriming);
+        for start in [0, 512] {
+            generation
+                .prepare_deferred(true, GaplessMode::CodecPriming)
+                .expect("prepare");
+            generation
+                .push(chunk(&pools, &vec![0.25; 512], spec, start, 512, 512))
+                .expect("trim prefix");
+            assert!(generation.next().is_none());
+            assert!(generation.native_pcm_basis.is_none());
+        }
+        generation
+            .prepare_deferred(true, GaplessMode::CodecPriming)
+            .expect("prepare content");
+        generation
+            .push(chunk(&pools, &[0.25; 2], spec, 1_024, 2, 2))
+            .expect("content");
+        let first = generation.next().expect("leading trim finishes once");
+        assert_eq!(first.meta.frame_offset, 1_024);
+        assert_eq!(first.frames(), 2);
     }
 
     #[kithara::test]

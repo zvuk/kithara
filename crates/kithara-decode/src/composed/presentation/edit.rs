@@ -1,7 +1,7 @@
 use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
 
-use crate::{codec::FrameCodec, composed::ComposedDecoder, delay::DelayLevel, demuxer::Demuxer};
+use crate::{codec::FrameCodec, composed::ComposedDecoder, demuxer::Demuxer};
 
 impl<D, C, S> ComposedDecoder<D, C, S>
 where
@@ -9,13 +9,13 @@ where
     C: FrameCodec,
     S: HasPool<f32>,
 {
-    pub(in crate::composed) fn synthetic_edit(
+    pub(in crate::composed) fn resolved_edit(
         &self,
     ) -> Option<(crate::mp4::TrackEdit, crate::mp4::Mp4MediaTiming)> {
-        let delay = self.encoder_delay?;
-        if matches!(delay.level, DelayLevel::Declared) {
+        if self.encoder_delay.is_none() && self.demuxer.track_info().gapless.is_none() {
             return None;
         }
+        let delay = self.resolved_delay()?;
         Some((
             crate::mp4::TrackEdit::Offset {
                 media_time: delay.frames,
@@ -29,7 +29,7 @@ where
     }
 
     pub(in crate::composed) fn edit_projection(&self) -> Option<(Duration, Duration)> {
-        if let Some((edit, media)) = self.synthetic_edit() {
+        if let Some((edit, media)) = self.resolved_edit() {
             let native = self.demuxer.media_origin()?;
             let previous = match self
                 .demuxer
@@ -67,6 +67,9 @@ where
 
     pub(in crate::composed) fn source_media_origin(&self) -> Option<Duration> {
         let native = self.demuxer.media_origin()?;
+        if let Some((edit, media)) = self.resolved_edit() {
+            return edit.media_origin(media);
+        }
         let (previous, resolved) = self.edit_projection()?;
         native
             .checked_add(resolved)?

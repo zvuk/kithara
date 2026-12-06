@@ -213,6 +213,14 @@ impl FrameCodec for AndroidCodec {
         }
     }
 
+    fn decoder_algo_delay(&self, codec: AudioCodec) -> u64 {
+        if codec == AudioCodec::Mp3 {
+            consts::MP3_REMOVED_HEAD_FRAMES
+        } else {
+            0
+        }
+    }
+
     fn decoded_codec(&self) -> Option<AudioCodec> {
         Some(crate::codec::decoded_profile(
             self.input_codec,

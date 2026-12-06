@@ -4910,6 +4910,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "axum",
  "bon",
  "bytes",
  "clap",
@@ -4948,6 +4949,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-log",
+ "tracing-oslog",
  "tracing-subscriber",
  "tracing-wasm",
  "url",
@@ -6719,13 +6721,17 @@ version = "0.0.1-alpha5"
 dependencies = [
  "aes 0.9.3",
  "bytes",
+ "keyring-core",
  "kithara",
  "kithara-app",
+ "kithara-app-library",
+ "kithara-app-zvuk",
  "kithara-integration-tests",
  "kithara-test-dylib",
  "kithara-test-utils",
  "reqwest",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -12264,6 +12270,18 @@ dependencies = [
  "log",
  "once_cell",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-oslog"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d76902d2a8d5f9f55a81155c08971734071968c90f2d9bfe645fe700579b2950"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "tracing-core",
+ "tracing-subscriber",
 ]
 
 [[package]]

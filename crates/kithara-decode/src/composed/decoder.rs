@@ -546,7 +546,9 @@ where
                     end.checked_add(previous)?.checked_sub(resolved)?,
                 ))
             }
-            raw @ crate::DecoderDuration::RawLength(_) => Some(raw),
+            crate::DecoderDuration::RawLength(length) => Some(crate::DecoderDuration::RawLength(
+                length.checked_sub(self.codec.media_time_rebase()?)?,
+            )),
         }
     }
 
@@ -554,10 +556,8 @@ where
         to self {
             #[call(source_media_origin)]
             fn media_origin(&self) -> Option<Duration>;
-            #[expr(Some($))]
             #[call(resolved_delay)]
             fn encoder_delay(&self) -> Option<EncoderDelay>;
-            #[expr(Some($))]
             #[call(codec_delay_profile)]
             fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
         }
@@ -567,53 +567,41 @@ where
         }
     }
 
-    fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
-        {
-            self.encoder_delay = Some(delay);
-            let origin = self.source_media_origin();
-            if let Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(chunk))) = &mut self.prefill {
-                chunk.meta.media_origin = origin;
-            }
-        }
-        Ok(())
+    fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {
+        matches!(
+            self.prefill,
+            Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(_)))
+        )
+        .then(|| self.resolved_delay())
+        .flatten()
     }
 
-    fn prepare_encoder_delay(&mut self) -> DecodeResult<()> {
-        loop {
-            self.prepare_next_chunk();
-            if !matches!(
-                self.prefill,
-                Prefill::Buffered(Ok(DecoderChunkOutcome::Pending(PendingReason::Retry)))
-            ) {
-                break;
-            }
-        }
-        if matches!(
-            self.prefill,
-            Prefill::Buffered(Ok(DecoderChunkOutcome::Pending(_)))
-        ) {
-            return Err(DecodeError::Interrupted);
-        }
-        if matches!(self.prefill, Prefill::Buffered(Err(_))) {
-            let Prefill::Buffered(result) = std::mem::replace(&mut self.prefill, Prefill::Needed)
-            else {
-                unreachable!()
-            };
-            result?;
-        }
-        if matches!(self.output, Some(Err(_))) {
-            let Some(result) = self.output.take() else {
-                unreachable!()
-            };
-            result?;
+    fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
+        self.encoder_delay = Some(delay);
+        let origin = self.source_media_origin();
+        if let Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(chunk))) = &mut self.prefill {
+            chunk.meta.media_origin = origin;
         }
         Ok(())
     }
 
     fn track_info(&self) -> crate::DecoderTrackInfo {
         let mut info = self.codec.track_info();
-        if let Some((edit, media)) = self.synthetic_edit() {
-            info.gapless = edit.gapless(media, self.spec.sample_rate.get(), None);
+        if let Some((edit, media)) = self.resolved_edit() {
+            let trailing = info.gapless.map_or(0, |gapless| gapless.trailing_frames);
+            info.gapless = edit
+                .gapless(media, self.spec.sample_rate.get(), None)
+                .and_then(|mut gapless| {
+                    let removed = self.spec.frame_at(self.codec.media_time_rebase()?).ok()?;
+                    gapless.leading_frames = gapless.leading_frames.checked_sub(removed)?;
+                    if matches!(
+                        self.resolved_delay()?.level,
+                        crate::delay::DelayLevel::Declared
+                    ) {
+                        gapless.trailing_frames = trailing;
+                    }
+                    Some(gapless)
+                });
         }
         info
     }
