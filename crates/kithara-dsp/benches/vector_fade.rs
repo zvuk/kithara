@@ -259,6 +259,9 @@ fn envelope(c: &mut Criterion) {
     let mut group = c.benchmark_group("attack_release");
     group.sample_size(20);
     for frames in [128, 256, 257, 600] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         let envelope = kithara_dsp::envelope::AttackRelease::new(0.999_583_4);
         let targets: Vec<f32> = [1.0, 0.25, 0.8, 0.99]
             .into_iter()
@@ -300,6 +303,9 @@ fn envelope(c: &mut Criterion) {
 fn routed_vector_fade(c: &mut Criterion) {
     let mut group = c.benchmark_group("routes/vector_fade");
     for size in [128_usize, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(size).expect("size fits u64"),
+        ));
         let samples = tone(size);
         let gains = vec![0.7_f32; size];
         for (name, kernel) in kithara_dsp::routes::scale_in_place::routes() {

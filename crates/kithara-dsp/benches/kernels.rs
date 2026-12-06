@@ -221,6 +221,9 @@ fn routed_svf(c: &mut Criterion) {
     group.sample_size(20);
     let rate = NonZeroU32::new(48_000).expect("rate");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames * 2).expect("stereo frame count fits u64"),
+        ));
         let samples: Vec<_> = tone(frames)
             .into_iter()
             .map(|sample| 0.25 * sample)
@@ -278,6 +281,9 @@ fn routed_svf(c: &mut Criterion) {
             }
         }
         let mut gains = vec![0.0_f64; frames];
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         for (name, kernel) in kithara_dsp::routes::svf_gains::routes() {
             group.bench_function(
                 BenchmarkId::new("case", canonical_id(format!("gains/{name}_{frames}"))),
@@ -401,6 +407,9 @@ fn kernels(c: &mut Criterion) {
 fn routed_window(c: &mut Criterion) {
     let mut group = c.benchmark_group("routes/window");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         let noisy = vec![f32::from_bits(1); frames];
         for (name, kernel) in kithara_dsp::routes::sanitize::routes() {
             group.bench_with_input(
@@ -495,6 +504,7 @@ fn curve(c: &mut Criterion) {
     ] {
         let mut group = c.benchmark_group(format!("curve_{name}"));
         for frames in [128_u32, 512] {
+            group.throughput(Throughput::Elements(u64::from(frames)));
             let positions: Vec<_> = (0..frames)
                 .map(|frame| f64::from(frame) / f64::from(frames - 1))
                 .collect();
@@ -620,10 +630,11 @@ fn scalar_curve(shape: &str, values: &mut [f64], [left, right]: [f64; 2]) {
 fn ratio_ramp(c: &mut Criterion) {
     let mut group = c.benchmark_group("ratio_ramp");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         let mut output = vec![0.0; frames];
-        let native: kithara_dsp::routes::ratio_ramp::Kernel = kithara_dsp::ratio_ramp;
-        for (name, kernel) in kithara_dsp::routes::ratio_ramp::routes().chain([("native", native)])
-        {
+        for (name, kernel) in kithara_dsp::routes::ratio_ramp::routes() {
             group.bench_function(
                 BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
                 |b| {
@@ -644,6 +655,9 @@ fn ratio_ramp(c: &mut Criterion) {
 fn narrow_f64(c: &mut Criterion) {
     let mut group = c.benchmark_group("narrow_f64");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         let input: Vec<_> = tone(frames).into_iter().map(f64::from).collect();
         let mut output = vec![0.0; frames];
         for native in [true, false] {
@@ -693,6 +707,9 @@ fn narrow_f64(c: &mut Criterion) {
 fn multiply_squared(c: &mut Criterion) {
     let mut group = c.benchmark_group("multiply_squared_in_place");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         let input = tone(frames);
         let square = vec![0.7; frames];
         let gains = vec![0.3; frames];
@@ -755,6 +772,9 @@ fn multiply_squared(c: &mut Criterion) {
 fn routed_ramp(c: &mut Criterion) {
     let mut group = c.benchmark_group("ramp");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         let mut output = vec![0.0; frames];
         for (name, kernel) in kithara_dsp::routes::ramp::routes() {
             group.bench_function(
@@ -777,6 +797,9 @@ fn routed_ramp(c: &mut Criterion) {
 fn routed_div(c: &mut Criterion) {
     let mut group = c.benchmark_group("div");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         let input = tone(frames);
         for (name, kernel) in kithara_dsp::routes::div::routes() {
             group.bench_function(
@@ -797,6 +820,9 @@ fn routed_div(c: &mut Criterion) {
 fn routed_mul_add(c: &mut Criterion) {
     let mut group = c.benchmark_group("mul_add");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames).expect("frame count fits u64"),
+        ));
         let input = tone(frames);
         let acc = vec![0.25; frames];
         for (name, kernel) in kithara_dsp::routes::mul_add::routes() {
@@ -929,6 +955,9 @@ fn prediction(c: &mut Criterion) {
     let mut group = c.benchmark_group("prediction_difference");
     group.sample_size(20);
     for size in [1, 3, 17, 64, 513, 1024] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(size).expect("size fits u64"),
+        ));
         let re = tone(size);
         let im: Vec<f32> = re.iter().rev().copied().collect();
         let mut history: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0; size + 1]);
