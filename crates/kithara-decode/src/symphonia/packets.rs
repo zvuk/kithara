@@ -1,15 +1,3 @@
-//! Bounded owner-local packet preparation for Symphonia container readers.
-//!
-//! `Packets` coordinates at most `NATIVE_PARSER_MAX_PREPARED_PACKETS` (4) credits across the
-//! active packet, queued ready backlog, and in-flight worker reads, halting read-ahead once
-//! retained encoded bytes reach `NATIVE_PARSER_ENCODED_BYTE_TARGET` (`64 KiB`). Each ready
-//! packet is published immediately, and at most one valid oversized packet may cross the byte
-//! target in order before read-ahead pauses until capacity returns.
-//!
-//! Operation state (`Idle` / `Reading` / `Stopping` / `Seeking` / `Retiring` / `Retired`) is
-//! generation-tagged and owned by `Packets`; `ReaderControl::notify()` publishes byte
-//! availability only, while `notify_progress()` wakes async preparation on actual completion.
-
 use std::{
     collections::VecDeque,
     io,
