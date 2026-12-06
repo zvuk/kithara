@@ -77,35 +77,6 @@ fn start_player(path_or_url: &str) -> Result<Arc<AudioPlayer>, FfiError> {
 }
 ```
 
-### Radio endurance
-
-`live_radio_endurance` runs the client sequence `prepare metadata -> insert -> ready -> seek(0) -> play -> pause -> resume -> remove current -> insert next`.
-Its cases cover MPEG-TS/AAC, ADTS/AAC, fMP4/AAC and continuous HTTP MP3. The
-default is six seconds per case, using local encoded live fixtures. The fixture
-advances the playlist through a 70-second pause while the short case waits only
-one second. Output windows, media time and the paused rate are checked; separate
-stereo channels identify the two fixture stations after switching.
-
-Nextest bounds each short CI case to 26 seconds including setup and teardown.
-Nondefault durations (6 through 1800 seconds) require the explicit manual
-`radio-soak` profile, which bounds each case to 1890 seconds.
-Long fixtures use 0.96-second segments to keep playlist generation bounded;
-the short cases retain 0.25-second segments and the same accelerated expiry.
-Run all formats for 30 minutes:
-
-```sh
-KITHARA_RADIO_TEST_SECONDS=1800 \
-KITHARA_RADIO_EVIDENCE_DIR=/absolute/path/radio-evidence \
-just test run -p kithara -p kithara-ffi --lib --features apple \
-  --profile radio-soak --retries=0 -E 'test(live_radio_endurance)'
-```
-
-Select formats with a case filter such as `test(live_radio_endurance_mpeg_ts)`.
-For real stations, also supply `KITHARA_RADIO_URL` and
-`KITHARA_RADIO_NEXT_URL`, and select the corresponding format case. External
-stations require the manual profile. Each case writes its own TSV heartbeat
-every 30 seconds; phase changes and completion are recorded immediately.
-
 ## Integration
 
 - Exposes a stable, language-agnostic surface over `kithara-play` so platform shims (`kithara/apple`, `kithara/android`, and the browser demo) can talk to the engine without depending on internal Rust types.
