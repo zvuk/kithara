@@ -8,15 +8,15 @@ use kithara_render::{LaneCommand, LaneFrame, LaneProtocol, LaneTarget};
 use kithara_signal::SessionEpoch;
 use kithara_sync::SpeedCurve;
 
-use super::core::PlayerImpl;
+use super::super::core::PlayerImpl;
 use crate::{Outbox, PlayError, TrackSettingsChange};
 
-pub(super) enum SpeedAdmission {
+pub(in crate::player::track) enum SpeedAdmission {
     Preparing(SpeedCandidate),
     Awaiting(Seq),
 }
 
-pub(super) struct SpeedCandidate {
+pub(in crate::player::track) struct SpeedCandidate {
     seq: Seq,
     at: LaneFrame,
     epoch: Option<SessionEpoch>,
@@ -26,7 +26,7 @@ pub(super) struct SpeedCandidate {
 }
 
 impl PlayerImpl {
-    pub(super) fn propose_speed(
+    pub(in crate::player::track) fn propose_speed(
         &mut self,
         speed: SpeedCurve,
         target: f32,
@@ -62,7 +62,7 @@ impl PlayerImpl {
         Ok(seq)
     }
 
-    pub(super) fn publish_speed(&mut self, out: &Outbox<'_>) {
+    pub(in crate::player::track) fn publish_speed(&mut self, out: &Outbox<'_>) {
         let Some(admission) = self.lane_commands.admission.take() else {
             return;
         };
@@ -106,7 +106,7 @@ impl PlayerImpl {
         }
     }
 
-    pub(super) fn cancel_speed(&mut self) {
+    pub(in crate::player::track) fn cancel_speed(&mut self) {
         match self.lane_commands.admission.take() {
             Some(SpeedAdmission::Preparing(candidate)) => {
                 drop(candidate);
@@ -122,7 +122,7 @@ impl PlayerImpl {
         }
     }
 
-    pub(super) fn finish_speed(&mut self, seq: Seq) {
+    pub(in crate::player::track) fn finish_speed(&mut self, seq: Seq) {
         if self
             .lane_commands
             .admission
@@ -136,7 +136,7 @@ impl PlayerImpl {
         }
     }
 
-    pub(super) fn speed_unanswered(&self) -> bool {
+    pub(in crate::player::track) fn speed_unanswered(&self) -> bool {
         matches!(
             self.lane_commands.admission,
             Some(SpeedAdmission::Awaiting(_))

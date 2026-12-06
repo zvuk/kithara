@@ -8,7 +8,7 @@ use kithara_signal::SessionFrame;
 use kithara_sync::SpeedCurve;
 use tracing::warn;
 
-use super::{
+use super::super::{
     super::{
         outbox::{Outbox, Settled, rejection},
         settings::{TrackSettings, TrackSettingsChange, TrackSettingsExec},
@@ -20,7 +20,7 @@ use super::{
 use crate::PlayError;
 
 impl PlayerImpl {
-    pub(super) fn send_lane(
+    pub(in crate::player::track) fn send_lane(
         &mut self,
         command: LaneCommand,
         when: When<LaneFrame>,
@@ -28,7 +28,7 @@ impl PlayerImpl {
         self.send_lane_batch(vec![command], when)
     }
 
-    pub(super) fn send_lane_batch(
+    pub(in crate::player::track) fn send_lane_batch(
         &mut self,
         commands: Vec<LaneCommand>,
         when: When<LaneFrame>,
@@ -42,7 +42,7 @@ impl PlayerImpl {
         )
     }
 
-    pub(super) fn send_speed_programme(
+    pub(in crate::player::track) fn send_speed_programme(
         &mut self,
         commands: Vec<LaneCommand>,
         when: When<LaneFrame>,
@@ -67,7 +67,7 @@ impl PlayerImpl {
         Ok(seq)
     }
 
-    pub(super) fn record_lane_batch(
+    pub(in crate::player::track) fn record_lane_batch(
         &mut self,
         seq: Seq,
         Batch { basis, commands }: Batch<LaneProtocol>,
@@ -121,7 +121,7 @@ impl PlayerImpl {
         );
     }
 
-    pub(super) fn set_speed(
+    pub(in crate::player::track) fn set_speed(
         &mut self,
         mut speed: SpeedCurve,
         at: When<SessionFrame>,
@@ -190,7 +190,7 @@ impl PlayerImpl {
         self.accept_ready(seq, data);
     }
 
-    pub(super) fn settle_lane(&mut self) {
+    pub(in crate::player::track) fn settle_lane(&mut self) {
         let accepting = self.lane.sender().is_some();
         while let Some(receipt) = self.lane.receipt() {
             if accepting {
@@ -239,17 +239,13 @@ impl PlayerImpl {
         });
         self.reserved_ready();
     }
-    pub(super) fn configuring(
+    pub(in crate::player::track) fn configuring(
         &self,
         change: TrackSettingsChange,
         at: When<SessionFrame>,
         out: &Outbox<'_>,
     ) -> Result<(Configuring, Option<usize>), PlayError> {
-        if self.adoptions.cancelling()
-            || (matches!(change, TrackSettingsChange::Speed(_))
-                && (self.speed_unanswered()
-                    || (at != When::Next && self.lane_commands.admission.is_some())))
-        {
+        if self.configuration_blocked(change, at) {
             return Err(PlayError::NotReady);
         }
         if self.lane.sender().is_none() {
@@ -274,6 +270,13 @@ impl PlayerImpl {
             return Err(PlayError::Full("lane"));
         }
         Ok((Configuring::Send(when, change), Some(0)))
+    }
+
+    fn configuration_blocked(&self, change: TrackSettingsChange, at: When<SessionFrame>) -> bool {
+        self.adoptions.cancelling()
+            || (matches!(change, TrackSettingsChange::Speed(_))
+                && (self.speed_unanswered()
+                    || (at != When::Next && self.lane_commands.admission.is_some())))
     }
 
     fn unchanged(&self, change: TrackSettingsChange, when: When<LaneFrame>) -> bool {
@@ -330,7 +333,7 @@ impl PlayerImpl {
                 })
     }
 
-    pub(super) fn speed_admission(
+    pub(in crate::player::track) fn speed_admission(
         &self,
         at: When<SessionFrame>,
         out: &Outbox<'_>,
@@ -361,7 +364,7 @@ impl PlayerImpl {
         Ok(Some(0))
     }
 
-    pub(super) fn configure(
+    pub(in crate::player::track) fn configure(
         &mut self,
         change: TrackSettingsChange,
         at: When<SessionFrame>,
@@ -384,14 +387,14 @@ impl PlayerImpl {
         }
     }
 
-    pub(super) fn preparation_closed(&self) -> bool {
+    pub(in crate::player::track) fn preparation_closed(&self) -> bool {
         matches!(
             self.status,
             TrackStatus::Failed { .. } | TrackStatus::Released
         ) || self.preparation_failure().is_some()
     }
 
-    pub(super) fn preparation_failure(&self) -> Option<TrackFailureKind> {
+    pub(in crate::player::track) fn preparation_failure(&self) -> Option<TrackFailureKind> {
         if let TrackStatus::Failed {
             fault: PlaybackFault::Source(failure),
             ..

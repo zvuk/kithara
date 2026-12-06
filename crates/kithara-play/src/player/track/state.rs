@@ -385,7 +385,7 @@ pub(super) struct ProjectedEnd {
 /// Live operations ordered for the selected segment, with one-shot feedback.
 #[derive(Default)]
 pub(super) struct LaneCommands {
-    pub(super) admission: Option<super::publication::SpeedAdmission>,
+    pub(super) admission: Option<super::transport::SpeedAdmission>,
     commands: Vec<LaneOperation>,
     pub(super) receipts: VecDeque<Settled<LaneFrame>>,
     projected_end: RefCell<Option<ProjectedEnd>>,

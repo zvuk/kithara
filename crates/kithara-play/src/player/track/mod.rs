@@ -4,7 +4,6 @@ mod deck;
 mod geometry;
 mod load;
 mod player;
-mod publication;
 mod seat;
 mod segment;
 mod settle;
