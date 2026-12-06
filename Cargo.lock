@@ -5567,7 +5567,7 @@ name = "kithara-devtools-ratchet"
 version = "0.0.1-alpha5"
 dependencies = [
  "anyhow",
- "cargo_metadata",
+ "cargo_metadata 0.23.1",
  "delegate",
  "derive_more",
  "fieldwork",

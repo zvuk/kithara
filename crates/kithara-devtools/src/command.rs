@@ -98,7 +98,7 @@ pub fn run_with_plugins(
         CoreCommand::Audit(args) => audit::run(args, ctx, plugins),
         CoreCommand::Format(args) => format::run(args, ctx),
         CoreCommand::AstGrep(args) => ast_grep::run(args, ctx),
-        CoreCommand::AuditClippy(args) => audit_clippy::run(args, ctx, plugins.apple_cfg_targets()),
+        CoreCommand::AuditClippy(args) => audit_clippy::run(args, ctx),
         CoreCommand::Typos(args) => typos::run(args, ctx),
         CoreCommand::Check(args) => clippy::run_check(args, ctx),
         CoreCommand::Clippy(args) => clippy::run(args, ctx, plugins.apple_cfg_targets()),

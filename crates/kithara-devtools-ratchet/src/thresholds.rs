@@ -79,9 +79,9 @@ impl Thresholds {
 }
 
 /// Project a plugin onto a family's typed configuration without type erasure.
-pub struct PluginCheck<'a> {
-    pub check: &'a dyn Check,
-    pub thresholds: &'a Thresholds,
+struct PluginCheck<'a> {
+    check: &'a dyn Check,
+    thresholds: &'a Thresholds,
 }
 
 impl<C: CheckConfig> Check<C> for PluginCheck<'_> {

@@ -7,7 +7,7 @@ use syn::{
 };
 
 use super::index::{LiteralSite, SourceScope, WorkspaceStructIndex};
-use crate::{checks::declaration_index::DeclarationKey, imports::use_tree};
+use crate::{declaration_index::DeclarationKey, imports::use_tree};
 
 pub(super) struct LiteralVisitor<'a> {
     scope: SourceScope<'a>,

@@ -41,10 +41,6 @@ pub enum LintCommand {
     Idioms(IdiomsArgs),
 }
 
-pub(crate) fn run(args: &LintArgs, ctx: &Ctx) -> Result<()> {
-    run_with_plugins(args, ctx, &crate::PluginRegistry::default())
-}
-
 pub(crate) fn run_with_plugins(
     args: &LintArgs,
     ctx: &Ctx,
