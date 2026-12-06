@@ -17,18 +17,22 @@ flash = ["kithara/flash", "kithara-integration-tests/flash"]
 load = ["kithara-integration-tests/load"]
 no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 usdt = ["kithara/usdt", "kithara-integration-tests/usdt"]
-network = ["kithara-app/zvuk"]
+network = ["kithara-app/zvuk", "dep:kithara-app-zvuk", "kithara/ui"]
 network-manual = []
 
 [dependencies]
 kithara = { workspace = true, features = ["usdt", "backend-cpal", "download", "mock", "offline", "queue", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }
+kithara-app-library = { workspace = true }
+kithara-app-zvuk = { workspace = true, optional = true }
 kithara-integration-tests = { workspace = true, features = ["all", "link"] }
 kithara-test-utils = { workspace = true, features = ["usdt", "hang", "mock", "temp-dir"] }
 
 aes = { workspace = true }
 bytes = { workspace = true }
+keyring-core = { workspace = true }
 reqwest = { workspace = true, features = ["rustls", "stream"] }
 tracing = { workspace = true }
+url = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 kithara = { workspace = true, features = ["download", "apple", "client-wreq"] }
