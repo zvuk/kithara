@@ -89,7 +89,8 @@ impl<P: Protocol> Inbox<P> {
         }
     }
 
-    /// Drains and waits for arrivals or sender teardown, waking through `cx`.
+    /// Registers `cx` for arrivals or sender teardown and drains without judging.
+    /// Retained scheduled work, including unpublished proposals, keeps this ready.
     pub fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         self.wake.register(cx.waker());
         let closed = self.is_closed();

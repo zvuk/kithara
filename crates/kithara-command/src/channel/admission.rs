@@ -518,25 +518,40 @@ fn sender_basis_changes_at_publication_instead_of_the_ready_vote() {
 fn a_decision_notification_wakes_an_executor_with_no_new_batch() {
     let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
     let (mut sender, mut inbox) = pair(1, 0);
+    let (wake, wakes) = waker();
+    let mut cx = Context::from_waker(&wake);
+    assert_eq!(inbox.poll_drain(&mut cx), Poll::Pending);
     let seq = sender
         .propose(Frame(64), batch(7, &[]), votes.pop().expect("vote"))
         .expect("proposal");
-    let (wake, wakes) = waker();
-    let _ = inbox.poll_drain(&mut Context::from_waker(&wake));
+    assert_eq!(wakes.count(), 1);
+    assert_eq!(inbox.poll_drain(&mut cx), Poll::Ready(()));
     inbox.prepare_timed(Frame(0), |_| Ok(()));
-    assert!(
-        inbox
-            .poll_drain(&mut Context::from_waker(&wake))
-            .is_pending()
-    );
+    assert_eq!(owner.state(), PublicationState::Ready);
+    let timed = inbox
+        .next_timed()
+        .expect("prepared proposal stays scheduled");
+    assert_eq!(timed.at(), Frame(64));
+    assert_eq!(timed.commands(), &[7]);
+    assert!(!timed.published());
+    assert_eq!(inbox.poll_drain(&mut cx), Poll::Ready(()));
+    assert!(outcomes(&mut sender).is_empty());
+    assert_eq!(sender.available(), 0);
     let before = wakes.count();
     drop(owner);
+    assert_eq!(wakes.count(), before);
     sender.notify();
-    assert!(wakes.count() > before);
-    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(wakes.count(), before + 1);
+    assert_eq!(sender.available(), 0);
+    inbox.prepare_timed(Frame(0), |_| {
+        panic!("an aborted proposal is not validated again")
+    });
     assert_eq!(
         outcomes(&mut sender),
         [(seq, Outcome::Rejected(Rejection::Aborted))]
     );
     assert_eq!(sender.available(), 1);
+    assert!(outcomes(&mut sender).is_empty());
+    assert!(run_block(&mut inbox, 64, 1).is_empty());
+    assert_eq!(inbox.poll_drain(&mut cx), Poll::Pending);
 }
