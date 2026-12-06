@@ -41,7 +41,7 @@ where
 }
 
 pub(crate) fn cache_tag(fold: Option<NonZeroU32>) -> Option<String> {
-    fold.map(|fold| format!("wave:fold{fold}:v3"))
+    fold.map(|fold| format!("wave:fold{fold}:v4"))
 }
 
 pub(crate) fn push<S>(

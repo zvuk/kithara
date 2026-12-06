@@ -89,6 +89,10 @@ impl std::ops::Deref for Frame {
 }
 
 impl Frame {
+    pub(in crate::variant) fn complete_from_zero(&self) -> bool {
+        self.first_segment == 0 && self.tail.is_complete()
+    }
+
     pub(in crate::variant) fn header_is_addressable(&self) -> bool {
         self.byte_shift == 0 && self.served_from == self.first_segment
     }

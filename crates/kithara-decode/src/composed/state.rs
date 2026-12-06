@@ -39,6 +39,7 @@ pub(super) enum SeekTrim {
 /// dispatch path - no per-backend duplication.
 pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec, S> {
     pub(super) spec: AudioSpec,
+    pub(super) encoder_delay: Option<crate::delay::EncoderDelay>,
     pub(super) codec: C,
     pub(super) demuxer: D,
     pub(super) head_strip: HeadStrip,

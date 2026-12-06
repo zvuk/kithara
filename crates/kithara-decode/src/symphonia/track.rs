@@ -53,8 +53,13 @@ pub(super) fn build_track_info(
         .extra_data
         .as_ref()
         .map_or_else(Default::default, |d| d.to_vec());
-    let duration =
-        calculate_track_duration(track, codec, format).map(crate::DecoderDuration::RawLength);
+    let duration = calculate_track_duration(track, codec, format).map(|duration| {
+        if format == FORMAT_ID_OGG && codec == AudioCodec::Vorbis {
+            crate::DecoderDuration::MediaEnd(duration)
+        } else {
+            crate::DecoderDuration::RawLength(duration)
+        }
+    });
 
     Ok(TrackInfo {
         codec,
@@ -97,7 +102,7 @@ fn calculate_track_duration(
             .checked_add(u64::from(track.padding.unwrap_or(0)))?;
     } else if format == FORMAT_ID_ADTS {
         num_frames = num_frames.checked_add(u64::try_from(track.start_ts.get()).ok()?)?;
-    } else if format == FORMAT_ID_OGG {
+    } else if format == FORMAT_ID_OGG && codec != AudioCodec::Vorbis {
         let native_end = Timestamp::new(i64::try_from(num_frames).ok()?);
         num_frames = native_end
             .duration_from(track.start_ts)?

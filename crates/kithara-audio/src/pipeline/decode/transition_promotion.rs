@@ -2,7 +2,7 @@ use kithara_stream::VariantTransition;
 
 use super::transition::{
     IncomingDecode, OutgoingFrontier, PreparedPromotion, PromotionJoin, PromotionReadiness,
-    incoming_origin, promotion_readiness, shares_default_profile, trim_staged_head,
+    incoming_origin, promotion_readiness, shares_trim_profile, trim_staged_head,
 };
 use crate::pipeline::decode::{core::ActiveDecode, generation::DecoderGeneration};
 
@@ -11,7 +11,7 @@ impl ActiveDecode {
         &mut self,
         mut prepared: PreparedPromotion,
     ) -> DecoderGeneration {
-        if shares_default_profile(
+        if shares_trim_profile(
             self.active.gapless_profile(),
             prepared.generation.gapless_profile(),
         ) {

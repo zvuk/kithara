@@ -69,6 +69,8 @@ struct PcmOut {
 
 pub(crate) struct WebCodecsCodec<S> {
     spec: AudioSpec,
+    input_spec: AudioSpec,
+    input_codec: AudioCodec,
     config: CodecConfig,
     track_info: DecoderTrackInfo,
     declared_gapless: Option<DeclaredGapless>,
@@ -187,6 +189,8 @@ where
             cmd,
             out,
             spec,
+            input_spec: spec,
+            input_codec: track.codec,
             config,
             declared_gapless,
             generation: 0,
@@ -414,6 +418,14 @@ where
 
     fn needs_eof_drain(&self, _source_sample_rate: u32) -> bool {
         true
+    }
+
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        Some(crate::codec::decoded_profile(
+            self.input_codec,
+            self.input_spec,
+            self.spec,
+        ))
     }
 
     fn spec(&self) -> AudioSpec {

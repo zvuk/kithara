@@ -224,8 +224,8 @@ async fn selection_and_fold_preserve_the_requested_density() {
                 .to_owned(),
         ));
     }
-    assert_eq!(waves[0].2, "wave:fold1:v3");
-    assert_eq!(waves[1].2, "wave:fold10:v3");
+    assert_eq!(waves[0].2, "wave:fold1:v4");
+    assert_eq!(waves[1].2, "wave:fold10:v4");
     assert_eq!(waves[0].1, 64);
     assert_eq!(waves[1].0, waves[0].0.div_ceil(10));
     assert_eq!(waves[1].1, waves[0].1 * 10);

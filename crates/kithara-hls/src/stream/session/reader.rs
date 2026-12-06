@@ -26,6 +26,7 @@ where
     session: Arc<HlsSession<S>>,
     control: ReaderControl,
     construction_gate: Option<ConstructionGate>,
+    abort_on_drop: bool,
 }
 
 impl<S> HlsSessionReader<S>
@@ -42,6 +43,7 @@ where
             session: Arc::clone(&session),
             control: control.clone(),
             construction_gate: construction_gate.clone(),
+            abort_on_drop: false,
         };
         OpenedReader::new(
             reader,
@@ -50,6 +52,29 @@ where
             construction_gate,
             control,
             Some(Box::new(HlsReaderEventSink::for_session(emit, session))),
+        )
+    }
+
+    pub(in crate::stream) fn open_inactive(
+        session: Arc<HlsSession<S>>,
+        control: ReaderControl,
+    ) -> OpenedReader {
+        control.require_blocking();
+        let gate = ConstructionGate::default();
+        gate.arm();
+        let reader = Self {
+            session: Arc::clone(&session),
+            control: control.clone(),
+            construction_gate: Some(gate.clone()),
+            abort_on_drop: true,
+        };
+        OpenedReader::new(
+            reader,
+            session.len(),
+            Some(session as Arc<dyn ByteMap>),
+            Some(gate),
+            control,
+            None,
         )
     }
 
@@ -178,6 +203,18 @@ where
     }
 }
 
+impl<S> Drop for HlsSessionReader<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    fn drop(&mut self) {
+        if self.abort_on_drop {
+            self.session.abort();
+            self.session.arm_peer();
+        }
+    }
+}
+
 impl<S> Read for HlsSessionReader<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -200,7 +237,8 @@ where
             let read_len = usize::try_from(read_end.saturating_sub(byte))
                 .map_or(buf.len(), |len| len.min(buf.len()));
             let buf = &mut buf[..read_len];
-            let range = byte..read_end;
+            // Read may return a short prefix before the next unit's size is known.
+            let range = byte..byte.saturating_add(1);
             let wait_budget = if self
                 .construction_gate
                 .as_ref()

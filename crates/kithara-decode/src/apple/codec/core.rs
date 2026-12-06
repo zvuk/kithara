@@ -1,13 +1,15 @@
-use std::mem::size_of;
+use std::{mem::size_of, num::NonZeroU32};
 
 use kithara_apple::audio_toolbox::{
-    AUDIO_CONVERTER_DECOMPRESSION_MAGIC_COOKIE, AudioConverter, AudioConverterPrimeInfo,
+    AUDIO_CONVERTER_DECOMPRESSION_MAGIC_COOKIE, AUDIO_FORMAT_MPEG4_AAC_HE,
+    AUDIO_FORMAT_MPEG4_AAC_HE_V2, AudioConverter, AudioConverterPrimeInfo,
     AudioStreamPacketDescription, AudioToolboxError, SingleAudioBufferList, pod_from_prefix,
 };
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::{Duration, ThreadTime, WallInstant};
 use kithara_signal::AudioSpec;
 use kithara_stream::AudioCodec;
+use num_traits::ToPrimitive;
 
 #[cfg(test)]
 use super::super::flac;
@@ -74,6 +76,7 @@ pub(crate) struct AppleCodec {
     /// Source-domain sample rate from `TrackInfo`; `spec.sample_rate`
     /// is the actual output/device-domain rate.
     source_sample_rate: u32,
+    codec_sample_rate: NonZeroU32,
     source_frames_seen: u64,
     output_frames_seen: u64,
     output_origin: Option<Duration>,
@@ -198,6 +201,19 @@ impl AppleCodec {
             frames_per_packet,
             cookie,
         } = build_input_format(track)?;
+        let codec_sample_rate = input_format
+            .sample_rate
+            .to_u32()
+            .and_then(NonZeroU32::new)
+            .ok_or(DecodeError::InvalidSampleRate {
+                resource: "apple.codec.native",
+            })?;
+        let resolved_codec = match input_format.format_id {
+            consts::FORMAT_MPEG4_AAC => AudioCodec::AacLc,
+            AUDIO_FORMAT_MPEG4_AAC_HE => AudioCodec::AacHe,
+            AUDIO_FORMAT_MPEG4_AAC_HE_V2 => AudioCodec::AacHeV2,
+            _ => track.codec,
+        };
         let input_bytes_per_packet = input_format.bytes_per_packet;
         let output_sample_rate = resolve_output_sample_rate(track.sample_rate, target_output_rate);
         let spec = checked_audio_spec(track.channels, output_sample_rate, "apple.codec.output")?;
@@ -267,7 +283,8 @@ impl AppleCodec {
         };
 
         Ok(Self {
-            codec: track.codec,
+            codec: resolved_codec,
+            codec_sample_rate,
             converter,
             spec,
             frames_per_packet,
@@ -508,6 +525,14 @@ impl FrameCodec for AppleCodec {
 
     fn priming(&self, codec: AudioCodec) -> CodecPriming {
         apple_codec_priming(codec)
+    }
+
+    fn native_sample_rate(&self) -> Option<NonZeroU32> {
+        Some(self.codec_sample_rate)
+    }
+
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        Some(self.codec)
     }
 
     fn spec(&self) -> AudioSpec {

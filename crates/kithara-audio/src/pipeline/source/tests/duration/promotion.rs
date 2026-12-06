@@ -179,8 +179,6 @@ async fn a_landed_incoming_without_its_own_start_carries_the_track_visible_origi
     );
 }
 
-/// AAC without gapless metadata keeps its default priming visible while content
-/// alignment skips it; a variant without priming starts its content at its own zero.
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 #[case::landed(false)]
@@ -191,12 +189,17 @@ async fn an_incoming_with_other_priming_reports_its_own_visible_origin(
     let mut outgoing = extent(Some(Duration::from_secs(1)), 0, true);
     outgoing.gapless = None;
     outgoing.priming = Some(23);
+    outgoing.media_origin = Some(Duration::from_millis(23));
     let mut incoming = extent(Some(Duration::from_secs(1)), 0, incoming_reports_origin);
     incoming.gapless = None;
     incoming.priming = Some(0);
+    incoming.media_origin = Some(Duration::ZERO);
     let (mut source, control) = physical_fixture(outgoing, GaplessMode::MediaOnly).await;
     let original = first_chunk(&mut source).await;
-    assert_eq!(original.meta.visible_origin, Some(Duration::ZERO));
+    assert_eq!(
+        original.meta.visible_origin,
+        Some(Duration::from_millis(23))
+    );
     start_physical_promotion(&mut source, &control, incoming, Duration::from_millis(200));
     let first_incoming = loop {
         hang_tick!();
@@ -225,7 +228,7 @@ async fn an_incoming_with_other_priming_reports_its_own_visible_origin(
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 async fn a_finished_empty_incoming_tail_does_not_refine_from_the_outgoing_endpoint() {
     let mut outgoing = extent(Some(Duration::from_secs(60)), 700, true);
-    outgoing.media_origin = Some(Duration::ZERO);
+    outgoing.media_origin = Some(Duration::from_millis(17));
     outgoing.frames = 64;
     let mut incoming = outgoing;
     incoming.origin = 0;
