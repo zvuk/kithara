@@ -1,10 +1,10 @@
 use std::{cmp::Ordering, ops::RangeInclusive};
 
-use chrono::{DateTime, FixedOffset, TimeDelta};
 use kithara_bufpool::HasPool;
 use kithara_drm::DecryptContext;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::needs_exact_byte_sizes;
+use time::OffsetDateTime;
 
 use crate::{
     HlsError, HlsResult,
@@ -17,9 +17,7 @@ fn same_resource(left: &MediaSegment, right: &MediaSegment) -> bool {
     left.uri == right.uri && left.byte_range == right.byte_range
 }
 
-fn program_starts(
-    playlist: &MediaPlaylist,
-) -> HlsResult<Option<RangeInclusive<DateTime<FixedOffset>>>> {
+fn program_starts(playlist: &MediaPlaylist) -> HlsResult<Option<RangeInclusive<OffsetDateTime>>> {
     let total = playlist
         .segments
         .iter()
@@ -32,13 +30,13 @@ fn program_starts(
     let mut before = Duration::ZERO;
     for segment in &playlist.segments {
         if let Some(date) = segment.program_date_time {
-            let start = TimeDelta::from_std(before)
+            let start = time::Duration::try_from(before)
                 .ok()
-                .and_then(|offset| date.checked_sub_signed(offset))
+                .and_then(|offset| date.checked_sub(offset))
                 .ok_or_else(|| HlsError::PlaylistParse("live program time underflow".into()))?;
-            let end = TimeDelta::from_std(total)
+            let end = time::Duration::try_from(total)
                 .ok()
-                .and_then(|span| start.checked_add_signed(span))
+                .and_then(|span| start.checked_add(span))
                 .ok_or_else(|| HlsError::PlaylistParse("live program time overflow".into()))?;
             return Ok(Some(start..=end));
         }
