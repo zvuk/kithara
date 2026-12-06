@@ -5,10 +5,10 @@ use kithara_command::{Batch, Outcome, Receipt, Rejection, Seq, When};
 use kithara_events::{SlotId, TrackId};
 use kithara_platform::sync::Arc;
 use kithara_play::{
-    DeckEvent, DeckMixerConfig, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
-    HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError, PlayWorker,
-    PlaybackFault, Player, PlayerEvent, ResourceLoad, Settled, Track, TrackCommand, TrackFactory,
-    TrackReceipt, TrackRef, TrackStatus as PlayingStatus,
+    DeckEffect, DeckEvent, DeckMixerConfig, DeckPass, DeckProtocol, DeckRefusal,
+    DispatcherProtocol, HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError,
+    PlayWorker, PlaybackFault, Player, PlayerEvent, ResourceLoad, Settled, Track, TrackCommand,
+    TrackFactory, TrackReceipt, TrackRef, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use tracing::warn;
@@ -429,6 +429,10 @@ where
 
     fn mixer_config(&self) -> DeckMixerConfig {
         self.config.mixer
+    }
+
+    fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>> {
+        std::mem::take(&mut self.config.fx)
     }
 
     delegate::delegate! {

@@ -1,5 +1,5 @@
 use kithara_command::{Due, LevelInbox, ScopeId, Seq};
-use kithara_effects::{FxParamDescriptor, FxParamMapping};
+use kithara_effects::{DeckEffect, FxParamMapping};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::{
@@ -14,7 +14,8 @@ use crate::bridge::{
 
 /// Where each parameter of a deck keeps its program state: the fixed
 /// controls, then each EQ band the deck has room for, then each unit's dry/wet,
-/// then each unit's effect parameters.
+/// then each unit's effect parameters, each unit as wide as the effect
+/// declaring the most.
 #[derive(Clone, Copy)]
 struct Slots {
     bands: usize,
@@ -48,11 +49,6 @@ impl Slots {
             .then(|| self.params_start() + unit * self.params + index)
     }
 
-    fn params_of(self, unit: usize) -> std::ops::Range<usize> {
-        let start = self.params_start() + unit * self.params;
-        start..start + self.params
-    }
-
     fn of(self, parameter: DeckParameter) -> Option<usize> {
         match parameter {
             DeckParameter::EqBand { band, .. } => {
@@ -76,37 +72,45 @@ impl Slots {
 pub(in crate::rt) struct DeckPrograms {
     scope: ScopeId,
     layout: Option<Seq>,
-    units: Vec<Option<Seq>>,
     slots: Slots,
     fields: Vec<ParameterState>,
     values: Vec<Vec<f64>>,
 }
 
 impl DeckPrograms {
+    /// Room for `bands` EQ bands and for every parameter `fx` declare, one
+    /// unit per effect, each row `capacity` frames long.
     pub(in crate::rt) fn new(
         scope: ScopeId,
-        [bands, units, params]: [usize; 3],
+        bands: usize,
+        fx: &[Box<dyn DeckEffect>],
         capacity: usize,
     ) -> Self {
         let slots = Slots {
             bands,
-            units,
-            params,
+            units: fx.len(),
+            params: fx
+                .iter()
+                .map(|effect| effect.parameters().len())
+                .max()
+                .unwrap_or(0),
         };
         let count = slots.count();
+        let mut fields = vec![ParameterState::default(); count];
+        for (unit, effect) in fx.iter().enumerate() {
+            for (index, descriptor) in effect.parameters().iter().enumerate() {
+                if let Some(field) = slots.param(unit, index).and_then(|at| fields.get_mut(at)) {
+                    field.logarithmic = descriptor.mapping() == Some(FxParamMapping::Log);
+                }
+            }
+        }
         Self {
             scope,
             layout: None,
-            units: vec![None; units],
             slots,
-            fields: vec![ParameterState::default(); count],
+            fields,
             values: (0..count).map(|_| Vec::with_capacity(capacity)).collect(),
         }
-    }
-
-    /// Effect parameters each unit has program room for.
-    pub(in crate::rt) const fn fx_parameters(&self) -> usize {
-        self.slots.params
     }
 
     pub(in crate::rt) fn has_seq(&self, seq: Seq) -> bool {
@@ -217,14 +221,11 @@ impl DeckPrograms {
         channels: [f64; DeckParameter::CHANNELS],
         knob: f64,
         mut mixes: impl Iterator<Item = f64>,
-        mut params: impl Iterator<Item = Option<f64>>,
+        delivered: impl Fn(usize, usize) -> Option<f64>,
     ) {
         snapshot.epoch = epoch;
         let layout = epoch.map(|_| LayoutRevision::new(self.scope, self.layout));
         snapshot.eq.set_layout(layout);
-        for (unit, revision) in snapshot.fx.iter_mut().zip(&self.units) {
-            unit.layout = epoch.map(|_| LayoutRevision::new(self.scope, *revision));
-        }
         for (index, field) in self.fields.iter().enumerate() {
             let program = field.program.applied();
             let authority = field.authority;
@@ -244,12 +245,13 @@ impl DeckPrograms {
                 }
             } else {
                 let offset = index - self.slots.params_start();
-                if let (Some(unit), Some(value)) = (
-                    snapshot.fx.get_mut(offset / self.slots.params),
-                    params.next(),
-                ) && let Some(entry) = unit.params.get_mut(offset % self.slots.params)
+                let (unit, param) = (offset / self.slots.params, offset % self.slots.params);
+                if let Some(entry) = snapshot
+                    .fx
+                    .get_mut(unit)
+                    .and_then(|fx| fx.params.get_mut(param))
                 {
-                    *entry = ParameterSnapshot::new(value, program, authority);
+                    *entry = ParameterSnapshot::new(delivered(unit, param), program, authority);
                 }
             }
         }
@@ -276,10 +278,6 @@ fn cancels(slots: Slots, part: &DeckPart, index: usize) -> bool {
             return slots.eq(index) && index == DeckParameter::eq_index(*band);
         }
         DeckPart::Fx(DeckFxChange::Mix { unit, .. }) => return slots.mix(*unit) == Some(index),
-        DeckPart::Fx(DeckFxChange::Install { unit, .. } | DeckFxChange::Clear { unit }) => {
-            return slots.mix(*unit) == Some(index)
-                || (*unit < slots.units && slots.params_of(*unit).contains(&index));
-        }
         DeckPart::Fx(DeckFxChange::Param { unit, change }) => {
             return slots.param(*unit, change.index) == Some(index);
         }
@@ -358,16 +356,8 @@ impl Deck {
                     return Err(unavailable);
                 }
             }
-            DeckParameter::Fx {
-                unit,
-                layout,
-                target,
-            } => {
-                let current = self.programs.units.get(unit).copied().ok_or(unavailable)?;
-                if layout != LayoutRevision::new(self.programs.scope, current) {
-                    return Err(DeckRefusal::ParameterOutdated { parameter });
-                }
-                if !self.render.holds_fx(unit) {
+            DeckParameter::Fx { unit, target } => {
+                if unit >= self.render.fx_units() {
                     return Err(unavailable);
                 }
                 if let FxTarget::Param(index) = target {
@@ -462,34 +452,12 @@ impl Deck {
                 due.complete(seq, ());
             }
         }
-        match part {
-            DeckPart::Eq(DeckEqChange::Layout(_)) => {
-                self.programs.layout = Some(due.seq());
-                let eq = DeckParameter::EQ_START..self.programs.slots.fx_start();
-                if let Some(fields) = self.programs.fields.get_mut(eq) {
-                    fields.fill(ParameterState::default());
-                }
+        if let DeckPart::Eq(DeckEqChange::Layout(_)) = part {
+            self.programs.layout = Some(due.seq());
+            let eq = DeckParameter::EQ_START..self.programs.slots.fx_start();
+            if let Some(fields) = self.programs.fields.get_mut(eq) {
+                fields.fill(ParameterState::default());
             }
-            DeckPart::Fx(
-                change @ (DeckFxChange::Install { unit, .. } | DeckFxChange::Clear { unit }),
-            ) => {
-                if let Some(revision) = self.programs.units.get_mut(*unit) {
-                    *revision = Some(due.seq());
-                    let declared = match change {
-                        DeckFxChange::Install { effect, .. } => effect.parameters(),
-                        _ => &[],
-                    };
-                    let slots = self.programs.slots.params_of(*unit);
-                    if let Some(fields) = self.programs.fields.get_mut(slots) {
-                        for (index, field) in fields.iter_mut().enumerate() {
-                            field.logarithmic =
-                                declared.get(index).and_then(FxParamDescriptor::mapping)
-                                    == Some(FxParamMapping::Log);
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
