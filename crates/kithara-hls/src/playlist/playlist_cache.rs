@@ -126,7 +126,7 @@ where
 
     async fn fetch_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<Bytes> {
         let store = self.fetch.scope().store().clone();
-        let (bytes, media) = store
+        let fetched: HlsResult<_> = store
             .with_resource_transaction(key, || async {
                 if let Some(bytes) = self.fetch.try_cached(key, url).await? {
                     if let Ok(entry) = Self::parse_entry(url, &bytes)
@@ -152,7 +152,8 @@ where
                 self.persist_complete_master(key, url, &bytes).await?;
                 Ok((bytes, media))
             })
-            .await?;
+            .await;
+        let (bytes, media) = fetched?;
         if let Some(media) = media {
             let cell = self
                 .media
