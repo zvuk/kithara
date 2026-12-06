@@ -6,7 +6,7 @@ use tempfile::TempDir;
 
 use super::*;
 
-fn command(root: &Path, program: &str, args: &[&str]) -> String {
+pub(in super::super) fn command(root: &Path, program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
         .args(args)
         .current_dir(root)
@@ -1147,4 +1147,415 @@ fn staged_config_child() {
         source_config
     );
     assert_eq!(fs::read(ctx.root.join("Cargo.lock")).unwrap(), locked);
+}
+
+const QUALIFICATION_KERNEL_SOURCE: &str = r#"
+use std::{env, fs, io::Write};
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    assert!(
+        args.iter().any(|arg| arg == "--criterion" || arg == "--allocations"),
+        "fixture requires an explicit Metabench engine selector"
+    );
+    let target_dir = env::var_os("CARGO_TARGET_DIR")
+        .expect("runner must pass CARGO_TARGET_DIR for unit-dir executables");
+    assert!(
+        fs::canonicalize(env::current_exe().unwrap())
+            .unwrap()
+            .starts_with(fs::canonicalize(target_dir).unwrap()),
+        "CARGO_TARGET_DIR must own the benchmark executable"
+    );
+    let mut filter = String::new();
+    let mut first = true;
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--criterion-arg" && index + 1 < args.len() {
+            if first {
+                filter = args[index + 1].clone();
+                first = false;
+            }
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+    let list = args.iter().any(|arg| arg == "--list");
+    let test = args.iter().any(|arg| arg == "--test");
+    let mode = if list { "list" } else if test { "test" } else { "allocation" };
+    let mut events = fs::OpenOptions::new().create(true).append(true)
+        .open(include_str!("../events-path").trim()).unwrap();
+    writeln!(events, "{mode}:QUAL_POLICY").unwrap();
+    if test {
+        for id in include_str!("../ids").lines() { println!("Testing {id}\nSuccess"); }
+        return;
+    }
+    if list {
+        for id in include_str!("../ids").lines() { println!("{id}: benchmark"); }
+        return;
+    }
+    if args.iter().any(|arg| arg == "--allocations") {
+        let output = args.windows(2)
+            .find(|pair| pair[0] == "--export-json")
+            .map(|pair| pair[1].clone())
+            .unwrap();
+        let ids: Vec<_> = include_str!("../ids").lines().collect();
+        let entries: Vec<_> = ids.iter()
+            .map(|id| format!(
+                "{{\"identity\":{id:?},\"results\":{{\"alloc_tracker\":{{\"metrics\":{{\"Allocations\":{{\"value\":2}},\"Allocated bytes\":{{\"value\":128}}}},\"raw_artifacts\":[]}}}}}}"
+            ))
+            .collect();
+        fs::write(output, format!("{{\"entries\":[{}]}}", entries.join(","))).unwrap();
+        if let Some(path) = env::var_os("KITHARA_BENCH_OBSERVATIONS") {
+            let contract = include_str!("../case.json").trim();
+            let observations: Vec<_> = ids.iter()
+                .map(|id| format!(
+                    "{{\"identity\":{id:?},\"observation\":{{\"case\":{contract},\"host\":{{\"power_source\":\"ac\",\"thermal_state\":\"nominal\",\"competing_cpu_percent\":1.0}},\"timing\":{{\"policy\":\"QUAL_POLICY\",\"inner_backend\":\"QUAL_BACKEND\"}},\"phases\":{{\"ready\":10}},\"cpu\":{{\"user_seconds\":0.5,\"system_seconds\":0.25}},\"frames\":{{\"rendered\":512}},\"os_memory\":{{\"rss_bytes\":1024,\"physical_footprint_bytes\":2048}}}}}}"
+                ))
+                .collect();
+            fs::write(path, format!("{}\n", observations.join("\n"))).unwrap();
+        }
+        if "QUAL_POLICY" == "mimalloc" && QUAL_FAIL_CANDIDATE {
+            std::process::exit(7);
+        }
+        return;
+    }
+    println!("{args:?}");
+}
+"#;
+
+pub(in super::super) fn qualification_fixture(ids: &str) -> (TempDir, Ctx) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repository");
+    fs::create_dir_all(root.join("benches")).unwrap();
+    fs::create_dir(root.join(".config")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            r#"
+[workspace]
+[workspace.package]
+repository = {repository:?}
+[package]
+name = "fixture-bench"
+version = "0.1.0"
+edition = "2024"
+[features]
+spectrum = []
+portable = []
+[[bench]]
+name = "kernel"
+harness = false
+required-features = ["spectrum", "portable"]
+[[bench]]
+name = "alt"
+harness = false
+required-features = ["spectrum", "portable"]
+"#,
+            repository = root.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let system_source = QUALIFICATION_KERNEL_SOURCE
+        .replace("QUAL_POLICY", "system")
+        .replace("QUAL_BACKEND", "system")
+        .replace("QUAL_FAIL_CANDIDATE", "false");
+    let candidate_source = QUALIFICATION_KERNEL_SOURCE
+        .replace("QUAL_POLICY", "mimalloc")
+        .replace("QUAL_BACKEND", "mimalloc")
+        .replace("QUAL_FAIL_CANDIDATE", "false");
+    fs::write(root.join("benches/kernel.rs"), system_source).unwrap();
+    fs::write(root.join("benches/alt.rs"), candidate_source).unwrap();
+    let config = "[tools.critcmp]\nprogram = 'missing-benchmark-comparison-tool'\n";
+    fs::write(root.join(".config/xtask.toml"), config).unwrap();
+    fs::write(root.join("ids"), ids).unwrap();
+    fs::write(root.join("case.json"), case("g/a").to_string()).unwrap();
+    fs::write(
+        root.join("events-path"),
+        temp.path().join("events").to_str().unwrap(),
+    )
+    .unwrap();
+    command(&root, "cargo", &["generate-lockfile", "--offline"]);
+    command(&root, "git", &["init", "--quiet"]);
+    command(&root, "git", &["config", "user.name", "bench fixture"]);
+    command(
+        &root,
+        "git",
+        &["config", "user.email", "bench@example.invalid"],
+    );
+    command(&root, "git", &["add", "."]);
+    command(
+        &root,
+        "git",
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "-m",
+            "head",
+        ],
+    );
+    let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).unwrap();
+    (temp, ctx)
+}
+
+#[test]
+fn bench_qualify_command_routes_without_arguments() {
+    let cli = Cli::try_parse_from(["bench", "qualify"]).unwrap();
+    assert!(
+        matches!(cli.args.command, BenchCommand::Qualify),
+        "bench qualify must route to the Qualify command"
+    );
+}
+
+#[test]
+fn bench_qualify_requires_a_frozen_declaration() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(crate::testing::child_test_args(
+            module_path!(),
+            "qualify_requires_declaration_child",
+        ))
+        .env_remove("BENCH_QUALIFICATION")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "invoked by the qualification declaration parent"]
+fn qualify_requires_declaration_child() {
+    let (_temp, ctx, _) = fixture("group/a", "group/a");
+    let error = run(
+        &BenchArgs {
+            command: BenchCommand::Qualify,
+        },
+        &ctx,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("BENCH_QUALIFICATION"),
+        "{error:#}"
+    );
+    assert!(!ctx.root.join("bench-results.txt").exists());
+}
+
+pub(in super::super) fn qualification_declaration() -> Value {
+    json!({
+        "format_version": 1,
+        "system": {
+            "target": "fixture-bench:kernel:spectrum,portable",
+            "policy": "system",
+            "cases": [case("g/a")]
+        },
+        "candidate": {
+            "target": "fixture-bench:alt:portable,spectrum",
+            "policy": "mimalloc",
+            "cases": [case("g/a")]
+        },
+        "filter": "g",
+        "pairs": 2,
+        "warmup_pairs": 0,
+        "pair_order": [["system", "candidate"], ["candidate", "system"]],
+        "confidence": 0.95,
+        "metrics": {
+            "allocated_bytes": {
+                "primary": true,
+                "useful_gain": 0.05,
+                "non_regression": 0.05
+            }
+        },
+        "host_policy": {
+            "power_source": "ac",
+            "thermal_state": "nominal",
+            "max_competing_cpu_percent": 10.0
+        }
+    })
+}
+
+#[test]
+fn bench_qualify_retains_paired_evidence_and_publishes_a_decision() {
+    run_qualification_child("qualify_retains_evidence_child");
+}
+
+#[test]
+fn bench_qualify_retains_failed_attempts_without_retries() {
+    run_qualification_child("qualify_retains_failure_child");
+}
+
+fn run_qualification_child(child: &str) {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(crate::testing::child_test_args(module_path!(), child))
+        .env(
+            "BENCH_QUALIFICATION",
+            qualification_declaration().to_string(),
+        )
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "invoked by the qualification evidence parent"]
+fn qualify_retains_evidence_child() {
+    let (_temp, ctx) = qualification_fixture("g/a");
+    run(
+        &BenchArgs {
+            command: BenchCommand::Qualify,
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    let results_dir = fs::read_dir(ctx.root.join("bench-results"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(results_dir.join("receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["format_version"], 1);
+
+    let saved: Value =
+        serde_json::from_slice(&fs::read(results_dir.join("declaration.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["system"]["target"],
+        "fixture-bench:kernel:spectrum,portable"
+    );
+    assert_eq!(
+        saved["candidate"]["target"],
+        "fixture-bench:alt:portable,spectrum"
+    );
+
+    let decision: Value =
+        serde_json::from_slice(&fs::read(results_dir.join("decision.json")).unwrap()).unwrap();
+    assert_eq!(
+        decision["system_target"],
+        "fixture-bench:kernel:spectrum,portable"
+    );
+    assert_eq!(
+        decision["candidate_target"],
+        "fixture-bench:alt:portable,spectrum"
+    );
+    assert_eq!(decision["system_policy"], "system");
+    assert_eq!(decision["candidate_policy"], "mimalloc");
+    assert_eq!(decision["pairs"], 2);
+    assert_eq!(decision["warmup_pairs"], 0);
+    assert_eq!(decision["retained_pairs"], 2);
+    assert_eq!(decision["confidence"], 0.95);
+    assert_eq!(decision["host_policy"]["power_source"], "ac");
+
+    assert!(results_dir.join("binaries/system").exists());
+    assert!(results_dir.join("binaries/candidate").exists());
+
+    for pair in 1..=2 {
+        let pair_dir = results_dir.join(format!("pair-{pair:03}"));
+        for arm in ["system", "candidate"] {
+            let arm_dir = pair_dir.join(arm);
+            let meta: Value =
+                serde_json::from_slice(&fs::read(arm_dir.join("meta.json")).unwrap()).unwrap();
+            assert_eq!(meta["pair"], pair);
+            assert_eq!(meta["arm"], arm);
+            assert_eq!(meta["exit_code"], 0);
+            assert!(arm_dir.join("allocation.json").exists());
+            assert!(arm_dir.join("observations.jsonl").exists());
+        }
+    }
+
+    assert_eq!(decision["cases"][0]["verdict"], "inconclusive");
+    let events_path = fs::read_to_string(ctx.root.join("events-path")).unwrap();
+    let events = fs::read_to_string(events_path).unwrap();
+    assert_eq!(
+        events.lines().collect::<Vec<_>>(),
+        [
+            "list:system",
+            "test:system",
+            "list:mimalloc",
+            "test:mimalloc",
+            "allocation:system",
+            "allocation:mimalloc",
+            "allocation:mimalloc",
+            "allocation:system",
+        ]
+    );
+}
+
+#[test]
+#[ignore = "invoked by the qualification failure parent"]
+fn qualify_retains_failure_child() {
+    let (_temp, ctx) = qualification_fixture("g/a");
+    let source = ctx.root.join("benches/alt.rs");
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(
+        &source,
+        text.replace("\"mimalloc\" == \"mimalloc\" && false", "true"),
+    )
+    .unwrap();
+    command(&ctx.root, "git", &["add", "benches/alt.rs"]);
+    command(
+        &ctx.root,
+        "git",
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "-m",
+            "failure fixture",
+        ],
+    );
+    let error = run(
+        &BenchArgs {
+            command: BenchCommand::Qualify,
+        },
+        &ctx,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("did not exit successfully"),
+        "{error:#}"
+    );
+    let results = fs::read_dir(ctx.root.join("bench-results"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(results.join("receipt.json").is_file());
+    assert!(!results.join("decision.json").exists());
+    for pair in 1..=2 {
+        for (arm, exit) in [("system", 0), ("candidate", 7)] {
+            let directory = results.join(format!("pair-{pair:03}/{arm}"));
+            let meta: Value =
+                serde_json::from_slice(&fs::read(directory.join("meta.json")).unwrap()).unwrap();
+            assert_eq!(meta["exit_code"], exit);
+            assert!(directory.join("stdout.txt").is_file());
+            assert!(directory.join("stderr.txt").is_file());
+        }
+    }
+    let events_path = fs::read_to_string(ctx.root.join("events-path")).unwrap();
+    let events = fs::read_to_string(events_path).unwrap();
+    assert_eq!(
+        events
+            .lines()
+            .filter(|line| line.starts_with("allocation:"))
+            .collect::<Vec<_>>(),
+        [
+            "allocation:system",
+            "allocation:mimalloc",
+            "allocation:mimalloc",
+            "allocation:system",
+        ]
+    );
 }

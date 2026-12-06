@@ -4,7 +4,7 @@ use std::{
     fs,
     io::BufReader,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -158,7 +158,7 @@ impl Binary {
         observations: &Path,
         data: &Path,
         log: &mut Log,
-    ) -> Result<()> {
+    ) -> Result<Output> {
         let mut command = self.command(data);
         command
             .env("KITHARA_BENCH_OBSERVATIONS", observations)
@@ -167,8 +167,7 @@ impl Binary {
             .arg("--export-md")
             .arg(markdown)
             .args(["--criterion-arg", filter]);
-        log.output(&mut command, false)?;
-        Ok(())
+        log.attempt(&mut command, false)
     }
 
     pub(super) fn measure(
