@@ -53,7 +53,7 @@ where
         return super::super::adts::build_adts_decoder(
             source,
             config,
-            crate::android::AndroidCodec::open_with_config,
+            AndroidCodec::open_with_config,
         );
     }
 

@@ -6333,6 +6333,7 @@ dependencies = [
 name = "kithara-key"
 version = "0.0.1-alpha5"
 dependencies = [
+ "delegate",
  "kithara-blob",
  "kithara-bufpool",
  "kithara-dsp",

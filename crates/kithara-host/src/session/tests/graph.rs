@@ -86,7 +86,7 @@ impl<T> GraphSession<T> {
             .expect("graph channel")
             .open(config.slots().get())
             .expect("fixture scope");
-        let (_ends, inputs) = MixerInputs::new(scope, config);
+        let (_ends, inputs) = MixerInputs::new(scope, config, Vec::new());
         install_deck(&mut self.state, id, inputs, pools(), Some(bus))?;
         self.scopes.push((id, scope));
         Ok(())

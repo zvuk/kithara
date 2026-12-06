@@ -1,6 +1,10 @@
+use std::task::{Context, Waker};
+
+use futures::channel::oneshot;
 #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
 use kithara_command::{ChannelConfig, channel};
 use kithara_command::{Outcome, Publication, PublicationState, Rejection};
+use kithara_platform::sync::mpsc;
 use kithara_signal::AudioChunkInfo;
 use kithara_sync::SpeedCurve;
 #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
@@ -8,7 +12,7 @@ use kithara_warp::{Pitch, Warp, WarpConfig, WarpControls};
 use num_traits::ToPrimitive;
 
 use super::*;
-use crate::{LaneFrame, PcmReceiver};
+use crate::{LaneFrame, PcmReceiver, dispatcher::LaneTask};
 #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
 use crate::{LaneSetup, WarpSource, mock::PacketRing};
 
@@ -16,7 +20,7 @@ pub(super) type Node = DecoderNode<ScriptedSource, TestPools>;
 
 const AT: u64 = 256;
 
-fn source() -> ScriptedSource {
+pub(super) fn source() -> ScriptedSource {
     source_at(AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate")))
 }
 
@@ -56,7 +60,11 @@ pub(super) fn speed(value: f32) -> Batch<LaneProtocol> {
     }
 }
 
-fn capture(node: &mut Node, receiver: &mut PcmReceiver, through: u64) -> Vec<AudioChunk> {
+pub(super) fn capture(
+    node: &mut Node,
+    receiver: &mut PcmReceiver,
+    through: u64,
+) -> Vec<AudioChunk> {
     let mut output = Vec::new();
     for _ in 0..128 {
         while let Some(packet) = receiver.pop() {
@@ -68,6 +76,8 @@ fn capture(node: &mut Node, receiver: &mut PcmReceiver, through: u64) -> Vec<Aud
         if node.source.cursor().frame >= through {
             return output;
         }
+        let _ = node.poll_commands(&mut Context::from_waker(Waker::noop()));
+        node.recycle();
         assert_eq!(
             node.tick(),
             TickResult::Progress,
@@ -77,7 +87,7 @@ fn capture(node: &mut Node, receiver: &mut PcmReceiver, through: u64) -> Vec<Aud
     panic!("bounded source must cover the requested frame");
 }
 
-fn samples(chunks: &[AudioChunk], through: u64) -> Vec<f32> {
+pub(super) fn samples(chunks: &[AudioChunk], through: u64) -> Vec<f32> {
     chunks
         .iter()
         .flat_map(|chunk| {
@@ -89,6 +99,122 @@ fn samples(chunks: &[AudioChunk], through: u64) -> Vec<f32> {
                 .copied()
         })
         .collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DecisionOrder {
+    OwnerFirst,
+    WorkerFirst,
+    Concurrent,
+}
+
+#[kithara::test(tokio)]
+#[case::owner_first(DecisionOrder::OwnerFirst)]
+#[case::worker_first(DecisionOrder::WorkerFirst)]
+#[case::concurrent(DecisionOrder::Concurrent)]
+async fn worker_expiry_and_publication_keep_both_pcm_laws_together(#[case] order: DecisionOrder) {
+    let through = 1024;
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [first, second] = participants.try_into().expect("unique votes");
+    let (mut worker, mut worker_rx, mut worker_lane) = prepared_node(source(), 1, 1).await;
+    let mut worker_output = capture(&mut worker, &mut worker_rx, 128);
+    let (mut peer, mut peer_rx, mut peer_lane) = prepared_node(source(), 1, 1).await;
+    let mut peer_output = capture(&mut peer, &mut peer_rx, 128);
+    let credits = (worker_lane.available(), peer_lane.available());
+    let worker_seq = worker_lane
+        .propose(at(AT), speed(2.0), first)
+        .expect("worker vote");
+    let peer_seq = peer_lane
+        .propose(at(AT), speed(2.0), second)
+        .expect("peer vote");
+    worker.synchronize().expect("worker prepares");
+    peer.synchronize().expect("peer prepares");
+    assert_eq!(owner.state(), PublicationState::Ready);
+    assert_eq!(worker.source.cursor(), at(128));
+    assert_eq!(peer.source.cursor(), at(128));
+    let (entered, entering) = oneshot::channel();
+    let (release, released) = mpsc::channel();
+    let rendering = kithara_platform::tokio::task::spawn_sync(move || {
+        entered
+            .send(())
+            .expect("worker reached the decision window");
+        released.recv().expect("owner releases worker progress");
+        let produced = capture(&mut worker, &mut worker_rx, through);
+        (worker, worker_rx, produced)
+    });
+    entering.await.expect("worker owns its render loop");
+    let (published, (worker, _worker_rx, produced)) = match order {
+        DecisionOrder::OwnerFirst => {
+            owner.publish().expect("owner wins before worker progress");
+            release.send(()).expect("render accepted law");
+            (true, rendering.await.expect("worker completes"))
+        }
+        DecisionOrder::WorkerFirst => {
+            release.send(()).expect("owner stays delayed");
+            let produced = rendering
+                .await
+                .expect("worker refills beyond expiry without owner");
+            assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+            (false, produced)
+        }
+        DecisionOrder::Concurrent => {
+            release.send(()).expect("race with worker expiry");
+            let published = owner.publish().is_ok();
+            (
+                published,
+                rendering.await.expect("worker completes independently"),
+            )
+        }
+    };
+    assert!(worker.source.cursor().frame >= through);
+    assert_eq!(
+        owner.state(),
+        if published {
+            PublicationState::Published
+        } else {
+            PublicationState::Aborted
+        }
+    );
+    worker_output.extend(produced);
+    peer_output.extend(capture(&mut peer, &mut peer_rx, through));
+    let (mut control, mut control_rx, _control_lane) = prepared_node(source(), 1, 1).await;
+    let control = capture(&mut control, &mut control_rx, through);
+    let (mut reference, mut reference_rx, mut reference_lane) = prepared_node(source(), 1, 1).await;
+    if published {
+        reference_lane
+            .send(When::At(at(AT)), speed(2.0))
+            .expect("ordinary accepted control");
+    }
+    let reference = capture(&mut reference, &mut reference_rx, through);
+    for (output, seq, sender) in [
+        (worker_output, worker_seq, &mut worker_lane),
+        (peer_output, peer_seq, &mut peer_lane),
+    ] {
+        assert_eq!(samples(&output, AT), samples(&control, AT));
+        assert_eq!(samples(&output, through), samples(&reference, through));
+        let mut end = 0;
+        for chunk in output {
+            assert_eq!(chunk.meta.lane_frame, end, "uninterrupted worker coverage");
+            end += u64::from(chunk.meta.frames);
+            assert_geometry(chunk.meta, seq.get(), published);
+        }
+        assert!(end >= through);
+        let receipt = sender.receipts().next().expect("one terminal outcome");
+        assert_eq!(receipt.seq(), seq);
+        if published {
+            assert!(
+                matches!(receipt.outcome(), Outcome::Applied { at: frame, .. } if *frame == at(AT))
+            );
+        } else {
+            assert!(matches!(
+                receipt.outcome(),
+                Outcome::Rejected(Rejection::Aborted)
+            ));
+        }
+        drop(receipt);
+        assert!(sender.receipts().next().is_none());
+    }
+    assert_eq!((worker_lane.available(), peer_lane.available()), credits);
 }
 
 fn assert_geometry(meta: AudioChunkInfo, revision: u64, accepted: bool) {

@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 use num_traits::ToPrimitive;
 
 use super::InterpError;
-use crate::backend::platform;
+use crate::backend::route::{route, table};
 
 /// How [`interpolate`] reads the window around a position `p`, with
 /// `b = ⌊p⌋` and `x = p − b`.
@@ -46,7 +46,7 @@ pub fn interpolate(
     positions: &[f32],
     output: &mut [f32],
 ) -> Result<usize, InterpError> {
-    platform::interpolate(method, window, positions, output)
+    route!(table::interpolate => (method, window, positions, output))
 }
 
 /// Evaluates the parabola through `[previous, current, next]` at `fraction`

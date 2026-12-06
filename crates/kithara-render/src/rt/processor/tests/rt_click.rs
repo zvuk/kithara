@@ -50,7 +50,7 @@ struct ClickControl {
 
 fn processor() -> (TestMixer, ClickControl) {
     let shape = StreamShape::new(NonZeroU32::new(128).expect("block"), spec().sample_rate);
-    let (mixer, ends) = mixer_with_shape(DeckMixerConfig::default(), 64, shape);
+    let (mixer, ends) = mixer_with_shape(DeckMixerConfig::default(), Vec::new(), 64, shape);
     (
         mixer,
         ClickControl {

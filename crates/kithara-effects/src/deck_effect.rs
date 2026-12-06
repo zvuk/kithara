@@ -89,14 +89,14 @@ pub struct FxParamChange {
 
 /// The effect a deck FX unit holds.
 ///
-/// It arrives prepared off the audio thread with all the memory it uses, and
-/// leaves the deck in the receipt of the command that removed it.
+/// It arrives prepared off the audio thread with all the memory it uses when
+/// its deck is built, and stays in its unit for the deck's lifetime.
 pub trait DeckEffect: Send {
     /// Writes the wet signal of the planar stereo `input` into `wet`, both of
     /// one length.
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
 
-    /// Domains prepared outside RT. They MUST remain unchanged while installed,
+    /// Domains prepared outside RT. They MUST remain unchanged for the deck's lifetime,
     /// across every supported sample-rate retune; storage MUST cover that domain.
     fn parameters(&self) -> &[FxParamDescriptor];
 

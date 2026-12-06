@@ -1,6 +1,6 @@
 use std::ops::{Add, Mul, Sub};
 
-use fearless_simd::{Level, dispatch, prelude::*};
+use fearless_simd::prelude::*;
 
 #[cfg(any(test, feature = "routes"))]
 use crate::curve::CurveShape;
@@ -13,8 +13,8 @@ pub(crate) fn interpolate(shape: Progression, positions: &mut [f64], endpoints: 
     match shape {
         Progression::Hold => route!(table::parameter_hold => (positions, endpoints)),
         Progression::Linear => route!(table::parameter_linear => (positions, endpoints)),
-        Progression::Cubic { .. } => {
-            dispatch!(Level::new(), simd => kernel(simd, shape, positions, endpoints));
+        Progression::Cubic { first, second } => {
+            route!(table::parameter_cubic => (positions, endpoints, first, second));
         }
     }
 }
@@ -27,6 +27,16 @@ pub(in crate::backend) fn hold(positions: &mut [f64], endpoints: [f64; 2]) {
 #[cfg(any(test, feature = "routes"))]
 pub(in crate::backend) fn linear(positions: &mut [f64], endpoints: [f64; 2]) {
     CurveShape::LINEAR.process(positions, endpoints);
+}
+
+#[cfg(any(test, feature = "routes"))]
+pub(in crate::backend) fn cubic(
+    positions: &mut [f64],
+    endpoints: [f64; 2],
+    first: f64,
+    second: f64,
+) {
+    interpolate(Progression::Cubic { first, second }, positions, endpoints);
 }
 
 #[inline(always)]
@@ -45,6 +55,22 @@ pub(in crate::backend) fn linear_kernel<S: Simd>(
     endpoints: [f64; 2],
 ) {
     kernel(simd, Progression::Linear, positions, endpoints);
+}
+
+#[inline(always)]
+pub(in crate::backend) fn cubic_kernel<S: Simd>(
+    simd: S,
+    positions: &mut [f64],
+    endpoints: [f64; 2],
+    first: f64,
+    second: f64,
+) {
+    kernel(
+        simd,
+        Progression::Cubic { first, second },
+        positions,
+        endpoints,
+    );
 }
 
 #[inline(always)]

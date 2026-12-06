@@ -121,8 +121,9 @@ fn ordered_intervals_and_complete_state_match_the_scalar_base() {
                     &raw.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>(),
                     threshold,
                 );
-                dispatch!(Level::fallback(), simd => fallback.begin_block_kernel(
+                dispatch!(Level::fallback(), simd => Fir::begin_block_kernel(
                     simd,
+                    &mut fallback,
                     &raw.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>(),
                     threshold,
                 ));
@@ -205,9 +206,9 @@ fn ordered_intervals_and_complete_state_match_the_scalar_base() {
                         );
                         let output = fallback_peaks.get_mut(start..end).unwrap();
                         let processed = if fallback.reconstruct {
-                            dispatch!(Level::fallback(), simd => fallback.process_kernel(simd, channel, raw, samples, output))
+                            dispatch!(Level::fallback(), simd => Fir::process_kernel(simd, &mut fallback, channel, raw, samples, output))
                         } else {
-                            dispatch!(Level::fallback(), simd => fallback.magnitude_kernel(simd, channel, raw, samples, output))
+                            dispatch!(Level::fallback(), simd => Fir::magnitude_kernel(simd, &mut fallback, channel, raw, samples, output))
                         };
                         assert_eq!(processed, end.checked_sub(start).unwrap());
                     }
@@ -275,4 +276,98 @@ fn behind_interval_and_external_boundary_are_load_bearing() {
         bits(wrong),
         "holding an internal chunk tail must be detected"
     );
+}
+
+#[kithara::test]
+fn every_routed_fir_detector_matches_fallback_bit_for_bit() {
+    type MonoDetector = Fir<17, 7, 1, 9>;
+    let taps = coefficients();
+    let base_input: Vec<f32> = [0.0, -0.0, 0.2, -0.4, 2.0, -1.5, 0.99]
+        .into_iter()
+        .cycle()
+        .take(300)
+        .collect();
+
+    let mut fb_begin = MonoDetector::new(taps);
+    let mut fb_raw = base_input.clone();
+    let expected_reconstruct = dispatch!(Level::fallback(), simd => Fir::begin_block_kernel(
+        simd,
+        &mut fb_begin,
+        &[fb_raw.as_mut_slice()],
+        0.98,
+    ));
+
+    for (name, run) in crate::backend::route::table::fir_begin_block::routes() {
+        let mut detector = MonoDetector::new(taps);
+        let mut raw = base_input.clone();
+        let reconstruct = run(&mut detector, &[raw.as_mut_slice()], 0.98);
+        assert_eq!(reconstruct, expected_reconstruct, "fir_begin_block {name}");
+        assert_eq!(
+            bits(raw),
+            bits(fb_raw.iter().copied()),
+            "fir_begin_block {name}"
+        );
+        assert_eq!(
+            bits(detector.history.into_iter().flatten()),
+            bits(fb_begin.history.into_iter().flatten()),
+            "fir_begin_block {name}"
+        );
+    }
+
+    let mut fb_overloaded = MonoDetector::new(taps);
+    let mut fb_raw_over = base_input.clone();
+    let _ = fb_overloaded.begin_block(&[fb_raw_over.as_mut_slice()], 0.98);
+    let mut fb_peaks_over = vec![0.0_f32; fb_raw_over.len()];
+    let expected_over_count = dispatch!(Level::fallback(), simd => Fir::process_kernel(
+        simd,
+        &mut fb_overloaded,
+        0,
+        &fb_raw_over,
+        &fb_raw_over,
+        &mut fb_peaks_over,
+    ));
+    for (name, run) in crate::backend::route::table::fir_process::routes() {
+        let mut detector = MonoDetector::new(taps);
+        let mut raw = base_input.clone();
+        let _ = detector.begin_block(&[raw.as_mut_slice()], 0.98);
+        let mut peaks = vec![0.0_f32; raw.len()];
+        let count = run(&mut detector, 0, &raw, &raw, &mut peaks);
+        assert_eq!(count, expected_over_count, "fir_process {name}");
+        assert_eq!(
+            bits(peaks),
+            bits(fb_peaks_over.iter().copied()),
+            "fir_process {name}"
+        );
+    }
+
+    let quiet_input: Vec<f32> = [0.0, -0.0, 0.1, -0.2, 0.3, -0.15]
+        .into_iter()
+        .cycle()
+        .take(300)
+        .collect();
+    let mut fb_quiet = MonoDetector::new(taps);
+    let mut fb_raw_quiet = quiet_input.clone();
+    let _ = fb_quiet.begin_block(&[fb_raw_quiet.as_mut_slice()], 0.98);
+    let mut fb_peaks_quiet = vec![0.0_f32; fb_raw_quiet.len()];
+    let expected_quiet_count = dispatch!(Level::fallback(), simd => Fir::magnitude_kernel(
+        simd,
+        &mut fb_quiet,
+        0,
+        &fb_raw_quiet,
+        &fb_raw_quiet,
+        &mut fb_peaks_quiet,
+    ));
+    for (name, run) in crate::backend::route::table::fir_magnitude::routes() {
+        let mut detector = MonoDetector::new(taps);
+        let mut raw = quiet_input.clone();
+        let _ = detector.begin_block(&[raw.as_mut_slice()], 0.98);
+        let mut peaks = vec![0.0_f32; raw.len()];
+        let count = run(&mut detector, 0, &raw, &raw, &mut peaks);
+        assert_eq!(count, expected_quiet_count, "fir_magnitude {name}");
+        assert_eq!(
+            bits(peaks),
+            bits(fb_peaks_quiet.iter().copied()),
+            "fir_magnitude {name}"
+        );
+    }
 }

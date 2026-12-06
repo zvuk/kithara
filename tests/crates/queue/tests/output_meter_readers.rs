@@ -118,6 +118,50 @@ async fn readers_share_one_measurement_with_independent_poll_cursors() {
 }
 
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)), platform = all)]
+async fn a_reader_that_misses_windows_reads_only_the_latest() {
+    let (harness, _queue) = offline_queue_fixture(SAMPLE_RATE).await;
+
+    let mut prompt = open(&harness).await;
+    render(&harness, WINDOW).await;
+    let first = harness.deck_snapshot().output_meter.expect("first window");
+    assert_eq!(prompt.poll(), Some([0.0; 2]));
+
+    let mut slow = open(&harness).await;
+    assert_eq!(
+        slow.poll(),
+        Some([0.0; 2]),
+        "a new reader's first poll returns the available window"
+    );
+    assert_eq!(slow.poll(), None);
+
+    render(&harness, WINDOW * 3).await;
+    let newest = harness.deck_snapshot().output_meter.expect("newest window");
+    assert_eq!(newest.activation, first.activation);
+    assert_eq!(
+        newest.sequence,
+        first.sequence + 3,
+        "three windows completed between the slow reader's polls"
+    );
+
+    assert_eq!(
+        slow.poll(),
+        Some([0.0; 2]),
+        "the next poll returns the latest window"
+    );
+    assert_eq!(slow.poll(), None, "the windows it missed are not held");
+    assert_eq!(
+        prompt.poll(),
+        Some([0.0; 2]),
+        "another reader's cursor is unchanged"
+    );
+    assert_eq!(prompt.poll(), None);
+
+    drop(slow);
+    drop(prompt);
+    harness.close().await;
+}
+
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), platform = all)]
 async fn last_release_under_deck_backpressure_stops_the_measurement() {
     let (harness, _queue) = offline_queue_fixture(SAMPLE_RATE).await;
     let reader = open(&harness).await;

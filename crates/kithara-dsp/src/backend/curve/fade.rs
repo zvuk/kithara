@@ -4,10 +4,13 @@ use std::{
     ops::{Mul, Sub},
 };
 
-use fearless_simd::{Level, dispatch, prelude::*};
+use fearless_simd::prelude::*;
 
 use crate::{
-    backend::simd::{blocks, store, vector},
+    backend::{
+        route::{route, table},
+        simd::{blocks, store, vector},
+    },
     fade::FadeCurve,
 };
 
@@ -42,7 +45,7 @@ pub(crate) fn gains(
     outgoing: &mut [f32],
     incoming: &mut [f32],
 ) -> usize {
-    dispatch!(Level::new(), simd => gains_kernel(simd, curve, positions, outgoing, incoming))
+    route!(table::fade_gains => (curve, positions, outgoing, incoming))
 }
 
 #[inline(always)]

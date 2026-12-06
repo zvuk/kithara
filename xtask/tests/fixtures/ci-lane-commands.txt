@@ -1510,47 +1510,47 @@
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / bench
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / branch
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / platforms
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / merge-request
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / quarantine
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / main
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / nightly
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / weekly
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / release
   <require os> linux
-  <require tools> cargo cargo-nextest just
+  <require tools> cargo just
   just test miri
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-mutants-analysis / bench

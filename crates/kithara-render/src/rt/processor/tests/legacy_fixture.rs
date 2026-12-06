@@ -33,6 +33,7 @@ pub(in crate::rt) fn processor(
 ) -> (TestMixer, Control) {
     let (mixer, ends) = mixer_with_shape(
         config,
+        Vec::new(),
         64,
         StreamShape::new(NonZeroU32::new(frames).expect("fixture frames"), rate),
     );

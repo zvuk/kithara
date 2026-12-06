@@ -1,4 +1,8 @@
-use std::{io, io::Error, process::ExitCode};
+use std::{
+    env,
+    io::{self, Error, IsTerminal},
+    process::ExitCode,
+};
 
 use clap::Parser;
 use kithara::platform::{
@@ -21,6 +25,10 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, RunError> {
     tracing_subscriber::fmt()
         .with_writer(io::stderr)
+        .with_ansi(
+            io::stderr().is_terminal()
+                && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+        )
         .with_max_level(Level::WARN)
         .try_init()
         .map_err(|error| Error::other(error.to_string()))?;

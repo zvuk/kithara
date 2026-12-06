@@ -605,6 +605,9 @@ impl HostedDeck<TestPools> for ScriptedTrack {
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>> {
+        Vec::new()
+    }
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         Player::settle(self, receipt, out);

@@ -119,11 +119,7 @@ impl<E: SessionInbox> DeckMixer<E> {
                 pools.get_with_len::<f32>(capacity)?,
             ],
             render: RenderPass::new(pools, shape, config)?,
-            programs: DeckPrograms::new(
-                inputs.scope,
-                [config.eq_bands(), config.fx_units(), config.fx_parameters()],
-                capacity,
-            ),
+            programs: DeckPrograms::new(inputs.scope, config.eq_bands(), &inputs.fx, capacity),
             tracks: TrackSlots::new(slots),
             armed: vec![None; slots.get()],
             held: vec![None; slots.get()],
@@ -138,7 +134,10 @@ impl<E: SessionInbox> DeckMixer<E> {
             events,
             snapshot,
             config,
+            fx,
         } = inputs;
+        let mut render = prepared.render;
+        render.hold_fx(fx, shape.sample_rate);
         let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
         let declick_frames = config.declick_frames(shape.sample_rate).get();
         let evict_frames = config.evict_fade().get();
@@ -159,7 +158,7 @@ impl<E: SessionInbox> DeckMixer<E> {
                 recycle: prepared.recycle,
                 declick_frames,
                 evict_frames,
-                render: prepared.render,
+                render,
                 programs: prepared.programs,
                 events,
                 metrics: RtMetrics::default(),
@@ -348,7 +347,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             self.deck.render.control_values(),
             self.deck.render.filter_knob(),
             self.deck.render.fx_mixes(),
-            self.deck.render.fx_delivered(),
+            |unit, index| self.deck.render.fx_delivered(unit, index),
         );
         self.snapshot.publish();
     }

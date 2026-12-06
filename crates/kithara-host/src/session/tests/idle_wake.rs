@@ -1,7 +1,8 @@
 use std::num::NonZeroUsize;
 
 use kithara_audio::AudioObserverSlot;
-use kithara_command::When;
+use kithara_command::{ChannelConfig, When};
+use kithara_config::Config;
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_play::{
@@ -125,9 +126,15 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
     }
 
     fn settle_idle(&mut self) {
+        let dispatcher_capacity = ChannelConfig::builder().build().values().capacity.get();
         let settled = wait_until_blocking(Duration::from_secs(2), "deck releases output", || {
             self.step();
-            !self.wants_output()
+            let mut idle = false;
+            self.visit(|deck, out, _| {
+                // A settled deck can still owe the host a dispatcher receipt.
+                idle = !deck.wants_output() && out.dispatcher_available() == dispatcher_capacity;
+            });
+            idle
         });
         assert!(settled.is_ok(), "deck did not release output: {settled:?}");
     }
@@ -378,6 +385,9 @@ impl HostedDeck<TestPools> for ReceiptStagerDeck {
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
+        Vec::new()
+    }
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         if matches!(receipt, TrackReceipt::Deck { .. }) && !self.restaged {
@@ -479,6 +489,9 @@ impl HostedDeck<TestPools> for TrackDeck {
     }
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
+    }
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
+        Vec::new()
     }
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
