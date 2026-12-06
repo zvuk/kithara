@@ -55,11 +55,10 @@ impl Workload {
         }
     }
     pub(crate) fn available(self) -> bool {
-        match self {
-            Self::Apple => cfg!(any(target_os = "macos", target_os = "ios")),
-            Self::Yuby => false,
-            _ => true,
-        }
+        matches!(
+            self,
+            Self::FactoryFile | Self::FactoryMemory | Self::DirectFile | Self::DirectMemory
+        ) || (matches!(self, Self::Apple) && cfg!(any(target_os = "macos", target_os = "ios")))
     }
     pub(crate) fn inventory(self) -> Value {
         let factory = matches!(self, Self::FactoryFile | Self::FactoryMemory);
