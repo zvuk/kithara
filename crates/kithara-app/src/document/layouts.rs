@@ -1,32 +1,76 @@
 use kithara::{
-    assets::{AssetLayout, AssetLayoutRegistry},
+    assets::{AssetLayout, AssetLayoutRegistry, AssetResource, AssetSource},
     file::File,
     hls::Hls,
     platform::sync::Arc,
-    play::policy::{QueryIdentityLayout, QueryIdentityRule},
+    play::policy::{QueryIdentityLayout, QueryIdentityRule, domain_matches},
 };
 
-use super::schema::Assets;
+use super::schema::{Assets, Drm};
 use crate::pools::AppPools;
 
 /// Build the shared media-identity registry the asset store reads. Ordered
 /// rules, first match wins; file and HLS share one layout, so the same track
 /// resolves to the same asset root either way.
 #[must_use]
-pub(crate) fn asset_layouts(assets: &Assets) -> AssetLayoutRegistry {
-    let layout =
-        Arc::new(QueryIdentityLayout::new(assets.cache_identity.iter().map(
-            |rule| QueryIdentityRule::new(&rule.domains, &rule.query_parameters),
-        ))) as Arc<dyn AssetLayout>;
+pub(crate) fn asset_layouts(assets: &Assets, drm: &Drm) -> AssetLayoutRegistry {
+    let layout = Arc::new(DrmIdentityLayout {
+        query: QueryIdentityLayout::new(
+            assets
+                .cache_identity
+                .iter()
+                .map(|rule| QueryIdentityRule::new(&rule.domains, &rule.query_parameters)),
+        ),
+        drm: drm.clone(),
+    }) as Arc<dyn AssetLayout>;
 
     AssetLayoutRegistry::default()
         .with::<File<AppPools>>(Arc::clone(&layout))
         .with::<Hls<AppPools>>(layout)
 }
 
+#[derive(derive_more::Debug)]
+struct DrmIdentityLayout {
+    query: QueryIdentityLayout,
+    #[debug(skip)]
+    drm: Drm,
+}
+
+impl AssetLayout for DrmIdentityLayout {
+    fn path(&self, resource: &AssetResource) -> String {
+        self.query.path(resource)
+    }
+
+    fn root(&self, source: &AssetSource) -> String {
+        let AssetSource::Remote { url, discriminator } = source else {
+            return self.query.root(source);
+        };
+        let provider = url.host_str().and_then(|host| {
+            self.drm.providers.iter().find(|provider| {
+                provider
+                    .domains
+                    .iter()
+                    .any(|domain| domain_matches(domain, host))
+            })
+        });
+        let Some(provider) = provider else {
+            return self.query.root(source);
+        };
+        // The layout hashes this discriminator; no cipher bytes become a path.
+        self.query.root(&AssetSource::Remote {
+            url: url.clone(),
+            discriminator: Some(format!(
+                "drm:{}:{}:{discriminator:?}",
+                provider.cipher_key.len(),
+                provider.cipher_key,
+            )),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use kithara::assets::{AssetSource, StorageBackend};
+    use kithara::assets::{AssetResource, AssetSource, StorageBackend};
     use url::Url;
 
     use super::asset_layouts;
@@ -54,7 +98,7 @@ mod tests {
             pools::build(&pools::PoolsSection::default()).expect("valid app pool policy"),
         )
         .backend(StorageBackend::Memory)
-        .layouts(asset_layouts(&document.assets))
+        .layouts(asset_layouts(&document.assets, &document.drm))
         .build();
         let first = source("27390231", "100");
         let renewed = source("27390231", "200");
@@ -83,5 +127,45 @@ mod tests {
         assert_ne!(file_first.asset_root(), file_second.asset_root());
         assert_eq!(hls_first.asset_root(), hls_renewed.asset_root());
         assert_ne!(hls_first.asset_root(), hls_second.asset_root());
+    }
+
+    #[kithara::test(native)]
+    fn changing_the_cipher_cannot_reuse_a_processed_key() {
+        let cached_key = |cipher: &str, host: &str, discriminator: Option<&str>| {
+            let document: Document = serde_yaml_ng::from_str(&format!(
+                "drm:\n  providers:\n    - name: test\n      domains: [example.com, '*.example.com']\n      cipher_key: {cipher}\n"
+            ))
+            .unwrap();
+            let store = AppStore::builder(pools::build(&pools::PoolsSection::default()).unwrap())
+                .backend(StorageBackend::Memory)
+                .layouts(asset_layouts(&document.assets, &document.drm))
+                .build();
+            let scope = store
+                .scope::<kithara::hls::Hls<AppPools>>(&AssetSource::Remote {
+                    url: Url::parse(&format!("https://{host}/master.m3u8")).unwrap(),
+                    discriminator: discriminator.map(str::to_owned),
+                })
+                .unwrap();
+            scope
+                .key(&AssetResource::Url(
+                    Url::parse("https://example.com/key").unwrap(),
+                ))
+                .unwrap()
+        };
+
+        for host in ["example.com", "cdn.example.com"] {
+            let old = cached_key("old-cipher", host, None);
+            let corrected = cached_key("corrected-cipher", host, None);
+            assert_ne!(old, corrected, "a corrected cipher must refetch its key");
+            assert_eq!(corrected, cached_key("corrected-cipher", host, None));
+            assert_ne!(
+                corrected,
+                cached_key("corrected-cipher", host, Some("other"))
+            );
+        }
+        assert_eq!(
+            cached_key("old-cipher", "unrelated.test", None),
+            cached_key("corrected-cipher", "unrelated.test", None)
+        );
     }
 }

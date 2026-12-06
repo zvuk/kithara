@@ -2,7 +2,7 @@ use std::slice;
 
 use ::kithara::{
     host::HostConfig,
-    net::RetryPolicy,
+    net::{HttpClient, RetryPolicy},
     platform::{
         CancelToken,
         time::{Duration, Instant, sleep},
@@ -14,7 +14,7 @@ use ::kithara::{
 };
 use keyring_core::mock::Store;
 use kithara_app::{catalog::Catalog, config::AppConfig, document::Config, pools, secret};
-use kithara_app_library::{Context, Environment, PageStatus, Playable, Secrets};
+use kithara_app_library::{Context, Environment, PageStatus, Playable, Registration, Secrets};
 use kithara_app_zvuk::Source;
 use kithara_integration_tests::{kithara, offline::OfflineQueue};
 use kithara_test_utils::{TestTempDir, wait_until};
@@ -40,6 +40,36 @@ async fn audible(queue: &OfflineQueue<pools::AppPools>, expected: &str) {
     }
 }
 
+async fn app_queue(config: &AppConfig) -> OfflineQueue<pools::AppPools> {
+    OfflineQueue::new(
+        HostConfig::offline(config.worker.pools().clone()).build(),
+        Queue::new(
+            QueueConfig::builder()
+                .prep(
+                    ResourcePrep::builder()
+                        .worker(config.worker.clone())
+                        .build(),
+                )
+                .store(config.store.clone())
+                .downloader(config.downloader.clone())
+                .build(),
+        ),
+    )
+    .await
+    .expect("app queue starts")
+}
+
+fn register(document: &Config, net: HttpClient, shutdown: &CancelToken) -> Registration {
+    let secrets = Secrets::new(Store::new());
+    let token =
+        secret("KITHARA_DRM_PROD_AUTH_TOKEN").expect("network lane requires an account token");
+    secrets.set("zvuk", &token).expect("store account token");
+    let environment = Environment::new(Handle::current(), net, secrets);
+    let entry = document.sources()["zvuk"].clone();
+    (Source::FACTORY.register)(&environment, Context::new(shutdown.child(), entry))
+        .expect("the real source registers")
+}
+
 #[kithara::test(native, tokio, tracing("off"))]
 async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue() {
     let cache = TestTempDir::new();
@@ -49,15 +79,7 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
     let shutdown = CancelToken::root();
     let pools = pools::build(&pools::PoolsSection::default()).expect("app pools");
     let net = AppConfig::client(&document, &pools, &shutdown, false);
-    let secrets = Secrets::new(Store::new());
-    let token =
-        secret("KITHARA_DRM_PROD_AUTH_TOKEN").expect("network lane requires an account token");
-    secrets.set("zvuk", &token).expect("store account token");
-    let environment = Environment::new(Handle::current(), net.clone(), secrets);
-    let entry = document.sources()["zvuk"].clone();
-    let registered =
-        (Source::FACTORY.register)(&environment, Context::new(shutdown.child(), entry))
-            .expect("the real source registers");
+    let registered = register(&document, net.clone(), &shutdown);
     let grant = registered.granted().expect("source key access").clone();
     let config = AppConfig::assemble()
         .document(&document)
@@ -97,22 +119,7 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
         .take(2)
         .collect();
     assert_eq!(tracks.len(), 2, "playlist supplies two playable tracks");
-    let queue = OfflineQueue::new(
-        HostConfig::offline(config.worker.pools().clone()).build(),
-        Queue::new(
-            QueueConfig::builder()
-                .prep(
-                    ResourcePrep::builder()
-                        .worker(config.worker.clone())
-                        .build(),
-                )
-                .store(config.store.clone())
-                .downloader(config.downloader.clone())
-                .build(),
-        ),
-    )
-    .await
-    .expect("app queue starts");
+    let queue = app_queue(&config).await;
     let mut catalog = Catalog::default();
     for track in tracks {
         let adaptive = track
@@ -167,13 +174,37 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
 }
 
 #[kithara::test(native, tokio, tracing("off"))]
-async fn shipped_zvuk_startup_masters_are_available() {
-    let document = Config::load(None, None).expect("the shipped app document loads");
+async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
+    let cache = TestTempDir::new();
+    let overlay = cache.path().join("app.yaml");
+    std::fs::write(&overlay, "assets_store:\n  backend:\n    kind: memory\n").unwrap();
+    let document = Config::load(Some(&overlay), None).expect("the shipped app document loads");
     let cancel = CancelToken::root();
     let pools = pools::build(&pools::PoolsSection::default()).unwrap();
     let net = AppConfig::client(&document, &pools, &cancel, false)
         .with_retry_policy(RetryPolicy::builder().max_retries(0).build());
-    let policy = document.drm_policy(&[]).unwrap();
+    let registered = register(&document, net.clone(), &cancel);
+    let grant = registered.granted().expect("source key access").clone();
+    let config = AppConfig::assemble()
+        .document(&document)
+        .pools(pools)
+        .net(net.clone())
+        .grants(slice::from_ref(&grant))
+        .shutdown(cancel.clone())
+        .runtime(Handle::current())
+        .call()
+        .expect("release DRM configuration");
+    assert!(
+        document.disabled_providers().is_empty(),
+        "release providers must be enabled"
+    );
+    wait_until(
+        Duration::from_secs(2),
+        "release account restoration",
+        || grant.token().is_some(),
+    )
+    .await
+    .expect("release account publishes token");
     let urls: Vec<_> = document
         .tracks()
         .iter()
@@ -183,14 +214,25 @@ async fn shipped_zvuk_startup_masters_are_available() {
         })
         .collect();
     assert!(!urls.is_empty(), "Startup exercises production HLS");
+    let queue = app_queue(&config).await;
     for url in urls {
-        let headers = policy.resource_headers(&url);
-        let body = net.get_bytes(url, headers).await;
+        let headers = config.drm.resource_headers(&url);
+        let body = net.get_bytes(url.clone(), headers).await;
         assert!(body.is_ok(), "a shipped Zvuk master is unavailable");
         assert!(
             body.unwrap().starts_with(b"#EXTM3U"),
             "a shipped master must be HLS"
         );
+        let source = url.to_string();
+        let track = Playable::new(source.clone());
+        let control = queue.control();
+        let app = config.clone();
+        let loaded = task::spawn_sync(move || Catalog::default().load_onto(&control, &track, &app))
+            .await
+            .expect("startup load task");
+        assert!(loaded.is_ok(), "a shipped track must load");
+        audible(&queue, &source).await;
     }
     cancel.cancel();
+    queue.close().await;
 }

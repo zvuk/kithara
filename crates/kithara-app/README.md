@@ -65,6 +65,13 @@ into the application. Its writable configuration lives at
 `~/Library/Application Support/Kithara/kithara.yaml`; `--config` selects an
 explicit external file. Settings never modify the signed application.
 
+Packaging also verifies that the shipped Zvuk HLS tracks decrypt and render
+audio with those parameters before building the signed archive.
+`KITHARA_DRM_PROD_AUTH_TOKEN` supplies a valid Zvuk session for this network
+check. Cached keys
+and media on a provider's domains are isolated by its cipher configuration,
+so correcting a cipher cannot reuse keys processed with the previous value.
+
 Packaging requires a real signing identity and verifies its signature before
 replacing the archive. The archive is **not notarized**. Apple Development can
 sign a preview, but does not provide Developer ID distribution trust:
