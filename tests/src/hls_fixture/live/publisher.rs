@@ -16,13 +16,15 @@ use kithara_test_fixtures::assets::{signal_aac_saw_1s, signal_mpegts_aac_saw_1s}
 use kithara_test_utils::TestHttpServer;
 use url::Url;
 
+use super::encoded;
 use crate::bufpool_ext::TestPools;
 
 /// A controlled sliding AAC window whose media URLs always advance.
 pub struct LiveRadio {
-    server: TestHttpServer,
-    first: Arc<AtomicUsize>,
-    served: Arc<AtomicUsize>,
+    pub(super) server: TestHttpServer,
+    pub(super) first: Arc<AtomicUsize>,
+    pub(super) served: Arc<AtomicUsize>,
+    pub(super) encoded: Option<encoded::EncodedRadio>,
 }
 
 impl LiveRadio {
@@ -73,6 +75,7 @@ impl LiveRadio {
             server: TestHttpServer::new(app).await,
             first,
             served,
+            encoded: None,
         }
     }
 

@@ -1832,9 +1832,7 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
     func durationSec()  -> Double
 
     /**
-     * Whether this item represents a live HLS feed. The flag is set
-     * from [`FfiItemConfig::is_live_stream`] at construction; in the
-     * future this getter will also surface auto-detected live streams.
+     * Whether the source preferences or prepared asset metadata identify a live stream.
      */
     func isLiveStream()  -> Bool
 
@@ -1862,7 +1860,7 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
      * # Errors
      * Returns an invalid argument error for a non-finite or negative duration.
      */
-    func prepareMetadata(result: FfiItemLoadResult, durationSeconds: Double?) throws  -> FfiItemLoadResult
+    func prepareMetadata(result: FfiItemLoadResult, durationSeconds: Double?, isLiveStream: Bool) throws  -> FfiItemLoadResult
 
     /**
      * Private queue id used by player-level events to route back to the
@@ -2021,9 +2019,7 @@ open func durationSec() -> Double  {
 }
 
     /**
-     * Whether this item represents a live HLS feed. The flag is set
-     * from [`FfiItemConfig::is_live_stream`] at construction; in the
-     * future this getter will also surface auto-detected live streams.
+     * Whether the source preferences or prepared asset metadata identify a live stream.
      */
 open func isLiveStream() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -2083,12 +2079,13 @@ open func preferredPeakBitrateForExpensiveNetworks() -> Double  {
      * # Errors
      * Returns an invalid argument error for a non-finite or negative duration.
      */
-open func prepareMetadata(result: FfiItemLoadResult, durationSeconds: Double?)throws  -> FfiItemLoadResult  {
+open func prepareMetadata(result: FfiItemLoadResult, durationSeconds: Double?, isLiveStream: Bool)throws  -> FfiItemLoadResult  {
     return try  FfiConverterTypeFfiItemLoadResult_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
     uniffi_kithara_ffi_fn_method_audioplayeritem_prepare_metadata(
             self.uniffiCloneHandle(),
         FfiConverterTypeFfiItemLoadResult_lower(result),
-        FfiConverterOptionDouble.lower(durationSeconds),$0
+        FfiConverterOptionDouble.lower(durationSeconds),
+        FfiConverterBool.lower(isLiveStream),$0
     )
 })
 }
@@ -10419,7 +10416,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_duration_sec() != 43850) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_live_stream() != 3373) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_live_stream() != 14493) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_playable() != 38758) {
@@ -10434,7 +10431,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_preferred_peak_bitrate_for_expensive_networks() != 55555) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_prepare_metadata() != 48749) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_prepare_metadata() != 53977) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_queue_id() != 58096) {

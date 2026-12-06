@@ -61,13 +61,14 @@ arc-swap = { workspace = true }
 bitflags = { workspace = true }
 bon = { workspace = true }
 bytes = { workspace = true }
+chrono = { workspace = true }
 dashmap = { workspace = true }
 delegate = { workspace = true }
 derive-where = { workspace = true }
 derive_more = { workspace = true }
 fieldwork = { workspace = true }
 futures = { workspace = true }
-hls_m3u8 = { workspace = true }
+hls_m3u8 = { workspace = true, features = ["chrono"] }
 portable-atomic = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

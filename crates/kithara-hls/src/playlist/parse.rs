@@ -1,5 +1,6 @@
-use std::{ops::Range, str};
+use std::{borrow::Cow, ops::Range, str};
 
+use chrono::{DateTime, FixedOffset};
 use hls_m3u8::{
     Decryptable, MasterPlaylist as HlsMasterPlaylist, MediaPlaylist as HlsMediaPlaylist,
     tags::VariantStream as HlsVariantStreamTag,
@@ -20,6 +21,32 @@ fn truncate_error(msg: &str) -> String {
     }
     let truncated = &msg[..msg.floor_char_boundary(MAX_LEN)];
     format!("{truncated}… ({} bytes total)", msg.len())
+}
+
+fn program_date_colon(line: &str) -> Option<usize> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:")?;
+    let bytes = line.as_bytes();
+    let offset = bytes.len().checked_sub(5)?;
+    (matches!(bytes[offset], b'+' | b'-') && bytes[offset + 1..].iter().all(u8::is_ascii_digit))
+        .then_some(bytes.len() - 2)
+}
+
+fn canonical_program_dates(input: &str) -> Cow<'_, str> {
+    if !input.lines().any(|line| program_date_colon(line).is_some()) {
+        return Cow::Borrowed(input);
+    }
+    let mut output = String::with_capacity(input.len());
+    for line in input.split_inclusive('\n') {
+        if let Some(colon) = program_date_colon(line) {
+            output.push_str(&line[..colon]);
+            output.push(':');
+            output.push_str(&line[colon..]);
+        } else {
+            output.push_str(line);
+        }
+    }
+    Cow::Owned(output)
 }
 
 /// Rejects an attribute list whose quoted strings are not well formed. A
@@ -180,6 +207,8 @@ pub struct MediaPlaylist {
 /// One media segment entry.
 #[derive(Debug, Clone)]
 pub struct MediaSegment {
+    /// Absolute first-sample timestamp advertised by the producer.
+    pub program_date_time: Option<DateTime<FixedOffset>>,
     /// Duration of the segment if known.
     pub duration: Duration,
     /// Resource byte range from `#EXT-X-BYTERANGE`.
@@ -312,7 +341,8 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
 
     let input = str::from_utf8(data).map_err(|e| crate::HlsError::PlaylistParse(e.to_string()))?;
     check_quoted_strings(input)?;
-    let hls_media = HlsMediaPlaylist::try_from(input)
+    let input = canonical_program_dates(input);
+    let hls_media = HlsMediaPlaylist::try_from(input.as_ref())
         .map_err(|e| crate::HlsError::PlaylistParse(truncate_error(&e.to_string())))?
         .into_owned();
     if !hls_media.has_end_list && hls_media.target_duration.is_zero() {
@@ -345,6 +375,7 @@ pub fn parse_media_playlist(url: Url, data: &[u8]) -> HlsResult<MediaPlaylist> {
                 });
 
             MediaSegment {
+                program_date_time: seg.program_date_time.as_ref().map(|date| date.date_time),
                 sequence: media_sequence + index as u64,
                 uri: seg.uri().to_string(),
                 duration: seg.duration.duration(),
@@ -443,6 +474,29 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    #[case::before_epoch("1969-12-31T23:59:59.125Z", -875_000_000)]
+    #[case::nanoseconds("1970-01-01T00:00:00.123456789Z", 123_456_789)]
+    #[case::basic_offset("1970-01-01T03:00:00+0300", 0)]
+    #[case::extended_offset("1969-12-31T21:00:00-03:00", 0)]
+    fn program_dates_preserve_the_instant_and_precision(#[case] date: &str, #[case] nanos: i64) {
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-PROGRAM-DATE-TIME:{date}\n#EXTINF:1,\na.ts\n"
+        );
+        let playlist = parse_media_playlist(
+            Url::parse("https://example.com/radio.m3u8").expect("URL"),
+            body.as_bytes(),
+        )
+        .expect("dated playlist");
+        assert_eq!(
+            playlist.segments[0]
+                .program_date_time
+                .expect("program date")
+                .timestamp_nanos_opt(),
+            Some(nanos)
+        );
+    }
     use crate::HlsError;
 
     #[kithara::test]
@@ -697,6 +751,7 @@ mod tests {
         #[case] duration_secs: f64,
     ) {
         let segment = MediaSegment {
+            program_date_time: None,
             sequence,
             uri: uri.to_string(),
             duration: Duration::from_secs_f64(duration_secs),

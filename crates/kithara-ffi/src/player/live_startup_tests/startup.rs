@@ -19,7 +19,7 @@ use crate::{
     types::{FfiItemConfig, FfiItemStatus, FfiPlayerEvent, FfiTrackStatus},
 };
 
-struct Completion(mpsc::Sender<bool>);
+pub(super) struct Completion(pub(super) mpsc::Sender<bool>);
 
 impl SeekCallback for Completion {
     fn on_complete(&self, finished: bool) {
@@ -27,7 +27,7 @@ impl SeekCallback for Completion {
     }
 }
 
-struct Events(mpsc::Sender<FfiPlayerEvent>);
+pub(super) struct Events(pub(super) mpsc::Sender<FfiPlayerEvent>);
 
 impl PlayerObserver for Events {
     fn on_event(&self, event: FfiPlayerEvent) {

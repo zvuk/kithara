@@ -522,6 +522,43 @@ fn try_read_yields_not_ready_on_interrupted_then_recovers_next_probe() {
 }
 
 #[kithara::test]
+#[case::probe(WaitMode::Probe)]
+#[case::blocking(WaitMode::Block)]
+fn a_progressive_read_returns_available_bytes_without_waiting_for_a_full_buffer(
+    #[case] mode: WaitMode,
+) {
+    let source = ScriptSource::new(
+        ActivityWriter::new(),
+        [],
+        [ScriptRead::Data(3)],
+        b"ABCDEFGH".to_vec(),
+    )
+    .with_segments([], 3);
+    let mut stream = Stream::<DummyType> { source };
+    let mut buf = [0u8; 8];
+
+    let outcome = stream
+        .try_read_with(&mut buf, mode, None)
+        .expect("available prefix");
+    let StreamReadOutcome::Bytes {
+        count,
+        byte_position,
+    } = outcome
+    else {
+        panic!("a resident prefix must be readable before the tail arrives: {outcome:?}");
+    };
+    assert_eq!(count.get(), 3);
+    assert_eq!(byte_position, 3);
+    assert_eq!(&buf[..3], b"ABC");
+    assert!(matches!(
+        stream
+            .try_read_with(&mut buf, mode, None)
+            .expect("empty frontier"),
+        StreamReadOutcome::Pending(PendingReason::NotReady(_))
+    ));
+}
+
+#[kithara::test]
 fn try_read_stops_at_ready_segment_boundary() {
     let source = ScriptSource::new(
         ActivityWriter::new(),
