@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use anyhow::Result;
 use glob::Pattern;
@@ -42,6 +45,17 @@ pub(super) struct SourceScope<'a> {
     pub(super) declarations: &'a DeclarationIndex,
     pub(super) rel: &'a str,
     pub(super) inline: &'a [String],
+}
+
+/// Shared struct facts for a selected scope and exemption policy.
+///
+/// # Errors
+/// Returns a declaration or source scan error.
+pub fn build_index<C>(
+    ctx: &CheckContext<'_, C>,
+    exemptions: &[Pattern],
+) -> Result<Arc<WorkspaceStructIndex>> {
+    ctx.indexes.structs(ctx, exemptions)
 }
 
 pub(crate) fn build<C>(
