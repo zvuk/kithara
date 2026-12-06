@@ -353,7 +353,7 @@ pub(in crate::pipeline::source) fn run_pending_rebuild_inline(
 }
 
 pub(in crate::pipeline::source) fn append_left_channel(left: &mut Vec<f32>, chunk: &AudioChunk) {
-    let channels = usize::from(chunk.meta.spec.channels);
+    let channels = usize::from(chunk.meta.spec.channels());
     for frame in 0..chunk.frames() {
         left.push(chunk.samples[frame * channels]);
     }

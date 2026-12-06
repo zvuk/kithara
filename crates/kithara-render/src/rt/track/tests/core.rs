@@ -29,7 +29,7 @@ pub(in super::super) fn stop_seq() -> kithara_command::Seq {
 fn an_adopted_segment_never_uses_a_held_obsolete_packet(#[case] check_mark: bool) {
     use crate::worker::packet_tests::{PacketRing, chunk};
 
-    let spec = AudioSpec::new(1, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::mono(NonZeroU32::new(44_100).expect("rate"));
     let old = SegmentId::FIRST;
     let intermediate = old.next();
     let current = intermediate.next();
@@ -121,7 +121,7 @@ fn an_adopted_segment_never_uses_a_held_obsolete_packet(#[case] check_mark: bool
 #[case(48_000, 9_600)]
 #[case(96_000, 19_200)]
 fn a_pcm_packet_holds_200ms_of_frames(#[case] sample_rate: u32, #[case] expected: usize) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(sample_rate).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(sample_rate).expect("rate"));
     let duration = Duration::from_millis(200);
     let frames = spec.frames_for(duration).expect("200 ms geometry");
     let samples = spec.sample_count(frames).expect("stereo geometry");
@@ -132,7 +132,7 @@ fn a_pcm_packet_holds_200ms_of_frames(#[case] sample_rate: u32, #[case] expected
 
 #[kithara::test]
 fn an_interleaved_length_is_not_a_frame_count() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate is non-zero"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate is non-zero"));
     let frames = FrameCount::new(9_600);
     assert_eq!(
         spec.sample_count(frames),
@@ -234,7 +234,7 @@ fn producer_ahead_geometry_does_not_replace_a_historical_buffered_mark(
     #[case] new_origin: u64,
 ) {
     use crate::worker::packet_tests::PacketRing;
-    let spec = AudioSpec::new(2, NonZeroU32::new(1_000).expect("millisecond clock"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("millisecond clock"));
     let mut ring = PacketRing::new(spec, Duration::from_millis(952), 4);
     let mut old = chunk(spec, SegmentId::FIRST, 0, old_origin + 500, &[0.25; 8]);
     old.meta.visible_origin = Some(Duration::from_millis(old_origin));

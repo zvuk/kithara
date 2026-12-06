@@ -99,7 +99,7 @@ mod hls_timeline {
                 let meta = chunk.meta;
 
                 assert_eq!(meta.spec.sample_rate.get(), SawWav::DEFAULT.sample_rate);
-                assert_eq!(meta.spec.channels, SawWav::DEFAULT.channels);
+                assert_eq!(meta.spec.channels(), SawWav::DEFAULT.channels);
 
                 assert_eq!(
                     meta.frame_offset, prev_frame_end,

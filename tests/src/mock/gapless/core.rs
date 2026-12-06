@@ -246,10 +246,8 @@ pub fn synthetic_tail_trimmed_first_frames(tail_compensation: bool, stereo: &[f3
 }
 
 pub fn synthetic_interleaved_chunk(pcm: &[f32]) -> AudioChunk {
-    let spec = AudioSpec::new(
-        GAPLESS_CHANNELS,
-        NonZeroU32::new(FUSED_FIXTURE_DEVICE_RATE).expect("test sample rate"),
-    );
+    let spec =
+        AudioSpec::stereo(NonZeroU32::new(FUSED_FIXTURE_DEVICE_RATE).expect("test sample rate"));
     let frame_count = pcm.len() / usize::from(GAPLESS_CHANNELS);
     let sample_count = frame_count * usize::from(GAPLESS_CHANNELS);
     let mut samples = pools()
@@ -407,8 +405,7 @@ impl SyntheticPcmReader {
             frames,
             metadata: TrackMetadata::default(),
             position_frames: 0,
-            spec: AudioSpec::new(
-                GAPLESS_CHANNELS,
+            spec: AudioSpec::stereo(
                 NonZeroU32::new(FUSED_FIXTURE_DEVICE_RATE).expect("test sample rate"),
             ),
         }
@@ -432,7 +429,7 @@ impl SyntheticPcmReader {
     }
 
     fn fill_interleaved(&mut self, output: &mut [f32]) -> usize {
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let requested = output.len().saturating_div(channels.max(1));
         let frames = requested.min(self.frames.len().saturating_sub(self.position_frames));
         for frame in 0..frames {
@@ -486,7 +483,7 @@ impl AudioRead for SyntheticPcmReader {
 
     fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
         let frames = self.fill_interleaved(buf);
-        Ok(self.read_outcome(frames * usize::from(self.spec.channels)))
+        Ok(self.read_outcome(frames * usize::from(self.spec.channels())))
     }
 
     fn read_planar<'a>(

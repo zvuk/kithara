@@ -652,7 +652,7 @@ mod ogg_raw_clock_tests {
                     );
                     assert_eq!(
                         chunk.samples.len(),
-                        chunk.frames() * usize::from(chunk.meta.spec.channels)
+                        chunk.frames() * usize::from(chunk.meta.spec.channels())
                     );
                     assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
                     frames += u64::from(chunk.meta.frames);

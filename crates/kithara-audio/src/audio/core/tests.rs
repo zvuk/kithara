@@ -104,7 +104,7 @@ fn timed_chunk(
     start: Duration,
     end: Duration,
 ) -> AudioChunk {
-    let channels = usize::from(spec.channels.max(1));
+    let channels = usize::from(spec.channels().max(1));
     let frame_count = usize::try_from(frames).expect("test frame count fits usize");
     let samples = &pcm[..frame_count * channels];
     AudioChunk::new(
@@ -125,7 +125,7 @@ fn timed_chunk(
 #[case::chunk(2)]
 fn direct_pulls_publish_consumed_progress(#[case] read_kind: u8, cursor_half: Vec<f32>) {
     let pools = pools();
-    let spec = AudioSpec::new(1, NonZeroU32::new(10).expect("test rate"));
+    let spec = AudioSpec::mono(NonZeroU32::new(10).expect("test rate"));
     let chunk = timed_chunk(
         &pools,
         &cursor_half,
@@ -184,7 +184,7 @@ fn seek_completions(
 
 #[kithara::test]
 fn off_rt_read_publishes_the_seek_completion_it_births(cursor_half: Vec<f32>) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
     let mut audio = fixture(spec, Vec::new());
     let mut events = audio.event_bus().subscribe::<crate::AudioEvent>();
     audio.preload().expect("mark the direct reader preloaded");
@@ -270,7 +270,7 @@ fn seek_owns_one_abr_lock_until_post_seek_consumption(
         let controller = AbrController::new(AbrSettings::builder().cancel(cancel).build());
         let handle = controller.register(&peer);
         handle.lock();
-        let spec = AudioSpec::new(1, NonZeroU32::new(10).expect("test rate"));
+        let spec = AudioSpec::mono(NonZeroU32::new(10).expect("test rate"));
         let mut context = context();
         context.abr = Some(handle.clone());
         let emit = context.emit.clone();
@@ -395,7 +395,7 @@ fn seek_owns_one_abr_lock_until_post_seek_consumption(
 fn reads_preserve_consecutive_rendered_source_spans_and_revisions(cursor_half: Vec<f32>) {
     let pools = pools();
     let rate = NonZeroU32::new(48_000).expect("test rate");
-    let spec = AudioSpec::new(1, rate);
+    let spec = AudioSpec::mono(rate);
     let mut first = timed_chunk(
         &pools,
         &cursor_half,
@@ -483,7 +483,7 @@ fn planar_read_crosses_chunks_but_preserves_mapping_boundaries() {
         .build();
     let pools = crate::test_pools::pools_with(1024 * 1024, config, config);
     let rate = NonZeroU32::new(48_000).expect("test rate");
-    let spec = AudioSpec::new(2, rate);
+    let spec = AudioSpec::stereo(rate);
     let mut chunks = Vec::new();
     let first_map = std::num::NonZeroU64::new(1);
     let next_map = std::num::NonZeroU64::new(2);
@@ -548,7 +548,7 @@ fn planar_read_crosses_chunks_but_preserves_mapping_boundaries() {
 #[cfg(not(target_arch = "wasm32"))]
 #[kithara::test(hang_timeout_secs(1))]
 fn preload_returns_when_the_producer_has_delivered_nothing() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
     let mut audio = fixture(spec, Vec::new());
     audio
         .preload()
@@ -561,7 +561,7 @@ fn partial_reads_keep_resumed_source_frames_and_rational_mapping(cursor_half: Ve
     let pools = pools();
     let output_rate = NonZeroU32::new(48_000).expect("output rate");
     let source_rate = NonZeroU32::new(44_100).expect("source rate");
-    let spec = AudioSpec::new(2, output_rate);
+    let spec = AudioSpec::stereo(output_rate);
     let span = SourceSpan::try_from((
         128 * u128::from(output_rate.get()),
         u128::from(source_rate.get()),
@@ -612,7 +612,7 @@ fn partial_reads_keep_resumed_source_frames_and_rational_mapping(cursor_half: Ve
 
 #[kithara::test]
 fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
     let metadata = context();
     let playhead = Arc::clone(&metadata.playhead);
     let audio: Audio<()> = Audio::new(

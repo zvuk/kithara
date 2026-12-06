@@ -58,7 +58,7 @@ impl Capture {
 
     fn push(&mut self, chunk: &AudioChunk) {
         assert_eq!(chunk.spec().sample_rate.get(), RATE);
-        assert_eq!(chunk.spec().channels, CHANNELS);
+        assert_eq!(chunk.spec().channels(), CHANNELS);
         assert_eq!(chunk.samples.len(), chunk.frames() * usize::from(CHANNELS));
         assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
         self.chunks.push((self.frames(), chunk.meta));

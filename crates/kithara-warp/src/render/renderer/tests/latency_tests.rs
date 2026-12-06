@@ -20,10 +20,7 @@ use crate::{
 };
 
 fn prepared_renderer(backend: StretchKind) -> WarpRenderer<crate::test_pools::TestPools> {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("fixture rate is non-zero"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("fixture rate is non-zero"));
     let config = WarpConfig::builder()
         .speed(0.5)
         .controls(WarpControls::builder().pitch(Pitch::HELD).build())
@@ -35,7 +32,7 @@ fn prepared_renderer(backend: StretchKind) -> WarpRenderer<crate::test_pools::Te
 fn active_renderer(backend: StretchKind) -> WarpRenderer<crate::test_pools::TestPools> {
     let mut renderer = prepared_renderer(backend);
     let frames = 16_384;
-    let samples = vec![0.25; frames * usize::from(renderer.spec.channels)];
+    let samples = vec![0.25; frames * usize::from(renderer.spec.channels())];
     let input = AudioChunk::new(
         AudioChunkInfo {
             spec: renderer.spec,
@@ -133,7 +130,7 @@ fn tempo_retargets_keep_prepared_engines_and_the_source_frontier(#[case] backend
             .prepare_source_window(meta, 65_536, 128)
             .expect("mapped source window")
             .get();
-        let samples = vec![0.25; frames * usize::from(renderer.spec.channels)];
+        let samples = vec![0.25; frames * usize::from(renderer.spec.channels())];
         let output = renderer
             .render_quantum(AudioChunk::new(
                 AudioChunkInfo {
@@ -264,7 +261,7 @@ fn keylock_off_at_unity_crossfades_the_retained_tail_by_the_linear_law(
             .any(|pair| pair[0].to_bits() != pair[1].to_bits()),
         "the retained engine tail must vary"
     );
-    let channels = usize::from(renderer.spec.channels);
+    let channels = usize::from(renderer.spec.channels());
     let fade_frames = replacement.len() / channels;
     // The fixture fed a constant 0.25 before `decoded_end`; a varying signal
     // follows so a misplaced frame cannot pass.
@@ -374,7 +371,7 @@ fn retained_tail_crossfade_preserves_identity_and_the_linear_law(#[case] backend
         renderer
             .prepare_engine_latency(renderer.spec)
             .expect("retired engine supplies the replacement");
-        let channels = usize::from(renderer.spec.channels);
+        let channels = usize::from(renderer.spec.channels());
         let resident = renderer.residency.as_mut().expect("retained source");
         let replacement = resident.replacement.to_vec();
         assert!(!replacement.is_empty());

@@ -65,7 +65,7 @@ impl FrameCodec for PcmCodec {
                     detail: "PCM track has no packet capacity",
                 })?;
         let samples = usize::try_from(frames)?
-            .checked_mul(usize::from(self.spec.channels))
+            .checked_mul(usize::from(self.spec.channels()))
             .ok_or(DecodeError::InvalidData {
                 detail: "PCM output sample count overflows",
             })?;

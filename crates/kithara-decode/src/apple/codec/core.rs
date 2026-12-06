@@ -146,13 +146,13 @@ impl AppleCodec {
                     })
                 })
                 .transpose()?;
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let needed_samples = output_sample_capacity(target_frames, channels)?;
         out.ensure_len(needed_samples)?;
 
         let mut output_packets = target_frames;
         let mut buffer_list =
-            SingleAudioBufferList::interleaved_f32(u32::from(self.spec.channels), out)
+            SingleAudioBufferList::interleaved_f32(u32::from(self.spec.channels()), out)
                 .map_err(DecodeError::backend)?;
         let status = self.converter.fill_complex_buffer(
             self.input_state.as_mut(),
@@ -448,7 +448,7 @@ impl FrameCodec for AppleCodec {
 
     fn media_time_rebase(&self) -> Option<Duration> {
         checked_audio_spec(
-            self.spec.channels,
+            self.spec.channels(),
             self.source_sample_rate,
             "apple.codec.source",
         )
@@ -501,7 +501,7 @@ impl FrameCodec for AppleCodec {
         .max(self.eof_flush_frame_capacity()?);
         out.ensure_len(output_sample_capacity(
             frames,
-            usize::from(self.spec.channels),
+            usize::from(self.spec.channels()),
         )?)?;
         Ok(())
     }

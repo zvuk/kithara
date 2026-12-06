@@ -2,7 +2,7 @@ use std::num::{NonZeroU32, NonZeroU128};
 
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunkInfo, AudioSpec, ChannelLayout};
 
 use super::{ComposedDecoder, state::SeekTrim};
 use crate::{
@@ -42,7 +42,7 @@ pub(super) fn frames_to_trim_prefix(
     if frame_pts >= target {
         return Ok(0);
     }
-    let spec = AudioSpec::new(1, sample_rate);
+    let spec = AudioSpec::new(ChannelLayout::unspecified(1), sample_rate);
     let first = spec.frame_at(frame_pts)?;
     let basis = AudioChunkInfo {
         spec,
@@ -135,7 +135,7 @@ where
             return Ok(true);
         }
         if trim_frames > 0 {
-            let channels = usize::from(live_spec.channels);
+            let channels = usize::from(live_spec.channels());
             let trim_samples = usize::try_from(trim_frames)
                 .unwrap_or(0)
                 .saturating_mul(channels);

@@ -11,7 +11,7 @@ fn musical_origin_follows_consumed_pcm_instead_of_the_next_producer_packet(
     #[case] next_origin: u64,
 ) {
     use crate::worker::packet_tests::PacketRing;
-    let spec = AudioSpec::new(2, NonZeroU32::new(1_000).expect("millisecond clock"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("millisecond clock"));
     let mut ring = PacketRing::new(spec, Duration::from_secs(2), 4);
     let mut old = chunk(spec, SegmentId::FIRST, 0, old_origin + 500, &[0.25; 8]);
     old.meta.media_origin = Some(Duration::from_millis(old_origin));

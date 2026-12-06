@@ -221,7 +221,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         projection.buffers[0]
             .len()
             .checked_sub(projection.offset)
-            .and_then(|samples| samples.checked_div(usize::from(self.spec.channels)))
+            .and_then(|samples| samples.checked_div(usize::from(self.spec.channels())))
             .ok_or(ElasticError::SampleCountOverflow)
     }
 
@@ -367,7 +367,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         };
         let Some(offset) = projection
             .offset
-            .checked_div(usize::from(self.spec.channels))
+            .checked_div(usize::from(self.spec.channels()))
             .ok_or(ElasticError::SampleCountOverflow)?
             .checked_sub(from)
         else {
@@ -406,17 +406,17 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{Pitch, Warp, WarpConfig, WarpControls, consts, test_pools::pools};
+    use crate::{Pitch, Warp, WarpConfig, WarpControls, test_pools::pools};
 
     #[kithara::test]
     fn native_cache_matches_agrees_with_pointwise_at_offset() {
-        let spec = AudioSpec::new(consts::CH, NonZeroU32::new(8_000).expect("sr"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sr"));
         let controls = WarpControls::builder().pitch(Pitch::HELD).build();
         let cfg = WarpConfig::builder()
             .backend(StretchKind::Signalsmith)
             .controls(controls)
             .build();
-        let ch = usize::from(spec.channels);
+        let ch = usize::from(spec.channels());
         let mut renderer = Warp::new((), &cfg).renderer(spec, pools());
         let mut proj = renderer.projection.take().expect("projection");
         proj.buffers[0].ensure_len(128 * ch).expect("len");

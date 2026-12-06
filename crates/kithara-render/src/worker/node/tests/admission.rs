@@ -21,7 +21,7 @@ pub(super) type Node = DecoderNode<ScriptedSource, TestPools>;
 const AT: u64 = 256;
 
 pub(super) fn source() -> ScriptedSource {
-    source_at(AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate")))
+    source_at(AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate")))
 }
 
 pub(super) fn source_at(spec: AudioSpec) -> ScriptedSource {
@@ -381,7 +381,7 @@ async fn a_second_worker_refusal_keeps_the_first_law_and_all_held_pcm(#[case] ov
 
 #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
 pub(super) fn native_node() -> (Node, PcmReceiver, Sender<LaneProtocol>) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
     let pools = pools();
     let (sender, inbox) = channel(ChannelConfig::builder().targets(1).build());
     let config = WarpConfig::builder()

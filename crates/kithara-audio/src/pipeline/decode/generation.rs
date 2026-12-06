@@ -427,7 +427,7 @@ impl DecoderGeneration {
 }
 
 pub(super) fn chunk_range(chunk: &AudioChunk, spec: AudioSpec) -> Option<(u64, u64)> {
-    let channels = usize::from(spec.channels);
+    let channels = usize::from(spec.channels());
     if channels == 0 || chunk.spec() != spec || !chunk.samples.len().is_multiple_of(channels) {
         return None;
     }
@@ -463,7 +463,7 @@ mod tests {
         GaplessMode, GaplessProfile, GaplessTailCompensation, PcmOrigin,
     };
     use kithara_platform::{sync::Arc, time::Duration};
-    use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+    use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
     use kithara_stream::{MediaInfo, PrerollHint};
     use kithara_test_fixtures::unit_fixtures::decode_quarter;
 
@@ -516,7 +516,7 @@ mod tests {
 
     fn spec(channels: u16, rate: u32) -> AudioSpec {
         AudioSpec::new(
-            channels,
+            ChannelLayout::unspecified(channels),
             NonZeroU32::new(rate).expect("test rate must be non-zero"),
         )
     }
@@ -589,7 +589,7 @@ mod tests {
                 frames,
                 ..Default::default()
             },
-            sample_buffer(pools, &pcm[..sample_frames * usize::from(spec.channels)]),
+            sample_buffer(pools, &pcm[..sample_frames * usize::from(spec.channels())]),
         )
     }
 

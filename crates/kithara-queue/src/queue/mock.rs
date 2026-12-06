@@ -187,7 +187,7 @@ pub(crate) fn fixture_chunk() -> kithara_signal::AudioChunkInfo {
     let at = |frames: u64| Duration::from_nanos(frames * 1_000_000_000 / u64::from(rate.get()));
     let unit = std::num::NonZeroU128::MIN;
     kithara_signal::AudioChunkInfo {
-        spec: kithara_signal::AudioSpec::new(2, rate),
+        spec: kithara_signal::AudioSpec::stereo(rate),
         end_timestamp: at(FIXTURE_QUANTUM),
         media_origin: Some(Duration::ZERO),
         media_end: Some(at(FIXTURE_FRAMES)),
@@ -290,7 +290,7 @@ pub(crate) fn synthetic_loaded(
     PacketRing,
 ) {
     let frames = usize::try_from(source.frames).expect("fixture frames fit usize");
-    let samples = vec![0.5; frames * usize::from(source.spec.channels)];
+    let samples = vec![0.5; frames * usize::from(source.spec.channels())];
     let region = pools();
     let mut packets = PacketRing::with_duration(source.spec, source.media_end, 2);
     packets.push(PcmPacket::Chunk(Box::new(AudioChunk::new(

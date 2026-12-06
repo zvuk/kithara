@@ -759,7 +759,7 @@ fn source_with_duration(
     };
     let extent = AssetExtent::Bounded(
         u64::try_from(
-            AudioSpec::new(1, rate)
+            AudioSpec::mono(rate)
                 .frames_for(duration)
                 .map_err(|error| error.to_string())?
                 .get(),
@@ -2794,7 +2794,7 @@ fn sync_source_grid(
 ) -> Result<SourceGrid, String> {
     let extent = duration
         .map(|duration| {
-            AudioSpec::new(1, rate)
+            AudioSpec::mono(rate)
                 .frames_for(duration)
                 .map_err(|error| error.to_string())
                 .and_then(|frames| u64::try_from(frames.get()).map_err(|error| error.to_string()))
@@ -3603,7 +3603,7 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
             position: Duration::from_millis(4_012),
         }),
         source: Some(AudioChunkInfo {
-            spec: AudioSpec::new(2, output_rate),
+            spec: AudioSpec::stereo(output_rate),
             segment: SegmentId::FIRST,
             media_origin: Some(Duration::from_millis(12)),
             source_span: Some(
@@ -3785,7 +3785,7 @@ fn direct_grid_binding_rejects_a_frame_a_beat_and_a_missing_origin() {
                 position,
             }),
             source: Some(AudioChunkInfo {
-                spec: AudioSpec::new(2, source_rate),
+                spec: AudioSpec::stereo(source_rate),
                 segment: SegmentId::FIRST,
                 media_origin: Some(Duration::ZERO),
                 source_span: Some(span),
@@ -3895,7 +3895,7 @@ fn direct_grid_binding_checks_the_declared_crossing_cell() {
             position: span.position_at(0).expect("exact consumed position"),
         }),
         source: Some(AudioChunkInfo {
-            spec: AudioSpec::new(2, rate),
+            spec: AudioSpec::stereo(rate),
             segment: SegmentId::FIRST,
             media_origin: Some(Duration::ZERO),
             source_span: Some(span),
@@ -4159,7 +4159,7 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
             position: Duration::from_millis(4_012),
         }),
         source: Some(AudioChunkInfo {
-            spec: AudioSpec::new(2, output_rate),
+            spec: AudioSpec::stereo(output_rate),
             segment: SegmentId::FIRST,
             media_origin: Some(Duration::from_millis(12)),
             source_span: Some(
@@ -4605,7 +4605,7 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
             position: Duration::from_millis(2),
         }),
         source: Some(AudioChunkInfo {
-            spec: AudioSpec::new(2, rate),
+            spec: AudioSpec::stereo(rate),
             segment: SegmentId::FIRST,
             media_origin: Some(Duration::ZERO),
             ..AudioChunkInfo::default()

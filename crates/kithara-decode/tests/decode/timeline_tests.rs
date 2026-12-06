@@ -30,7 +30,7 @@ fn test_progressive_file_timeline_monotonic(tone_wav: &'static [u8]) {
         let meta = chunk.meta;
 
         assert_eq!(meta.spec.sample_rate.get(), 44100);
-        assert_eq!(meta.spec.channels, 2);
+        assert_eq!(meta.spec.channels(), 2);
 
         assert_eq!(
             meta.frame_offset, prev_frame_end,

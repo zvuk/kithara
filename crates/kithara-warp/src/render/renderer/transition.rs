@@ -79,7 +79,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     /// into the replacement, as far as the residency and its capacity hold it.
     #[kithara::hang_watchdog]
     fn capture_stateless_tail(&mut self, start: u64) -> Result<(), ElasticError> {
-        let channels = usize::from(self.spec.channels.max(1));
+        let channels = usize::from(self.spec.channels().max(1));
         let reach = self.source_reach()?;
         let (resident, scratch) = self
             .residency

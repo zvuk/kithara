@@ -25,7 +25,7 @@ pub async fn prepared_node<T>(
 where
     T: AudioSource<Chunk = AudioChunk>,
 {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     prepared_node_with_info(
         source,
         capacity,

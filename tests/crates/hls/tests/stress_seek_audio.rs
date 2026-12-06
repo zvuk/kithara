@@ -727,14 +727,14 @@ async fn stress_seek_audio_hls(
     let spec = audio.spec();
     info!(
         sample_rate = spec.sample_rate,
-        channels = spec.channels,
+        channels = spec.channels(),
         "Audio spec"
     );
 
     let result = spawn_blocking(move || {
         let chunk_duration_secs = 0.05;
         let chunk_samples = num_traits::cast::<f64, usize>(
-            chunk_duration_secs * f64::from(spec.sample_rate.get()) * f64::from(spec.channels),
+            chunk_duration_secs * f64::from(spec.sample_rate.get()) * f64::from(spec.channels()),
         )
         .unwrap_or(usize::MAX);
         info!(chunk_duration_secs, chunk_samples, "Read chunk size");
@@ -744,7 +744,7 @@ async fn stress_seek_audio_hls(
         let max_seek_secs = total_secs - chunk_duration_secs;
         assert!(max_seek_secs > 0.0, "stream too short for chunk size");
 
-        let mut check = SeekCheck::new(usize::from(spec.channels));
+        let mut check = SeekCheck::new(usize::from(spec.channels()));
         let warmup_churn = random_seek_reads(&mut audio, &mut buf, &mut check, max_seek_secs);
         drain_tail_to_eof(&mut audio, &mut buf, max_seek_secs);
         resume_after_eof(&mut audio, &mut buf, total_secs);

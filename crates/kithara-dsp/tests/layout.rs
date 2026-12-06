@@ -2,7 +2,7 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SignalError};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, PlanarBuffer, SignalError};
 use kithara_test_utils::{bufpool::pools, kithara};
 
 const FRAMES: [usize; 9] = [0, 1, 3, 4, 5, 8, 16, 17, 1023];
@@ -96,7 +96,10 @@ fn typed_interleave_matches_fast_interleave_for_checked_views(#[case] inputs: us
     for frames in FRAMES {
         for start in STARTS {
             let plane = start + frames + TAIL;
-            let spec = AudioSpec::new(u16::try_from(inputs).unwrap(), NonZeroU32::MIN);
+            let spec = AudioSpec::new(
+                ChannelLayout::unspecified(u16::try_from(inputs).unwrap()),
+                NonZeroU32::MIN,
+            );
             let mut planar = PlanarBuffer::new(&pools(), spec, FrameCount::new(plane)).unwrap();
             for (slot, value) in planar.as_samples_mut().iter_mut().enumerate() {
                 *value = sample(slot / plane, slot % plane);

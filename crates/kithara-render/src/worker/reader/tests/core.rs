@@ -9,7 +9,7 @@ use super::*;
 
 #[kithara::test]
 fn terminal_source_endpoint_publishes_visible_duration_before_ring_admission() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
     let samples = [0.5; 128];
     let frames = 64;
     let origin = 1_105;

@@ -142,7 +142,7 @@ pub fn mixer_with_shape(
 /// Panics if duration is invalid or the fixture pools cannot allocate the PCM resource.
 #[must_use]
 pub fn pcm_samples(seconds: f64, samples: &[f32], ended: bool) -> Box<PcmReceiver> {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
     let mut ring = PacketRing::new(spec, Duration::from_secs_f64(seconds), 2);
     ring.push(PcmPacket::Chunk(Box::new(chunk(
         spec,

@@ -135,7 +135,7 @@ pub(crate) fn decoder_changed_event(data: DecoderChangedEventData<'_>) -> Decode
         codec: data.media_info.and_then(|info| info.codec),
         container: data.media_info.and_then(|info| info.container),
         sample_rate: data.spec.sample_rate.get(),
-        channels: data.spec.channels,
+        channels: data.spec.channels(),
         bit_depth: None,
         bitrate: None,
         cause: data.cause,
@@ -176,7 +176,7 @@ where
         backend: map_resampler_kind(resampler.backend.name()),
         input_rate,
         output_rate: resampler.target_sample_rate.get(),
-        channels: spec.channels,
+        channels: spec.channels(),
         bypassed: input_rate == resampler.target_sample_rate.get(),
     })
 }

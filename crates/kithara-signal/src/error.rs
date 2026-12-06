@@ -7,6 +7,15 @@ pub enum SignalError {
     /// An operation requires at least one channel.
     #[display("audio channel count must be non-zero")]
     ChannelCountZero,
+    /// A positioned layout must identify at least one speaker.
+    #[display("positioned channel layout must not be empty")]
+    EmptyChannelLayout,
+    /// Speaker roles were declared more than once.
+    #[display("duplicate speaker positions: {bits:#x}")]
+    DuplicateSpeaker { bits: u16 },
+    /// The declaration includes positions outside the supported vocabulary.
+    #[display("unsupported speaker positions: {bits:#x}")]
+    UnsupportedSpeakerBits { bits: u16 },
     /// A frame-to-sample conversion exceeded the addressable sample count.
     #[display("{frames} frames at {channels} channels exceed the sample address space")]
     SampleCountOverflow { frames: usize, channels: usize },

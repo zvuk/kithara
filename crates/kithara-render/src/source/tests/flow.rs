@@ -1,4 +1,4 @@
-use kithara_signal::AudioChunkInfo;
+use kithara_signal::{AudioChunkInfo, ChannelLayout};
 use kithara_test_utils::bufpool::sample_buffer;
 use kithara_warp::{Pitch, WarpControls, WarpControlsChange};
 
@@ -17,7 +17,7 @@ fn malformed_pcm_is_a_terminal_render_failure_before_it_enters_the_deck(
     let rate = NonZeroU32::new(44_100).expect("rate");
     let invalid = AudioChunk::new(
         AudioChunkInfo {
-            spec: AudioSpec::new(channels, rate),
+            spec: AudioSpec::new(ChannelLayout::unspecified(channels), rate),
             frames: 3,
             frame_offset: 17,
             end_of_track,
@@ -30,7 +30,7 @@ fn malformed_pcm_is_a_terminal_render_failure_before_it_enters_the_deck(
         head: Arc::clone(&head),
         chunks: VecDeque::from([invalid]),
     };
-    let mut source = source_stage(&pools, raw, AudioSpec::new(2, rate));
+    let mut source = source_stage(&pools, raw, AudioSpec::stereo(rate));
     flush_deferred(&mut source);
     assert!(matches!(
         source.step_track(),
@@ -63,7 +63,7 @@ fn upstream_terminal_failure_keeps_its_classification(
     #[case] staged: bool,
 ) {
     let pools = pools();
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test sample rate"));
     let failure = TrackFailureKind::RecreateFailed { offset: 91 };
     let raw = FailedSource {
         failure,
@@ -111,7 +111,7 @@ fn upstream_terminal_failure_keeps_its_classification_after_buffered_pcm(
     quarter: Vec<f32>,
 ) {
     let pools = pools();
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test sample rate"));
     let failure = TrackFailureKind::RecreateFailed { offset: 91 };
     let frames = match backend {
         #[cfg(feature = "stretch-bungee")]
@@ -206,7 +206,7 @@ fn unity_source_chunks_bypass_staging_without_losing_terminal_input(
     negative_half: Vec<f32>,
     three_quarter: Vec<f32>,
 ) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test sample rate"));
     let pools = pools();
     let input_frames = [20_usize, 20, 10];
     let chunks = [
@@ -249,8 +249,8 @@ fn unity_source_chunks_bypass_staging_without_losing_terminal_input(
 
 #[kithara::test]
 fn discontinuity_refreshes_spec_without_resetting_same_revision() {
-    let initial = AudioSpec::new(2, NonZeroU32::new(44_100).expect("initial rate"));
-    let changed = AudioSpec::new(1, NonZeroU32::new(48_000).expect("changed rate"));
+    let initial = AudioSpec::stereo(NonZeroU32::new(44_100).expect("initial rate"));
+    let changed = AudioSpec::mono(NonZeroU32::new(48_000).expect("changed rate"));
     let pools = pools();
     let discontinuity = Arc::new(Mutex::new(SourceDiscontinuity::new(7, initial)));
     let source = RevisionSource {
@@ -278,8 +278,8 @@ fn unity_warp_preserves_samples_and_meta_across_discontinuity(
     quarter: Vec<f32>,
     negative_quarter: Vec<f32>,
 ) {
-    let initial = AudioSpec::new(2, NonZeroU32::new(44_100).expect("initial rate"));
-    let changed = AudioSpec::new(1, NonZeroU32::new(48_000).expect("changed rate"));
+    let initial = AudioSpec::stereo(NonZeroU32::new(44_100).expect("initial rate"));
+    let changed = AudioSpec::mono(NonZeroU32::new(48_000).expect("changed rate"));
     let pools = pools();
     let first = chunk(&pools, initial, 256, &quarter);
     let mut first_meta = first.meta;
@@ -333,7 +333,7 @@ fn live_unity_hands_over_within_its_quantum_and_a_seek_discards_the_held_source(
         // renders as itself, without a copy.
         const SENTINEL_FRAMES: u32 = 4096;
 
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test sample rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test sample rate"));
         let pools = pools();
         let active_end = u64::from(ACTIVE_FRAMES);
         let unity_end = active_end.saturating_add(u64::from(UNITY_FRAMES));
@@ -473,7 +473,7 @@ async fn rejected_staged_quantum_retains_both_owning_buffers(quarter: Vec<f32>) 
     #[kithara::allow_block]
     fn prepare(quarter: &[f32]) -> (WarpSource<RawSource, TestPools>, *const f32, *const f32) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("sample rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
         let raw = RawSource {
             head: Arc::new(AtomicU64::new(0)),
             chunks: VecDeque::new(),
@@ -524,7 +524,7 @@ async fn rejected_staged_quantum_retains_both_owning_buffers(quarter: Vec<f32>) 
 #[kithara::test(native)]
 #[cfg(feature = "stretch-signalsmith")]
 fn projected_keylock_switch_keeps_pending_input_during_resident_output(quarter: Vec<f32>) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
     let pools = pools();
     let config = kithara_warp::WarpConfig::builder()
         .speed(2.0 / 3.0)
@@ -742,7 +742,7 @@ fn unavailable_warp_target_fails_before_pulling_source(quarter: Vec<f32>) {
         .copied()
         .filter(|backend| backend.capabilities().contains(WarpCapabilities::RATE))
     {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test sample rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test sample rate"));
         let source_pools = pools();
         let head = Arc::new(AtomicU64::new(0));
         let raw = RawSource {

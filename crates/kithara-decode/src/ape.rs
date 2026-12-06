@@ -56,7 +56,7 @@ where
     }
 
     fn prepare_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let block_align = channels.checked_mul(2).ok_or(DecodeError::InvalidData {
             detail: "ape: block size overflow",
         })?;

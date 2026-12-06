@@ -11,7 +11,10 @@ use kithara::{
         ResamplerQuality, ResamplerSettings, create_resampler, glide::GlideBackend,
         rubato::RubatoBackend,
     },
-    signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, InterleavedView, PlanarBuffer},
+    signal::{
+        AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout, FrameCount, InterleavedView,
+        PlanarBuffer,
+    },
     warp::{Pitch, StretchKind, Warp, WarpConfig, WarpRenderer},
 };
 use kithara_integration_tests::bufpool_ext::{Pools, TestPools, pools_with};
@@ -81,7 +84,10 @@ fn make_chunk_at(
         .unwrap_or_else(|error| panic!("test sample buffer: {error}"));
     pcm.copy_from_slice(&input[..samples]);
     let meta = AudioChunkInfo {
-        spec: AudioSpec::new(channels, NonZeroU32::new(sample_rate).expect("test rate")),
+        spec: AudioSpec::new(
+            ChannelLayout::unspecified(channels),
+            NonZeroU32::new(sample_rate).expect("test rate"),
+        ),
         ..Default::default()
     };
     AudioChunk::new(meta, pcm)
@@ -96,7 +102,7 @@ fn lane_quantum(
     source: &mut u64,
     input: &[f32],
 ) -> AudioChunk {
-    let channels = usize::from(spec.channels);
+    let channels = usize::from(spec.channels());
     effect.prepare(spec);
     effect
         .prepare_engine_latency(spec)
@@ -118,7 +124,7 @@ fn lane_quantum(
         .take(frames * channels)
         .copied()
         .collect();
-    let mut chunk = make_chunk(pools, frames, spec.channels, &window);
+    let mut chunk = make_chunk(pools, frames, spec.channels(), &window);
     chunk.meta.frame_offset = *source;
     *source += u64::try_from(frames).expect("source frames fit u64");
     chunk
@@ -164,7 +170,10 @@ fn planar_append_and_interleave_are_allocation_free_past_eight_channels(allocati
     const CHANNELS: u16 = 12;
     const FRAMES: usize = 256;
     let pools = eager_pools(4, 16_384);
-    let spec = AudioSpec::new(CHANNELS, NonZeroU32::new(44_100).expect("test rate"));
+    let spec = AudioSpec::new(
+        ChannelLayout::unspecified(CHANNELS),
+        NonZeroU32::new(44_100).expect("test rate"),
+    );
     let samples = FRAMES * usize::from(CHANNELS);
     let (mut planar, mut output) = permit_alloc(|| {
         let mut planar = PlanarBuffer::new(&pools, spec, FrameCount::new(2 * FRAMES))
@@ -346,7 +355,7 @@ fn timestretch_active_process_and_terminal_flush_are_allocation_free(
 ) {
     let _detached = detach_recorder();
     let pools = make_pools();
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
     let mut source = 0;
     let mut effect = permit_alloc(|| warp_renderer(0.5, kind, spec, pools.clone()));
     for expectation in [
@@ -390,7 +399,7 @@ fn timestretch_maximum_output_is_allocation_free(
 ) {
     let _detached = detach_recorder();
     let pools = make_pools();
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
     const MAXIMUM_OUTPUT: usize = 163_840;
     let (mut maximum, input) = permit_alloc(|| {
         let config = WarpConfig::builder()

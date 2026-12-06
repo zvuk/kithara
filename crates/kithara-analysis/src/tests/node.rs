@@ -27,7 +27,7 @@ use kithara_resampler::ResamplerBackend;
 #[cfg(feature = "analysis-beat")]
 use kithara_resampler::rubato::RubatoBackend;
 #[cfg(feature = "analysis-waveform")]
-use kithara_signal::{AudioChunkInfo, AudioSpec, FrameCoverage};
+use kithara_signal::{AudioChunkInfo, AudioSpec, ChannelLayout, FrameCoverage};
 use kithara_test_fixtures::analysis_fixtures::analysis_pcm;
 #[cfg(all(feature = "analysis-beat", not(feature = "analysis-waveform")))]
 use kithara_test_utils::bufpool::pools;
@@ -407,7 +407,7 @@ fn an_offer_reaches_only_the_pass_its_handle_names(analysis_pcm: &'static [f32])
 fn an_offer_on_another_axis_leaves_the_coverage_alone(analysis_pcm: &'static [f32]) {
     let rate = fixtures::spec().sample_rate;
     let foreign = AudioSpec {
-        channels: fixtures::consts::CH,
+        layout: ChannelLayout::STEREO,
         sample_rate: NonZeroU32::new(48_000).expect("test rate is non-zero"),
     };
     let (jobs, receiver) = mpsc::channel();

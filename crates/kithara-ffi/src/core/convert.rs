@@ -152,13 +152,13 @@ impl TryFrom<&AudioEvent> for FfiItemEvent {
     fn try_from(event: &AudioEvent) -> Result<Self, NotForwarded> {
         match event {
             AudioEvent::FormatDetected { spec } => Ok(Self::AudioFormatDetected {
-                channels: spec.channels,
+                channels: spec.channels(),
                 sample_rate: spec.sample_rate.get(),
             }),
             AudioEvent::FormatChanged { old, new } => Ok(Self::AudioFormatChanged {
-                old_channels: old.channels,
+                old_channels: old.channels(),
                 old_sample_rate: old.sample_rate.get(),
-                new_channels: new.channels,
+                new_channels: new.channels(),
                 new_sample_rate: new.sample_rate.get(),
             }),
             AudioEvent::SeekComplete { position } => Ok(Self::SeekComplete {
@@ -608,6 +608,7 @@ mod tests {
     };
     use kithara_file::{FileEvent, TotalBytesSource};
     use kithara_hls::{DrmEvent, HlsEvent, KeyFailureStage, KeySource};
+    use kithara_signal::ChannelLayout;
 
     use super::{
         FfiError, FfiItemEvent, FfiPlayerEvent, ItemBusEvent, NotForwarded, QueueBusEvent,
@@ -631,7 +632,7 @@ mod tests {
 
     fn audio_spec(channels: u16, sample_rate: u32) -> AudioSpec {
         AudioSpec::new(
-            channels,
+            ChannelLayout::unspecified(channels),
             NonZeroU32::new(sample_rate).expect("sample rate must be non-zero"),
         )
     }

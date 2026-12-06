@@ -61,7 +61,7 @@ async fn pending_pcm_protects_the_produced_frontier_before_admission(
     #[case] ramp: bool,
     #[case] partition: usize,
 ) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let input = |start, frames| {
         let samples = (start..start + frames)
             .flat_map(|frame| {

@@ -59,7 +59,7 @@ impl OutputCursor {
         }
         let frames = wanted.min(self.chunk.frames.saturating_sub(self.consumed));
         if let Some(output) = output {
-            let channels = usize::from(audio.spec().channels);
+            let channels = usize::from(audio.spec().channels());
             let destination_begin = output_frame
                 .checked_mul(channels)
                 .ok_or(ElasticError::SampleCountOverflow)?;

@@ -284,11 +284,11 @@ async fn he_aac_v1_decode() {
             "WebCodecs HE-AAC v1 decoded too few frames: {}",
             decoded.frames
         );
-        assert_eq!(decoded.spec.channels, EXPECTED_CHANNELS);
+        assert_eq!(decoded.spec.channels(), EXPECTED_CHANNELS);
         assert_eq!(decoded.spec.sample_rate.get(), EXPECTED_SAMPLE_RATE);
         tracing::info!(
             frames = decoded.frames,
-            channels = decoded.spec.channels,
+            channels = decoded.spec.channels(),
             sample_rate = decoded.spec.sample_rate.get(),
             "WebCodecs HE-AAC v1 resolved output spec"
         );
@@ -316,11 +316,11 @@ async fn he_aac_v2_decode() {
             "WebCodecs HE-AAC v2 decoded too few frames: {}",
             decoded.frames
         );
-        assert_eq!(decoded.spec.channels, EXPECTED_CHANNELS);
+        assert_eq!(decoded.spec.channels(), EXPECTED_CHANNELS);
         assert_eq!(decoded.spec.sample_rate.get(), EXPECTED_SAMPLE_RATE);
         tracing::info!(
             frames = decoded.frames,
-            channels = decoded.spec.channels,
+            channels = decoded.spec.channels(),
             sample_rate = decoded.spec.sample_rate.get(),
             "WebCodecs HE-AAC v2 resolved output spec"
         );
@@ -603,7 +603,7 @@ fn decode_to_eof(
 ) -> DecodeSummary {
     let spec = decoder.spec();
     assert_eq!(spec.sample_rate.get(), EXPECTED_SAMPLE_RATE);
-    assert_eq!(spec.channels, EXPECTED_CHANNELS);
+    assert_eq!(spec.channels(), EXPECTED_CHANNELS);
 
     let mut frames = 0usize;
     let mut non_empty_chunks = 0usize;
@@ -623,7 +623,7 @@ fn decode_to_eof(
                 assert_eq!(chunk.spec(), spec);
                 frames += chunk.frames();
                 non_empty_chunks += 1;
-                saw_ascending |= detect_direction(&chunk.samples, usize::from(spec.channels))
+                saw_ascending |= detect_direction(&chunk.samples, usize::from(spec.channels()))
                     == SignalDirection::Ascending;
             }
             DecoderChunkOutcome::Pending(_) => {}

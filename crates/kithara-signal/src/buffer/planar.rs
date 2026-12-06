@@ -174,7 +174,7 @@ impl PlanarBuffer {
     /// This may reallocate and must run outside real-time rendering.
     pub fn shrink_to_fit(&mut self) {
         let frames = self.frames.get();
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         if self.stride != self.frames {
             for channel in 1..channels {
                 let start = channel * self.stride.get();
@@ -268,7 +268,7 @@ impl<'a> PlanarView<'a> {
 
     /// Borrow each logical channel, including empty channels, in channel order.
     pub fn channels(self) -> impl ExactSizeIterator<Item = &'a [f32]> {
-        (0..usize::from(self.spec.channels)).map(move |channel| {
+        (0..usize::from(self.spec.channels())).map(move |channel| {
             let start = channel * self.stride.get() + self.start;
             &self.samples[start..start + self.frames.get()]
         })
@@ -361,7 +361,7 @@ mod tests {
     use crate::{consts, test_pools::pools_with_budget};
 
     fn stereo() -> AudioSpec {
-        AudioSpec::new(2, consts::INTERLEAVED_RATE)
+        AudioSpec::stereo(consts::INTERLEAVED_RATE)
     }
 
     #[kithara::test]

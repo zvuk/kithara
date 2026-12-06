@@ -298,7 +298,7 @@ mod tests {
             .for_output_range(40..80)
             .expect("fixture subrange is valid");
 
-        let spec = AudioSpec::new(2, context.sample_rate());
+        let spec = AudioSpec::stereo(context.sample_rate());
         let mut ring = PacketRing::new(spec, Duration::from_secs(1), 1);
         ring.push(PcmPacket::Chunk(Box::new(chunk(
             spec,

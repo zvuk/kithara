@@ -31,7 +31,7 @@ fn test_create_decoder_wav(#[case] container: Option<ContainerFormat>, decoder_w
 
     let decoder = decoder.unwrap();
     assert_eq!(decoder.spec().sample_rate.get(), 44100);
-    assert_eq!(decoder.spec().channels, 2);
+    assert_eq!(decoder.spec().channels(), 2);
 }
 
 #[kithara::test(platform = all)]
@@ -54,7 +54,7 @@ fn test_next_chunk_returns_data(decoder_wav: &'static [u8]) {
 
     let chunk = AudioChunk::try_from(outcome).unwrap();
     assert_eq!(chunk.spec().sample_rate.get(), 44100);
-    assert_eq!(chunk.spec().channels, 2);
+    assert_eq!(chunk.spec().channels(), 2);
     assert!(!chunk.samples.is_empty());
 }
 

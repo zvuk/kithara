@@ -62,7 +62,7 @@ fn stress_seeks_preserve_timeline_integrity(stress_wav: &'static [u8]) {
             let meta = chunk.meta;
 
             assert_eq!(meta.spec.sample_rate.get(), SawWav::DEFAULT.sample_rate);
-            assert_eq!(meta.spec.channels, 2);
+            assert_eq!(meta.spec.channels(), 2);
 
             if j == 0 {
                 let diff = (meta.frame_offset as i64 - expected_frame as i64).unsigned_abs();

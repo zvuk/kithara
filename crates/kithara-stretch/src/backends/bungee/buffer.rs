@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use bungee_sys::InputChunk;
 use kithara_bufpool::HasPool;
-use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SignalError};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, PlanarBuffer, SignalError};
 use num_traits::ToPrimitive;
 
 use super::ffi::{AnalysisInput, NativeStretcher};
@@ -21,7 +21,7 @@ where
         NonZeroU32::new(config.sample_rate()).ok_or(ElasticError::InvalidSampleRate)?;
     let mut buffer = PlanarBuffer::new(
         config.pools(),
-        AudioSpec::new(channels, sample_rate),
+        AudioSpec::new(ChannelLayout::unspecified(channels), sample_rate),
         FrameCount::new(frames),
     )
     .map_err(signal_error)?;
@@ -119,7 +119,7 @@ impl InputBuffer {
         if required > capacity {
             return Err(ElasticError::InputStorage { required, capacity });
         }
-        let channels = usize::from(self.audio.spec().channels);
+        let channels = usize::from(self.audio.spec().channels());
         for channel in 0..channels {
             let destination =
                 &mut self.audio.channel_mut(channel).map_err(signal_error)?[buffered..required];
@@ -150,7 +150,7 @@ impl InputBuffer {
         if end <= from {
             return Ok(());
         }
-        let channels = usize::from(self.analysis.spec().channels);
+        let channels = usize::from(self.analysis.spec().channels());
         for channel in 0..channels {
             self.analysis.channel_mut(channel).map_err(signal_error)?[from..end].fill(0.0);
         }
@@ -168,7 +168,7 @@ impl InputBuffer {
         let written_end = destination_begin
             .checked_add(copied)
             .ok_or(ElasticError::SampleCountOverflow)?;
-        let channels = usize::from(self.audio.spec().channels);
+        let channels = usize::from(self.audio.spec().channels());
         for channel in 0..channels {
             let source = &self.audio.channel(channel).map_err(signal_error)?
                 [source_begin..source_begin + copied];
@@ -280,7 +280,7 @@ impl InputBuffer {
             if self.begin < self.requested.begin {
                 let shift = frames_between(self.begin, self.requested.begin)?;
                 let retained = frames_between(self.begin, self.end)?;
-                let channels = usize::from(self.audio.spec().channels);
+                let channels = usize::from(self.audio.spec().channels());
                 for channel in 0..channels {
                     self.audio
                         .channel_mut(channel)

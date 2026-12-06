@@ -89,7 +89,7 @@ impl PcmDeck {
     pub fn new(mut reader: Box<dyn kithara::audio::AudioReader>) -> Self {
         let spec = reader.spec();
         Self::write(spec, |file| {
-            let mut samples = vec![0.0; usize::from(spec.channels) * 4096];
+            let mut samples = vec![0.0; usize::from(spec.channels()) * 4096];
             let mut bytes = 0u32;
             loop {
                 hang_tick!(format!("writing PCM fixture after {bytes} bytes"));
@@ -122,7 +122,7 @@ impl PcmDeck {
     /// Preserve both interleaved channels in an owned float-WAV diagnostic fixture.
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     pub fn from_interleaved(spec: AudioSpec, samples: &[f32]) -> Self {
-        let channels = usize::from(spec.channels);
+        let channels = usize::from(spec.channels());
         assert!(channels > 0 && samples.len().is_multiple_of(channels));
         assert!(samples.iter().all(|sample| sample.is_finite()));
         Self::write(spec, |file| {
@@ -149,7 +149,7 @@ impl PcmDeck {
         let path = directory.path().join("deck.wav");
         let mut file =
             std::io::BufWriter::new(std::fs::File::create(&path).expect("create PCM deck WAV"));
-        let block_align = spec.channels.checked_mul(4).expect("WAV block alignment");
+        let block_align = spec.channels().checked_mul(4).expect("WAV block alignment");
         let byte_rate = spec
             .sample_rate
             .get()
@@ -157,7 +157,7 @@ impl PcmDeck {
             .expect("WAV byte rate");
         file.write_all(b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x03\0")
             .expect("write float WAV header");
-        file.write_all(&spec.channels.to_le_bytes())
+        file.write_all(&spec.channels().to_le_bytes())
             .expect("write WAV channels");
         file.write_all(&spec.sample_rate.get().to_le_bytes())
             .expect("write WAV rate");
@@ -536,7 +536,7 @@ impl<T, S> AudioRead for LaneAudio<T, S> {
 
     fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
         if let Some(mut chunk) = self.chunk.take() {
-            let channels = usize::from(chunk.meta.spec.channels);
+            let channels = usize::from(chunk.meta.spec.channels());
             let skipped = self.offset / channels;
             chunk.samples.drain(..self.offset);
             chunk.meta.timestamp = chunk
@@ -610,7 +610,7 @@ impl<T, S> AudioRead for LaneAudio<T, S> {
             }
         }
         let chunk = self.chunk.as_ref().expect("a current packet");
-        let channels = usize::from(chunk.meta.spec.channels);
+        let channels = usize::from(chunk.meta.spec.channels());
         let count = output.len().min(chunk.samples.len() - self.offset) / channels * channels;
         let Some(count) = NonZeroUsize::new(count) else {
             return Ok(ReadOutcome::Pending {
@@ -658,7 +658,7 @@ impl<T, S> AudioRead for LaneAudio<T, S> {
         &mut self,
         output: &'a mut [&'a mut [f32]],
     ) -> Result<ReadOutcome, AudioReadError> {
-        let channels = usize::from(self.spec().channels);
+        let channels = usize::from(self.spec().channels());
         let frames = output.first().map_or(0, |plane| plane.len());
         for (channel, plane) in output.iter().enumerate().skip(1) {
             if plane.len() != frames {

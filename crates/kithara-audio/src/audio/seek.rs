@@ -64,7 +64,7 @@ impl AudioSource for LandingSource {
 fn audio() -> Audio<()> {
     let writer = ActivityWriter::new();
     let playhead = Arc::new(PlayheadState::new());
-    let spec = AudioSpec::new(1, NonZeroU32::new(1_000).expect("test rate"));
+    let spec = AudioSpec::mono(NonZeroU32::new(1_000).expect("test rate"));
     Audio::new(
         Box::new(LandingSource {
             playhead: Arc::clone(&playhead),

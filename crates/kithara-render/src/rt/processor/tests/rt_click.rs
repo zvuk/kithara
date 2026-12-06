@@ -40,7 +40,7 @@ fn crossfade(duration: f32) -> CrossfadeSettings {
 }
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(SAMPLE_RATE).expect("non-zero rate"))
+    AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("non-zero rate"))
 }
 
 struct ClickControl {

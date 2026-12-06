@@ -57,7 +57,7 @@ pub(in crate::rt) fn resource(input: &'static [u8], seconds: f64, spec: AudioSpe
         .0
         .iter()
         .cycle()
-        .take(frames * usize::from(spec.channels))
+        .take(frames * usize::from(spec.channels()))
         .map(|bytes| f32::from_le_bytes(*bytes))
         .collect::<Vec<_>>();
     let mut packets = PacketRing::new(spec, Duration::from_secs_f64(seconds), 8);

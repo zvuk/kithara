@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ChunkOutcome::Eof { .. } => break,
             }
         }
-        Ok((spec.sample_rate.get(), spec.channels, frames))
+        Ok((spec.sample_rate.get(), spec.channels(), frames))
     });
     let _ = std::fs::remove_file(&path);
     assert_eq!(res?, (44_100, 2, 64));

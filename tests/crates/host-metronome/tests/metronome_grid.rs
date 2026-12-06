@@ -448,7 +448,7 @@ async fn overlay_deck(recording: &[f32], pad: u64) -> OfflinePlayer {
         OfflinePlayer::with_options(options, overlay_session()).await,
         move || {
             resource_from_reader(TestPcmReader::with_samples(
-                AudioSpec::new(consts::CHANNELS, rate),
+                AudioSpec::stereo(rate),
                 samples,
             ))
         },

@@ -96,7 +96,7 @@ pub(super) fn trim_leading(
 fn trim_chunk_start(chunk: &mut AudioChunk, trim_frames: usize) -> DecodeResult<()> {
     let mapped = trim_source_span(chunk, trim_frames as u64..chunk_frames(chunk))?;
     let spec = chunk.spec();
-    let channels = usize::from(spec.channels.max(1));
+    let channels = usize::from(spec.channels().max(1));
     let trim_samples = trim_frames.saturating_mul(channels);
     let len = chunk.samples.len();
     chunk.samples.copy_within(trim_samples..len, 0);
@@ -119,7 +119,7 @@ fn trim_chunk_start(chunk: &mut AudioChunk, trim_frames: usize) -> DecodeResult<
 }
 
 fn trim_chunk_end(chunk: &mut AudioChunk, trim_frames: u64) -> DecodeResult<()> {
-    let channels = usize::from(chunk.spec().channels.max(1));
+    let channels = usize::from(chunk.spec().channels().max(1));
     let keep_frames = usize_from_u64_saturating(chunk_frames(chunk).saturating_sub(trim_frames));
     let keep_samples = keep_frames.saturating_mul(channels);
     trim_source_span(chunk, 0..keep_frames as u64)?;

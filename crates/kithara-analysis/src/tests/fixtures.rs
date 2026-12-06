@@ -12,7 +12,7 @@ use kithara_platform::sync::Arc;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
 use kithara_platform::thread;
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 use kithara_test_utils::bufpool::{Pools, sample_buffer};
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
 use kithara_test_utils::kithara;
@@ -127,7 +127,7 @@ pub(super) fn assert_agrees(want: &Artifacts, got: &Artifacts, what: &str) {
 
 pub(super) fn spec() -> AudioSpec {
     AudioSpec {
-        channels: consts::CH,
+        layout: ChannelLayout::STEREO,
         sample_rate: NonZeroU32::new(consts::FIXTURES_SR).expect("fixture sample rate is non-zero"),
     }
 }

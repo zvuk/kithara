@@ -132,7 +132,7 @@ fn metrics_value(metrics: RtMetricsSnapshot) -> Value {
 impl SimCapture {
     fn drain(&mut self, rendered: u64, cursor: u64, metrics: RtMetricsSnapshot, closed: bool) {
         self.tap
-            .drain_exact_into(&mut self.pcm, rendered, self.spec.channels)
+            .drain_exact_into(&mut self.pcm, rendered, self.spec.channels())
             .expect("complete Output PCM");
         self.delivered = self
             .delivered
@@ -144,7 +144,7 @@ impl SimCapture {
             "Output tap writer lifetime"
         );
         assert_eq!(
-            u64::try_from(self.pcm.len() / usize::from(self.spec.channels))
+            u64::try_from(self.pcm.len() / usize::from(self.spec.channels()))
                 .expect("capture frames"),
             self.delivered
         );
@@ -194,7 +194,7 @@ impl SimCapture {
             &self.root,
             &self.label,
             self.spec.sample_rate.get(),
-            self.spec.channels,
+            self.spec.channels(),
         )
         .expect("user simulation artifact set");
         let mut recording = set
@@ -253,7 +253,7 @@ impl SimCapture {
             "slot": slot.get(), "item": u64::from(item), "start_session_frame": i64::from(at),
         })).collect::<Vec<_>>();
         let manifest = json!({
-            "case": self.label, "frames": self.delivered, "channels": self.spec.channels,
+            "case": self.label, "frames": self.delivered, "channels": self.spec.channels(),
             "sample_rate": self.spec.sample_rate.get(), "output": output,
             "render_observation_complete": true, "teardown_complete": true,
             "persistence": "after render observation and original teardown",
@@ -340,7 +340,7 @@ impl SimHarness {
             )
             .expect("render batch frames fit usize");
             let capacity = batch
-                .checked_mul(usize::from(spec.channels))
+                .checked_mul(usize::from(spec.channels()))
                 .expect("tap capacity");
             let tap = rig
                 .queue
@@ -432,7 +432,7 @@ impl SimHarness {
         if let Some(capture) = self.capture.as_mut() {
             let samples = usize::try_from(batch)
                 .expect("render batch frames")
-                .checked_mul(usize::from(capture.spec.channels))
+                .checked_mul(usize::from(capture.spec.channels()))
                 .expect("render batch samples");
             capture.pcm.reserve(samples);
         }

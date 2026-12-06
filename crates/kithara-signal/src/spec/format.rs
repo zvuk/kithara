@@ -2,24 +2,51 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_platform::time::Duration;
 
-use crate::{FrameCount, SampleCount, SignalError, time};
+use crate::{ChannelLayout, FrameCount, SampleCount, SignalError, time};
 
 /// Core decoded-audio format information.
 ///
 /// `Default` is intentionally absent because a zero sample rate is invalid.
 #[derive(Clone, Copy, Debug, derive_more::Display, PartialEq, Eq)]
-#[display("{sample_rate} Hz, {channels} channels")]
+#[display("{} Hz, {} channels", sample_rate, self.channels())]
 pub struct AudioSpec {
     pub sample_rate: NonZeroU32,
-    pub channels: u16,
+    pub layout: ChannelLayout,
 }
 
 impl AudioSpec {
     #[must_use]
-    pub const fn new(channels: u16, sample_rate: NonZeroU32) -> Self {
+    pub const fn new(layout: ChannelLayout, sample_rate: NonZeroU32) -> Self {
         Self {
             sample_rate,
-            channels,
+            layout,
+        }
+    }
+
+    /// One positioned front-center channel.
+    #[must_use]
+    pub const fn mono(sample_rate: NonZeroU32) -> Self {
+        Self::new(ChannelLayout::MONO, sample_rate)
+    }
+
+    /// Positioned front-left and front-right channels.
+    #[must_use]
+    pub const fn stereo(sample_rate: NonZeroU32) -> Self {
+        Self::new(ChannelLayout::STEREO, sample_rate)
+    }
+
+    /// Channel count derived from the complete layout identity.
+    #[must_use]
+    pub const fn channels(self) -> u16 {
+        self.layout.channels()
+    }
+
+    /// Change the sample-rate axis while retaining channel identity and order.
+    #[must_use]
+    pub const fn with_sample_rate(self, sample_rate: NonZeroU32) -> Self {
+        Self {
+            sample_rate,
+            ..self
         }
     }
 
@@ -29,7 +56,7 @@ impl AudioSpec {
     ///
     /// Returns [`SignalError::ChannelCountZero`] when `channels` is zero.
     pub fn channel_count(self) -> Result<NonZeroUsize, SignalError> {
-        NonZeroUsize::new(usize::from(self.channels)).ok_or(SignalError::ChannelCountZero)
+        NonZeroUsize::new(usize::from(self.channels())).ok_or(SignalError::ChannelCountZero)
     }
 
     /// Convert an absolute frame coordinate to duration without saturation.
@@ -109,6 +136,146 @@ mod tests {
     use crate::{consts, rescale_frame_ceil, rescale_frame_round};
 
     #[kithara::test]
+    fn positioned_layouts_have_canonical_pcm_order() {
+        use crate::{ChannelLayout, Speakers};
+        let order = [
+            Speakers::FRONT_LEFT,
+            Speakers::FRONT_RIGHT,
+            Speakers::FRONT_CENTER,
+            Speakers::LFE,
+            Speakers::BACK_LEFT,
+            Speakers::BACK_RIGHT,
+            Speakers::SIDE_LEFT,
+            Speakers::SIDE_RIGHT,
+        ];
+        for indices in [
+            &[2][..],
+            &[0, 1],
+            &[0, 1, 2],
+            &[0, 1, 2, 4, 5],
+            &[0, 1, 2, 3, 4, 5],
+            &[0, 1, 2, 3, 6, 7],
+            &[0, 1, 2, 3, 4, 5, 6, 7],
+        ] {
+            let roles = indices.iter().map(|&index| order[index]);
+            let layout = ChannelLayout::from_speakers(roles.clone().rev()).unwrap();
+            assert_eq!(usize::from(layout.channels()), indices.len());
+            assert_eq!(
+                layout.speakers().unwrap().iter().collect::<Vec<_>>(),
+                roles.collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(ChannelLayout::MONO.speakers(), Some(Speakers::FRONT_CENTER));
+        assert_eq!(
+            ChannelLayout::STEREO.speakers(),
+            Some(Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT)
+        );
+    }
+
+    #[kithara::test]
+    fn malformed_positioned_layouts_are_typed() {
+        use crate::{ChannelLayout, Speakers};
+        assert_eq!(
+            ChannelLayout::try_from(Speakers::empty()),
+            Err(SignalError::EmptyChannelLayout)
+        );
+        assert_eq!(
+            ChannelLayout::from_speakers([Speakers::FRONT_LEFT, Speakers::FRONT_LEFT]),
+            Err(SignalError::DuplicateSpeaker {
+                bits: Speakers::FRONT_LEFT.bits()
+            })
+        );
+        let reserved = Speakers::from_bits_retain(1 << 15);
+        assert_eq!(
+            ChannelLayout::try_from(Speakers::FRONT_LEFT | reserved),
+            Err(SignalError::UnsupportedSpeakerBits { bits: 1 << 15 })
+        );
+        assert_eq!(
+            ChannelLayout::from_speakers([reserved, reserved]),
+            Err(SignalError::UnsupportedSpeakerBits { bits: 1 << 15 })
+        );
+    }
+
+    #[kithara::test]
+    fn unspecified_layout_preserves_counts_without_roles() {
+        use crate::ChannelLayout;
+        for count in [0, 1, 2, 6, 8, u16::MAX] {
+            let layout = ChannelLayout::unspecified(count);
+            assert_eq!(layout.channels(), count);
+            assert_eq!(layout.speakers(), None);
+        }
+        let zero = AudioSpec::new(ChannelLayout::unspecified(0), consts::INTERLEAVED_RATE);
+        assert_eq!(zero.channel_count(), Err(SignalError::ChannelCountZero));
+        assert_eq!(
+            zero.frame_count(SampleCount::new(0)),
+            Err(SignalError::ChannelCountZero)
+        );
+        assert_eq!(
+            zero.sample_count(FrameCount::new(0)),
+            Err(SignalError::ChannelCountZero)
+        );
+        assert_eq!(
+            crate::AudioChunkInfo::default().spec.layout,
+            ChannelLayout::unspecified(0)
+        );
+    }
+
+    #[kithara::test]
+    fn format_identity_and_rate_change_preserve_layout() {
+        use crate::{ChannelLayout, Speakers};
+        let rate = consts::INTERLEAVED_RATE;
+        assert_eq!(
+            AudioSpec::mono(rate),
+            AudioSpec::new(ChannelLayout::MONO, rate)
+        );
+        assert_eq!(
+            AudioSpec::stereo(rate),
+            AudioSpec::new(ChannelLayout::STEREO, rate)
+        );
+        let stereo = AudioSpec::stereo(consts::INTERLEAVED_RATE);
+        assert_ne!(
+            stereo,
+            AudioSpec::new(ChannelLayout::unspecified(2), stereo.sample_rate)
+        );
+        let front =
+            Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER | Speakers::LFE;
+        let rear =
+            ChannelLayout::try_from(front | Speakers::BACK_LEFT | Speakers::BACK_RIGHT).unwrap();
+        let side =
+            ChannelLayout::try_from(front | Speakers::SIDE_LEFT | Speakers::SIDE_RIGHT).unwrap();
+        assert_ne!(
+            AudioSpec::new(rear, stereo.sample_rate),
+            AudioSpec::new(side, stereo.sample_rate)
+        );
+        for layout in [
+            ChannelLayout::MONO,
+            ChannelLayout::STEREO,
+            rear,
+            side,
+            ChannelLayout::unspecified(6),
+        ] {
+            let spec = AudioSpec::new(layout, stereo.sample_rate);
+            let changed = spec.with_sample_rate(NonZeroU32::MIN);
+            assert_eq!(changed.layout, layout);
+            assert_eq!(changed.channel_count(), spec.channel_count());
+            assert_eq!(changed.sample_rate, NonZeroU32::MIN);
+        }
+    }
+
+    #[kithara::test]
+    fn format_transport_is_compact_copy_data() {
+        fn copy_value<T: Copy + Eq + std::fmt::Debug>(value: T) {
+            let copied = value;
+            assert_eq!(copied, value);
+        }
+        copy_value(ChannelLayout::STEREO);
+        copy_value(AudioSpec::stereo(consts::INTERLEAVED_RATE));
+        assert!(size_of::<ChannelLayout>() <= 4);
+        assert!(size_of::<AudioSpec>() <= 8);
+        assert!(!std::mem::needs_drop::<AudioSpec>());
+    }
+
+    #[kithara::test]
     #[case::zero(0, 44_100, 48_000, Some(0))]
     #[case::up(1024, 44_100, 48_000, Some(1115))]
     #[case::down(1024, 48_000, 44_100, Some(941))]
@@ -134,7 +301,7 @@ mod tests {
 
     #[kithara::test]
     fn checked_shape_and_time_math() {
-        let spec = AudioSpec::new(2, consts::INTERLEAVED_RATE);
+        let spec = AudioSpec::stereo(consts::INTERLEAVED_RATE);
         let duration = Duration::from_millis(12);
 
         assert_eq!(
@@ -169,7 +336,7 @@ mod tests {
 
     #[kithara::test]
     fn elapsed_frame_time_matches_the_frame_difference() {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
         let time = |frame| spec.duration_for(frame).expect("frame time");
         for (origin, frame) in [(1_024, 1_025), (1_024, 1_536), (0, 512), (1_105, 45_000)] {
             assert_eq!(
@@ -194,7 +361,7 @@ mod tests {
 
     #[kithara::test]
     fn elapsed_frame_time_normalizes_endpoints_before_subtracting() {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
         let origin = spec.duration_for(1_024).expect("content origin");
         let raw = Duration::from_secs_f64(2_560.0 / 44_100.0);
         assert_eq!(raw - origin, Duration::from_nanos(34_829_933));
@@ -213,7 +380,7 @@ mod tests {
 
     #[kithara::test]
     fn elapsed_frame_time_accepts_floor_and_rounded_endpoints() {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
         let floor = |frame| spec.duration_for(frame).expect("frame time");
         let rounded = |frame: u32| Duration::from_secs_f64(f64::from(frame) / 44_100.0);
         for (origin, end) in [(0, 512), (1_024, 2_560), (1_105, 45_000)] {
@@ -230,7 +397,7 @@ mod tests {
 
     #[kithara::test]
     fn elapsed_frame_time_keeps_unrepresentable_endpoints_safe() {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
         for (origin, end) in [
             (Duration::ZERO, Duration::MAX),
             (Duration::MAX, Duration::ZERO),
@@ -254,10 +421,10 @@ mod tests {
 
     #[kithara::test]
     fn invalid_shape_is_typed() {
-        let zero = AudioSpec::new(0, consts::INTERLEAVED_RATE);
+        let zero = AudioSpec::new(ChannelLayout::unspecified(0), consts::INTERLEAVED_RATE);
         assert_eq!(zero.channel_count(), Err(SignalError::ChannelCountZero));
 
-        let stereo = AudioSpec::new(2, consts::INTERLEAVED_RATE);
+        let stereo = AudioSpec::stereo(consts::INTERLEAVED_RATE);
         assert_eq!(
             stereo.frame_count(SampleCount::new(3)),
             Err(SignalError::IncompleteFrame {
@@ -277,7 +444,7 @@ mod tests {
             ),
             None,
         );
-        let stereo = AudioSpec::new(2, consts::INTERLEAVED_RATE);
+        let stereo = AudioSpec::stereo(consts::INTERLEAVED_RATE);
 
         assert_eq!(
             stereo.sample_count(FrameCount::new(usize::MAX)),

@@ -148,7 +148,7 @@ async fn run_case(
 
     let aspec = audio.spec();
     assert_eq!(aspec.sample_rate.get(), SAMPLE_RATE);
-    assert_eq!(u32::from(aspec.channels), u32::from(CHANNELS));
+    assert_eq!(u32::from(aspec.channels()), u32::from(CHANNELS));
 
     let drifts = spawn_blocking(move || -> Vec<PhaseDrift> {
         let sine = SinePhaseSpec::default_440();
@@ -228,7 +228,7 @@ async fn local_run_case(source: (SignalAsset, TestTempDir, PathBuf), backend: De
 
     let aspec = audio.spec();
     assert_eq!(aspec.sample_rate.get(), SAMPLE_RATE);
-    assert_eq!(u32::from(aspec.channels), u32::from(CHANNELS));
+    assert_eq!(u32::from(aspec.channels()), u32::from(CHANNELS));
 
     // Keep the temp dir alive across the blocking scan: the source reads the
     // fixture from disk for the whole decode, so the backing file must outlive
@@ -296,7 +296,7 @@ async fn local_apple_fused_run_case(source: (SignalAsset, TestTempDir, PathBuf))
 
     let aspec = audio.spec();
     assert_eq!(aspec.sample_rate.get(), APPLE_FUSED_HOST_RATE);
-    assert_eq!(u32::from(aspec.channels), u32::from(CHANNELS));
+    assert_eq!(u32::from(aspec.channels()), u32::from(CHANNELS));
 
     let total_frames_truth = frames_for_duration_rounded(APPLE_FUSED_HOST_RATE, total_duration);
     let sine = SinePhaseSpec {
@@ -412,9 +412,9 @@ async fn decode_pcm_seconds(source: ServedSignal, backend: DecoderBackend, secs:
         .await
         .expect("create Audio<Stream<File>>");
     let aspec = audio.spec();
-    let chan = aspec.channels as usize;
+    let chan = aspec.channels() as usize;
     assert_eq!(aspec.sample_rate.get(), SAMPLE_RATE);
-    assert_eq!(u32::from(aspec.channels), u32::from(CHANNELS));
+    assert_eq!(u32::from(aspec.channels()), u32::from(CHANNELS));
     let total_frames_target =
         num_traits::cast::<f64, usize>(secs * f64::from(SAMPLE_RATE)).unwrap_or(usize::MAX);
     spawn_blocking(move || -> Vec<f32> {

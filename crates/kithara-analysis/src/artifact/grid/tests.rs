@@ -612,7 +612,7 @@ fn a_raw_grid_with_an_origin_matches_the_imported_media_grid() {
     })
     .expect("the authored media grid is valid");
     let rate = NonZeroU32::new(44_100).expect("test rate is non-zero");
-    let spec = kithara_signal::AudioSpec::new(1, rate);
+    let spec = kithara_signal::AudioSpec::mono(rate);
     for offset in [529, 1105] {
         let raw = BeatArtifact::new(
             120.0,

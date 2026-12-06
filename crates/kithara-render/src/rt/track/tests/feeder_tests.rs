@@ -22,7 +22,7 @@ async fn scratch_holds_200ms_of_frames(#[case] sample_rate: u32, #[case] expecte
     hang_tick!();
     let mut fixture = PcmFixture::new(4, false).await;
     hang_reset!();
-    let spec = AudioSpec::new(2, NonZeroU32::new(sample_rate).expect("fixture rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(sample_rate).expect("fixture rate"));
     let duration = Duration::from_millis(200);
     let frames = spec.frames_for(duration).expect("200 ms input geometry");
     let samples = [0.25, -0.5].repeat(frames.get());
@@ -235,7 +235,7 @@ fn read_packet_sequence(delayed: bool, base: i64) -> (Vec<f32>, Vec<AudioChunkIn
 
     use crate::worker::packet_tests::PacketRing;
 
-    let spec = AudioSpec::new(1, NonZeroU32::new(48_000).expect("rate"));
+    let spec = AudioSpec::mono(NonZeroU32::new(48_000).expect("rate"));
     let mut ring = PacketRing::new(spec, Duration::from_secs(1), 3);
     ring.push(fractional_packet(spec, 0, &[0.25]));
     if !delayed {

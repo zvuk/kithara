@@ -4,7 +4,7 @@ use kithara::{
     download::Downloader,
     effects::LimiterConfig,
     play::{DeckMixSettings, Position, Settled, TrackSettingsChange},
-    signal::{AudioChunk, AudioChunkInfo, SourceInverse, SourceSpan},
+    signal::{AudioChunk, AudioChunkInfo, ChannelLayout, SourceInverse, SourceSpan},
 };
 use kithara_integration_tests::{
     offline::{
@@ -94,7 +94,7 @@ impl ControlCapture {
                             "source": slot.source.map(|info| serde_json::json!({
                                 "spec": format!("{:?}", info.spec),
                                 "sample_rate": info.spec.sample_rate.get(),
-                                "channels": info.spec.channels,
+                                "channels": info.spec.channels(),
                                 "segment": info.segment.get(),
                                 "source_revision": info.source_revision,
                                 "render_revision": info.render_revision,
@@ -199,8 +199,7 @@ impl ControlCapture {
             return Err("control native reference has no complete PCM frames".to_owned());
         }
         self.source_law_on(
-            AudioSpec::new(
-                CHANNELS,
+            AudioSpec::stereo(
                 NonZeroU32::new(reference.sample_rate).expect("native reference rate"),
             ),
             Duration::ZERO,
@@ -1114,12 +1113,12 @@ impl AudioObserver for DecodedObserver {
             vacant: outgoing.vacant_len(),
             samples: samples.len(),
             frames: chunk.frames(),
-            channels: chunk.meta.spec.channels,
+            channels: chunk.meta.spec.channels(),
             pool_error: None,
         };
         if rejection.vacant <= 1
             || samples.is_empty()
-            || samples.len() != chunk.frames() * usize::from(chunk.meta.spec.channels)
+            || samples.len() != chunk.frames() * usize::from(chunk.meta.spec.channels())
         {
             return self.reject(rejection);
         }
@@ -1236,7 +1235,7 @@ impl DecodedCapture {
         let offset =
             usize::try_from(frame - decoded.frame_offset).map_err(|error| error.to_string())?;
         samples
-            .get(offset * usize::from(decoded.spec.channels) + channel)
+            .get(offset * usize::from(decoded.spec.channels()) + channel)
             .copied()
             .filter(|sample| sample.is_finite())
             .ok_or_else(|| {
@@ -1349,7 +1348,7 @@ impl DecodedCapture {
         for (decoded, _) in self.chunks.values() {
             let key = (
                 decoded.spec.sample_rate.get(),
-                decoded.spec.channels,
+                decoded.spec.channels(),
                 decoded.source_revision,
                 decoded.media_origin,
             );
@@ -1493,7 +1492,7 @@ impl DecodedCapture {
         witnessed_first: u64,
     ) -> Result<std::ops::Range<u64>, String> {
         if self.rejected
-            || reference.channels != info.spec.channels
+            || reference.channels != info.spec.channels()
             || reference.sample_rate != info.spec.sample_rate.get()
             || info.media_origin != Some(Duration::ZERO)
         {
@@ -1997,7 +1996,7 @@ fn check_physical_marks(
             || slot.gain != 1.0
             || info.spec.sample_rate.get() != sample_rate
             || span.sample_rate().get() != sample_rate
-            || info.spec.channels != CHANNELS
+            || info.spec.channels() != CHANNELS
             || u64::from(info.frames) != span.output_frames()
             || info.media_origin.is_none()
         {
@@ -2635,7 +2634,7 @@ fn physical_basis_preserves_subframe_positions_above_f64_precision() {
     assert_eq!(span.output_ratio_at_source(0, position), Some(half));
     for origin in [0, 37] {
         let decoded = AudioChunkInfo {
-            spec: AudioSpec::new(CHANNELS, rate),
+            spec: AudioSpec::stereo(rate),
             source_revision: 7,
             source_span: Some(span),
             frame_offset: origin,
@@ -2671,7 +2670,7 @@ fn physical_basis_preserves_subframe_positions_above_f64_precision() {
 fn physical_basis_reuse_preserves_geometry_and_error_order() {
     let rate = NonZeroU32::new(48_000).expect("sample rate");
     let fact = |frame_offset, raw: u128| AudioChunkInfo {
-        spec: AudioSpec::new(CHANNELS, rate),
+        spec: AudioSpec::stereo(rate),
         source_revision: 7,
         media_origin: Some(Duration::ZERO),
         frame_offset,
@@ -2742,7 +2741,7 @@ fn bounded_sinc_reads_preserve_chunk_edges_and_source_identity() {
     let reference = kithara_integration_tests::pcm_oracle::prepared_native(&asset)
         .expect("build-time independent native PCM");
     let spec = AudioSpec::new(
-        reference.channels,
+        ChannelLayout::unspecified(reference.channels),
         NonZeroU32::new(reference.sample_rate).expect("fixture sample rate"),
     );
     let mut capture = DecodedCapture::default();
@@ -3055,7 +3054,7 @@ fn bounded_sinc_reads_preserve_chunk_edges_and_source_identity() {
             .is_err()
     );
     let wrong_identity = consumed::SourceIdentity {
-        spec: AudioSpec::new(1, spec.sample_rate),
+        spec: AudioSpec::mono(spec.sample_rate),
         ..identity
     };
     check_persistent_physical_sampling(&capture, wrong_identity);
@@ -3133,7 +3132,7 @@ fn decoded_capture_analysis_does_not_drop_the_next_chunk() {
     let (captured, mut observer) = DecodedRecorder::open();
     let mut analysis = captured.lock();
     let before = analysis.view().clone();
-    let spec = AudioSpec::new(CHANNELS, NonZeroU32::new(48_000).expect("test sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test sample rate"));
     let info = AudioChunkInfo {
         spec,
         frame_offset: 32,
@@ -3159,7 +3158,7 @@ fn decoded_capture_analysis_does_not_drop_the_next_chunk() {
 fn decoded_test_chunk(frame_offset: u64, samples: &[f32]) -> AudioChunk {
     AudioChunk::new(
         AudioChunkInfo {
-            spec: AudioSpec::new(CHANNELS, NonZeroU32::new(48_000).expect("test rate")),
+            spec: AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate")),
             frame_offset,
             frames: u32::try_from(samples.len() / usize::from(CHANNELS)).expect("test frames"),
             source_revision: 7,
@@ -3173,7 +3172,7 @@ fn decoded_test_chunk(frame_offset: u64, samples: &[f32]) -> AudioChunk {
 #[kithara::test(native)]
 fn fixture_range_retains_true_eof_and_checks_every_captured_chunk() {
     let rate = NonZeroU32::new(48_000).expect("test rate");
-    let spec = AudioSpec::new(CHANNELS, rate);
+    let spec = AudioSpec::stereo(rate);
     let mut capture = DecodedCapture::default();
     let pcm = [0.125, -0.25, 0.5, -0.75];
     for start in [32, 34] {

@@ -122,7 +122,7 @@ fn pcm_prefix(mut next: impl FnMut() -> DecoderChunkOutcome) -> Pcm {
         _ => panic!("expected PCM"),
     });
     let first = chunks.next().expect("PCM within the call budget");
-    let wanted = FRAMES * usize::from(first.meta.spec.channels);
+    let wanted = FRAMES * usize::from(first.meta.spec.channels());
     let mut pcm = Pcm {
         timestamp: first.meta.timestamp,
         frame_offset: first.meta.frame_offset,

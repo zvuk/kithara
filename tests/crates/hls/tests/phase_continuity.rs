@@ -255,7 +255,7 @@ async fn run_case_paced(
 
     let aspec = audio.spec();
     assert_eq!(aspec.sample_rate.get(), SAMPLE_RATE);
-    assert_eq!(u32::from(aspec.channels), u32::from(CHANNELS));
+    assert_eq!(u32::from(aspec.channels()), u32::from(CHANNELS));
 
     let abr_handle = audio.abr_handle();
     let abr_variants = abr_handle.as_ref().map_or(0, |h| h.variants().len());

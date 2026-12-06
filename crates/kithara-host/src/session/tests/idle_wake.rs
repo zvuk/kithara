@@ -52,7 +52,7 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
         kithara_play::mock::write_pcm_wav(
             &source.path().join("wake.wav"),
             &vec![0.25; 88_200],
-            AudioSpec::new(2, std::num::NonZeroU32::new(44_100).expect("rate")),
+            AudioSpec::stereo(std::num::NonZeroU32::new(44_100).expect("rate")),
         )
         .expect("wave fixture");
         let mut session = Self {

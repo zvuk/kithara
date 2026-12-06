@@ -447,7 +447,7 @@ fn source_intervals(chunks: &[AudioChunkInfo]) -> Vec<(AudioChunkInfo, SourceSpa
 #[kithara::test]
 fn source_intervals_preserve_coverage_across_native_output_batching() {
     let spec =
-        kithara_signal::AudioSpec::new(2, NonZeroU32::new(44_100).expect("nonzero test rate"));
+        kithara_signal::AudioSpec::stereo(NonZeroU32::new(44_100).expect("nonzero test rate"));
     let chunk = |start, frames| AudioChunkInfo {
         spec,
         timestamp: spec.duration_for(start).expect("start"),
@@ -648,7 +648,7 @@ fn next_chunk_yields_pcm_from_init_plus_segment_zero(aac_one: (Vec<u8>, FakeSegm
     let chunk = got_chunk.expect("BUG: at least one PCM chunk from segment 0");
     assert!(chunk.frames() > 0);
     assert!(chunk.spec().sample_rate.get() >= 8_000);
-    assert!(chunk.spec().channels >= 1);
+    assert!(chunk.spec().channels() >= 1);
 }
 
 /// Helper used by the RED scaffolds below: pull one PCM chunk from the
@@ -1357,7 +1357,7 @@ fn aac_head_strip_exceeds_the_bias_the_timeline_models(aac_init: Vec<u8>, aac_se
     );
     assert_eq!(codec.timestamp_bias_frames(), 0);
     assert!(codec.needs_eof_drain(codec.spec().sample_rate.get()));
-    let channels = usize::from(codec.spec().channels.max(1));
+    let channels = usize::from(codec.spec().channels().max(1));
     let mut recovered = 0;
     let mut calls = 0;
     loop {

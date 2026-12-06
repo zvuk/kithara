@@ -1073,7 +1073,7 @@ mod tests {
                 }
                 Err(broadcast::error::TryRecvError::Empty) => {
                     let request = OfflineRenderRequest::builder()
-                        .spec(kithara::signal::AudioSpec::new(2, host.sample_rate()))
+                        .spec(kithara::signal::AudioSpec::stereo(host.sample_rate()))
                         .frames(*frame..*frame + 512)
                         .build();
                     host.render(&request, &cancel.token(), &mut Discard)

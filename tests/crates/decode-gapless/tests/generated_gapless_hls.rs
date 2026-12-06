@@ -63,7 +63,7 @@ async fn nonuniform_gapless_hls_is_continuous_at_every_boundary(
         .preload()
         .unwrap_or_else(|error| panic!("preload {path}: {error}"));
     assert_eq!(
-        audio.spec().channels,
+        audio.spec().channels(),
         u16::try_from(consts::CHANNELS).expect("invariant: stereo")
     );
     assert_eq!(

@@ -14,10 +14,7 @@ const QUANTUM: usize = 128;
 const GAP_FRAMES: u64 = 48_000;
 
 fn keylocked_renderer() -> Renderer {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .speed(0.5)
@@ -28,7 +25,7 @@ fn keylocked_renderer() -> Renderer {
 }
 
 fn tone(renderer: &Renderer, source: u64, frames: usize) -> AudioChunk {
-    let channels = usize::from(renderer.spec.channels);
+    let channels = usize::from(renderer.spec.channels());
     let rate = f64::from(renderer.spec.sample_rate.get());
     let samples: Vec<f32> = (source..)
         .take(frames)
@@ -89,7 +86,7 @@ fn tick(renderer: &mut Renderer, source: &mut u64) -> Vec<f32> {
         .map_or_else(Default::default, |output| {
             output
                 .samples
-                .chunks_exact(usize::from(output.meta.spec.channels))
+                .chunks_exact(usize::from(output.meta.spec.channels()))
                 .map(|frame| frame[0])
                 .collect()
         })

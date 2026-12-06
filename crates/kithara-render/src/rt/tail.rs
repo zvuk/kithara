@@ -110,7 +110,7 @@ mod tests {
     #[kithara::test]
     fn tail_refill_adds_only_written_frames_after_compaction() {
         let pools = crate::test_pools::pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"));
         for available in [0, 1, 3, 7, 257, 513] {
             for requested in [0, 1, 5, 7, 256, 513] {
                 let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);

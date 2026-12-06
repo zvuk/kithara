@@ -54,7 +54,7 @@ impl ChunkCursor {
         written: usize,
         playhead: &dyn PlayheadWrite,
     ) -> Result<CopyOutcome, DecodeError> {
-        let channels = u64::from(chunk.meta.spec.channels.max(1));
+        let channels = u64::from(chunk.meta.spec.channels().max(1));
         let total_frames = u64::from(chunk.meta.frames);
         let consumed = self.current_chunk_consumed_frames;
         if consumed >= total_frames {
@@ -248,7 +248,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use kithara_platform::time::Duration;
-    use kithara_signal::{AudioChunkInfo, AudioSpec};
+    use kithara_signal::{AudioChunkInfo, AudioSpec, ChannelLayout};
     use kithara_stream::{PlayheadRead, PlayheadState};
     use kithara_test_fixtures::unit_fixtures::cursor_half;
     use kithara_test_utils::kithara;
@@ -262,7 +262,7 @@ mod tests {
     #[kithara::test]
     fn partial_resampled_chunk_position_caps_at_duration(cursor_half: Vec<f32>) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
         let duration = Duration::from_nanos(36_360_000_000);
         let mut chunk = timed_chunk(
             &pools,
@@ -298,7 +298,7 @@ mod tests {
     #[kithara::test]
     fn read_buffer_shorter_than_frame_preserves_current_chunk(cursor_half: Vec<f32>) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
         let chunk = timed_chunk(
             &pools,
             &cursor_half,
@@ -383,7 +383,7 @@ mod tests {
     /// A cursor over one mono chunk whose samples ramp `0.0, 1.0, ...` so a
     /// misread of the interleave shows up as a gap in the recovered order.
     fn mono_ramp_cursor(pools: &Pools) -> (ChunkCursor, AudioChunk, PlayheadState) {
-        let spec = AudioSpec::new(1, NonZeroU32::new(48_000).expect("test rate"));
+        let spec = AudioSpec::mono(NonZeroU32::new(48_000).expect("test rate"));
         let frames =
             u16::try_from(consts::MONO_OUTPUT_FRAMES * 2).expect("test frame count fits u16");
         let samples: Vec<f32> = (0..frames).map(f32::from).collect();
@@ -408,7 +408,7 @@ mod tests {
         start: Duration,
         end: Duration,
     ) -> AudioChunk {
-        let channels = usize::from(spec.channels.max(1));
+        let channels = usize::from(spec.channels().max(1));
         let frame_count = usize::try_from(frames).expect("test frame count fits usize");
         let samples = &pcm[..frame_count * channels];
         AudioChunk::new(
@@ -446,7 +446,7 @@ mod tests {
         let pools = pools();
         let rate = NonZeroU32::new(48_000).expect("rate");
         let spec = AudioSpec {
-            channels: 2,
+            layout: ChannelLayout::STEREO,
             sample_rate: rate,
         };
         let mapping = std::num::NonZeroU64::new(3);

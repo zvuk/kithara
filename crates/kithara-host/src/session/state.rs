@@ -806,7 +806,7 @@ mod tests {
         kithara_play::mock::write_pcm_wav(
             &path,
             &[0.5; 2_048],
-            AudioSpec::new(2, state.settings.config().sample_rate()),
+            AudioSpec::stereo(state.settings.config().sample_rate()),
         )
         .expect("clock witness WAV");
         let item = TrackId::allocate();

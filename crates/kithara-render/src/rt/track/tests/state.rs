@@ -17,7 +17,7 @@ use crate::{
 
 #[kithara::test]
 fn track_state_is_playing() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
     let resource = Box::new(ring.receiver.take().expect("receiver"));
     let mut track = PlayerTrack::builder()
@@ -62,7 +62,7 @@ fn seek_targets_reject_unrepresentable_durations() {
     assert!(Duration::try_from_secs_f64(f64::INFINITY).is_err());
     assert!(Duration::try_from_secs_f64(f64::NAN).is_err());
     assert_eq!(Duration::try_from_secs_f64(0.0), Ok(Duration::ZERO));
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let mut ring = PacketRing::new(spec, Duration::from_secs(10), 1);
     let resource = Box::new(ring.receiver.take().expect("receiver"));
     let mut track = PlayerTrack::builder()
@@ -101,7 +101,7 @@ fn seek_targets_reject_unrepresentable_durations() {
 #[case(SlotState::Stopped, false)]
 #[case(SlotState::Ended, false)]
 fn slot_state_controls_receiver_activity(#[case] state: SlotState, #[case] expected: bool) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
     let resource = Box::new(ring.receiver.take().expect("receiver"));
     let mut track = PlayerTrack::builder()

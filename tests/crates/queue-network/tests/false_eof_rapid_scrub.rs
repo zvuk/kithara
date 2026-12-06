@@ -108,7 +108,7 @@ fn chunk_counter_does_not_count_unrelated_activity() {
     assert_eq!(decoded.load(Ordering::Relaxed), 0);
     chunk = AudioChunk::new(
         AudioChunkInfo {
-            spec: AudioSpec::new(1, NonZeroU32::new(44_100).expect("source rate")),
+            spec: AudioSpec::mono(NonZeroU32::new(44_100).expect("source rate")),
             frames: 1,
             media_origin: Some(Duration::from_secs(5)),
             timestamp: Duration::from_secs(14),

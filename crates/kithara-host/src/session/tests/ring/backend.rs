@@ -6,7 +6,7 @@ use std::{
 use audioadapter_buffers::direct::InterleavedSlice;
 use firewheel::{ActivateInfo, backend::BackendProcessInfo, node::StreamStatus};
 use kithara_platform::sync::Arc;
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 
 use super::buffer::RingWriter;
 use crate::session::{context::SessionGraph, processor::SessionProcessor};
@@ -162,9 +162,10 @@ impl RingBackend {
             .checked_add(u64::from(self.block_frames))
             .ok_or(RingRenderError::FrameLedgerOverflow)?;
         let channels = self.layout.channels();
-        let duration_since_stream_start = AudioSpec::new(channels, self.session_rate)
-            .duration_for(clock_samples)
-            .map_err(|_| RingRenderError::FrameLedgerOverflow)?;
+        let duration_since_stream_start =
+            AudioSpec::new(ChannelLayout::unspecified(channels), self.session_rate)
+                .duration_for(clock_samples)
+                .map_err(|_| RingRenderError::FrameLedgerOverflow)?;
         let process_info = BackendProcessInfo {
             frames: self.block_frames_usize,
             // Firewheel stamps a block with its own clock type, so the

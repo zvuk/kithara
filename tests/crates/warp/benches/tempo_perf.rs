@@ -27,7 +27,7 @@ enum Motion {
 }
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(44_100).expect("tempo sample rate"))
+    AudioSpec::stereo(NonZeroU32::new(44_100).expect("tempo sample rate"))
 }
 
 fn chunk(pools: &Pools, spec: AudioSpec, samples: &[f32], offset: u64) -> AudioChunk {

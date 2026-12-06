@@ -80,7 +80,7 @@ impl Drop for DownloadTrace {
 }
 
 fn detect_chunk_direction(chunk: &AudioChunk) -> Direction {
-    let channels = chunk.meta.spec.channels as usize;
+    let channels = chunk.meta.spec.channels() as usize;
     detect_direction(&chunk.samples, channels)
 }
 
@@ -99,7 +99,7 @@ fn format_meta(meta: &AudioChunkInfo, pcm_len: usize) -> String {
 /// Check saw-tooth continuity within a single chunk.
 /// Returns the number of breaks found.
 fn intra_chunk_breaks(chunk: &AudioChunk) -> usize {
-    let channels = chunk.meta.spec.channels as usize;
+    let channels = chunk.meta.spec.channels() as usize;
     let frames = chunk.frames();
     if frames < 2 {
         return 0;
@@ -286,7 +286,7 @@ fn check_chunk_integrity(
     let spec = audio.spec();
     info!(
         sample_rate = spec.sample_rate,
-        channels = spec.channels,
+        channels = spec.channels(),
         "Audio pipeline created"
     );
 
@@ -383,7 +383,7 @@ fn check_chunk_integrity(
                 format_meta(meta, chunk.samples.len()),
             );
         }
-        if meta.spec.channels == 2
+        if meta.spec.channels() == 2
             && let Some((frame, left, right)) = channel_mismatches(&chunk.samples).next()
         {
             panic!(
@@ -482,7 +482,7 @@ fn check_chunk_integrity(
             };
             hang_reset!();
 
-            let channels = chunk.meta.spec.channels as usize;
+            let channels = chunk.meta.spec.channels() as usize;
             let frames = chunk.frames();
             let meta = chunk.meta;
 

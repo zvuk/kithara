@@ -6,7 +6,7 @@ use kithara_platform::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake, Worker};
 use ringbuf::{
     HeapProd, HeapRb,
@@ -235,7 +235,10 @@ impl LiveRecorder {
         let (format_tx, format_rx) = HeapRb::new(config.generation_capacity.get()).split();
         let sample_rate = NonZeroU32::new(config.recording.encode().sample_rate)
             .ok_or(LiveRecordingError::InvalidSampleRate)?;
-        let spec = AudioSpec::new(config.recording.encode().channels, sample_rate);
+        let spec = AudioSpec::new(
+            ChannelLayout::unspecified(config.recording.encode().channels),
+            sample_rate,
+        );
         let worker = config.worker.clone();
         let dispatcher = worker.dispatcher(
             DispatcherConfig::builder()

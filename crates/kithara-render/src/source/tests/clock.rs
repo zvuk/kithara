@@ -68,7 +68,7 @@ fn stereo() -> AudioSpec {
 }
 
 fn stereo_at(rate: u32) -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(rate).expect("test sample rate"))
+    AudioSpec::stereo(NonZeroU32::new(rate).expect("test sample rate"))
 }
 
 fn ramp_value(frame: u64) -> f32 {

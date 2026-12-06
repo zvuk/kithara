@@ -1,5 +1,6 @@
 use kithara_command::Target;
 use kithara_effects::filter::{FilterEffect, FilterKnob, FilterSettings};
+use kithara_signal::ChannelLayout;
 
 use super::*;
 use crate::{
@@ -61,8 +62,11 @@ fn source_format_changes_preserve_pcm_metadata_and_the_deck_filter_rate(
 ) {
     let (mut mixer, mut ends) = mixer_with_config(DeckMixerConfig::default(), 32);
     assert_eq!(stereo_frames(&mut mixer, 0, 1), [vec![0.0], vec![0.0]]);
-    let initial = AudioSpec::new(2, shape().sample_rate);
-    let changed = AudioSpec::new(channels, NonZeroU32::new(rate).expect("source rate"));
+    let initial = AudioSpec::stereo(shape().sample_rate);
+    let changed = AudioSpec::new(
+        ChannelLayout::unspecified(channels),
+        NonZeroU32::new(rate).expect("source rate"),
+    );
     let mut ring = PacketRing::new(initial, Duration::from_secs(1), 4);
     let mut metadata = Vec::new();
     for (index, spec, value) in [
@@ -75,7 +79,7 @@ fn source_format_changes_preserve_pcm_metadata_and_the_deck_filter_rate(
             SegmentId::FIRST,
             index * 128,
             index * 128,
-            &vec![value; usize::from(spec.channels) * 128],
+            &vec![value; usize::from(spec.channels()) * 128],
         );
         packet.meta.source_revision = if index == 0 { 7 } else { 8 };
         packet.meta.visible_origin = Some(Duration::ZERO);

@@ -121,7 +121,7 @@ fn run_seek_iterations(
             );
         }
 
-        let channels = spec.channels as usize;
+        let channels = spec.channels() as usize;
         if channels == 2 {
             let frames = n / channels;
             for f in 0..frames {
@@ -238,13 +238,13 @@ async fn stress_random_seek_read_synthetic_wav(#[future(awt)] wav_file: NamedTem
     let spec = audio.spec();
     info!(
         sample_rate = spec.sample_rate,
-        channels = spec.channels,
+        channels = spec.channels(),
         "Audio spec"
     );
 
     let chunk_duration_secs = (total_secs * 0.005).clamp(0.05, 0.5);
     let chunk_samples = num_traits::cast::<f64, usize>(
-        chunk_duration_secs * f64::from(spec.sample_rate.get()) * f64::from(spec.channels),
+        chunk_duration_secs * f64::from(spec.sample_rate.get()) * f64::from(spec.channels()),
     )
     .unwrap_or(usize::MAX);
     info!(chunk_duration_secs, chunk_samples, "Read chunk size");

@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_decode::{DecodeError, DecodeResult, DecoderSeekOutcome};
 use kithara_platform::{sync::mpsc, time::Duration};
-use kithara_signal::{AudioSpec, FrameCount, rescale_frame_ceil};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, rescale_frame_ceil};
 use kithara_stream::{OutgoingDisposition, PendingReason, VariantTransition};
 use kithara_test_utils::kithara;
 use tracing::{debug, trace};
@@ -861,7 +861,8 @@ fn frame_at_or_after(rate: u32, origin: u64, time: Duration) -> Option<u64> {
 }
 
 fn timeline_spec(sample_rate: u32) -> Option<AudioSpec> {
-    NonZeroU32::new(sample_rate).map(|sample_rate| AudioSpec::new(1, sample_rate))
+    NonZeroU32::new(sample_rate)
+        .map(|sample_rate| AudioSpec::new(ChannelLayout::unspecified(1), sample_rate))
 }
 
 #[kithara::hang_watchdog]

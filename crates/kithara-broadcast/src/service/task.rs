@@ -216,9 +216,9 @@ where
     }
 
     fn reconfigure(&mut self, change: FormatChange) -> BroadcastResult<()> {
-        if change.spec.channels != self.config.channels {
+        if change.spec.channels() != self.config.channels {
             return Err(crate::BroadcastError::LiveChannelCount {
-                channels: change.spec.channels,
+                channels: change.spec.channels(),
             });
         }
         self.finish_encoder()?;

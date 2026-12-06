@@ -12,7 +12,7 @@ where
         &mut self,
         span: SourceSpan,
     ) -> Result<(), ElasticError> {
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let frames =
             usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
         let samples = frames

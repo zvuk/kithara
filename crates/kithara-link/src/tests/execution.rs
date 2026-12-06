@@ -495,7 +495,7 @@ fn native_marked_at<R>(
     run: impl FnOnce(&mut Outbox<'_>) -> R,
 ) -> R {
     let output = mock::output(None).get();
-    let spec = AudioSpec::new(2, mock::SAMPLE_RATE);
+    let spec = AudioSpec::stereo(mock::SAMPLE_RATE);
     let mixer_config = DeckMixerConfig::default();
     let mut snapshot = DeckSnapshot::new(mixer_config.slots(), mixer_config.eq_bands());
     snapshot.slots[0].mark = Some(mark);

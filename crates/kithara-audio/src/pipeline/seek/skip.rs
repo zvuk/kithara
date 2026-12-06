@@ -157,7 +157,7 @@ fn trim_start(chunk: &mut AudioChunk, drop_frames: usize) -> DecodeResult<()> {
             .checked_add(elapsed)
             .ok_or_else(mapping_error)?
     };
-    let channels = usize::from(spec.channels.max(1));
+    let channels = usize::from(spec.channels().max(1));
     let drop_samples = drop_frames.saturating_mul(channels);
     let len = chunk.samples.len();
     chunk.samples.copy_within(drop_samples..len, 0);
@@ -190,7 +190,7 @@ mod tests {
         let pcm = [0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1.0, -1.0];
         let chunk = AudioChunk::new(
             AudioChunkInfo {
-                spec: AudioSpec::new(2, rate),
+                spec: AudioSpec::stereo(rate),
                 frames: 4,
                 end_timestamp: Duration::from_nanos(90_702),
                 source_span: Some(span),
@@ -240,7 +240,7 @@ mod tests {
         let pcm = [0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1.0, -1.0];
         let chunk = AudioChunk::new(
             AudioChunkInfo {
-                spec: AudioSpec::new(2, rate),
+                spec: AudioSpec::stereo(rate),
                 frame_offset: 37,
                 timestamp: Duration::from_nanos(37_750_000),
                 end_timestamp: Duration::from_nanos(41_750_000),
@@ -281,7 +281,7 @@ mod tests {
         for (target_ns, expected_drop) in [(target_ns, 0_usize), (39_300_000, 1)] {
             let chunk = AudioChunk::new(
                 AudioChunkInfo {
-                    spec: AudioSpec::new(2, rate),
+                    spec: AudioSpec::stereo(rate),
                     frame_offset: 37,
                     timestamp: Duration::from_nanos(37_750_000),
                     end_timestamp: Duration::from_nanos(41_750_000),
@@ -318,7 +318,7 @@ mod tests {
         }
         for pcm_rate in [44_100, 48_000] {
             let pcm_rate = NonZeroU32::new(pcm_rate).expect("physical PCM rate");
-            let spec = AudioSpec::new(2, pcm_rate);
+            let spec = AudioSpec::stereo(pcm_rate);
             let source_rate = NonZeroU32::new(44_100).expect("inherited source rate");
             let half = 5_000_000_000_u64 / (2 * u64::from(pcm_rate.get()));
             for (target_ns, expected) in [(half, 2_u64), (half + 1, 3)] {
@@ -368,7 +368,7 @@ mod tests {
 
     fn assert_negative_native_phase(mapped: bool, drop_frames: usize) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("native output rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("native output rate"));
         let first_frame = 1_674_633;
         let first_timestamp = Duration::from_nanos(34_888_184_382);
         let mut native = AudioChunkInfo {

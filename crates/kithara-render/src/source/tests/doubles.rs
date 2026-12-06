@@ -207,7 +207,7 @@ impl AudioSource for CountingEofSource {
             + 1;
         *self.discontinuity.lock() = Some(SourceDiscontinuity::new(
             revision,
-            AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate")),
+            AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate")),
         ));
         Ok(SeekOutcome::Landed {
             target,
@@ -256,7 +256,7 @@ pub(in crate::source) fn chunk_with_frames(
 ) -> AudioChunk {
     let samples = usize::try_from(frames)
         .expect("fixture frames fit usize")
-        .checked_mul(usize::from(spec.channels))
+        .checked_mul(usize::from(spec.channels()))
         .expect("fixture sample count fits usize");
     let mut buffer = pools
         .get_with_len::<f32>(samples)
@@ -335,7 +335,7 @@ pub(in crate::source) fn lane_over<'a>(
     speed: f32,
     (backend, keylock): (StretchKind, bool),
 ) -> (WarpSource<RawSource, TestPools>, Sender<LaneProtocol>) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test sample rate"));
     let chunks = (0..chunks)
         .map(|index| {
             chunk_with_frames(
