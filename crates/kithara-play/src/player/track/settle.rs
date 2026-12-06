@@ -131,6 +131,9 @@ impl PlayerImpl {
             self.segment.load_entry = load_entry;
             return sent;
         }
+        if let When::At(at) = when {
+            return self.propose_speed(speed, target, at, out).map(Some);
+        }
         let seq = self.send_speed_programme(vec![LaneCommand::SetSpeed(speed)], when)?;
         self.settings
             .track(seq, when, TrackSettingsChange::Speed(target));

@@ -50,7 +50,9 @@ pub enum TrackCommand {
         at: SessionFrame,
     },
     Configure(TrackSettingsChange, When<SessionFrame>),
-    /// Replaces the speed programme and retires older dependent future programmes.
+    /// Requests a speed programme, preserving the old one until timed admission.
+    /// Conflicting transport cancels unaccepted edits; a published lane obligation
+    /// refuses further conflicts until its native receipt.
     SetSpeed {
         speed: SpeedCurve,
         at: When<SessionFrame>,
@@ -383,6 +385,7 @@ pub(super) struct ProjectedEnd {
 /// Live operations ordered for the selected segment, with one-shot feedback.
 #[derive(Default)]
 pub(super) struct LaneCommands {
+    pub(super) admission: Option<super::publication::SpeedAdmission>,
     commands: Vec<LaneOperation>,
     pub(super) receipts: VecDeque<Settled<LaneFrame>>,
     projected_end: RefCell<Option<ProjectedEnd>>,
@@ -426,6 +429,7 @@ impl LaneCommands {
     }
 
     pub(super) fn clear(&mut self) {
+        self.admission = None;
         self.commands.clear();
         *self.projected_end.get_mut() = None;
     }

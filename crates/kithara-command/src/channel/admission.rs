@@ -459,3 +459,84 @@ fn readiness_registration_racing_a_vote_keeps_a_wake(#[case] abort: bool) {
         assert_eq!(result, Poll::Ready(terminal));
     }
 }
+
+#[kithara::test]
+fn unaccepted_proposal_preserves_the_senders_accepted_future() {
+    let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(3, 1);
+    let old = send(
+        &mut sender,
+        When::At(Frame(128)),
+        batch(1, &[(Slot(0), None)]),
+    );
+    let candidate = sender
+        .propose(
+            Frame(64),
+            batch(2, &[(Slot(0), None)]),
+            votes.pop().expect("vote"),
+        )
+        .expect("candidate");
+    assert_eq!(sender.basis(Slot(0), When::At(Frame(64))), None);
+    assert_eq!(sender.basis(Slot(0), When::At(Frame(128))), Some(old));
+    assert_eq!(sender.current_pending().collect::<Vec<_>>(), vec![old]);
+    drop(owner);
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut sender),
+        [(candidate, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert_eq!(run_block(&mut inbox, 128, 1), [(0, 1)]);
+    assert_eq!(outcomes(&mut sender).len(), 1);
+    assert_eq!(sender.available(), 3);
+}
+
+#[kithara::test]
+fn sender_basis_changes_at_publication_instead_of_the_ready_vote() {
+    let (mut owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(1, 1);
+    let seq = sender
+        .propose(
+            Frame(64),
+            batch(2, &[(Slot(0), None)]),
+            votes.pop().expect("vote"),
+        )
+        .expect("candidate");
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(owner.state(), PublicationState::Ready);
+    assert_eq!(sender.basis(Slot(0), When::At(Frame(64))), None);
+    assert!(sender.current_pending().next().is_none());
+    owner.publish().expect("one acceptance");
+    assert_eq!(sender.basis(Slot(0), When::At(Frame(64))), Some(seq));
+    assert_eq!(sender.current_pending().collect::<Vec<_>>(), vec![seq]);
+    assert_eq!(run_block(&mut inbox, 64, 1), [(0, 2)]);
+    assert_eq!(outcomes(&mut sender).len(), 1);
+    assert_eq!(sender.basis(Slot(0), When::Next), Some(seq));
+    assert_eq!(sender.available(), 1);
+}
+
+#[kithara::test]
+fn a_decision_notification_wakes_an_executor_with_no_new_batch() {
+    let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(1, 0);
+    let seq = sender
+        .propose(Frame(64), batch(7, &[]), votes.pop().expect("vote"))
+        .expect("proposal");
+    let (wake, wakes) = waker();
+    let _ = inbox.poll_drain(&mut Context::from_waker(&wake));
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert!(
+        inbox
+            .poll_drain(&mut Context::from_waker(&wake))
+            .is_pending()
+    );
+    let before = wakes.count();
+    drop(owner);
+    sender.notify();
+    assert!(wakes.count() > before);
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut sender),
+        [(seq, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert_eq!(sender.available(), 1);
+}

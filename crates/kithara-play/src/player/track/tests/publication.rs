@@ -1,0 +1,488 @@
+use std::num::NonZeroU64;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    task::{Wake, Waker},
+};
+
+use kithara_audio::TrackFailureKind;
+use kithara_render::LaneApplied;
+#[cfg(not(target_arch = "wasm32"))]
+use kithara_signal::SessionEpoch;
+
+use super::*;
+
+const TARGET: i64 = 1_000_000;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn sounding() -> (Track, Inbox<LaneProtocol>) {
+    let (mut track, inbox) = prepared_track();
+    track.status = TrackStatus::Playing { since: frame(0) };
+    track.mark = Some(SlotMark {
+        session: frame(0),
+        lane: LaneFrame {
+            segment: track.segment.id,
+            frame: 0,
+        },
+        position: Position::ZERO,
+    });
+    (track, inbox)
+}
+
+fn propose(track: &mut Track, rig: &mut Rig) -> Seq {
+    command_at_zero(
+        track,
+        rig,
+        TrackCommand::SetSpeed {
+            speed: SpeedCurve::Constant(2.0),
+            at: When::At(frame(TARGET)),
+        },
+    )
+    .expect("one candidate sequence")
+}
+
+fn prepare(track: &Track, inbox: &mut Inbox<LaneProtocol>) {
+    inbox.prepare_timed(
+        LaneFrame {
+            segment: track.segment.id,
+            frame: 0,
+        },
+        |_| Ok(()),
+    );
+}
+
+fn tick(track: &mut Track, rig: &mut Rig) {
+    in_pass(rig, frame(0), |out| track.tick(frame(0), out));
+}
+
+#[kithara::test]
+fn a_ready_candidate_changes_projection_only_when_the_owner_publishes() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let credits = track.lane.available();
+    let seq = propose(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 1.0);
+    assert!(
+        track
+            .lane_commands
+            .operations()
+            .iter()
+            .all(|op| op.seq != seq)
+    );
+    prepare(&track, &mut inbox);
+    assert_eq!(track.projected().speed(), 1.0);
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 2.0);
+    let at = LaneFrame {
+        segment: track.segment.id,
+        frame: u64::try_from(TARGET).expect("positive target"),
+    };
+    let due = inbox.next_due(at, 1).expect("accepted exact frame");
+    assert_eq!(due.seq(), seq);
+    assert_eq!(due.at(), at);
+    assert!(matches!(
+        due.commands(),
+        [LaneCommand::SetSpeed(SpeedCurve::Constant(2.0))]
+    ));
+    due.apply(LaneApplied {
+        source_basis: None,
+        engine_latency: FrameCount::new(0),
+        ready: None,
+    });
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, at: actual_at }) if actual == seq && actual_at == at)
+    );
+    assert!(track.lane_receipt().is_none());
+    assert_eq!(track.lane.available(), credits);
+}
+
+#[kithara::test]
+#[case::refused(false)]
+#[case::closed(true)]
+fn candidate_refusal_returns_one_real_receipt_and_keeps_settings(#[case] closed: bool) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let credits = track.lane.available();
+    let seq = propose(&mut track, &mut rig);
+    if closed {
+        drop(inbox);
+    } else {
+        inbox.prepare_timed(
+            LaneFrame {
+                segment: track.segment.id,
+                frame: 0,
+            },
+            |_| Err(TrackFailureKind::Render),
+        );
+    }
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 1.0);
+    assert!(
+        track
+            .lane_commands
+            .operations()
+            .iter()
+            .all(|op| op.seq != seq)
+    );
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, .. }) if actual == seq)
+    );
+    assert!(track.lane_receipt().is_none());
+    assert_eq!(track.lane.available(), credits);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Conflict {
+    Play,
+    Pause,
+    Seek,
+    Align,
+    Release,
+    HostRate,
+}
+
+#[kithara::test]
+#[case::play(Conflict::Play)]
+#[case::pause(Conflict::Pause)]
+#[case::seek(Conflict::Seek)]
+#[case::align(Conflict::Align)]
+#[case::release(Conflict::Release)]
+#[case::host_rate(Conflict::HostRate)]
+fn conflicting_transport_cancels_the_unpublished_candidate(
+    #[case] kind: Conflict,
+    #[values(false, true)] ready: bool,
+) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let seq = propose(&mut track, &mut rig);
+    if ready {
+        prepare(&track, &mut inbox);
+    }
+    let command = match kind {
+        Conflict::Play => TrackCommand::Play { at: When::Next },
+        Conflict::Pause => TrackCommand::Pause { at: When::Next },
+        Conflict::Seek => TrackCommand::Seek {
+            to: Position::from_secs(3),
+        },
+        Conflict::Align => TrackCommand::Align {
+            to: Position::from_secs(3),
+            speed: SpeedCurve::Constant(1.5),
+            at: frame(TARGET + 100_000),
+        },
+        Conflict::Release => TrackCommand::Release,
+        Conflict::HostRate => TrackCommand::SetHostRate {
+            rate: mock::SAMPLE_RATE,
+        },
+    };
+    command_at_zero(&mut track, &mut rig, command);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, reason: Rejection::Aborted }) if actual == seq)
+    );
+    assert!(track.lane_receipt().is_none());
+    assert!(
+        track
+            .lane_commands
+            .operations()
+            .iter()
+            .all(|op| op.seq != seq)
+    );
+    if matches!(kind, Conflict::Align) {
+        let When::At(at) = in_pass(&mut rig, frame(0), |out| {
+            track.jump_when(frame(TARGET + 100_000), out)
+        })
+        .expect("native jump frame") else {
+            panic!("fixed Align frame");
+        };
+        let due = inbox.next_due(at, 1).expect("one native Align batch");
+        assert!(matches!(
+            due.commands(),
+            [
+                LaneCommand::SetSpeed(SpeedCurve::Constant(1.5)),
+                LaneCommand::Jump { .. }
+            ]
+        ));
+        due.apply(LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+    }
+}
+
+#[kithara::test]
+#[case::late_pause(false)]
+#[case::already_seated(true)]
+fn refused_transport_preserves_the_ready_candidate(#[case] seat: bool) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let seq = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    let result = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            if seat {
+                TrackCommand::Seat {
+                    slot: B,
+                    at: When::Next,
+                }
+            } else {
+                TrackCommand::Pause {
+                    at: When::At(frame(-1)),
+                }
+            },
+            out,
+        )
+    });
+    assert!(result.is_err());
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 2.0);
+    let due = inbox
+        .next_due(
+            LaneFrame {
+                segment: track.segment.id,
+                frame: u64::try_from(TARGET).expect("positive target"),
+            },
+            1,
+        )
+        .expect("original candidate survives refusal");
+    assert_eq!(due.seq(), seq);
+    due.apply(LaneApplied {
+        source_basis: None,
+        engine_latency: FrameCount::new(0),
+        ready: None,
+    });
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+    );
+    assert!(track.lane_receipt().is_none());
+}
+
+#[kithara::test]
+fn a_delayed_owner_cannot_publish_after_the_native_deadline() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let credits = track.lane.available();
+    let seq = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    let at = LaneFrame {
+        segment: track.segment.id,
+        frame: u64::try_from(TARGET).expect("target"),
+    };
+    assert!(inbox.next_due(at, 1).is_none());
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 1.0);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, reason: Rejection::Aborted }) if actual == seq)
+    );
+    assert!(track.lane_receipt().is_none());
+    assert!(
+        inbox
+            .next_due(
+                LaneFrame {
+                    frame: at.frame + 1024,
+                    ..at
+                },
+                1
+            )
+            .is_none()
+    );
+    tick(&mut track, &mut rig);
+    assert!(track.lane_receipt().is_none());
+    assert_eq!(track.lane.available(), credits);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[kithara::test]
+#[case::same_epoch(false)]
+#[case::changed_epoch(true)]
+fn readiness_wakes_the_owner_and_epoch_change_refuses_publication(#[case] restart: bool) {
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(wakes.clone());
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let output = mock::output(None).get();
+    let mut deck = crate::DeckSnapshot {
+        epoch: Some(SessionEpoch::new(1)),
+        ..crate::DeckSnapshot::default()
+    };
+    let tempo = mock::planned_tempo();
+    let mut with_owner = |deck: &crate::DeckSnapshot, track: &mut Track, command| {
+        let pass = crate::DeckPass {
+            mix: DeckMixSettings::default(),
+            suspended: false,
+            now: frame(0),
+            delivery: FrameCount::new(0),
+            deck_delivery: FrameCount::new(0),
+            output: &output,
+            deck,
+            planned_tempo: &tempo,
+        };
+        let deck_rig: &mut DeckRig<TestPools> = &mut rig;
+        let mut scope = deck_rig.ring.scope(deck_rig.scope).expect("scope");
+        let mut out = Outbox::new(&mut scope, &mut deck_rig.dispatcher)
+            .in_pass(pass)
+            .with_waker(waker.clone());
+        if command {
+            track
+                .apply(
+                    TrackCommand::SetSpeed {
+                        speed: SpeedCurve::Constant(2.0),
+                        at: When::At(frame(TARGET)),
+                    },
+                    &mut out,
+                )
+                .expect("candidate")
+        } else {
+            track.tick(frame(0), &mut out);
+            None
+        }
+    };
+    let seq = with_owner(&deck, &mut track, true).expect("candidate sequence");
+    prepare(&track, &mut inbox);
+    assert!(wakes.0.load(Ordering::SeqCst) > 0);
+    if restart {
+        deck.epoch = Some(SessionEpoch::new(2));
+    }
+    with_owner(&deck, &mut track, false);
+    let at = LaneFrame {
+        segment: track.segment.id,
+        frame: u64::try_from(TARGET).expect("target"),
+    };
+    if restart {
+        assert_eq!(track.projected().speed(), 1.0);
+        assert!(inbox.next_due(at, 1).is_none());
+        track.settle_lane();
+        assert!(
+            matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, reason: Rejection::Aborted }) if actual == seq)
+        );
+    } else {
+        assert_eq!(track.projected().speed(), 2.0);
+        inbox
+            .next_due(at, 1)
+            .expect("accepted candidate")
+            .apply(LaneApplied {
+                source_basis: None,
+                engine_latency: FrameCount::new(0),
+                ready: None,
+            });
+        track.settle_lane();
+        assert!(
+            matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+        );
+    }
+    assert!(track.lane_receipt().is_none());
+}
+
+#[kithara::test]
+fn accepted_speed_retains_its_native_obligation_before_conflicting_seek() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let seq = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    let credits = track.lane.available();
+    let scope = rig.scope;
+    let deck_credits = rig.ring.scope(scope).expect("scope").available();
+    let segment = track.segment.id;
+    let result = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::Seek {
+                to: Position::from_secs(3),
+            },
+            out,
+        )
+    });
+    assert!(matches!(result, Err(PlayError::NotReady)));
+    assert_eq!(track.segment.id, segment);
+    assert_eq!(track.lane.available(), credits);
+    assert_eq!(
+        rig.ring.scope(scope).expect("scope").available(),
+        deck_credits
+    );
+    inbox
+        .next_due(
+            LaneFrame {
+                segment,
+                frame: u64::try_from(TARGET).expect("target"),
+            },
+            1,
+        )
+        .expect("accepted speed remains executable")
+        .apply(LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+    );
+    command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::Seek {
+            to: Position::from_secs(3),
+        },
+    );
+    assert_ne!(track.segment.id, segment);
+}
+
+#[kithara::test]
+#[case::current_target(SpeedCurve::Constant(1.0), 1.0)]
+#[case::new_target(SpeedCurve::Constant(1.5), 1.5)]
+#[case::curve(SpeedCurve::Ramp { to: 1.25, frames: NonZeroU64::new(128).expect("nonempty ramp") }, 1.25)]
+fn an_immediate_speed_replaces_preparation_for_every_curve(
+    #[case] speed: SpeedCurve,
+    #[case] target: f32,
+) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let old = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    let new = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::SetSpeed {
+            speed,
+            at: When::Next,
+        },
+    )
+    .expect("immediate speed");
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Rejected { seq, reason: Rejection::Aborted }) if seq == old)
+    );
+    assert_eq!(track.projected().speed(), target);
+    let due = inbox
+        .next_due(
+            LaneFrame {
+                segment: track.segment.id,
+                frame: 0,
+            },
+            1,
+        )
+        .expect("immediate native speed");
+    assert_eq!(due.seq(), new);
+    due.apply(LaneApplied {
+        source_basis: None,
+        engine_latency: FrameCount::new(0),
+        ready: None,
+    });
+    tick(&mut track, &mut rig);
+    assert!(matches!(track.lane_receipt(), Some(Settled::Applied { seq, .. }) if seq == new));
+    assert!(track.lane_receipt().is_none());
+}

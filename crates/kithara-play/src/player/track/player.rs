@@ -54,7 +54,23 @@ impl Player for PlayerImpl {
         {
             return Err(PlayError::Lane(failure));
         }
-        match command {
+        let conflicts = matches!(
+            &command,
+            TrackCommand::Play { .. }
+                | TrackCommand::Pause { .. }
+                | TrackCommand::Seek { .. }
+                | TrackCommand::SetHostRate { .. }
+                | TrackCommand::Jump { .. }
+                | TrackCommand::Align { .. }
+                | TrackCommand::Release
+                | TrackCommand::Seat { .. }
+                | TrackCommand::Supersede
+                | TrackCommand::Configure(crate::TrackSettingsChange::Controls(_), _)
+        );
+        if self.speed_unanswered() && conflicts && !matches!(&command, TrackCommand::Release) {
+            return Err(PlayError::NotReady);
+        }
+        let sent = match command {
             TrackCommand::GainProgram(program) => self.gain_program(program, out),
             TrackCommand::Load { item, position } => self.load(item, position, out),
             command @ (TrackCommand::Play { .. }
@@ -74,7 +90,11 @@ impl Player for PlayerImpl {
                 self.clock = clock;
                 self.sync_clock(out)
             }
+        };
+        if conflicts && sent.is_ok() {
+            self.cancel_speed();
         }
+        sent
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
@@ -134,6 +154,7 @@ impl Player for PlayerImpl {
         self.observe(out);
         self.settle_lane();
         self.fail_preparation(now);
+        self.publish_speed(out);
         self.adopt_newest_epoch(out);
         self.promote(out);
         self.retry_clock(out);

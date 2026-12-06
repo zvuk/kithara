@@ -57,11 +57,22 @@ impl PlayerImpl {
         batch: Batch<LaneProtocol>,
         when: When<LaneFrame>,
     ) -> Result<Seq, PlayError> {
-        if self.adoptions.cancelling() {
+        if self.adoptions.cancelling() || self.speed_unanswered() {
             return Err(PlayError::NotReady);
         }
         let lane = self.lane.sender_mut().ok_or(PlayError::NotReady)?;
-        let (seq, Batch { basis, commands }) = Outbox::lane(lane, when, batch)?;
+        let (seq, Batch { basis, commands }) = Outbox::lane(lane, when, batch, None)?;
+        self.cancel_speed();
+        self.record_lane_batch(seq, Batch { basis, commands }, when);
+        Ok(seq)
+    }
+
+    pub(super) fn record_lane_batch(
+        &mut self,
+        seq: Seq,
+        Batch { basis, commands }: Batch<LaneProtocol>,
+        when: When<LaneFrame>,
+    ) {
         self.lane_commands.submit(
             self.segment.id,
             commands.into_iter().enumerate().map(|(ordinal, command)| {
@@ -108,7 +119,6 @@ impl PlayerImpl {
                 }
             }),
         );
-        Ok(seq)
     }
 
     pub(super) fn set_speed(
@@ -187,6 +197,7 @@ impl PlayerImpl {
                 self.settings.settle(&receipt);
             }
             let seq = receipt.seq();
+            self.finish_speed(seq);
             let settled = match receipt.outcome() {
                 Outcome::Applied { at, data } => {
                     if accepting {
@@ -234,7 +245,11 @@ impl PlayerImpl {
         at: When<SessionFrame>,
         out: &Outbox<'_>,
     ) -> Result<(Configuring, Option<usize>), PlayError> {
-        if self.adoptions.cancelling() {
+        if self.adoptions.cancelling()
+            || (matches!(change, TrackSettingsChange::Speed(_))
+                && (self.speed_unanswered()
+                    || (at != When::Next && self.lane_commands.admission.is_some())))
+        {
             return Err(PlayError::NotReady);
         }
         if self.lane.sender().is_none() {
@@ -277,6 +292,7 @@ impl PlayerImpl {
 
     fn unchanged_speed(&self, speed: f32) -> bool {
         speed == self.settings.config().speed()
+            && self.lane_commands.admission.is_none()
             && self
                 .loading
                 .as_ref()

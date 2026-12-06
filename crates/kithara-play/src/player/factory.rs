@@ -35,7 +35,7 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         false
     }
 
-    /// The settings a track built after this one starts with: the applied ones and the changes still in flight.
+    /// The settings a newly built track inherits, including accepted changes still in flight.
     fn projected(&self) -> TrackSettings;
 
     /// The accepted speed law at the current segment's origin, if still intact.

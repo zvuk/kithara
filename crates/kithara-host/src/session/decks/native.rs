@@ -13,6 +13,7 @@ use crate::{DeckId, HostOwner};
 #[derive(Clone, Copy)]
 pub(crate) enum DeckMsg {
     Drain(DeckId),
+    Admission(DeckId),
     Receipts,
 }
 
@@ -20,6 +21,12 @@ impl DeckMsg {
     pub(crate) fn run<S, O: HostOwner<S>>(self, owner: &mut O) {
         match self {
             Self::Receipts => owner.begin_pass(),
+            Self::Admission(id) => {
+                if let Err(error) = owner.with_deck(id, &mut |deck, out, pass| deck.tick(pass, out))
+                {
+                    tracing::warn!(?id, %error, "host deck admission pass failed");
+                }
+            }
             Self::Drain(id) => {
                 if let Err(error) =
                     owner.with_deck(id, &mut |deck, out, pass| deck.drain(pass, out))
