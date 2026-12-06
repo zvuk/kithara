@@ -1,6 +1,7 @@
 #![cfg(not(target_os = "android"))]
 
 use std::{
+    fs::{self, File},
     io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -24,7 +25,7 @@ use kithara_test_fixtures::assets::{
     signal_profile_mp3_libmp3lame_44100_1ch, signal_profile_ogg_vorbis_44100_2ch,
     signal_profile_wav_pcm_s16le_44100_2ch_16bit,
 };
-use kithara_test_utils::kithara;
+use kithara_test_utils::{TestTempDir, kithara};
 
 #[derive(Debug, PartialEq, Eq)]
 struct DecodedTrace {
@@ -36,11 +37,12 @@ struct DecodedTrace {
     timeline_gap_frames: u64,
 }
 
-fn symphonia_decoder<R>(
+fn symphonia_decoder_with_gapless<R>(
     source: R,
     codec: AudioCodec,
     container: ContainerFormat,
     control: Option<ReaderControl>,
+    gapless: bool,
 ) -> Box<dyn Decoder>
 where
     R: Read + Seek + Send + Sync + 'static,
@@ -52,10 +54,22 @@ where
     let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
         .backend(DecoderBackend::Symphonia)
         .pools(pools())
-        .gapless(true)
+        .gapless(gapless)
         .maybe_reader_control(control)
         .build();
     DecoderFactory::create_from_media_info(source, &info, config).expect("symphonia decoder")
+}
+
+fn symphonia_decoder<R>(
+    source: R,
+    codec: AudioCodec,
+    container: ContainerFormat,
+    control: Option<ReaderControl>,
+) -> Box<dyn Decoder>
+where
+    R: Read + Seek + Send + Sync + 'static,
+{
+    symphonia_decoder_with_gapless(source, codec, container, control, true)
 }
 
 #[kithara::hang_watchdog]
@@ -570,5 +584,95 @@ fn seek_and_resumed_pcm_match_under_poll_and_wait(
                 ),
             }
         }
+    }
+}
+
+#[kithara::test(native)]
+#[case::wav(AudioCodec::Pcm, ContainerFormat::Wav)]
+#[case::mp3(AudioCodec::Mp3, ContainerFormat::MpegAudio)]
+fn file_and_memory_inputs_share_native_parser_path_without_local_bypass(
+    #[case] codec: AudioCodec,
+    #[case] container: ContainerFormat,
+) {
+    let bytes = fixture_bytes(codec);
+    let temp_dir = TestTempDir::new();
+    let file_path = temp_dir.path().join("native-fixture.bin");
+    fs::write(&file_path, bytes).expect("write fixture file");
+
+    let mut mem_wait = symphonia_decoder(Cursor::new(bytes), codec, container, None);
+    let mut file_wait = symphonia_decoder(
+        File::open(&file_path).expect("open fixture file wait"),
+        codec,
+        container,
+        None,
+    );
+    let mut file_poll = symphonia_decoder(
+        File::open(&file_path).expect("open fixture file poll"),
+        codec,
+        container,
+        None,
+    );
+
+    let expected = drain_trace(mem_wait.as_mut(), PrepareWait::Wait).expect("mem wait trace");
+    let file_wait_trace =
+        drain_trace(file_wait.as_mut(), PrepareWait::Wait).expect("file wait trace");
+    let file_poll_trace =
+        drain_trace(file_poll.as_mut(), PrepareWait::Poll).expect("file poll trace");
+
+    assert_eq!(file_wait_trace, expected);
+    assert_eq!(file_poll_trace, expected);
+    assert_eq!(mem_wait.input_state(), InputState::Idle);
+    assert_eq!(file_wait.input_state(), InputState::Idle);
+    assert_eq!(file_poll.input_state(), InputState::Idle);
+}
+
+#[kithara::test(native)]
+#[case::mp3(AudioCodec::Mp3, ContainerFormat::MpegAudio)]
+#[case::aac_m4a(AudioCodec::AacLc, ContainerFormat::Mp4)]
+#[case::flac(AudioCodec::Flac, ContainerFormat::Flac)]
+#[case::vorbis(AudioCodec::Vorbis, ContainerFormat::Ogg)]
+fn gapless_trim_preroll_and_past_eof_match_under_poll_and_wait(
+    #[case] codec: AudioCodec,
+    #[case] container: ContainerFormat,
+) {
+    let bytes = fixture_bytes(codec);
+    let mut wait_dec =
+        symphonia_decoder_with_gapless(Cursor::new(bytes), codec, container, None, false);
+    let mut poll_dec =
+        symphonia_decoder_with_gapless(Cursor::new(bytes), codec, container, None, false);
+
+    let expected = drain_trace(wait_dec.as_mut(), PrepareWait::Wait).expect("raw wait trace");
+    let actual = drain_trace(poll_dec.as_mut(), PrepareWait::Poll).expect("raw poll trace");
+    assert_eq!(actual, expected);
+
+    let past_eof = Duration::from_secs(600);
+    match (
+        wait_dec.seek(past_eof),
+        poll_seek(poll_dec.as_mut(), past_eof),
+    ) {
+        (Ok(wait_outcome), Ok(poll_outcome)) => {
+            assert_eq!(poll_outcome, wait_outcome);
+            if matches!(wait_outcome, DecoderSeekOutcome::PastEof { .. }) {
+                assert!(matches!(
+                    wait_dec.next_chunk().expect("wait sticky eof"),
+                    DecoderChunkOutcome::Eof
+                ));
+                assert!(matches!(
+                    poll_next_chunk(poll_dec.as_mut()).expect("poll sticky eof"),
+                    DecoderChunkOutcome::Eof
+                ));
+            }
+        }
+        (
+            Err(DecodeError::SeekOutOfRange {
+                detail: wait_detail,
+            }),
+            Err(DecodeError::SeekOutOfRange {
+                detail: poll_detail,
+            }),
+        ) => assert_eq!(poll_detail, wait_detail),
+        (wait_res, poll_res) => panic!(
+            "mismatched past-eof seek under Wait vs Poll: wait={wait_res:?} poll={poll_res:?}"
+        ),
     }
 }
