@@ -10,6 +10,10 @@ use firewheel::{
         },
     },
 };
+use tracing::debug;
+
+use super::{config::cpal_config, stream::NativeStream};
+use crate::session::context::SessionGraph;
 
 /// The selected device and its supported output format, before graph activation.
 pub(in crate::session::native_engine) struct AcquiredOutput {
@@ -64,6 +68,24 @@ impl AcquiredOutput {
             config,
         })
     }
+}
+
+pub(super) fn start_device(
+    ctx: &mut SessionGraph,
+    sample_rate: u32,
+    output_block_frames: Option<NonZeroU32>,
+) -> Result<NativeStream, String> {
+    debug!(sample_rate, "starting cpal stream");
+    let device = AcquiredOutput::new(&cpal_config(sample_rate, output_block_frames))?.open()?;
+    device.reserve_processor()?;
+    ctx.cycle_detected().map_err(|error| error.to_string())?;
+    if ctx.is_active() {
+        return Err(firewheel::error::ActivateError::AlreadyActive.to_string());
+    }
+    let processor = ctx
+        .activate(device.info)
+        .map_err(|error| error.to_string())?;
+    device.start(processor)
 }
 
 fn select_format(
