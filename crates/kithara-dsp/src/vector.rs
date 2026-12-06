@@ -116,3 +116,9 @@ pub fn narrow_f64(input: &[f64], output: &mut [f32]) -> usize {
 pub fn multiply_squared_in_place(samples: &mut [f32], square: &[f32], gains: &[f32]) -> usize {
     backend::multiply_squared_in_place(samples, square, gains)
 }
+
+/// Computes `sin(input[i])` over the common prefix; returns its length,
+/// leaving any output tail untouched.
+pub fn sine_f64(input: &[f64], output: &mut [f64]) -> usize {
+    route!(table::sine_f64 => (input, output))
+}

@@ -3,6 +3,8 @@
 
 //! Deck and master audio effects.
 
+/// Prepared stereo chorus and its ranged controls.
+pub mod chorus;
 mod deck_effect;
 pub mod delay;
 mod dsp;
