@@ -131,9 +131,7 @@ where
             self.cancel_target(out)?;
         }
         let (sent, removal_seq) = self.release_removed_item(id, replacement, pending, out)?;
-        drop(self.tracks.records_mut().remove(index));
-        self.navigation.reconcile(&self.track_ids());
-        self.announce(QueueEvent::TrackRemoved { id });
+        self.remove_record(index, id, replacement);
         if let Some((new_id, source)) = incoming {
             self.insert_entry(new_id, source, Position::ZERO, Placement::At(index));
         }
@@ -171,6 +169,17 @@ where
         }
         self.reap_released();
         Ok(sent)
+    }
+
+    fn remove_record(&mut self, index: usize, id: TrackId, replacement: Option<TrackId>) {
+        drop(self.tracks.records_mut().remove(index));
+        if self.current == Some(id) && replacement.is_none() {
+            self.current = None;
+            self.held_position = None;
+            self.announce(QueueEvent::CurrentTrackChanged { id: None });
+        }
+        self.navigation.reconcile(&self.track_ids());
+        self.announce(QueueEvent::TrackRemoved { id });
     }
 
     fn neighbor_id(&self, index: usize) -> Option<TrackId> {

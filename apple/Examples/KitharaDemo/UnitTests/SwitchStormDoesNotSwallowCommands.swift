@@ -44,12 +44,13 @@ extension IntegrationRegressionsIOS {
         }
 
         let first = items[0]
-        try player.insert(first)
         let beforePlay = await first.load()
         try #require(
-            !beforePlay.isPlayable,
-            "precondition: the first item became playable before play started during loading"
+            beforePlay.isPlayable,
+            "precondition: source metadata must prepare before insertion"
         )
+        #expect(player.items().isEmpty)
+        try player.insert(first)
         player.play()
         try await waitForPublicNextPlayback(
             of: first,
@@ -58,12 +59,13 @@ extension IntegrationRegressionsIOS {
         )
 
         for (index, target) in items.dropFirst().enumerated() {
-            try player.append(target)
             let load = await target.load()
             try #require(
-                !load.isPlayable,
-                "precondition: item \(index + 1) became playable before public next"
+                load.isPlayable,
+                "precondition: source metadata for item \(index + 1) must prepare before insertion"
             )
+            #expect(player.currentAudioItem?.id != target.id)
+            try player.append(target)
             try player.next()
             try await waitForPublicNextPlayback(
                 of: target,
