@@ -53,6 +53,7 @@ struct RebasedCodec {
     rebase: Option<Duration>,
     algorithmic: u64,
     gapless: Option<crate::GaplessInfo>,
+    pts: Option<Duration>,
 }
 
 impl FrameCodec for RebasedCodec {
@@ -71,19 +72,29 @@ impl FrameCodec for RebasedCodec {
     }
 
     fn decoded_pts(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
+        self.pts
+    }
+
+    fn decode_frame(
+        &mut self,
+        frame: crate::demuxer::Frame<'_>,
+        metadata: crate::demuxer::PacketMetadata,
+        out: &mut SampleBuffer,
+    ) -> DecodeResult<crate::codec::DecodedPacket> {
+        let decoded = self.inner.decode_frame(frame, metadata, out)?;
+        self.pts = Some(frame.pts);
+        Ok(decoded)
+    }
+
+    fn flush(&mut self) -> DecodeResult<()> {
+        self.inner.flush()?;
+        self.pts = None;
+        Ok(())
     }
 
     delegate::delegate! {
         to self.inner {
-                fn decode_frame(
-                    &mut self,
-                    frame: crate::demuxer::Frame<'_>,
-            metadata: crate::demuxer::PacketMetadata,
-                    out: &mut SampleBuffer,
-                ) -> DecodeResult<crate::codec::DecodedPacket>;
-                fn flush(&mut self) -> DecodeResult<()>;
-                fn spec(&self) -> AudioSpec;
+            fn spec(&self) -> AudioSpec;
         }
     }
 }
@@ -121,6 +132,7 @@ fn media_zero_uses_native_translation_and_codec_rebase_without_observing_pcm(
         rebase: removed.map(Duration::from_millis),
         algorithmic: 0,
         gapless: None,
+        pts: None,
     };
     let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
     let expected = expected.map(Duration::from_millis);
@@ -275,6 +287,7 @@ fn encoder_delay_mp3_projection_uses_one_emitted_clock(
         rebase: Some(spec.duration_for(removed).expect("removed head")),
         algorithmic: 529,
         gapless: declared.then_some(crate::GaplessInfo::new(emitted, 0)),
+        pts: None,
     };
     let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
     let delay = decoder.encoder_delay().expect("raw delay");

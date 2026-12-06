@@ -70,7 +70,8 @@ the first `L` output frames are silent pre-roll.
 
 - `offline` — render a fixed range of frames without an audio device
   (`kithara_output::OfflineRenderer`).
-- `backend-cpal` — native output through CPAL.
+- `backend-cpal` — native device output through CPAL. Null realtime and offline
+  output do not require it; native Device output reports an error without it.
 
 ## Integration
 

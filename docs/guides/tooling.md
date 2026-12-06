@@ -171,6 +171,58 @@ The same run writes parallel execution chains to `chains.json` and the
 - The thresholds are code defaults; a `[chains]` table in
   `.config/similarity.toml` overrides them by field name.
 
+## Native Decode Comparisons
+
+`just perf bench build --bench-mode native-decode --bench-target kithara-integration-tests:native_decode` compiles the Cargo-owned companion and
+retains build identities, resolved dependencies, compiled units and workload
+inventory below the printed `bench-results/native-decode-*` directory. This is
+compile-only: `--list` inventories capabilities without decoding media.
+
+`just perf bench run --bench-mode native-decode --bench-target kithara-integration-tests:native_decode --native-preflight declaration.json`
+performs separate untimed admission. It never runs the measured campaign.
+`--native-declaration declaration.json` selects the measured protocol instead.
+Native CI/dispatch, ordinary `BENCH_PREFLIGHT`, allocator selection and filters
+are rejected for this mode; ordinary Metabench timing/allocation stays unchanged.
+
+The strict declaration schema is owned by
+`crates/kithara-devtools-perf/src/bench/native/declaration.rs`. Copy each build
+identity from the retained `head-build.json` (and `base-build.json` when selected).
+Pin source, executable, compiler, profile, manifest features, lockfile and
+inventory hashes. WIP builds have a null source identity and cannot be admitted;
+source commits must stay clean and unchanged through compilation. Each case declares its
+role (`optimization`, `regression`, `shipping`, `control`), requiredness, encoded
+input hash, independent per-arm raw PCM truth/hash/origin, rate/channels/full useful
+frames, native precisions, normalization error bounds and equal-output intent.
+Truth is interleaved little-endian f32 or signed s16 normalized by 32768. AAC
+truth must come from an independent decoder with its presentation/trim policy
+recorded; a capture of the arm under test is not independent truth. Same-f32
+controls additionally require byte identity when `equal_output` is declared.
+`tests/benches/support/prepare_native_truth.py` prepares legal authored WAV/AAC
+and FFmpeg PCM. Its explicit FDK reference argument comes from compiling
+`native_fdk_truth.cpp` against the pinned published SDK. The native FDK truth
+retains its own output-delay trim and s16-to-f32 normalization; it is not the
+published Symphonia/FFmpeg float truth and implies no equal-fidelity claim.
+
+Preload and pool setup precede Open-to-EOF snapshots; open/drain are inside;
+PCM capture runs only in untimed admission, hash and decoder drop follow the
+phase; measured invocations never capture/hash. Every child still finishes and is
+reaped by the existing `measure-child`, which retains distinct full-process
+CPU/wall and available macOS memory observations. Missing frames, EOF, output,
+teardown or observations cannot become a zero-cost result. Apple and external
+Yuby availability is explicit in the inventory; unavailable SDKs are never
+downloaded or replaced. Direct published codec companions are diagnostic.
+
+Version 1 freezes seed 20261203, one warmup per arm, 15 ABBA plus 15 BAAB blocks,
+60 measured processes per arm, 10000 circular block-bootstrap draws and all
+L1/L3/L5 bounds. All started attempts are retained. Classification uses unrounded
+zero-margin bounds: improvement requires CPU upper <1, wall upper <=1 and
+full-process CPU/wall upper <=1 under every setting. Shipping/regression requires
+no-worse bounds <=1; controls require attribution/correctness, not a speed win.
+Frozen owner guard receipts bind their source/input hashes and preserve existing
+first-ready, held-input, seek/cancel, resource and completion bounds. Missing
+guards, work, shipping rows or observations remain nonpassing. This provider
+does not itself establish competitive shipping or whole-product acceptance.
+
 ## Dependency Policy
 
 `AGENTS.md` owns the workspace-first rule. Beyond it: a crate reaches a version

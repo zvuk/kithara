@@ -66,3 +66,9 @@ See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-waveform) for
 
 The analyzer keeps the first two channels separate (mono fills both sides) and splits each into four LR4 bands at 155, 1040 and 6957 Hz.
 Each column holds `round(255 * sqrt(min(1, gain * peak)))` over 64 frames at 44.1/48 kHz, scaling with rate to stay within 2 ms.
+
+`push_with_power` emits each completed source range and its `BandPower`: separate
+left/right mean-square levels for broadband and the four filtered bands, before
+display gain. `snapshot_with_power` also emits a covered final partial window.
+Both reuse the same filter operation as the peaks. `power_only` constructs that
+window pass without retaining display columns.

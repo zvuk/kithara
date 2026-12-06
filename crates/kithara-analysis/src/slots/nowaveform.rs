@@ -2,6 +2,7 @@ use std::{convert::Infallible, num::NonZeroU32};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_waveform::{AnalyzerError, WaveformResume};
+use rangemap::RangeSet;
 
 use crate::{BlobError, Waveform};
 
@@ -31,13 +32,18 @@ pub(crate) fn push<S>(
     _pcm: &[f32],
     _channels: usize,
     _at: u64,
-) where
+) -> Result<(), AnalyzerError>
+where
     S: HasPool<f32>,
 {
+    Ok(())
 }
 
-pub(crate) fn snapshot(_slot: &mut Slot, _extent: Option<u64>) -> Option<Waveform> {
-    None
+pub(crate) fn snapshot(
+    _slot: &mut Slot,
+    _extent: Option<u64>,
+) -> Result<Option<Waveform>, AnalyzerError> {
+    Ok(None)
 }
 
 pub(crate) const fn write_resume(_slot: &Slot) -> Option<Vec<u8>> {
@@ -47,7 +53,9 @@ pub(crate) const fn write_resume(_slot: &Slot) -> Option<Vec<u8>> {
 pub(crate) fn restore<S>(
     slot: &mut Slot,
     _pools: &PoolRegion<S>,
-    resume: Option<&WaveformResume>,
+    resume: Option<WaveformResume>,
+    _coverage: &RangeSet<u64>,
+    _extent: Option<u64>,
 ) -> Result<(), BlobError>
 where
     S: HasPool<f32>,

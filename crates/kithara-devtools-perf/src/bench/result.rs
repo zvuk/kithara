@@ -13,6 +13,7 @@ pub(super) enum BenchMode {
     #[default]
     Timing,
     Allocation,
+    NativeDecode,
 }
 
 impl std::fmt::Display for BenchMode {
@@ -26,6 +27,7 @@ impl BenchMode {
         match self {
             Self::Timing => "timing",
             Self::Allocation => "allocation",
+            Self::NativeDecode => "native-decode",
         }
     }
 }

@@ -1,9 +1,11 @@
+use std::num::NonZeroU32;
+
 use kithara_key::{KeyEstimate, Mode, MusicalKey, PitchClass};
 
 use super::track::{read_ranges, write_ranges};
 use crate::{
-    AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState, TrackAnalysis,
-    Waveform,
+    ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
+    EnergyMap, LoudnessSummary, TrackAnalysis, Waveform,
     blob::{BlobError, Reader, Writer},
 };
 
@@ -15,10 +17,14 @@ pub(super) struct Sections {
     pub(super) beat: Option<BeatSnapshot>,
     pub(super) waveform: Option<Waveform>,
     pub(super) key: Option<KeyEstimate>,
+    pub(super) energy: Option<EnergyMap>,
+    pub(super) loudness: Option<LoudnessSummary>,
+    pub(super) bounds: Option<ActiveBounds>,
 }
 
 impl Sections {
     pub(super) fn write(out: &mut Vec<u8>, analysis: &TrackAnalysis) -> Result<(), BlobError> {
+        analysis.validate_metrics()?;
         let tags = analysis.fingerprint();
         write_tagged(out, 1, tags.beat(), analysis.grid(), |grid, out| {
             let mut writer = Writer::new(out);
@@ -35,6 +41,29 @@ impl Sections {
             writer.write_f32(key.strength());
             Ok(())
         })?;
+        write_tagged(out, 3, tags.energy(), analysis.energy(), |energy, out| {
+            energy.write_section(out)
+        })?;
+        write_tagged(
+            out,
+            4,
+            tags.loudness(),
+            analysis.loudness(),
+            |value, out| {
+                value.write_section(out);
+                Ok(())
+            },
+        )?;
+        write_tagged(
+            out,
+            5,
+            tags.bounds(),
+            analysis.active_bounds(),
+            |value, out| {
+                value.write_section(out);
+                Ok(())
+            },
+        )?;
         write_tagged(
             out,
             6,
@@ -61,13 +90,20 @@ impl Sections {
         Ok(())
     }
 
-    pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
+    pub(super) fn read(reader: &mut Reader<'_>, rate: NonZeroU32) -> Result<Self, BlobError> {
         let mut sections = Self::default();
-        let (mut beat_tag, mut wave_tag, mut key_tag) = (None, None, None);
+        let (
+            mut beat_tag,
+            mut wave_tag,
+            mut key_tag,
+            mut energy_tag,
+            mut loudness_tag,
+            mut bounds_tag,
+        ) = (None, None, None, None, None, None);
         let mut seen = 0u8;
         while reader.remaining() > 0 {
             let id = reader.read_u8()?;
-            if !matches!(id, 1 | 2 | 6 | 7) || seen & (1 << id) != 0 {
+            if !matches!(id, 1..=7) || seen & (1 << id) != 0 {
                 return Err(BlobError::Corrupt);
             }
             seen |= 1 << id;
@@ -78,27 +114,36 @@ impl Sections {
             match id {
                 1 | 7 => merge_beat_tag(&mut beat_tag, tag, seen)?,
                 2 => key_tag = tag,
+                3 => energy_tag = tag,
+                4 => loudness_tag = tag,
+                5 => bounds_tag = tag,
                 6 => wave_tag = tag,
                 _ => return Err(BlobError::Corrupt),
             }
-            sections.read_payload(id, bytes)?;
+            sections.read_payload(id, bytes, rate)?;
         }
         sections.fingerprint = AnalysisFingerprint::builder()
             .maybe_beat(beat_tag)
             .maybe_waveform(wave_tag)
             .maybe_key(key_tag)
+            .maybe_energy(energy_tag)
+            .maybe_loudness(loudness_tag)
+            .maybe_bounds(bounds_tag)
             .build();
         Ok(sections)
     }
 
-    fn read_payload(&mut self, id: u8, bytes: &[u8]) -> Result<(), BlobError> {
+    fn read_payload(&mut self, id: u8, bytes: &[u8], rate: NonZeroU32) -> Result<(), BlobError> {
         match id {
             1 => self.read_grid(bytes)?,
             2 if !bytes.is_empty() => self.key = Some(read_key(bytes)?),
             6 if !bytes.is_empty() => {
                 self.waveform = Some(Waveform::try_from(bytes).map_err(|_| BlobError::Corrupt)?);
             }
-            2 | 6 => {}
+            3 if !bytes.is_empty() => self.energy = Some(EnergyMap::read_section(bytes, rate)?),
+            4 if !bytes.is_empty() => self.loudness = Some(LoudnessSummary::read_section(bytes)?),
+            5 if !bytes.is_empty() => self.bounds = Some(ActiveBounds::read_section(bytes)?),
+            2..=6 => {}
             7 => self.beat = Some(read_beat(bytes)?),
             _ => return Err(BlobError::Corrupt),
         }

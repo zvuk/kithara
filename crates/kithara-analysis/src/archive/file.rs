@@ -663,6 +663,9 @@ fn serves(stored: &AnalysisFingerprint, active: &AnalysisFingerprint) -> bool {
         (stored.beat(), active.beat()),
         (stored.waveform(), active.waveform()),
         (stored.key(), active.key()),
+        (stored.energy(), active.energy()),
+        (stored.loudness(), active.loudness()),
+        (stored.bounds(), active.bounds()),
     ];
     tags.iter().any(|(own, _)| own.is_some())
         && tags
@@ -675,6 +678,9 @@ fn validate_fingerprint(fingerprint: &AnalysisFingerprint) -> Result<(), Analysi
         fingerprint.waveform(),
         fingerprint.beat(),
         fingerprint.key(),
+        fingerprint.energy(),
+        fingerprint.loudness(),
+        fingerprint.bounds(),
     ] {
         if value.is_some_and(str::is_empty) {
             return Err(AnalysisFileError::Config);
@@ -690,10 +696,13 @@ fn validate_fingerprint(fingerprint: &AnalysisFingerprint) -> Result<(), Analysi
     Ok(())
 }
 
-fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 3] {
+fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 6] {
     [
         (1, fingerprint.beat()),
         (2, fingerprint.key()),
+        (3, fingerprint.energy()),
+        (4, fingerprint.loudness()),
+        (5, fingerprint.bounds()),
         (6, fingerprint.waveform()),
     ]
 }
@@ -709,9 +718,9 @@ fn header_len(fingerprint: &AnalysisFingerprint) -> usize {
 }
 
 fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, AnalysisFileError> {
-    let mut tags: [Option<String>; 3] = [None, None, None];
+    let mut tags: [Option<String>; 6] = [None, None, None, None, None, None];
     let count = reader.read_u8()?;
-    if count > 3 {
+    if count > 6 {
         return Err(AnalysisFileError::Corrupt);
     }
     for _ in 0..count {
@@ -719,6 +728,9 @@ fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, Ana
             1 => 0,
             2 => 1,
             6 => 2,
+            3 => 3,
+            4 => 4,
+            5 => 5,
             _ => return Err(AnalysisFileError::Corrupt),
         };
         if tags[index].is_some() {
@@ -734,11 +746,14 @@ fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, Ana
                 .to_owned(),
         );
     }
-    let [beat, key, waveform] = tags;
+    let [beat, key, waveform, energy, loudness, bounds] = tags;
     Ok(AnalysisFingerprint::builder()
         .maybe_beat(beat)
         .maybe_key(key)
         .maybe_waveform(waveform)
+        .maybe_energy(energy)
+        .maybe_loudness(loudness)
+        .maybe_bounds(bounds)
         .build())
 }
 

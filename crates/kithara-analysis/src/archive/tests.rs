@@ -123,6 +123,7 @@ fn progress(analysis: TrackAnalysis, chunk_frames: NonZeroU64) -> AnalysisProgre
             waveform.as_deref(),
             beat.as_deref(),
             None,
+            None,
         ))
     };
     AnalysisProgress::new(analysis, resume)

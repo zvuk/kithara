@@ -201,6 +201,32 @@ mod tests {
         assert_eq!(permit.as_mut().poll(&mut cx), Poll::Ready(()));
     }
 
+    #[kithara::test]
+    fn notify_availability_does_not_signal_progress_or_wake_lane() {
+        let control = ReaderControl::new(None);
+        let wakes = CallCounter::default();
+        control.set_worker_wake(Arc::new(CountingWorkerWake::new(wakes.clone())));
+
+        control.set_pending(PendingReason::Retry);
+        assert_eq!(wakes.get(), 1);
+        assert_eq!(control.pending_reason(), Some(PendingReason::Retry));
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut waiting = pin!(control.wait_for_progress());
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+
+        let rev0 = control.revision();
+        control.notify();
+        assert_eq!(control.revision(), rev0.wrapping_add(1));
+        assert_eq!(control.pending_reason(), None);
+        assert_eq!(wakes.get(), 1);
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+
+        control.notify_progress();
+        assert_eq!(wakes.get(), 2);
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
     #[kithara::test(miri)]
     fn wait_clears_stale_pending_when_revision_already_advanced() {
         let control = ReaderControl::new(None);
