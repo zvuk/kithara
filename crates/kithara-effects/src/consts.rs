@@ -73,3 +73,6 @@ pub(crate) const REVERB_DIFFUSION: f32 = 0.5;
 pub(crate) const REVERB_DAMPING_SCALE: f64 = 0.4;
 pub(crate) const REVERB_TAIL_RT60_MULTIPLIER: f64 = 2.0;
 pub(crate) const REVERB_TAIL_THRESHOLD: f64 = 1e-6;
+
+/// Maximum frames per chorus processing span and stack LFO scratch size.
+pub(crate) const CHORUS_CHUNK_FRAMES: usize = 128;

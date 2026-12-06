@@ -141,6 +141,36 @@ impl DelayLine {
         Ok(())
     }
 
+    /// Fills `output` with `channel` at per-frame modulated `delays`, starting
+    /// at the next write.
+    ///
+    /// Each frame `i` reads `newer + fraction · (older − newer)` at `delays[i]`
+    /// frames behind frame `i`'s write slot. Every delay must lie in
+    /// `1.0..=`[`capacity`](Self::capacity), reach no older than `capacity`, and
+    /// satisfy `floor(delays[i]) > i` so reading precedes writing.
+    ///
+    /// # Errors
+    /// [`DelayError::OutOfRange`] when any delay is non-finite or reaches
+    /// outside `1..=capacity`; [`DelayError::Shape`] when `channel` is out of
+    /// range, `delays.len() != output.len()`, or any frame reaches at or past
+    /// its own write slot. `output` is untouched on refusal.
+    pub fn read_modulated(
+        &self,
+        channel: usize,
+        delays: &[f64],
+        output: &mut [f32],
+    ) -> Result<(), DelayError> {
+        if delays.len() != output.len() {
+            return Err(DelayError::Shape);
+        }
+        let plane = self.plane(channel)?;
+        validate_modulated_delays(delays, self.capacity.get())?;
+        if !output.is_empty() {
+            backend::delay_read_modulated(plane, self.cursor, delays, output);
+        }
+        Ok(())
+    }
+
     /// Appends `range` of every plane as the newest frames and advances the
     /// cursor by its length; a range longer than the capacity keeps its last
     /// `capacity` frames. Draining is a write of silent planes.
@@ -208,6 +238,30 @@ impl DelayLine {
             capacity,
         )
     }
+}
+
+fn validate_modulated_delays(delays: &[f64], capacity: usize) -> Result<(), DelayError> {
+    let max_delay = capacity.to_f64().unwrap_or(0.0);
+    for (offset, &delay) in delays.iter().enumerate() {
+        if !(1.0..=max_delay).contains(&delay) {
+            return Err(DelayError::OutOfRange);
+        }
+        let whole_f = delay.floor();
+        let whole = whole_f.to_usize().ok_or(DelayError::OutOfRange)?;
+        let fraction = (delay - whole_f).to_f32().ok_or(DelayError::OutOfRange)?;
+        let reach = if fraction == 0.0 {
+            whole
+        } else {
+            whole.wrapping_add(1)
+        };
+        if reach > capacity {
+            return Err(DelayError::OutOfRange);
+        }
+        if whole <= offset {
+            return Err(DelayError::Shape);
+        }
+    }
+    Ok(())
 }
 
 fn wrap(slot: usize, capacity: usize) -> usize {
