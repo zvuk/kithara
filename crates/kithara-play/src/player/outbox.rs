@@ -58,7 +58,13 @@ pub trait Player {
 ///
 /// Inside [`Outbox::together`] every deck part goes into one batch, so the
 /// halves of a transition two players send apply on one frame or not at all.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, with)]
 pub struct Outbox<'a> {
+    #[field(
+        get(vis = "pub(crate)"),
+        with(doc = "Lends the owner wake used by non-realtime lane admissions and receipts.")
+    )]
     waker: Waker,
     deck: &'a mut dyn Port<DeckProtocol>,
     dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
@@ -120,17 +126,6 @@ impl<'a> Outbox<'a> {
             mix: None,
             session: None,
         }
-    }
-
-    /// Lends the owner wake used by non-realtime lane admissions and receipts.
-    #[must_use]
-    pub fn with_waker(mut self, waker: Waker) -> Self {
-        self.waker = waker;
-        self
-    }
-
-    pub(crate) fn waker(&self) -> &Waker {
-        &self.waker
     }
 
     /// Borrows the observations and clock of the owner's current iteration.
