@@ -110,9 +110,11 @@ struct PlayerView: View {
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("urlInput")
+                    .onSubmit { isURLFocused = false }
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
+                    .submitLabel(.done)
                     #endif
                 Button("Add") { model.addTrack(); isURLFocused = false }
                     .accessibilityIdentifier("addTrackButton")
@@ -157,6 +159,7 @@ struct PlayerView: View {
                     if model.playlist.isEmpty { Text("Add an audio URL to start").foregroundStyle(.secondary).padding(24) }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -179,6 +182,8 @@ struct PlayerView: View {
         }
     }
 
+    private var isCutTransition: Bool { model.crossfadeDuration == 0 || !model.crossfadeEnabled }
+
     private var crossfade: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -187,40 +192,63 @@ struct PlayerView: View {
                     .font(.subheadline)
                     .accessibilityIdentifier("transitionParticipants")
                 Text(model.syncLabel).font(.subheadline).foregroundStyle(.secondary)
-                CrossfadeEnvelope(samples: model.gainCurve)
-                    .frame(height: 128)
-                    .accessibilityLabel("Crossfade outgoing and incoming gain")
-                    .accessibilityValue("Pivot \(Int(model.crossfadePivot * 100)) percent")
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Mix tempo \u{00B7} \(model.tempoEdit, specifier: "%.1f") BPM")
                     Slider(value: Binding(get: { model.tempoEdit }, set: { model.setTempo($0) }), in: 60...200, step: 0.5)
                         .accessibilityLabel("Mix tempo").accessibilityValue("\(model.tempoEdit, specifier: "%.1f") BPM")
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Crossfade \u{00B7} \(model.crossfadeDuration, specifier: "%.1f") seconds")
-                    Slider(value: Binding(get: { model.crossfadeDuration }, set: { model.setCrossfadeDuration($0) }), in: PlayerViewModel.crossfadeRange, step: 0.1)
-                        .accessibilityLabel("Crossfade duration")
-                }
-                Picker("Gain curve", selection: Binding(get: { model.crossfadeCurve == .equalPower }, set: { model.setCrossfade(curve: $0 ? .equalPower : .linear) })) {
-                    Text("Linear").tag(false)
-                    Text("Equal power").tag(true)
-                }
-                .pickerStyle(.segmented).accessibilityLabel("Crossfade gain curve")
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Curve depth \u{00B7} \(Int(model.crossfadeDepth * 100))%")
-                    Slider(value: Binding(get: { model.crossfadeDepth }, set: { model.setCrossfade(depth: $0) }), in: 0...1)
-                        .accessibilityLabel("Crossfade curve depth")
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Pivot \u{00B7} \(Int(model.crossfadePivot * 100))%")
-                    Slider(value: Binding(get: { model.crossfadePivot }, set: { model.setCrossfade(pivot: $0) }), in: 0.01...0.99, step: 0.01)
-                        .accessibilityLabel("Crossfade pivot")
-                }
+                .availability(model.supportsDJ, "Mix tempo is unavailable in AVPlayer")
+                crossfadeParameters
+                    .availability(model.canConfigureCrossfade, model.supportsDJ ? "Crossfade is off; enable it in Settings" : "AVPlayer uses ordinary queue transitions")
             }
             .padding(16)
-            .availability(model.canConfigureCrossfade, model.supportsDJ ? "Crossfade is off; enable it in Settings" : "AVPlayer uses ordinary queue transitions")
             if model.supportsDJ && !model.crossfadeEnabled { unavailable("Crossfade is off. Enable it in Settings to adjust the transition.") }
             if !model.supportsDJ { unavailable("AVPlayer uses ordinary queue transitions; mix tempo and crossfade are unavailable") }
+        }
+    }
+
+    private var crossfadeParameters: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            CrossfadeEnvelope(samples: model.gainCurve, isCut: isCutTransition)
+                .frame(height: 128)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Crossfade outgoing and incoming gain")
+                .accessibilityValue(isCutTransition ? "Instant cut" : "Pivot \(Int(model.crossfadePivot * 100)) percent")
+                .accessibilityIdentifier("crossfadeEnvelope")
+            HStack(spacing: 16) {
+                Label { Text("Outgoing") } icon: {
+                    Color.kitharaGold.frame(width: 24, height: 2)
+                }
+                Label { Text("Incoming") } icon: {
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: 1))
+                        path.addLine(to: CGPoint(x: 24, y: 1))
+                    }
+                    .stroke(.secondary, style: StrokeStyle(lineWidth: 2, dash: [8, 4]))
+                    .frame(width: 24, height: 2)
+                }
+            }
+            .font(.subheadline)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Crossfade \u{00B7} \(model.crossfadeDuration, specifier: "%.1f") seconds")
+                Slider(value: Binding(get: { model.crossfadeDuration }, set: { model.setCrossfadeDuration($0) }), in: PlayerViewModel.crossfadeRange, step: 0.1)
+                    .accessibilityLabel("Crossfade duration")
+            }
+            Picker("Gain curve", selection: Binding(get: { model.crossfadeCurve == .equalPower }, set: { model.setCrossfade(curve: $0 ? .equalPower : .linear) })) {
+                Text("Linear").tag(false)
+                Text("Equal power").tag(true)
+            }
+            .pickerStyle(.segmented).accessibilityLabel("Crossfade gain curve")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Curve depth \u{00B7} \(Int(model.crossfadeDepth * 100))%")
+                Slider(value: Binding(get: { model.crossfadeDepth }, set: { model.setCrossfade(depth: $0) }), in: 0...1)
+                    .accessibilityLabel("Crossfade curve depth")
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Pivot \u{00B7} \(Int(model.crossfadePivot * 100))%")
+                Slider(value: Binding(get: { model.crossfadePivot }, set: { model.setCrossfade(pivot: $0) }), in: 0.01...0.99, step: 0.01)
+                    .accessibilityLabel("Crossfade pivot")
+            }
         }
     }
 
@@ -258,9 +286,16 @@ struct PlayerView: View {
                 }
                 VStack(alignment: .leading, spacing: 16) {
                     Text("HLS quality").font(.headline)
-                    Button("Auto") { model.setAbrMode(variantIndex: nil) }
+                    Button { model.setAbrMode(variantIndex: nil) } label: {
+                        HStack { Text("Auto"); if model.abrIsAuto { Image(systemName: "checkmark") } }
+                    }
+                    .accessibilityAddTraits(model.abrIsAuto ? .isSelected : [])
                     ForEach(model.discoveredVariants, id: \.index) { variant in
-                        Button(variant.label) { model.setAbrMode(variantIndex: variant.index) }
+                        let selected = !model.abrIsAuto && model.selectedVariantIndex == variant.index
+                        Button { model.setAbrMode(variantIndex: variant.index) } label: {
+                            HStack { Text(variant.label); if selected { Image(systemName: "checkmark") } }
+                        }
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                     Text(model.currentVariantLabel.map { "Applied: \($0)" } ?? "No rendition applied").font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -282,15 +317,25 @@ struct PlayerView: View {
 
 private struct CrossfadeEnvelope: View {
     let samples: [CrossfadeGains]
+    let isCut: Bool
     var body: some View {
         Canvas { context, size in
-            guard samples.count > 1 else { return }
+            guard isCut || samples.count > 1 else { return }
             for incoming in [false, true] {
                 var path = Path()
-                for (index, point) in samples.enumerated() {
-                    let gain = incoming ? point.incoming : point.outgoing
-                    let position = CGPoint(x: size.width * Double(index) / Double(samples.count - 1), y: size.height * (1 - Double(gain)))
-                    if index == 0 { path.move(to: position) } else { path.addLine(to: position) }
+                if isCut {
+                    let before = incoming ? size.height : 0
+                    let after = incoming ? 0 : size.height
+                    path.move(to: CGPoint(x: 0, y: before))
+                    path.addLine(to: CGPoint(x: size.width / 2, y: before))
+                    path.addLine(to: CGPoint(x: size.width / 2, y: after))
+                    path.addLine(to: CGPoint(x: size.width, y: after))
+                } else {
+                    for (index, point) in samples.enumerated() {
+                        let gain = incoming ? point.incoming : point.outgoing
+                        let position = CGPoint(x: size.width * Double(index) / Double(samples.count - 1), y: size.height * (1 - Double(gain)))
+                        if index == 0 { path.move(to: position) } else { path.addLine(to: position) }
+                    }
                 }
                 context.stroke(path, with: .color(incoming ? .secondary : .kitharaGold), style: StrokeStyle(lineWidth: 2, dash: incoming ? [8, 4] : []))
             }

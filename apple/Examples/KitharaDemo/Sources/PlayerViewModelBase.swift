@@ -130,7 +130,6 @@ class PlayerViewModelBase: ObservableObject {
     var outgoingTrackName: String? { playlist.first { $0.id == outgoingTrackId }?.name }
     var formattedCurrentTime: String { formatTime(currentTime) }
     var formattedDuration: String { duration.map(formatTime) ?? "--:--" }
-    var volumeIcon: String { isMuted || volume == 0 ? "speaker.slash.fill" : volume < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.3.fill" }
     var syncLabel: String {
         guard supportsDJ else { return "Beat synchronization is unavailable in AVPlayer" }
         guard currentTrackId != nil else { return "No track selected" }
@@ -260,9 +259,13 @@ class PlayerViewModelBase: ObservableObject {
             currentTrackId = item.uuid
             duration = item.durationSec > 0 ? item.durationSec : nil
             discoveredVariants = variants[item.uuid] ?? []
-            currentVariantLabel = nil
-            abrIsAuto = true
-            selectedVariantIndex = nil
+            if selectionChanged {
+                isSeeking = false
+                currentTime = player.currentTime
+                currentVariantLabel = nil
+                abrIsAuto = true
+                selectedVariantIndex = nil
+            }
             if retireOutgoingIfObserved() || selectionChanged {
                 prepareNext(prune: outgoingTrackId == nil)
             }
@@ -305,7 +308,7 @@ class PlayerViewModelBase: ObservableObject {
         let revision = generation
         player.seek(to: min(saved.seconds, duration ?? saved.seconds), tolerance: nil) { [weak self] success in
             Task { @MainActor in
-                guard let self, self.generation == revision else { return }
+                guard let self, self.generation == revision, self.player.currentAudioItem?.uuid == id else { return }
                 self.currentTime = self.player.currentTime
                 if !success { self.errorMessage = "The saved position could not be restored" }
             }
@@ -375,12 +378,22 @@ class PlayerViewModelBase: ObservableObject {
             player.insert(item, after: current)
         }
         do {
-            try kithara.selectItem(item.native, transition: crossfadeEnabled ? .crossfade : .cut)
+            try kithara.selectItem(item.native, transition: (isPlaying && crossfadeEnabled) ? .crossfade : .cut)
             errorMessage = nil
         }
         catch { errorMessage = String(describing: error) }
     }
-    func playNext() { guard let next = playlist[safe: currentTrackIndex + 1] else { return }; selectTrack(next.id) }
+    func playNext() {
+        guard let next = playlist[safe: currentTrackIndex + 1] else { return }
+        let window = player.items()
+        if backend == .avPlayer, window.count == 2,
+           window.first?.uuid == currentTrackId, window.last?.uuid == next.id {
+            errorMessage = nil
+            player.advanceToNextItem()
+        } else {
+            selectTrack(next.id)
+        }
+    }
     func playPrev() {
         guard let previous = playlist[safe: currentTrackIndex - 1] else { return }
         if isPlaying { selectTrack(previous.id) }
@@ -481,9 +494,10 @@ class PlayerViewModelBase: ObservableObject {
     func onSeekEnded(_ value: Double) {
         guard canSeek else { return }
         let revision = generation
+        let occurrence = player.currentAudioItem?.uuid
         player.seek(to: value, tolerance: nil) { [weak self] finished in
             Task { @MainActor in
-                guard let self, self.generation == revision else { return }
+                guard let self, self.generation == revision, self.player.currentAudioItem?.uuid == occurrence else { return }
                 self.isSeeking = false
                 self.currentTime = self.player.currentTime
                 self.errorMessage = finished ? nil : "Seek failed"

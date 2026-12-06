@@ -23,6 +23,86 @@ extension IntegrationRegressionsIOS {
     }
 
     @MainActor
+    @Test("Selecting a row while paused starts it without a fade-in", arguments: DemoBinding.allCases)
+    func pausedSelectionStartsWithoutCrossfade(binding: DemoBinding) async throws {
+        let (model, tracks) = try makeModel(binding: binding)
+        defer { model.stop() }
+        model.player.pause()
+        try #require(await contractFact { model.kithara?.currentRate == 0 && !model.isPlaying })
+        let facts = ContractFacts()
+        let observation = model.player.eventPublisher.sink { event in
+            if case .crossfadeStarted = event { facts.crossfades += 1 }
+        }
+        defer { observation.cancel() }
+        model.selectTrack(tracks[1].id)
+        try #require(await contractFact { model.currentTrackId == tracks[1].id && model.currentTime > 0.1 })
+        #expect(facts.crossfades == 0)
+    }
+
+    @MainActor
+    @Test("AV Next reuses its preloaded occurrence and physical window", arguments: DemoBinding.allCases)
+    func avNextRetainsThePreloadedItem(binding: DemoBinding) async throws {
+        let (model, tracks) = try makeModel(binding: binding, tracks: 3)
+        defer { model.stop() }
+        model.setBackend(.avPlayer)
+        try #require(await contractFact { model.currentTrackId == tracks[0].id })
+        let incoming = try #require(model.player.items().last as? AVAudioItem)
+        #expect(incoming.uuid == tracks[1].id)
+        let generation = model.generation
+        model.playNext()
+        try #require(await contractFact { model.currentTrackId == tracks[1].id })
+        #expect(model.generation == generation)
+        #expect((model.player.currentAudioItem as? AVAudioItem)?.native === incoming.native)
+        #expect(model.player.items().map(\.uuid) == [tracks[1].id, tracks[2].id])
+    }
+
+    @MainActor
+    @Test("Repeated current-item publication preserves manual quality state", arguments: DemoBinding.allCases)
+    func repeatedCurrentPublicationPreservesQuality(binding: DemoBinding) async throws {
+        let (model, tracks) = try makeModel(binding: binding)
+        defer { model.stop() }
+        try #require(await contractFact { model.player.currentAudioItem?.uuid == tracks[0].id })
+        model.currentVariantLabel = "192 kbps"
+        model.abrIsAuto = false
+        model.selectedVariantIndex = 1
+        model.handlePlayerEvent(.currentItemChanged(itemId: tracks[0].audioId))
+        #expect(model.currentVariantLabel == "192 kbps")
+        #expect(!model.abrIsAuto)
+        #expect(model.selectedVariantIndex == 1)
+    }
+
+    @MainActor
+    @Test("A refused duplicate insertion keeps the accepted item's readiness observation")
+    func refusedInsertionKeepsReadinessObservation() async throws {
+        let fixture = try await TestServerFixture.registerBehavior(.init(content: .signal(name: "signal_mp3_track_sine440_187s.mp3", shape: .tagged), delivery: .gated(afterBytes: 0)))
+        let native = KitharaPlayer(config: .init(store: AssetStore()))
+        native.isMuted = true
+        let player = KitharaAudioPlayer(player: native)
+        defer {
+            player.stop()
+            Task { @MainActor in try? await TestServerFixture.release(fixture) }
+        }
+        let item = KitharaAudioItem(KitharaPlayerItem(url: fixture.childURL("audio.mp3").absoluteString, audioId: 42, uuid: 1))
+        let facts = ContractFacts()
+        let ready = player.rxCurrentAudioItem.subscribe(onNext: { facts.current = $0?.uuid })
+        let accepted = native.currentItemRepresentationPublisher(as: KitharaAudioItem.self)
+            .receive(on: DispatchQueue.main).sink { value in
+                if value?.uuid == item.uuid { facts.ready += 1 }
+            }
+        defer { ready.dispose(); accepted.cancel() }
+        player.insert(item, after: nil)
+        player.play()
+        try #require(await contractFact { facts.ready > 0 })
+        try #require(try await TestServerFixture.pending(fixture) > 0)
+        #expect(facts.current == nil)
+        player.insert(item, after: nil)
+        try await TestServerFixture.release(fixture)
+        try #require(await contractFact { facts.current == item.uuid && item.durationSec > 0 })
+        #expect(player.items().count == 1)
+        #expect((player.currentAudioItem as? KitharaAudioItem) === item)
+    }
+
+    @MainActor
     @Test("A repeated current-item event retains a selection that is still loading", arguments: DemoBinding.allCases)
     func repeatedCurrentEventRetainsLoadingSelection(binding: DemoBinding) async throws {
         let fixture = try await TestServerFixture.registerBehavior(.init(content: .signal(name: "signal_mp3_track_sine440_187s.mp3", shape: .tagged), delivery: .gated(afterBytes: 0)))
@@ -539,5 +619,4 @@ private final class ContractFacts {
     var underruns: [UInt64] = []
     var bitrate: Int32 = 0
     var crossfades = 0
-    var crossfadesAtItem: [TrackId: Int] = [:]
 }

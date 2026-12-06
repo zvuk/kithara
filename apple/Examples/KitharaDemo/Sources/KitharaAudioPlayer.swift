@@ -77,6 +77,7 @@ final class KitharaAudioPlayer: AudioPlayerProtocol {
             return
         }
         let item = nativeItem
+        let previous = itemSubscriptions[item.uuid]
         do {
             itemSubscriptions[item.uuid] = item.eventPublisher.receive(on: DispatchQueue.main).sink { [weak self, weak item] event in
                 guard let self, let item, self.currentAudioItem?.uuid == item.uuid else { return }
@@ -84,7 +85,7 @@ final class KitharaAudioPlayer: AudioPlayerProtocol {
                 self.publishCurrent(item)
             }
             try native.insert(item.native, representing: item, after: (after as? KitharaAudioItem)?.native)
-        } catch { itemSubscriptions[item.uuid] = nil }
+        } catch { itemSubscriptions[item.uuid] = previous }
     }
     func remove(_ item: any AudioPlayerItemProtocol) {
         guard let item = item as? KitharaAudioItem else { return }

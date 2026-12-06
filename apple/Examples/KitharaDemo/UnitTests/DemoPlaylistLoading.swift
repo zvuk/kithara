@@ -69,23 +69,33 @@ struct DemoPlaylistLoading {
 
 extension IntegrationRegressionsIOS {
     @MainActor
-    @Test("Playlist tracks accept five early seeks while audio bodies remain incomplete", arguments: DemoBinding.allCases)
+    @Test("Distinct meter grids accept five early seeks before download completes", arguments: DemoBinding.allCases)
     func playlistTracksAcceptRapidSeeksBeforeDownloadCompletes(binding: DemoBinding) async throws {
         let catalog = try DemoPlaylist.load()
         let model: PlayerViewModelBase = binding == .combine ? PlayerViewModelCombine(loadPlaylist: false) : PlayerViewModelRx(loadPlaylist: false)
         model.toggleMute()
-        defer { model.stop() }
-        let gridFixture = try await TestServerFixture.registerBehavior(.init(content: .bytes(contractGridData(), contentType: nil), delivery: .normal))
-        let grid = BeatGridSource.url(url: gridFixture.childURL("grid.json").absoluteString, format: .beatGridJson, headers: [:])
+        model.setCrossfadeEnabled(false)
+        let meters = [(1, 0), (2, 0), (2, 1), (3, -1), (4, 0), (8, 0), (0, 0)]
         var fixtures: [TestServerFixture.BehaviorHandle] = []
-        for (index, track) in catalog.tracks.enumerated() {
+        var released = 0
+        defer {
+            model.stop()
+            let remaining = Array(fixtures.dropFirst(released))
+            Task { @MainActor in
+                for fixture in remaining { try? await TestServerFixture.release(fixture) }
+            }
+        }
+        for (index, pair) in zip(catalog.tracks, meters).enumerated() {
+            let (track, meter) = pair
+            let gridFixture = try await TestServerFixture.registerBehavior(.init(content: .bytes(contractGridData(beatsPerBar: meter.0, origin: meter.1), contentType: nil), delivery: .normal))
+            let grid = BeatGridSource.url(url: gridFixture.childURL("grid.json").absoluteString, format: .beatGridJson, headers: [:])
             let fixture = try await TestServerFixture.registerBehavior(.init(content: .signal(name: "signal_mp3_track_sine440_187s.mp3", shape: .tagged), delivery: .gated(afterBytes: 1_048_576)))
             fixtures.append(fixture)
-            model.playlist.append(PlaylistEntry(id: Int64(index + 1), audioId: try #require(TrackId(track.id)), name: track.title, url: fixture.childURL("audio.mp3").absoluteString, subtitle: nil, beatGrid: grid))
+            model.playlist.append(PlaylistEntry(id: Int64(index + 1), audioId: try #require(TrackId(track.id)), name: "\(track.title) meter [\(meter.0),\(meter.1)]", url: fixture.childURL("audio.mp3").absoluteString, subtitle: nil, beatGrid: grid))
         }
+        try #require(model.playlist.count == meters.count)
         let entries = model.playlist
         for (index, track) in entries.enumerated() {
-            try #require(await contractFact { model.outgoingTrackId == nil })
             model.selectTrack(track.id)
             let ready = await contractFact {
                 model.currentTrackId == track.id && model.canSeek
@@ -104,6 +114,7 @@ extension IntegrationRegressionsIOS {
                 try await Task.sleep(for: .milliseconds(180))
             }
             try await TestServerFixture.release(fixtures[index])
+            released = index + 1
             let advanced = await contractFact { model.currentTrackId == track.id && model.player.currentTime > 30.25 }
             try #require(advanced, "Track \(track.name), current \(String(describing: model.currentTrackId)), time \(model.player.currentTime), error \(model.errorMessage ?? "none")")
         }
@@ -180,6 +191,6 @@ extension IntegrationRegressionsIOS {
 
 }
 
-private func contractGridData() -> Data {
-    Data(#"{"v":1,"rev":1,"state":"final","model":"hermetic-demo-grid","bpm":120.0,"dur":187.0,"meter":[4,0],"beats":[[0,0.0,0.5,374]]}"#.utf8)
+private func contractGridData(beatsPerBar: Int = 4, origin: Int = 0) -> Data {
+    Data(#"{"v":1,"rev":1,"state":"final","model":"hermetic-demo-grid","bpm":120.0,"dur":187.0,"meter":[\#(beatsPerBar),\#(origin)],"beats":[[0,0.0,0.5,374]]}"#.utf8)
 }

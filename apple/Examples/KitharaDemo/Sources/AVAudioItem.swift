@@ -13,7 +13,7 @@ final class AVAudioItem: AudioPlayerItemProtocol {
     private let events = PassthroughSubject<ItemEvent, Never>()
     private(set) var hasReachedEnd = false
     private var observations: [NSKeyValueObservation] = []
-    private var notifications: [NSObjectProtocol] = []
+    private var notifications: [AnyCancellable] = []
 
     init(url: URL, audioId: TrackId, uuid: Int64) {
         self.url = url
@@ -48,12 +48,17 @@ final class AVAudioItem: AudioPlayerItemProtocol {
     func prepareForQueue() { hasReachedEnd = false }
 
     private func observe(_ name: Notification.Name, action: @escaping @MainActor (AVAudioItem) -> Void) {
-        notifications.append(NotificationCenter.default.addObserver(forName: name, object: native, queue: .main) { [weak self] _ in
+        notifications.append(Self.observeNotification(name, item: native) { [weak self] _ in
             Task { @MainActor in guard let self else { return }; action(self) }
         })
     }
-    deinit {
-        for token in notifications { NotificationCenter.default.removeObserver(token) }
+    private nonisolated static func observeNotification(
+        _ name: Notification.Name,
+        item: AVPlayerItem,
+        action: @escaping @Sendable (Notification) -> Void
+    ) -> AnyCancellable {
+        let token = NotificationCenter.default.addObserver(forName: name, object: item, queue: .main, using: action)
+        return AnyCancellable { NotificationCenter.default.removeObserver(token) }
     }
     var durationSec: Double { native.duration.seconds.isFinite ? max(0, native.duration.seconds) : 0 }
     var isLiveStream: Bool { native.status == .readyToPlay && native.duration.isIndefinite }

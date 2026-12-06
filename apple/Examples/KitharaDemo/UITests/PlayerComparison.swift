@@ -15,7 +15,7 @@ final class PlayerComparison: XCTestCase {
         let duration = app.sliders["Crossfade duration"]
         XCTAssertTrue(duration.waitForExistence(timeout: 5))
         XCTAssertFalse(duration.isEnabled)
-        XCTAssertFalse(app.sliders["Mix tempo"].isEnabled)
+        XCTAssertTrue(app.sliders["Mix tempo"].isEnabled)
         XCTAssertFalse(app.sliders["Crossfade curve depth"].isEnabled)
         XCTAssertFalse(app.sliders["Crossfade pivot"].isEnabled)
         app.tabBars.buttons["Settings"].tap()
@@ -23,6 +23,12 @@ final class PlayerComparison: XCTestCase {
         app.tabBars.buttons["Crossfade"].tap()
         XCTAssertTrue(duration.isEnabled)
         XCTAssertTrue(app.sliders["Mix tempo"].isEnabled)
+        duration.adjust(toNormalizedSliderPosition: 0)
+        let envelope = app.descendants(matching: .any).matching(identifier: "crossfadeEnvelope").firstMatch
+        let cut = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Instant cut"), object: envelope)
+        XCTAssertEqual(XCTWaiter.wait(for: [cut], timeout: 5), .completed)
+        XCTAssertTrue(app.staticTexts["Outgoing"].exists)
+        XCTAssertTrue(app.staticTexts["Incoming"].exists)
     }
 
     func testAVPlayerDisablesMixControlsAcrossFourTabs() {

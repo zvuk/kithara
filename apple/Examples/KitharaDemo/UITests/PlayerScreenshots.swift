@@ -39,6 +39,16 @@ final class PlayerScreenshots: XCTestCase {
         attachScreenshot(named: "ios-settings")
     }
 
+    func testCaptureCrossfadeTab() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
+        let crossfadeTab = app.buttons["Crossfade"]
+        XCTAssertTrue(crossfadeTab.waitForExistence(timeout: 5))
+        crossfadeTab.tap()
+        attachScreenshot(named: "ios-crossfade")
+    }
+
     private func attachScreenshot(named name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name

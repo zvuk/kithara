@@ -15,7 +15,7 @@ final class AVQueuePlayerAdapter: AudioPlayerProtocol {
     private let failures = PassthroughSubject<PlayerFailure, Never>()
     private var observations: [NSKeyValueObservation] = []
     private var itemSubscriptions: [Int64: AnyCancellable] = [:]
-    private var timeObserver: Any?
+    private var timeObservation: AnyCancellable?
     private var pendingSeek: (id: UUID, item: AVPlayerItem, completion: (Bool) -> Void)?
     private var peakBitrate: Double = 0
     private var expensiveBitrate: Double = 0
@@ -26,7 +26,11 @@ final class AVQueuePlayerAdapter: AudioPlayerProtocol {
         }
     }
     var volume: Float { get { native.volume } set { native.volume = min(1, max(0, newValue)) } }
-    var currentTime: Double { currentAudioItem == nil ? 0 : max(0, native.currentTime().seconds) }
+    var currentTime: Double {
+        guard currentAudioItem != nil else { return 0 }
+        let seconds = native.currentTime().seconds
+        return seconds.isFinite ? max(0, seconds) : 0
+    }
     var currentAudioItem: (any AudioPlayerItemProtocol)? { native.currentItem.flatMap { known[ObjectIdentifier($0)] } }
     var eventPublisher: AnyPublisher<PlayerEvent, Never> { events.eraseToAnyPublisher() }
     var rxCurrentAudioItem: Observable<(any AudioPlayerItemProtocol)?> { current.eraseToAnyPublisher().demoObservable() }
@@ -46,11 +50,18 @@ final class AVQueuePlayerAdapter: AudioPlayerProtocol {
                 Task { @MainActor in guard let self else { return }; self.events.send(.rateChanged(rate: self.native.rate)) }
             },
         ]
-        timeObserver = native.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] _ in
+        timeObservation = Self.observeTime(player: player) { [weak self] _ in
             Task { @MainActor in guard let self else { return }; self.events.send(.timeChanged(seconds: self.currentTime)) }
         }
     }
-    isolated deinit { if let timeObserver { native.removeTimeObserver(timeObserver) } }
+
+    private nonisolated static func observeTime(
+        player: AVQueuePlayer,
+        onTime: @escaping @Sendable (CMTime) -> Void
+    ) -> AnyCancellable {
+        let token = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main, using: onTime)
+        return AnyCancellable { player.removeTimeObserver(token) }
+    }
     private func currentChanged() {
         let previous = current.value as? AVAudioItem
         if let pendingSeek, pendingSeek.item !== native.currentItem { cancelSeek() }
@@ -180,6 +191,10 @@ final class AVQueuePlayerAdapter: AudioPlayerProtocol {
     }
     var canSeek: Bool {
         guard let item = native.currentItem else { return false }
-        return item.duration.seconds.isFinite || !item.seekableTimeRanges.isEmpty
+        let duration = item.duration.seconds
+        return (duration.isFinite && duration > 0) || item.seekableTimeRanges.contains {
+            let range = $0.timeRangeValue
+            return range.start.seconds.isFinite && range.duration.seconds.isFinite && range.duration.seconds > 0
+        }
     }
 }
