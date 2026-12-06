@@ -349,7 +349,8 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
                     result: FfiItemLoadResult(
                         hasProtectedContent: protected, isPlayable: playable
                     ),
-                    durationSeconds: seconds
+                    durationSeconds: seconds,
+                    isLiveStream: duration.isIndefinite
                 )
                 return ItemLoadResult(ffi: result)
             } catch {

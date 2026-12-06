@@ -74,6 +74,19 @@ retries = 1
 [profile.ci.junit]
 path = "junit.xml"
 
+# Manual endurance runs keep the test-owned duration bound; CI still uses ci.
+[profile.radio-soak]
+fail-fast = false
+retries = 0
+test-threads = 4
+slow-timeout = { period = "60s" }
+leak-timeout = { period = "2s", result = "fail" }
+
+[profile.radio-soak.junit]
+path = "junit.xml"
+store-success-output = true
+store-failure-output = true
+
 # Miri runs one interpreter per test so independent tests use the executor's
 # available CPUs. Keep Cargo libtest's slow-test reporting and the CI job's
 # overall deadline; native wall-time backstops do not bound interpreted work.

@@ -563,9 +563,7 @@ impl AudioPlayerItem {
         self.state.lock().duration_sec()
     }
 
-    /// Whether this item represents a live HLS feed. The flag is set
-    /// from [`FfiItemConfig::is_live_stream`] at construction; in the
-    /// future this getter will also surface auto-detected live streams.
+    /// Whether the source preferences or prepared asset metadata identify a live stream.
     pub fn is_live_stream(&self) -> bool {
         self.state.lock().is_live_stream
     }
@@ -647,6 +645,7 @@ impl AudioPlayerItem {
         &self,
         result: FfiItemLoadResult,
         duration_seconds: Option<f64>,
+        is_live_stream: bool,
     ) -> Result<FfiItemLoadResult, FfiError> {
         if duration_seconds.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
             return Err(FfiError::InvalidArgument {
@@ -668,6 +667,7 @@ impl AudioPlayerItem {
             LoadingState::Failed => return Ok(view.load_result()),
         };
         view.has_protected_content |= result.has_protected_content;
+        view.is_live_stream |= is_live_stream;
         let result = view.load_result();
         let waiters = view.take_load_waiters();
         drop(view);
@@ -1657,6 +1657,7 @@ mod tests {
                     is_playable: true,
                 },
                 Some(120.0),
+                false,
             )
             .expect("valid metadata");
         assert!(loaded.is_playable && loaded.has_protected_content);
@@ -1669,6 +1670,26 @@ mod tests {
     }
 
     #[kithara::test]
+    #[case::hls("https://example.com/radio.m3u8")]
+    #[case::mp3("https://example.com/radio.mp3")]
+    fn prepared_indefinite_source_is_live_and_playable(#[case] url: &str) {
+        let item = item_for(url);
+        assert!(!item.is_live_stream());
+        item.prepare_metadata(
+            FfiItemLoadResult {
+                has_protected_content: false,
+                is_playable: true,
+            },
+            None,
+            true,
+        )
+        .expect("prepare an indefinite asset");
+        assert!(item.is_live_stream());
+        assert!(item.is_playable(123.0, Vec::new()));
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+    }
+
+    #[kithara::test]
     fn late_asset_preparation_cannot_replace_decoder_duration() {
         let item = item_for("https://example.com/prepared.mp3");
         item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
@@ -1678,11 +1699,28 @@ mod tests {
                 is_playable: false,
             },
             Some(120.0),
+            false,
         )
         .expect("valid metadata");
         assert_eq!(item.state().duration_seconds, Some(42.0));
         assert!(item.state.lock().load_result().is_playable);
         assert!(item.state.lock().load_result().has_protected_content);
+    }
+
+    #[kithara::test]
+    fn unknown_duration_alone_does_not_identify_a_live_stream() {
+        let item = item_for("https://example.com/unknown.mp3");
+        item.prepare_metadata(
+            FfiItemLoadResult {
+                has_protected_content: false,
+                is_playable: true,
+            },
+            None,
+            false,
+        )
+        .expect("prepare unknown duration");
+        assert!(!item.is_live_stream());
+        assert!(!item.is_playable(0.0, Vec::new()));
     }
 
     #[kithara::test]
@@ -1696,11 +1734,13 @@ mod tests {
                     is_playable: true,
                 },
                 Some(120.0),
+                true,
             )
             .expect("valid metadata does not revive a failed item");
         assert!(!result.is_playable);
         assert_eq!(item.state().status, FfiItemStatus::Failed);
         assert_eq!(item.state().duration_seconds, None);
+        assert!(!item.is_live_stream());
     }
 
     #[kithara::test]
@@ -1715,6 +1755,7 @@ mod tests {
                 is_playable: true,
             },
             Some(seconds),
+            false,
         );
         assert!(matches!(result, Err(FfiError::InvalidArgument { .. })));
         assert_eq!(item.state().status, FfiItemStatus::Unknown);

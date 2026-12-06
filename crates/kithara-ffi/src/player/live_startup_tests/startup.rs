@@ -5,7 +5,7 @@ use kithara::{
         time::Duration,
         tokio::task::spawn_sync,
     },
-    stream::ContainerFormat,
+    stream::{AudioCodec, ContainerFormat},
 };
 use kithara_integration_tests::hls_fixture::live::LiveRadio;
 use kithara_test_utils::wait_until_blocking;
@@ -19,7 +19,7 @@ use crate::{
     types::{FfiItemConfig, FfiItemStatus, FfiPlayerEvent, FfiTrackStatus},
 };
 
-struct Completion(mpsc::Sender<bool>);
+pub(super) struct Completion(pub(super) mpsc::Sender<bool>);
 
 impl SeekCallback for Completion {
     fn on_complete(&self, finished: bool) {
@@ -27,7 +27,7 @@ impl SeekCallback for Completion {
     }
 }
 
-struct Events(mpsc::Sender<FfiPlayerEvent>);
+pub(super) struct Events(pub(super) mpsc::Sender<FfiPlayerEvent>);
 
 impl PlayerObserver for Events {
     fn on_event(&self, event: FfiPlayerEvent) {
@@ -46,7 +46,7 @@ async fn live_insert_starts_without_explicit_selection(
     #[case] ready_first: bool,
 ) {
     assert_eq!(DecoderBackend::default(), DecoderBackend::Apple);
-    let radio = LiveRadio::new(false, ContainerFormat::MpegTs).await;
+    let radio = LiveRadio::with_codec(false, AudioCodec::AacLc, ContainerFormat::MpegTs).await;
     radio.advance(12);
     spawn_sync(move || {
         set_host_output(FfiRealtimeOutput::Null).expect("select autonomous realtime output");

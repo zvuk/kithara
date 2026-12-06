@@ -4436,10 +4436,21 @@ async fn live_catalogue_retains_a_bounded_window(
             Some(if lagging { 0 } else { global }),
         );
         if lagging {
-            assert_matches!(result, Err(crate::HlsError::SegmentNotFound(_)));
+            result.expect("a held reader backpressures live publication");
             assert!(Arc::ptr_eq(&before, &variant.segments()));
             assert_eq!(variant.segments().len(), count);
             assert_eq!(variant.segments().first_segment(), 0);
+            variant
+                .refresh_playlist(
+                    &media,
+                    &live_master().variants[0],
+                    &vec![None; count],
+                    &ctx,
+                    Some(2),
+                )
+                .expect("publication continues when the reader advances");
+            assert_eq!(variant.segment_end() as usize, count + index);
+            assert!(variant.segments().len() <= count + 1);
             return;
         }
         result.expect("reader is within the window");

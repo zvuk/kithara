@@ -1,4 +1,5 @@
 use std::{
+    ops::ControlFlow,
     sync::atomic::{AtomicBool, AtomicU64, Ordering, fence},
     task::Poll,
 };
@@ -341,7 +342,7 @@ impl Layout {
         limit: usize,
         forward_alias: Option<&AtomicSeekAlias>,
         init_size: impl FnOnce() -> u64,
-    ) -> crate::HlsResult<std::ops::Range<u32>> {
+    ) -> crate::HlsResult<Option<std::ops::Range<u32>>> {
         self.try_mutate_frame(init_size, |frame, init_size| {
             let reader_offset = reader.saturating_sub(frame.first_segment) as usize;
             let remove = reader_offset
@@ -350,9 +351,7 @@ impl Layout {
             let retained = frame.segments.len() - remove;
             let predecessor = usize::from(retained > 0 && reader_offset > remove);
             if !entries.is_empty() && retained - predecessor + entries.len() > limit {
-                return Err(crate::HlsError::SegmentNotFound(
-                    "live reader exceeded its retained window".into(),
-                ));
+                return Ok(ControlFlow::Break(None));
             }
             let added = u32::try_from(entries.len())
                 .map_err(|_| crate::HlsError::PlaylistParse("too many live segments".into()))?;
@@ -398,7 +397,7 @@ impl Layout {
             frame.served_until = end;
             frame.tail = PlaylistTail::from(playlist);
             frame.recompute(init_size);
-            Ok(first..end)
+            Ok(ControlFlow::Continue(Some(first..end)))
         })
     }
 
@@ -511,7 +510,7 @@ impl Layout {
         f: impl FnOnce(&mut Frame, u64) -> T,
     ) -> T {
         match self.try_mutate_frame(store, |frame, init| {
-            Ok::<_, std::convert::Infallible>(f(frame, init))
+            Ok::<_, std::convert::Infallible>(ControlFlow::Continue(f(frame, init)))
         }) {
             Ok(value) => value,
             Err(never) => match never {},
@@ -521,14 +520,18 @@ impl Layout {
     fn try_mutate_frame<T, E>(
         &self,
         store: impl FnOnce() -> u64,
-        f: impl FnOnce(&mut Frame, u64) -> Result<T, E>,
+        f: impl FnOnce(&mut Frame, u64) -> Result<ControlFlow<T, T>, E>,
     ) -> Result<T, E> {
         let mut retired = self.write_lock.lock();
         self.begin_publication();
         let init_size = store();
         let mut frame = (**self.frame.load()).clone();
         let result = match f(&mut frame, init_size) {
-            Ok(value) => value,
+            Ok(ControlFlow::Continue(value)) => value,
+            Ok(ControlFlow::Break(value)) => {
+                self.finish_publication();
+                return Ok(value);
+            }
             Err(error) => {
                 self.finish_publication();
                 return Err(error);

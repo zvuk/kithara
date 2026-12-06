@@ -139,7 +139,7 @@ where
                     ctx,
                     coord.resident_reader_floor(index, reader),
                 )?;
-                if !playlist.has_end_list {
+                if variant.is_open_live() {
                     let interval = playlist.target_duration / 2;
                     delay = Some(delay.map_or(interval, |current: Duration| current.min(interval)));
                 }
@@ -283,6 +283,36 @@ pub(super) mod tests {
             pending: Some(pending),
             delay: Duration::from_secs(1),
         }
+    }
+
+    #[kithara::test(tokio)]
+    #[case::open(false)]
+    #[case::closed(true)]
+    async fn a_backpressured_refresh_keeps_the_live_source_until_admission(#[case] complete: bool) {
+        let ctx = test_ctx(4);
+        let (coord, keys, _) = live_coord(&ctx, &[60]);
+        let before = (coord.active().segment_end(), coord.active().total_bytes());
+        let media = live_manifest(1, 60, complete);
+        let mut refresh = ready_refresh(keys.clone(), vec![(0, Ok(media.clone()))]).await;
+        assert!(matches!(
+            refresh.poll(&mut Context::from_waker(&noop_waker()), &coord, &ctx, 0),
+            Poll::Ready(Ok(RefreshProgress::Updated))
+        ));
+        assert_eq!(
+            before,
+            (coord.active().segment_end(), coord.active().total_bytes())
+        );
+        assert!(coord.active().is_open_live());
+        coord.set_position(64);
+        let mut refresh = ready_refresh(keys, vec![(0, Ok(media))]).await;
+        let result = refresh.poll(&mut Context::from_waker(&noop_waker()), &coord, &ctx, 2);
+        if complete {
+            assert!(matches!(result, Poll::Ready(Ok(RefreshProgress::Complete))));
+        } else {
+            assert!(matches!(result, Poll::Ready(Ok(RefreshProgress::Updated))));
+        }
+        assert_eq!(coord.active().segment_end(), 61);
+        assert_eq!(coord.active().is_open_live(), !complete);
     }
 
     #[kithara::test(tokio)]

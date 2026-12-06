@@ -242,6 +242,30 @@ fn test_file_source_read_at() {
 }
 
 #[kithara::test]
+fn a_progressive_file_read_stops_before_an_unwritten_gap() {
+    let (reader, writer) = create_active_resource(b"abc");
+    writer.write_at(8, b"tail").expect("sparse later range");
+    let mut source = make_source(reader, make_coord(), EventBus::new(16));
+    let mut buf = [0xaa; 12];
+
+    assert_eq!(
+        Source::read_at(&mut source, 0, &mut buf).expect("available prefix"),
+        nz_bytes(3)
+    );
+    assert_eq!(&buf[..3], b"abc");
+    assert_eq!(&buf[3..], &[0xaa; 9]);
+    assert_eq!(
+        Source::read_at(&mut source, 3, &mut buf).expect("unwritten gap"),
+        ReadOutcome::Pending(PendingReason::NotReady(NotReadyCause::SourcePending))
+    );
+    assert_eq!(
+        Source::read_at(&mut source, 8, &mut buf).expect("later range"),
+        nz_bytes(4)
+    );
+    assert_eq!(&buf[..4], b"tail");
+}
+
+#[kithara::test]
 fn file_source_read_at_active_gap_reports_pending() {
     let (res, _writer) = create_active_resource(b"hello");
     let coord = make_coord();

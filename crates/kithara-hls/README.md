@@ -65,8 +65,10 @@ Open media playlists have unknown duration and byte length. Playback waits at
 window boundaries until refreshed segments arrive; only `EXT-X-ENDLIST` closes
 the timeline. Live metadata retention uses `ephemeral_cache_max_media_window`,
 with room for at least one advertised window plus one predecessor for decoder
-preroll. A reader that falls behind that
-bound fails instead of jumping to a new live position. A new source refreshes masters whose cached media playlists
+preroll. A held reader backpressures catalogue publication at that bound; the
+reader's byte coordinates remain valid and refresh continues when it advances.
+Disjoint newer windows are ordered by program date/time or media sequence and
+appended without manufacturing samples for the missed interval. A new source refreshes masters whose cached media playlists
 are incomplete or absent, so live session references are not reused. Masters
 backed by complete cached media playlists retain persistent VOD reuse.
 Live masters and media playlists stay in memory, including the final `EXT-X-ENDLIST` snapshot of a source opened as live. Once any rendition is live,

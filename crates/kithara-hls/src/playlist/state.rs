@@ -353,6 +353,7 @@ mod tests {
             url: test_url("https://cdn.example.com/audio/v0.m3u8"),
             segments: vec![
                 MediaSegment {
+                    program_date_time: None,
                     sequence: 0,
                     uri: "segment-0.m4s".to_string(),
                     duration: Duration::from_secs(4),
@@ -360,6 +361,7 @@ mod tests {
                     byte_range: None,
                 },
                 MediaSegment {
+                    program_date_time: None,
                     sequence: 1,
                     uri: "segment-1.m4s".to_string(),
                     duration: Duration::from_secs(4),
