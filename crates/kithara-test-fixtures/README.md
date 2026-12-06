@@ -128,6 +128,7 @@ use `#[future(awt)]` to receive those resources after preparation.
 - `signal::Wave` — the waveform vocabulary.
 - `signal::Pcm` — interleaved 16-bit PCM in memory.
 - `signal::wav` / `signal::header` — the RIFF writer.
+- `seeds::SEEDS` / `seeds::directory` — immutable encoded-media fuzz seeds with provenance, SHA-256, and decoder admission truth.
 
 ### Layout
 
@@ -137,6 +138,8 @@ use `#[future(awt)]` to receive those resources after preparation.
 - `kithara-fixture-media` — waveforms, PCM buffers, the RIFF writer, the fMP4
   mux and the store, shared by the generator and the library and re-exported
   here as `signal`, `fmp4` and `store`.
+- `seeds/encoded-media/` — committed valid, truncated, and mutated seeds for
+  WAV, ADTS, MP3, FLAC, and MP4.
 - `build/main.rs` - prepares portable inputs and calls the native generator when `native-fixtures` is on.
 - `src/store/` — the optional HTTP origin that ART uses as the one record
   source, over the shared store.
