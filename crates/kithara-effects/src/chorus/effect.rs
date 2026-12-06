@@ -177,12 +177,9 @@ impl Chorus {
         }
         let was_exhausted = self.tail_exhausted();
         let geometry = math::geometry(sample_rate, self.base_delay, self.depth)?;
-        let elapsed = (u128::from(self.tail_age) * u128::from(sample_rate.get()))
-            .div_ceil(u128::from(self.sample_rate.get()));
         self.sample_rate = sample_rate;
         self.phase_step = math::phase_increment(sample_rate, self.lfo_rate);
         self.geometry = geometry;
-        self.tail_age = u64::try_from(elapsed).unwrap_or(u64::MAX);
         apply_tail_bound(
             &mut self.line,
             self.geometry.tail_bound,

@@ -427,7 +427,7 @@ fn declared_tail_frames(rate: NonZeroU32, base_delay: BaseDelay, depth: Depth) -
 }
 
 #[kithara::test]
-fn chorus_retune_preserves_history_and_scales_active_tail() {
+fn chorus_retune_preserves_history_and_active_tail() {
     let (low, target, high) = (rate_of(44_100), rate_of(48_000), rate_of(96_000));
     let config = ChorusConfig::default();
 
@@ -454,11 +454,7 @@ fn chorus_retune_preserves_history_and_scales_active_tail() {
     advance_chorus(&mut chorus, 1, 1.0);
     advance_chorus(&mut chorus, age, 0.0);
     chorus.retune(target).unwrap();
-    let scaled = (u128::from(u64::try_from(age).unwrap()) * u128::from(target.get()))
-        .div_ceil(u128::from(low.get()))
-        .to_usize()
-        .unwrap();
-    advance_chorus(&mut chorus, default_tail(target) - scaled - 1, 0.0);
+    advance_chorus(&mut chorus, default_tail(target) - age - 1, 0.0);
     assert!(!chorus.tail_exhausted());
     advance_chorus(&mut chorus, 1, 0.0);
     assert!(chorus.tail_exhausted());
@@ -517,4 +513,32 @@ fn chorus_tail_exhaustion_matches_declared_frame_bound() {
     assert!(!extended.tail_exhausted());
     advance_chorus(&mut extended, 1, 0.0);
     assert!(extended.tail_exhausted());
+}
+
+#[kithara::test]
+fn chorus_retune_preserves_aged_impulse_without_premature_clearing() {
+    let (low, target, high) = (rate_of(44_100), rate_of(48_000), rate_of(96_000));
+    let config = ChorusConfig::builder()
+        .base_delay(BaseDelay::checked(0.012).unwrap())
+        .depth(Depth::MIN)
+        .build();
+    let mut chorus = Chorus::new(low, high, config, &pools()).unwrap();
+    let _ = process_stereo(&mut chorus, &[1.0], &[-0.5]);
+    advance_chorus(&mut chorus, 500, 0.0);
+    chorus.retune(target).unwrap();
+    let out = process_stereo(&mut chorus, &[0.0; 76], &[0.0; 76]);
+    let mut want = [vec![0.0_f32; 76], vec![0.0_f32; 76]];
+    (want[0][75], want[1][75]) = (1.0, -0.5);
+    assert_stereo_bits(&out, &want);
+    assert!(!chorus.tail_exhausted());
+    let last = process_stereo(&mut chorus, &[0.0], &[0.0]);
+    assert!(last[0][0].to_bits() == 0 && last[1][0].to_bits() == 0 && chorus.tail_exhausted());
+
+    let mut down = Chorus::new(target, high, config, &pools()).unwrap();
+    let _ = process_stereo(&mut down, &[1.0], &[-0.5]);
+    advance_chorus(&mut down, 550, 0.0);
+    assert!(!down.tail_exhausted());
+    down.retune(low).unwrap();
+    assert!(down.tail_exhausted());
+    assert_eq!(advance_chorus(&mut down, 64, 0.0), [0.0; 2]);
 }
