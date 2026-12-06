@@ -5,6 +5,7 @@ use kithara::{
     platform::sync::Arc,
     play::policy::{QueryIdentityLayout, QueryIdentityRule, domain_matches},
 };
+use url::Url;
 
 use super::schema::{Assets, Drm};
 use crate::pools::AppPools;
@@ -36,15 +37,8 @@ struct DrmIdentityLayout {
     drm: Drm,
 }
 
-impl AssetLayout for DrmIdentityLayout {
-    fn path(&self, resource: &AssetResource) -> String {
-        self.query.path(resource)
-    }
-
-    fn root(&self, source: &AssetSource) -> String {
-        let AssetSource::Remote { url, discriminator } = source else {
-            return self.query.root(source);
-        };
+impl DrmIdentityLayout {
+    fn identity(&self, url: &Url, discriminator: Option<&str>) -> Option<String> {
         let provider = url.host_str().and_then(|host| {
             self.drm.providers.iter().find(|provider| {
                 provider
@@ -52,31 +46,52 @@ impl AssetLayout for DrmIdentityLayout {
                     .iter()
                     .any(|domain| domain_matches(domain, host))
             })
-        });
-        let Some(provider) = provider else {
-            return self.query.root(source);
-        };
+        })?;
         // The layout hashes this discriminator; no cipher bytes become a path.
-        self.query.root(&AssetSource::Remote {
+        Some(self.query.root(&AssetSource::Remote {
             url: url.clone(),
             discriminator: Some(format!(
-                "drm:{}:{}:{discriminator:?}",
+                "drm:{}:{}:{:?}:{}:{discriminator:?}",
                 provider.cipher_key.len(),
                 provider.cipher_key,
+                provider.seed.alphabet,
+                provider.seed.length,
             )),
-        })
+        }))
+    }
+}
+
+impl AssetLayout for DrmIdentityLayout {
+    fn path(&self, resource: &AssetResource) -> String {
+        let path = self.query.path(resource);
+        // A key URL may be hosted outside the source domain.
+        if let AssetResource::Url(url) = resource
+            && let Some(identity) = self.identity(url, None)
+        {
+            return format!("~drm/{identity}/{path}");
+        }
+        path
+    }
+
+    fn root(&self, source: &AssetSource) -> String {
+        if let AssetSource::Remote { url, discriminator } = source
+            && let Some(identity) = self.identity(url, discriminator.as_deref())
+        {
+            return identity;
+        }
+        self.query.root(source)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use kithara::assets::{AssetResource, AssetSource, StorageBackend};
+    use kithara::assets::{AssetResource, AssetSource, ResourceKey, StorageBackend};
     use url::Url;
 
     use super::asset_layouts;
     use crate::{
         baked::BAKED_DOCUMENT,
-        document::schema::Document,
+        document::schema::{Document, SeedAlphabet, SeedSpec},
         pools::{self, AppPools, AppStore},
     };
 
@@ -88,6 +103,35 @@ mod tests {
             .expect("valid source URL"),
             discriminator: None,
         }
+    }
+
+    fn cached_key(
+        cipher: &str,
+        seed: SeedSpec,
+        source_host: &str,
+        key_host: &str,
+        discriminator: Option<&str>,
+    ) -> ResourceKey {
+        let mut document: Document = serde_yaml_ng::from_str(&format!(
+            "drm:\n  providers:\n    - name: test\n      domains: [example.com, '*.example.com']\n      cipher_key: {cipher}\n"
+        ))
+        .unwrap();
+        document.drm.providers[0].seed = seed;
+        let store = AppStore::builder(pools::build(&pools::PoolsSection::default()).unwrap())
+            .backend(StorageBackend::Memory)
+            .layouts(asset_layouts(&document.assets, &document.drm))
+            .build();
+        let scope = store
+            .scope::<kithara::hls::Hls<AppPools>>(&AssetSource::Remote {
+                url: Url::parse(&format!("https://{source_host}/master.m3u8")).unwrap(),
+                discriminator: discriminator.map(str::to_owned),
+            })
+            .unwrap();
+        scope
+            .key(&AssetResource::Url(
+                Url::parse(&format!("https://{key_host}/key")).unwrap(),
+            ))
+            .unwrap()
     }
 
     #[kithara::test(native)]
@@ -132,25 +176,7 @@ mod tests {
     #[kithara::test(native)]
     fn changing_the_cipher_cannot_reuse_a_processed_key() {
         let cached_key = |cipher: &str, host: &str, discriminator: Option<&str>| {
-            let document: Document = serde_yaml_ng::from_str(&format!(
-                "drm:\n  providers:\n    - name: test\n      domains: [example.com, '*.example.com']\n      cipher_key: {cipher}\n"
-            ))
-            .unwrap();
-            let store = AppStore::builder(pools::build(&pools::PoolsSection::default()).unwrap())
-                .backend(StorageBackend::Memory)
-                .layouts(asset_layouts(&document.assets, &document.drm))
-                .build();
-            let scope = store
-                .scope::<kithara::hls::Hls<AppPools>>(&AssetSource::Remote {
-                    url: Url::parse(&format!("https://{host}/master.m3u8")).unwrap(),
-                    discriminator: discriminator.map(str::to_owned),
-                })
-                .unwrap();
-            scope
-                .key(&AssetResource::Url(
-                    Url::parse("https://example.com/key").unwrap(),
-                ))
-                .unwrap()
+            cached_key(cipher, SeedSpec::default(), host, host, discriminator)
         };
 
         for host in ["example.com", "cdn.example.com"] {
@@ -167,5 +193,47 @@ mod tests {
             cached_key("old-cipher", "unrelated.test", None),
             cached_key("corrected-cipher", "unrelated.test", None)
         );
+    }
+
+    #[kithara::test(native)]
+    #[case::cross_domain_cipher(
+        "unrelated.test",
+        "example.com",
+        "corrected-cipher",
+        SeedSpec::default()
+    )]
+    #[case::cross_domain_length("unrelated.test", "example.com", "old-cipher", SeedSpec { length: 16, ..SeedSpec::default() })]
+    #[case::cross_domain_alphabet("unrelated.test", "example.com", "old-cipher", SeedSpec { alphabet: SeedAlphabet::Alphanumeric, ..SeedSpec::default() })]
+    #[case::source_cipher(
+        "example.com",
+        "unrelated.test",
+        "corrected-cipher",
+        SeedSpec::default()
+    )]
+    #[case::source_length("example.com", "unrelated.test", "old-cipher", SeedSpec { length: 16, ..SeedSpec::default() })]
+    #[case::source_alphabet("example.com", "unrelated.test", "old-cipher", SeedSpec { alphabet: SeedAlphabet::Alphanumeric, ..SeedSpec::default() })]
+    fn processing_changes_isolate_cross_domain_keys(
+        #[case] source_host: &str,
+        #[case] key_host: &str,
+        #[case] cipher: &str,
+        #[case] seed: SeedSpec,
+    ) {
+        let previous = cached_key(
+            "old-cipher",
+            SeedSpec::default(),
+            source_host,
+            key_host,
+            None,
+        );
+        let current = cached_key(cipher, seed.clone(), source_host, key_host, None);
+        assert_ne!(
+            previous, current,
+            "processing changes must isolate cached keys"
+        );
+        assert_eq!(
+            current,
+            cached_key(cipher, seed, source_host, key_host, None)
+        );
+        assert!(!format!("{current:?}").contains(cipher));
     }
 }

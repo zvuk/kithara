@@ -214,7 +214,6 @@ async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
         })
         .collect();
     assert!(!urls.is_empty(), "Startup exercises production HLS");
-    let queue = app_queue(&config).await;
     for url in urls {
         let headers = config.drm.resource_headers(&url);
         let body = net.get_bytes(url.clone(), headers).await;
@@ -224,6 +223,7 @@ async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
             "a shipped master must be HLS"
         );
         let source = url.to_string();
+        let queue = app_queue(&config).await;
         let track = Playable::new(source.clone());
         let control = queue.control();
         let app = config.clone();
@@ -232,7 +232,7 @@ async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
             .expect("startup load task");
         assert!(loaded.is_ok(), "a shipped track must load");
         audible(&queue, &source).await;
+        queue.close().await;
     }
     cancel.cancel();
-    queue.close().await;
 }

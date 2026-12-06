@@ -252,6 +252,18 @@ mod tests {
     use crate::{ci::process::Recording, config::KitharaExt};
 
     #[test]
+    fn release_lane_provisions_the_network_test_runner() {
+        let project = Ctx::load().unwrap();
+        let ext = KitharaExt::from_ctx(&project).unwrap();
+        assert!(
+            ext.ci.lanes["release-app"]
+                .tools
+                .iter()
+                .any(|tool| tool == "cargo-nextest")
+        );
+    }
+
+    #[test]
     fn release_slices_include_zvuk_native_credentials_and_system_logging() {
         let process = Process::recording(Path::new("/checkout"), Recording::default());
         build_slices(&process).unwrap();
