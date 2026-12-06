@@ -263,6 +263,10 @@ impl Run {
         let end = WallInstant::now() + duration;
         let mut checked = WallInstant::now();
         let mut position = self.player.current_time();
+        let phase_start = checked;
+        let phase_position = position;
+        let phase_windows = self.evidence.windows;
+        let phase_useful = self.evidence.useful;
         let mut fresh = 0;
         let mut audible = 0;
         let mut last_audible = WallInstant::now();
@@ -312,6 +316,20 @@ impl Run {
                 self.player.current_time(),
             );
             pace(Duration::from_millis(20));
+        }
+        assert!(
+            self.player.current_time() > phase_position + phase_start.elapsed().as_secs_f64() * 0.8,
+            "{phase}: media clock did not advance through the phase"
+        );
+        assert!(
+            self.evidence.windows > phase_windows,
+            "{phase}: no fresh PCM windows"
+        );
+        if self.radio.is_some() {
+            assert!(
+                self.evidence.useful > phase_useful,
+                "{phase}: no requested channel PCM"
+            );
         }
         self.report(phase);
     }
