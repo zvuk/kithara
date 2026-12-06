@@ -169,7 +169,7 @@ async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
             tokio::task::{spawn_blocking, yield_now},
         },
         resampler::NoResamplerBackend,
-        signal::AudioSpec,
+        signal::{AudioSpec, ChannelLayout},
         stream::mock::NoopWorkerWake,
     };
     use kithara_integration_tests::bufpool_ext::TestPools;
@@ -231,7 +231,10 @@ async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
             ChunkOutcome::Eof { .. } => panic!("the declared source has an audible suffix"),
         }
     };
-    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("output rate"));
+    let spec = AudioSpec::new(
+        ChannelLayout::unspecified(2),
+        NonZeroU32::new(48_000).expect("output rate"),
+    );
     assert_eq!(first.spec(), spec);
     let expected = first_raw + spec.duration_for(leading).expect("declared output delay");
     let tolerance = Duration::from_secs_f64(

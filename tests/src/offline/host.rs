@@ -1,7 +1,4 @@
-use std::{
-    num::{NonZeroU32, NonZeroU64},
-    ops::Deref,
-};
+use std::{num::NonZeroU32, ops::Deref};
 
 #[cfg(not(target_arch = "wasm32"))]
 use kithara::play::{SessionError, TransportRevision};
@@ -32,7 +29,6 @@ use kithara_render::{
     bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot},
     rt::DeckMixerConfig,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use ringbuf::{
     HeapCons, HeapRb,
     traits::{Consumer, Observer, Split},
@@ -97,6 +93,9 @@ where
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::num::NonZeroU64;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::usdt_trace;

@@ -199,7 +199,8 @@ impl ControlCapture {
             return Err("control native reference has no complete PCM frames".to_owned());
         }
         self.source_law_on(
-            AudioSpec::stereo(
+            AudioSpec::new(
+                ChannelLayout::unspecified(CHANNELS),
                 NonZeroU32::new(reference.sample_rate).expect("native reference rate"),
             ),
             Duration::ZERO,

@@ -125,6 +125,7 @@ fn lane_quantum(
         .copied()
         .collect();
     let mut chunk = make_chunk(pools, frames, spec.channels(), &window);
+    chunk.meta.spec = spec;
     chunk.meta.frame_offset = *source;
     *source += u64::try_from(frames).expect("source frames fit u64");
     chunk

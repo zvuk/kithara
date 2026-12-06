@@ -1,5 +1,4 @@
-#[cfg(feature = "stretch-identity")]
-use kithara_warp::{Pitch, WarpControls, WarpControlsChange};
+use kithara_warp::{Pitch, WarpControlsChange};
 
 use super::*;
 
@@ -652,6 +651,8 @@ fn an_engine_and_a_speed_batch_on_one_frame_engage_the_new_engine() {
 #[cfg(feature = "stretch-identity")]
 #[kithara::test]
 fn identity_source_preserves_buffers_despite_initial_and_live_controls(quarter: Vec<f32>) {
+    use kithara_warp::WarpControls;
+
     let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
     let pools = pools();
     let chunks = [
