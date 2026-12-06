@@ -1,22 +1,24 @@
-use std::{fs::OpenOptions, sync::Mutex};
+#[cfg(not(all(target_os = "macos", feature = "system-log")))]
+use std::{fs::OpenOptions, path::Path, sync::Mutex};
 
-use tracing::metadata::LevelFilter;
-use tracing_subscriber::EnvFilter;
+use tracing::{Dispatch, metadata::LevelFilter};
+#[cfg(all(target_os = "macos", feature = "system-log"))]
+use tracing_oslog::OsLogger;
+#[cfg(all(target_os = "macos", feature = "system-log"))]
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::{EnvFilter, util::SubscriberInitExt};
 
-/// Default log file name for the kithara binary. Matches the legacy
-/// convention used in production / iOS demo logs; override at runtime
-/// via `KITHARA_LOG_FILE=<path>`.
+/// Default file destination; `KITHARA_LOG_FILE` overrides it in file builds.
 pub const DEFAULT_LOG_FILE: &str = "app.log";
 
 /// Initialize tracing subscriber for the application.
 ///
 /// Filter precedence: `RUST_LOG` env if set, otherwise the `directives`
-/// passed in. Output goes to `KITHARA_LOG_FILE` (or [`DEFAULT_LOG_FILE`]
-/// by default — `app.log` next to the binary's working directory).
+/// passed in. macOS `system-log` builds use Unified Logging; other builds use
+/// `KITHARA_LOG_FILE` or [`DEFAULT_LOG_FILE`] in the working directory.
 ///
 /// # Errors
-/// Returns an error if a tracing directive cannot be parsed or the log
-/// file cannot be opened.
+/// Returns an error if a directive is invalid or a subscriber is already installed.
 pub fn init_tracing(directives: &[&str]) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let filter = if let Ok(env_filter) = EnvFilter::try_from_default_env() {
         env_filter
@@ -32,20 +34,81 @@ pub fn init_tracing(directives: &[&str]) -> Result<(), Box<dyn std::error::Error
         filter
     };
 
+    subscriber(filter).try_init()?;
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        system_log = cfg!(all(target_os = "macos", feature = "system-log")),
+        "application logging initialized"
+    );
+    Ok(())
+}
+
+fn subscriber(filter: EnvFilter) -> Dispatch {
+    #[cfg(all(target_os = "macos", feature = "system-log"))]
+    {
+        Dispatch::new(
+            tracing_subscriber::registry()
+                .with(filter)
+                .with(OsLogger::new("com.kithara.app", "runtime")),
+        )
+    }
+    #[cfg(not(all(target_os = "macos", feature = "system-log")))]
+    {
+        let path = std::env::var_os("KITHARA_LOG_FILE").unwrap_or_else(|| DEFAULT_LOG_FILE.into());
+        file_subscriber(filter, Path::new(&path))
+    }
+}
+
+#[cfg(not(all(target_os = "macos", feature = "system-log")))]
+fn file_subscriber(filter: EnvFilter, path: &Path) -> Dispatch {
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_line_number(false)
         .with_file(false);
 
-    let path = std::env::var_os("KITHARA_LOG_FILE").unwrap_or_else(|| DEFAULT_LOG_FILE.into());
-    if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
-        builder
-            .with_writer(Mutex::new(file))
-            .with_ansi(false)
-            .init();
+    if let Ok(file) = OpenOptions::new().create(true).append(true).open(path) {
+        Dispatch::new(
+            builder
+                .with_writer(Mutex::new(file))
+                .with_ansi(false)
+                .finish(),
+        )
     } else {
-        builder.init();
+        Dispatch::new(builder.finish())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[cfg(not(all(target_os = "macos", feature = "system-log")))]
+    #[kithara::test(native, platform = [default, apple])]
+    fn file_logging_retains_fields_and_filtering() {
+        let dir = kithara_test_utils::TestTempDir::new();
+        let path = dir.path().join("app.log");
+        let dispatch = file_subscriber(EnvFilter::new("info"), &path);
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::debug!("filtered logging probe");
+            tracing::info!(status = 503_u16, "file logging probe");
+        });
+        drop(dispatch);
+        let text = std::fs::read_to_string(path).expect("the file destination is readable");
+        assert!(text.contains("file logging probe") && text.contains("status=503"));
+        assert!(!text.contains("filtered logging probe"));
     }
 
-    Ok(())
+    #[cfg(all(target_os = "macos", feature = "system-log"))]
+    #[kithara::test(native, platform = apple)]
+    fn packaged_logging_uses_unified_logging() {
+        let dispatch = subscriber(EnvFilter::new("info"));
+        assert!(dispatch.downcast_ref::<OsLogger>().is_some());
+        tracing::dispatcher::with_default(&dispatch, || {
+            let span = tracing::info_span!("packaged_logging_probe");
+            let _entered = span.enter();
+            tracing::info!(status = 503_u16, "kithara unified logging owner probe");
+        });
+    }
 }

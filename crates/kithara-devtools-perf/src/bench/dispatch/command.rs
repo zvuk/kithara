@@ -116,6 +116,12 @@ fn resolve(ctx: &Ctx, repository: &str, source: &str) -> Result<String> {
 }
 
 pub(in crate::bench) fn run(args: &DispatchArgs, ctx: &Ctx) -> Result<()> {
+    ensure!(
+        args.request.mode != super::super::result::BenchMode::NativeDecode
+            && args.request.native_preflight.is_none()
+            && args.request.native_declaration.is_none(),
+        "native-decode dispatch is unsupported"
+    );
     let input = args
         .preflight
         .as_ref()

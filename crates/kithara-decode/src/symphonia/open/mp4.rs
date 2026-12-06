@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use kithara_platform::sync::Arc;
+use kithara_platform::{sync::Arc, thread};
 use kithara_stream::PendingReason;
 use kithara_test_fixtures::{SignalAsset, assets::by_name};
 use kithara_test_utils::kithara;
@@ -16,6 +16,8 @@ use crate::{
 
 struct Source {
     reads: Arc<AtomicUsize>,
+    caller_reads: Arc<AtomicUsize>,
+    caller_thread: u64,
     remaining: Arc<AtomicUsize>,
     cursor: Cursor<Vec<u8>>,
 }
@@ -23,6 +25,9 @@ struct Source {
 impl Read for Source {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         self.reads.fetch_add(1, Ordering::Relaxed);
+        if thread::current_thread_id() == self.caller_thread {
+            self.caller_reads.fetch_add(1, Ordering::Relaxed);
+        }
         let remaining = self.remaining.load(Ordering::Relaxed);
         if remaining == 0 {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -54,11 +59,16 @@ impl MediaSource for Source {
     }
 }
 
-fn reader(remaining: Arc<AtomicUsize>, reads: Arc<AtomicUsize>) -> SymphoniaDemuxer {
+fn reader(
+    remaining: Arc<AtomicUsize>,
+    reads: Arc<AtomicUsize>,
+    caller_reads: Arc<AtomicUsize>,
+) -> SymphoniaDemuxer {
     reader_for(
         SignalAsset::M4A_SINE440_60S,
         remaining,
         reads,
+        caller_reads,
         kithara_stream::ReaderControl::new(None),
     )
 }
@@ -67,12 +77,15 @@ fn reader_for(
     signal: SignalAsset,
     remaining: Arc<AtomicUsize>,
     reads: Arc<AtomicUsize>,
+    caller_reads: Arc<AtomicUsize>,
     control: kithara_stream::ReaderControl,
 ) -> SymphoniaDemuxer {
     let asset = by_name(signal.name()).expect("signal fixture");
     let source = Source {
         remaining,
         reads,
+        caller_reads,
+        caller_thread: thread::current_thread_id(),
         cursor: Cursor::new(asset.bytes().to_vec()),
     };
     SymphoniaDemuxer::open_file(
@@ -92,22 +105,29 @@ fn reader_for(
 #[kithara::test]
 fn mp4_prepared_frame_consumption_does_not_read_the_source() {
     let reads = Arc::new(AtomicUsize::new(0));
-    let mut demuxer = reader(Arc::new(AtomicUsize::new(usize::MAX)), Arc::clone(&reads));
+    let caller_reads = Arc::new(AtomicUsize::new(0));
+    let mut demuxer = reader(
+        Arc::new(AtomicUsize::new(usize::MAX)),
+        Arc::clone(&reads),
+        Arc::clone(&caller_reads),
+    );
     let before = reads.load(Ordering::Relaxed);
+    let caller_before = caller_reads.load(Ordering::Relaxed);
     for _ in 0..128 {
         demuxer.prepare_frame().expect("prepare packet");
-        let prepared_reads = reads.load(Ordering::Relaxed);
+        let prepared_caller_reads = caller_reads.load(Ordering::Relaxed);
         assert!(matches!(
             demuxer.next_frame_prepared().expect("prepared packet"),
             DemuxOutcome::Frame(_)
         ));
-        assert_eq!(reads.load(Ordering::Relaxed), prepared_reads);
+        assert_eq!(caller_reads.load(Ordering::Relaxed), prepared_caller_reads);
         assert!(matches!(
             demuxer.next_frame_prepared().expect("preparation required"),
             DemuxOutcome::Pending(PendingReason::Retry)
         ));
-        assert_eq!(reads.load(Ordering::Relaxed), prepared_reads);
+        assert_eq!(caller_reads.load(Ordering::Relaxed), prepared_caller_reads);
     }
+    assert_eq!(caller_reads.load(Ordering::Relaxed), caller_before);
     assert!(
         reads.load(Ordering::Relaxed) > before,
         "preparation must exercise source reads"
@@ -125,11 +145,13 @@ fn packet_retry_preserves_bytes_and_timestamps_after_partial_read(#[case] signal
         signal,
         Arc::clone(&remaining),
         Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
         control.clone(),
     );
     let mut expected = reader_for(
         signal,
         Arc::new(AtomicUsize::new(usize::MAX)),
+        Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
         kithara_stream::ReaderControl::new(None),
     );
@@ -146,7 +168,7 @@ fn packet_retry_preserves_bytes_and_timestamps_after_partial_read(#[case] signal
                 PendingReason::Retry
                 | PendingReason::NotReady(kithara_stream::NotReadyCause::OperationPending),
             ) => {
-                kithara_platform::thread::yield_runnable();
+                thread::yield_runnable();
                 continue;
             }
             DemuxOutcome::Pending(_) => {

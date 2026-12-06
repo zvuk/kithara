@@ -31,6 +31,7 @@ use kithara_warp::BeatGridState;
 
 #[cfg(feature = "offline")]
 use super::super::protocol::HostDispatcher;
+#[cfg(feature = "backend-cpal")]
 use super::config::cpal_config;
 #[cfg(feature = "offline")]
 use super::{
@@ -221,6 +222,42 @@ fn render(client: &SessionClient<Command>, position: u64) -> Vec<f32> {
     receive(&receiver, "rendered block").expect("rendered block")
 }
 
+#[cfg(all(feature = "offline", not(feature = "backend-cpal")))]
+#[kithara::test(native)]
+fn device_output_without_cpal_is_refused_without_activating_output() {
+    let rate = NonZeroU32::new(48_000).expect("test sample rate");
+    let pools = pools();
+    let (root, view) = empty_root(rate);
+    let config = crate::HostConfig::builder(pools.clone()).build();
+    let client = super::spawn::<TestPools, RigOwner>(
+        root,
+        view.clone(),
+        crate::host::RealtimeStreamConfig {
+            output: crate::RealtimeOutput::Device,
+            output_block_frames: None,
+        },
+        config.channel_config(),
+        SessionOutput::new(LimiterConfig::default(), pools),
+        Live::new(HostSettings::builder().sample_rate(rate).build()).expect("settings"),
+        RigOwner,
+    );
+    let (id, deck, _seen) = probe();
+    let result = dispatch(&*client, Command::Host(HostCommand::Register { id, deck }))
+        .map_err(PlayError::from);
+    let output = view.output.get();
+    let empty = view.is_empty();
+    client.shutdown();
+    assert!(matches!(
+        result,
+        Err(PlayError::Session(
+            crate::session::SessionError::StreamStart(_)
+        ))
+    ));
+    assert!(empty);
+    assert!(output.stream_shape.is_none());
+    assert!(output.sample_rate.measured.is_none());
+}
+
 /// Commands posted before the deck was held woke no one, so the session
 /// thread runs them as soon as it holds the deck.
 #[kithara::test]
@@ -345,6 +382,7 @@ fn a_woken_deck_drains_on_the_session_thread() {
     shut_down(&client, worker);
 }
 
+#[cfg(feature = "backend-cpal")]
 #[kithara::test]
 fn output_block_override_preserves_the_backend_default_or_sets_128() {
     let inherited = cpal_config(44_100, None);

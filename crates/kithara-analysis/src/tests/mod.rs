@@ -1,3 +1,5 @@
+#[cfg(feature = "analysis-energy")]
+mod energy;
 pub(crate) mod fixtures;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod hold;

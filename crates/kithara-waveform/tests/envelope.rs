@@ -9,6 +9,7 @@ use kithara_test_fixtures::analysis_fixtures::{
 use kithara_test_utils::{bufpool::pools, kithara};
 use kithara_waveform::{AnalysisParams, Bucket, Waveform, WaveformAnalyzer, WaveformResume};
 use num_traits::ToPrimitive;
+use rangemap::RangeSet;
 
 const RATE: u32 = 44_100;
 
@@ -160,7 +161,14 @@ fn range_order_resume_and_partial_columns_are_stable(waveform_peak_tones: [Vec<f
     reader.finish().expect("record consumed");
     let mut restored =
         WaveformAnalyzer::new(RATE, AnalysisParams::default(), &pools).expect("setup");
-    restored.restore(&pools, resume).expect("restore");
+    restored
+        .restore(
+            &pools,
+            resume,
+            &RangeSet::from_iter(std::iter::once(0..22_050)),
+            Some(44_100),
+        )
+        .expect("restore");
     restored
         .push(&pools, &pcm[22_050..], 1, 22_050)
         .expect("tail");

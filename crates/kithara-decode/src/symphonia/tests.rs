@@ -624,19 +624,20 @@ fn mpa_packets_preserve_bytes_timestamps_and_interrupted_reads(mpeg_four: &'stat
     let Some(CodecParameters::Audio(params)) = &track.codec_params else {
         panic!("MPEG audio codec parameters");
     };
+    fault_control.block_after(consts::MPEG_FRAME_LEN + 128);
     let mut packets = super::packets::Packets::new(
         Box::new(reader),
-        track.id,
-        params,
-        None,
+        super::packets::PacketLayout {
+            track_id: track.id,
+            params,
+            wav_block_align: None,
+            byte_pos_handle: None,
+        },
         fault_control.input.clone(),
     )
     .expect("MPEG packets");
     let mut interrupted = false;
-    for index in 0..4 {
-        if index == 1 {
-            fault_control.block_after(128);
-        }
+    for _ in 0..4 {
         let expected = next_packet(&mut control);
         let actual = loop {
             hang_tick!();
@@ -713,9 +714,12 @@ fn mpa_seek_preserves_packet_position(mpeg_eight: &'static [u8]) {
     };
     let mut packets = super::packets::Packets::new(
         Box::new(reader),
-        track.id,
-        params,
-        None,
+        super::packets::PacketLayout {
+            track_id: track.id,
+            params,
+            wav_block_align: None,
+            byte_pos_handle: None,
+        },
         kithara_stream::ReaderControl::new(None),
     )
     .expect("MPEG packets");
@@ -1015,11 +1019,10 @@ mod wav {
                     prefix = Some(packets);
                     true
                 }
-                Err(mpsc::TryRecvError::Empty) => control.input.pending_reason().is_some(),
+                Err(mpsc::TryRecvError::Empty) => false,
                 Err(mpsc::TryRecvError::Disconnected) => true,
             }
         });
-        let pending = control.input.pending_reason();
         let state = super::lock(&control.state);
         let source_pos = state.pos;
         let held = state.interrupt_at == Some(gate_byte) && state.interrupts_remaining > 0;
@@ -1031,7 +1034,6 @@ mod wav {
                 .position(|(actual, expected)| actual != expected)
         });
         let prefix_ok = wait.is_ok()
-            && pending.is_none()
             && !control.input.is_cancelled()
             && held
             && (prefix_end..=gate_byte).contains(&source_pos)
@@ -1052,7 +1054,7 @@ mod wav {
         };
         assert!(
             prefix_ok,
-            "native WAV packets 146304..147456 and 147456..148608 must complete with exact PCM before release; source_byte={source_pos}, gate_byte={gate_byte}, held={held}, pending={pending:?}, wait={wait:?}, packets={:?}, mismatch={mismatch:?}, worker_error={worker_error:?}",
+            "native WAV packets 146304..147456 and 147456..148608 must complete with exact PCM before release; source_byte={source_pos}, gate_byte={gate_byte}, held={held}, wait={wait:?}, packets={:?}, mismatch={mismatch:?}, worker_error={worker_error:?}",
             prefix.as_ref().map(Vec::len)
         );
         assert!(

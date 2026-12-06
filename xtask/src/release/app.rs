@@ -118,7 +118,7 @@ fn build_slices(process: &Process) -> Result<()> {
                 "--bin",
                 "kithara",
                 "--features",
-                "zvuk,keystore",
+                "zvuk,keystore,system-log",
                 "--target",
                 target,
             ])
@@ -240,7 +240,7 @@ mod tests {
     use crate::{ci::process::Recording, config::KitharaExt};
 
     #[test]
-    fn release_slices_include_zvuk_and_native_credentials() {
+    fn release_slices_include_zvuk_native_credentials_and_system_logging() {
         let process = Process::recording(Path::new("/checkout"), Recording::default());
         build_slices(&process).unwrap();
         let recording = process.recorded().unwrap();
@@ -249,7 +249,7 @@ mod tests {
             assert!(
                 step.args
                     .windows(2)
-                    .any(|args| args == ["--features", "zvuk,keystore"])
+                    .any(|args| args == ["--features", "zvuk,keystore,system-log"])
             );
             assert_eq!(
                 step.env.get("KITHARA_DRM_REQUIRE").map(String::as_str),

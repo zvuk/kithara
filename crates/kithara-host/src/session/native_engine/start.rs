@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, task::Waker};
+use std::task::Waker;
 
 use kithara_bufpool::HasPool;
 use kithara_command::{Live, mailbox};
@@ -7,7 +7,6 @@ use kithara_platform::{
     sync::{Arc, Mutex, mpsc},
     thread::spawn_named,
 };
-use tracing::debug;
 
 use super::{
     super::{
@@ -16,8 +15,6 @@ use super::{
         state::{HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream},
     },
     SessionClient,
-    config::cpal_config,
-    device::AcquiredOutput,
     engine::{SessionWake, engine_thread},
     stream::NativeStream,
 };
@@ -52,10 +49,15 @@ where
     });
     let inbox: Arc<dyn DeckInbox> = client.clone();
     spawn_named("host-deck-session", move || {
-        let start = move |ctx: &mut SessionGraph, rate: u32, decks: &mut [DeckNode], _previous| {
+        let start = move |ctx: &mut SessionGraph, rate: u32, _decks: &mut [DeckNode], _previous| {
             match stream.output {
+                #[cfg(feature = "backend-cpal")]
                 RealtimeOutput::Device => {
-                    start_stream_cpal(ctx, rate, stream.output_block_frames, decks)
+                    super::device::start_device(ctx, rate, stream.output_block_frames)
+                }
+                #[cfg(not(feature = "backend-cpal"))]
+                RealtimeOutput::Device => {
+                    Err("native device output requires the backend-cpal feature".to_owned())
                 }
                 RealtimeOutput::Null => {
                     NativeStream::start_paced(ctx, rate, stream.output_block_frames)
@@ -81,23 +83,4 @@ where
         engine_thread(&cmd_rx, mailbox, layer(HostCore::new(state, inbox)));
     });
     client
-}
-
-fn start_stream_cpal(
-    ctx: &mut SessionGraph,
-    sample_rate: u32,
-    output_block_frames: Option<NonZeroU32>,
-    _decks: &mut [DeckNode],
-) -> Result<NativeStream, String> {
-    debug!(sample_rate, "starting cpal stream");
-    let device = AcquiredOutput::new(&cpal_config(sample_rate, output_block_frames))?.open()?;
-    device.reserve_processor()?;
-    ctx.cycle_detected().map_err(|error| error.to_string())?;
-    if ctx.is_active() {
-        return Err(firewheel::error::ActivateError::AlreadyActive.to_string());
-    }
-    let processor = ctx
-        .activate(device.info)
-        .map_err(|error| error.to_string())?;
-    device.start(processor)
 }

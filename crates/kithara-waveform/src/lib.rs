@@ -15,7 +15,7 @@ mod params;
 mod resume;
 
 #[cfg(feature = "dsp")]
-pub use analyzer::WaveformAnalyzer;
+pub use analyzer::{BandPower, WaveformAnalyzer};
 pub use band::Band;
 pub use bucket::{Bucket, MAX_BUCKETS, WAVEFORM_BYTES_VERSION, Waveform, WaveformError};
 pub use error::AnalyzerError;

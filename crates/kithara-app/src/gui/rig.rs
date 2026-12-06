@@ -21,6 +21,7 @@ use kithara::{
     signal::AudioSpec,
     ui::render::{ControlAction, Published, ReadValue, Reads, Walk},
 };
+use kithara_app_library::Registration;
 use kithara_test_utils::{clock::real_clock_verdict, kithara as test_attrs};
 
 use super::{app::Kithara, message::Message, reads::ReadRoot, test_fixture, update::update};
@@ -103,6 +104,7 @@ impl Rig {
         host: AppHost,
         broadcast: Broadcaster,
         analysis: AnalysisHandle,
+        plugins: Vec<Registration>,
         mut model: impl FnMut(&HostOwned<AppQueue>, &CancelToken, GridPost) -> StateController,
     ) -> Self {
         let mut deck_tokens = Vec::new();
@@ -137,7 +139,7 @@ impl Rig {
             config,
             Arc::clone(&snapshots),
             sender,
-            Vec::new(),
+            plugins,
         );
 
         let engine = Engine::new(
@@ -267,6 +269,7 @@ impl Rig {
             host,
             Broadcaster::new(idle_broadcast(&config)),
             analysis,
+            Vec::new(),
         )
     }
 
@@ -276,6 +279,7 @@ impl Rig {
         host: AppHost,
         broadcast: Broadcaster,
         analysis: AnalysisHandle,
+        plugins: Vec<Registration>,
     ) -> Self {
         let decks = analysis.clone();
         Self::build(
@@ -284,6 +288,7 @@ impl Rig {
             host,
             broadcast,
             analysis,
+            plugins,
             move |queue, cancel, grids| {
                 StateController::new(
                     queue.control().clone(),
@@ -408,6 +413,7 @@ impl Rig {
             host,
             Broadcaster::new(idle_broadcast(&config)),
             AnalysisHandle::channel(watch::channel(Arc::default()).1).0,
+            Vec::new(),
             |queue, cancel, _grids| {
                 let state = Arc::new(kithara::platform::sync::Mutex::new(
                     crate::state::UiState::new(queue.control()),
@@ -423,6 +429,23 @@ impl Rig {
 
         rig.states = states;
         rig
+    }
+
+    pub(crate) fn configured(
+        runtime: Runtime,
+        config: &AppConfig,
+        plugins: Vec<Registration>,
+        host: AppHost,
+    ) -> Self {
+        let analysis = AnalysisHandle::channel(watch::channel(Arc::default()).1).0;
+        Self::with_host(
+            runtime,
+            config,
+            host,
+            Broadcaster::new(idle_broadcast(config)),
+            analysis,
+            plugins,
+        )
     }
 
     /// Drops a library row playing `source` on deck `deck` and applies the load.

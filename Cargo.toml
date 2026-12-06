@@ -629,6 +629,7 @@ tower-service = "0.3.3"
 tracing = "0.1.44"
 tracing-android = "0.2.0"
 tracing-log = "0.2"
+tracing-oslog = "0.3.0"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry"] }
 tracing-wasm = "0.2"
 triple_buffer = "9.0.0"

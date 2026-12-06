@@ -9,6 +9,7 @@ pub use kithara_integration_tests::bufpool_ext;
 #[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
 
+mod catalogue_network;
 mod prod_network;
 mod zvuk_prod_aac_to_flac_switch;
 mod zvuk_prod_drm_e2e;
