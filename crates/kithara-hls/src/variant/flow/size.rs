@@ -97,7 +97,13 @@ where
                     true
                 } else {
                     self.find_at_offset(byte)
-                        .is_some_and(|(segment, _, _)| self.exact_prefix_complete_now(segment))
+                        .is_some_and(|(segment, seg_start, _)| {
+                            if byte == seg_start {
+                                self.exact_prefix_before_complete_now(segment)
+                            } else {
+                                self.exact_prefix_complete_now(segment)
+                            }
+                        })
                 };
                 Some(ready)
             })
@@ -111,25 +117,24 @@ where
             .is_none_or(|init| init.size().is_exact())
     }
 
-    fn exact_prefix_complete_now(&self, segment: u32) -> bool {
-        if self
-            .resources
-            .init
-            .as_ref()
-            .is_some_and(|init| !init.size().is_exact())
-        {
+    fn exact_prefix_before_complete_now(&self, segment: u32) -> bool {
+        if !self.exact_init_complete() {
             return false;
         }
-        let Some(end) = usize::try_from(segment)
-            .ok()
-            .map(|idx| idx.min(self.segments().segment_end().saturating_sub(1) as usize))
-        else {
+        let catalogue = self.segments();
+        if catalogue.is_empty() {
+            return false;
+        }
+        let Ok(end) = usize::try_from(segment.min(catalogue.segment_end())) else {
             return false;
         };
-        let catalogue = self.segments();
         catalogue
-            .segment_range(catalogue.first_segment() as usize..end + 1)
+            .segment_range(catalogue.first_segment() as usize..end)
             .is_some_and(|prefix| prefix.iter().all(|segment| segment.size().is_exact()))
+    }
+
+    fn exact_prefix_complete_now(&self, segment: u32) -> bool {
+        self.exact_prefix_before_complete_now(segment.saturating_add(1))
     }
 
     pub(in crate::variant) fn exact_seek_metadata_phase(&self) -> Option<SourcePhase> {
@@ -159,6 +164,21 @@ where
             .unwrap_or(false)
     }
 
+    fn request_exact_prefix_before(&self, segment: u32) {
+        if !self.exact_init_complete() {
+            self.request_exact_size(SizeDemand::Init);
+        }
+        let catalogue = self.segments();
+        let end = segment.min(catalogue.segment_end());
+        for idx in (catalogue.first_segment()..end).filter(|idx| {
+            catalogue
+                .segment(*idx as usize)
+                .is_some_and(|segment| !segment.size().is_exact())
+        }) {
+            self.request_exact_size(SizeDemand::Segment(idx));
+        }
+    }
+
     fn request_exact_prefix_for_byte(&self, byte: u64) {
         if self.init_descriptor_at(byte).is_some() {
             if !self.exact_init_complete() {
@@ -166,8 +186,12 @@ where
             }
             return;
         }
-        if let Some((segment, _, _)) = self.find_at_offset(byte) {
-            self.request_exact_prefix_through(segment);
+        if let Some((segment, seg_start, _)) = self.find_at_offset(byte) {
+            if byte == seg_start {
+                self.request_exact_prefix_before(segment);
+            } else {
+                self.request_exact_prefix_through(segment);
+            }
             return;
         }
         let last = self.segment_end().saturating_sub(1);
@@ -177,22 +201,7 @@ where
     }
 
     fn request_exact_prefix_through(&self, segment: u32) {
-        if self
-            .resources
-            .init
-            .as_ref()
-            .is_some_and(|init| !init.size().is_exact())
-        {
-            self.request_exact_size(SizeDemand::Init);
-        }
-        let last = segment.min(self.segment_end().saturating_sub(1));
-        for idx in (self.segments().first_segment()..=last).filter(|idx| {
-            self.segments()
-                .segment(*idx as usize)
-                .is_some_and(|segment| !segment.size().is_exact())
-        }) {
-            self.request_exact_size(SizeDemand::Segment(idx));
-        }
+        self.request_exact_prefix_before(segment.saturating_add(1));
     }
 
     fn request_exact_size(&self, demand: SizeDemand) {

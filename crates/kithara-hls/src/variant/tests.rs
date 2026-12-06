@@ -2169,6 +2169,123 @@ async fn exact_byte_seek_inside_init_does_not_wait_for_media_sizes(#[case] init_
     );
 }
 
+fn wav_placeholder_variant(ctx: &PlanCtx) -> Arc<HlsVariant> {
+    VariantParts {
+        init: None,
+        segments: (0..3)
+            .map(|index| make_placeholder_seg(index, 256, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::Pcm),
+        container: Some(ContainerFormat::Wav),
+    }
+    .into_variant(0, ctx, PlaylistTail::Complete)
+}
+
+#[kithara::test(tokio)]
+async fn exact_byte_seek_to_first_segment_start_without_init_probes_nothing() {
+    let ctx = test_ctx(10);
+    let variant = wav_placeholder_variant(&ctx);
+
+    variant.register_session_seek(0, true);
+
+    assert_eq!(variant.exact_byte_metadata_phase(), None);
+    let session = active_session(&variant, &ctx, 0);
+    let probed: Vec<Url> = session
+        .dispatch(&ctx, 10)
+        .iter()
+        .map(|command| command.url().clone())
+        .collect();
+    assert!(
+        probed.is_empty(),
+        "segment 0 start needs no size probe: {probed:?}"
+    );
+    assert!(
+        variant
+            .segments()
+            .iter()
+            .all(|segment| !segment.size().is_exact())
+    );
+}
+
+#[kithara::test(tokio)]
+async fn exact_byte_seek_mid_segment_probes_containing_segment() {
+    let ctx = test_ctx(10);
+    let variant = wav_placeholder_variant(&ctx);
+
+    variant.register_session_seek(100, true);
+
+    assert_eq!(
+        variant.exact_byte_metadata_phase(),
+        Some(SourcePhase::WaitingDemand)
+    );
+    let session = active_session(&variant, &ctx, 100);
+    let probed: Vec<Url> = session
+        .dispatch(&ctx, 10)
+        .iter()
+        .map(|command| command.url().clone())
+        .collect();
+    assert_eq!(probed, vec![segment_url(0)]);
+
+    variant.apply_resolved_size(SizeDemand::Segment(0), 200);
+    assert_eq!(variant.exact_byte_metadata_phase(), None);
+}
+
+#[kithara::test(tokio)]
+async fn exact_byte_seek_to_segment_start_after_exact_prefix_probes_nothing() {
+    let ctx = test_ctx(10);
+    let variant = wav_placeholder_variant(&ctx);
+    variant.apply_resolved_size(SizeDemand::Segment(0), 200);
+
+    variant.register_session_seek(200, true);
+
+    assert_eq!(variant.exact_byte_metadata_phase(), None);
+    let session = active_session(&variant, &ctx, 200);
+    let probed: Vec<Url> = session
+        .dispatch(&ctx, 10)
+        .iter()
+        .map(|command| command.url().clone())
+        .collect();
+    assert!(
+        probed.is_empty(),
+        "segment 1 start needs no size probe: {probed:?}"
+    );
+    assert!(
+        variant
+            .segments()
+            .segment(1)
+            .is_some_and(|segment| !segment.size().is_exact())
+    );
+}
+
+#[kithara::test(tokio)]
+async fn exact_byte_seek_to_segment_start_with_unknown_prefix_probes_only_preceding_segments() {
+    let ctx = test_ctx(10);
+    let variant = wav_placeholder_variant(&ctx);
+
+    variant.register_session_seek(256, true);
+
+    assert_eq!(
+        variant.exact_byte_metadata_phase(),
+        Some(SourcePhase::WaitingDemand)
+    );
+    let session = active_session(&variant, &ctx, 256);
+    let probed: Vec<Url> = session
+        .dispatch(&ctx, 10)
+        .iter()
+        .map(|command| command.url().clone())
+        .collect();
+    assert_eq!(probed, vec![segment_url(0)]);
+
+    variant.apply_resolved_size(SizeDemand::Segment(0), 256);
+    assert_eq!(variant.exact_byte_metadata_phase(), None);
+    assert!(
+        variant
+            .segments()
+            .segment(1)
+            .is_some_and(|segment| !segment.size().is_exact())
+    );
+}
+
 fn exact_seek_session() -> (Arc<HlsVariant>, HlsSession, u64) {
     let ctx = test_ctx(3);
     let segments: Vec<Segment> = (0..3)
