@@ -603,12 +603,11 @@ mod tests {
             TimeControlStatus, TrackRef,
         },
         queue::{QueueEvent, QueueRepeatMode, TrackStatus},
-        signal::AudioSpec,
+        signal::{AudioSpec, ChannelLayout},
         stream::{AudioCodec, ContainerFormat},
     };
     use kithara_file::{FileEvent, TotalBytesSource};
     use kithara_hls::{DrmEvent, HlsEvent, KeyFailureStage, KeySource};
-    use kithara_signal::ChannelLayout;
 
     use super::{
         FfiError, FfiItemEvent, FfiPlayerEvent, ItemBusEvent, NotForwarded, QueueBusEvent,

@@ -17,10 +17,9 @@ use kithara::{
     },
     play::{CrossfadeSettings, PlayWorkerConfig, ResourcePrep, ResourceSrc},
     queue::{QueueConfig, QueueEvent, QueueSettings, TrackStatus},
-    signal::AudioSpec,
+    signal::{AudioSpec, ChannelLayout},
 };
 use kithara_config::Configure;
-use kithara_signal::ChannelLayout;
 use thiserror::Error;
 use tracing::info;
 
