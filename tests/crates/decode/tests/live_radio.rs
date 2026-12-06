@@ -59,7 +59,7 @@ async fn radio_keeps_producing_pcm_after_the_first_live_window(
     assert_eq!(resource.duration(), None);
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(native)]
 #[case::adts_sw(platform = not(android), kithara_test_fixtures::assets::radio_adts_lc(), AudioCodec::AacLc, ContainerFormat::Adts, DecoderBackend::Symphonia)]
 #[case::ts_lc_sw(platform = not(android), kithara_test_fixtures::assets::radio_mpegts_lc(), AudioCodec::AacLc, ContainerFormat::MpegTs, DecoderBackend::Symphonia)]
 #[case::ts_he_sw(platform = not(android), kithara_test_fixtures::assets::radio_mpegts_he(), AudioCodec::AacHe, ContainerFormat::MpegTs, DecoderBackend::Symphonia)]
@@ -70,7 +70,7 @@ async fn radio_keeps_producing_pcm_after_the_first_live_window(
 #[case::ts_hev2_apple(platform = apple, kithara_test_fixtures::assets::radio_mpegts_hev2(), AudioCodec::AacHeV2, ContainerFormat::MpegTs, DecoderBackend::Apple)]
 #[case::http_mp3_sw(platform = not(android), kithara_test_fixtures::assets::radio_mp3_stereo(), AudioCodec::Mp3, ContainerFormat::MpegAudio, DecoderBackend::Symphonia)]
 #[case::http_mp3_apple(platform = apple, kithara_test_fixtures::assets::radio_mp3_stereo(), AudioCodec::Mp3, ContainerFormat::MpegAudio, DecoderBackend::Apple)]
-async fn radio_profile_matches_prepared_pcm(
+fn radio_profile_matches_prepared_pcm(
     #[case] asset: kithara_test_fixtures::asset::Asset,
     #[case] codec: AudioCodec,
     #[case] container: ContainerFormat,
@@ -80,6 +80,7 @@ async fn radio_profile_matches_prepared_pcm(
 
     use ::kithara::{
         decode::{DecoderChunkOutcome, DecoderConfig, DecoderFactory},
+        platform::thread,
         stream::MediaInfo,
     };
     use kithara_test_fixtures::{reference, signal::rms};
@@ -105,7 +106,7 @@ async fn radio_profile_matches_prepared_pcm(
     loop {
         match decoder.next_chunk().expect("radio PCM") {
             DecoderChunkOutcome::Chunk(chunk) => pcm.extend_from_slice(&chunk.samples),
-            DecoderChunkOutcome::Pending(_) => time::sleep(Duration::from_millis(1)).await,
+            DecoderChunkOutcome::Pending(_) => thread::sleep(Duration::from_millis(1)),
             DecoderChunkOutcome::Eof => break,
         }
     }
