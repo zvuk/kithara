@@ -21,6 +21,7 @@ pub(crate) fn build_client(
     let base = Client::builder()
         .connector_layer(CountConnectionsLayer::new(metrics.clone()))
         .emulation(super::emulate::emulation(options.impersonate))
+        .redirect(::wreq::redirect::Policy::default())
         .cookie_store(true)
         .pool_max_idle_per_host(options.pool_max_idle_per_host)
         .pool_idle_timeout(Some(options.pool_idle_timeout))

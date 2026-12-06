@@ -21,6 +21,7 @@ extension IntegrationRegressionsIOS {
         )
 
         let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+        player.isMuted = true
         let target = KitharaPlayerItem(
             url: try await TestServerFixture.pacedHlsMasterURL().absoluteString
         )

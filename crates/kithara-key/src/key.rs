@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::document::RawKey;
@@ -34,6 +36,11 @@ pub struct MusicalKey {
     pub mode: Mode,
     pub tonic: PitchClass,
 }
+
+/// A label that is not an exact Camelot or Open Key code.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("invalid Camelot or Open Key notation")]
+pub struct KeyParseError;
 
 /// A key and its strength: the correlation of the summed pitch-class profile
 /// with that key's profile, at most 1.
@@ -80,20 +87,85 @@ impl TryFrom<u8> for PitchClass {
 }
 
 impl MusicalKey {
-    /// Open Key label (`1d`..`12d` for major, `1m`..`12m` for minor) on the wheel of fifths.
-    #[must_use]
-    pub const fn open_key(self) -> &'static str {
-        const MAJOR: [&str; 12] = [
-            "1d", "2d", "3d", "4d", "5d", "6d", "7d", "8d", "9d", "10d", "11d", "12d",
-        ];
-        const MINOR: [&str; 12] = [
-            "1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "10m", "11m", "12m",
-        ];
-        let labels = match self.mode {
-            Mode::Major => &MAJOR,
-            Mode::Minor => &MINOR,
+    /// Camelot, Open Key and display labels in semitone order, major then minor.
+    const NOTATIONS: [[&str; 3]; 24] = [
+        ["8B", "1d", "C major"],
+        ["3B", "8d", "C# major"],
+        ["10B", "3d", "D major"],
+        ["5B", "10d", "D# major"],
+        ["12B", "5d", "E major"],
+        ["7B", "12d", "F major"],
+        ["2B", "7d", "F# major"],
+        ["9B", "2d", "G major"],
+        ["4B", "9d", "G# major"],
+        ["11B", "4d", "A major"],
+        ["6B", "11d", "A# major"],
+        ["1B", "6d", "B major"],
+        ["5A", "10m", "C minor"],
+        ["12A", "5m", "C# minor"],
+        ["7A", "12m", "D minor"],
+        ["2A", "7m", "D# minor"],
+        ["9A", "2m", "E minor"],
+        ["4A", "9m", "F minor"],
+        ["11A", "4m", "F# minor"],
+        ["6A", "11m", "G minor"],
+        ["1A", "6m", "G# minor"],
+        ["8A", "1m", "A minor"],
+        ["3A", "8m", "A# minor"],
+        ["10A", "3m", "B minor"],
+    ];
+
+    delegate::delegate! {
+        to self {
+            /// Open Key label (`1d`..`12d` for major, `1m`..`12m` for minor) on the wheel of fifths.
+            #[must_use]
+            #[expr($[1])]
+            #[call(notation)]
+            pub const fn open_key(self) -> &'static str;
+            /// Camelot label (`1B`..`12B` for major, `1A`..`12A` for minor).
+            #[must_use]
+            #[expr($[0])]
+            #[call(notation)]
+            pub const fn camelot(self) -> &'static str;
+        }
+    }
+
+    /// Parse an exact, case-sensitive Camelot label.
+    ///
+    /// # Errors
+    /// Returns [`KeyParseError`] for anything outside `1A`..`12A` and `1B`..`12B`.
+    pub fn from_camelot(label: &str) -> Result<Self, KeyParseError> {
+        Self::parse(label, |labels| labels[0])
+    }
+
+    /// Parse an exact, case-sensitive Open Key label.
+    ///
+    /// # Errors
+    /// Returns [`KeyParseError`] for anything outside `1d`..`12d` and `1m`..`12m`.
+    pub fn from_open_key(label: &str) -> Result<Self, KeyParseError> {
+        Self::parse(label, |labels| labels[1])
+    }
+
+    const fn notation(self) -> &'static [&'static str; 3] {
+        let offset = match self.mode {
+            Mode::Major => 0,
+            Mode::Minor => 12,
         };
-        labels[self.open_key_index()]
+        &Self::NOTATIONS[offset + self.tonic.semitone() as usize]
+    }
+
+    fn parse(
+        label: &str,
+        select: impl Fn(&[&'static str; 3]) -> &'static str,
+    ) -> Result<Self, KeyParseError> {
+        Self::NOTATIONS
+            .iter()
+            .position(|labels| select(labels) == label)
+            .map(|index| Self {
+                mode: if index < 12 { Mode::Major } else { Mode::Minor },
+                tonic: PitchClass::ALL[index % 12],
+            })
+            .ok_or(KeyParseError)
     }
 
     /// Zero-based position of this key on the Open Key wheel, from C major or A minor.
@@ -121,6 +193,13 @@ impl MusicalKey {
     }
 }
 
+/// A pitch-class name with a sharp when needed, followed by `major` or `minor`.
+impl fmt::Display for MusicalKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.notation()[2])
+    }
+}
+
 impl KeyEstimate {
     /// `key` at `strength`, when the strength is finite and at most 1.
     #[must_use]
@@ -141,6 +220,8 @@ impl KeyEstimate {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -176,6 +257,87 @@ mod tests {
                 .into_iter()
                 .map(move |tonic| MusicalKey { mode, tonic })
         })
+    }
+
+    #[kithara::test]
+    fn camelot_names_the_complete_wheel_of_fifths() {
+        let wheel = [
+            (PitchClass::B, PitchClass::GSharp),
+            (PitchClass::FSharp, PitchClass::DSharp),
+            (PitchClass::CSharp, PitchClass::ASharp),
+            (PitchClass::GSharp, PitchClass::F),
+            (PitchClass::DSharp, PitchClass::C),
+            (PitchClass::ASharp, PitchClass::G),
+            (PitchClass::F, PitchClass::D),
+            (PitchClass::C, PitchClass::A),
+            (PitchClass::G, PitchClass::E),
+            (PitchClass::D, PitchClass::B),
+            (PitchClass::A, PitchClass::FSharp),
+            (PitchClass::E, PitchClass::CSharp),
+        ];
+        let mut labels = HashSet::new();
+        for (index, (major, minor)) in wheel.into_iter().enumerate() {
+            for (tonic, mode, suffix) in [(major, Mode::Major, 'B'), (minor, Mode::Minor, 'A')] {
+                let key = MusicalKey { mode, tonic };
+                let label = format!("{}{suffix}", index + 1);
+                assert_eq!(key.camelot(), label);
+                assert_eq!(MusicalKey::from_camelot(&label), Ok(key));
+                assert!(labels.insert(key.camelot()));
+            }
+        }
+        assert_eq!(labels.len(), 24);
+    }
+
+    #[kithara::test]
+    fn every_key_round_trips_through_both_notations_and_displays_its_name() {
+        const A_MINOR_NOTATIONS: (&str, &str) = {
+            let key = MusicalKey {
+                mode: Mode::Minor,
+                tonic: PitchClass::A,
+            };
+            (key.camelot(), key.open_key())
+        };
+        assert_eq!(A_MINOR_NOTATIONS, ("8A", "1m"));
+
+        let tonics = [
+            "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+        ];
+        for key in every_key() {
+            assert_eq!(MusicalKey::from_camelot(key.camelot()), Ok(key));
+            assert_eq!(MusicalKey::from_open_key(key.open_key()), Ok(key));
+            let mode = match key.mode {
+                Mode::Major => "major",
+                Mode::Minor => "minor",
+            };
+            assert_eq!(
+                key.to_string(),
+                format!("{} {mode}", tonics[key.tonic.semitone() as usize])
+            );
+        }
+    }
+
+    #[kithara::test]
+    fn malformed_notation_is_refused() {
+        for label in [
+            "0A",
+            "13B",
+            "8C",
+            "",
+            "8a",
+            "08A",
+            " 8A",
+            "8A ",
+            "8A\n",
+            "8\u{0410}",
+            "1d",
+        ] {
+            assert!(MusicalKey::from_camelot(label).is_err(), "{label:?}");
+        }
+        for label in [
+            "0d", "13m", "1a", "", "1D", "01d", " 1m", "1m ", "1m\n", "8A",
+        ] {
+            assert!(MusicalKey::from_open_key(label).is_err(), "{label:?}");
+        }
     }
 
     #[kithara::test]

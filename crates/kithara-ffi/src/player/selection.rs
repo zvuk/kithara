@@ -2,7 +2,7 @@ use crate::{item::AudioPlayerItem, player::AudioPlayer, types::FfiError};
 
 #[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), uniffi::export)]
 impl AudioPlayer {
-    /// Selects `item` with an immediate cut for `FfiTransition::None`, or the
+    /// Selects `item` with an immediate cut for `FfiTransition::Cut`, or the
     /// configured crossfade duration for `FfiTransition::Crossfade`.
     /// The current playing or paused state is preserved.
     ///

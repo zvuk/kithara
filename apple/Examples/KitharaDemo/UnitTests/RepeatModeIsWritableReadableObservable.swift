@@ -19,6 +19,7 @@ extension IntegrationRegressionsIOS {
         )
 
         let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+        player.isMuted = true
         let item = KitharaPlayerItem(
             url: try TestServerFixture.signal("signal_wav_silence_1s.wav").absoluteString,
             audioId: 420
@@ -70,6 +71,7 @@ extension IntegrationRegressionsIOS {
         try await waitForRepeatFact("second natural end and queue completion", timeout: .seconds(10)) {
             let playback = observation.snapshot()
             return playback.naturalEndCount >= 2 && playback.queueEndCount >= 2
+                && player.currentAudioItem == nil
         }
 
         let playback = observation.snapshot()
@@ -92,7 +94,9 @@ extension IntegrationRegressionsIOS {
         )
         #expect(!playback.sawDifferentItem)
         #expect(playback.queueEndCount == 2)
-        #expect(player.currentAudioItem?.audioId == item.audioId)
+        // The owner retires audible current; the occurrence stays available for client repeat.
+        #expect(player.currentAudioItem == nil)
+        #expect(player.items().contains { $0 === item })
     }
 
     private func waitForRepeatFact(

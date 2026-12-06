@@ -8,7 +8,7 @@ use kithara::{
         reverb::{Decay, Reverb, ReverbConfig},
     },
     platform::time::Duration,
-    play::{DeckFxChange, FxMix},
+    play::DeckFxChange,
     queue::QueueControl,
 };
 use kithara_command::When;
@@ -16,7 +16,10 @@ use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, as
 use kithara_test_fixtures::assets;
 use kithara_test_utils::bufpool::pools;
 
-use super::{deck_fx::FLOOR, mix_tap::load_source};
+use super::{
+    deck_fx::{FLOOR, wet_units},
+    mix_tap::load_source,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Effects {
@@ -106,11 +109,23 @@ fn settle_blocks(rate: u32, block: usize) -> usize {
 }
 
 async fn take(rate: u32, block: usize, kind: Option<Effects>, reset: ResetMode) -> Vec<f32> {
+    let effects: Vec<Box<dyn DeckEffect>> = kind
+        .map_or_else(Vec::new, |kind| units(kind, rate))
+        .into_iter()
+        .map(|effect| {
+            if matches!(reset, ResetMode::Ignored) {
+                Box::new(IgnoredReset(effect)) as Box<dyn DeckEffect>
+            } else {
+                effect
+            }
+        })
+        .collect();
+    let installed = effects.len();
     let player = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .block_on_underrun(true)
             .crossfade_duration(0.0)
-            .fx_units(2)
+            .fx(effects)
             .output_block_frames(
                 NonZeroU32::new(u32::try_from(block).expect("block size"))
                     .expect("nonzero callback"),
@@ -125,78 +140,21 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>, reset: ResetMode) 
         settle_blocks <= 1024,
         "preparation stays within its original block budget"
     );
-    let installed = if let Some(kind) = kind {
-        let previous: Vec<_> = player
-            .deck_snapshot()
-            .fx
-            .iter()
-            .map(|fx| fx.layout)
-            .collect();
-        assert_eq!(previous.len(), 2, "declared FX capacity");
-        assert!(
-            previous.iter().all(Option::is_some),
-            "initial layout revisions published"
-        );
-        let effects = units(kind, rate)
-            .into_iter()
-            .map(|effect| {
-                if matches!(reset, ResetMode::Ignored) {
-                    Box::new(IgnoredReset(effect)) as Box<dyn DeckEffect>
-                } else {
-                    effect
-                }
-            })
-            .collect::<Vec<_>>();
-        let expected_units = effects.len();
-        let changes = effects
-            .into_iter()
-            .enumerate()
-            .flat_map(|(unit, effect)| {
-                [
-                    DeckFxChange::Install { unit, effect },
-                    DeckFxChange::Mix {
-                        unit,
-                        value: FxMix::MAX,
-                    },
-                    DeckFxChange::Power { unit, on: true },
-                ]
-            })
-            .collect();
+    if installed > 0 {
         player
-            .with_queue(move |queue| queue.fx(When::Next, changes))
+            .with_queue(move |queue| queue.fx(When::Next, wet_units(installed)))
             .await
-            .expect("install prepared effects");
-        for _ in 0..settle_blocks {
-            let _ = player.render(block).await;
-        }
-        let snapshot = player.deck_snapshot();
-        let changed = snapshot
-            .fx
-            .iter()
-            .zip(&previous)
-            .filter(|(fx, before)| fx.layout != **before)
-            .count();
-        assert_eq!(
-            changed, expected_units,
-            "every requested slot publishes its changed revision"
-        );
-        for (unit, (fx, before)) in snapshot.fx.iter().zip(&previous).enumerate() {
-            assert_eq!(
-                fx.layout != *before,
-                unit < expected_units,
-                "only the requested unit layout changed"
-            );
-            if unit < expected_units {
-                assert_eq!(fx.mix.value(), Some(1.0), "the requested wet target is one");
-            }
-        }
-        expected_units
-    } else {
-        for _ in 0..settle_blocks {
-            let _ = player.render(block).await;
-        }
-        0
-    };
+            .expect("open the deck's effects");
+    }
+    for _ in 0..settle_blocks {
+        let _ = player.render(block).await;
+    }
+    let snapshot = player.deck_snapshot();
+    assert_eq!(snapshot.fx.len(), installed, "one unit per deck effect");
+    assert!(
+        snapshot.fx.iter().all(|fx| fx.mix.value() == Some(1.0)),
+        "every unit reports the requested wet target"
+    );
     let player = load_source(
         player,
         asset_source(&assets::fixed_constant_wav_cd_half_441000()).into(),

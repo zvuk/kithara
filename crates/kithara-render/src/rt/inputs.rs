@@ -1,32 +1,43 @@
 use kithara_command::ScopeId;
+use kithara_effects::DeckEffect;
 use ringbuf::{HeapProd, HeapRb, traits::Split};
 use triple_buffer::{Input, triple_buffer};
 
 use super::DeckMixerConfig;
-use crate::bridge::{DeckEnds, DeckEvent, DeckEvents, DeckSnapshot};
+use crate::bridge::{DeckEnds, DeckEvent, DeckEvents, DeckSnapshot, FxSnapshot, ParameterSnapshot};
 
-/// Fixed mixer configuration and its publishing ends, consumed at construction.
+/// Fixed mixer configuration, the deck's prepared effects and its publishing
+/// ends, consumed at construction.
 #[non_exhaustive]
 pub struct MixerInputs {
     pub(crate) scope: ScopeId,
     pub(crate) events: HeapProd<DeckEvent>,
     pub(crate) snapshot: Input<DeckSnapshot>,
     pub(crate) config: DeckMixerConfig,
+    /// One effect per FX unit, in unit order, held for the deck's lifetime.
+    pub(crate) fx: Vec<Box<dyn DeckEffect>>,
 }
 
 impl MixerInputs {
-    /// Allocates the deck's event and snapshot channels before mixer construction.
+    /// Allocates the deck's event and snapshot channels before mixer
+    /// construction, for a deck with one FX unit for each of `fx`.
     #[must_use]
-    pub fn new(scope: ScopeId, config: DeckMixerConfig) -> (DeckEnds, Self) {
+    pub fn new(
+        scope: ScopeId,
+        config: DeckMixerConfig,
+        fx: Vec<Box<dyn DeckEffect>>,
+    ) -> (DeckEnds, Self) {
         let slots = config.slots().get();
         let (events_tx, events_rx) =
             HeapRb::<DeckEvent>::new(slots * crate::consts::EVENTS_PER_SLOT).split();
-        let initial = DeckSnapshot::new(
-            config.slots(),
-            config.eq_bands(),
-            config.fx_units(),
-            config.fx_parameters(),
-        );
+        let mut initial = DeckSnapshot::new(config.slots(), config.eq_bands());
+        initial.fx = fx
+            .iter()
+            .map(|effect| FxSnapshot {
+                params: vec![ParameterSnapshot::default(); effect.parameters().len()],
+                ..FxSnapshot::default()
+            })
+            .collect();
         let (snapshot_in, snapshot_out) = triple_buffer(&initial);
         (
             DeckEnds {
@@ -37,6 +48,7 @@ impl MixerInputs {
             Self {
                 scope,
                 config,
+                fx,
                 events: events_tx,
                 snapshot: snapshot_in,
             },

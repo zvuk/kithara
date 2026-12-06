@@ -4,6 +4,7 @@ mod core;
 #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
 mod dispatch;
 mod frontier;
+mod lifetime;
 #[cfg(not(target_arch = "wasm32"))]
 mod maintenance;
 mod preload;

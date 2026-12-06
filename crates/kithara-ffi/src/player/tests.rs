@@ -372,7 +372,7 @@ fn an_observer_can_release_the_final_player(#[case] during_load: bool) {
                 .append(Arc::clone(&item))
                 .expect("append callback track");
             player
-                .select(&item, FfiTransition::None)
+                .select(&item, FfiTransition::Cut)
                 .expect("start callback load");
         } else {
             player
@@ -423,7 +423,7 @@ fn play_retries_a_failed_track_from_a_thread_without_a_runtime() {
     let item = test_item(missing.to_str().expect("a UTF-8 temporary path"));
     player.append(item.clone()).expect("queue accepts the item");
     player
-        .select(&item, FfiTransition::None)
+        .select(&item, FfiTransition::Cut)
         .expect("the paused queue loads the selected item");
     wait_for_player_signal(&failed_rx);
 
@@ -461,7 +461,7 @@ fn replacement_player_loads_after_dropping_first_player() {
         .append(Arc::clone(&item))
         .expect("replacement queue accepts the item");
     second
-        .select(&item, FfiTransition::None)
+        .select(&item, FfiTransition::Cut)
         .expect("replacement queue starts loading the item");
     wait_for_player_signal(&loaded_rx);
 }
@@ -506,7 +506,7 @@ fn output_meter_isolated_between_public_players_on_one_host() {
         let item = test_item(path.to_str().expect("fixture path"));
         player.append(Arc::clone(&item)).expect("append");
         player
-            .select(&item, FfiTransition::None)
+            .select(&item, FfiTransition::Cut)
             .expect("select and play");
         player
     });

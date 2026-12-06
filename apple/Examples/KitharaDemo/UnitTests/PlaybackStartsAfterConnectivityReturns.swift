@@ -23,7 +23,7 @@ extension IntegrationRegressionsIOS {
     /// instead of a failure.
     @Test("An outage before the first sound still starts once connectivity returns")
     func outageBeforeFirstSoundStartsAfterConnectivityReturns() async throws {
-        try await withRestoredFixtureNetwork {
+        try await TestServerFixture.withRestoredNetwork {
             let audioSession = AVAudioSession.sharedInstance()
             try audioSession.setCategory(.playback)
             try audioSession.setActive(true)
@@ -44,6 +44,7 @@ extension IntegrationRegressionsIOS {
 
             let masterURL = try await TestServerFixture.pacedHlsMasterURL().absoluteString
             let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+            player.isMuted = true
             let item = KitharaPlayerItem(url: masterURL)
             let observation = FirstSoundObservation()
             let itemEvents = item.eventPublisher.sink { observation.record($0) }
@@ -88,19 +89,6 @@ extension IntegrationRegressionsIOS {
         }
     }
 
-    private func withRestoredFixtureNetwork(
-        _ operation: () async throws -> Void
-    ) async throws {
-        try await TestServerFixture.setNetwork(.online)
-        do {
-            try await operation()
-        } catch {
-            let operationError = error
-            try await TestServerFixture.setNetwork(.online)
-            throw operationError
-        }
-        try await TestServerFixture.setNetwork(.online)
-    }
 
     private func waitForFirstSoundFact(
         _ description: String,

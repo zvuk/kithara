@@ -1,5 +1,6 @@
 use std::task::Waker;
 
+use kithara_effects::DeckEffect;
 use kithara_render::{bridge::DeckSnapshot, rt::DeckMixerConfig};
 use kithara_signal::{FrameCount, SessionFrame};
 use kithara_sync::TempoTrajectory;
@@ -16,7 +17,7 @@ pub trait DeckControl {
 }
 
 /// A deck as the engine owner holds it: the owner builds the deck's mixer from
-/// [`HostedDeck::mixer_config`], lends the deck an [`Outbox`] over that mixer
+/// [`HostedDeck::mixer_config`] and [`HostedDeck::take_fx`], lends the deck an [`Outbox`] over that mixer
 /// and the dispatcher for each pass, and hands it every receipt and event of
 /// its slots.
 pub trait HostedDeck<S>: Send + 'static {
@@ -34,6 +35,11 @@ pub trait HostedDeck<S>: Send + 'static {
 
     /// The mixer the owner builds for this deck when it registers it.
     fn mixer_config(&self) -> DeckMixerConfig;
+
+    /// Hands over the deck's prepared effects, one per FX unit in unit order,
+    /// once when the owner builds its mixer; the mixer holds them for the
+    /// deck's lifetime.
+    fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
 
     /// Runs every command the deck's handles posted since the last drain.
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);

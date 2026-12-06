@@ -46,6 +46,7 @@ extension IntegrationRegressionsIOS {
         let player = KitharaPlayer(
             config: .init(store: AssetStore(root: cacheURL.path))
         )
+        player.isMuted = true
         let item = KitharaPlayerItem(url: fixtureURL)
         defer {
             player.stop()
@@ -72,6 +73,7 @@ extension IntegrationRegressionsIOS {
         let player = KitharaPlayer(
             config: .init(store: AssetStore(root: cacheURL.path))
         )
+        player.isMuted = true
         let item = KitharaPlayerItem(url: fixtureURL)
         defer {
             player.stop()

@@ -50,10 +50,12 @@ pub fn capture_effect(
     (Box::new(CapturedEffect { inner, input }), probe)
 }
 
-/// Replay static deck controls from actual pre-effect stereo PCM, then run the session limiter.
+/// Replay static deck controls from actual pre-effect stereo PCM through a
+/// deck built with `fx`, then run the session limiter.
 pub async fn pre_effect_reference(
     inputs: &[Audio],
     mix: DeckMixSettings,
+    fx: impl Fn() -> Vec<Box<dyn DeckEffect>> + Copy + Send + 'static,
     configure: impl Fn(&QueueControl<TestPools>) + Copy + Send + 'static,
 ) -> Audio {
     let first = inputs
@@ -67,7 +69,7 @@ pub async fn pre_effect_reference(
         assert_eq!(input.channels, 2);
         assert_eq!(input.sample_rate, rate.get());
         assert_eq!(input.samples.len(), frames * 2);
-        let output = render_reference(input, mix, configure).await;
+        let output = render_reference(input, mix, fx, configure).await;
         for (sum, sample) in sum.iter_mut().zip(output) {
             *sum += sample;
         }
@@ -111,9 +113,10 @@ pub async fn pre_effect_reference(
 async fn render_reference(
     input: &Audio,
     mix: DeckMixSettings,
+    fx: impl Fn() -> Vec<Box<dyn DeckEffect>> + Copy + Send + 'static,
     configure: impl Fn(&QueueControl<TestPools>) + Copy + Send + 'static,
 ) -> Vec<f32> {
-    let output = render_at_mix(input, mix, configure).await;
+    let output = render_at_mix(input, mix, fx(), configure).await;
     let half = CrossfaderGain::checked(f32::from(mix.crossfader()) * 0.5)
         .expect("half of the declared crossfader gain");
     let quiet_mix = DeckMixSettings::builder()
@@ -123,7 +126,7 @@ async fn render_reference(
         .filter(mix.filter())
         .crossfader(half)
         .build();
-    let quiet = render_at_mix(input, quiet_mix, configure).await;
+    let quiet = render_at_mix(input, quiet_mix, fx(), configure).await;
     assert!(
         unity_output(&output, &quiet),
         "solo recovery requires unity limiter output at the original gain"
@@ -144,6 +147,7 @@ fn unity_output(output: &[f32], half_gain_output: &[f32]) -> bool {
 async fn render_at_mix(
     input: &Audio,
     mix: DeckMixSettings,
+    fx: Vec<Box<dyn DeckEffect>>,
     configure: impl Fn(&QueueControl<TestPools>) + Copy + Send + 'static,
 ) -> Vec<f32> {
     let rate = NonZeroU32::new(input.sample_rate).expect("reference rate");
@@ -157,7 +161,7 @@ async fn render_at_mix(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
             .block_on_underrun(true)
-            .fx_units(2)
+            .fx(fx)
             .mix(mix)
             .output_block_frames(NonZeroU32::new(BLOCK as u32).expect("reference block"))
             .build(),

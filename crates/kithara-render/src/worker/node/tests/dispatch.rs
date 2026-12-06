@@ -8,11 +8,11 @@ use kithara_platform::sync::mpsc;
 use kithara_signal::FrameCount;
 
 use super::{
-    admission::{Node, at, native_node, speed},
+    admission::{Node, at, capture, native_node, samples, speed},
     *,
 };
 use crate::{
-    LaneFrame, LaneTask, LoadRefusal, PlayWorker, PlayWorkerConfig,
+    LaneFrame, LaneTask, LoadRefusal, PcmReceiver, PlayWorker, PlayWorkerConfig,
     dispatcher::{DispatcherCommand, DispatcherProtocol, LaneStart, LoadRequest, Open, OpenResult},
 };
 
@@ -69,13 +69,8 @@ impl Task for Gated {
     }
 }
 
-#[kithara::test(tokio)]
-#[case::valid(0)]
-#[case::late(1)]
-#[case::stale(2)]
-#[case::invalid_law(3)]
-async fn real_play_worker_preserves_unprepared_arrivals_until_tick(#[case] kind: u8) {
-    let (mut node, mut receiver, mut lane) = native_node();
+fn backpressured_node() -> (Node, PcmReceiver, Sender<LaneProtocol>) {
+    let (mut node, receiver, lane) = native_node();
     for _ in 0..64 {
         if node.pending.is_some() && node.source.is_preloaded() {
             break;
@@ -86,6 +81,115 @@ async fn real_play_worker_preserves_unprepared_arrivals_until_tick(#[case] kind:
         ));
     }
     assert!(node.pending.is_some());
+    assert!(node.source.is_preloaded());
+    (node, receiver, lane)
+}
+
+#[kithara::test(tokio)]
+async fn worker_shutdown_aborts_ready_admission_and_keeps_peer_pcm() {
+    let (node, mut closing_rx, mut closing_lane) = backpressured_node();
+    let (mut peer, mut peer_rx, mut peer_lane) = backpressured_node();
+    let cursor = node.source.cursor();
+    assert_eq!(peer.source.cursor(), cursor);
+    let latency = u64::try_from(node.engine_latency().get()).expect("native latency");
+    let target = at(cursor.frame + latency + 2048);
+    let credits = (closing_lane.available(), peer_lane.available());
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [closing, surviving] = participants.try_into().expect("unique votes");
+    let closing_seq = closing_lane
+        .propose(target, speed(0.8), closing)
+        .expect("closing vote");
+    let peer_seq = peer_lane
+        .propose(target, speed(0.8), surviving)
+        .expect("surviving vote");
+    peer.synchronize()
+        .expect("peer prepares without changing PCM");
+    assert_eq!(owner.state(), PublicationState::Preparing);
+    let (ticked, tick) = oneshot::channel();
+    let (release, released) = mpsc::channel();
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+    let (mut loads, inbox) = channel::<DispatcherProtocol<Gated>>(ChannelConfig::builder().build());
+    loads
+        .send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![DispatcherCommand::Load(Box::new(LoadRequest {
+                    item: Gated {
+                        node,
+                        reached: None,
+                        release: released,
+                        ticked: Some(ticked),
+                    },
+                    class: crate::ServiceClass::Warm,
+                    position: Duration::ZERO,
+                    start: LaneStart::default(),
+                    inbox: worker.lane_channel().1,
+                }))],
+            },
+        )
+        .expect("load real worker lane");
+    let dispatcher = worker.start_dispatcher(inbox).expect("dispatcher");
+    assert_eq!(tick.await.expect("real dispatcher tick"), cursor);
+    assert_eq!(owner.state(), PublicationState::Ready);
+    assert!(closing_lane.receipts().next().is_none());
+    release
+        .send(())
+        .expect("worker continues behind its full PCM port");
+    drop(dispatcher);
+    kithara_platform::tokio::task::spawn_sync(move || {
+        worker.shutdown_and_join().expect("worker shutdown");
+    })
+    .await
+    .expect("join outside async poll");
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+    peer.synchronize().expect("peer observes shutdown refusal");
+    let receipt = closing_lane
+        .receipts()
+        .next()
+        .expect("shutdown returns custody");
+    assert_eq!(receipt.seq(), closing_seq);
+    assert!(matches!(
+        receipt.outcome(),
+        Outcome::Rejected(Rejection::Unanswered)
+    ));
+    drop(receipt);
+    let receipt = peer_lane
+        .receipts()
+        .next()
+        .expect("peer receives one refusal");
+    assert_eq!(receipt.seq(), peer_seq);
+    assert!(matches!(
+        receipt.outcome(),
+        Outcome::Rejected(Rejection::Aborted)
+    ));
+    drop(receipt);
+    assert_eq!((closing_lane.available(), peer_lane.available()), credits);
+    assert!(closing_lane.receipts().next().is_none());
+    assert!(peer_lane.receipts().next().is_none());
+    assert!(matches!(closing_rx.pop(), Some(PcmPacket::Chunk(_))));
+    let through = target.frame + 1024;
+    let output = capture(&mut peer, &mut peer_rx, through);
+    let (mut control, mut control_rx, _control_lane) = native_node();
+    let control = capture(&mut control, &mut control_rx, through);
+    assert_eq!(samples(&output, through), samples(&control, through));
+    let mut end = 0;
+    for chunk in output {
+        assert_eq!(chunk.meta.lane_frame, end, "uninterrupted peer coverage");
+        end += u64::from(chunk.meta.frames);
+        assert_eq!(chunk.meta.render_revision, 0);
+    }
+    assert!(end >= through);
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+}
+
+#[kithara::test(tokio)]
+#[case::valid(0)]
+#[case::late(1)]
+#[case::stale(2)]
+#[case::invalid_law(3)]
+async fn real_play_worker_preserves_unprepared_arrivals_until_tick(#[case] kind: u8) {
+    let (mut node, mut receiver, mut lane) = backpressured_node();
     let cursor = node.source.cursor();
     let lead = u64::try_from(node.engine_latency().get()).expect("latency") + 64;
     let target = at(if kind == 1 {
@@ -198,16 +302,7 @@ async fn real_play_worker_preserves_unprepared_arrivals_until_tick(#[case] kind:
 
 #[kithara::test(tokio, tracing("kithara_render=debug,kithara_warp=debug"))]
 async fn rejected_conflict_never_enters_the_real_workers_speed_law() {
-    let (mut node, mut receiver, mut lane) = native_node();
-    for _ in 0..64 {
-        if node.pending.is_some() && node.source.is_preloaded() {
-            break;
-        }
-        assert!(matches!(
-            node.tick(),
-            TickResult::Progress | TickResult::Backpressured
-        ));
-    }
+    let (mut node, mut receiver, mut lane) = backpressured_node();
     let cursor = node.source.cursor();
     let latency = u64::try_from(node.engine_latency().get()).expect("latency");
     let target = at(cursor.frame + latency + 256);

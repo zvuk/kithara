@@ -28,6 +28,7 @@ where
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn resource_prep(&self) -> Option<&kithara_play::ResourcePrep<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
+            fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>>;
             fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: Waker);

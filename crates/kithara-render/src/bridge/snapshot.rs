@@ -46,24 +46,18 @@ pub struct OutputMeterReport {
 /// One FX unit as its mixer last published it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FxSnapshot {
-    /// The revision of the effect the unit holds, which addresses its programs.
-    pub layout: Option<LayoutRevision>,
     /// The dry/wet the unit applied.
     pub mix: ParameterSnapshot,
-    /// The effect parameters the unit last delivered, one entry for each the
-    /// deck has program room for.
+    /// The effect parameters the unit last delivered, one entry for each its
+    /// effect declares.
     pub params: Vec<ParameterSnapshot>,
 }
 
 impl DeckSnapshot {
-    /// Allocates an empty snapshot for the deck's fixed slot, EQ and effect capacities.
+    /// Allocates an empty snapshot for the deck's fixed slot and EQ
+    /// capacities, with no FX section until its mixer publishes one.
     #[must_use]
-    pub fn new(
-        slots: NonZeroUsize,
-        eq_bands: usize,
-        fx_units: usize,
-        fx_parameters: usize,
-    ) -> Self {
+    pub fn new(slots: NonZeroUsize, eq_bands: usize) -> Self {
         Self {
             slots: vec![SlotSnapshot::default(); slots.get()],
             eq: EqSnapshot {
@@ -71,13 +65,6 @@ impl DeckSnapshot {
                 bands: vec![EqBandSnapshot::default(); eq_bands],
                 layout: None,
             },
-            fx: vec![
-                FxSnapshot {
-                    params: vec![ParameterSnapshot::default(); fx_parameters],
-                    ..FxSnapshot::default()
-                };
-                fx_units
-            ],
             ..Self::default()
         }
     }
@@ -139,12 +126,8 @@ impl DeckSnapshot {
                 })
             }
             DeckParameter::EqBand { .. } => None,
-            DeckParameter::Fx {
-                unit,
-                layout,
-                target,
-            } => {
-                let unit = self.fx.get(unit).filter(|fx| fx.layout == Some(layout))?;
+            DeckParameter::Fx { unit, target } => {
+                let unit = self.fx.get(unit)?;
                 match target {
                     FxTarget::Mix => Some(unit.mix),
                     FxTarget::Param(index) => unit.params.get(index).copied(),

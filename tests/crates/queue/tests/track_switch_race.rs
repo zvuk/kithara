@@ -518,6 +518,7 @@ async fn assert_no_barge_in(
         | QueueEvent::TrackStatusChanged { .. }
         | QueueEvent::TrackMetadataChanged { .. }
         | QueueEvent::TrackAnalysisChanged { .. }
+        | QueueEvent::TrackBeatGridChanged { .. }
         | QueueEvent::CurrentTrackAdvance { .. }
         | QueueEvent::TrackLoadFailed { .. }
         | QueueEvent::CrossfadeSettingsChanged { .. }

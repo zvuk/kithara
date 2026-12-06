@@ -1,0 +1,20 @@
+{
+  "beats": [
+    [
+      0,
+      0.0,
+      0.25,
+      4
+    ]
+  ],
+  "bpm": 240.0,
+  "dur": 1.0,
+  "meter": [
+    0,
+    0
+  ],
+  "model": "swift-delivery-fixture",
+  "rev": 1,
+  "state": "final",
+  "v": 1
+}
