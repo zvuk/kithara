@@ -9,6 +9,7 @@ mod apple_docgen;
 mod child;
 mod ci;
 mod config;
+mod fuzz;
 mod job;
 #[cfg(unix)]
 mod measure_child;
@@ -77,6 +78,8 @@ enum Command {
     TestUtils,
     /// Explain which test builds and targets a change can affect.
     Affected(affected::AffectedArgs),
+    /// Run libFuzzer targets under the policy their manifest declares.
+    Fuzz(fuzz::FuzzArgs),
     /// Run or validate the declared Miri selection.
     Miri(miri::MiriArgs),
     /// Measure one native child without changing its execution environment.
@@ -162,6 +165,7 @@ fn work() -> anyhow::Result<()> {
         Command::Ci(ref args) => ci::run(args, &ctx),
         Command::TestUtils => test_utils::run(&ctx),
         Command::Affected(ref args) => affected::run(args, &ctx),
+        Command::Fuzz(ref args) => fuzz::run(args, &ctx),
         Command::Miri(ref args) => miri::run(args, &ctx),
         #[cfg(unix)]
         Command::MeasureChild(ref args) => measure_child::run(args),

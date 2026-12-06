@@ -1,13 +1,15 @@
 # kithara-fuzz
 
-`cargo-fuzz` harness for Kithara. Each fuzz target lives under `fuzz_targets/` and exercises one parser or state machine with arbitrary byte input.
+`cargo-fuzz` harness for Kithara. Each fuzz target lives under `fuzz_targets/` and exercises one parser, resource machine, or decoder boundary with arbitrary byte input.
 
 ## Run
 
-Requires nightly toolchain (`cargo-fuzz` uses libfuzzer, nightly-only). `just test fuzz [SECONDS] [TARGETS...]` runs every target, or the named ones, for a fixed time; CI runs it nightly and weekly in the `deep-fuzz` lane.
+Requires nightly toolchain (`cargo-fuzz` uses libFuzzer, nightly-only). `tests/fuzz/Cargo.toml` owns every target's explicit policy (`timeout-secs`, `rss-limit-mb`, `max-len`, and optional corpus/backend/target bounds); `just test fuzz` resolves that policy through `xtask`, refuses unsupported libFuzzer options or unmapped targets, and seals one versioned invocation record under `tests/fuzz/artifacts/<target>/invocation-<stamp>.json` before starting the process. Outcomes are written separately to `outcome-<stamp>.json` referencing the invocation checksum.
 
 ```sh
-cargo +nightly fuzz run --fuzz-dir tests/fuzz <target>
+just test fuzz [SECONDS] [TARGETS...]
+just test fuzz --input FILE TARGET
+just test fuzz --record INVOCATION_JSON --input FILE [TARGET]
 ```
 
 For example:
@@ -23,26 +25,28 @@ with a fixed seed and temporary corpus and artifacts. The required binary-doc
 lane runs this same block. For a sanitizer-instrumented campaign:
 
 ```sh
-cargo +nightly fuzz run --fuzz-dir tests/fuzz hls_internal_parsing
-cargo +nightly fuzz run --fuzz-dir tests/fuzz stream_read_seek
+just test fuzz 120 hls_internal_parsing
+just test fuzz 120 encoded_media_decode
 ```
 
 ## Targets
 
 - `aes_decrypt` — AES-128-CBC decryption invariants.
 - `assets_key` — `AssetStore` key parsing.
+- `encoded_media_decode` — Bounded encoded-media open and decode via `kithara_decode::DecoderFactory` using `DecoderBackend::Symphonia` on the host architecture under `address` sanitizer instrumentation. Does not establish Apple AudioToolbox, Android MediaCodec, WebCodecs, RTSan, or Miri coverage.
 - `file_config` — file-source config parsing.
-- `hls_parsing` / `hls_internal_parsing` — HLS playlist and tag parsing.
+- `hls_internal_parsing` — HLS playlist and tag parsing.
+- `invocation_control` — Deliberate non-campaign fixture verifying `-timeout` stalled-open watchdog, `-rss_limit_mb` growth failure, and `-max_len` delivery.
 - `play_resource_config` — playback resource configuration.
 - `storage_mem_resource` / `storage_mmap_resource` — in-memory and mmap-backed resource stores.
 - `stream_read_seek` — `kithara-stream` `Read + Seek` adapter.
 
 ## Crashes
 
-When a target crashes, the input is saved in `artifacts/<target>/`. Reproduce with:
+When a target crashes, times out, or exceeds RSS, libFuzzer saves the raw input under `tests/fuzz/artifacts/<target>/` alongside the sealed `invocation-*.json` and `outcome-*.json` receipts. Reproduce with the original sealed invocation:
 
 ```sh
-cargo +nightly fuzz run --fuzz-dir tests/fuzz <target> tests/fuzz/artifacts/<target>/<crash-id>
+just test fuzz --record tests/fuzz/artifacts/<target>/invocation-<stamp>.json --input tests/fuzz/artifacts/<target>/<crash-id>
 ```
 
-Avoid committing crash artifacts — investigate, fix, then add a regression test in the corresponding crate's `tests/`.
+Avoid committing crash artifacts — investigate, minimize without losing the original failure predicate, fix, and add a regression test in the owning crate's `tests/`.

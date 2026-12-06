@@ -8,6 +8,55 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
+# Explicit invocation policy. Every bin above must name a policy here, every
+# policy must declare the three libFuzzer process options, and a policy that
+# declares any target limit must declare all of them. `just _xtask fuzz`
+# resolves this table and rejects anything it does not cover instead of
+# defaulting; the target itself reads the same resolved limits from the sealed
+# invocation record.
+[package.metadata.kithara.fuzz]
+record-version = 1
+
+# What every existing target runs under. `-max_len` matches the size libFuzzer
+# already generates without the option, so the campaign inputs do not change.
+[package.metadata.kithara.fuzz.policy.shared]
+timeout-secs = 10
+rss-limit-mb = 2048
+max-len = 4096
+
+# Encoded media: the prepared corpus carries whole short files, so the admitted
+# input has to be larger than the shared bound.
+[package.metadata.kithara.fuzz.policy.encoded-media]
+base = "shared"
+max-len = 65536
+corpus = "crates/kithara-test-fixtures/seeds/encoded-media"
+backend = "symphonia"
+input-bytes = 65536
+max-chunks = 4096
+max-frames = 4194304
+pool-bytes = 67108864
+max-sample-rate = 384000
+max-channels = 8
+
+# The deliberate control runs only when it is named.
+[package.metadata.kithara.fuzz.policy.invocation-control]
+base = "shared"
+timeout-secs = 5
+rss-limit-mb = 128
+max-len = 4096
+
+[package.metadata.kithara.fuzz.targets]
+aes_decrypt = { policy = "shared", campaign = true }
+assets_key = { policy = "shared", campaign = true }
+encoded_media_decode = { policy = "encoded-media", campaign = true }
+file_config = { policy = "shared", campaign = true }
+hls_internal_parsing = { policy = "shared", campaign = true }
+invocation_control = { policy = "invocation-control", campaign = false }
+play_resource_config = { policy = "shared", campaign = true }
+storage_mem_resource = { policy = "shared", campaign = true }
+storage_mmap_resource = { policy = "shared", campaign = true }
+stream_read_seek = { policy = "shared", campaign = true }
+
 [[bin]]
 name = "aes_decrypt"
 path = "fuzz_targets/aes_decrypt.rs"
@@ -64,6 +113,23 @@ doc = false
 test = false
 bench = false
 
+[[bin]]
+name = "encoded_media_decode"
+path = "fuzz_targets/encoded_media_decode.rs"
+doc = false
+test = false
+bench = false
+
+# Deliberate control for the invocation layer: it stalls inside an open step,
+# grows past the process memory bound, and reports the byte count the process
+# delivered. It carries no product code and never joins a campaign.
+[[bin]]
+name = "invocation_control"
+path = "fuzz_targets/invocation_control.rs"
+doc = false
+test = false
+bench = false
+
 [dependencies]
 kithara = { workspace = true, features = [
     "usdt",
@@ -78,6 +144,9 @@ kithara-test-utils = { workspace = true }
 
 arbitrary = { workspace = true }
 libfuzzer-sys = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
 url = { workspace = true }
 

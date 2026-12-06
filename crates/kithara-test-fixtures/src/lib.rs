@@ -27,6 +27,7 @@ use kithara_fixture_media::hls_manifest;
 /// frame dropped so the byte length is the only record of duration.
 pub mod mp3;
 pub mod portable;
+pub mod seeds;
 pub mod signal_asset;
 #[cfg(all(feature = "native-fixtures", not(target_arch = "wasm32")))]
 pub mod store;
