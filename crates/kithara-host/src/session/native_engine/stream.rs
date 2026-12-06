@@ -1,4 +1,7 @@
-use std::num::NonZeroU32;
+use std::{
+    num::NonZeroU32,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use firewheel::{
     ActivateInfo,
@@ -7,13 +10,21 @@ use firewheel::{
         traits::{DeviceTrait, StreamTrait},
     },
 };
+use kithara_test_utils::{kithara, probe};
 use ringbuf::{
     HeapProd, HeapRb,
     traits::{Observer, Producer, Split},
 };
 
-use super::{callback::OutputCallback, device::AcquiredOutput, paced::PacedStream};
-use crate::session::{activity::StreamControl, context::SessionGraph, processor::SessionProcessor};
+use super::{
+    callback::{CallbackOutcome, OutputCallback},
+    device::AcquiredOutput,
+    paced::PacedStream,
+};
+use crate::{
+    consts,
+    session::{activity::StreamControl, context::SessionGraph, processor::SessionProcessor},
+};
 
 /// Owns the active realtime output stream, whose processor settles before returning to its context.
 pub(crate) struct NativeStream {
@@ -57,28 +68,44 @@ pub(in crate::session::native_engine) struct CpalStream {
 
 impl AcquiredOutput {
     pub(in crate::session::native_engine) fn open(self) -> Result<CpalStream, String> {
-        let channels = usize::from(self.config.channels);
-        let (install, incoming) = HeapRb::new(1).split();
-        let mut callback = OutputCallback::new(incoming, channels, self.info.sample_rate);
-        let capacity = self.conversion_samples;
-        let stream = match self.format {
-            SampleFormat::F32 => self.device.build_output_stream(
-                self.config,
-                move |data: &mut [f32], info| callback.process(data, info),
-                |error| report_error(&error),
-                None,
-            ),
-            SampleFormat::I8 => converted::<i8>(&self.device, self.config, callback, capacity),
-            SampleFormat::I16 => converted::<i16>(&self.device, self.config, callback, capacity),
-            SampleFormat::I32 => converted::<i32>(&self.device, self.config, callback, capacity),
-            SampleFormat::I64 => converted::<i64>(&self.device, self.config, callback, capacity),
-            SampleFormat::U8 => converted::<u8>(&self.device, self.config, callback, capacity),
-            SampleFormat::U16 => converted::<u16>(&self.device, self.config, callback, capacity),
-            SampleFormat::U32 => converted::<u32>(&self.device, self.config, callback, capacity),
-            SampleFormat::U64 => converted::<u64>(&self.device, self.config, callback, capacity),
-            SampleFormat::F64 => converted::<f64>(&self.device, self.config, callback, capacity),
-            format => return Err(format!("unsupported output sample format {format}")),
+        macro_rules! open_converted {
+            ($this:ident, $sid:ident, $scope:ident, $cb:ident, $cap:ident; $($variant:ident => $ty:ty),+ $(,)?) => {
+                match $this.format {
+                    SampleFormat::F32 => {
+                        let mut handler = F32Output { scope: $scope(SampleFormatCode::F32), callback: $cb };
+                        $this.device.build_output_stream(
+                            $this.config,
+                            move |data: &mut [f32], info| handler.process(data, info),
+                            move |error| report_error($sid, &error),
+                            None,
+                        )
+                    }
+                    $(SampleFormat::$variant => ConvertedOutput::open::<$ty>(
+                        &$this.device, $this.config, $scope(SampleFormatCode::$variant), $cb, $cap,
+                    ),)+
+                    format => return Err(format!("unsupported output sample format {format}")),
+                }
+            };
         }
+        let (install, incoming) = HeapRb::new(1).split();
+        let callback = OutputCallback::new(
+            incoming,
+            usize::from(self.config.channels),
+            self.info.sample_rate,
+        );
+        let (stream_id, rate, channels, cap) = (
+            next_stream_id(),
+            self.info.sample_rate.get(),
+            self.config.channels,
+            self.conversion_samples,
+        );
+        let scope = |code: SampleFormatCode| {
+            OutputCallbackScope::new(stream_id, rate, channels, code as u16)
+        };
+        let stream = open_converted!(
+            self, stream_id, scope, callback, cap;
+            I8 => i8, I16 => i16, I32 => i32, I64 => i64, U8 => u8, U16 => u16, U32 => u32, U64 => u64, F64 => f64
+        )
         .map_err(|error| error.to_string())?;
         Ok(CpalStream {
             stream,
@@ -105,6 +132,8 @@ impl CpalStream {
             drop(processor);
             return Err("native processor installation is still occupied".into());
         }
+        // Register native USDT probes off the realtime callback path before audio starts.
+        probe::register_probes();
         self.stream.play().map_err(|error| error.to_string())?;
         Ok(NativeStream {
             kind: StreamKind::Cpal(self),
@@ -117,33 +146,216 @@ impl CpalStream {
     }
 }
 
-fn converted<T: SizedSample + FromSample<f32>>(
-    device: &Device,
-    config: StreamConfig,
-    mut callback: OutputCallback,
-    capacity: usize,
-) -> Result<cpal::Stream, cpal::Error> {
-    let mut scratch = [0.0_f32; crate::consts::SESSION_OUTPUT_CONVERSION_SAMPLES];
-    device.build_output_stream(
-        config,
-        move |output: &mut [T], info| {
-            for output in output.chunks_mut(capacity) {
-                let scratch = scratch
-                    .get_mut(..output.len())
-                    .expect("conversion chunk fits prepared scratch");
-                callback.process(scratch, info);
-                for (output, sample) in output.iter_mut().zip(scratch) {
-                    *output = T::from_sample_(*sample);
-                }
-            }
-        },
-        |error| report_error(&error),
-        None,
-    )
+fn next_stream_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn report_error(error: &cpal::Error) {
-    tracing::error!(%error, "native output stream failed");
+#[derive(Clone, Copy, Debug)]
+struct OutputCallbackScope {
+    stream_id: u64,
+    sample_rate: u32,
+    channels: u16,
+    format_code: u16,
+    invocation_seq: u64,
+}
+
+impl OutputCallbackScope {
+    const fn new(stream_id: u64, sample_rate: u32, channels: u16, format_code: u16) -> Self {
+        Self {
+            stream_id,
+            sample_rate,
+            channels,
+            format_code,
+            invocation_seq: 0,
+        }
+    }
+
+    fn begin_args(&mut self, frames: u64) -> [u64; 6] {
+        self.invocation_seq = self.invocation_seq.saturating_add(1);
+        [
+            consts::OP_OUTPUT_CALLBACK_BEGIN,
+            self.stream_id,
+            self.invocation_seq,
+            frames,
+            u64::from(self.sample_rate),
+            (u64::from(self.channels) << consts::CALLBACK_GEOMETRY_CHANNELS_SHIFT)
+                | u64::from(self.format_code),
+        ]
+    }
+
+    const fn end_args(
+        self,
+        seq: u64,
+        frames: u64,
+        subchunks: u64,
+        outcome: CallbackOutcome,
+    ) -> [u64; 6] {
+        let uf = if outcome.inferred_underflow {
+            consts::CALLBACK_FLAG_INFERRED_UNDERFLOW
+        } else {
+            0
+        };
+        [
+            consts::OP_OUTPUT_CALLBACK_END,
+            self.stream_id,
+            seq,
+            frames,
+            uf | (subchunks << consts::CALLBACK_END_SUBCHUNKS_SHIFT),
+            outcome.inferred_dropped_frames,
+        ]
+    }
+
+    fn frames_for_samples(self, samples: usize) -> u64 {
+        u64::try_from(samples.checked_div(usize::from(self.channels)).unwrap_or(0))
+            .unwrap_or(u64::MAX)
+    }
+
+    #[inline]
+    fn emit_begin(&mut self, frames: u64) -> u64 {
+        let [a0, a1, a2, a3, a4, a5] = self.begin_args(frames);
+        probe::fire_5(a0, a1, a2, a3, a4, a5);
+        a2
+    }
+
+    #[inline]
+    fn emit_end(self, seq: u64, frames: u64, subchunks: u64, outcome: CallbackOutcome) {
+        let [a0, a1, a2, a3, a4, a5] = self.end_args(seq, frames, subchunks, outcome);
+        probe::fire_5(a0, a1, a2, a3, a4, a5);
+    }
+}
+
+struct F32Output {
+    scope: OutputCallbackScope,
+    callback: OutputCallback,
+}
+
+impl F32Output {
+    #[kithara::rtsan_forbid_blocking]
+    fn process(&mut self, data: &mut [f32], info: &cpal::OutputCallbackInfo) {
+        let frames = self.scope.frames_for_samples(data.len());
+        let seq = self.scope.emit_begin(frames);
+        let outcome = self.callback.process(data, info);
+        self.scope.emit_end(seq, frames, 1, outcome);
+    }
+}
+
+struct ConvertedOutput {
+    scope: OutputCallbackScope,
+    callback: OutputCallback,
+    scratch: Box<[f32]>,
+    capacity: usize,
+}
+
+impl ConvertedOutput {
+    fn new(scope: OutputCallbackScope, callback: OutputCallback, capacity: usize) -> Self {
+        Self {
+            scope,
+            callback,
+            scratch: vec![0.0_f32; consts::SESSION_OUTPUT_CONVERSION_SAMPLES].into_boxed_slice(),
+            capacity,
+        }
+    }
+
+    fn open<T: SizedSample + FromSample<f32>>(
+        device: &Device,
+        config: StreamConfig,
+        scope: OutputCallbackScope,
+        callback: OutputCallback,
+        capacity: usize,
+    ) -> Result<cpal::Stream, cpal::Error> {
+        let stream_id = scope.stream_id;
+        let mut handler = Self::new(scope, callback, capacity);
+        device.build_output_stream(
+            config,
+            move |output: &mut [T], info| handler.process(output, info),
+            move |error| report_error(stream_id, &error),
+            None,
+        )
+    }
+
+    #[kithara::rtsan_forbid_blocking]
+    fn process<T: SizedSample + FromSample<f32>>(
+        &mut self,
+        output: &mut [T],
+        info: &cpal::OutputCallbackInfo,
+    ) {
+        let frames = self.scope.frames_for_samples(output.len());
+        let seq = self.scope.emit_begin(frames);
+        let mut subchunks: u64 = 0;
+        let mut inferred_underflow = false;
+        let mut inferred_dropped_frames: u64 = 0;
+        for chunk in output.chunks_mut(self.capacity) {
+            subchunks = subchunks.saturating_add(1);
+            let scratch = self
+                .scratch
+                .get_mut(..chunk.len())
+                .expect("invariant: conversion chunk fits prepared scratch");
+            let outcome = self.callback.process(scratch, info);
+            inferred_underflow |= outcome.inferred_underflow;
+            inferred_dropped_frames =
+                inferred_dropped_frames.saturating_add(outcome.inferred_dropped_frames);
+            for (dst, sample) in chunk.iter_mut().zip(scratch.iter()) {
+                *dst = T::from_sample_(*sample);
+            }
+        }
+        self.scope.emit_end(
+            seq,
+            frames,
+            subchunks,
+            CallbackOutcome {
+                inferred_underflow,
+                inferred_dropped_frames,
+            },
+        );
+    }
+}
+
+#[repr(u16)]
+#[derive(Clone, Copy)]
+enum SampleFormatCode {
+    F32 = 1,
+    I8 = 2,
+    I16 = 3,
+    I32 = 4,
+    I64 = 5,
+    U8 = 6,
+    U16 = 7,
+    U32 = 8,
+    U64 = 9,
+    F64 = 10,
+}
+
+#[repr(u64)]
+#[derive(Clone, Copy)]
+enum StreamErrorCode {
+    Other = 0,
+    DeviceNotAvailable = 1,
+    StreamInvalidated = 2,
+    Xrun = 3,
+    BackendError = 4,
+}
+
+const fn error_kind_code(kind: cpal::ErrorKind) -> StreamErrorCode {
+    match kind {
+        cpal::ErrorKind::DeviceNotAvailable => StreamErrorCode::DeviceNotAvailable,
+        cpal::ErrorKind::StreamInvalidated => StreamErrorCode::StreamInvalidated,
+        cpal::ErrorKind::Xrun => StreamErrorCode::Xrun,
+        cpal::ErrorKind::BackendError => StreamErrorCode::BackendError,
+        _ => StreamErrorCode::Other,
+    }
+}
+
+fn report_error(stream_id: u64, error: &cpal::Error) {
+    probe::fire_5(
+        consts::OP_OUTPUT_STREAM_ERROR,
+        stream_id,
+        error_kind_code(error.kind()) as u64,
+        0,
+        0,
+        0,
+    );
+    tracing::error!(stream_id, %error, "native output stream failed");
 }
 
 fn pause_if_supported<F>(supported: &mut bool, pause: F) -> Result<bool, String>
@@ -165,31 +377,175 @@ where
 
 #[cfg(test)]
 mod tests {
-    use kithara_test_utils::kithara;
+    use std::hint::black_box;
+
+    use kithara_test_utils::test::usdt;
+    use ringbuf::HeapCons;
 
     use super::*;
+
+    fn test_callback_info(playback_ms: u64) -> cpal::OutputCallbackInfo {
+        cpal::OutputCallbackInfo::new(cpal::OutputStreamTimestamp {
+            callback: cpal::StreamInstant::ZERO,
+            playback: cpal::StreamInstant::from_millis(playback_ms),
+        })
+    }
+
+    fn setup_processor(
+        rate: u32,
+        max_block_frames: u32,
+    ) -> (
+        SessionGraph,
+        HeapProd<SessionProcessor>,
+        HeapCons<SessionProcessor>,
+    ) {
+        let mut graph = SessionGraph::new(firewheel::FirewheelConfig::default());
+        let proc_node = graph
+            .activate(ActivateInfo {
+                sample_rate: NonZeroU32::new(rate).expect("rate"),
+                max_block_frames: NonZeroU32::new(max_block_frames).expect("block"),
+                num_stream_in_channels: 0,
+                num_stream_out_channels: 2,
+                input_to_output_latency_seconds: 0.0,
+            })
+            .expect("processor");
+        let (mut install, incoming) = HeapRb::new(1).split();
+        assert!(install.try_push(proc_node).is_ok());
+        (graph, install, incoming)
+    }
+
+    fn setup_f32_output(
+        rate: u32,
+        max_block: u32,
+        id: u64,
+    ) -> (SessionGraph, HeapProd<SessionProcessor>, F32Output) {
+        let (graph, install, incoming) = setup_processor(rate, max_block);
+        let output = F32Output {
+            scope: OutputCallbackScope::new(id, rate, 2, SampleFormatCode::F32 as u16),
+            callback: OutputCallback::new(incoming, 2, NonZeroU32::new(rate).expect("rate")),
+        };
+        (graph, install, output)
+    }
 
     #[kithara::test]
     fn an_unsupported_pause_disables_pausing_for_the_stream() {
         let mut supported = true;
-        let unsupported = pause_if_supported(&mut supported, || {
-            Err(cpal::ErrorKind::UnsupportedOperation.into())
-        });
-        assert_eq!(unsupported, Ok(false));
+        assert_eq!(
+            pause_if_supported(&mut supported, || Err(
+                cpal::ErrorKind::UnsupportedOperation.into()
+            )),
+            Ok(false)
+        );
         assert!(!supported);
-        let skipped = pause_if_supported(&mut supported, || {
-            panic!("a stream that cannot pause is not asked again")
-        });
-        assert_eq!(skipped, Ok(false));
+        assert_eq!(
+            pause_if_supported(&mut supported, || panic!("skip paused")),
+            Ok(false)
+        );
     }
 
     #[kithara::test]
     fn a_failed_pause_is_reported_and_keeps_pausing_enabled() {
         let mut supported = true;
-        let failed = pause_if_supported(&mut supported, || {
-            Err(cpal::ErrorKind::DeviceNotAvailable.into())
-        });
-        assert!(failed.is_err());
+        assert!(
+            pause_if_supported(&mut supported, || Err(
+                cpal::ErrorKind::DeviceNotAvailable.into()
+            ))
+            .is_err()
+        );
         assert!(supported);
+    }
+
+    #[kithara::test]
+    fn f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit() {
+        probe::register_probes();
+        let (graph, _install, mut output) = setup_f32_output(48_000, 512, next_stream_id());
+        let (info, mut buffer, trace) = (test_callback_info(0), [0.0_f32; 512 * 2], usdt::scope());
+        for frames in [128_usize, 256, 512] {
+            output.process(&mut buffer[..frames * 2], &info);
+        }
+        let recorded = trace.events();
+        assert_eq!((output.scope.invocation_seq, graph.heartbeat()), (3, 896));
+        assert!(
+            graph.audio_clock_instant().is_some()
+                && recorded.iter().all(|e| e.target != "kithara_host_probe")
+        );
+    }
+
+    #[kithara::test]
+    fn converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit() {
+        probe::register_probes();
+        let (graph, _install, incoming) = setup_processor(48_000, 128);
+        let mut output = ConvertedOutput::new(
+            OutputCallbackScope::new(next_stream_id(), 48_000, 2, SampleFormatCode::I16 as u16),
+            OutputCallback::new(incoming, 2, NonZeroU32::new(48_000).expect("rate")),
+            128 * 2,
+        );
+        let (mut buffer, trace) = ([0_i16; 512 * 2], usdt::scope());
+        output.process(&mut buffer, &test_callback_info(0));
+        let recorded = trace.events();
+        assert_eq!((output.scope.invocation_seq, graph.heartbeat()), (1, 512));
+        assert!(
+            buffer.iter().all(|&s| s == 0)
+                && recorded.iter().all(|e| e.target != "kithara_host_probe")
+        );
+    }
+
+    #[kithara::test]
+    fn enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls() {
+        probe::register_probes();
+        let mut scope = OutputCallbackScope::new(7, 44_100, 2, SampleFormatCode::I16 as u16);
+        let [op, _, seq, .., packed] = scope.begin_args(512);
+        let exp_packed = (2_u64 << consts::CALLBACK_GEOMETRY_CHANNELS_SHIFT)
+            | u64::from(SampleFormatCode::I16 as u16);
+        assert_eq!((op, packed), (consts::OP_OUTPUT_CALLBACK_BEGIN, exp_packed));
+        let outcome = CallbackOutcome {
+            inferred_underflow: true,
+            inferred_dropped_frames: 960,
+        };
+        let [end_op, _, _, _, flags, dropped] = scope.end_args(seq, 512, 4, outcome);
+        assert_eq!(
+            (
+                end_op,
+                flags >> consts::CALLBACK_END_SUBCHUNKS_SHIFT,
+                dropped
+            ),
+            (consts::OP_OUTPUT_CALLBACK_END, 4, 960)
+        );
+        assert_ne!(flags & consts::CALLBACK_FLAG_INFERRED_UNDERFLOW, 0);
+        assert_eq!(
+            (
+                error_kind_code(cpal::ErrorKind::Xrun) as u64,
+                error_kind_code(cpal::ErrorKind::Other) as u64
+            ),
+            (StreamErrorCode::Xrun as u64, StreamErrorCode::Other as u64)
+        );
+
+        let (graph, _install, mut output) = setup_f32_output(48_000, 512, 8);
+        let mut buf = [0.0_f32; 480 * 2];
+        output.process(&mut buf, &test_callback_info(0));
+        let t0 = graph.audio_clock_instant().expect("clock instant");
+        let second = output.callback.process(&mut buf, &test_callback_info(10));
+        assert!(
+            !second.inferred_underflow
+                && second.inferred_dropped_frames == 0
+                && graph.heartbeat() == 960
+        );
+        assert!(graph.audio_clock_instant().expect("second instant") >= t0);
+    }
+
+    #[kithara::rtsan_forbid_blocking]
+    fn forbidden_allocation_fixture() -> usize {
+        let alloc = black_box(Vec::<f32>::with_capacity(64));
+        black_box(alloc.capacity())
+    }
+
+    #[kithara::test]
+    #[ignore = "deliberate RTSan negative control: must abort under RTSan without permit"]
+    fn deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan() {
+        probe::register_probes();
+        let (_graph, _install, mut output) = setup_f32_output(48_000, 128, next_stream_id());
+        let mut buf = [0.0_f32; 128 * 2];
+        output.process(&mut buf, &test_callback_info(0));
+        let _ = black_box(forbidden_allocation_fixture());
     }
 }

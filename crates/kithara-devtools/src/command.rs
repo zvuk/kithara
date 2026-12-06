@@ -1,3 +1,5 @@
+use std::{path::Path, time::Duration};
+
 #[cfg(feature = "lint")]
 use super::audit;
 #[cfg(feature = "lint")]
@@ -94,7 +96,9 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         CoreCommand::PerfCompare(args) => perf_compare::run(args),
         CoreCommand::Powerset(args) => powerset::run(args, ctx),
         CoreCommand::Perf(args) => perf::run(args, ctx),
-        CoreCommand::Quality { command } => quality::run(command, ctx),
+        CoreCommand::Quality { command } => {
+            quality::run_with_callback_tail(command, ctx, &run_callback_tail_profile)
+        }
         CoreCommand::Scope(args) => scope::run(args),
         CoreCommand::Semver(args) => semver::run(args, ctx),
         CoreCommand::Test(args) => {
@@ -106,5 +110,25 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         CoreCommand::CiReport(args) => ci_report::run(args, ctx),
         #[cfg(feature = "viz")]
         CoreCommand::Viz(args) => viz::run(args, ctx),
+    }
+}
+
+fn run_callback_tail_profile(
+    root: &Path,
+    out: &Path,
+    rev: &str,
+    timeout: Duration,
+) -> anyhow::Result<quality::lab::LabProfileOutcome> {
+    match perf::callback_tail::run_lab_profile(root, out, rev, timeout)? {
+        perf::callback_tail::LabProfileOutcome::Pass { duration_ms, note } => {
+            Ok(quality::lab::LabProfileOutcome::Pass { duration_ms, note })
+        }
+        perf::callback_tail::LabProfileOutcome::Fail { duration_ms, note } => {
+            Ok(quality::lab::LabProfileOutcome::Fail { duration_ms, note })
+        }
+        perf::callback_tail::LabProfileOutcome::Unavailable { duration_ms, note } => {
+            Ok(quality::lab::LabProfileOutcome::Unavailable { duration_ms, note })
+        }
+        _ => anyhow::bail!("unexpected callback-tail outcome"),
     }
 }

@@ -7,6 +7,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::callback_tail::CallbackTailObservation;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum BenchMode {
@@ -126,6 +128,8 @@ pub(super) struct CanonicalCase {
     pub(super) frames: Option<FrameObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) os_memory: Option<OsMemoryObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) callback_tail: Option<CallbackTailObservation>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) observations: BTreeMap<String, serde_json::Value>,
 }
@@ -139,6 +143,7 @@ pub(super) struct Observation {
     cpu: Option<CpuObservation>,
     frames: Option<FrameObservation>,
     os_memory: Option<OsMemoryObservation>,
+    callback_tail: Option<CallbackTailObservation>,
     pub(super) other: BTreeMap<String, serde_json::Value>,
 }
 
@@ -280,10 +285,24 @@ pub(super) fn read_observations(
             );
             observation.os_memory = Some(serde_json::from_value(os_memory.clone())?);
         }
+        if let Some(callback_tail) = record.observation.get("callback_tail") {
+            ensure!(
+                observation.callback_tail.is_none(),
+                "duplicate callback_tail observation"
+            );
+            observation.callback_tail = Some(serde_json::from_value(callback_tail.clone())?);
+        }
         for (name, value) in &record.observation {
             if !matches!(
                 name.as_str(),
-                "guard" | "heap" | "worker" | "phases" | "cpu" | "frames" | "os_memory"
+                "guard"
+                    | "heap"
+                    | "worker"
+                    | "phases"
+                    | "cpu"
+                    | "frames"
+                    | "os_memory"
+                    | "callback_tail"
             ) {
                 ensure!(
                     observation
@@ -304,6 +323,9 @@ pub(super) fn read_observations(
                     && cpu.system_seconds >= 0.0,
                 "case {identity:?} has an invalid cpu observation"
             );
+        }
+        if let Some(callback_tail) = &observation.callback_tail {
+            callback_tail.validate()?;
         }
     }
     Ok(observations)
@@ -453,6 +475,7 @@ impl AllocationReport {
                     cpu: observation.and_then(|value| value.cpu.clone()),
                     frames: observation.and_then(|value| value.frames.clone()),
                     os_memory: observation.and_then(|value| value.os_memory.clone()),
+                    callback_tail: observation.and_then(|value| value.callback_tail.clone()),
                     observations: observation
                         .map(|value| value.other.clone())
                         .unwrap_or_default(),
@@ -890,6 +913,40 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("duplicate timing")
+        );
+    }
+
+    #[test]
+    fn callback_tail_observation_attaches_typed_fields_and_rejects_duplicates() {
+        let (_dir, path) = report(CANDIDATE_REPORT);
+        let allocation = read_allocation(&path).expect("allocation report");
+        let tail = crate::callback_tail::sample_observation_json();
+        let payload = serde_json::json!({"timing": {"policy": "mimalloc", "inner_backend": "mimalloc"}, "callback_tail": tail});
+        let obs = read_case_observations(
+            &path.with_extension("jsonl"),
+            "group/case",
+            &payload,
+            AllocatorPolicy::Mimalloc,
+        );
+        let canonical = allocation
+            .canonical("p:cand:", &[], AllocatorPolicy::Mimalloc, &obs)
+            .expect("canonical report");
+        let value = serde_json::to_value(canonical).expect("serialize");
+        assert_eq!(
+            value["cases"][0]["callback_tail"]["distribution"]["observation_count"],
+            crate::consts::DEFAULT_MIN_OBSERVATIONS
+        );
+        assert!(value["cases"][0]["observations"]["callback_tail"].is_null());
+
+        let obs_path = path.with_extension("jsonl");
+        let rec =
+            serde_json::json!({"identity": "group/case", "observation": {"callback_tail": tail}});
+        fs::write(&obs_path, format!("{rec}\n{rec}\n")).expect("write dup");
+        assert!(
+            read_observations(&obs_path, AllocatorPolicy::System)
+                .expect_err("duplicate callback_tail rejects")
+                .to_string()
+                .contains("duplicate callback_tail observation")
         );
     }
 }

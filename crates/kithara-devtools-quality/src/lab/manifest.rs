@@ -1,8 +1,28 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum LabProfileOutcome {
+    Pass {
+        duration_ms: u64,
+        note: Option<String>,
+    },
+    Fail {
+        duration_ms: u64,
+        note: String,
+    },
+    Unavailable {
+        duration_ms: u64,
+        note: String,
+    },
+}
+
+pub type CallbackTailRunner<'a> =
+    &'a dyn Fn(&Path, &Path, &str, Duration) -> Result<LabProfileOutcome>;
 
 #[derive(
     Clone,
@@ -25,6 +45,8 @@ pub(super) enum Profile {
     Scheduled,
     #[display("manual")]
     Manual,
+    #[display("audio-callback-tails")]
+    AudioCallbackTails,
 }
 
 #[derive(
@@ -83,6 +105,8 @@ pub(super) enum Status {
     Findings,
     #[display("skipped")]
     Skipped,
+    #[display("unavailable")]
+    Unavailable,
     #[display("tool_error")]
     ToolError,
 }

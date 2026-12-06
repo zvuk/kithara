@@ -3,7 +3,7 @@ use std::{fs, path::Path};
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-use super::manifest::{Profile, ToolManifest};
+use super::manifest::{Profile, Status, ToolManifest};
 
 #[derive(Serialize)]
 struct Summary<'a> {
@@ -52,6 +52,38 @@ pub(super) fn write(
         json: json_path,
         markdown: markdown_path,
     })
+}
+
+pub(super) fn write_callback_tail(
+    directory: &Path,
+    revision: &str,
+    status: Status,
+    duration_ms: u64,
+    note: Option<&str>,
+) -> Result<SummaryPaths> {
+    fs::create_dir_all(directory).context("create Quality Lab output")?;
+    let stem = format!("{}-summary", Profile::AudioCallbackTails);
+    let (json, markdown) = (
+        directory.join(format!("{stem}.json")),
+        directory.join(format!("{stem}.md")),
+    );
+    let mut summary = serde_json::json!({
+        "schema_version": 1, "revision": revision, "profile": Profile::AudioCallbackTails,
+        "collector": "native_usdt_dtrace", "status": status, "duration_ms": duration_ms,
+    });
+    if let Some(n) = note {
+        summary["note"] = n.into();
+    }
+    let body = serde_json::to_string_pretty(&summary).context("serialize callback-tail summary")?;
+    fs::write(&json, format!("{body}\n")).context("write callback-tail JSON summary")?;
+    let clean = note.unwrap_or("").replace('|', "\\|").replace('\n', " ");
+    let md = format!(
+        "# Quality Lab\n\n- Revision: `{revision}`\n- Profile: `audio-callback-tails`\n\n\
+         | Collector | Status | Duration (ms) | Note |\n| --- | --- | ---: | --- |\n\
+         | native_usdt_dtrace | {status} | {duration_ms} | {clean} |\n"
+    );
+    fs::write(&markdown, md).context("write callback-tail Markdown summary")?;
+    Ok(SummaryPaths { json, markdown })
 }
 
 fn render_markdown(revision: &str, profile: Profile, manifests: &[ToolManifest]) -> String {

@@ -146,21 +146,32 @@ Fuzzing: `fuzz/README.md`.
 
 ## No-SYNC audio safety
 
-`just test` carries three independent guards for playback with SYNC disabled:
-unity time-stretch transparency under bounded shared-worker load
-(`no_sync_passthrough`), real MP3 and local HLS through the shared session graph
-at 44.1/48 kHz with 1/2/4 decks (`no_sync_real_media`), and the render hot-path
-budget at 128/256/512/1024 frames with 1/2/4 tracks. All three run
-`CochleaReport` over the final PCM and fail on decoder errors, event loss,
-underruns, silence, clipping, non-finite samples, or a p99 render cost above half
-the audio period.
+`just test` carries two functional playback guards with SYNC disabled: unity
+time-stretch transparency under bounded shared-worker load
+(`no_sync_passthrough`), and real MP3 and local HLS through the shared session
+graph at 44.1/48 kHz with 1/2/4 decks (`no_sync_real_media`). Both run
+`CochleaReport` over rendered PCM and fail on decoder errors, event loss,
+underruns, silence, clipping, or non-finite samples. Render hot-path budget
+tests are opt-in and not part of default `just test`.
 
-They do not prove device behaviour: the timing guard measures the player render
-core, not physical xruns. PCM stays in memory, so no artifact I/O sits inside
-their timeout, and the input is a deterministic sine prepared once through the
-shared fixture cache plus checked-in MP3/HLS served locally.
-`just test audio-artifacts /absolute/output` replays them through opt-in recorder
-twins, keeping float WAV and JSON manifests for listening.
+Neither suite measures physical device callback deadlines. Hardware callback
+tail headroom on macOS CoreAudio is collected and gated via raw USDT/DTrace:
+
+- `just quality lab run audio-callback-tails` (retains every attempt ledger and
+  exits non-zero on headroom failure or unavailable native DTrace collection)
+- `just test rtsan-callback-tail` (enabled macOS + USDT RTSan positive and
+  forbidden-allocation negative controls for `F32Output` and `ConvertedOutput`)
+- `just _xtask perf callback-tail controls` / `callback_tail_verdict_controls`
+  (deterministic collector, variable-block headroom, integrity-loss, and scope
+  substitution controls)
+
+Executable scope limits: native callback-tail admission covers macOS desktop
+CoreAudio under DTrace only; Linux, Windows, iOS, Android, WASM/Web Audio,
+offline, and paced-null scopes remain unqualified, and macOS hardware xrun
+counters remain `unavailable` unless a platform counter exists.
+
+`just test audio-artifacts /absolute/output` replays the no-SYNC functional
+scenes through opt-in recorder twins, keeping float WAV and JSON manifests.
 
 ## Nextest profiles
 
