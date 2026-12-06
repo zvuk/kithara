@@ -12,7 +12,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivableClone;
 
-impl Check for DerivableClone {
+impl Check<crate::config::IdiomsConfig> for DerivableClone {
     fn id(&self) -> &'static str {
         "derivable_clone"
     }

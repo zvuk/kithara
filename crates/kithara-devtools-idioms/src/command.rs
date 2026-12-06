@@ -19,6 +19,7 @@ use kithara_devtools_ratchet::{
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     report,
     scan::Scan,
+    thresholds::{Thresholds, register_plugins},
     verdict_cache::VerdictCache,
     violation::{Report, Violation},
 };
@@ -68,25 +69,54 @@ pub fn run(
     workspace: &Ctx,
     redundant_accessors: RedundantAccessorsLookup,
 ) -> Result<()> {
+    let scan = Scan::new(&workspace.root);
+    let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    run_with_checks(args, workspace, redundant_accessors, &[], &scan, &indexes)
+}
+
+/// Run built-ins and registered workspace checks in one namespace.
+///
+/// # Errors
+/// Returns configuration, check, fix or report errors.
+pub fn run_with_checks(
+    args: &IdiomsArgs,
+    workspace: &Ctx,
+    redundant_accessors: RedundantAccessorsLookup,
+    plugins: &[&dyn kithara_devtools_ratchet::Check],
+    scan: &Scan,
+    indexes: &kithara_devtools_ratchet::SharedIndexes,
+) -> Result<()> {
     validate(args)?;
 
     let metadata = workspace.metadata()?;
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
-    let config = IdiomsConfig::load(&config_dir)?;
+    let builtins = registry();
+    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
+    let thresholds = Thresholds::load(
+        &config_dir.join("thresholds.toml"),
+        built_in_ids
+            .iter()
+            .copied()
+            .chain(plugins.iter().map(|check| check.id())),
+    )?;
+    let config = IdiomsConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
+    let mut registry = builtins;
+    register_plugins(&mut registry, &thresholds, plugins)?;
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
     let fix_scan = Scan::new(&workspace_root);
+    let fix_indexes = kithara_devtools_ratchet::SharedIndexes::default();
     let ctx = Context {
+        indexes: if args.fix { &fix_indexes } else { indexes },
         metadata,
-        redundant_accessors,
+        redundant_accessors: Some(redundant_accessors),
         workspace_root: &workspace_root,
         config: &config,
         scope: &scope,
-        scan: &fix_scan,
+        scan: if args.fix { &fix_scan } else { scan },
     };
 
-    let registry = registry();
     let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
 
     let filter: Option<HashSet<&str>> = if args.check.is_empty() {
@@ -106,10 +136,19 @@ pub fn run(
 
     let project = &workspace.config;
 
-    let scan = Scan::new(&workspace_root);
-    let ctx = Context { scan: &scan, ..ctx };
+    let refreshed_scan = Scan::new(&workspace_root);
+    let refreshed_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let ctx = Context {
+        scan: if args.fix { &refreshed_scan } else { scan },
+        indexes: if args.fix {
+            &refreshed_indexes
+        } else {
+            indexes
+        },
+        ..ctx
+    };
 
-    let selected: Vec<&dyn Check> = registry
+    let selected: Vec<&dyn Check<IdiomsConfig>> = registry
         .iter()
         .map(Box::as_ref)
         .filter(|check| filter.as_ref().is_none_or(|ids| ids.contains(check.id())))
@@ -121,7 +160,7 @@ pub fn run(
         "idioms",
         &std::env::current_exe().context("locate the running linter")?,
         &workspace_root,
-        &format!("{config:?}"),
+        &format!("{config:?}{thresholds:?}"),
     )?;
     let outcomes = run_checks(&selected, &ctx, &scope, project, &cache)?;
 
@@ -136,7 +175,12 @@ pub fn run(
 
     let mut report = Report::default();
     for (check, (_, violations)) in selected.iter().zip(outcomes) {
-        report.extend_with_autofix(violations, check.autofix_hint().as_deref());
+        report.extend_with_autofix(
+            violations,
+            check
+                .autofix_hint(kithara_devtools_ratchet::Namespace::Idioms)
+                .as_deref(),
+        );
     }
 
     if args.update_baseline {
@@ -218,7 +262,7 @@ fn apply_common_exclusions(
 /// tree at a time. Measured with twelve workers the run peaks at 2.0 GB; a
 /// host with many more cores than memory sets `RAYON_NUM_THREADS`.
 fn run_checks(
-    selected: &[&dyn Check],
+    selected: &[&dyn Check<IdiomsConfig>],
     ctx: &Context<'_>,
     scope: &Scope,
     project: &ProjectConfig,
@@ -254,21 +298,15 @@ fn run_checks(
 /// it declares that its findings about a file depend on that file alone,
 /// and over the whole scope at once when it correlates files.
 fn run_one_check(
-    check: &dyn Check,
+    check: &dyn Check<IdiomsConfig>,
     ctx: &Context<'_>,
     cache: &VerdictCache,
 ) -> Result<Vec<Violation>> {
-    if !check.caches_by_file() {
-        return check.run(ctx);
-    }
-    let files = ctx.scan.rs_files(ctx.scope)?;
-    cache.verdicts(check.id(), ctx.scan, &files, |scan| {
-        check.run(&Context { scan, ..*ctx })
-    })
+    kithara_devtools_ratchet::run_check(check, ctx, cache)
 }
 
 fn run_fix(
-    registry: &[Box<dyn Check>],
+    registry: &[Box<dyn Check<IdiomsConfig> + '_>],
     filter: &Option<HashSet<&str>>,
     ctx: &Context<'_>,
     allow_dirty: bool,
@@ -288,10 +326,10 @@ fn run_fix(
             scope: &effective_scope,
             ..*ctx
         };
-        let Some(fix) = check.fixer() else {
+        if !check.is_fixable() {
             continue;
-        };
-        let outcome = fix(&check_ctx)?;
+        }
+        let outcome = check.fix(&check_ctx, true)?;
         writes += outcome.writes;
         changes.extend(
             outcome
@@ -386,7 +424,7 @@ mod tests {
     /// that sorts its findings does.
     struct EveryFile;
 
-    impl Check for EveryFile {
+    impl Check<crate::config::IdiomsConfig> for EveryFile {
         fn id(&self) -> &'static str {
             "every_file"
         }
@@ -442,12 +480,13 @@ mod tests {
         let scope = Scope::default();
         let scan = Scan::new(dir.path());
         let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root: dir.path(),
             scan: &scan,
             scope: &scope,
-            redundant_accessors: fake_redundant_accessors,
+            redundant_accessors: Some(fake_redundant_accessors),
         };
         let cache = VerdictCache::open(
             &dir.path().join("target"),
@@ -487,7 +526,7 @@ mod tests {
     /// What the driver reports for `check` over the tree at `root`, and what
     /// the check finds over its whole scope there.
     fn driver_and_whole(
-        check: &dyn Check,
+        check: &dyn Check<IdiomsConfig>,
         root: &Path,
         cache: &VerdictCache,
     ) -> (Findings, Findings) {
@@ -503,12 +542,13 @@ mod tests {
         let scope = Scope::default().with_metadata(&metadata);
         let scan = Scan::new(workspace_root);
         let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
             workspace_root,
             config: &config,
             metadata: &metadata,
             scan: &scan,
             scope: &scope,
-            redundant_accessors: fake_redundant_accessors,
+            redundant_accessors: Some(fake_redundant_accessors),
         };
         let findings = |violations: Vec<Violation>| {
             let mut pairs: Findings = violations
@@ -542,7 +582,7 @@ mod tests {
     /// scope. The neighbour changes those findings, or agreeing would prove
     /// nothing; a verdict kept per file for an unchanged file would miss it.
     fn the_driver_follows_a_neighbour(
-        check: &dyn Check,
+        check: &dyn Check<IdiomsConfig>,
         files: &[(&str, &str)],
         neighbour: (&str, &str),
     ) {
@@ -670,12 +710,13 @@ mod tests {
         let scan = Scan::new(dir.path());
         assert_eq!(scan.source(&src).unwrap().as_str(), manual);
         let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root: dir.path(),
             scan: &scan,
             scope: &scope,
-            redundant_accessors: fake_redundant_accessors,
+            redundant_accessors: Some(fake_redundant_accessors),
         };
         let cache = VerdictCache::open(
             &dir.path().join("target"),

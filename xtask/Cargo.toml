@@ -55,7 +55,7 @@ cli = [
 
 [dependencies]
 kithara-devtools = { workspace = true, optional = true }
-kithara-test-args = { workspace = true, optional = true }
+kithara-test-args = { workspace = true, optional = true, features = ["discovery"] }
 
 anyhow = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }

@@ -12,7 +12,7 @@ pub(crate) mod consts {
 
 pub(crate) struct CanonicalTypes;
 
-impl Check for CanonicalTypes {
+impl Check<crate::config::ArchConfig> for CanonicalTypes {
     fn id(&self) -> &'static str {
         consts::ID
     }

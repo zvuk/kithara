@@ -43,7 +43,7 @@ Suppress with `// xtask-lint-ignore: arc_mutex_collection` when:
 
 pub(crate) struct ArcMutexCollection;
 
-impl Check for ArcMutexCollection {
+impl Check<crate::config::IdiomsConfig> for ArcMutexCollection {
     fn id(&self) -> &'static str {
         consts::ID
     }

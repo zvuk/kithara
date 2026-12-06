@@ -14,7 +14,7 @@ pub(crate) mod consts {
 
 pub(crate) struct FieldAlwaysEqualsOtherField;
 
-impl Check for FieldAlwaysEqualsOtherField {
+impl Check<crate::config::ArchConfig> for FieldAlwaysEqualsOtherField {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -94,7 +94,7 @@ fn pair_always_equal(a: &str, b: &str, sites: &[&LiteralSite]) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checks::struct_index::build_index_from_source;
+    use crate::testing::build_index_from_source;
 
     fn count(src: &str, min: usize) -> usize {
         let idx = build_index_from_source(src);

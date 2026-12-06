@@ -13,7 +13,7 @@ pub(crate) mod consts {
 
 pub(crate) struct Direction;
 
-impl Check for Direction {
+impl Check<crate::config::ArchConfig> for Direction {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -231,7 +231,11 @@ mod tests {
                 .insert("alpha -> beta".to_owned(), "test exemption".to_owned());
         }
         let scope = Scope::default();
-        let ctx = Context::new(&cfg, &metadata, root, &scope);
+        let scan = kithara_devtools_ratchet::scan::Scan::new(root);
+
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+        let ctx = Context::new(&cfg, &metadata, root, &scope, &scan, &indexes);
         Direction.run(&ctx).expect("run direction check")
     }
 

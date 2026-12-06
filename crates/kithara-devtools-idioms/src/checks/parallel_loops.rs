@@ -16,7 +16,7 @@ pub(crate) mod consts {
 
 pub(crate) struct ParallelLoops;
 
-impl Check for ParallelLoops {
+impl Check<crate::config::IdiomsConfig> for ParallelLoops {
     fn id(&self) -> &'static str {
         consts::ID
     }

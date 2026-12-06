@@ -94,11 +94,27 @@ impl Scan {
     }
 
     fn generation(&self, path: &Path) -> Arc<SourceGeneration> {
-        let Ok(generation) = Self::memoise(&self.sources, path, || {
+        let alias = self.workspace_root.join(path);
+        if let Some(hit) = self
+            .sources
+            .read()
+            .ok()
+            .and_then(|map| map.get(&alias).cloned())
+        {
+            return hit;
+        }
+        let canonical = std::fs::canonicalize(&alias).unwrap_or_else(|_| alias.clone());
+        let Ok(mut generation) = Self::memoise(&self.sources, &canonical, || {
             Ok::<_, Infallible>(SourceGeneration::from_text(
-                std::fs::read_to_string(path).ok().map(Arc::new),
+                std::fs::read_to_string(&canonical).ok().map(Arc::new),
             ))
         });
+        if let Ok(mut map) = self.sources.write() {
+            if let Some(current) = map.get(&canonical) {
+                generation = Arc::clone(current);
+            }
+            map.entry(alias).or_insert_with(|| Arc::clone(&generation));
+        }
         generation
     }
 
@@ -189,10 +205,17 @@ impl Scan {
             .write_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        std::fs::write(path, &contents).with_context(|| format!("write {}", path.display()))?;
+        let previous = self.generation(path);
+        std::fs::write(self.workspace_root.join(path), &contents)
+            .with_context(|| format!("write {}", path.display()))?;
         let generation = Arc::new(SourceGeneration::from_text(Some(Arc::new(contents))));
         if let Ok(mut map) = self.sources.write() {
-            map.insert(path.to_path_buf(), generation);
+            for current in map.values_mut() {
+                if Arc::ptr_eq(current, &previous) {
+                    *current = Arc::clone(&generation);
+                }
+            }
+            map.insert(self.workspace_root.join(path), generation);
         }
         Ok(())
     }
@@ -440,5 +463,36 @@ mod tests {
         assert_eq!(scan_text.as_str(), new_src);
         assert_eq!(scan.digest(&path), Some(expected_digest));
         assert!(Arc::ptr_eq(winning_text, &scan_text));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn aliases_share_a_snapshot_and_writes_publish_to_all_spellings() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let path = dir.path().join("lib.rs");
+        let alias = dir.path().join("alias.rs");
+        std::fs::write(&path, "struct Before;").expect("source");
+        std::os::unix::fs::symlink(&path, &alias).expect("source alias");
+        let scan = Scan::new(dir.path());
+        let before = scan.source(&alias).expect("alias source");
+        assert!(Arc::ptr_eq(
+            &before,
+            &scan.source(&path).expect("canonical source")
+        ));
+        assert!(Arc::ptr_eq(
+            &before,
+            &scan.source(Path::new("./lib.rs")).expect("relative source")
+        ));
+        scan.write(&alias, "struct After;".into())
+            .expect("publish through alias");
+        assert_eq!(
+            scan.source(&path).expect("new source").as_str(),
+            "struct After;"
+        );
+        assert_eq!(scan.digest(&path), scan.digest(&alias));
+        std::fs::remove_file(&path).expect("remove source");
+        assert_eq!(
+            scan.source(&alias).expect("retained snapshot").as_str(),
+            "struct After;"
+        );
     }
 }

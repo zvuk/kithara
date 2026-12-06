@@ -14,7 +14,7 @@ pub(crate) mod consts {
 
 pub(crate) struct PointwiseLoop;
 
-impl Check for PointwiseLoop {
+impl Check<crate::config::IdiomsConfig> for PointwiseLoop {
     fn id(&self) -> &'static str {
         consts::ID
     }

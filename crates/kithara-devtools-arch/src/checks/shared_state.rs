@@ -1,10 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
-};
+use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
 use syn::{File, Item, ItemMod, spanned::Spanned};
 
 use super::{Check, Context};
@@ -15,7 +12,7 @@ pub(crate) mod consts {
 
 pub(crate) struct SharedState;
 
-impl Check for SharedState {
+impl Check<crate::config::ArchConfig> for SharedState {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -24,10 +21,12 @@ impl Check for SharedState {
         let cfg = &ctx.config.thresholds.shared_state;
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let Some((content, file)) = ctx.source_file(&path)? else {
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some((content, file)) = ctx.source_file(path)? else {
                 continue;
             };
+            let content = content.as_str();
+            let file = file.as_ref();
             let test_lines = file.map(collect_cfg_test_lines).unwrap_or_default();
             let mut count = 0usize;
             for (idx, line) in content.lines().enumerate() {
@@ -43,7 +42,7 @@ impl Check for SharedState {
             if count == 0 {
                 continue;
             }
-            let key = relative_to(ctx.workspace_root, &path)
+            let key = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
             if count >= cfg.deny {

@@ -55,7 +55,7 @@ silenced.";
 
 pub(crate) struct RetryFallback;
 
-impl Check for RetryFallback {
+impl Check<crate::config::IdiomsConfig> for RetryFallback {
     fn id(&self) -> &'static str {
         consts::ID
     }

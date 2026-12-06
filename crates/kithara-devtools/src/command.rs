@@ -80,21 +80,33 @@ pub enum CoreCommand {
 ///
 /// Returns an error when the selected command fails.
 pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
+    run_with_plugins(cmd, ctx, &crate::PluginRegistry::default())
+}
+
+/// Run a core command with explicitly registered project policy.
+///
+/// # Errors
+/// Returns the selected command's error.
+pub fn run_with_plugins(
+    cmd: &CoreCommand,
+    ctx: &Ctx,
+    plugins: &crate::PluginRegistry,
+) -> anyhow::Result<()> {
     match cmd {
         CoreCommand::Init(args) => init::run(args, ctx),
         #[cfg(feature = "lint")]
-        CoreCommand::Audit(args) => audit::run(args, ctx),
+        CoreCommand::Audit(args) => audit::run(args, ctx, plugins),
         CoreCommand::Format(args) => format::run(args, ctx),
         CoreCommand::AstGrep(args) => ast_grep::run(args, ctx),
-        CoreCommand::AuditClippy(args) => audit_clippy::run(args, ctx),
+        CoreCommand::AuditClippy(args) => audit_clippy::run(args, ctx, plugins.apple_cfg_targets()),
         CoreCommand::Typos(args) => typos::run(args, ctx),
         CoreCommand::Check(args) => clippy::run_check(args, ctx),
-        CoreCommand::Clippy(args) => clippy::run(args, ctx),
+        CoreCommand::Clippy(args) => clippy::run(args, ctx, plugins.apple_cfg_targets()),
         CoreCommand::Similarity(args) => similarity::run(args, ctx),
         CoreCommand::Manifest(args) => manifest::run(args, ctx),
         CoreCommand::Orphans(args) => orphans::run(args, ctx),
         #[cfg(feature = "lint")]
-        CoreCommand::Lint(args) => lint::run(args, ctx),
+        CoreCommand::Lint(args) => lint::run_with_plugins(args, ctx, plugins),
         CoreCommand::PerfCompare(args) => perf_compare::run(args),
         CoreCommand::Powerset(args) => powerset::run(args, ctx),
         CoreCommand::Perf(args) => perf::run(args, ctx),
@@ -103,9 +115,7 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         }
         CoreCommand::Scope(args) => scope::run(args),
         CoreCommand::Semver(args) => semver::run(args, ctx),
-        CoreCommand::Test(args) => {
-            test::run(args, ctx, kithara_devtools_arch::test_targets_for_platform)
-        }
+        CoreCommand::Test(args) => test::run(args, ctx, plugins.test_targets()),
         CoreCommand::TestCensus(args) => test::census(args),
         CoreCommand::Stress { command } => stress::run_command(command, ctx),
         CoreCommand::Health(args) => health::run(args, ctx),

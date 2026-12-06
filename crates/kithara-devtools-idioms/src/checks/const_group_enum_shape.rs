@@ -34,7 +34,7 @@ enum Shape {
     SparseDiscriminants,
 }
 
-impl Check for ConstGroupEnumShape {
+impl Check<crate::config::IdiomsConfig> for ConstGroupEnumShape {
     fn id(&self) -> &'static str {
         consts::ID
     }

@@ -23,7 +23,7 @@ struct Package {
     published: bool,
 }
 
-impl Check for ReadmeShape {
+impl Check<crate::config::StyleConfig> for ReadmeShape {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -48,8 +48,8 @@ impl Check for ReadmeShape {
         Ok(violations)
     }
 
-    fn uses_global_lint_excludes(&self) -> bool {
-        false
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

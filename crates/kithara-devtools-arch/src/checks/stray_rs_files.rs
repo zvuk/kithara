@@ -11,7 +11,7 @@ pub(crate) mod consts {
 
 pub(crate) struct StrayRsFiles;
 
-impl Check for StrayRsFiles {
+impl Check<crate::config::ArchConfig> for StrayRsFiles {
     fn id(&self) -> &'static str {
         consts::ID
     }

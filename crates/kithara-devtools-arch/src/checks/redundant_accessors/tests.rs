@@ -48,7 +48,11 @@ fn run_sources(sources: &[(&str, &str)], threshold: RedundantAccessorsThreshold)
     let mut config = ArchConfig::default();
     config.thresholds.redundant_accessors = threshold;
     let scope = Scope::default();
-    let ctx = Context::new(&config, &metadata, dir.path(), &scope);
+    let scan = kithara_devtools_ratchet::scan::Scan::new(dir.path());
+
+    let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+    let ctx = Context::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
     RedundantAccessors.run(&ctx).expect("run accessor check")
 }
 

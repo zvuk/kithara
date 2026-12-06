@@ -38,7 +38,7 @@ recovery before returning).";
 
 pub(crate) struct ManualQuestionMark;
 
-impl Check for ManualQuestionMark {
+impl Check<crate::config::IdiomsConfig> for ManualQuestionMark {
     fn id(&self) -> &'static str {
         consts::ID
     }

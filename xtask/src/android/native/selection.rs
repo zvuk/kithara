@@ -64,7 +64,7 @@ pub(super) fn resolve(
         &candidates,
         root,
         &query,
-        kithara_devtools::arch::test_targets_for_platform,
+        kithara_test_args::discovery::test_targets_for_platform,
     )?;
     let mut builds = Vec::<ResolvedLane>::new();
     for package in &selected.cargo.packages {
@@ -79,7 +79,7 @@ pub(super) fn resolve(
             &candidates,
             root,
             &query,
-            kithara_devtools::arch::test_targets_for_platform,
+            kithara_test_args::discovery::test_targets_for_platform,
         )?;
         ensure!(
             extra == passthrough,

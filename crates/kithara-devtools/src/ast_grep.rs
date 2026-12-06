@@ -270,7 +270,6 @@ fn restrict_autofix_scope(
 /// `[lint_exclude].paths` (production-only), so each `scan_all` rule is re-run standalone with no
 /// exclude globs, replacing its prod-only group.
 fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
-    let project = &ctx.config;
     let rules = Rules::load(ctx)?;
     let paths = filter_file_paths(ctx, &source_paths(ctx, &args.paths)?, true)?;
     let production_paths = filter_file_paths(ctx, &paths, false)?;
@@ -303,7 +302,7 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
         exclude_test_hits(&mut by_rule, ctx)?;
     }
 
-    for rule_id in &project.lint_exclude.scan_all_rules {
+    for rule_id in rules.scan_all() {
         if paths.is_empty() {
             break;
         }

@@ -23,7 +23,7 @@ pub(crate) mod consts {
 
 pub(crate) struct FieldAlwaysConstant;
 
-impl Check for FieldAlwaysConstant {
+impl Check<crate::config::ArchConfig> for FieldAlwaysConstant {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -121,7 +121,7 @@ fn is_no_information_expr(expr: &str, field: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checks::struct_index::build_index_from_source;
+    use crate::testing::build_index_from_source;
 
     fn count(src: &str, min: usize) -> usize {
         let idx = build_index_from_source(src);
@@ -135,6 +135,25 @@ mod tests {
         let mut out = Vec::new();
         emit(&idx, min, &mut out);
         out.into_iter().map(|v| v.key).collect()
+    }
+
+    #[test]
+    fn root_attributes_keep_field_checker_identity() {
+        let source = r#"
+            #![forbid(unsafe_code)]
+            #![cfg_attr(all(rtsan, not(rtsan_standalone)),
+                cfg_attr(feature = "nightly", feature(sanitize)))]
+            struct Meter { value: u32 }
+            #[inline]
+            fn first() -> Meter { Meter { value: 7 } }
+            impl Meter {
+                #[inline(always)]
+                fn second() -> Self { Self { value: 7 } }
+                #[track_caller]
+                fn third() -> Self { Self { value: 7 } }
+            }
+        "#;
+        assert_eq!(count(source, 3), 1);
     }
 
     #[test]

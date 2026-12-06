@@ -20,7 +20,7 @@ pub(crate) mod consts {
 
 pub(crate) struct GuardCascade;
 
-impl Check for GuardCascade {
+impl Check<crate::config::IdiomsConfig> for GuardCascade {
     fn id(&self) -> &'static str {
         consts::ID
     }

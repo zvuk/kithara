@@ -5,9 +5,6 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use kithara_test_args::{
-    CaseArgs, DEFAULT_TEST_PLATFORMS, PlatformEntry, PlatformSelector, TestArgs, default_platforms,
-};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{
     Attribute, Expr, ItemFn, ItemMod, Lit, LitStr, Macro, Meta,
@@ -16,7 +13,11 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::apple_cfg;
+use crate::{
+    CaseArgs, DEFAULT_TEST_PLATFORMS, PlatformEntry, PlatformSelector, TestArgs, default_platforms,
+};
+
+mod apple_cfg;
 
 /// Find the supplied Rust target roots declaring a test for the requested platform.
 ///
@@ -462,7 +463,7 @@ mod tests {
             "#[kithara::test(platform = default)] fn portable() {}",
         )
         .unwrap();
-        for platform in kithara_test_args::TestPlatform::ALL {
+        for platform in crate::TestPlatform::ALL {
             assert_eq!(
                 test_targets_for_platform(&[&implicit], platform.name())
                     .unwrap()

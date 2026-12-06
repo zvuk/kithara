@@ -22,7 +22,7 @@ pub(crate) mod consts {
 
 pub(crate) struct BranchChains;
 
-impl Check for BranchChains {
+impl Check<crate::config::IdiomsConfig> for BranchChains {
     fn id(&self) -> &'static str {
         consts::ID
     }

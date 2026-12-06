@@ -2,42 +2,40 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
 use glob::Pattern;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    walker::{matches_any, relative_to, workspace_rs_files_scoped},
-};
 use syn::{Block, Fields, ImplItem, Item, ItemImpl, Pat, Signature, Stmt, Visibility};
 
 use super::{assignments::collect_assigned_fields, literals::LiteralVisitor};
-use crate::checks::{
-    Context,
+use crate::{
+    CheckContext,
     declaration_index::{DeclarationIndex, DeclarationKey, known_attrs},
+    suppress::Suppressions,
+    walker::{matches_any, relative_to},
 };
 
 #[derive(Debug)]
-pub(crate) struct StructInfo {
-    pub(crate) name: String,
-    pub(crate) rel: String,
-    pub(crate) field_names: Vec<String>,
-    pub(crate) is_pub: bool,
-    pub(crate) line: usize,
+pub struct StructInfo {
+    pub name: String,
+    pub rel: String,
+    pub field_names: Vec<String>,
+    pub is_pub: bool,
+    pub line: usize,
 }
 
 #[derive(Debug)]
-pub(crate) struct LiteralSite {
-    pub(crate) field_exprs: BTreeMap<String, String>,
-    pub(crate) parent_fn: Option<DeclarationKey>,
-    pub(crate) has_rest: bool,
+pub struct LiteralSite {
+    pub field_exprs: BTreeMap<String, String>,
+    pub parent_fn: Option<DeclarationKey>,
+    pub has_rest: bool,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct WorkspaceStructIndex {
-    pub(crate) destructuring_consumers: BTreeMap<DeclarationKey, BTreeSet<DeclarationKey>>,
-    pub(crate) impl_method_counts: BTreeMap<DeclarationKey, usize>,
-    pub(crate) literals: BTreeMap<DeclarationKey, Vec<LiteralSite>>,
-    pub(crate) structs: BTreeMap<DeclarationKey, StructInfo>,
-    pub(crate) assigned_fields: HashMap<String, HashSet<String>>,
-    pub(crate) suppressions: HashMap<String, Suppressions>,
+pub struct WorkspaceStructIndex {
+    pub destructuring_consumers: BTreeMap<DeclarationKey, BTreeSet<DeclarationKey>>,
+    pub impl_method_counts: BTreeMap<DeclarationKey, usize>,
+    pub literals: BTreeMap<DeclarationKey, Vec<LiteralSite>>,
+    pub structs: BTreeMap<DeclarationKey, StructInfo>,
+    pub assigned_fields: HashMap<String, HashSet<String>>,
+    pub suppressions: HashMap<String, Suppressions>,
 }
 
 pub(super) struct SourceScope<'a> {
@@ -46,24 +44,24 @@ pub(super) struct SourceScope<'a> {
     pub(super) inline: &'a [String],
 }
 
-pub(crate) fn build_index(
-    ctx: &Context<'_>,
+pub(crate) fn build<C>(
+    ctx: &CheckContext<'_, C>,
     exempt_globs: &[Pattern],
 ) -> Result<WorkspaceStructIndex> {
     let declarations = ctx.declaration_index()?;
     let mut idx = WorkspaceStructIndex::default();
-    for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-        let rel = relative_to(ctx.workspace_root, &path);
+    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+        let rel = relative_to(ctx.workspace_root, path);
         if matches_any(exempt_globs, rel) {
             continue;
         }
-        let Some((src, file)) = ctx.parsed_source(&path)? else {
+        let Some((src, file)) = ctx.parsed_source(path)? else {
             continue;
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
         idx.suppressions
-            .insert(rel.clone(), Suppressions::parse(src));
-        collect_assigned_fields(file, &rel, &mut idx);
+            .insert(rel.clone(), Suppressions::parse(&src));
+        collect_assigned_fields(&file, &rel, &mut idx);
         Collector {
             declarations,
             rel: &rel,
@@ -208,33 +206,4 @@ fn leading_destructure_path(pat: &Pat) -> Option<&syn::Path> {
         Pat::Reference(pat) => leading_destructure_path(&pat.pat),
         _ => None,
     }
-}
-
-#[cfg(test)]
-pub(crate) fn build_index_from_source(src: &str) -> WorkspaceStructIndex {
-    const REL: &str = "crates/fixture/src/lib.rs";
-    let dir = tempfile::tempdir().expect("temporary workspace");
-    let source = dir.path().join(REL);
-    std::fs::create_dir_all(source.parent().expect("source directory"))
-        .expect("create source directory");
-    std::fs::write(&source, src).expect("fixture source");
-    std::fs::write(
-        dir.path().join("Cargo.toml"),
-        "[workspace]\nmembers = [\"crates/fixture\"]\nresolver = \"2\"\n",
-    )
-    .expect("workspace manifest");
-    std::fs::write(
-        dir.path().join("crates/fixture/Cargo.toml"),
-        "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-    )
-    .expect("package manifest");
-    let metadata = cargo_metadata::MetadataCommand::new()
-        .manifest_path(dir.path().join("Cargo.toml"))
-        .no_deps()
-        .exec()
-        .expect("fixture metadata");
-    let config = crate::config::ArchConfig::default();
-    let scope = kithara_devtools_context::common::scope::Scope::default();
-    build_index(&Context::new(&config, &metadata, dir.path(), &scope), &[])
-        .expect("workspace struct index")
 }

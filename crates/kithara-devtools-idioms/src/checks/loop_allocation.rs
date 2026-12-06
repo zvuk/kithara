@@ -46,7 +46,7 @@ performance concern (initialization, error formatting).";
 
 pub(crate) struct LoopAllocation;
 
-impl Check for LoopAllocation {
+impl Check<crate::config::IdiomsConfig> for LoopAllocation {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -478,6 +478,7 @@ fn f() {
         let config = IdiomsConfig::default();
         let scope = Scope::default();
         let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root: dir.path(),
@@ -540,6 +541,7 @@ fn f() {
             .push("**/b_exempt.rs".into());
         let scope = Scope::default();
         let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root: dir.path(),

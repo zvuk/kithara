@@ -37,12 +37,18 @@ pub(crate) mod consts {
 pub(crate) struct DerivableGetter;
 
 impl DerivableGetter {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.derivable_getter;
         if !cfg.enabled {
             return Ok(FixOutcome::default());
         }
-        let redundant = (ctx.redundant_accessors)(ctx.metadata, ctx.workspace_root, ctx.scope)?;
+        let redundant = (ctx
+            .redundant_accessors
+            .context("missing redundant-accessor lookup")?)(
+            ctx.metadata,
+            ctx.workspace_root,
+            ctx.scope,
+        )?;
         let mut outcome = FixOutcome::default();
         let mut manifests = BTreeSet::new();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
@@ -111,7 +117,7 @@ impl DerivableGetter {
     }
 }
 
-impl Check for DerivableGetter {
+impl Check<crate::config::IdiomsConfig> for DerivableGetter {
     /// A getter is left alone when the architecture's redundant-accessor
     /// check pairs it with a public field on the same declaration, which may
     /// live in another module, so the verdict about the file holding the getter
@@ -133,7 +139,13 @@ impl Check for DerivableGetter {
         if !cfg.enabled {
             return Ok(Vec::new());
         }
-        let redundant = (ctx.redundant_accessors)(ctx.metadata, ctx.workspace_root, ctx.scope)?;
+        let redundant = (ctx
+            .redundant_accessors
+            .context("missing redundant-accessor lookup")?)(
+            ctx.metadata,
+            ctx.workspace_root,
+            ctx.scope,
+        )?;
         let mut violations = Vec::new();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
             let Some(src) = ctx.scan.source(path) else {

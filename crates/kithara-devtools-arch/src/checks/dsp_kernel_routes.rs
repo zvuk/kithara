@@ -9,7 +9,7 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{
     exclude::{attrs_are_test_only, attrs_have_test_marker, item_attrs, item_is_test_only},
     violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
+    walker::relative_to,
 };
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -44,7 +44,7 @@ pub(crate) mod consts {
 
 pub(crate) struct DspKernelRoutes;
 
-impl Check for DspKernelRoutes {
+impl Check<crate::config::ArchConfig> for DspKernelRoutes {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -54,7 +54,7 @@ impl Check for DspKernelRoutes {
         if !cfg.enabled {
             return Ok(Vec::new());
         }
-        let scoped = workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)?;
+        let scoped = ctx.scan.rs_files(ctx.scope)?;
         let mut violations = check_out_of_table_selection(ctx, &scoped)?;
         let src = normalize_scope_path(&cfg.crate_src_dir);
         let bench = normalize_scope_path(&cfg.bench_dir);
@@ -389,7 +389,7 @@ fn check_bench_src_includes(ctx: &Context<'_>, out: &mut Violations) -> Result<(
     )?;
     files.sort();
     for path in files {
-        let rel = normalize_rel(&relative_to(ctx.workspace_root, &path).to_string_lossy());
+        let rel = normalize_rel(&relative_to(ctx.workspace_root, path).to_string_lossy());
         for line in collect_file_src_includes(&fs::read_to_string(&path)?) {
             out.push(Violation::deny(
                 consts::ID,
@@ -1786,7 +1786,14 @@ mod tests {
         };
         let cv = crates.iter().map(|s| (*s).into()).collect();
         let pv = paths.iter().map(PathBuf::from).collect();
-        let res = DspKernelRoutes.run(&Context::new(&cfg, &md, root, &Scope::new(cv, pv)))?;
+        let res = DspKernelRoutes.run(&Context::new(
+            &cfg,
+            &md,
+            root,
+            &Scope::new(cv, pv),
+            &kithara_devtools_ratchet::scan::Scan::new(root),
+            &kithara_devtools_ratchet::SharedIndexes::default(),
+        ))?;
         Ok(res
             .into_iter()
             .map(|v| format!("{} :: {}", v.key, v.message))

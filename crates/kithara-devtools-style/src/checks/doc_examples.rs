@@ -34,7 +34,7 @@ pub(crate) mod consts {
 
 pub(crate) struct DocExamples;
 
-impl Check for DocExamples {
+impl Check<crate::config::StyleConfig> for DocExamples {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -63,8 +63,8 @@ impl Check for DocExamples {
         Ok(violations)
     }
 
-    fn uses_global_lint_excludes(&self) -> bool {
-        false
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

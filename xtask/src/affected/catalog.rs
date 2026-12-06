@@ -9,10 +9,10 @@ use std::{
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use kithara_devtools::{
-    arch::test_targets_for_platform,
     common::project::{ProjectConfig, TestRunner},
     test::Configuration,
 };
+use kithara_test_args::discovery::test_targets_for_platform;
 use serde::{Deserialize, Serialize};
 
 use crate::{

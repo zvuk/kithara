@@ -5,10 +5,7 @@ use std::{
 
 use anyhow::Result;
 use kithara_devtools_context::common::scope::package_for_path;
-use kithara_devtools_ratchet::{
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
-};
+use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
 use syn::{Item, UseTree};
 
 use super::{Check, Context};
@@ -19,7 +16,7 @@ pub(crate) mod consts {
 
 pub(crate) struct ModuleFanOut;
 
-impl Check for ModuleFanOut {
+impl Check<crate::config::ArchConfig> for ModuleFanOut {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -28,11 +25,12 @@ impl Check for ModuleFanOut {
         let cfg = &ctx.config.thresholds.module_fan_out;
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let Some(file) = ctx.parsed_file(&path)? else {
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some(parsed) = ctx.parsed_file(path)? else {
                 continue;
             };
-            let rel = relative_to(ctx.workspace_root, &path);
+            let file = &parsed;
+            let rel = relative_to(ctx.workspace_root, path);
             let key = rel.to_string_lossy().replace('\\', "/");
             let warn = package_for_path(ctx.metadata, &path)
                 .and_then(|package| cfg.overrides.get(package.name.as_str()).copied())

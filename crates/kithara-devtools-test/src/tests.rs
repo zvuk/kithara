@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::Result;
-use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::{
     common::project::{
         AuditClippyConfig, HealthConfig, KnownFlake, LintExcludeConfig, OrphansConfig, PerfConfig,
@@ -17,6 +16,7 @@ use kithara_devtools_context::{
     consts as ctx_consts,
     verdict::ChildFailure,
 };
+use kithara_test_args::discovery::test_targets_for_platform;
 use tempfile::TempDir;
 
 use super::{

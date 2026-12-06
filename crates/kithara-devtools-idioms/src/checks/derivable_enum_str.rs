@@ -9,7 +9,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivableEnumStr;
 
-impl Check for DerivableEnumStr {
+impl Check<crate::config::IdiomsConfig> for DerivableEnumStr {
     fn id(&self) -> &'static str {
         "derivable_enum_str"
     }

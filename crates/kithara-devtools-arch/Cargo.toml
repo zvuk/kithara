@@ -11,12 +11,10 @@ description = "Architecture layering, canonical types, and module structure lint
 [dependencies]
 kithara-devtools-context = { workspace = true }
 kithara-devtools-ratchet = { workspace = true }
-kithara-test-args = { workspace = true }
 
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }
 clap = { workspace = true }
-delegate = { workspace = true }
 glob = { workspace = true }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = { workspace = true }

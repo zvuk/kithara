@@ -19,7 +19,7 @@ pub(crate) mod consts {
 
 pub(crate) struct LoopFlagAccumulator;
 
-impl Check for LoopFlagAccumulator {
+impl Check<crate::config::IdiomsConfig> for LoopFlagAccumulator {
     fn id(&self) -> &'static str {
         consts::ID
     }

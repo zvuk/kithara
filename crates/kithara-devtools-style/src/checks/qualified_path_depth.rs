@@ -30,7 +30,7 @@ pub(crate) mod consts {
 pub(crate) struct QualifiedPathDepth;
 
 impl QualifiedPathDepth {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.qualified_path_depth;
         let mut outcome = FixOutcome::default();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
@@ -57,7 +57,11 @@ impl QualifiedPathDepth {
     }
 }
 
-impl Check for QualifiedPathDepth {
+impl Check<crate::config::StyleConfig> for QualifiedPathDepth {
+    fn caches_by_file(&self) -> bool {
+        true
+    }
+
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }

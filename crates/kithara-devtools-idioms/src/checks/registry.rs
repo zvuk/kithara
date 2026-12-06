@@ -1,12 +1,4 @@
-use std::{collections::BTreeSet, path::Path};
-
-use anyhow::Result;
-use cargo_metadata::Metadata;
-
-pub type RedundantAccessorsLookup = fn(&Metadata, &Path, &Scope) -> Result<BTreeSet<String>>;
-
-use kithara_devtools_context::common::scope::Scope;
-use kithara_devtools_ratchet::{fix::FixOutcome, report, scan::Scan, violation::Violation};
+pub(crate) use kithara_devtools_ratchet::Check;
 
 use super::{
     super::config::IdiomsConfig, accumulator_loops, arc_mutex_collection, await_under_guard,
@@ -20,74 +12,12 @@ use super::{
     manual_question_mark, multi_accumulator_loop, nested_if_let_pyramid, no_passthrough_builder,
     parallel_loops, pointwise_loop, retry_fallback, thin_wrapper_economy,
 };
+pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, IdiomsConfig>;
+pub(crate) type Fixer = kithara_devtools_ratchet::Fixer<IdiomsConfig>;
+pub use kithara_devtools_ratchet::RedundantAccessorsLookup;
+pub(crate) use kithara_devtools_ratchet::ScanPolicy as CheckPolicy;
 
-pub(crate) struct Context<'a> {
-    pub(crate) config: &'a IdiomsConfig,
-    pub(crate) metadata: &'a Metadata,
-    pub(crate) workspace_root: &'a Path,
-    pub(crate) scan: &'a Scan,
-    pub(crate) scope: &'a Scope,
-    pub(crate) redundant_accessors: RedundantAccessorsLookup,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CheckPolicy {
-    Default,
-    WorkspaceSources,
-}
-
-impl CheckPolicy {
-    pub(crate) const fn keeps_source_findings(self) -> bool {
-        matches!(self, Self::WorkspaceSources)
-    }
-
-    pub(crate) fn scope(self, scope: &Scope) -> Scope {
-        match self {
-            Self::Default => scope.clone(),
-            Self::WorkspaceSources => scope.clone().with_workspace_sources(),
-        }
-    }
-}
-
-pub(crate) type Fixer = fn(&Context<'_>) -> Result<FixOutcome>;
-
-pub(crate) trait Check: Sync {
-    fn autofix_hint(&self) -> Option<String> {
-        self.fixer()
-            .map(|_| report::autofix_command("idioms", self.id(), &["--fix"]))
-    }
-    /// Whether this check's findings about a file depend on that file alone.
-    ///
-    /// Most checks read one file to judge it, so the driver runs a check over
-    /// one file at a time and keeps each verdict beside the digest of the
-    /// bytes it judged: an unchanged file is not read, parsed or analysed
-    /// again. The check itself runs as it always does, over a scan that holds
-    /// the one file.
-    ///
-    /// A check that correlates files answers `false`: whatever it reads
-    /// beyond the file - another file, the crate graph, a tool - is in no key,
-    /// so a change there would leave a kept verdict standing. The tests below
-    /// run every check that keeps this answer over a directory and again over
-    /// each of its files alone, and the two must agree.
-    fn caches_by_file(&self) -> bool {
-        true
-    }
-    fn fixer(&self) -> Option<Fixer> {
-        None
-    }
-    fn id(&self) -> &'static str;
-    fn policy(&self) -> CheckPolicy {
-        if self.id().starts_with("derivable_") {
-            CheckPolicy::WorkspaceSources
-        } else {
-            CheckPolicy::Default
-        }
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>>;
-}
-
-pub(crate) fn registry() -> Vec<Box<dyn Check>> {
+pub(crate) fn registry<'a>() -> Vec<Box<dyn Check<IdiomsConfig> + 'a>> {
     vec![
         Box::new(branch_chains::BranchChains),
         Box::new(guard_cascade::GuardCascade),
@@ -148,7 +78,7 @@ mod per_file_declaration_tests {
 
     /// The keys `check` finds over the whole scope, and the keys it finds
     /// over each file of the scope alone, each sorted.
-    fn both_ways(check: &dyn Check, ctx: &Context<'_>) -> (Vec<String>, Vec<String>) {
+    fn both_ways(check: &dyn Check<IdiomsConfig>, ctx: &Context<'_>) -> (Vec<String>, Vec<String>) {
         let keys = |violations: Vec<Violation>| {
             violations
                 .into_iter()
@@ -177,7 +107,7 @@ mod per_file_declaration_tests {
     /// file is beside it, so its verdict depends on what else was scanned.
     struct Neighbourly;
 
-    impl Check for Neighbourly {
+    impl Check<crate::config::IdiomsConfig> for Neighbourly {
         fn id(&self) -> &'static str {
             "neighbourly"
         }
@@ -231,12 +161,13 @@ mod per_file_declaration_tests {
         let workspace_root = metadata.workspace_root.as_std_path();
         let scan = Scan::new(workspace_root);
         let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root,
             scan: &scan,
             scope: &scope,
-            redundant_accessors: no_redundant_accessors,
+            redundant_accessors: Some(no_redundant_accessors),
         };
 
         let judged: Vec<(&'static str, usize, bool)> = registry()
@@ -277,12 +208,13 @@ mod per_file_declaration_tests {
         let workspace_root = metadata.workspace_root.as_std_path();
         let scan = Scan::new(workspace_root);
         let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root,
             scan: &scan,
             scope: &scope,
-            redundant_accessors: no_redundant_accessors,
+            redundant_accessors: Some(no_redundant_accessors),
         };
 
         let (together, apart) = both_ways(&Neighbourly, &ctx);
@@ -303,7 +235,7 @@ mod autofix_tests {
         let mut fixable = 0;
         let mut readonly = 0;
         for check in registry() {
-            let can_fix = check.fixer().is_some();
+            let can_fix = check.is_fixable();
             if can_fix {
                 fixable += 1;
             } else {
@@ -315,7 +247,9 @@ mod autofix_tests {
                     Violation::warn(check.id(), "warning.rs", "warning"),
                     Violation::deny(check.id(), "error.rs", "error"),
                 ],
-                check.autofix_hint().as_deref(),
+                check
+                    .autofix_hint(kithara_devtools_ratchet::Namespace::Idioms)
+                    .as_deref(),
             );
             assert!(
                 report

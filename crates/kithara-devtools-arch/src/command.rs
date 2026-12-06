@@ -12,6 +12,7 @@ use kithara_devtools_ratchet::{
     baseline::Baseline,
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     report,
+    thresholds::{Thresholds, register_plugins},
     violation::Report,
 };
 
@@ -31,8 +32,19 @@ pub fn redundant_accessor_keys(
     workspace_root: &Path,
     scope: &Scope,
 ) -> Result<BTreeSet<String>> {
-    let config = ArchConfig::load(&workspace_root.join(".config/arch"))?;
-    let ctx = Context::new(&config, metadata, workspace_root, scope);
+    let table: toml::Table = kithara_devtools_context::common::project::load_optional_config(
+        &workspace_root.join(".config/arch/thresholds.toml"),
+        "architecture thresholds",
+    )?;
+    let mut config = ArchConfig::default();
+    if let Some(value) = table.get("redundant_accessors") {
+        config.thresholds.redundant_accessors = value.clone().try_into()?;
+    }
+    let scan = kithara_devtools_ratchet::scan::Scan::new(workspace_root);
+
+    let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+    let ctx = Context::new(&config, metadata, workspace_root, scope, &scan, &indexes);
     let violations = Check::run(&RedundantAccessors, &ctx)?;
     Ok(violations
         .into_iter()
@@ -77,12 +89,39 @@ pub struct ArchArgs {
 /// # Errors
 /// Returns an error if configuration loading, checking, fixing, or reporting fails.
 pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
+    let scan = kithara_devtools_ratchet::scan::Scan::new(&workspace.root);
+    let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    run_with_checks(args, workspace, &[], &scan, &indexes)
+}
+
+/// Run built-ins and registered workspace checks in one namespace.
+///
+/// # Errors
+/// Returns configuration, check, fix or report errors.
+pub fn run_with_checks(
+    args: &ArchArgs,
+    workspace: &Ctx,
+    plugins: &[&dyn kithara_devtools_ratchet::Check],
+    scan: &kithara_devtools_ratchet::scan::Scan,
+    indexes: &kithara_devtools_ratchet::SharedIndexes,
+) -> Result<()> {
     validate(args)?;
 
     let metadata = workspace.metadata()?;
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
-    let config = ArchConfig::load(&config_dir)?;
+    let builtins = registry();
+    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
+    let thresholds = Thresholds::load(
+        &config_dir.join("thresholds.toml"),
+        built_in_ids
+            .iter()
+            .copied()
+            .chain(plugins.iter().map(|check| check.id())),
+    )?;
+    let config = ArchConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
+    let mut registry = builtins;
+    register_plugins(&mut registry, &thresholds, plugins)?;
     let resolved = if !config.direction.layers.is_empty()
         && (args.check.is_empty() || args.check.iter().any(|id| id == Direction.id()))
     {
@@ -93,9 +132,8 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
     let metadata = resolved.as_ref().unwrap_or(metadata);
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
-    let ctx = Context::new(&config, metadata, &workspace_root, &scope);
+    let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
 
-    let registry = registry();
     let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
 
     let filter: Option<HashSet<&str>> = if args.check.is_empty() {
@@ -117,10 +155,10 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
             {
                 continue;
             }
-            let Some(fix) = check.fixer() else {
+            if !check.is_fixable() {
                 continue;
-            };
-            let o = fix(&ctx, args.apply)?;
+            }
+            let o = check.fix(&ctx, args.apply)?;
             outcome.writes += o.writes;
             outcome.skipped.extend(o.skipped);
             outcome.changes.extend(o.changes);
@@ -140,6 +178,13 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
         return Ok(());
     }
 
+    let cache = kithara_devtools_ratchet::verdict_cache::VerdictCache::open(
+        metadata.target_directory.as_std_path(),
+        "arch",
+        &std::env::current_exe().context("locate the running linter")?,
+        &workspace_root,
+        &format!("{config:?}{thresholds:?}"),
+    )?;
     let mut report = Report::default();
     let mut ran: Vec<&'static str> = Vec::new();
     for check in &registry {
@@ -149,18 +194,34 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
             continue;
         }
         ran.push(check.id());
-        let violations = check.run(&ctx)?;
-        report.extend_with_autofix(violations, check.autofix_hint().as_deref());
+        let effective = check.policy().scope(&scope);
+        let check_ctx = Context {
+            scope: &effective,
+            ..ctx
+        };
+        let mut findings = Report::default();
+        findings.extend(kithara_devtools_ratchet::run_check(
+            check.as_ref(),
+            &check_ctx,
+            &cache,
+        )?);
+        if !check.policy().keeps_source_findings() {
+            apply_lint_excludes(
+                &mut findings,
+                &workspace.config.lint_exclude.runtime_paths(),
+                &workspace.config.lint_exclude.modules,
+                &cfg_test_module_globs(&workspace_root),
+                &workspace_root,
+            );
+        }
+        let violations = findings.violations;
+        report.extend_with_autofix(
+            violations,
+            check
+                .autofix_hint(kithara_devtools_ratchet::Namespace::Arch)
+                .as_deref(),
+        );
     }
-
-    let project = &workspace.config;
-    apply_lint_excludes(
-        &mut report,
-        &project.lint_exclude.runtime_paths(),
-        &project.lint_exclude.modules,
-        &cfg_test_module_globs(&workspace_root),
-        &workspace_root,
-    );
 
     if args.update_baseline {
         let new_baseline = Baseline::from_report(&report);

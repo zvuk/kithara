@@ -5,7 +5,7 @@ use cargo_metadata::{Metadata, MetadataCommand, Package};
 use clap::Args;
 use tracing::info;
 
-use crate::{Ctx, sccache, verdict::ChildFailure};
+use crate::{Ctx, plugin::AppleCfgScan, sccache, verdict::ChildFailure};
 
 /// Arguments for the Clippy gate (`just check clippy`).
 #[derive(Debug, Default, Args)]
@@ -47,8 +47,8 @@ pub struct CheckArgs {
 ///
 /// Returns an error when the lane is unknown, Clippy cannot be started, or the
 /// child reports a lint.
-pub(crate) fn run(args: &ClippyArgs, ctx: &Ctx) -> Result<()> {
-    let mut cmd = build_clippy_command(ctx, args, cfg!(target_os = "macos"))?;
+pub(crate) fn run(args: &ClippyArgs, ctx: &Ctx, scan_apple: AppleCfgScan) -> Result<()> {
+    let mut cmd = build_clippy_command(ctx, args, cfg!(target_os = "macos"), scan_apple)?;
     for name in sccache::clippy_cleared() {
         cmd.env_remove(name);
     }
@@ -93,6 +93,7 @@ fn apple_packages(
     metadata: &Metadata,
     candidates: &[String],
     macos_features: &[String],
+    scan_apple: AppleCfgScan,
 ) -> Result<Vec<String>> {
     let candidate_names: BTreeSet<_> = candidates.iter().map(String::as_str).collect();
     let members: Vec<_> = metadata
@@ -112,7 +113,7 @@ fn apple_packages(
                 .map(|target| target.src_path.as_std_path())
         })
         .collect();
-    let apple_sources = kithara_devtools_arch::apple_cfg_targets(&roots)?;
+    let apple_sources = scan_apple(&roots)?;
     let mut names: Vec<_> = members
         .into_iter()
         .filter(|package| {
@@ -142,7 +143,12 @@ fn package_has_feature(package: &Package, feature: &str) -> bool {
     package.features.contains_key(feature)
 }
 
-fn build_clippy_command(ctx: &Ctx, args: &ClippyArgs, is_macos: bool) -> Result<Command> {
+fn build_clippy_command(
+    ctx: &Ctx,
+    args: &ClippyArgs,
+    is_macos: bool,
+    scan_apple: AppleCfgScan,
+) -> Result<Command> {
     let mut packages = args
         .lane
         .as_deref()
@@ -161,7 +167,7 @@ fn build_clippy_command(ctx: &Ctx, args: &ClippyArgs, is_macos: bool) -> Result<
             .context("resolve workspace packages for Clippy")?;
         if args.apple_cfg {
             let candidates = packages.context("--apple-cfg requires a test lane")?;
-            native_packages = apple_packages(&metadata, candidates, macos_features)?;
+            native_packages = apple_packages(&metadata, candidates, macos_features, scan_apple)?;
             info!(packages = ?native_packages, "Apple Clippy packages");
             packages = Some(&native_packages);
         }
@@ -248,7 +254,13 @@ mod tests {
     #[test]
     fn clippy_defaults_to_workspace() {
         let ctx = ctx_with_apple_lane();
-        let cmd = build_clippy_command(&ctx, &ClippyArgs::default(), false).unwrap();
+        let cmd = build_clippy_command(
+            &ctx,
+            &ClippyArgs::default(),
+            false,
+            kithara_test_args::discovery::apple_cfg_targets,
+        )
+        .unwrap();
         assert_eq!(
             argv(&cmd),
             [
@@ -319,7 +331,13 @@ mod tests {
             lane: Some("sync".to_owned()),
             ..ClippyArgs::default()
         };
-        let cmd = build_clippy_command(&ctx, &args, true).unwrap();
+        let cmd = build_clippy_command(
+            &ctx,
+            &args,
+            true,
+            kithara_test_args::discovery::apple_cfg_targets,
+        )
+        .unwrap();
         assert_eq!(
             argv(&cmd),
             [
@@ -333,7 +351,13 @@ mod tests {
             ]
         );
 
-        let cmd = build_clippy_command(&ctx, &ClippyArgs::default(), true).unwrap();
+        let cmd = build_clippy_command(
+            &ctx,
+            &ClippyArgs::default(),
+            true,
+            kithara_test_args::discovery::apple_cfg_targets,
+        )
+        .unwrap();
         assert_eq!(
             argv(&cmd),
             [
@@ -357,7 +381,13 @@ mod tests {
             apple_cfg: true,
             features: vec!["native/inherited".to_owned()],
         };
-        let cmd = build_clippy_command(&ctx, &args, true).unwrap();
+        let cmd = build_clippy_command(
+            &ctx,
+            &args,
+            true,
+            kithara_test_args::discovery::apple_cfg_targets,
+        )
+        .unwrap();
         assert_eq!(
             argv(&cmd),
             [
@@ -404,7 +434,15 @@ mod tests {
             lane: Some("missing".to_owned()),
             ..ClippyArgs::default()
         };
-        assert!(build_clippy_command(&ctx, &args, false).is_err());
+        assert!(
+            build_clippy_command(
+                &ctx,
+                &args,
+                false,
+                kithara_test_args::discovery::apple_cfg_targets
+            )
+            .is_err()
+        );
         assert!(build_check_command(&ctx, Some("missing"), true).is_err());
     }
 }

@@ -1,8 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
-};
+use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
 use syn::{
     File, Ident, ItemUse, Path, UseTree,
     spanned::Spanned,
@@ -27,7 +24,7 @@ buffer APIs stay direct firewheel imports.";
 
 pub(crate) struct FirewheelDspFacade;
 
-impl Check for FirewheelDspFacade {
+impl Check<crate::config::ArchConfig> for FirewheelDspFacade {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -36,16 +33,17 @@ impl Check for FirewheelDspFacade {
         let cfg = &ctx.config.thresholds.firewheel_dsp_facade;
         let forbidden = forbidden_modules(&cfg.modules);
         let mut violations = Vec::new();
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let rel = relative_to(ctx.workspace_root, &path)
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let rel = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
             if cfg.allowed_files.contains(&rel) {
                 continue;
             }
-            let Some(file) = ctx.parsed_file(&path)? else {
+            let Some(parsed) = ctx.parsed_file(path)? else {
                 continue;
             };
+            let file = &parsed;
             for line in facade_bypass_lines(file, &forbidden) {
                 violations.push(
                     Violation::deny(

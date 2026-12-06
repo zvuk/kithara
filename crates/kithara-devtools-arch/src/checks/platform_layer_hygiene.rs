@@ -1,10 +1,8 @@
+#[cfg(test)]
 use std::fs;
 
-use anyhow::{Result, anyhow};
-use kithara_devtools_ratchet::{
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
-};
+use anyhow::{Context as _, Result, anyhow};
+use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
 use proc_macro2::{TokenStream, TokenTree};
 use syn::{ItemUse, UseTree, visit::Visit};
 
@@ -44,7 +42,7 @@ See `crates/kithara-platform/README.md` and `AGENTS.md`.";
 
 pub(crate) struct PlatformLayerHygiene;
 
-impl Check for PlatformLayerHygiene {
+impl Check<crate::config::ArchConfig> for PlatformLayerHygiene {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -67,10 +65,13 @@ second ownership type.";
         }
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let rel = relative_to(ctx.workspace_root, &path);
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let rel = relative_to(ctx.workspace_root, path);
             let rel_str = rel.to_string_lossy().replace('\\', "/");
-            let content = fs::read_to_string(&path)?;
+            let content = ctx
+                .scan
+                .source(path)
+                .with_context(|| format!("read {}", path.display()))?;
 
             if !owns_raw_arc(&rel_str, cfg) {
                 for line_num in scan_raw_arc(&content)? {
@@ -366,7 +367,7 @@ fn strip_line_comment(line: &str) -> &str {
 mod tests {
     use std::{fs, path::PathBuf};
 
-    use anyhow::Result;
+    use anyhow::{Context as _, Result};
     use cargo_metadata::MetadataCommand;
     use kithara_devtools_context::common::scope::Scope;
     use tempfile::tempdir;
@@ -402,7 +403,18 @@ mod tests {
             .expect("fixture metadata");
         let mut config = ArchConfig::default();
         let scope = Scope::new(Vec::new(), vec![PathBuf::from("src")]);
-        let context = Context::new(&config, &metadata, workspace.path(), &scope);
+        let scan = kithara_devtools_ratchet::scan::Scan::new(workspace.path());
+
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+        let context = Context::new(
+            &config,
+            &metadata,
+            workspace.path(),
+            &scope,
+            &scan,
+            &indexes,
+        );
         assert_eq!(FnArgCount.run(&context).expect("generic check").len(), 1);
         assert!(
             PlatformLayerHygiene
@@ -411,7 +423,18 @@ mod tests {
                 .is_empty()
         );
         config.thresholds.platform_layer_hygiene.enabled = true;
-        let context = Context::new(&config, &metadata, workspace.path(), &scope);
+        let scan = kithara_devtools_ratchet::scan::Scan::new(workspace.path());
+
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+        let context = Context::new(
+            &config,
+            &metadata,
+            workspace.path(),
+            &scope,
+            &scan,
+            &indexes,
+        );
         assert_eq!(
             PlatformLayerHygiene
                 .run(&context)

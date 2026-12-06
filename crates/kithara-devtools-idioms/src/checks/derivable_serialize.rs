@@ -9,7 +9,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivableSerialize;
 
-impl Check for DerivableSerialize {
+impl Check<crate::config::IdiomsConfig> for DerivableSerialize {
     fn id(&self) -> &'static str {
         "derivable_serialize"
     }

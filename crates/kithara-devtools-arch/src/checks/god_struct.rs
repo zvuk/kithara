@@ -2,10 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
-    exclude::attrs_have_cfg_test,
-    parse::self_ty_name,
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
+    exclude::attrs_have_cfg_test, parse::self_ty_name, violation::Violation, walker::relative_to,
 };
 use syn::{Block, Expr, Fields, ImplItem, Item, ItemImpl, ItemStruct, Stmt};
 
@@ -17,7 +14,7 @@ pub(crate) mod consts {
 
 pub(crate) struct GodStruct;
 
-impl Check for GodStruct {
+impl Check<crate::config::ArchConfig> for GodStruct {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -27,11 +24,12 @@ impl Check for GodStruct {
         let std_traits: HashSet<&str> = cfg.std_traits.iter().map(String::as_str).collect();
 
         let mut scans: Vec<FileScan> = Vec::new();
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let Some(file) = ctx.parsed_file(&path)? else {
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some(parsed) = ctx.parsed_file(path)? else {
                 continue;
             };
-            let rel = relative_to(ctx.workspace_root, &path)
+            let file = &parsed;
+            let rel = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
 

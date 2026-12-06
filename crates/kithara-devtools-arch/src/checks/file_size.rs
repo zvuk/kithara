@@ -1,10 +1,8 @@
-use std::fs;
-
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use kithara_devtools_ratchet::{
     exclude::non_test_line_count,
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to, workspace_rs_files_scoped},
+    walker::{compile_globs, matches_any, relative_to},
 };
 
 use super::{Check, Context};
@@ -15,7 +13,11 @@ pub(crate) mod consts {
 
 pub(crate) struct FileSize;
 
-impl Check for FileSize {
+impl Check<crate::config::ArchConfig> for FileSize {
+    fn caches_by_file(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -25,12 +27,15 @@ impl Check for FileSize {
         let exclude = compile_globs(&cfg.exclude_globs);
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let rel = relative_to(ctx.workspace_root, &path);
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let rel = relative_to(ctx.workspace_root, path);
             if matches_any(&exclude, rel) {
                 continue;
             }
-            let content = fs::read_to_string(&path)?;
+            let content = ctx
+                .scan
+                .source(path)
+                .with_context(|| format!("read {}", path.display()))?;
             let lines = non_test_line_count(&content);
             let key = rel.to_string_lossy().replace('\\', "/");
             if lines >= cfg.deny {

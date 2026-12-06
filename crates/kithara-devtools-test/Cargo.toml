@@ -27,7 +27,7 @@ url = { workspace = true }
 which = { workspace = true }
 
 [dev-dependencies]
-kithara-devtools-arch = { workspace = true }
+kithara-test-args = { workspace = true, features = ["discovery"] }
 
 tempfile = { workspace = true }
 

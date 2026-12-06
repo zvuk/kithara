@@ -7,7 +7,7 @@ use kithara_devtools_ratchet::{
         extract_passthrough_with, is_strict_pub, pub_methods, returns_handle_type,
     },
     violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
+    walker::relative_to,
 };
 
 use super::{
@@ -37,7 +37,7 @@ type PubFieldsByType = BTreeMap<DeclarationKey, Vec<String>>;
 /// build human-readable violation keys.
 type MethodEntry<'a> = (MethodFacts<'a>, &'a str, &'a str);
 
-impl Check for RedundantAccessors {
+impl Check<crate::config::ArchConfig> for RedundantAccessors {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -50,11 +50,12 @@ impl Check for RedundantAccessors {
         };
 
         let mut parsed: Vec<(String, &syn::File)> = Vec::new();
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let Some(file) = ctx.parsed_file(&path)? else {
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some(parsed) = ctx.parsed_file(path)? else {
                 continue;
             };
-            let rel = relative_to(ctx.workspace_root, &path)
+            let file = &parsed;
+            let rel = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
             parsed.push((rel, file));
