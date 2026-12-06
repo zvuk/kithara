@@ -39,7 +39,8 @@ impl PlayerImpl {
         commands: Vec<LaneCommand>,
         when: When<LaneFrame>,
     ) -> Result<Seq, PlayError> {
-        self.submit_lane_batch(
+        submit_lane_batch(
+            self,
             Batch {
                 basis: Vec::new(),
                 commands,
@@ -55,76 +56,7 @@ impl PlayerImpl {
     ) -> Result<Seq, PlayError> {
         let lane = self.lane.sender().ok_or(PlayError::NotReady)?;
         let basis = vec![(LaneTarget::Speed, lane.basis(LaneTarget::Speed, when))];
-        self.submit_lane_batch(Batch { basis, commands }, when)
-    }
-
-    fn submit_lane_batch(
-        &mut self,
-        batch: Batch<LaneProtocol>,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        if self.adoptions.cancelling() || self.speed_unanswered() {
-            return Err(PlayError::NotReady);
-        }
-        let lane = self.lane.sender_mut().ok_or(PlayError::NotReady)?;
-        let (seq, Batch { basis, commands }) = Outbox::lane(lane, when, batch, None)?;
-        self.cancel_speed();
-        self.record_lane_batch(seq, Batch { basis, commands }, when);
-        Ok(seq)
-    }
-
-    pub(super) fn record_lane_batch(
-        &mut self,
-        seq: Seq,
-        Batch { basis, commands }: Batch<LaneProtocol>,
-        when: When<LaneFrame>,
-    ) {
-        self.lane_commands.submit(
-            self.segment.id,
-            commands.into_iter().enumerate().map(|(ordinal, command)| {
-                tracing::debug!(
-                    item = u64::from(self.item),
-                    seq = seq.get(),
-                    current_segment = self.segment.id.get(),
-                    requested_when = ?when,
-                    paused_resume = ?self.resume,
-                    mark = ?self.mark,
-                    command = ?command,
-                    "lane command submitted"
-                );
-                #[cfg(feature = "usdt")]
-                {
-                    let target_speed = match &command {
-                        LaneCommand::SetSpeed(
-                            SpeedCurve::Constant(speed) | SpeedCurve::Ramp { to: speed, .. },
-                        ) => Some(*speed),
-                        LaneCommand::SetSpeed(SpeedCurve::Steps(steps)) => {
-                            steps.last().map(|(_, speed)| *speed)
-                        }
-                        _ => None,
-                    };
-                    if let Some(speed) = target_speed
-                        && let Some(mark) = self.mark
-                    {
-                        kithara_test_macros::probe_event!(
-                            rate_requested,
-                            request_revision = seq.get(),
-                            target_rate_bits = speed.to_bits(),
-                            session_frame = i64::from(mark.session)
-                        );
-                    }
-                }
-                LaneOperation {
-                    seq,
-                    basis: basis.clone(),
-                    ordinal,
-                    when,
-                    segment: self.segment.id,
-                    command,
-                    applied: false,
-                }
-            }),
-        );
+        submit_lane_batch(self, Batch { basis, commands }, when)
     }
 
     pub(super) fn set_speed(
@@ -137,63 +69,9 @@ impl PlayerImpl {
             return self.configure(TrackSettingsChange::Speed(speed), at, out);
         }
         let final_speed = check_curve(&mut speed)?;
-        self.speed_admission(at, out)?;
+        speed_admission(self, at, out)?;
         let when = self.lane_when(at, out)?;
         self.execute_speed(speed, final_speed, when, out)
-    }
-    fn accept_ready(&mut self, seq: Seq, data: &LaneApplied) {
-        self.engine_latency = data.engine_latency;
-        if let Some(ready) = data.ready
-            && !matches!(self.status, TrackStatus::Failed { .. })
-        {
-            self.segment.report_ready(ready);
-            if ready == self.segment.id
-                && let Some(basis) = data.source_basis
-            {
-                self.source_basis = Some(basis);
-                kithara_test_macros::probe_event!(
-                    lane_source_ready,
-                    item = u64::from(self.item),
-                    segment = ready.get(),
-                    lane_seq = seq.get(),
-                    source_revision = basis.source_revision,
-                    source_first_frame = basis.frame_offset
-                );
-            }
-        }
-    }
-
-    fn apply_lane(&mut self, seq: Seq, at: LaneFrame, data: &LaneApplied) {
-        self.segment.answer_request(seq, Ok(()));
-        let operations = self.lane_commands.applied(seq, at, self.segment.id);
-        for (requested_when, operation) in operations {
-            tracing::debug!(
-                item = u64::from(self.item),
-                seq = seq.get(),
-                actual_apply_segment = at.segment.get(),
-                actual_apply_frame = at.frame,
-                current_segment = self.segment.id.get(),
-                requested_when = ?requested_when,
-                paused_resume = ?self.resume,
-                mark = ?self.mark,
-                ready_segment = ?data.ready,
-                command = ?operation.command,
-                "lane command settled"
-            );
-            if let LaneCommand::Segment { id, from, .. } = operation.command
-                && data.ready == Some(id)
-                && id == self.segment.id
-                && !self.segment.load_entry
-                && !matches!(self.status, TrackStatus::Playing { .. })
-                && let Some(origin) = self.extent.media_origin
-            {
-                self.position = from.saturating_sub(origin);
-                if matches!(self.status, TrackStatus::Paused { .. }) {
-                    self.status = TrackStatus::Paused { at: self.position };
-                }
-            }
-        }
-        self.accept_ready(seq, data);
     }
 
     pub(super) fn settle_lane(&mut self) {
@@ -203,11 +81,11 @@ impl PlayerImpl {
                 self.settings.settle(&receipt);
             }
             let seq = receipt.seq();
-            self.finish_speed(seq);
+            finish_speed(self, seq);
             let settled = match receipt.outcome() {
                 Outcome::Applied { at, data } => {
                     if accepting {
-                        self.apply_lane(seq, *at, data);
+                        apply_lane(self, seq, *at, data);
                     }
                     Settled::Applied { seq, at: *at }
                 }
@@ -245,16 +123,14 @@ impl PlayerImpl {
         });
         self.reserved_ready();
     }
-}
 
-impl PlayerImpl {
     pub(super) fn configuring(
         &self,
         change: TrackSettingsChange,
         at: When<SessionFrame>,
         out: &Outbox<'_>,
     ) -> Result<(Configuring, Option<usize>), PlayError> {
-        if self.configuration_blocked(change, at) {
+        if configuration_blocked(self, change, at) {
             return Err(PlayError::NotReady);
         }
         if self.lane.sender().is_none() {
@@ -268,109 +144,17 @@ impl PlayerImpl {
         }
         let when = self.lane_when(at, out)?;
         let change = TrackSettings::check(change)?;
-        if self.unchanged(change, when) {
+        if unchanged(self, change, when) {
             return Ok((Configuring::Unchanged, None));
         }
         if matches!(change, TrackSettingsChange::Speed(_)) {
-            let cost = self.speed_admission(at, out)?;
+            let cost = speed_admission(self, at, out)?;
             return Ok((Configuring::Send(when, change), cost));
         }
         if self.lane.available() == 0 {
             return Err(PlayError::Full("lane"));
         }
         Ok((Configuring::Send(when, change), Some(0)))
-    }
-
-    fn configuration_blocked(&self, change: TrackSettingsChange, at: When<SessionFrame>) -> bool {
-        self.adoptions.cancelling()
-            || (matches!(change, TrackSettingsChange::Speed(_))
-                && (self.speed_unanswered()
-                    || (at != When::Next && self.lane_commands.admission.is_some())))
-    }
-
-    fn unchanged(&self, change: TrackSettingsChange, when: When<LaneFrame>) -> bool {
-        match change {
-            TrackSettingsChange::Speed(speed) => {
-                matches!(when, When::Next) && self.unchanged_speed(speed)
-            }
-            TrackSettingsChange::Controls(_) => {
-                let projected = self.settings.projected();
-                let mut changed = projected;
-                changed.apply_change(change);
-                changed == projected
-            }
-        }
-    }
-
-    fn unchanged_speed(&self, speed: f32) -> bool {
-        speed == self.settings.config().speed()
-            && self.lane_commands.admission.is_none()
-            && self
-                .loading
-                .as_ref()
-                .is_none_or(|loading| loading.speed.is_none())
-            && !self.lane_commands.operations().iter().any(|operation| {
-                !operation.applied
-                    && match operation.command {
-                        LaneCommand::SetSpeed(_) => operation.segment == self.segment.id,
-                        LaneCommand::Segment { id, .. } => id == self.segment.id,
-                        _ => false,
-                    }
-            })
-            && self
-                .lane_commands
-                .operations()
-                .iter()
-                .filter(|operation| {
-                    operation.applied
-                        && match operation.command {
-                            LaneCommand::SetSpeed(_) => operation.segment == self.segment.id,
-                            LaneCommand::Segment { id, .. } => id == self.segment.id,
-                            _ => false,
-                        }
-                })
-                .max_by_key(|operation| (operation.when, operation.seq, operation.ordinal))
-                .is_none_or(|operation| {
-                    matches!(
-                        operation.command,
-                        LaneCommand::SetSpeed(SpeedCurve::Constant(_))
-                            | LaneCommand::Segment {
-                                speed: SpeedCurve::Constant(_),
-                                ..
-                            }
-                    )
-                })
-    }
-
-    pub(super) fn speed_admission(
-        &self,
-        at: When<SessionFrame>,
-        out: &Outbox<'_>,
-    ) -> Result<Option<usize>, PlayError> {
-        if self.lane.sender().is_none() {
-            return Err(PlayError::NotReady);
-        }
-        if !matches!(self.status, TrackStatus::Playing { .. }) {
-            if at != When::Next {
-                return Err(PlayError::Untimed);
-            }
-            if !self.attached()
-                && self
-                    .loading
-                    .as_ref()
-                    .is_some_and(|loading| loading.opened.is_none())
-            {
-                return Ok(None);
-            }
-            self.speed_position()?;
-            self.check_segment(out)?;
-            return Ok(Some(usize::from(self.attached())));
-        }
-        self.lane_when(at, out)?;
-        if self.lane.available() == 0 {
-            return Err(PlayError::Full("lane"));
-        }
-        Ok(Some(0))
     }
 
     pub(super) fn configure(
@@ -416,9 +200,7 @@ impl PlayerImpl {
             _ => None,
         }
     }
-}
 
-impl PlayerImpl {
     pub(super) fn propose_speed(
         &mut self,
         speed: SpeedCurve,
@@ -471,7 +253,7 @@ impl PlayerImpl {
             || self.preparation_closed()
         {
             drop(candidate);
-            self.notify_lane();
+            notify_lane(self);
             return;
         }
         match candidate
@@ -483,18 +265,18 @@ impl PlayerImpl {
             }
             Poll::Ready(PublicationState::Ready) if candidate.decision.publish().is_ok() => {
                 let when = When::At(candidate.at);
-                self.record_lane_batch(candidate.seq, candidate.batch, when);
+                record_lane_batch(self, candidate.seq, candidate.batch, when);
                 self.settings.track(
                     candidate.seq,
                     when,
                     TrackSettingsChange::Speed(candidate.target),
                 );
                 self.lane_commands.admission = Some(SpeedAdmission::Awaiting(candidate.seq));
-                self.notify_lane();
+                notify_lane(self);
             }
             Poll::Ready(_) => {
                 drop(candidate);
-                self.notify_lane();
+                notify_lane(self);
             }
         }
     }
@@ -503,29 +285,9 @@ impl PlayerImpl {
         match self.lane_commands.admission.take() {
             Some(SpeedAdmission::Preparing(candidate)) => {
                 drop(candidate);
-                self.notify_lane();
+                notify_lane(self);
             }
             accepted => self.lane_commands.admission = accepted,
-        }
-    }
-
-    fn notify_lane(&self) {
-        if let Some(sender) = self.lane.sender() {
-            sender.notify();
-        }
-    }
-
-    pub(super) fn finish_speed(&mut self, seq: Seq) {
-        if self
-            .lane_commands
-            .admission
-            .as_ref()
-            .is_some_and(|candidate| match candidate {
-                SpeedAdmission::Preparing(candidate) => candidate.seq == seq,
-                SpeedAdmission::Awaiting(accepted) => *accepted == seq,
-            })
-        {
-            self.lane_commands.admission = None;
         }
     }
 
@@ -534,6 +296,246 @@ impl PlayerImpl {
             self.lane_commands.admission,
             Some(SpeedAdmission::Awaiting(_))
         )
+    }
+}
+
+fn submit_lane_batch(
+    track: &mut PlayerImpl,
+    batch: Batch<LaneProtocol>,
+    when: When<LaneFrame>,
+) -> Result<Seq, PlayError> {
+    if track.adoptions.cancelling() || track.speed_unanswered() {
+        return Err(PlayError::NotReady);
+    }
+    let lane = track.lane.sender_mut().ok_or(PlayError::NotReady)?;
+    let (seq, Batch { basis, commands }) = Outbox::lane(lane, when, batch, None)?;
+    track.cancel_speed();
+    record_lane_batch(track, seq, Batch { basis, commands }, when);
+    Ok(seq)
+}
+
+fn record_lane_batch(
+    track: &mut PlayerImpl,
+    seq: Seq,
+    Batch { basis, commands }: Batch<LaneProtocol>,
+    when: When<LaneFrame>,
+) {
+    track.lane_commands.submit(
+        track.segment.id,
+        commands.into_iter().enumerate().map(|(ordinal, command)| {
+            tracing::debug!(
+                item = u64::from(track.item),
+                seq = seq.get(),
+                current_segment = track.segment.id.get(),
+                requested_when = ?when,
+                paused_resume = ?track.resume,
+                mark = ?track.mark,
+                command = ?command,
+                "lane command submitted"
+            );
+            #[cfg(feature = "usdt")]
+            {
+                let target_speed = match &command {
+                    LaneCommand::SetSpeed(
+                        SpeedCurve::Constant(speed) | SpeedCurve::Ramp { to: speed, .. },
+                    ) => Some(*speed),
+                    LaneCommand::SetSpeed(SpeedCurve::Steps(steps)) => {
+                        steps.last().map(|(_, speed)| *speed)
+                    }
+                    _ => None,
+                };
+                if let Some(speed) = target_speed
+                    && let Some(mark) = track.mark
+                {
+                    kithara_test_macros::probe_event!(
+                        rate_requested,
+                        request_revision = seq.get(),
+                        target_rate_bits = speed.to_bits(),
+                        session_frame = i64::from(mark.session)
+                    );
+                }
+            }
+            LaneOperation {
+                seq,
+                basis: basis.clone(),
+                ordinal,
+                when,
+                segment: track.segment.id,
+                command,
+                applied: false,
+            }
+        }),
+    );
+}
+
+fn accept_ready(track: &mut PlayerImpl, seq: Seq, data: &LaneApplied) {
+    track.engine_latency = data.engine_latency;
+    if let Some(ready) = data.ready
+        && !matches!(track.status, TrackStatus::Failed { .. })
+    {
+        track.segment.report_ready(ready);
+        if ready == track.segment.id
+            && let Some(basis) = data.source_basis
+        {
+            track.source_basis = Some(basis);
+            kithara_test_macros::probe_event!(
+                lane_source_ready,
+                item = u64::from(track.item),
+                segment = ready.get(),
+                lane_seq = seq.get(),
+                source_revision = basis.source_revision,
+                source_first_frame = basis.frame_offset
+            );
+        }
+    }
+}
+
+fn apply_lane(track: &mut PlayerImpl, seq: Seq, at: LaneFrame, data: &LaneApplied) {
+    track.segment.answer_request(seq, Ok(()));
+    let operations = track.lane_commands.applied(seq, at, track.segment.id);
+    for (requested_when, operation) in operations {
+        tracing::debug!(
+            item = u64::from(track.item),
+            seq = seq.get(),
+            actual_apply_segment = at.segment.get(),
+            actual_apply_frame = at.frame,
+            current_segment = track.segment.id.get(),
+            requested_when = ?requested_when,
+            paused_resume = ?track.resume,
+            mark = ?track.mark,
+            ready_segment = ?data.ready,
+            command = ?operation.command,
+            "lane command settled"
+        );
+        if let LaneCommand::Segment { id, from, .. } = operation.command
+            && data.ready == Some(id)
+            && id == track.segment.id
+            && !track.segment.load_entry
+            && !matches!(track.status, TrackStatus::Playing { .. })
+            && let Some(origin) = track.extent.media_origin
+        {
+            track.position = from.saturating_sub(origin);
+            if matches!(track.status, TrackStatus::Paused { .. }) {
+                track.status = TrackStatus::Paused { at: track.position };
+            }
+        }
+    }
+    accept_ready(track, seq, data);
+}
+
+fn configuration_blocked(
+    track: &PlayerImpl,
+    change: TrackSettingsChange,
+    at: When<SessionFrame>,
+) -> bool {
+    track.adoptions.cancelling()
+        || (matches!(change, TrackSettingsChange::Speed(_))
+            && (track.speed_unanswered()
+                || (at != When::Next && track.lane_commands.admission.is_some())))
+}
+
+fn unchanged(track: &PlayerImpl, change: TrackSettingsChange, when: When<LaneFrame>) -> bool {
+    match change {
+        TrackSettingsChange::Speed(speed) => {
+            matches!(when, When::Next) && unchanged_speed(track, speed)
+        }
+        TrackSettingsChange::Controls(_) => {
+            let projected = track.settings.projected();
+            let mut changed = projected;
+            changed.apply_change(change);
+            changed == projected
+        }
+    }
+}
+
+fn unchanged_speed(track: &PlayerImpl, speed: f32) -> bool {
+    speed == track.settings.config().speed()
+        && track.lane_commands.admission.is_none()
+        && track
+            .loading
+            .as_ref()
+            .is_none_or(|loading| loading.speed.is_none())
+        && !track.lane_commands.operations().iter().any(|operation| {
+            !operation.applied
+                && match operation.command {
+                    LaneCommand::SetSpeed(_) => operation.segment == track.segment.id,
+                    LaneCommand::Segment { id, .. } => id == track.segment.id,
+                    _ => false,
+                }
+        })
+        && track
+            .lane_commands
+            .operations()
+            .iter()
+            .filter(|operation| {
+                operation.applied
+                    && match operation.command {
+                        LaneCommand::SetSpeed(_) => operation.segment == track.segment.id,
+                        LaneCommand::Segment { id, .. } => id == track.segment.id,
+                        _ => false,
+                    }
+            })
+            .max_by_key(|operation| (operation.when, operation.seq, operation.ordinal))
+            .is_none_or(|operation| {
+                matches!(
+                    operation.command,
+                    LaneCommand::SetSpeed(SpeedCurve::Constant(_))
+                        | LaneCommand::Segment {
+                            speed: SpeedCurve::Constant(_),
+                            ..
+                        }
+                )
+            })
+}
+
+fn speed_admission(
+    track: &PlayerImpl,
+    at: When<SessionFrame>,
+    out: &Outbox<'_>,
+) -> Result<Option<usize>, PlayError> {
+    if track.lane.sender().is_none() {
+        return Err(PlayError::NotReady);
+    }
+    if !matches!(track.status, TrackStatus::Playing { .. }) {
+        if at != When::Next {
+            return Err(PlayError::Untimed);
+        }
+        if !track.attached()
+            && track
+                .loading
+                .as_ref()
+                .is_some_and(|loading| loading.opened.is_none())
+        {
+            return Ok(None);
+        }
+        track.speed_position()?;
+        track.check_segment(out)?;
+        return Ok(Some(usize::from(track.attached())));
+    }
+    track.lane_when(at, out)?;
+    if track.lane.available() == 0 {
+        return Err(PlayError::Full("lane"));
+    }
+    Ok(Some(0))
+}
+
+fn notify_lane(track: &PlayerImpl) {
+    if let Some(sender) = track.lane.sender() {
+        sender.notify();
+    }
+}
+
+fn finish_speed(track: &mut PlayerImpl, seq: Seq) {
+    if track
+        .lane_commands
+        .admission
+        .as_ref()
+        .is_some_and(|candidate| match candidate {
+            SpeedAdmission::Preparing(candidate) => candidate.seq == seq,
+            SpeedAdmission::Awaiting(accepted) => *accepted == seq,
+        })
+    {
+        track.lane_commands.admission = None;
     }
 }
 
