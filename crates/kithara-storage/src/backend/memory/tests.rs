@@ -7,13 +7,12 @@ mod kithara {
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Barrier;
 
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::thread;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Weak},
-    time::Duration,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use kithara_platform::{thread, time::Duration};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::StorageError;

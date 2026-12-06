@@ -36,7 +36,6 @@ use super::{
 };
 use crate::DownloaderEvent;
 
-const CONCURRENCY_TEST_TIMEOUT_SECS: u64 = 30;
 const FLOOD_BATCH_SIZE: usize = 10;
 const PORT_STRESS_TIMEOUT_SECS: u64 = 60;
 const SLOW_DEADLINE_SECS: u64 = 5;
@@ -1100,7 +1099,7 @@ async fn peer_handle_downloader_cancel_cascades() {
 
 /// Verify that the Downloader never exceeds `max_concurrent` in-flight
 /// HTTP connections, even when many commands are submitted at once.
-#[kithara::test(tokio, timeout(Duration::from_secs(CONCURRENCY_TEST_TIMEOUT_SECS)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn max_concurrent_limits_inflight_connections() {
     const MAX_CONCURRENT: usize = 5;
     const TOTAL_REQUESTS: usize = 1000;
@@ -1133,7 +1132,7 @@ async fn max_concurrent_limits_inflight_connections() {
 
 /// Simulate many concurrent Downloaders (like parallel test execution).
 /// Each submits a batch of HEAD requests. Global peak must stay bounded.
-#[kithara::test(tokio, timeout(Duration::from_secs(CONCURRENCY_TEST_TIMEOUT_SECS)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn many_downloaders_global_peak_stays_bounded() {
     const NUM_DOWNLOADERS: usize = 20;
     const REQUESTS_PER_DL: usize = 30;
@@ -1182,7 +1181,7 @@ async fn many_downloaders_global_peak_stays_bounded() {
 
 /// Verify that `poll_next` (streaming path) also respects `max_concurrent`.
 /// A Peer produces 1000 HEAD commands via `poll_next`. Peak must stay ≤ `max_concurrent`.
-#[kithara::test(tokio, timeout(Duration::from_secs(CONCURRENCY_TEST_TIMEOUT_SECS)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn poll_next_respects_max_concurrent() {
     const MAX_CONCURRENT: usize = 5;
     const TOTAL_CMDS: usize = 1000;
@@ -1417,7 +1416,7 @@ async fn load_slow_seen(rx: &mut EventReceiver<TestEvent>) -> bool {
 /// End-to-end: a slow HTTP response fires `DownloaderEvent::LoadSlow`
 /// on the peer's bus, and a subscriber on that bus (as
 /// `kithara_queue::Loader` would set up) receives it.
-#[kithara::test(tokio, timeout(Duration::from_secs(SLOW_DEADLINE_SECS + SLOW_DEADLINE_SECS)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn soft_timeout_publishes_load_slow_on_peer_bus() {
     const SLOW_SERVER_DELAY_MS: u64 = 500;
     const SOFT_TIMEOUT_MS: u64 = 50;
@@ -1450,7 +1449,7 @@ async fn soft_timeout_publishes_load_slow_on_peer_bus() {
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(SLOW_DEADLINE_SECS + SLOW_DEADLINE_SECS)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn soft_timeout_covers_response_body() {
     const SLOW_BODY_DELAY_MS: u64 = 500;
     const SOFT_TIMEOUT_MS: u64 = 50;
@@ -1841,7 +1840,7 @@ async fn active_peer_completes_before_preload_under_contention() {
     let preload_handle = dl.register(preload.clone(), None);
 
     // Park until every cmd from both peers has completed (event-driven; the
-    // harness timeout(30s) is the real-time backstop).
+    // harness timeout(Long) is the real-time backstop).
     gate.wait().await;
 
     drop(active_handle);
@@ -2124,7 +2123,7 @@ async fn both_peers_idle_no_priority_ordering_asserted() {
     let handle_b = dl.register(b, None);
 
     // Park until every cmd from both idle peers has drained (event-driven;
-    // the harness timeout(30s) is the real-time backstop).
+    // the harness timeout(Long) is the real-time backstop).
     gate.wait().await;
 
     drop(handle_a);

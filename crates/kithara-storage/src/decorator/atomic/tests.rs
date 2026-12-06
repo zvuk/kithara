@@ -9,11 +9,9 @@ mod kithara {
     pub(crate) use kithara_test_macros::test;
 }
 
+use kithara_platform::CancelToken;
 #[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::thread;
-use kithara_platform::{CancelToken, time::Duration};
+use kithara_platform::{sync::Arc, thread, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]
 use kithara_test_utils::cancel_token;
 #[cfg(not(target_arch = "wasm32"))]
