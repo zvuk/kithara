@@ -465,7 +465,6 @@ fn normalized_rel(workspace_root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use cargo_metadata::MetadataCommand;
-    use kithara_test_utils::kithara;
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -553,42 +552,53 @@ mod tests {
         }
     }
 
-    #[kithara::test]
-    #[case("# cli\n\nProse only.\n", "no-usage-example")]
-    #[case("# cli\n\n```sh\necho hello\n```\n", "no-usage-example")]
-    #[case("# cli\n\n```sh\njust bogus-recipe\n```\n", "unknown-just-recipe")]
-    #[case("# cli\n\n```sh\njust lint bogus-sub\n```\n", "unknown-just-recipe")]
-    #[case(
-        "# cli\n\n```sh\njust test run --lane=no-such-lane\n```\n",
-        "unknown-lane"
-    )]
-    #[case(
-        "# cli\n\n```sh\njust test run -p no-such-pkg\n```\n",
-        "unknown-package"
-    )]
-    #[case(
-        "# cli\n\n```sh\njust test run --lane=core --narrow='package(no-such-pkg)'\n```\n",
-        "unknown-package"
-    )]
-    #[case("# cli\n\n```sh\ncargo run -p no-such-pkg\n```\n", "unknown-package")]
-    #[case(
-        "# cli\n\n```sh\ncargo run -p cli --bin no-such-bin\n```\n",
-        "unknown-bin-target"
-    )]
-    #[case(
-        "# cli\n\n```sh\ncargo +nightly fuzz run no_such_fuzz\n```\n",
-        "unknown-bin-target"
-    )]
-    fn command_validator_rejects_unknown_targets_and_missing_examples(
-        #[case] md: &str,
-        #[case] expected_tag: &str,
-    ) {
-        let fx = Fx::new(&["crates/cli"]);
-        fx.w("crates/cli/Cargo.toml", "[package]\nname=\"cli\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[[bin]]\nname=\"cli-bin\"\npath=\"src/main.rs\"\n");
-        fx.w("crates/cli/src/main.rs", "fn main() {}\n");
-        let p = "crates/cli/README.md";
-        fx.w(p, md);
-        fx.tag(p, expected_tag);
+    #[test]
+    fn command_validator_rejects_unknown_targets_and_missing_examples() {
+        const CASES: &[(&str, &str)] = &[
+            ("# cli\n\nProse only.\n", "no-usage-example"),
+            ("# cli\n\n```sh\necho hello\n```\n", "no-usage-example"),
+            (
+                "# cli\n\n```sh\njust bogus-recipe\n```\n",
+                "unknown-just-recipe",
+            ),
+            (
+                "# cli\n\n```sh\njust lint bogus-sub\n```\n",
+                "unknown-just-recipe",
+            ),
+            (
+                "# cli\n\n```sh\njust test run --lane=no-such-lane\n```\n",
+                "unknown-lane",
+            ),
+            (
+                "# cli\n\n```sh\njust test run -p no-such-pkg\n```\n",
+                "unknown-package",
+            ),
+            (
+                "# cli\n\n```sh\njust test run --lane=core --narrow='package(no-such-pkg)'\n```\n",
+                "unknown-package",
+            ),
+            (
+                "# cli\n\n```sh\ncargo run -p no-such-pkg\n```\n",
+                "unknown-package",
+            ),
+            (
+                "# cli\n\n```sh\ncargo run -p cli --bin no-such-bin\n```\n",
+                "unknown-bin-target",
+            ),
+            (
+                "# cli\n\n```sh\ncargo +nightly fuzz run no_such_fuzz\n```\n",
+                "unknown-bin-target",
+            ),
+        ];
+
+        for &(md, expected_tag) in CASES {
+            let fx = Fx::new(&["crates/cli"]);
+            fx.w("crates/cli/Cargo.toml", "[package]\nname=\"cli\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[[bin]]\nname=\"cli-bin\"\npath=\"src/main.rs\"\n");
+            fx.w("crates/cli/src/main.rs", "fn main() {}\n");
+            let p = "crates/cli/README.md";
+            fx.w(p, md);
+            fx.tag(p, expected_tag);
+        }
     }
 
     #[test]
