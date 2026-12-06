@@ -35,13 +35,20 @@ where
     if matches!(
         codec,
         AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
-    ) && container == Some(ContainerFormat::Adts)
-    {
+    ) && matches!(
+        container,
+        Some(ContainerFormat::Adts | ContainerFormat::MpegTs)
+    ) {
         let symphonia_config = SymphoniaConfig::builder().gapless(config.gapless).build();
-        return super::adts::build_adts_decoder(source, config, |track| {
+        let open = |track: &crate::demuxer::TrackInfo| {
             let track = super::adts::track_with_profile(track, codec)?;
             SymphoniaCodec::open_with_config(&track, &symphonia_config)
-        });
+        };
+        return if container == Some(ContainerFormat::MpegTs) {
+            super::transport::build_transport_decoder(source, config, open)
+        } else {
+            super::adts::build_adts_decoder(source, config, open)
+        };
     }
     if codec == AudioCodec::Mp3 && container == Some(ContainerFormat::Wav) {
         let gapless = config.gapless;

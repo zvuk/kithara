@@ -72,8 +72,9 @@ Each family registers the assets declared for it; a build with none registers
 only the synthetic PCM they all build on.
 
 - `wav`, `encoded`, `signal` — synthetic PCM and its encoded forms.
-- `packaged`, `hls`, `hls-inputs` — fMP4 packaging and the HLS variants built
-  from it.
+- `packaged`, `hls`, `hls-inputs` — fMP4 packaging, timestamped broadcast ADTS,
+  MPEG-TS AAC radio fragments, and HLS variants. Radio reference PCM is decoded
+  at build time; live origins serve the prepared bytes.
 - `rhythm` — generated rhythm tracks and the beat analysis of every whole track.
 - `remote`, `library` — assets fetched at build time and verified by digest.
 

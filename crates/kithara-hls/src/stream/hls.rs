@@ -3,8 +3,9 @@
 use std::{marker::PhantomData, sync::OnceLock};
 
 use kithara_abr::VariantInfo;
-use kithara_assets::{AssetSource, ResourceKey};
+use kithara_assets::{AssetSource, AssetStore, ResourceKey, StorageBackend};
 use kithara_bufpool::HasPool;
+use kithara_config::ConfigOwner;
 use kithara_download::Peer;
 use kithara_events::{DeferredBus, EventBus};
 use kithara_platform::{CancelScope, sync::Arc, tokio::sync::mpsc, traits::FromWithParams};
@@ -56,8 +57,7 @@ where
 
     /// Builds a single readiness-gate handle shared by the off-RT `wait_range(_, None)` park and
     /// the late-bound audio-worker wake.
-    async fn create(config: Self::Config) -> Result<Self::Source, SourceError> {
-        let config = Arc::new(config);
+    async fn create(mut config: Self::Config) -> Result<Self::Source, SourceError> {
         let stream_scope = CancelScope::new(config.cancel.clone());
         let cancel = stream_scope.token();
 
@@ -78,7 +78,6 @@ where
         let scope = store
             .scope::<Self>(&source)
             .map_err(crate::HlsError::from)?;
-        let invalidation_guard = store.subscribe_eviction(Arc::from(scope.asset_root()), evict_tx);
 
         let playhead = Arc::new(PlayheadState::new());
         let activity_writer = ActivityWriter::new();
@@ -97,9 +96,34 @@ where
         let (master, media_playlists, loaders) =
             load_playlists(&stream_peer, &bus, &config).await?;
 
+        if media_playlists
+            .iter()
+            .any(|playlist| !playlist.has_end_list)
+        {
+            let options = config.store.config();
+            config.store = AssetStore::builder(config.pools.clone())
+                .backend(StorageBackend::Memory)
+                .cancel(cancel.clone())
+                .event_bus(bus.clone())
+                .maybe_layouts(options.layouts.clone())
+                .maybe_cache_capacity(options.cache_capacity)
+                .maybe_mem_resource_capacity(options.mem_resource_capacity)
+                .maybe_processing_chunk_size(options.processing_chunk_size)
+                .maybe_processing_gate_poll_interval(options.processing_gate_poll_interval)
+                .build();
+        }
+        let scope = config
+            .store
+            .scope::<Self>(&source)
+            .map_err(crate::HlsError::from)?;
+        let invalidation_guard = config
+            .store
+            .subscribe_eviction(Arc::from(scope.asset_root()), evict_tx);
+        let config = Arc::new(config);
+
         let key_store = KeyStore::with_options(
             stream_peer.peer_handle(),
-            stream_peer.scope(),
+            scope.clone(),
             bus.clone(),
             config.headers.clone(),
             config.keys.clone(),
@@ -134,7 +158,7 @@ where
             config: Arc::clone(&config),
             look_ahead_segments,
             bus: bus.clone(),
-            scope: stream_peer.scope(),
+            scope: scope.clone(),
             signal: signal.clone(),
         };
 
@@ -160,7 +184,7 @@ where
                 lane,
                 signal,
                 cancel: cancel.clone(),
-                scope: stream_peer.scope(),
+                scope,
                 config,
                 look_ahead_segments,
                 emit: Arc::clone(&emit),
@@ -239,6 +263,10 @@ where
         SourceError::from(err)
     })?;
 
+    playlist_cache
+        .persist_master(&master_key, &config.url)
+        .await
+        .map_err(SourceError::from)?;
     Ok((master, media_playlists, loaders))
 }
 

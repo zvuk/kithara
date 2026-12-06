@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use bytes::Bytes;
 use dashmap::DashMap;
 use kithara_assets::{AssetScope, ResourceKey};
 use kithara_bufpool::{HasPool, PoolRegion};
@@ -10,6 +11,7 @@ use kithara_platform::{
     sync::{Arc, RwLock},
     tokio::sync::OnceCell,
 };
+use tracing::warn;
 use url::Url;
 
 use super::{
@@ -31,7 +33,7 @@ where
     /// behind `Arc<RwLock<...>>` so clones see the same builder
     /// mutations.
     config: Arc<RwLock<PlaylistConfig>>,
-    master: Arc<OnceCell<ParsedMaster>>,
+    master: Arc<OnceCell<Bytes>>,
     /// Per-variant media-playlist `OnceCell` buckets. `DashMap`
     /// fine-grained locks keep parallel variants out of each other's
     /// critical sections.
@@ -92,7 +94,8 @@ where
             .master
             .get_or_try_init(|| self.fetch_master(key, url))
             .await?;
-        Ok(master.clone())
+        let (parsed, _) = Self::parse_entry(url, master)?;
+        Ok(parsed)
     }
 
     fn parse_entry(url: &Url, bytes: &[u8]) -> HlsResult<(ParsedMaster, Option<MediaPlaylist>)> {
@@ -121,31 +124,33 @@ where
         }
     }
 
-    async fn fetch_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<ParsedMaster> {
+    async fn fetch_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<Bytes> {
         let store = self.fetch.scope().store().clone();
-        let (master, media) = store
+        let (bytes, media) = store
             .with_resource_transaction(key, || async {
                 if let Some(bytes) = self.fetch.try_cached(key, url).await? {
-                    if let Ok((master, media)) = Self::parse_entry(url, &bytes) {
-                        let complete = match &media {
-                            Some(media) => media.has_end_list,
-                            None => self.cached_media_complete(&master, key, url).await?,
-                        };
-                        if complete {
-                            return Ok((master, media));
-                        }
+                    if let Ok(entry) = Self::parse_entry(url, &bytes)
+                        && self.entry_complete(&entry, key, url).await?
+                    {
+                        return Ok((bytes, entry.1));
                     }
                     self.fetch.invalidate(key).await?;
                 }
-                self.fetch
+                let (bytes, media) = self
+                    .fetch
                     .fetch_validated_in_transaction(
                         key,
                         url,
                         self.headers(),
-                        |bytes| Self::parse_entry(url, bytes),
-                        |(_, media)| media.as_ref().is_none_or(|media| media.has_end_list),
+                        |bytes| {
+                            let (_, media) = Self::parse_entry(url, bytes)?;
+                            Ok((Bytes::copy_from_slice(bytes), media))
+                        },
+                        |_| false,
                     )
-                    .await
+                    .await?;
+                self.persist_complete_master(key, url, &bytes).await?;
+                Ok((bytes, media))
             })
             .await?;
         if let Some(media) = media {
@@ -156,7 +161,45 @@ where
                 .clone();
             cell.get_or_init(|| async { media }).await;
         }
-        Ok(master)
+        Ok(bytes)
+    }
+
+    pub(crate) async fn persist_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<()> {
+        let bytes = self
+            .master
+            .get_or_try_init(|| self.fetch_master(key, url))
+            .await?;
+        let store = self.fetch.scope().store().clone();
+        store
+            .with_resource_transaction(key, || self.persist_complete_master(key, url, bytes))
+            .await
+    }
+
+    async fn persist_complete_master(
+        &self,
+        key: &ResourceKey,
+        url: &Url,
+        bytes: &Bytes,
+    ) -> HlsResult<()> {
+        let entry = Self::parse_entry(url, bytes)?;
+        if self.entry_complete(&entry, key, url).await?
+            && let Err(error) = self.fetch.write_back(key, url, bytes).await
+        {
+            warn!(%error, "kithara-hls: complete master could not be persisted");
+        }
+        Ok(())
+    }
+
+    async fn entry_complete(
+        &self,
+        (master, media): &(ParsedMaster, Option<MediaPlaylist>),
+        key: &ResourceKey,
+        url: &Url,
+    ) -> HlsResult<bool> {
+        match media {
+            Some(media) => Ok(media.has_end_list),
+            None => self.cached_media_complete(master, key, url).await,
+        }
     }
 
     async fn cached_media_complete(
@@ -225,13 +268,8 @@ where
         key: &ResourceKey,
         url: &Url,
     ) -> HlsResult<MediaPlaylist> {
-        self.fetch_and_parse(
-            key,
-            url,
-            |bytes| parse_media_playlist(url.clone(), bytes),
-            |playlist| playlist.has_end_list,
-        )
-        .await
+        let bytes = self.fetch.download(key, url, self.headers()).await?;
+        parse_media_playlist(url.clone(), &bytes)
     }
 
     /// Resolve a possibly-relative target URL against `base`, honoring

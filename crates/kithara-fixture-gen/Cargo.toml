@@ -19,7 +19,7 @@ hls-inputs = ["hls"]
 # the two fetching families ship together. `rhythm` then analyses each
 # downloaded track, as it does every whole audio track.
 library = ["dep:sha2", "remote", "rhythm"]
-packaged = ["dep:kithara-bufpool", "dep:kithara-signal", "wav"]
+packaged = ["dep:kithara-broadcast", "dep:kithara-bufpool", "dep:kithara-signal", "dep:kithara-worker", "wav"]
 # Everything that reaches the network at build time: the HTTP client, the
 # playlist hydrator, and the one build outcome only a fetch can produce.
 remote = ["dep:bytes", "dep:hls_m3u8", "dep:kithara-drm", "dep:rayon", "dep:reqwest", "dep:url", "hls"]
@@ -41,6 +41,7 @@ wav = []
 [dependencies]
 kithara-analysis = { workspace = true, default-features = false, features = ["analysis-beat", "analysis-waveform", "beat-nn-small", "client-reqwest", "symphonia", "tls-rustls"], optional = true }
 kithara-audio = { workspace = true, default-features = false, features = ["client-reqwest", "symphonia", "tls-rustls"], optional = true }
+kithara-broadcast = { workspace = true, optional = true }
 kithara-bufpool = { workspace = true, optional = true }
 kithara-core-test-fixtures = { workspace = true }
 kithara-decode = { workspace = true, default-features = false, features = ["client-reqwest", "fdk-aac", "opus", "ape", "tls-rustls"], optional = true }
@@ -55,6 +56,7 @@ kithara-signal = { workspace = true, optional = true }
 kithara-stream = { workspace = true, features = ["client-reqwest", "tls-rustls"] }
 kithara-test-macros = { features = ["test"], workspace = true }
 kithara-test-utils = { features = ["test"], workspace = true, optional = true }
+kithara-worker = { workspace = true, optional = true }
 
 aes = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
