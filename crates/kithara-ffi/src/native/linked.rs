@@ -7,8 +7,8 @@ use kithara::{
         tokio::sync::watch,
     },
     play::{
-        DeckControl, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, Player,
-        ResourcePrep, Track, TrackReceipt,
+        DeckControl, DeckEffect, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError,
+        PlayWorker, Player, ResourcePrep, Track, TrackReceipt,
     },
 };
 use kithara_command::Seq;
@@ -159,6 +159,7 @@ impl HostedDeck<FfiPools> for PreparedQueue {
             fn worker(&self) -> Option<&PlayWorker<FfiPools>>;
             fn resource_prep(&self) -> Option<&ResourcePrep<FfiPools>>;
             fn mixer_config(&self) -> DeckMixerConfig;
+            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);
