@@ -1,5 +1,10 @@
+use std::{
+    num::NonZeroUsize,
+    task::{Context, Poll},
+};
+
 use kithara_audio::TrackFailureKind;
-use kithara_command::{Batch, Outcome, Rejection, Seq, When};
+use kithara_command::{Batch, Outcome, Publication, PublicationState, Rejection, Seq, When};
 use kithara_config::{ConfigOwner, LiveConfig};
 use kithara_render::{
     LaneApplied, LaneCommand, LaneFrame, LaneProtocol, LaneTarget, bridge::PlaybackFault,
@@ -8,9 +13,10 @@ use kithara_signal::SessionFrame;
 use kithara_sync::SpeedCurve;
 use tracing::warn;
 
-use super::super::{
+use super::{
     super::{
         outbox::{Outbox, Settled, rejection},
+        publication::{SpeedAdmission, SpeedCandidate},
         settings::{TrackSettings, TrackSettingsChange, TrackSettingsExec},
     },
     core::PlayerImpl,
@@ -20,7 +26,7 @@ use super::super::{
 use crate::PlayError;
 
 impl PlayerImpl {
-    pub(in crate::player::track) fn send_lane(
+    pub(super) fn send_lane(
         &mut self,
         command: LaneCommand,
         when: When<LaneFrame>,
@@ -28,7 +34,7 @@ impl PlayerImpl {
         self.send_lane_batch(vec![command], when)
     }
 
-    pub(in crate::player::track) fn send_lane_batch(
+    pub(super) fn send_lane_batch(
         &mut self,
         commands: Vec<LaneCommand>,
         when: When<LaneFrame>,
@@ -42,7 +48,7 @@ impl PlayerImpl {
         )
     }
 
-    pub(in crate::player::track) fn send_speed_programme(
+    pub(super) fn send_speed_programme(
         &mut self,
         commands: Vec<LaneCommand>,
         when: When<LaneFrame>,
@@ -67,7 +73,7 @@ impl PlayerImpl {
         Ok(seq)
     }
 
-    pub(in crate::player::track) fn record_lane_batch(
+    pub(super) fn record_lane_batch(
         &mut self,
         seq: Seq,
         Batch { basis, commands }: Batch<LaneProtocol>,
@@ -121,7 +127,7 @@ impl PlayerImpl {
         );
     }
 
-    pub(in crate::player::track) fn set_speed(
+    pub(super) fn set_speed(
         &mut self,
         mut speed: SpeedCurve,
         at: When<SessionFrame>,
@@ -190,7 +196,7 @@ impl PlayerImpl {
         self.accept_ready(seq, data);
     }
 
-    pub(in crate::player::track) fn settle_lane(&mut self) {
+    pub(super) fn settle_lane(&mut self) {
         let accepting = self.lane.sender().is_some();
         while let Some(receipt) = self.lane.receipt() {
             if accepting {
@@ -239,7 +245,10 @@ impl PlayerImpl {
         });
         self.reserved_ready();
     }
-    pub(in crate::player::track) fn configuring(
+}
+
+impl PlayerImpl {
+    pub(super) fn configuring(
         &self,
         change: TrackSettingsChange,
         at: When<SessionFrame>,
@@ -333,7 +342,7 @@ impl PlayerImpl {
                 })
     }
 
-    pub(in crate::player::track) fn speed_admission(
+    pub(super) fn speed_admission(
         &self,
         at: When<SessionFrame>,
         out: &Outbox<'_>,
@@ -364,7 +373,7 @@ impl PlayerImpl {
         Ok(Some(0))
     }
 
-    pub(in crate::player::track) fn configure(
+    pub(super) fn configure(
         &mut self,
         change: TrackSettingsChange,
         at: When<SessionFrame>,
@@ -387,14 +396,14 @@ impl PlayerImpl {
         }
     }
 
-    pub(in crate::player::track) fn preparation_closed(&self) -> bool {
+    pub(super) fn preparation_closed(&self) -> bool {
         matches!(
             self.status,
             TrackStatus::Failed { .. } | TrackStatus::Released
         ) || self.preparation_failure().is_some()
     }
 
-    pub(in crate::player::track) fn preparation_failure(&self) -> Option<TrackFailureKind> {
+    pub(super) fn preparation_failure(&self) -> Option<TrackFailureKind> {
         if let TrackStatus::Failed {
             fault: PlaybackFault::Source(failure),
             ..
@@ -406,6 +415,125 @@ impl PlayerImpl {
             Some(Err(Rejection::Refused(failure))) => Some(failure),
             _ => None,
         }
+    }
+}
+
+impl PlayerImpl {
+    pub(super) fn propose_speed(
+        &mut self,
+        speed: SpeedCurve,
+        target: f32,
+        at: LaneFrame,
+        out: &Outbox<'_>,
+    ) -> Result<Seq, PlayError> {
+        if self.lane_commands.admission.is_some() {
+            return Err(PlayError::NotReady);
+        }
+        let lane = self.lane.sender_mut().ok_or(PlayError::NotReady)?;
+        let batch = Batch {
+            basis: vec![(
+                LaneTarget::Speed,
+                lane.basis(LaneTarget::Speed, When::At(at)),
+            )],
+            commands: vec![LaneCommand::SetSpeed(speed)],
+        };
+        let (decision, mut participants) = Publication::new(NonZeroUsize::MIN);
+        let participant = participants
+            .pop()
+            .ok_or_else(|| PlayError::Internal("missing speed admission participant".into()))?;
+        lane.hold(out.waker().clone());
+        let (seq, batch) = Outbox::lane(lane, When::At(at), batch, Some(participant))?;
+        let _ = decision.poll_ready(&mut Context::from_waker(out.waker()));
+        self.lane_commands.admission = Some(SpeedAdmission::Preparing(SpeedCandidate {
+            seq,
+            at,
+            epoch: out.pass().and_then(|pass| pass.deck.epoch),
+            batch,
+            target,
+            decision,
+        }));
+        Ok(seq)
+    }
+
+    pub(super) fn publish_speed(&mut self, out: &Outbox<'_>) {
+        let Some(admission) = self.lane_commands.admission.take() else {
+            return;
+        };
+        let mut candidate = match admission {
+            SpeedAdmission::Preparing(candidate) => candidate,
+            accepted @ SpeedAdmission::Awaiting(_) => {
+                self.lane_commands.admission = Some(accepted);
+                return;
+            }
+        };
+        if candidate.at.segment != self.segment.id
+            || candidate.epoch != out.pass().and_then(|pass| pass.deck.epoch)
+            || self.preparation_closed()
+        {
+            drop(candidate);
+            self.notify_lane();
+            return;
+        }
+        match candidate
+            .decision
+            .poll_ready(&mut Context::from_waker(out.waker()))
+        {
+            Poll::Pending => {
+                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
+            }
+            Poll::Ready(PublicationState::Ready) if candidate.decision.publish().is_ok() => {
+                let when = When::At(candidate.at);
+                self.record_lane_batch(candidate.seq, candidate.batch, when);
+                self.settings.track(
+                    candidate.seq,
+                    when,
+                    TrackSettingsChange::Speed(candidate.target),
+                );
+                self.lane_commands.admission = Some(SpeedAdmission::Awaiting(candidate.seq));
+                self.notify_lane();
+            }
+            Poll::Ready(_) => {
+                drop(candidate);
+                self.notify_lane();
+            }
+        }
+    }
+
+    pub(super) fn cancel_speed(&mut self) {
+        match self.lane_commands.admission.take() {
+            Some(SpeedAdmission::Preparing(candidate)) => {
+                drop(candidate);
+                self.notify_lane();
+            }
+            accepted => self.lane_commands.admission = accepted,
+        }
+    }
+
+    fn notify_lane(&self) {
+        if let Some(sender) = self.lane.sender() {
+            sender.notify();
+        }
+    }
+
+    pub(super) fn finish_speed(&mut self, seq: Seq) {
+        if self
+            .lane_commands
+            .admission
+            .as_ref()
+            .is_some_and(|candidate| match candidate {
+                SpeedAdmission::Preparing(candidate) => candidate.seq == seq,
+                SpeedAdmission::Awaiting(accepted) => *accepted == seq,
+            })
+        {
+            self.lane_commands.admission = None;
+        }
+    }
+
+    pub(super) fn speed_unanswered(&self) -> bool {
+        matches!(
+            self.lane_commands.admission,
+            Some(SpeedAdmission::Awaiting(_))
+        )
     }
 }
 
