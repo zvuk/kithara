@@ -262,8 +262,8 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      * item or the queue is empty.
      */
     @Throws(KitharaError::class)
-    fun next() {
-        try { inner.advanceToNextItem() } catch (error: FfiException) {
+    fun next(transition: Transition = Transition.Cut) {
+        try { inner.next(transition.toFfi()) } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
     }
@@ -368,7 +368,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
 
     /** Select the item at the given position of [items]. */
     @Throws(KitharaError::class)
-    fun selectItem(at: Int, transition: Transition = Transition.None) {
+    fun selectItem(at: Int, transition: Transition = Transition.Cut) {
         val item = items.getOrNull(at)
             ?: throw KitharaError.InvalidArgument("item index $at out of range")
         selectItem(item, transition)
@@ -376,7 +376,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
 
     /** Select an item by identity (AVQueuePlayer-style). */
     @Throws(KitharaError::class)
-    fun selectItem(item: KitharaPlayerItem, transition: Transition = Transition.None) {
+    fun selectItem(item: KitharaPlayerItem, transition: Transition = Transition.Cut) {
         try {
             inner.select(item.inner, transition.toFfi())
         } catch (error: FfiException) {
@@ -443,6 +443,8 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
 
                 // Per-track failure is surfaced via TrackStatusChanged(Failed) and item-side DidFail.
                 is FfiPlayerEvent.ItemDidFail,
+                is FfiPlayerEvent.SynchronizationChanged,
+                is FfiPlayerEvent.SessionTempoChanged,
                 is FfiPlayerEvent.TimeControlStatusChanged,
                 is FfiPlayerEvent.VolumeChanged,
                 is FfiPlayerEvent.MuteChanged,
@@ -496,7 +498,7 @@ private fun FfiTrackStatus.toTrackStatus(): TrackStatus = when (this) {
 }
 
 private fun Transition.toFfi(): FfiTransition = when (this) {
-    is Transition.None -> FfiTransition.None
+    is Transition.Cut -> FfiTransition.Cut
     is Transition.Crossfade -> FfiTransition.Crossfade
     is Transition.CrossfadeWith -> FfiTransition.CrossfadeWith(settings.toFfi())
 }

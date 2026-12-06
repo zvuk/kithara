@@ -24,7 +24,7 @@ use crate::{
 pub(crate) type QueuePostbox<S> = Postbox<QueueCommand<S>, QueueError>;
 pub(super) type QueueMailbox<S> = Mailbox<QueueCommand<S>, QueueError>;
 
-/// Commands addressed to stable queue item identities, not list positions.
+/// Queue commands resolved on the owner, using identities or an explicit ordinal.
 pub enum QueueCommand<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -38,6 +38,11 @@ where
         id: TrackId,
         source: TrackSource<S>,
         after: Option<TrackId>,
+    },
+    ReplaceAt {
+        index: usize,
+        id: TrackId,
+        source: TrackSource<S>,
     },
     Remove(TrackId),
     RemoveAll,
@@ -114,6 +119,13 @@ where
                 .validate()
                 .map_err(PlayError::from)?;
         }
+        if let QueueCommand::Append { id, .. }
+        | QueueCommand::Insert { id, .. }
+        | QueueCommand::ReplaceAt { id, .. } = command
+            && self.tracks.records().iter().any(|entry| entry.id == *id)
+        {
+            return Err(QueueError::DuplicateTrackId(*id));
+        }
         let id = match command {
             QueueCommand::Select { id, .. }
             | QueueCommand::ReplaceSource { id, .. }
@@ -141,6 +153,7 @@ where
         match command {
             command @ (QueueCommand::Append { .. }
             | QueueCommand::Insert { .. }
+            | QueueCommand::ReplaceAt { .. }
             | QueueCommand::Remove(_)
             | QueueCommand::RemoveAll
             | QueueCommand::SetTracks(_)
@@ -245,6 +258,9 @@ where
             }
             QueueCommand::Insert { id, source, after } => {
                 self.insert_after(id, source, after, output, out)
+            }
+            QueueCommand::ReplaceAt { index, id, source } => {
+                self.replace_entry(index, id, source, output, out)
             }
             QueueCommand::Remove(id) => self.remove_entry(id, output, out),
             QueueCommand::RemoveAll => self.clear_entries(out),
@@ -502,7 +518,11 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         let Some(controls) = self.config.warp_controls() else {
-            return Ok(None);
+            return if matches!(step, PitchStep::Keylock(_)) {
+                Err(PlayError::NotReady.into())
+            } else {
+                Ok(None)
+            };
         };
         let pitch = controls.pitch();
         let stepped = pitch.step(step);

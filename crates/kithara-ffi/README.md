@@ -67,6 +67,7 @@ fn start_player(path_or_url: &str) -> Result<Arc<AudioPlayer>, FfiError> {
         action_at_item_end: FfiActionAtItemEnd::Advance, crossfade_settings,
     })?;
     let item = AudioPlayerItem::new(FfiItemConfig {
+        beat_grid: None,
         abr_mode: None, audio_id: None, headers: None, uuid_i64: None, url: path_or_url.to_owned(),
         is_live_stream: false, preferred_peak_bitrate: 0.0, preferred_peak_bitrate_expensive: 0.0,
     });

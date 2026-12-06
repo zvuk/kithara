@@ -8,6 +8,96 @@ import Testing
 struct KitharaPlayerTests {
     final class LegacyItem {}
 
+    @Test("Overlapping refused insertions preserve committed representations", arguments: [false, true], [false, true])
+    func overlappingRefusedInsertions(hasCommitted: Bool, firstFailsFirst: Bool) {
+        let item = KitharaPlayerItem(url: "https://example.invalid/registry.mp3")
+        let original = LegacyItem()
+        var registry = ItemRegistry()
+        if hasCommitted {
+            let version = registry.beginInsertion(item, representation: original)
+            withExtendedLifetime(registry.finishInsertion(version, accepted: true)) {}
+            _ = registry.finishMutation()
+        }
+
+        weak var firstRepresentation: LegacyItem?
+        weak var secondRepresentation: LegacyItem?
+        let first = {
+            let representation = LegacyItem()
+            firstRepresentation = representation
+            return registry.beginInsertion(item, representation: representation)
+        }()
+        let second = {
+            let representation = LegacyItem()
+            secondRepresentation = representation
+            return registry.beginInsertion(item, representation: representation)
+        }()
+        for version in firstFailsFirst ? [first, second] : [second, first] {
+            withExtendedLifetime(registry.finishInsertion(version, accepted: false)) {}
+            _ = registry.finishMutation()
+        }
+
+        let expectedItem: KitharaPlayerItem? = hasCommitted ? item : nil
+        let expectedRepresentation: LegacyItem? = hasCommitted ? original : nil
+        #expect(registry[item.ffiTrackId]?.item === expectedItem)
+        #expect((registry[item.ffiTrackId]?.representation as? LegacyItem) === expectedRepresentation)
+        #expect(firstRepresentation == nil, "the first refused stage is not retained")
+        #expect(secondRepresentation == nil, "the second refused stage is not retained")
+    }
+
+    @Test("Accepted representation survives another pending refusal", arguments: [false, true])
+    func acceptedRepresentationSurvivesRefusal(acceptsFirst: Bool) {
+        let item = KitharaPlayerItem(url: "https://example.invalid/registry.mp3")
+        let accepted = LegacyItem()
+        let refused = LegacyItem()
+        var registry = ItemRegistry()
+        let first = registry.beginInsertion(item, representation: accepted)
+        let second = registry.beginInsertion(item, representation: refused)
+        #expect(registry[item.ffiTrackId]?.representation === refused)
+
+        func finish(_ version: UInt64, accepted: Bool) {
+            withExtendedLifetime(registry.finishInsertion(version, accepted: accepted)) {}
+            _ = registry.finishMutation()
+        }
+        if acceptsFirst {
+            finish(first, accepted: true)
+            #expect(registry[item.ffiTrackId]?.representation === accepted)
+            finish(second, accepted: false)
+        } else {
+            finish(second, accepted: false)
+            finish(first, accepted: true)
+        }
+        #expect(registry[item.ffiTrackId]?.representation === accepted)
+        #expect(registry.entries.count == 1)
+    }
+
+    @Test("A nil representation inherits only committed state", arguments: [false, true])
+    func nilRepresentationNeverInheritsARefusedStage(hasCommitted: Bool) {
+        let item = KitharaPlayerItem(url: "https://example.invalid/registry.mp3")
+        let original = LegacyItem()
+        var registry = ItemRegistry()
+        if hasCommitted {
+            let version = registry.beginInsertion(item, representation: original)
+            withExtendedLifetime(registry.finishInsertion(version, accepted: true)) {}
+            _ = registry.finishMutation()
+        }
+        weak var failedRepresentation: LegacyItem?
+        let refused = {
+            let representation = LegacyItem()
+            failedRepresentation = representation
+            return registry.beginInsertion(item, representation: representation)
+        }()
+        let accepted = registry.beginInsertion(item, representation: nil)
+        withExtendedLifetime(registry.finishInsertion(refused, accepted: false)) {}
+        _ = registry.finishMutation()
+        withExtendedLifetime(registry.finishInsertion(accepted, accepted: true)) {}
+        _ = registry.finishMutation()
+
+        let expectedRepresentation: LegacyItem? = hasCommitted ? original : nil
+        #expect(registry[item.ffiTrackId]?.item === item)
+        #expect((registry[item.ffiTrackId]?.representation as? LegacyItem) === expectedRepresentation)
+        #expect(failedRepresentation == nil)
+    }
+
     init() throws {
         try setHostOutput(.null)
     }
@@ -15,6 +105,7 @@ struct KitharaPlayerTests {
     @Test("setHostOutput rejects mode change after host starts")
     func setHostOutputRejectsModeChangeAfterHostStarts() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         try setHostOutput(.null)
         do {
             try setHostOutput(.device)
@@ -31,6 +122,7 @@ struct KitharaPlayerTests {
     @Test("init creates player with unknown status")
     func initCreatesPlayerWithUnknownStatus() {
         let player = KitharaPlayer()
+        player.isMuted = true
         #expect(player.status == .unknown)
         #expect(player.currentTime == 0.0)
         #expect(player.duration == nil)
@@ -39,18 +131,21 @@ struct KitharaPlayerTests {
     @Test("playing rate is 1.0")
     func playingRateIsOne() {
         let player = KitharaPlayer()
+        player.isMuted = true
         #expect(player.playingRate == 1.0)
     }
 
     @Test("items() starts empty")
     func itemsStartsEmpty() {
         let player = KitharaPlayer()
+        player.isMuted = true
         #expect(player.items().isEmpty)
     }
 
     @Test("removeAllItems on empty queue does not crash")
     func removeAllItemsOnEmpty() {
         let player = KitharaPlayer()
+        player.isMuted = true
         player.removeAllItems()
         #expect(player.items().isEmpty)
     }
@@ -58,6 +153,7 @@ struct KitharaPlayerTests {
     @Test("stop clears the queue and allows a fresh item")
     func stopClearsQueueAndAllowsFreshItem() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let old = KitharaPlayerItem(url: "https://example.com/old.mp3")
         try player.insert(old)
 
@@ -112,6 +208,7 @@ struct KitharaPlayerTests {
     @Test("snapshot returns consistent state")
     func snapshotReturnsConsistentState() {
         let player = KitharaPlayer()
+        player.isMuted = true
         let snap = player.snapshot
         #expect(snap.rate == 0.0)
         #expect(snap.playingRate == 1.0)
@@ -122,16 +219,19 @@ struct KitharaPlayerTests {
     @Test("currentAudioItem nil when queue empty")
     func currentAudioItemNilWhenEmpty() {
         let player = KitharaPlayer()
+        player.isMuted = true
         #expect(player.currentAudioItem == nil)
     }
 
     @Test("first inserted item becomes current before playback")
-    func firstInsertedItemBecomesCurrentBeforePlayback() throws {
+    func firstInsertedItemBecomesCurrentBeforePlayback() async throws {
         let player = KitharaPlayer()
-        var observed: [Int64?] = []
+        player.isMuted = true
+        let delivery = AsyncStream<Int64?>.makeStream()
         let cancellable = player.currentItem.sink { item in
-            observed.append(item?.uuid)
+            delivery.continuation.yield(item?.uuid)
         }
+        defer { cancellable.cancel(); delivery.continuation.finish() }
 
         let item = KitharaPlayerItem(
             url: "https://example.com/first.mp3",
@@ -142,13 +242,15 @@ struct KitharaPlayerTests {
         try player.insert(item)
 
         #expect(player.currentAudioItem?.uuid == item.uuid)
+        var observed: [Int64?] = []
+        for await id in delivery.stream.prefix(2) { observed.append(id) }
         #expect(observed == [nil, item.uuid])
-        _ = cancellable
     }
 
     @Test("advanceToNextItem is a non-throwing no-op on the last item")
     func advanceToNextItemIsANoOpOnTheLastItem() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let only = KitharaPlayerItem(
             url: "https://example.com/only.mp3",
             audioId: 42,
@@ -169,6 +271,7 @@ struct KitharaPlayerTests {
     @Test("represented item follows queue identity")
     func representedItemFollowsQueueIdentity() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let represented = LegacyItem()
         let item = KitharaPlayerItem(
             url: "https://example.com/represented.mp3",
@@ -190,6 +293,7 @@ struct KitharaPlayerTests {
     @Test("setupNetwork stores auth token")
     func setupNetworkStoresAuthToken() {
         let player = KitharaPlayer()
+        player.isMuted = true
         // setupNetwork is fire-and-forget; we just verify the call
         // path doesn't throw. Header-side asserts are covered by the
         // Rust-level FFI tests.
@@ -200,6 +304,7 @@ struct KitharaPlayerTests {
     @Test("typed queue policy and complete crossfade profile round trip")
     func typedQueuePolicyRoundTrips() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let settings = try CrossfadeSettings(
             duration: 2.5,
             curve: .linear,
@@ -230,6 +335,7 @@ struct KitharaPlayerTests {
     @Test("command errors are emitted with affected item id")
     func commandErrorsAreEmittedWithAffectedItemId() {
         let player = KitharaPlayer()
+        player.isMuted = true
         var observed: [KitharaPlayerError] = []
         let cancellable = player.contextualError.sink { error in
             observed.append(error)
@@ -260,6 +366,7 @@ struct KitharaPlayerTests {
     @Test("track load failures preserve reason and item id")
     func trackLoadFailuresPreserveReasonAndItemId() throws {
         let player = KitharaPlayer()
+        player.isMuted = true
         let item = KitharaPlayerItem(
             url: "https://example.com/failing.mp3",
             audioId: 42,
