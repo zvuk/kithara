@@ -145,6 +145,7 @@ pub type Fixer<C = Thresholds> = fn(&CheckContext<'_, C>, bool) -> Result<FixOut
 pub trait CheckConfig: Sync {
     const CACHES_BY_FILE: bool = false;
 
+    #[must_use]
     fn policy(_id: &str) -> ScanPolicy {
         ScanPolicy::Default
     }

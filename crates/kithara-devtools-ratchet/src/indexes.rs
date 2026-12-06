@@ -61,6 +61,7 @@ impl SharedIndexes {
         }
         let index = Arc::new(build(ctx, exemptions)?);
         indexes.insert(key, Arc::clone(&index));
+        drop(indexes);
         Ok(index)
     }
 }
