@@ -19,7 +19,7 @@ use super::{
     case::Case,
     dispatch,
     executable::{Binary, build, callback_ids, ensure_no_criterion_results},
-    qualification,
+    native, qualification,
     result::{AllocatorPolicy, BenchMode, read_allocation, read_observations},
     source::{Sources, Target, build_provenance, metadata, select, target_parts, targets},
 };
@@ -64,6 +64,10 @@ pub(super) struct Request {
     pub(super) mode: BenchMode,
     #[arg(long = "bench-allocator-policy", env = "BENCH_ALLOCATOR_POLICY", default_value_t = AllocatorPolicy::System)]
     pub(super) allocator_policy: AllocatorPolicy,
+    #[arg(long, conflicts_with = "native_declaration")]
+    pub(super) native_preflight: Option<std::path::PathBuf>,
+    #[arg(long)]
+    pub(super) native_declaration: Option<std::path::PathBuf>,
 }
 
 impl Request {
@@ -400,6 +404,22 @@ fn resolve_macos_gitlab_job(ci: &toml::Value) -> Result<String> {
 }
 
 pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
+    if let BenchCommand::Build(request) | BenchCommand::Run(request) | BenchCommand::Ci(request) =
+        &args.command
+    {
+        ensure!(
+            request.mode == BenchMode::NativeDecode
+                || (request.native_preflight.is_none() && request.native_declaration.is_none()),
+            "native declarations require --bench-mode native-decode"
+        );
+        if request.mode == BenchMode::NativeDecode {
+            ensure!(
+                !matches!(args.command, BenchCommand::Ci(_)),
+                "native-decode CI is unsupported"
+            );
+            return native::run(ctx, request, matches!(args.command, BenchCommand::Run(_)));
+        }
+    }
     let (request, measure) = match &args.command {
         BenchCommand::List => {
             for target in targets(ctx.metadata()?) {

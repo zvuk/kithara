@@ -40,6 +40,7 @@ analysis-waveform = [
     "kithara-key/dsp",
     "kithara-waveform/dsp",
 ]
+analysis-energy = ["analysis-waveform"]
 beat-backend = ["analysis-beat", "dep:sha2"]
 # `beat-nn` is the neural backend; one of the three below picks the model it
 # embeds, and the choice is named in the analysis fingerprint.
@@ -100,18 +101,23 @@ unimock = { workspace = true, optional = true }
 kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
 
 [dev-dependencies]
+kithara-assets = { workspace = true }
 kithara-beat = { workspace = true, features = ["mock", "dsp"] }
 kithara-bufpool = { workspace = true }
 kithara-decode = { workspace = true, features = [] }
 kithara-events = { workspace = true }
+kithara-file = { workspace = true, default-features = false }
 kithara-resampler = { workspace = true, features = ["resample-rubato"] }
+kithara-stream = { workspace = true, default-features = false }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "subscriber"] }
 
+anyhow = { workspace = true }
+sha2 = { workspace = true }
 unimock = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-kithara-test-fixtures = { workspace = true, default-features = false, features = ["native-fixtures"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["native-fixtures", "rhythm"] }
 serde_yaml_ng = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
@@ -122,3 +128,7 @@ wasm-bindgen-test = { workspace = true }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "energy"
+required-features = ["analysis-energy", "symphonia"]

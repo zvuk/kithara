@@ -27,8 +27,8 @@ mod tests;
 mod worker;
 
 pub use artifact::{
-    AnalysisFingerprint, AnalysisToken, BeatArtifact, BeatGridUnavailable, BeatSnapshot, BeatState,
-    ORDINAL_TOLERANCE_BEATS, TrackAnalysis,
+    ActiveBounds, AnalysisFingerprint, AnalysisToken, BeatArtifact, BeatGridUnavailable,
+    BeatSnapshot, BeatState, EnergyMap, LoudnessSummary, ORDINAL_TOLERANCE_BEATS, TrackAnalysis,
 };
 pub use kithara_blob::BlobError;
 /// The key result, re-exported from its owner so a consumer can name what

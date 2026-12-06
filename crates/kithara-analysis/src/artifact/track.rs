@@ -9,7 +9,7 @@ use rangemap::RangeSet;
 use tracing::debug;
 
 use super::{fingerprint::AnalysisFingerprint, snapshot::BeatSnapshot};
-use crate::Waveform;
+use crate::{ActiveBounds, EnergyMap, LoudnessSummary, Waveform};
 
 /// Opaque identity the caller opens a pass with, echoed on every snapshot and
 /// never interpreted here: track identity belongs to the caller.
@@ -55,6 +55,9 @@ pub struct TrackAnalysis {
     extent: Option<u64>,
     waveform: Option<Waveform>,
     key: Option<KeyEstimate>,
+    energy: Option<EnergyMap>,
+    loudness: Option<LoudnessSummary>,
+    active_bounds: Option<ActiveBounds>,
     #[builder(default)]
     coverage: RangeSet<u64>,
     #[builder(default)]
@@ -63,6 +66,20 @@ pub struct TrackAnalysis {
 }
 
 impl TrackAnalysis {
+    #[must_use]
+    pub const fn loudness(&self) -> Option<LoudnessSummary> {
+        self.loudness
+    }
+    #[must_use]
+    pub const fn active_bounds(&self) -> Option<ActiveBounds> {
+        self.active_bounds
+    }
+
+    #[must_use]
+    pub const fn energy(&self) -> Option<&EnergyMap> {
+        self.energy.as_ref()
+    }
+
     /// Raw source position of canonical track-media zero, when mapped.
     #[must_use]
     pub const fn media_origin(&self) -> Option<Duration> {

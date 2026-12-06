@@ -6,6 +6,7 @@ use kithara_signal::{CoverageRead, FrameCoverage};
 use kithara_waveform::WaveformResume;
 use rangemap::RangeSet;
 
+use super::EnergyResume;
 use crate::{
     BlobError,
     blob::{
@@ -20,6 +21,7 @@ pub(crate) struct ResumeShape {
     pub(crate) waveform: bool,
     pub(crate) beat: bool,
     pub(crate) key: bool,
+    pub(crate) energy: bool,
 }
 
 #[derive(Clone, derive_more::Debug)]
@@ -40,6 +42,7 @@ impl AnalysisResume {
         waveform: Option<&[u8]>,
         beat: Option<&[u8]>,
         key: Option<&[u8]>,
+        energy: Option<&[u8]>,
     ) -> Self {
         let mut bytes = Vec::new();
         let mut writer = Writer::new(&mut bytes);
@@ -47,6 +50,7 @@ impl AnalysisResume {
         write_section(&mut writer, waveform);
         write_section(&mut writer, beat);
         write_section(&mut writer, key);
+        write_section(&mut writer, energy);
         Self {
             chunk_frames,
             bytes: Arc::from(bytes),
@@ -54,6 +58,7 @@ impl AnalysisResume {
                 waveform: waveform.is_some(),
                 beat: beat.is_some(),
                 key: key.is_some(),
+                energy: energy.is_some(),
             },
         }
     }
@@ -77,6 +82,7 @@ impl AnalysisResume {
                 waveform: state.waveform.is_some(),
                 beat: state.beat.is_some(),
                 key: state.key.is_some(),
+                energy: state.energy.is_some(),
             },
         })
     }
@@ -95,6 +101,7 @@ pub(crate) struct ResumeState {
     pub(crate) beat: Option<BeatResume>,
     pub(crate) waveform: Option<WaveformResume>,
     pub(crate) key: Option<KeyResume>,
+    pub(crate) energy: Option<EnergyResume>,
 }
 
 pub(crate) struct BeatResume {
@@ -239,12 +246,14 @@ fn decode_resume(bytes: &[u8]) -> Result<ResumeState, BlobError> {
     let waveform = decode_section(&mut reader, WaveformResume::decode)?;
     let beat = decode_section(&mut reader, BeatResume::decode)?;
     let key = decode_section(&mut reader, KeyResume::decode)?;
+    let energy = decode_section(&mut reader, EnergyResume::decode)?;
     reader.finish()?;
     Ok(ResumeState {
         chunk_frames,
         beat,
         waveform,
         key,
+        energy,
     })
 }
 

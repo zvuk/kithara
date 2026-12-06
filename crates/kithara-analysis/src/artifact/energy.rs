@@ -1,0 +1,186 @@
+use std::{num::NonZeroU32, ops::Range};
+
+use kithara_platform::time::Duration;
+use kithara_signal::AudioSpec;
+use num_traits::ToPrimitive;
+use rangemap::RangeSet;
+
+use crate::{BeatGridModel, BlobError, consts};
+
+/// Quantized source-addressed stereo-power energy, independent of analysis engines.
+/// Channels are broadband followed by the four bands in waveform frequency order.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EnergyMap {
+    rate: NonZeroU32,
+    step: NonZeroU32,
+    db: Range<f32>,
+    values: Vec<[u8; 5]>,
+    coverage: RangeSet<u64>,
+}
+
+impl EnergyMap {
+    /// Validate frame geometry, finite increasing dB limits and measured source ranges.
+    ///
+    /// # Errors
+    /// Returns corruption for invalid geometry or coverage, or an oversized value array.
+    pub fn new(
+        rate: NonZeroU32,
+        step: NonZeroU32,
+        db: Range<f32>,
+        values: Vec<[u8; 5]>,
+        coverage: RangeSet<u64>,
+    ) -> Result<Self, BlobError> {
+        if values.len() > consts::MAX_DECODED_ANALYSIS_BYTES / 5 {
+            return Err(BlobError::TooLarge);
+        }
+        let horizon = u64::try_from(values.len())
+            .ok()
+            .and_then(|len| len.checked_mul(u64::from(step.get())))
+            .ok_or(BlobError::Corrupt)?;
+        if !db.start.is_finite()
+            || !db.end.is_finite()
+            || db.start >= db.end
+            || !(db.end - db.start).is_finite()
+            || coverage.iter().any(|span| span.end > horizon)
+        {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(Self {
+            rate,
+            step,
+            db,
+            values,
+            coverage,
+        })
+    }
+
+    #[must_use]
+    pub const fn sample_rate(&self) -> NonZeroU32 {
+        self.rate
+    }
+    #[must_use]
+    pub const fn step_frames(&self) -> NonZeroU32 {
+        self.step
+    }
+    #[must_use]
+    pub fn db_range(&self) -> Range<f32> {
+        self.db.clone()
+    }
+    #[must_use]
+    pub fn samples(&self) -> &[[u8; 5]] {
+        &self.values
+    }
+    #[must_use]
+    pub const fn coverage(&self) -> &RangeSet<u64> {
+        &self.coverage
+    }
+
+    /// Read one channel: zero is broadband, the others are `1 + Band::idx()`.
+    /// Unmeasured bins and out-of-range channel or bin indices return `None`.
+    #[must_use]
+    pub fn band_db(&self, channel: usize, index: usize) -> Option<f32> {
+        let sample = *self.values.get(index)?.get(channel)?;
+        let start = u64::try_from(index)
+            .ok()?
+            .checked_mul(u64::from(self.step.get()))?;
+        self.coverage
+            .overlapping(&(start..start + u64::from(self.step.get())))
+            .next()?;
+        Some(self.db.start + f32::from(sample) / 255.0 * (self.db.end - self.db.start))
+    }
+
+    /// Average linear power over covered source time, then return five dB levels.
+    #[must_use]
+    pub fn mean_db_in_range(&self, seconds: Range<f64>) -> Option<[f32; 5]> {
+        let (range, bins) = self.query_range(seconds)?;
+        let step = u64::from(self.step.get());
+        let mut sum = [0.0_f64; 5];
+        let mut count = 0_u64;
+        let mut scale = [f64::from(self.db.start); 5];
+        for index in bins {
+            let start = u64::try_from(index).ok()?.checked_mul(step)?;
+            let bin = start.max(range.start)..(start + step).min(range.end);
+            let frames: u64 = self
+                .coverage
+                .overlapping(&bin)
+                .map(|span| span.end.min(bin.end) - span.start.max(bin.start))
+                .sum();
+            if frames == 0 {
+                continue;
+            }
+            count += frames;
+            for (channel, target) in sum.iter_mut().enumerate() {
+                if let Some(db) = self.band_db(channel, index) {
+                    let db = f64::from(db);
+                    let maximum = scale[channel].max(db);
+                    *target = *target * 10.0_f64.powf((scale[channel] - maximum) / 10.0)
+                        + frames.to_f64()? * 10.0_f64.powf((db - maximum) / 10.0);
+                    scale[channel] = maximum;
+                }
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let mut result = [0.0; 5];
+        for ((target, power), scale) in result.iter_mut().zip(sum).zip(scale) {
+            *target = (scale + 10.0 * (power / count.to_f64()?).log10()).to_f32()?;
+        }
+        Some(result)
+    }
+
+    /// Validate seconds and map them to source frames and intersecting stored bins.
+    fn query_range(&self, seconds: Range<f64>) -> Option<(Range<u64>, Range<usize>)> {
+        if !seconds.start.is_finite()
+            || !seconds.end.is_finite()
+            || seconds.start < 0.0
+            || seconds.start >= seconds.end
+        {
+            return None;
+        }
+        let rate = f64::from(self.rate.get());
+        let range =
+            (seconds.start * rate).floor().to_u64()?..(seconds.end * rate).ceil().to_u64()?;
+        let step = u64::from(self.step.get());
+        let first = usize::try_from(range.start / step)
+            .ok()?
+            .min(self.values.len());
+        let last = usize::try_from(range.end.div_ceil(step))
+            .ok()?
+            .min(self.values.len());
+        Some((range, first..last))
+    }
+
+    /// Summarize listed media-time bars after explicitly mapping media zero to source time.
+    /// Each bounded listed bar yields a profile, or `None` when it is uncovered.
+    #[must_use]
+    pub fn energy_per_bar(
+        &self,
+        grid: &BeatGridModel,
+        media_origin: Duration,
+    ) -> Vec<Option<[f32; 5]>> {
+        let Ok(origin) = AudioSpec::new(1, self.rate).frame_at(media_origin) else {
+            return Vec::new();
+        };
+        let Some(origin) = origin
+            .to_f64()
+            .map(|frame| frame / f64::from(self.rate.get()))
+        else {
+            return Vec::new();
+        };
+        let grid = grid.geometry();
+        grid.downbeats()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, beat)| {
+                let end = grid
+                    .downbeats()
+                    .get(index + 1)
+                    .map(|next| next.at)
+                    .or_else(|| grid.duration())?;
+                (end > beat.at).then(|| self.mean_db_in_range(beat.at + origin..end + origin))
+            })
+            .collect()
+    }
+}

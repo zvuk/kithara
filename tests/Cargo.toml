@@ -7,6 +7,9 @@ license.workspace = true
 publish = false
 autotests = false
 
+[package.metadata.kithara.bench.native_decode]
+mode = "native-decode"
+
 [[bin]]
 name = "test_server"
 path = "bin/test_server.rs"
@@ -310,6 +313,10 @@ criterion = { workspace = true }
 metabench = { workspace = true }
 mimalloc = { workspace = true }
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true }
+symphonia = { workspace = true }
+
 [[test]]
 name = "suite_light"
 path = "crates/integration/tests/suite_light.rs"
@@ -386,3 +393,11 @@ name = "sync_fx_mimalloc"
 path = "benches/allocators/sync_fx_mimalloc.rs"
 harness = false
 required-features = ["bench-sync-fx"]
+
+[[bench]]
+name = "native_decode"
+harness = false
+
+[[bench]]
+name = "native_decode_cases"
+harness = false
