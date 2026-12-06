@@ -768,6 +768,13 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
     )
     .expect("narrow apple lane");
 
+    assert!(
+        apple
+            .features
+            .iter()
+            .any(|feature| feature == "kithara-ffi/apple"),
+        "Apple review must compile the native FFI radio regression tests"
+    );
     assert!(!apple.cargo.workspace);
     assert!(apple.cargo.lib);
     for excluded in [
@@ -775,7 +782,6 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         "kithara-app-document",
         "kithara-app-library",
         "kithara-effects-tests",
-        "kithara-ffi",
         "kithara-hls-keys-tests",
         "kithara-queue-network-tests",
         "kithara-queue-zvuk-tests",
@@ -793,6 +799,7 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         "kithara-apple",
         "kithara-decode",
         "kithara-dsp",
+        "kithara-ffi",
         "kithara-hls-tests",
         "kithara-net",
         "kithara-platform",
