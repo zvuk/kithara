@@ -44,13 +44,7 @@ fn energy_resume_rejects_uncovered_native_windows(analysis_pcm: &'static [f32]) 
     builder
         .restore(&progress, NonZeroU64::MIN)
         .expect("healthy restore");
-    for (at, frames) in [(3072, 1024), (6144, 3072), (12288, 3072)] {
-        let mut resume = progress.decode_resume().expect("decode").expect("resume");
-        let windows = &mut resume.energy.as_mut().expect("energy state").windows;
-        assert_eq!(windows.len(), 1);
-        assert_eq!((windows[0].0, windows[0].1), (0, 3072));
-        windows[0].0 = at;
-        windows[0].1 = frames;
+    let expect_corrupt = |resume| {
         let mut restored = builder
             .build(rate, "resume-coverage".into(), 0, AnalysisDemand::ALL)
             .expect("restore target");
@@ -58,7 +52,20 @@ fn energy_resume_rejects_uncovered_native_windows(analysis_pcm: &'static [f32]) 
             restored.restore(progress.analysis(), resume, NonZeroU64::MIN),
             Err(BlobError::Corrupt)
         ));
+    };
+    for (at, frames) in [(0, 1024), (3072, 1024), (6144, 3072), (12288, 3072)] {
+        let mut resume = progress.decode_resume().expect("decode").expect("resume");
+        let windows = &mut resume.energy.as_mut().expect("energy state").windows;
+        assert_eq!(windows.len(), 1);
+        assert_eq!((windows[0].0, windows[0].1), (0, 3072));
+        windows[0].0 = at;
+        windows[0].1 = frames;
+        expect_corrupt(resume);
     }
+    let mut resume = progress.decode_resume().expect("decode").expect("resume");
+    let energy = resume.energy.as_mut().expect("energy state");
+    energy.windows.clear();
+    expect_corrupt(resume);
     let mut encoded = Vec::new();
     progress
         .resume()
@@ -89,13 +96,7 @@ fn energy_resume_rejects_uncovered_native_windows(analysis_pcm: &'static [f32]) 
         kithara_waveform::WaveformResume::decode(&mut crate::blob::Reader::new(&waveform))
             .expect("locally valid shifted partial"),
     );
-    let mut restored = builder
-        .build(rate, "resume-coverage".into(), 0, AnalysisDemand::ALL)
-        .expect("restore target");
-    assert!(matches!(
-        restored.restore(progress.analysis(), resume, NonZeroU64::MIN),
-        Err(BlobError::Corrupt)
-    ));
+    expect_corrupt(resume);
 }
 
 #[kithara::test]
