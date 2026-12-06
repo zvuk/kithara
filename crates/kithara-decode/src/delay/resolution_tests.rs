@@ -268,6 +268,94 @@ fn encoder_delay_settled_non_anchors_are_not_reopened() {
 }
 
 #[kithara::test]
+#[case::pending(true, false)]
+#[case::settled(false, true)]
+#[case::parsed(false, false)]
+fn encoder_delay_complete_candidate_does_not_inherit_another_variants_failure(
+    #[case] pending: bool,
+    #[case] settled: bool,
+) {
+    let source = Candidates::new(&[AudioCodec::AacLc; 3]);
+    let mut playing = TestDecoder::new(AudioCodec::AacLc, 2_112, profile());
+    let record = EncoderDelays::default();
+    let reason = DelayReason::DiscoveryIncomplete {
+        variant: 2,
+        cause: DiscoveryFailure::ReaderUnavailable,
+    };
+    let inherited = DelayLevel::Profile { reason };
+    if pending {
+        record.defer_profile(1, reason);
+    }
+    if settled {
+        record.settle(
+            1,
+            EncoderDelay {
+                level: inherited,
+                ..playing.delay
+            },
+        );
+    }
+    record
+        .resolve(
+            &mut playing,
+            0,
+            Some(&source),
+            &ReaderControl::new(None),
+            |reader, _| {
+                Ok(Box::new(TestDecoder::new(
+                    AudioCodec::AacLc,
+                    2_112,
+                    if input_variant(reader) == 1 {
+                        inherited
+                    } else {
+                        profile()
+                    },
+                )))
+            },
+        )
+        .expect("complete candidate discovery");
+    assert_eq!(record.get(0).expect("playing resolution").level, profile());
+}
+
+#[kithara::test]
+#[case::unprepared(false)]
+#[case::prepared(true)]
+fn encoder_delay_preparation_reapplies_the_settled_track_decision(#[case] prepared: bool) {
+    let record = EncoderDelays::default();
+    let mut decoder = TestDecoder::new(AudioCodec::AacHeV2, 6_144, profile());
+    decoder.prepared = prepared;
+    let saved = EncoderDelay {
+        frames: 4_224,
+        level: DelayLevel::Measured { anchor: 1 },
+        ..decoder.delay
+    };
+    record.settle(0, saved);
+    assert!(
+        record
+            .settle_prepared(&mut decoder, 0)
+            .expect("apply saved delay")
+    );
+    assert_eq!(decoder.encoder_delay(), Some(saved));
+    assert!(
+        !record
+            .settle_prepared(&mut decoder, 0)
+            .expect("already applied")
+    );
+    decoder.delay = EncoderDelay {
+        frames: 2_112,
+        level: profile(),
+        ..saved
+    };
+    assert!(
+        record
+            .settle_prepared(&mut decoder, 0)
+            .expect("restore after preparation")
+    );
+    assert_eq!(decoder.encoder_delay(), Some(saved));
+    assert_eq!(record.get(0), Some(saved));
+}
+
+#[kithara::test]
 fn encoder_delay_concurrent_settlement_and_projection_use_one_decision() {
     let source = Candidates::new(&[AudioCodec::AacHeV2, AudioCodec::Flac]);
     let record = Arc::new(EncoderDelays::default());

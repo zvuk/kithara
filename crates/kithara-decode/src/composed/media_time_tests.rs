@@ -174,6 +174,47 @@ fn media_zero_uses_native_translation_and_codec_rebase_without_observing_pcm(
 }
 
 #[kithara::test]
+#[case::unrebased(0)]
+#[case::rebased_mp3(529)]
+fn declared_tail_survives_a_zero_resolved_leading_trim(#[case] removed: u64) {
+    let spec = test_spec(1_000);
+    let tail = crate::GaplessInfo::new(0, 7);
+    let mut track = track_with_rate(1_000);
+    track.codec = AudioCodec::Mp3;
+    track.gapless = Some(crate::gapless::DeclaredGapless {
+        info: tail,
+        rate: spec.sample_rate,
+    });
+    let demuxer = NativeClock {
+        inner: BoundaryFrameDemuxer {
+            track,
+            frames: Vec::new(),
+            held: Vec::new(),
+            idx: 0,
+        },
+        media_origin: Some(Duration::ZERO),
+        duration: crate::DecoderDuration::RawLength(Duration::from_secs(2)),
+    };
+    let codec = RebasedCodec {
+        inner: CountingCodec::new(Vec::new(), spec, 0),
+        rebase: Some(spec.duration_for(removed).expect("backend rebase")),
+        algorithmic: removed,
+        gapless: Some(tail),
+        pts: None,
+    };
+    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    assert_eq!(decoder.track_info().gapless, Some(tail));
+    let delay = decoder.encoder_delay().expect("declared delay");
+    assert_eq!(delay.frames, removed);
+    decoder
+        .set_encoder_delay(delay)
+        .expect("settled declaration");
+    decoder.seek(Duration::ZERO).expect("reset presentation");
+    assert_eq!(decoder.media_origin(), Some(Duration::ZERO));
+    assert_eq!(decoder.track_info().gapless, Some(tail));
+}
+
+#[kithara::test]
 fn encoder_delay_synthetic_edit_replaces_later_metadata_without_accumulating_on_seek() {
     use crate::{
         GaplessInfo,

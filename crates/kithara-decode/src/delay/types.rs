@@ -95,6 +95,7 @@ pub struct EncoderDelays {
     variants: Mutex<BTreeMap<usize, Resolution>>,
 }
 
+#[derive(Clone, Copy)]
 enum Resolution {
     PendingProfile(DelayReason),
     Settled(EncoderDelay),
@@ -152,21 +153,31 @@ impl EncoderDelays {
         }
     }
 
-    /// Settle a pending profile after native PCM preparation, returning whether it was applied.
+    /// Apply a settled delay or settle a prepared profile, returning whether it was applied.
     ///
     /// # Errors
     /// Returns presentation errors without replacing a pending decode failure.
     pub fn settle_prepared(&self, decoder: &mut dyn Decoder, variant: usize) -> DecodeResult<bool> {
-        let Some(reason) = self.pending_profile(variant) else {
-            return Ok(false);
+        let state = self.variants.lock().get(&variant).copied();
+        let delay = match state {
+            Some(Resolution::Settled(saved)) => {
+                if decoder.encoder_delay() == Some(saved) {
+                    return Ok(false);
+                }
+                saved
+            }
+            Some(Resolution::PendingProfile(reason)) => {
+                let Some(mut delay) = decoder.prepared_encoder_delay() else {
+                    return Ok(false);
+                };
+                if !matches!(delay.level, DelayLevel::Declared | DelayLevel::Lossless) {
+                    delay.level = DelayLevel::Profile { reason };
+                }
+                self.settle(variant, delay)
+            }
+            None => return Ok(false),
         };
-        let Some(mut delay) = decoder.prepared_encoder_delay() else {
-            return Ok(false);
-        };
-        if !matches!(delay.level, DelayLevel::Declared | DelayLevel::Lossless) {
-            delay.level = DelayLevel::Profile { reason };
-        }
-        decoder.set_encoder_delay(self.settle(variant, delay))?;
+        decoder.set_encoder_delay(delay)?;
         Ok(true)
     }
 }

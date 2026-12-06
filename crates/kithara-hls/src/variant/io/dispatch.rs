@@ -52,7 +52,7 @@ const fn settle_for(err: &AssetsError, failures: u8, budget: u8) -> AcquireSettl
 
 struct PrefetchWindow {
     byte_cap: Option<u64>,
-    construction_end: Option<u32>,
+    construction_end: Option<PlannedFetch>,
     segment_cap: Option<u32>,
     byte_window: u64,
 }
@@ -61,7 +61,7 @@ impl PrefetchWindow {
     fn new<S>(
         variant: &HlsVariant<S>,
         ctx: &PlanCtx<S>,
-        construction_segment_end: Option<u32>,
+        construction_end: Option<PlannedFetch>,
         prefetch_base: u64,
     ) -> Self
     where
@@ -71,16 +71,16 @@ impl PrefetchWindow {
             .config
             .look_ahead_bytes
             .unwrap_or(consts::DEFAULT_LOOK_AHEAD_BYTES);
-        let byte_cap = construction_segment_end
+        let byte_cap = construction_end
             .is_none()
             .then(|| prefetch_base.saturating_add(byte_window));
-        let segment_cap = construction_segment_end
+        let segment_cap = construction_end
             .is_none()
             .then(|| variant.prefetch_segment_cap(ctx, prefetch_base))
             .flatten();
         Self {
             byte_cap,
-            construction_end: construction_segment_end,
+            construction_end,
             segment_cap,
             byte_window,
         }
@@ -99,7 +99,10 @@ impl PrefetchWindow {
             None => Err(None),
             Some(PlannedFetch::Init) => queue.pop_front().ok_or(None),
             Some(PlannedFetch::Segment(seg_idx)) => {
-                if self.construction_end.is_some_and(|end| seg_idx > end) {
+                if self
+                    .construction_end
+                    .is_some_and(|end| PlannedFetch::Segment(seg_idx) > end)
+                {
                     return Err(None);
                 }
                 if let Some(cap) = self.byte_cap
@@ -133,7 +136,10 @@ where
             PlannedFetch::Init => u64::MAX - 1,
             PlannedFetch::Segment(idx) => u64::from(*idx),
         }),
-        cap = construction_segment_end.map_or(u64::MAX, u64::from)
+        cap = construction_end.map_or(u64::MAX, |end| match end {
+            PlannedFetch::Init => u64::MAX - 1,
+            PlannedFetch::Segment(index) => u64::from(index),
+        })
     )]
     /// Emits prioritized fetches within construction and look-ahead bounds.
     ///
@@ -152,7 +158,7 @@ where
         ctx: &PlanCtx<S>,
         budget: usize,
         position: impl Fn() -> u64,
-        construction_segment_end: Option<u32>,
+        construction_end: Option<PlannedFetch>,
         audible: bool,
         tokens: DispatchTokens<'_>,
     ) -> Vec<FetchCmd> {
@@ -175,8 +181,8 @@ where
             .and_then(|end| self.find_at_offset(end.saturating_sub(1)))
             .map(|(segment, _, _)| segment);
         self.prioritize_waiting_segment(wait_segment);
-        let construction_segment_end =
-            construction_segment_end.map(|end| end.max(wait_segment.unwrap_or(end)));
+        let construction_end = construction_end
+            .map(|end| wait_segment.map_or(end, |segment| end.max(PlannedFetch::Segment(segment))));
         let owed_through = audible
             .then(|| self.demand_segment_at_offset(position))
             .flatten()
@@ -186,7 +192,7 @@ where
         let prefetch_base = position
             .max(self.prefetch_anchor())
             .max(wait_end.unwrap_or_default().saturating_sub(1));
-        let window = PrefetchWindow::new(self, ctx, construction_segment_end, prefetch_base);
+        let window = PrefetchWindow::new(self, ctx, construction_end, prefetch_base);
         let mut resume_at: Option<u64> = None;
         while remaining > 0 {
             hang_tick!();

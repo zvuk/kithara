@@ -21,6 +21,7 @@ use tracing::debug;
 
 use super::cancel::SessionCancel;
 use crate::{
+    segment::PlannedFetch,
     signal::SizeSignal,
     variant::{HlsVariant, ResolvedSeekProjection, VariantReaderPreparation},
 };
@@ -142,6 +143,14 @@ where
         ctx: &crate::variant::PlanCtx<S>,
         budget: usize,
     ) -> Vec<FetchCmd> {
+        if matches!(
+            self.readiness,
+            SessionReadiness::Inactive { head_end: None }
+        ) && self.variant.has_init()
+            && (self.variant.init_size() == 0 || self.position() < self.variant.init_size())
+        {
+            return self.dispatch_capped(ctx, budget, Some(PlannedFetch::Init));
+        }
         let segment = self
             .variant
             .demand_segment_at_offset(self.position())
@@ -155,14 +164,14 @@ where
                 .map_or(segment, |head| head.max(segment)),
             _ => segment,
         };
-        self.dispatch_capped(ctx, budget, Some(end))
+        self.dispatch_capped(ctx, budget, Some(PlannedFetch::Segment(end)))
     }
 
     fn dispatch_capped(
         &self,
         ctx: &crate::variant::PlanCtx<S>,
         budget: usize,
-        construction_segment_end: Option<u32>,
+        construction_end: Option<PlannedFetch>,
     ) -> Vec<FetchCmd> {
         if self.cancel.is_cancelled() {
             return Vec::new();
@@ -171,7 +180,7 @@ where
             ctx,
             budget,
             || self.projected_position().byte,
-            construction_segment_end,
+            construction_end,
             self.active.load(Ordering::Acquire),
             self.cancel.dispatch_tokens(),
         )
@@ -194,9 +203,9 @@ where
     ) -> Vec<FetchCmd> {
         let cap = match &self.readiness {
             SessionReadiness::Active | SessionReadiness::Inactive { .. } => None,
-            SessionReadiness::Profiled { preparation, .. } => {
-                Some(self.variant.construction_segment_end(&preparation.lock()))
-            }
+            SessionReadiness::Profiled { preparation, .. } => Some(PlannedFetch::Segment(
+                self.variant.construction_segment_end(&preparation.lock()),
+            )),
         };
         self.dispatch_capped(ctx, budget, cap)
     }
@@ -218,7 +227,11 @@ where
         budget: usize,
         latch: Duration,
     ) -> Vec<FetchCmd> {
-        self.dispatch_capped(ctx, budget, self.owed_segment_end(latch))
+        self.dispatch_capped(
+            ctx,
+            budget,
+            self.owed_segment_end(latch).map(PlannedFetch::Segment),
+        )
     }
 
     fn owed_segment_end(&self, latch: Duration) -> Option<u32> {

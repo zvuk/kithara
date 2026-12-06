@@ -250,7 +250,8 @@ impl EncoderDelays {
                 continue;
             }
             if let Some(reason) = self.pending_profile(index) {
-                if matches!(reason, DelayReason::DiscoveryIncomplete { .. }) {
+                if matches!(reason, DelayReason::DiscoveryIncomplete { variant, .. } if variant == index)
+                {
                     incomplete.get_or_insert(reason);
                 }
                 continue;
@@ -258,7 +259,8 @@ impl EncoderDelays {
             if let Some(settled) = self.get(index) {
                 match settled.level {
                     DelayLevel::Profile { reason } => {
-                        if matches!(reason, DelayReason::DiscoveryIncomplete { .. }) {
+                        if matches!(reason, DelayReason::DiscoveryIncomplete { variant, .. } if variant == index)
+                        {
                             incomplete.get_or_insert(reason);
                         }
                         continue;
@@ -308,7 +310,8 @@ impl EncoderDelays {
             let anchor_delay = match delay.level {
                 DelayLevel::Declared | DelayLevel::Lossless => delay,
                 DelayLevel::Profile { reason } => {
-                    if matches!(reason, DelayReason::DiscoveryIncomplete { .. }) {
+                    if matches!(reason, DelayReason::DiscoveryIncomplete { variant, .. } if variant == index)
+                    {
                         incomplete.get_or_insert(reason);
                     }
                     continue;

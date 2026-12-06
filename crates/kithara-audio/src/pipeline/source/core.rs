@@ -83,9 +83,15 @@ pub(crate) struct StreamAudioSource<T: StreamType> {
     pub(in crate::pipeline::source) seek_abr: Option<kithara_abr::AbrHandle>,
     pub(in crate::pipeline::source) failure_logged: bool,
     pub(in crate::pipeline::source) resume: ResumeCursor,
-    duration_reconciled: bool,
+    duration_state: DurationState,
     pub(in crate::pipeline::source) shared_stream: SharedStream<T>,
     pub(in crate::pipeline::source) wake: Arc<dyn WorkerWake>,
+}
+
+enum DurationState {
+    Preparing,
+    Playing,
+    Reconciled,
 }
 
 pub(crate) struct SourceDecoderConfig {
@@ -114,6 +120,9 @@ impl<T: StreamType> StreamAudioSource<T> {
         match action {
             DecodeAction::Produced(fetch) => {
                 self.refresh_visible_duration();
+                if matches!(self.duration_state, DurationState::Preparing) {
+                    self.duration_state = DurationState::Playing;
+                }
                 TrackStep::Produced(*fetch)
             }
             DecodeAction::Progress => {
@@ -185,7 +194,7 @@ impl<T: StreamType> StreamAudioSource<T> {
                     })
                 {
                     self.playhead.set_duration(Some(duration));
-                    self.duration_reconciled = true;
+                    self.duration_state = DurationState::Reconciled;
                 }
         self.release_seek_abr();
         if !matches!(self.phase, OwnerPhase::Failed { .. }) {
@@ -297,9 +306,12 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         if matches!(
             self.phase,
             OwnerPhase::Decoding | OwnerPhase::Seeking { .. } | OwnerPhase::Changing(_)
-        ) && let Err((failure, error)) = self.prepare_active()
-        {
-            self.fail(failure, Some(error));
+        ) {
+            if let Err((failure, error)) = self.prepare_active() {
+                self.fail(failure, Some(error));
+            } else {
+                self.refresh_visible_duration();
+            }
         }
         Some(self.decode.output_spec())
     }
@@ -382,15 +394,16 @@ impl<T: StreamType> StreamAudioSource<T> {
             seek_abr: None,
             failure_logged: false,
             resume: ResumeCursor::default(),
-            duration_reconciled: false,
+            duration_state: DurationState::Preparing,
         }
     }
 
     fn refresh_visible_duration(&self) {
-        if !self.duration_reconciled {
+        if !matches!(self.duration_state, DurationState::Reconciled) {
             let active = self.decode.active();
             if let Some(duration) = active.visible_duration(self.decode.gapless_mode())
-                && Some(duration) > self.playhead.duration()
+                && (matches!(self.duration_state, DurationState::Preparing)
+                    || Some(duration) > self.playhead.duration())
             {
                 self.playhead.set_duration(Some(duration));
             }

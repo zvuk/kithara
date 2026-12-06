@@ -586,18 +586,19 @@ where
     fn track_info(&self) -> crate::DecoderTrackInfo {
         let mut info = self.codec.track_info();
         if let Some((edit, media)) = self.resolved_edit() {
-            let trailing = info.gapless.map_or(0, |gapless| gapless.trailing_frames);
-            info.gapless = edit
+            let leading = edit
                 .gapless(media, self.spec.sample_rate.get(), None)
-                .and_then(|mut gapless| {
-                    if matches!(
-                        self.resolved_delay()?.level,
-                        crate::delay::DelayLevel::Declared
-                    ) {
-                        gapless.trailing_frames = trailing;
-                    }
-                    Some(gapless)
-                });
+                .map_or(0, |gapless| gapless.leading_frames);
+            let trailing = if self
+                .resolved_delay()
+                .is_some_and(|delay| matches!(delay.level, crate::delay::DelayLevel::Declared))
+            {
+                info.gapless.map_or(0, |gapless| gapless.trailing_frames)
+            } else {
+                0
+            };
+            info.gapless = (leading != 0 || trailing != 0)
+                .then_some(crate::GaplessInfo::new(leading, trailing));
         }
         info
     }
