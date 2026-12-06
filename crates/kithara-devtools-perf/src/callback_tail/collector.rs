@@ -208,11 +208,7 @@ pub(super) fn evaluate_verdict(
             M::TracingFallback => (R::TracingFallbackForbidden, "tracing forbidden".into()),
             M::UnsupportedPlatform => (R::UnsupportedPlatform, "needs macOS USDT".into()),
             M::Disabled => (R::NativeCollectionUnavailable, "DTrace unavailable".into()),
-            M::NativeUsdtDtrace if !prov.device_available => {
-                (R::HardwareDeviceUnavailable, "no device".into())
-            }
-            M::NativeUsdtDtrace if empty_ev => (R::NoEnabledCallbackRecords, "zero records".into()),
-            M::NativeUsdtDtrace => check_limits(prov, dist, errs, loss),
+            M::NativeUsdtDtrace => evaluate_native(prov, dist, errs, loss, empty_ev),
         }
     };
     HeadroomVerdict {
@@ -223,6 +219,25 @@ pub(super) fn evaluate_verdict(
         max_hard_misses: consts::DEFAULT_MAX_HARD_MISSES,
         min_observations: consts::DEFAULT_MIN_OBSERVATIONS,
     }
+}
+
+fn evaluate_native(
+    prov: &CollectionProvenance,
+    dist: &TailDistribution,
+    errs: &DeviceErrorSummary,
+    loss: &CollectionLoss,
+    empty_ev: bool,
+) -> (R, String) {
+    if let Some(err) = &prov.collector_error {
+        return (R::CollectorExecutionFailed, err.clone());
+    }
+    if !prov.device_available {
+        return (R::HardwareDeviceUnavailable, "no device".into());
+    }
+    if empty_ev {
+        return (R::NoEnabledCallbackRecords, "zero records".into());
+    }
+    check_limits(prov, dist, errs, loss)
 }
 
 fn check_limits(

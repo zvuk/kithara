@@ -9,7 +9,10 @@ pub(crate) fn sample_observation_json() -> serde_json::Value {
 }
 
 mod callback_tail_verdict_controls {
-    use std::fs;
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
 
     use tempfile::tempdir;
 
@@ -24,7 +27,10 @@ mod callback_tail_verdict_controls {
                 ExecutionScope as S, PcmCheckStatus, RawProbeEvent, StreamErrorCode,
                 TailDistribution, VerdictReason as R, VerdictStatus,
             },
-            profile::persist_report,
+            profile::{
+                CollectorStatus, ProbeReceipt, SupervisedRunner, apply_collector_outcome,
+                parse_probe_executable, persist_report, remaining_budget,
+            },
         },
         consts,
     };
@@ -187,5 +193,232 @@ mod callback_tail_verdict_controls {
         );
         let ledger = fs::read_to_string(dir.path().join("attempts.jsonl")).expect("l");
         assert_eq!(ledger.lines().count(), 2);
+    }
+
+    #[test]
+    fn collector_timeout_and_unexpected_exit_fail_even_with_valid_samples() {
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+        let ok_receipt = Some(ProbeReceipt {
+            device_available: true,
+            pcm_ok: true,
+        });
+
+        for status in [CollectorStatus::TimedOut, CollectorStatus::NonZero(Some(1))] {
+            let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+            apply_collector_outcome(status, ok_receipt, &mut prov, &mut diags);
+            assert!(prov.collector_error.is_some());
+            assert!(!diags.is_empty());
+            let v = evaluate_verdict(
+                &prov,
+                &ok.distribution,
+                &ok.device_errors,
+                &CollectionLoss::default(),
+            );
+            assert_eq!(
+                (v.status, v.reason),
+                (VerdictStatus::Fail, R::CollectorExecutionFailed)
+            );
+        }
+
+        let (mut unavail_p, mut diags) = (CollectionProvenance::control(), Vec::new());
+        unavail_p.device_available = false;
+        unavail_p.pcm_check = PcmCheckStatus::NotRun;
+        apply_collector_outcome(
+            CollectorStatus::NonZero(Some(consts::PROBE_EXIT_UNAVAILABLE)),
+            Some(ProbeReceipt {
+                device_available: false,
+                pcm_ok: false,
+            }),
+            &mut unavail_p,
+            &mut diags,
+        );
+        assert!(unavail_p.collector_error.is_none());
+        let uv = evaluate_verdict(
+            &unavail_p,
+            &TailDistribution::default(),
+            &ok.device_errors,
+            &CollectionLoss::default(),
+        );
+        assert_eq!(
+            (uv.status, uv.reason),
+            (VerdictStatus::Unavailable, R::HardwareDeviceUnavailable)
+        );
+
+        let (mut clean_p, mut clean_diags) = (CollectionProvenance::control(), Vec::new());
+        apply_collector_outcome(
+            CollectorStatus::Clean,
+            ok_receipt,
+            &mut clean_p,
+            &mut clean_diags,
+        );
+        assert!(clean_p.collector_error.is_none());
+        assert_eq!(
+            evaluate_verdict(
+                &clean_p,
+                &ok.distribution,
+                &ok.device_errors,
+                &CollectionLoss::default(),
+            )
+            .reason,
+            R::Passed
+        );
+    }
+
+    #[test]
+    fn parse_probe_executable_reads_custom_target_artifact_and_rejects_invalid() {
+        let artifact = |name: &str, kind: &str, test: bool, exe: Option<&str>| {
+            serde_json::json!({
+                "reason": "compiler-artifact",
+                "package_id": "path+file:///repo/tests#kithara-integration-tests@0.1.0",
+                "manifest_path": "/repo/tests/Cargo.toml",
+                "features": ["all", "usdt"],
+                "fresh": true,
+                "filenames": [],
+                "executable": exe,
+                "target": {
+                    "kind": [kind],
+                    "crate_types": ["bin"],
+                    "name": name,
+                    "src_path": "/repo/tests/bin/callback_tail_probe.rs",
+                    "edition": "2024",
+                    "doc": false,
+                    "doctest": false,
+                    "test": test
+                },
+                "profile": {
+                    "opt_level": "3",
+                    "debuginfo": 0,
+                    "debug_assertions": false,
+                    "overflow_checks": false,
+                    "test": test
+                }
+            })
+        };
+        let lib = artifact("kithara_host", "lib", false, None);
+        let test_bin = artifact(
+            consts::PROBE_BIN_NAME,
+            "bin",
+            true,
+            Some("/target/debug/test_probe"),
+        );
+        let custom_exe = "/custom/target/aarch64-apple-darwin/release/callback_tail_probe";
+        let release_bin = artifact(consts::PROBE_BIN_NAME, "bin", false, Some(custom_exe));
+        let jsonl = format!("{lib}\n{test_bin}\n{release_bin}\n");
+        let parsed = parse_probe_executable(jsonl.as_bytes()).expect("probe executable");
+        assert_eq!(parsed.to_string_lossy(), custom_exe);
+
+        assert!(parse_probe_executable(format!("{lib}\n{test_bin}\n").as_bytes()).is_err());
+        assert!(
+            parse_probe_executable(format!("{release_bin}\n{release_bin}\n").as_bytes()).is_err()
+        );
+    }
+
+    #[test]
+    fn supervised_runner_enforces_remaining_deadline() {
+        assert!(remaining_budget(Instant::now(), "step").is_err());
+
+        #[cfg(unix)]
+        {
+            let dir = tempdir().expect("tempdir");
+            let runner = SupervisedRunner {
+                root: dir.path(),
+                log_dir: dir.path(),
+                deadline: Instant::now() + Duration::from_millis(40),
+            };
+            let started = Instant::now();
+            let err = runner
+                .run_checked("sleep", "sh", &["-c", "sleep 5"])
+                .expect_err("sleeping subprocess must time out");
+            assert!(err.to_string().contains("timed out"), "{err:#}");
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn persist_report_serializes_concurrent_writes_and_rejects_symlinks() {
+        let dir = tempdir().expect("tempdir");
+        let out = dir.path().join("out");
+        fs::create_dir(&out).expect("create out");
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+        let cp = CollectionProvenance::control();
+
+        let handles: Vec<_> = (1_u64..=6)
+            .map(|idx| {
+                let out = out.clone();
+                let ok = ok.clone();
+                let cp = cp.clone();
+                thread::spawn(move || {
+                    let id = format!("attempt-{idx}");
+                    let attempt_dir = out.join(&id);
+                    fs::create_dir_all(&attempt_dir).expect("attempt dir");
+                    let report = CallbackTailReport {
+                        attempt_id: id,
+                        started_unix_ms: idx,
+                        finished_unix_ms: idx + 1,
+                        provenance: cp,
+                        collector_diagnostics: vec![],
+                        observation: ok,
+                    };
+                    persist_report(&out, &attempt_dir, &report).expect("persist");
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("join");
+        }
+
+        let ledger = fs::read_to_string(out.join("attempts.jsonl")).expect("ledger");
+        let mut ids: Vec<String> = ledger
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("valid json line")["attempt_id"]
+                    .as_str()
+                    .expect("attempt_id str")
+                    .to_owned()
+            })
+            .collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec![
+                "attempt-1",
+                "attempt-2",
+                "attempt-3",
+                "attempt-4",
+                "attempt-5",
+                "attempt-6",
+            ]
+        );
+        let latest_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("report.json")).expect("json"))
+                .expect("parse latest");
+        let latest_id = latest_json["attempt_id"].as_str().expect("latest id");
+        let latest_md = fs::read_to_string(out.join("report.md")).expect("md");
+        assert!(latest_md.contains(latest_id));
+        for entry in fs::read_dir(&out).expect("read_dir") {
+            let name = entry.expect("entry").file_name();
+            assert!(!name.to_string_lossy().starts_with(".tmp"));
+        }
+
+        #[cfg(unix)]
+        {
+            let victim = dir.path().join("victim.json");
+            fs::write(&victim, "keep").expect("victim");
+            let sym_out = dir.path().join("sym-out");
+            fs::create_dir(&sym_out).expect("sym_out");
+            let attempt = sym_out.join("attempt-1");
+            fs::create_dir(&attempt).expect("attempt");
+            std::os::unix::fs::symlink(&victim, sym_out.join("report.json")).expect("symlink");
+            let r = CallbackTailReport {
+                attempt_id: "attempt-1".into(),
+                started_unix_ms: 1,
+                finished_unix_ms: 2,
+                provenance: cp,
+                collector_diagnostics: vec![],
+                observation: ok,
+            };
+            assert!(persist_report(&sym_out, &attempt, &r).is_err());
+            assert_eq!(fs::read_to_string(&victim).expect("victim read"), "keep");
+        }
     }
 }

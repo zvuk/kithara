@@ -17,6 +17,7 @@ pub(crate) const CHA_PLUGINS: &str = "data_clumps,feature_envy,inappropriate_int
 
 pub(crate) const CRAP_THRESHOLD: f64 = 30.0;
 pub(crate) const QUALITY_LAB_CONFIG_REL: &str = ".config/quality-lab.toml";
+pub(crate) const CALLBACK_TAIL_SUMMARY_LOCK: &str = ".audio-callback-tails-summary.lock";
 pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 #[cfg(test)]

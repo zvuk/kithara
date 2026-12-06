@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use kithara_devtools_context::Ctx;
+use kithara_devtools_context::{Ctx, io};
 
 use super::{
     adapter::AdapterOptions,
@@ -25,12 +25,6 @@ pub(super) fn run_with_callback_tail(
     let (profile, tools) = selection(args, config)?;
     let revision = workspace::git_text(&ctx.root, &["rev-parse", "HEAD"], "resolve Git revision")?;
     let revision_dir = ctx.root.join(&config.output_dir).join(&revision);
-    fs::create_dir_all(&revision_dir).with_context(|| {
-        format!(
-            "create Quality Lab revision output: {}",
-            revision_dir.display()
-        )
-    })?;
 
     let profile_started = Instant::now();
     let profile_budget = Duration::from_secs(config.profiles.get(profile).timeout_secs);
@@ -43,6 +37,12 @@ pub(super) fn run_with_callback_tail(
             callback_tail,
         );
     }
+    fs::create_dir_all(&revision_dir).with_context(|| {
+        format!(
+            "create Quality Lab revision output: {}",
+            revision_dir.display()
+        )
+    })?;
     let options = AdapterOptions {
         lcov: args.lcov.as_deref(),
         baseline: args.baseline.as_deref(),
@@ -99,8 +99,13 @@ fn run_callback_tail_profile(
     budget: Duration,
     callback_tail: CallbackTailRunner<'_>,
 ) -> Result<()> {
+    io::ensure_real_dir_within(&ctx.root, revision_dir, "Quality Lab revision output")?;
     let profile_dir = revision_dir.join(Profile::AudioCallbackTails.to_string());
-    fs::create_dir_all(&profile_dir).context("create callback-tail profile output")?;
+    io::ensure_real_dir_within(
+        revision_dir,
+        &profile_dir,
+        "Quality Lab callback-tail profile output",
+    )?;
     let (status, duration_ms, note) =
         match callback_tail(&ctx.root, &profile_dir, revision, budget)? {
             LabProfileOutcome::Pass { duration_ms, note } => (Status::Clean, duration_ms, note),
@@ -193,5 +198,28 @@ mod tests {
         );
         assert!(profile_dir.join("prior-attempt.json").is_file());
         assert!(rev_dir.join("audio-callback-tails-summary.json").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn callback_tail_profile_rejects_symlinked_output_paths() {
+        let dir = tempdir().expect("tempdir");
+        let cfg = kithara_devtools_context::common::project::ProjectConfig::default();
+        let ctx = Ctx::new(dir.path().to_path_buf(), cfg);
+        let rev_dir = dir.path().join("target/quality-lab/deadbeef");
+        fs::create_dir_all(&rev_dir).expect("rev dir");
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).expect("outside");
+        std::os::unix::fs::symlink(&outside, rev_dir.join("audio-callback-tails"))
+            .expect("symlink profile");
+
+        let stub = |_: &Path, _: &Path, _: &str, _: Duration| {
+            panic!("runner must not execute into symlinked output directory");
+        };
+        assert!(
+            run_callback_tail_profile(&ctx, &rev_dir, "deadbeef", Duration::from_secs(10), &stub)
+                .is_err()
+        );
+        assert!(!rev_dir.join("audio-callback-tails-summary.json").exists());
     }
 }

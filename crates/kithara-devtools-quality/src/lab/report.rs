@@ -1,9 +1,11 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
+use kithara_devtools_context::io;
 use serde::Serialize;
 
 use super::manifest::{Profile, Status, ToolManifest};
+use crate::consts;
 
 #[derive(Serialize)]
 struct Summary<'a> {
@@ -61,7 +63,15 @@ pub(super) fn write_callback_tail(
     duration_ms: u64,
     note: Option<&str>,
 ) -> Result<SummaryPaths> {
-    fs::create_dir_all(directory).context("create Quality Lab output")?;
+    io::reject_symlink(directory)?;
+    if !directory.exists() {
+        fs::create_dir_all(directory).context("create Quality Lab output")?;
+    }
+    let _lock = io::lock_publication(
+        directory,
+        consts::CALLBACK_TAIL_SUMMARY_LOCK,
+        "Quality Lab callback-tail summary",
+    )?;
     let stem = format!("{}-summary", Profile::AudioCallbackTails);
     let (json, markdown) = (
         directory.join(format!("{stem}.json")),
@@ -75,14 +85,14 @@ pub(super) fn write_callback_tail(
         summary["note"] = n.into();
     }
     let body = serde_json::to_string_pretty(&summary).context("serialize callback-tail summary")?;
-    fs::write(&json, format!("{body}\n")).context("write callback-tail JSON summary")?;
     let clean = note.unwrap_or("").replace('|', "\\|").replace('\n', " ");
     let md = format!(
         "# Quality Lab\n\n- Revision: `{revision}`\n- Profile: `audio-callback-tails`\n\n\
          | Collector | Status | Duration (ms) | Note |\n| --- | --- | ---: | --- |\n\
          | native_usdt_dtrace | {status} | {duration_ms} | {clean} |\n"
     );
-    fs::write(&markdown, md).context("write callback-tail Markdown summary")?;
+    io::atomic_write(&json, format!("{body}\n").as_bytes())?;
+    io::atomic_write(&markdown, md.as_bytes())?;
     Ok(SummaryPaths { json, markdown })
 }
 
@@ -109,6 +119,10 @@ fn render_markdown(revision: &str, profile: Profile, manifests: &[ToolManifest])
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
+    use tempfile::tempdir;
+
     use super::*;
     use crate::lab::manifest::{Status, Tool};
 
@@ -139,6 +153,55 @@ mod tests {
             duration_ms: 10,
             invocations: Vec::new(),
             note: None,
+        }
+    }
+
+    #[test]
+    fn write_callback_tail_serializes_concurrent_updates_and_rejects_symlinks() {
+        let dir = tempdir().expect("tempdir");
+        let rev_dir = dir.path().join("rev");
+        fs::create_dir(&rev_dir).expect("rev dir");
+
+        let handles: Vec<_> = (1_u64..=6)
+            .map(|idx| {
+                let rev_dir = rev_dir.clone();
+                thread::spawn(move || {
+                    let note = format!("attempt-note-{idx}");
+                    write_callback_tail(
+                        &rev_dir,
+                        "deadbeef",
+                        Status::Clean,
+                        idx * 100,
+                        Some(&note),
+                    )
+                    .expect("write summary");
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("join");
+        }
+
+        let json_text =
+            fs::read_to_string(rev_dir.join("audio-callback-tails-summary.json")).expect("json");
+        let json: serde_json::Value = serde_json::from_str(&json_text).expect("valid json");
+        let md =
+            fs::read_to_string(rev_dir.join("audio-callback-tails-summary.md")).expect("markdown");
+        let published_note = json["note"].as_str().expect("note");
+        let published_ms = json["duration_ms"].as_u64().expect("duration_ms");
+        assert!(md.contains(published_note));
+        assert!(md.contains(&format!("| {published_ms} |")));
+
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside.json");
+            fs::write(&outside, "keep").expect("outside");
+            let sym_dir = dir.path().join("sym-rev");
+            fs::create_dir(&sym_dir).expect("sym_dir");
+            std::os::unix::fs::symlink(&outside, sym_dir.join("audio-callback-tails-summary.json"))
+                .expect("symlink");
+            assert!(write_callback_tail(&sym_dir, "deadbeef", Status::Clean, 1, None).is_err());
+            assert_eq!(fs::read_to_string(&outside).expect("read"), "keep");
         }
     }
 }

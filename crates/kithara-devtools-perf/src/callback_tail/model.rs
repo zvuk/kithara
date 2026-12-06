@@ -162,6 +162,8 @@ pub(super) struct CollectionProvenance {
     pub(super) producer_enabled: bool,
     pub(super) scope_note: &'static str,
     pub(super) pcm_check: PcmCheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) collector_error: Option<String>,
     pub(super) unqualified_scopes: &'static [&'static str],
 }
 
@@ -179,6 +181,7 @@ impl CollectionProvenance {
             producer_enabled: true,
             scope_note: "outer CPAL CoreAudio callback (all,usdt); off-RT waits excluded; macOS DTrace USDT (includes trap cost)",
             pcm_check: PcmCheckStatus::NotRun,
+            collector_error: None,
             unqualified_scopes: &[
                 "linux",
                 "windows",
@@ -214,6 +217,7 @@ pub(super) enum VerdictReason {
     UnsupportedPlatform,
     TracingFallbackForbidden,
     NativeCollectionUnavailable,
+    CollectorExecutionFailed,
     HardwareDeviceUnavailable,
     NoEnabledCallbackRecords,
     InsufficientObservations,
