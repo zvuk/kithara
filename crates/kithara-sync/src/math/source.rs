@@ -1,4 +1,7 @@
-use std::{num::NonZeroU32, ops::RangeInclusive};
+use std::{
+    num::{NonZeroU16, NonZeroU32},
+    ops::RangeInclusive,
+};
 
 use kithara_platform::time::Duration;
 use kithara_signal::{ExponentialApproach, SessionFrame};
@@ -188,13 +191,12 @@ impl SourceGrid {
             .is_some_and(|span| span.contains(&position))
     }
 
-    pub(super) fn phase_axes(&self, seconds: f64) -> Option<(f64, f64, bool)> {
+    pub(super) fn phase_axes(&self, seconds: f64) -> Option<(f64, Option<NonZeroU16>)> {
         self.beat_at(seconds)?;
-        self.meter.map_or(Some((0.0, 1.0, false)), |meter| {
+        self.meter.map_or(Some((0.0, None)), |meter| {
             Some((
                 meter.origin_beat_ordinal.to_f64()?,
-                f64::from(meter.beats_per_bar.get()),
-                true,
+                Some(meter.beats_per_bar),
             ))
         })
     }
