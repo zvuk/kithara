@@ -1,9 +1,9 @@
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_dsp::filter::{Biquad, Coefficients, FilterError, Hertz, Type};
 
-use super::waveform::Columns;
+use super::{BandPower, waveform::Columns};
 use crate::{AnalysisParams, AnalyzerError, bucket::quantize, consts};
 
 pub(super) struct Envelope {
@@ -66,7 +66,9 @@ impl Envelope {
         samples: &[f32],
         first: bool,
         valid_frames: usize,
-    ) -> Result<Columns, AnalyzerError> {
+        peaks: bool,
+        power: bool,
+    ) -> Result<(Option<Box<Columns>>, BandPower), AnalyzerError> {
         let frames = self.column_frames * consts::WINDOW_COLUMNS;
         let lanes = self.samples.as_chunks_mut::<8>().0;
         for (target, frame) in lanes
@@ -79,11 +81,38 @@ impl Envelope {
         }
         lanes[valid_frames..].fill([0.0; 8]);
         self.filter.process_window(&mut self.samples, 0..frames)?;
-        let mut columns = [[0; 8]; consts::COLUMNS];
+        let mut columns = peaks.then(|| Box::new([[0; 8]; consts::COLUMNS]));
         let offset = if first { 0 } else { frames / 4 };
         let lanes = self.samples.as_chunks::<8>().0;
-        let body = &lanes[offset.min(valid_frames)..valid_frames];
-        for (column, chunk) in columns.iter_mut().zip(body.chunks(self.column_frames)) {
+        let end = valid_frames.min(offset + self.column_frames * consts::COLUMNS);
+        let body = &lanes[offset.min(end)..end];
+        let count = u32::try_from(body.len()).map_err(|_| FilterError::Shape)?;
+        let count = NonZeroU32::new(count).ok_or(FilterError::Shape)?;
+        let mut mean = [[0.0; 5]; 2];
+        if power {
+            for (filtered, raw) in body
+                .iter()
+                .zip(samples[offset * 2..end * 2].as_chunks::<2>().0)
+            {
+                for (side, (sum, sample)) in mean.iter_mut().zip(raw).enumerate() {
+                    sum[0] += f64::from(*sample).powi(2);
+                    for (target, lane) in sum[1..].iter_mut().zip([0, 4, 5, 1]) {
+                        *target += f64::from(filtered[lane + side * 2]).powi(2);
+                    }
+                }
+            }
+            for value in mean.iter_mut().flatten() {
+                *value /= f64::from(count.get());
+                if !value.is_finite() {
+                    return Err(FilterError::Parameters.into());
+                }
+            }
+        }
+        for (column, chunk) in columns
+            .iter_mut()
+            .flat_map(|columns| columns.iter_mut())
+            .zip(body.chunks(self.column_frames))
+        {
             let mut peaks = [0.0_f32; 8];
             for frame in chunk {
                 peaks = [
@@ -102,7 +131,13 @@ impl Envelope {
                 *height = quantize((self.gain[lane % 4] * peak).min(1.0).sqrt());
             }
         }
-        Ok(columns)
+        Ok((
+            columns,
+            BandPower {
+                mean,
+                frames: count,
+            },
+        ))
     }
 }
 

@@ -52,15 +52,23 @@ fn narrow(
     active: &AnalysisFingerprint,
 ) -> Result<TrackAnalysis, BlobError> {
     let tags = stored.fingerprint();
-    let waveform = served(tags.waveform(), active.waveform());
-    let beat = served(tags.beat(), active.beat());
-    let key = served(tags.key(), active.key());
-    let nothing_served = waveform.is_none() && beat.is_none() && key.is_none();
+    let fingerprint = AnalysisFingerprint::builder()
+        .maybe_waveform(served(tags.waveform(), active.waveform()))
+        .maybe_beat(served(tags.beat(), active.beat()))
+        .maybe_key(served(tags.key(), active.key()))
+        .maybe_energy(served(tags.energy(), active.energy()))
+        .maybe_loudness(served(tags.loudness(), active.loudness()))
+        .maybe_bounds(served(tags.bounds(), active.bounds()))
+        .build();
+    let nothing_served = fingerprint == AnalysisFingerprint::default();
     let blank = *tags == AnalysisFingerprint::default()
         && stored.waveform().is_none()
         && stored.beat().is_none()
         && stored.grid().is_none()
-        && stored.key().is_none();
+        && stored.key().is_none()
+        && stored.energy().is_none()
+        && stored.loudness().is_none()
+        && stored.active_bounds().is_none();
     if nothing_served && !(blank && *active == AnalysisFingerprint::default()) {
         return Err(BlobError::Fingerprint);
     }
@@ -72,18 +80,47 @@ fn narrow(
         .maybe_extent(stored.extent())
         .settled(stored.is_settled())
         .coverage(stored.coverage().clone())
-        .maybe_waveform(stored.waveform().filter(|_| waveform.is_some()).cloned())
-        .maybe_beat(stored.beat().filter(|_| beat.is_some()).cloned())
-        .maybe_key(stored.key().filter(|_| key.is_some()))
-        .maybe_grid(stored.grid().filter(|_| beat.is_some()).cloned())
-        .maybe_grid_confidence(stored.grid_confidence().filter(|_| beat.is_some()))
-        .fingerprint(
-            AnalysisFingerprint::builder()
-                .maybe_waveform(waveform)
-                .maybe_beat(beat)
-                .maybe_key(key)
-                .build(),
+        .maybe_waveform(
+            stored
+                .waveform()
+                .filter(|_| fingerprint.waveform().is_some())
+                .cloned(),
         )
+        .maybe_beat(
+            stored
+                .beat()
+                .filter(|_| fingerprint.beat().is_some())
+                .cloned(),
+        )
+        .maybe_key(stored.key().filter(|_| fingerprint.key().is_some()))
+        .maybe_loudness(
+            stored
+                .loudness()
+                .filter(|_| fingerprint.loudness().is_some()),
+        )
+        .maybe_active_bounds(
+            stored
+                .active_bounds()
+                .filter(|_| fingerprint.bounds().is_some()),
+        )
+        .maybe_energy(
+            stored
+                .energy()
+                .filter(|_| fingerprint.energy().is_some())
+                .cloned(),
+        )
+        .maybe_grid(
+            stored
+                .grid()
+                .filter(|_| fingerprint.beat().is_some())
+                .cloned(),
+        )
+        .maybe_grid_confidence(
+            stored
+                .grid_confidence()
+                .filter(|_| fingerprint.beat().is_some()),
+        )
+        .fingerprint(fingerprint)
         .build_snapshot())
 }
 
@@ -123,7 +160,13 @@ mod tests {
     fn resumable() -> AnalysisProgress {
         AnalysisProgress::new(
             analysis(false),
-            Some(AnalysisResume::capture(NonZeroU64::MIN, None, None, None)),
+            Some(AnalysisResume::capture(
+                NonZeroU64::MIN,
+                None,
+                None,
+                None,
+                None,
+            )),
         )
     }
 
@@ -245,6 +288,7 @@ mod tests {
                     None,
                     Some(&beat),
                     None,
+                    None,
                 )),
             );
             let mut bytes = Vec::new();
@@ -279,6 +323,7 @@ mod tests {
                     None,
                     None,
                     Some(&key),
+                    None,
                 )),
             );
             let mut bytes = Vec::new();

@@ -15,6 +15,8 @@ bitflags! {
         const WAVEFORM = 1 << 1;
         /// A key estimate is asked for.
         const KEY = 1 << 2;
+        /// A source-addressed energy map is asked for.
+        const ENERGY = 1 << 3;
     }
 }
 
@@ -32,6 +34,12 @@ impl AnalysisDemand {
     #[must_use]
     pub const fn waveform(self) -> bool {
         self.contains(Self::WAVEFORM)
+    }
+
+    /// Whether an energy map is asked for.
+    #[must_use]
+    pub const fn energy(self) -> bool {
+        self.contains(Self::ENERGY)
     }
 
     /// Whether a key estimate is asked for.

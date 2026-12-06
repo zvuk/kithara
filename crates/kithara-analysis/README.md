@@ -57,6 +57,26 @@ async fn waveform_buckets(audio: Box<dyn AudioReader>) -> Result<usize, Box<dyn 
 }
 ```
 
+### Runnable energy examples
+
+Produce a binary document from a local audio file, then query a source-time
+range using the reader API with analyzer features disabled:
+
+```sh
+cargo run -p kithara-analysis --no-default-features --features analysis-energy,symphonia --example energy -- track.wav track.kta
+cargo run -p kithara-analysis --no-default-features --example read -- track.kta 0 30
+```
+
+The writer requires a complete pass and preserves the decoder's original time
+mapping. The reader reports five dBFS channels in broadband/low/low-mid/high-mid/high
+order; `None` means no covered energy. Bar profiles require both a stored grid
+and a known media origin. The energy-only writer does not invent a grid, so bar
+queries use documents delivered by passes that also measured beats.
+
+These are source examples, not dependency-graph qualification: Cargo includes
+this crate's existing analyzer-enabled dev-dependencies when building examples.
+Check the engine-free dependency guarantee in a separate consumer's normal/build graph.
+
 ## Key Types
 
 - `AnalyzerBuilder` / `AnalysisWorkerConfig` / `AnalysisWorker` — configure
@@ -68,12 +88,27 @@ async fn waveform_buckets(audio: Box<dyn AudioReader>) -> Result<usize, Box<dyn 
   waveform, and key estimate
   (`KeyEstimate` from `kithara-key`, final once the snapshot is settled).
 - `Waveform` / `BeatArtifact` — analysis artifacts with versioned byte codecs.
+- `EnergyMap` — five quantized stereo-power channels with measured source coverage.
+  Channel zero is broadband; channels `1 + Band::idx()` follow the four waveform
+  bands. `mean_db_in_range` averages linear power over covered source time.
+  `energy_per_bar` explicitly takes the track's `media_origin` to join media-time
+  bars to the raw source axis. These queries need no analysis engine.
+- `LoudnessSummary` / `ActiveBounds` — finite loudness/true-peak values and inclusive
+  active source-frame bounds with engine-free binary codecs. Energy analysis
+  derives bounds from native broadband windows at -48 dBFS. Loudness generation
+  requires the separate decoded channel-layout prerequisite; these reader values
+  do not enable a meter.
 - `BlobError` - format, corruption, and pooled restore errors from the artifact
   and composite byte codecs.
 
 ## Features
 
-- `analysis-waveform` (default) — three-band waveform analyzer.
+- `analysis-waveform` (default) — four-band waveform analyzer.
+- `analysis-energy` (opt-in) — source-addressed energy using the waveform owner's
+  shared LR4 window pass. `with_energy()` enables four windows per energy frame
+  (256 ms at 48 kHz); `with_energy_windows(...)` selects an integer window count,
+  including one or two for finer resolution. A combined waveform/energy pass
+  filters each window once; energy-only passes allocate no peak columns.
 - `analysis-beat` (default) — beat-analysis pass; pick a detector with
   `beat-dsp` (no model) or `beat-nn` (neural network). `beat-nn-small`,
   `beat-nn-full`, `beat-nn-full-int8` embed a model; `beat-cuda` runs it on
@@ -106,6 +141,16 @@ maximum decoded size). Grids use the lossless beat-run wire law; raw marker
 confidence uses normalized u16 values. Waveform v1 transposes wrapping deltas
 into eight band planes before document compression. Archives carry only their
 variable-length tags. Older document and checkpoint versions are refused.
+
+Energy section `0x03` holds a u32 source-frame step, two f32 dB limits, a u32
+frame count, five wrapping-delta byte planes, and measured source ranges.
+Quantized values span -72 to 0 dBFS; uncovered ranges remain missing even when
+their stored byte is zero. Native window powers and partial PCM survive resume,
+so coarse bins can continue without quantization drift. The 3 KiB document
+qualification applies to the fixed six-case synthetic PCM corpus; other valid
+maps remain lossless under the ordinary decoded-size ceiling.
+Loudness section `0x04` stores two f32 levels plus an optional f32 loudness range;
+active-bounds section `0x05` stores two u64 source frames and its f32 threshold.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-analysis) for the scheduling, ingest, waveform, and codec
 contracts.

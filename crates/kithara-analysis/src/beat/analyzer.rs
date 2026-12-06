@@ -823,6 +823,7 @@ mod tests {
                 None,
                 Some(&beat),
                 None,
+                None,
             )
             .decode()
             .expect("observed source origin round trips");
