@@ -585,3 +585,17 @@ exempt = [
 # module dirs whose callers live in cfg-disabled or non-Rust (JNI) code the
 # scan cannot see. Reporting still lists them; deletion is held for review.
 fix_protect_paths = ["/android/"]
+
+[dsp_kernel_routes]
+enabled = true
+crate_src_dir = "crates/kithara-dsp/src/"
+route_dir = "crates/kithara-dsp/src/backend/route/"
+route_table = "crates/kithara-dsp/src/backend/route/table.rs"
+bench_dir = "crates/kithara-dsp/benches/"
+selection_patterns = [
+  "Level::new",
+  "Level::fallback",
+  "dispatch!",
+  "platform::",
+  "as platform",
+]

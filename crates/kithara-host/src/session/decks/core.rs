@@ -23,10 +23,10 @@ pub(crate) struct Deck<S, D: ?Sized> {
 }
 
 impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
-    pub(crate) fn new(deck: Box<D>, scope: ScopeId) -> (Self, MixerInputs) {
+    pub(crate) fn new(mut deck: Box<D>, scope: ScopeId) -> (Self, MixerInputs) {
         let config = deck.mixer_config();
         let Ok(mix) = Live::new(config.mix());
-        let (ends, inputs) = MixerInputs::new(scope, config);
+        let (ends, inputs) = MixerInputs::new(scope, config, deck.take_fx());
         let session_bus = deck
             .resource_prep()
             .map_or_else(kithara_events::EventBus::default, |prep| prep.bus.clone());

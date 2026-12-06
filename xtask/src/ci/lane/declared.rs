@@ -14,7 +14,7 @@ use kithara_devtools::{
 use toml::Value;
 use tracing::warn;
 
-use super::{bench, nextest};
+use super::{bench, nextest, tools::Tool};
 use crate::{
     ci::{
         cache::snapshot, config::CiPins, environment::CacheTrust, partial, process::Process,
@@ -45,8 +45,13 @@ pub(crate) fn run(
     if !lane.os.is_empty() {
         process.require_os(&lane.os, &lane.label)?;
     }
-    if !lane.tools.is_empty() {
-        let required: Vec<&str> = lane.tools.iter().map(|role| tools.program(role)).collect();
+    let required: Vec<&str> = lane
+        .tools
+        .iter()
+        .filter(|role| role.as_str() != Tool::Nextest.name())
+        .map(|role| tools.program(role))
+        .collect();
+    if !required.is_empty() {
         process.require_tools(&required)?;
     }
     if !lane.left_behind.is_empty() {
@@ -60,7 +65,11 @@ pub(crate) fn run(
             &format!("check {}", check.tool),
         )?;
     }
-    let nextest_bin = nextest::prepare(process, pins, tools.program("cargo"))?;
+    let nextest_bin = if lane.tools.iter().any(|role| role == Tool::Nextest.name()) {
+        nextest::prepare(process, pins, tools.program("cargo"))?
+    } else {
+        None
+    };
     let target_snapshot_to_publish = if process.is_recording() {
         None
     } else {
@@ -742,6 +751,52 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_lane_without_nextest_never_installs_it() {
+        use std::{fs, os::unix::fs::symlink, thread};
+
+        let directory = tempfile::tempdir().expect("isolated shell lane");
+        let root = directory.path();
+        fs::create_dir(root.join("checkout")).unwrap();
+        symlink(root.join("checkout"), root.join("alias")).unwrap();
+        let cargo_home = root.join("Cargo cache");
+        let process = Process::new(
+            &root.join("alias/../alias"),
+            BTreeMap::from([("CARGO_HOME".into(), cargo_home.clone().into_os_string())]),
+        );
+        let tools: ToolsConfig = toml::from_str(&format!(
+            "[cargo]\nprogram = {}\n[rc]\nprogram = {}\n",
+            Value::String(root.join("missing-cargo").display().to_string()),
+            Value::String(root.join("missing-rc").display().to_string()),
+        ))
+        .unwrap();
+        let lane = CiLaneConfig {
+            label: "shell fixture".into(),
+            program: "sh".into(),
+            steps: vec![CiLaneStep {
+                args: vec!["-c".into(), "exit 0".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let pins = fixture().pins;
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..2 {
+                        run(&process, &lane, &pins, &tools, PipelineKind::Branch, None)
+                            .expect("a shell lane needs no Rust test runner");
+                    }
+                });
+            }
+        });
+        assert!(
+            !cargo_home.exists(),
+            "shell runs never touch the tool cache"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_lane_selects_real_pinned_nextest_over_an_obsolete_step_path() {
         use kithara_devtools::verdict::NotClean;
 
@@ -759,6 +814,7 @@ mod tests {
         .expect("isolated nextest configuration");
         let lane = CiLaneConfig {
             label: "pinned nextest fixture".to_owned(),
+            tools: vec!["cargo-nextest".to_owned()],
             program: "cargo-nextest".to_owned(),
             steps: vec![CiLaneStep {
                 args: [
@@ -836,6 +892,7 @@ mod tests {
         let marker = directory.path().join("step-ran");
         let lane = CiLaneConfig {
             label: "corrupt cache fixture".to_owned(),
+            tools: vec!["cargo-nextest".to_owned()],
             program: "touch".to_owned(),
             steps: vec![CiLaneStep {
                 args: vec![marker.display().to_string()],

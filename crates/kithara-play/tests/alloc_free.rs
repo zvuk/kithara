@@ -90,7 +90,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
         .slots(NonZeroUsize::new(ABSENT_FADES + 2).expect("held and absent slots"))
         .build();
     let scope = ring.open(config.slots().get()).expect("deck scope");
-    let (mut ends, inputs) = MixerInputs::new(scope, config);
+    let (mut ends, inputs) = MixerInputs::new(scope, config, Vec::new());
     let mut deck =
         DeckMixer::<TestSessionInbox>::new(inputs, shape, &pools()).expect("mixer pools");
     let settings = CrossfadeSettings::default();

@@ -5,7 +5,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use kithara::{
     effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit},
     play::{
-        CurveShape, DeckFxChange, DeckParameter, DeckProgram, FxMix, FxTarget, LayoutRevision,
+        CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckRefusal, FxMix, FxTarget,
         ParameterKnot, PlayError,
     },
     queue::QueueError,
@@ -17,7 +17,10 @@ use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, as
 use kithara_test_fixtures::assets;
 use num_traits::ToPrimitive;
 
-use crate::{deck_fx::Curve, mix_tap::load_source};
+use crate::{
+    deck_fx::{Curve, open},
+    mix_tap::load_source,
+};
 
 mod cases;
 mod fixture;

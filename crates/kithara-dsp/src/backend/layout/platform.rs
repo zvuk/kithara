@@ -12,10 +12,22 @@ pub(in crate::backend) fn interleave(source: PlanarView<'_>, output: &mut [f32])
     scalar::interleave_with(source, output, accelerate::interleave_pair, scatter)
 }
 
-pub(in crate::backend) fn split<'a, I: ExactSizeIterator<Item = &'a mut [f32]>>(
-    job: Split<'_, I>,
-) -> usize {
+fn split<'a, I: ExactSizeIterator<Item = &'a mut [f32]>>(job: Split<'_, I>) -> usize {
     scalar::split_with(job, accelerate::deinterleave_pair, gather)
+}
+
+pub(in crate::backend) fn split_variable<Vout: AsMut<[f32]>>(
+    input: &[f32],
+    channels: NonZeroUsize,
+    output: &mut [Vout],
+    range: Range<usize>,
+) -> usize {
+    split(Split::prepared(
+        input,
+        channels,
+        output.iter_mut().map(AsMut::as_mut),
+        range,
+    ))
 }
 
 pub(in crate::backend) fn major(

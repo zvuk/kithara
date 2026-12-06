@@ -68,5 +68,28 @@ fn routed_layout(c: &mut Criterion) {
             }
         }
     }
+    for frames in [64, 1024] {
+        let input = vec![0.25_f32; frames * 2];
+        let mut planes = [vec![0.0_f32; frames], vec![0.0_f32; frames]];
+        for (name, kernel) in kithara_dsp::routes::layout_deinterleave::routes() {
+            group.bench_function(
+                BenchmarkId::new(
+                    "case",
+                    canonical_id(format!("deinterleave_{name}_2ch_{frames}")),
+                ),
+                |b| {
+                    b.iter(|| {
+                        let mut slices = planes.each_mut().map(Vec::as_mut_slice);
+                        std::hint::black_box(kernel(
+                            std::hint::black_box(&input),
+                            consts::TWO,
+                            std::hint::black_box(&mut slices),
+                            0..frames,
+                        ))
+                    });
+                },
+            );
+        }
+    }
     group.finish();
 }

@@ -6,7 +6,7 @@ use std::{
 use num_traits::ToPrimitive;
 
 use crate::{
-    backend::{self, platform},
+    backend::{self, route::table},
     consts,
     filter::{Coefficients, FilterError},
 };
@@ -17,7 +17,7 @@ use crate::{
 /// stream frames whose input and output both stay at or below `1e-9` reset
 /// the state, so silence never decays into denormals.
 pub struct Biquad {
-    cascade: platform::Cascade,
+    cascade: table::biquad_cascade::Cascade,
     decay: Box<[Box<[usize]>]>,
     scratch: Box<[Box<[f32]>]>,
     quiet: usize,
@@ -30,7 +30,7 @@ impl Biquad {
     /// [`FilterError::Setup`] when the platform refuses the filter.
     pub fn new(channels: NonZeroUsize, sections: NonZeroUsize) -> Result<Self, FilterError> {
         Ok(Self {
-            cascade: platform::Cascade::new(channels, sections)?,
+            cascade: table::biquad_cascade::Cascade::new(channels, sections)?,
             decay: (0..sections.get())
                 .map(|_| vec![1; channels.get()].into_boxed_slice())
                 .collect(),
@@ -270,7 +270,7 @@ fn positive_zero<P: Deref<Target = [f32]>>(planes: &[P], frame: usize) -> bool {
 
 /// `[b0, b1, b2, a1, a2]` rounded to `f32`, when every value stays finite
 /// there and both poles of `1 + a1 z⁻¹ + a2 z⁻²` lie inside the unit circle.
-fn in_f32(coefficients: Coefficients<f64>) -> Result<[f32; 5], FilterError> {
+pub(crate) fn in_f32(coefficients: Coefficients<f64>) -> Result<[f32; 5], FilterError> {
     let Coefficients { a1, a2, b0, b1, b2 } = coefficients;
     let values = [b0, b1, b2, a1, a2].map(|value| value.to_f32().unwrap_or(f32::NAN));
     let [_, _, _, a1, a2] = values;

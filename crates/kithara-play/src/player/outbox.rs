@@ -207,6 +207,9 @@ impl<'a> Outbox<'a> {
     /// Sends channel programs as one atomic batch on the observed mixer axis.
     /// # Errors
     /// Refuses unavailable parameters or output axes, late starts and full delivery.
+    /// An FX parameter the deck's fixed effects do not declare is refused with
+    /// [`crate::DeckRefusal::ParameterUnavailable`]; an EQ band of a layout the
+    /// deck has not published yet is [`PlayError::NotReady`].
     pub fn deck_programs(
         &mut self,
         programs: Vec<crate::DeckProgram>,
@@ -226,10 +229,13 @@ impl<'a> Outbox<'a> {
                     bands: pass.deck.eq.bands(),
                 });
             }
-            let field = pass
-                .deck
-                .parameter(program.parameter())
-                .ok_or(PlayError::NotReady)?;
+            let parameter = program.parameter();
+            let field = pass.deck.parameter(parameter).ok_or(match parameter {
+                crate::DeckParameter::Fx { .. } => {
+                    PlayError::Deck(crate::DeckRefusal::ParameterUnavailable { parameter })
+                }
+                _ => PlayError::NotReady,
+            })?;
             parts.push(DeckPart::Program {
                 epoch,
                 authority: field.authority(),
