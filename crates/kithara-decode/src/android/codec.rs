@@ -14,7 +14,7 @@ use kithara_android::{
 };
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::Duration;
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_stream::AudioCodec;
 
 use super::output_spec;
@@ -96,7 +96,7 @@ impl AndroidCodec {
                 NonZeroU32::new(track.sample_rate).ok_or(DecodeError::InvalidData {
                     detail: "MP3 source sample rate is zero",
                 })?;
-            AudioSpec::new(track.channels, sample_rate)
+            AudioSpec::new(ChannelLayout::unspecified(track.channels), sample_rate)
                 .duration_for(consts::MP3_REMOVED_HEAD_FRAMES)
                 .map_err(DecodeError::backend)?
         } else {
@@ -295,7 +295,7 @@ impl AndroidCodec {
                 }
             }
         }
-        u32::try_from(out.len() / usize::from(self.spec.channels)).map_err(DecodeError::backend)
+        u32::try_from(out.len() / usize::from(self.spec.channels())).map_err(DecodeError::backend)
     }
 
     fn apply_output_format(&mut self, format: &OutputFormat) -> DecodeResult<()> {

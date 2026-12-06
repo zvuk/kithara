@@ -28,7 +28,7 @@ impl StreamCore {
         request: ElasticRequest,
         source: &[f32],
     ) -> Result<(), ElasticError> {
-        let channels = usize::from(self.output.spec().channels);
+        let channels = usize::from(self.output.spec().channels());
         let history_frames = source_history
             .len()
             .checked_div(channels)

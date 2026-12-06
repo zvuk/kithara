@@ -851,10 +851,10 @@ mod wav {
             next_frame += u64::from(chunk.meta.frames);
             actual.extend(chunk.samples.iter().map(|sample| sample.to_bits()));
         }
-        assert_eq!(expected.len() % (2 * usize::from(spec.channels)), 0);
+        assert_eq!(expected.len() % (2 * usize::from(spec.channels())), 0);
         assert_eq!(
             next_frame - start_frame,
-            u64::try_from(expected.len() / (2 * usize::from(spec.channels))).expect("PCM frames")
+            u64::try_from(expected.len() / (2 * usize::from(spec.channels()))).expect("PCM frames")
         );
         let expected = expected
             .as_chunks::<2>()

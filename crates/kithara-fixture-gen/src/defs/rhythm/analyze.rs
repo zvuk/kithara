@@ -20,7 +20,7 @@ use kithara_events::EventBus;
 use kithara_fixture_media::reference::AudioReference;
 use kithara_platform::{thread, time::Duration};
 use kithara_resampler::{NoResamplerBackend, rubato::RubatoBackend};
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 use kithara_test_utils::bufpool::{Pools, TestPools, pools};
 
 use super::assets::analysis_file;
@@ -141,7 +141,7 @@ impl PcmReader {
         }
         Ok(AudioReference {
             sample_rate: spec.sample_rate.get(),
-            channels: spec.channels,
+            channels: spec.channels(),
             samples,
             presentation_frames: None,
         })
@@ -154,7 +154,7 @@ impl PcmReader {
     }
 
     fn total_frames(&self) -> usize {
-        self.samples.len() / usize::from(self.spec.channels)
+        self.samples.len() / usize::from(self.spec.channels())
     }
 }
 
@@ -162,7 +162,7 @@ impl From<AudioReference> for PcmReader {
     fn from(prepared: AudioReference) -> Self {
         Self {
             spec: AudioSpec::new(
-                prepared.channels,
+                ChannelLayout::unspecified(prepared.channels),
                 NonZeroU32::new(prepared.sample_rate).expect("validated native fixture rate"),
             ),
             metadata: TrackMetadata::default(),
@@ -199,7 +199,7 @@ impl AudioRead for PcmReader {
         let end = start
             .saturating_add(consts::CHUNK_FRAMES)
             .min(self.total_frames());
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let sample_start = start * channels;
         let sample_end = end * channels;
         let mut samples = self

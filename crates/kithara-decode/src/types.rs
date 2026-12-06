@@ -1,5 +1,5 @@
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 
 use crate::{
     error::DecodeError,
@@ -112,7 +112,10 @@ pub(crate) fn checked_audio_spec(
 ) -> Result<AudioSpec, DecodeError> {
     let sample_rate = std::num::NonZeroU32::new(sample_rate)
         .ok_or(DecodeError::InvalidSampleRate { resource })?;
-    Ok(AudioSpec::new(channels, sample_rate))
+    Ok(AudioSpec::new(
+        ChannelLayout::unspecified(channels),
+        sample_rate,
+    ))
 }
 
 /// Immutable original PCM geometry before a nonzero seek.

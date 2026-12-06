@@ -67,7 +67,7 @@ fn rate_mismatch_default_codec_drains_tail_before_eof(
 
     let codec = EofDrainCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(2, NonZeroU32::new(SAMPLE_RATE).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("test rate")),
         FRAMES,
         TAIL_FRAMES,
     );
@@ -95,12 +95,9 @@ fn rate_mismatch_default_codec_drains_tail_before_eof(
     assert_eq!(drained_chunk.meta.frame_offset, u64::from(FRAMES));
     assert_eq!(
         drained_chunk.meta.timestamp,
-        AudioSpec::new(
-            1,
-            NonZeroU32::new(SAMPLE_RATE).expect("test sample rate is non-zero"),
-        )
-        .duration_for(u64::from(FRAMES))
-        .expect("test duration is representable")
+        AudioSpec::mono(NonZeroU32::new(SAMPLE_RATE).expect("test sample rate is non-zero"),)
+            .duration_for(u64::from(FRAMES))
+            .expect("test duration is representable")
     );
     assert_eq!(empty_calls.load(Ordering::SeqCst), 2);
     assert!(matches!(
@@ -118,7 +115,7 @@ fn equal_rate_queue_codec_emits_tail_before_eof(trim_silence: Vec<f32>, one_pack
 
     let codec = QueueCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(2, NonZeroU32::new(SAMPLE_RATE).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("test rate")),
         TAIL_FRAMES,
     );
     let empty_calls = Arc::clone(&codec.empty_decode_calls);
@@ -148,7 +145,7 @@ fn equal_rate_default_codec_skips_eof_drain(trim_silence: Vec<f32>, one_packet: 
 
     let codec = EofDrainCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(2, NonZeroU32::new(SAMPLE_RATE).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("test rate")),
         FRAMES,
         TAIL_FRAMES,
     );

@@ -11,7 +11,7 @@ use kithara_platform::{
     },
     time::{Duration, Instant},
 };
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake};
 use ringbuf::{
     HeapProd, HeapRb,
@@ -263,7 +263,7 @@ impl Broadcast {
             formats: format_tx,
             pcm: pcm_tx,
             spec: AudioSpec::new(
-                channels,
+                ChannelLayout::unspecified(channels),
                 NonZeroU32::new(sample_rate).ok_or(BroadcastError::InvalidConfig {
                     field: "sample_rate",
                 })?,

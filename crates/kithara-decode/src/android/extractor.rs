@@ -178,7 +178,7 @@ impl AndroidMediaExtractor {
                     AndroidPcmEncoding::Pcm16 => size_of::<i16>(),
                     AndroidPcmEncoding::Float => size_of::<f32>(),
                 };
-                let frames = read / (usize::from(output.spec.channels) * bytes_per_sample);
+                let frames = read / (usize::from(output.spec.channels()) * bytes_per_sample);
                 let pts =
                     Duration::from_micros(u64::try_from(pts_us).map_err(DecodeError::backend)?);
                 let next_frame = output

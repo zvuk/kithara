@@ -264,7 +264,7 @@ mod library {
                 DecoderChunkOutcome::Eof => break,
             }
         }
-        let channels = spec.channels;
+        let channels = spec.channels();
         let total_frames = pcm_bytes.len() / (usize::from(channels) * 2);
         let source = InMemoryPcm {
             channels,

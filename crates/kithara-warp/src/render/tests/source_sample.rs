@@ -1,6 +1,6 @@
 use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
 
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 use kithara_stretch::ElasticError;
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
@@ -72,7 +72,10 @@ fn source_window_matches_independent_scalar_rows() {
         resident
             .append(
                 AudioChunkInfo {
-                    spec: AudioSpec::new(channels, NonZeroU32::new(48_000).expect("sample rate")),
+                    spec: AudioSpec::new(
+                        ChannelLayout::unspecified(channels),
+                        NonZeroU32::new(48_000).expect("sample rate"),
+                    ),
                     frames: 64,
                     ..AudioChunkInfo::default()
                 },
@@ -128,7 +131,10 @@ fn integer_phase_needs_no_next_frame_and_preserves_special_bits() {
     resident
         .append(
             AudioChunkInfo {
-                spec: AudioSpec::new(6, NonZeroU32::new(48_000).expect("sample rate")),
+                spec: AudioSpec::new(
+                    ChannelLayout::unspecified(6),
+                    NonZeroU32::new(48_000).expect("sample rate"),
+                ),
                 frames: 1,
                 ..AudioChunkInfo::default()
             },
@@ -182,7 +188,10 @@ fn renderer_pcm_matches_independent_rows_across_controls_and_budgets() {
                 value.to_f32().expect("PCM") / 32.0
             })
             .collect();
-        let spec = AudioSpec::new(channels, NonZeroU32::new(48_000).expect("sample rate"));
+        let spec = AudioSpec::new(
+            ChannelLayout::unspecified(channels),
+            NonZeroU32::new(48_000).expect("sample rate"),
+        );
         for budgets in [[32_usize; 4], [1, 7, 127, 9]] {
             let pools = pools();
             let config = WarpConfig::builder()

@@ -10,7 +10,7 @@ use crate::{
 };
 
 fn entry(segment: SegmentId, lane_frame: u64, source_frame: u64, revision: u64) -> AudioChunk {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("fixture rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("fixture rate"));
     let mut packet = chunk(spec, segment, 0, source_frame, &[0.5; 2_048]);
     packet.meta.lane_frame = lane_frame;
     packet.meta.render_revision = revision;
@@ -429,7 +429,7 @@ fn nanosecond_projected_entry(meta: AudioChunkInfo, target: Duration) -> Option<
 }
 
 async fn fractional_segment_entry() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("fractional entry rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("fractional entry rate"));
     for (first_frame, target, visible_origin, expected_sample, expected_ratio, rejected_frame) in [
         (
             769_202,
@@ -574,7 +574,7 @@ async fn post_trim_entry(
     visible_origin: Option<Duration>,
     accepts_entry: bool,
 ) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(rate).expect("post-trim source rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(rate).expect("post-trim source rate"));
     let mut source = ScriptedSource::new((0..2).map(|index| {
         let frame = first_frame + index * 1_024;
         let mut packet = chunk(spec, SegmentId::FIRST, 0, frame, &[0.5; 2_048]);

@@ -156,7 +156,7 @@ async fn render_at_mix(
     let mut pcm = vec![0.0; PREROLL * 2];
     pcm.extend_from_slice(&input.samples);
     pcm.resize((PREROLL + frames + latency + BLOCK) * 2, 0.0);
-    let source = PcmDeck::from_interleaved(AudioSpec::new(2, rate), &pcm);
+    let source = PcmDeck::from_interleaved(AudioSpec::stereo(rate), &pcm);
     let player = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)

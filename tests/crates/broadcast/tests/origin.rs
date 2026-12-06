@@ -169,7 +169,7 @@ pub(super) async fn decode_adts_left(bytes: Vec<u8>) -> Vec<f32> {
 
         let mut left = Vec::new();
         while let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("decode chunk") {
-            let channels = usize::from(chunk.spec().channels);
+            let channels = usize::from(chunk.spec().channels());
             left.extend(chunk.samples.iter().step_by(channels));
         }
         left

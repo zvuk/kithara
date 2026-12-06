@@ -69,7 +69,7 @@ fn render_held(renderer: &mut WarpRenderer<TestPools>, source: &mut u64, frames:
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn admission_ignores_unrendered_windows_and_rejects_termination(#[case] backend: StretchKind) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(backend)
         .speed(0.6)
@@ -113,7 +113,7 @@ fn admission_ignores_unrendered_windows_and_rejects_termination(#[case] backend:
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn future_speed_validation_preserves_the_native_cache_and_active_law(#[case] backend: StretchKind) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(backend)
         .speed(0.6)
@@ -201,7 +201,7 @@ fn native_retarget_rejects_incompatible_cached_source_geometry(
     #[case] frames_to_render: usize,
     #[case] continuous: bool,
 ) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(backend)
         .speed(0.6)
@@ -214,7 +214,7 @@ fn native_retarget_rejects_incompatible_cached_source_geometry(
     assert_eq!(projection.offset < projection.buffers[0].len(), continuous);
     assert!(projection.feed.is_some());
     assert!(projection.audible.is_some());
-    let channels = usize::from(spec.channels);
+    let channels = usize::from(spec.channels());
     let cached = (projection.buffers[0].len() - projection.offset) / channels;
     let (from, retained) = projection
         .cached_span
@@ -278,7 +278,7 @@ fn native_retarget_rejects_incompatible_cached_source_geometry(
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn native_speed_step_taken_a_latency_ahead_keeps_the_engine(#[case] backend: StretchKind) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(backend)
         .speed(0.8)
@@ -347,7 +347,7 @@ fn native_speed_step_taken_a_latency_ahead_keeps_the_engine(#[case] backend: Str
 #[kithara::test]
 #[case::bungee(StretchKind::Bungee)]
 fn queued_output_before_a_packet_step_rejects_another_law(#[case] backend: StretchKind) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(backend)
         .speed(0.8)
@@ -365,7 +365,7 @@ fn queued_output_before_a_packet_step_rejects_another_law(#[case] backend: Stret
     let queued_before_step = |renderer: &WarpRenderer<TestPools>| {
         renderer.projection.as_ref().is_some_and(|projection| {
             projection.cached_span.is_some_and(|(from, _)| {
-                from > 0 && projection.offset < from * usize::from(spec.channels)
+                from > 0 && projection.offset < from * usize::from(spec.channels())
             })
         })
     };
@@ -404,7 +404,7 @@ fn native_curves_leaving_the_rate_limit_keep_requests_bounded(#[case] backend: S
         },
     ] {
         for quantum in [64, 257, 1] {
-            let spec = AudioSpec::new(2, NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
+            let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
             let config = WarpConfig::builder()
                 .backend(backend)
                 .speed(4.0)
@@ -527,7 +527,7 @@ fn render_controls(
     pcm: &[f32],
     source_at: impl Fn(f64) -> f64,
 ) -> Vec<f32> {
-    let spec = AudioSpec::new(2, NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
     let mut renderer = Warp::new((), config).renderer(spec, pools());
     let mut controls = controls.into_iter().peekable();
     let mut input_frame = 0;

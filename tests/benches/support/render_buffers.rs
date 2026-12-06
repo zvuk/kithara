@@ -44,7 +44,7 @@ fn rate() -> NonZeroU32 {
     NonZeroU32::new(RATE).expect("fixture rate")
 }
 fn spec() -> AudioSpec {
-    AudioSpec::new(2, rate())
+    AudioSpec::stereo(rate())
 }
 fn instant() -> Fade {
     Fade::Crossfade(CrossfadeSettings {

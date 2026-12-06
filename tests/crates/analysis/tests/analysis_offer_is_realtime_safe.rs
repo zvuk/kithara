@@ -9,7 +9,7 @@ use kithara::{
     audio::AudioObserveError,
     platform::{CancelToken, time::Duration},
     resampler::NoResamplerBackend,
-    signal::{AudioChunkInfo, AudioSpec},
+    signal::{AudioChunkInfo, AudioSpec, ChannelLayout},
 };
 use kithara_integration_tests::{
     analysis_pass::stalled_reader,
@@ -36,7 +36,7 @@ fn offer_under_rt(
 #[case::six_channels(6)]
 fn offering_a_decoded_range_neither_blocks_nor_allocates(quarter: Vec<f32>, #[case] channels: u16) {
     let rate = NonZeroU32::new(RATE).expect("test rate is non-zero");
-    let spec = AudioSpec::new(channels, rate);
+    let spec = AudioSpec::new(ChannelLayout::unspecified(channels), rate);
     let cancel = CancelToken::never();
     let worker = AnalysisWorker::new(
         AnalysisWorkerConfig::for_builder(
@@ -59,7 +59,7 @@ fn offering_a_decoded_range_neither_blocks_nor_allocates(quarter: Vec<f32>, #[ca
     // Allocated before the realtime region opens, the way a decoded chunk is.
     let pcm = &quarter[..FRAMES * usize::from(channels)];
     let foreign = AudioSpec::new(
-        channels,
+        ChannelLayout::unspecified(channels),
         NonZeroU32::new(48_000).expect("test rate is non-zero"),
     );
 

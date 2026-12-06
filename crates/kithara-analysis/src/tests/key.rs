@@ -73,7 +73,7 @@ fn offer(
     let samples = &pcm[at..end];
     let chunk = AudioChunk::new(
         AudioChunkInfo {
-            spec: AudioSpec::new(1, rate()),
+            spec: AudioSpec::mono(rate()),
             frames: u32::try_from(samples.len()).unwrap_or(0),
             frame_offset: range.start,
             media_origin: Some(Duration::ZERO),

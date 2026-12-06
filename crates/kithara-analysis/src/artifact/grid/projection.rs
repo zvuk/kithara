@@ -3,7 +3,7 @@ use std::num::NonZeroU16;
 use kithara_beat::{
     BeatGridError, BeatGridModel, BeatGridState, GridBeat, RawBeatGrid, SCHEMA_VERSION,
 };
-use kithara_signal::{AudioSpec, SignalError};
+use kithara_signal::{AudioSpec, ChannelLayout, SignalError};
 use kithara_sync::Meter;
 use num_traits::cast::ToPrimitive;
 use thiserror::Error;
@@ -54,7 +54,7 @@ impl TryFrom<&TrackAnalysis> for BeatGridModel {
         if !bpm.is_finite() || bpm <= 0.0 {
             return Err(BeatGridUnavailable::Tempo { bpm });
         }
-        let spec = AudioSpec::new(1, analysis.source_sample_rate());
+        let spec = AudioSpec::new(ChannelLayout::unspecified(1), analysis.source_sample_rate());
         let origin = spec.frame_at(
             analysis
                 .media_origin()

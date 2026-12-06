@@ -57,7 +57,7 @@ struct TapProcessor {
 impl TapProcessor {
     fn new(mut outputs: Option<OutputGroup>, sample_rate: NonZeroU32) -> Self {
         if let Some(outputs) = outputs.as_mut() {
-            outputs.reconfigure(AudioSpec::new(2, sample_rate));
+            outputs.reconfigure(AudioSpec::stereo(sample_rate));
         }
         Self {
             sample_rate,
@@ -68,7 +68,7 @@ impl TapProcessor {
     fn adopt_rate(&mut self, sample_rate: NonZeroU32) {
         if sample_rate != self.sample_rate {
             if let Some(outputs) = self.outputs.as_mut() {
-                outputs.reconfigure(AudioSpec::new(2, sample_rate));
+                outputs.reconfigure(AudioSpec::stereo(sample_rate));
             }
             self.sample_rate = sample_rate;
         }
@@ -139,7 +139,7 @@ mod tests {
 
         assert_eq!(
             observed_rx.recv().expect("initial route format"),
-            AudioSpec::new(2, rate(48_000))
+            AudioSpec::stereo(rate(48_000))
         );
     }
 

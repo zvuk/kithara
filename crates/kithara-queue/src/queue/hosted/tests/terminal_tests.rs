@@ -178,7 +178,7 @@ impl Track for SnapshotTrack {
         let Some(duration) = self.0.duration else {
             return Ok(None);
         };
-        let frames = AudioSpec::new(1, sample_rate)
+        let frames = AudioSpec::mono(sample_rate)
             .frames_for(duration)
             .expect("fixture duration fits frames");
         Ok(Some(SessionFrame::new(
@@ -1050,7 +1050,7 @@ fn should_arm_crossfade_cases(
 ) {
     let (mut queue, outgoing, current) = selected_second();
     let rate = NonZeroU32::new(10_000).expect("fixture sample rate");
-    let spec = AudioSpec::new(1, rate);
+    let spec = AudioSpec::mono(rate);
     let now = SessionFrame::new(
         i64::try_from(
             spec.frames_for(Duration::from_secs_f64(position))

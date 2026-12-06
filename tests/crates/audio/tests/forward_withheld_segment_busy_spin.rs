@@ -141,7 +141,7 @@ async fn forward_into_withheld_segment_waits_and_resumes(
         .expect("audio creation (segment 0 not withheld)");
 
     let spec = audio.spec();
-    let read_samples = spec.channels as usize * 512;
+    let read_samples = spec.channels() as usize * 512;
 
     // Set once decoding reaches the withheld boundary.
     let at_boundary = Arc::new(AtomicBool::new(false));

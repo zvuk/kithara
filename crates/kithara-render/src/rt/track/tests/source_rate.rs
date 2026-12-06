@@ -14,7 +14,7 @@ use crate::{
 
 #[kithara::test(native)]
 fn pcm_consumption_preserves_the_lanes_source_rate() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
     for (first, second) in [(4, 4), (5, 6)] {
         let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
         for (lane, from, until) in [(0, 0, first), (4, first, first + second)] {

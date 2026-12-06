@@ -54,7 +54,7 @@ impl std::ops::DerefMut for Fixture {
     }
 }
 fn spec() -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"))
+    AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"))
 }
 fn packet(input: &'static [u8], frames: usize, source: u64, segment: SegmentId) -> PcmPacket {
     let samples: Vec<_> = input

@@ -134,13 +134,13 @@ fn wav_sizes(samples: &[f32], spec: AudioSpec) -> std::io::Result<(u32, u32, u16
         .and_then(|bytes| u32::try_from(bytes).ok())
         .ok_or_else(invalid)?;
     let riff_size = data_bytes.checked_add(36).ok_or_else(invalid)?;
-    let block_align = spec.channels.checked_mul(4).ok_or_else(invalid)?;
+    let block_align = spec.channels().checked_mul(4).ok_or_else(invalid)?;
     let byte_rate = spec
         .sample_rate
         .get()
         .checked_mul(u32::from(block_align))
         .ok_or_else(invalid)?;
-    if spec.channels == 0 || !samples.len().is_multiple_of(usize::from(spec.channels)) {
+    if spec.channels() == 0 || !samples.len().is_multiple_of(usize::from(spec.channels())) {
         return Err(invalid());
     }
     Ok((data_bytes, riff_size, block_align, byte_rate))
@@ -159,7 +159,7 @@ fn write_wav_header(
     file.write_all(b"WAVEfmt ")?;
     file.write_all(&16_u32.to_le_bytes())?;
     file.write_all(&3_u16.to_le_bytes())?;
-    file.write_all(&spec.channels.to_le_bytes())?;
+    file.write_all(&spec.channels().to_le_bytes())?;
     file.write_all(&spec.sample_rate.get().to_le_bytes())?;
     file.write_all(&byte_rate.to_le_bytes())?;
     file.write_all(&block_align.to_le_bytes())?;
@@ -196,7 +196,7 @@ where
     S: kithara_bufpool::HasPool<u8> + kithara_bufpool::HasPool<f32> + Send + Sync + 'static,
 {
     let rate = NonZeroU32::new(output.sample_rate.output()).ok_or(PlayError::Closed)?;
-    write_pcm_wav(path, &[0.5; 8_192], AudioSpec::new(2, rate))
+    write_pcm_wav(path, &[0.5; 8_192], AudioSpec::stereo(rate))
         .map_err(|error| PlayError::Internal(error.to_string()))?;
     let config: crate::ResourceConfig<S> =
         crate::ResourceConfig::for_src(crate::ResourceSrc::Path(path.to_owned()))

@@ -69,7 +69,7 @@ async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] ass
         assert!(first.frames() > 0);
         assert_eq!(
             first.samples.len(),
-            first.frames() * usize::from(first.spec().channels)
+            first.frames() * usize::from(first.spec().channels())
         );
         assert!(first.samples.iter().all(|sample| sample.is_finite()));
         let raw_after = decoder.duration();
@@ -134,7 +134,7 @@ async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] ass
     );
     assert_eq!(
         visible.samples.len(),
-        visible.frames() * usize::from(visible.spec().channels)
+        visible.frames() * usize::from(visible.spec().channels())
     );
     assert!(visible.samples.iter().all(|sample| sample.is_finite()));
     let initial_length = audio
@@ -146,7 +146,7 @@ async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] ass
             "first original PCM must retain the known initial duration"
         );
     }
-    let initial_frames = AudioSpec::new(2, NonZeroU32::new(44_100).expect("comparison rate"))
+    let initial_frames = AudioSpec::stereo(NonZeroU32::new(44_100).expect("comparison rate"))
         .frame_at(initial_length)
         .expect("visible duration fits the comparison clock");
     tracing::info!(
@@ -237,7 +237,7 @@ async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] ass
 #[cfg(not(target_os = "android"))]
 #[kithara::hang_watchdog]
 async fn assert_complete_aac_presentation(asset: SignalAsset, bytes: &[u8], url: url::Url) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("AAC fixture rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("AAC fixture rate"));
     let origin = spec.duration_for(1_024).expect("MP4 edit origin");
     let endpoint = Duration::from_secs(6);
     let fixture =
@@ -525,7 +525,7 @@ async fn preloaded_original_pcm_preserves_its_origin_through_the_first_raw_seek(
                 }
                 assert_eq!(
                     chunk.samples.len(),
-                    chunk.frames() * usize::from(chunk.spec().channels)
+                    chunk.frames() * usize::from(chunk.spec().channels())
                 );
                 assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
                 assert_eq!(chunk.meta.visible_origin, Some(origin));

@@ -7,7 +7,7 @@ use std::num::{NonZero, NonZeroU32};
 use kithara::{
     platform::time::Duration,
     play::WarpControls,
-    signal::{AudioSpec, FrameCount, InterleavedView, SessionEpoch, SessionFrame},
+    signal::{AudioSpec, ChannelLayout, FrameCount, InterleavedView, SessionEpoch, SessionFrame},
     stretch::StretchKind,
     sync::{SessionAnchor, SessionBeat},
     warp::{
@@ -119,10 +119,10 @@ impl Track {
         let mut metadata = None;
         let prepared = reference::source_range(&asset, |header| {
             let spec = AudioSpec::new(
-                header.channels,
+                ChannelLayout::unspecified(header.channels),
                 NonZeroU32::new(header.sample_rate).expect("validated source sample rate"),
             );
-            assert_eq!(usize::from(spec.channels), CH, "`{name}` is stereo");
+            assert_eq!(usize::from(spec.channels()), CH, "`{name}` is stereo");
             let rate = f64::from(spec.sample_rate.get());
             let first_frame = (first.at * rate)
                 .round()
@@ -428,7 +428,7 @@ fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: 
             trajectory.name
         ),
         track.spec.sample_rate.get(),
-        track.spec.channels,
+        track.spec.channels(),
     )
     .expect("listening artifact") else {
         return;

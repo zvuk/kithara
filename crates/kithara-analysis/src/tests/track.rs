@@ -29,7 +29,7 @@ pub(super) struct Track {
 
 impl Track {
     pub(super) fn new(pools: Pools, spec: AudioSpec, chunk_frames: u64, pcm: Vec<f32>) -> Self {
-        let frames = (pcm.len() / usize::from(spec.channels))
+        let frames = (pcm.len() / usize::from(spec.channels()))
             .to_u64()
             .unwrap_or(0);
         Self {
@@ -87,7 +87,7 @@ impl Track {
     ) -> Self {
         let rate = f64::from(spec.sample_rate.get());
         let frames = (seconds * rate).round().to_usize().unwrap_or(0);
-        let pcm = prepared[..frames * usize::from(spec.channels)].to_vec();
+        let pcm = prepared[..frames * usize::from(spec.channels())].to_vec();
         Self::new(pools, spec, chunk_frames, pcm)
     }
 }
@@ -116,7 +116,7 @@ impl AudioRead for Track {
         let at = self.at;
         let frames = self.chunk_frames.min(self.frames - at);
         self.at = at + frames;
-        let channels = u64::from(self.spec.channels);
+        let channels = u64::from(self.spec.channels());
         let from = (at * channels).to_usize().unwrap_or(0);
         let len = (frames * channels).to_usize().unwrap_or(0);
         Ok(ChunkOutcome::Chunk(Box::new(AudioChunk::new(

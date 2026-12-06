@@ -9,7 +9,7 @@ use super::*;
 use crate::test_pools::TestPools;
 
 fn renderer() -> (WarpRenderer<TestPools>, AudioChunkInfo) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
     let config = WarpConfig::builder()
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
         .build();
@@ -71,7 +71,7 @@ fn a_renderer_without_an_entered_plan_names_no_entry_source() {
         ),
     ] {
         let rate = NonZeroU32::new(pcm_rate).expect("actual PCM rate");
-        let spec = AudioSpec::new(2, rate);
+        let spec = AudioSpec::stereo(rate);
         let basis = kithara_signal::SourceSpan::try_from((
             origin,
             step,
@@ -298,7 +298,7 @@ fn an_approach_preserves_one_analytic_basis_between_quanta(#[case] composite: bo
 #[kithara::test]
 fn varispeed_pcm_matches_scalar_geometry_across_spans() {
     let (mut renderer, mut meta) = renderer();
-    meta.spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("fixture sample rate"));
+    meta.spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("fixture sample rate"));
     renderer.prepare(meta.spec);
     let tone = kithara_test_fixtures::unit_fixtures::warp_native_tone();
     let mut resident = residency::SourceResidency::prepare(&renderer.pools, None, 32, 1024, 0, 2)

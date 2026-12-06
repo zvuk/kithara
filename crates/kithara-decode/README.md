@@ -47,7 +47,7 @@ let config: DecoderConfig<kithara_resampler::NoResamplerBackend, _> = DecoderCon
 let mut decoder = DecoderFactory::create_with_probe(reader, Some("wav"), config).expect("valid WAV");
 
 let spec = decoder.spec(); // sample_rate, channels
-assert_eq!(spec.channels, 2);
+assert_eq!(spec.channels(), 2);
 let mut decoded_samples = 0usize;
 loop {
     match decoder.next_chunk().expect("decoded chunk") {

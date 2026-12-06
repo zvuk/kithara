@@ -10,7 +10,7 @@ use std::num::{NonZero, NonZeroUsize};
     feature = "stretch-bungee",
     feature = "stretch-glide"
 ))]
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 #[cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
@@ -243,7 +243,7 @@ fn render_with_tail(fx: &mut WarpRenderer, input: &[f32]) -> (Vec<f32>, usize) {
                 consts::SR,
                 "stretch preserves sample rate"
             );
-            assert_eq!(c.spec().channels, consts::CH);
+            assert_eq!(c.spec().channels(), consts::CH);
             out.extend_from_slice(&c.samples);
         }
     };
@@ -261,7 +261,7 @@ fn render_with_tail(fx: &mut WarpRenderer, input: &[f32]) -> (Vec<f32>, usize) {
         // A non-empty flush chunk carries real audio, so its spec must stay
         // the source spec - never the `AudioChunkInfo::default()` sentinel (0
         // channels) that a `None` `last_input_meta` would otherwise yield.
-        assert_eq!(c.spec().channels, consts::CH, "flush preserves channels");
+        assert_eq!(c.spec().channels(), consts::CH, "flush preserves channels");
         assert_eq!(
             c.spec().sample_rate.get(),
             consts::SR,
@@ -536,7 +536,7 @@ fn output_meta_preserves_decoder_timeline(#[case] backend: StretchKind, warp_sin
         assert_eq!(
             meta.spec,
             AudioSpec {
-                channels: consts::CH,
+                layout: ChannelLayout::STEREO,
                 sample_rate: NonZero::new(consts::SR).unwrap()
             },
             "spec (incl. sample rate) preserved verbatim"

@@ -29,7 +29,6 @@ mod consts {
         Some(value) => value,
         None => unreachable!(),
     };
-    pub(super) const CHANNELS: u16 = 2;
     #[cfg(test)]
     pub(super) const SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
         Some(value) => value,
@@ -270,7 +269,7 @@ where
                 "offline session reported a zero output rate".into(),
             ))
         })?;
-        let spec = AudioSpec::new(consts::CHANNELS, rate);
+        let spec = AudioSpec::stereo(rate);
         let (_platform, runtime) = self
             ._session
             .offline_mut()
@@ -372,7 +371,7 @@ mod tests {
         let mut host = Host::<TestPools>::new(HostConfig::builder(pools()).build())
             .expect("fixture realtime Host");
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(consts::CHANNELS, consts::SAMPLE_RATE))
+            .spec(AudioSpec::stereo(consts::SAMPLE_RATE))
             .frames(0..1)
             .build();
         let cancel = CancelScope::new(None);
@@ -412,7 +411,7 @@ mod tests {
         sink: &mut dyn RenderSink,
     ) {
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(consts::CHANNELS, consts::SAMPLE_RATE))
+            .spec(AudioSpec::stereo(consts::SAMPLE_RATE))
             .frames(frames)
             .build();
         let cancel = CancelScope::new(None);
@@ -602,7 +601,7 @@ mod tests {
         let pre_roll = render_samples(&mut delayed, 0..latency);
         render_frames(&mut delayed, latency..CONTENT.start + latency);
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(consts::CHANNELS, consts::SAMPLE_RATE))
+            .spec(AudioSpec::stereo(consts::SAMPLE_RATE))
             .frames(CONTENT.start + latency..CONTENT.end + latency)
             .build();
         let mut recording = Capture::default();

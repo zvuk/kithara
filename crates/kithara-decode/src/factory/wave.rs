@@ -65,7 +65,7 @@ mod tests {
         let mut decoder = build_wave_decoder(source, config).expect("native lossless WAV");
         let spec = decoder.spec();
         assert_eq!(spec.sample_rate.get(), 192_000);
-        assert_eq!(spec.channels, 2);
+        assert_eq!(spec.channels(), 2);
         let mut offset = 0;
         loop {
             match decoder.next_chunk().expect("lossless PCM") {

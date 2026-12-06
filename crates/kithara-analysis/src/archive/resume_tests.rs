@@ -2,7 +2,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use kithara_platform::time::Duration;
 use kithara_resampler::NoResamplerBackend;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 use kithara_test_fixtures::analysis_beat_fixtures::archive_tone;
 use kithara_test_utils::{
     bufpool::{Pools, TestPools, pools, sample_buffer},
@@ -49,7 +49,7 @@ fn decoded(pools: &Pools, at: u64, pcm: &[f32]) -> AudioChunk {
     AudioChunk::new(
         AudioChunkInfo {
             spec: AudioSpec {
-                channels: CHANNELS,
+                layout: ChannelLayout::STEREO,
                 sample_rate: rate(),
             },
             frames: u32::try_from(consts::RESUME_TESTS_CHUNK_FRAMES).unwrap_or(0),

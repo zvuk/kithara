@@ -225,7 +225,7 @@ fn normalize(totals: &[f64], weights: f64, output: &mut [f32]) -> Result<(), Ela
 mod tests {
     use std::num::{NonZeroU32, NonZeroU128};
 
-    use kithara_signal::{AudioChunkInfo, AudioSpec};
+    use kithara_signal::{AudioChunkInfo, AudioSpec, ChannelLayout};
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -273,7 +273,7 @@ mod tests {
         resident
             .append(
                 AudioChunkInfo {
-                    spec: AudioSpec::new(1, NonZeroU32::new(44_100).expect("sample rate")),
+                    spec: AudioSpec::mono(NonZeroU32::new(44_100).expect("sample rate")),
                     frames: 64,
                     ..AudioChunkInfo::default()
                 },
@@ -293,7 +293,7 @@ mod tests {
                 .append(
                     AudioChunkInfo {
                         spec: AudioSpec::new(
-                            channel_count,
+                            ChannelLayout::unspecified(channel_count),
                             NonZeroU32::new(44_100).expect("sample rate"),
                         ),
                         frames: 64,
@@ -335,7 +335,7 @@ mod tests {
         resident
             .append(
                 AudioChunkInfo {
-                    spec: AudioSpec::new(1, NonZeroU32::new(44_100).expect("sample rate")),
+                    spec: AudioSpec::mono(NonZeroU32::new(44_100).expect("sample rate")),
                     frames: 3,
                     ..AudioChunkInfo::default()
                 },
@@ -387,7 +387,7 @@ mod tests {
             resident
                 .append(
                     AudioChunkInfo {
-                        spec: AudioSpec::new(1, NonZeroU32::new(44_100).expect("sample rate")),
+                        spec: AudioSpec::mono(NonZeroU32::new(44_100).expect("sample rate")),
                         frames: 3,
                         ..AudioChunkInfo::default()
                     },
@@ -444,7 +444,7 @@ mod tests {
         for channels in [0_usize, 1, 2, 4] {
             let source_channels = channels.max(1);
             let spec = AudioSpec::new(
-                u16::try_from(source_channels).expect("test channels"),
+                ChannelLayout::unspecified(u16::try_from(source_channels).expect("test channels")),
                 NonZeroU32::new(44_100).expect("sample rate"),
             );
             let samples: Vec<_> = (0..64 * source_channels)
@@ -543,7 +543,7 @@ mod tests {
             resident
                 .append(
                     AudioChunkInfo {
-                        spec: AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate")),
+                        spec: AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate")),
                         frame_offset: 17,
                         frames: 64,
                         ..AudioChunkInfo::default()
@@ -598,7 +598,7 @@ mod tests {
         resident
             .append(
                 AudioChunkInfo {
-                    spec: AudioSpec::new(1, NonZeroU32::new(44_100).expect("sample rate")),
+                    spec: AudioSpec::mono(NonZeroU32::new(44_100).expect("sample rate")),
                     frame_offset: maximum - 16,
                     frames: 1,
                     ..AudioChunkInfo::default()

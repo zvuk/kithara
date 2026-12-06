@@ -380,7 +380,7 @@ mod tests {
 
     #[kithara::test]
     fn opened_source_facts_can_be_released_while_pcm_remains_live() {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("source rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("source rate"));
         let mut ring = kithara_render::mock::PacketRing::new(spec, Duration::from_secs(1), 2);
         let artwork = Arc::new(vec![1, 2, 3]);
         let released = Arc::downgrade(&artwork);
@@ -417,7 +417,7 @@ mod tests {
 
     #[kithara::test]
     fn pcm_payload_does_not_retain_its_opening_source_label() {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("source rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("source rate"));
         let mut packets = kithara_render::mock::PacketRing::new(spec, Duration::from_secs(1), 2);
         packets.push(kithara_render::PcmPacket::Chunk(Box::new(
             kithara_render::mock::chunk(spec, SegmentId::FIRST, 0, 0, &[0.25; 16]),
@@ -695,10 +695,7 @@ mod tests {
             Self {
                 bus: EventBus::default(),
                 meta: TrackMetadata::default(),
-                spec: AudioSpec::new(
-                    2,
-                    NonZeroU32::new(consts::SAMPLE_RATE).expect("static rate"),
-                ),
+                spec: AudioSpec::stereo(NonZeroU32::new(consts::SAMPLE_RATE).expect("static rate")),
                 position_frames: 0,
                 total_frames: 0,
                 samples: Vec::new(),
@@ -1022,10 +1019,7 @@ mod tests {
         crate::mock::write_pcm_wav(
             &directory.path().join("rate.wav"),
             &samples,
-            AudioSpec::new(
-                2,
-                NonZeroU32::new(consts::SAMPLE_RATE).expect("static rate"),
-            ),
+            AudioSpec::stereo(NonZeroU32::new(consts::SAMPLE_RATE).expect("static rate")),
         )
         .expect("engine-sized float WAV");
         let (opened, mut lane, mut control, _dir) =

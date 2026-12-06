@@ -24,7 +24,7 @@ impl PcmFixture {
     }
 
     pub(crate) async fn with_wake(capacity: usize, blocking: bool, wake: Wake) -> Self {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let (receiver, producer) = PacketRing::with_wake(
             spec,
             Duration::from_secs(1),
@@ -42,7 +42,7 @@ impl PcmFixture {
 
     /// A ring whose producer bounds its lead in render quanta, like a loaded lane.
     pub(in crate::worker) fn framed(lead: PcmLead) -> Self {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let (receiver, producer) = PcmProducer::new(
             lead,
             false,
@@ -90,7 +90,7 @@ pub(crate) fn chunk(segment: SegmentId, samples: &[f32]) -> AudioChunk {
     let frames = u32::try_from(samples.len()).expect("test chunk length");
     AudioChunk::new(
         AudioChunkInfo {
-            spec: AudioSpec::new(1, rate),
+            spec: AudioSpec::mono(rate),
             frames,
             segment,
             source_span: SourceSpan::new(0, u64::from(frames), rate, u64::from(frames)),

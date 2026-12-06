@@ -1,12 +1,11 @@
 #[cfg(feature = "stretch-identity")]
-use kithara_warp::WarpControls;
-use kithara_warp::{Pitch, WarpControlsChange};
+use kithara_warp::{Pitch, WarpControls, WarpControlsChange};
 
 use super::*;
 
 #[kithara::test]
 fn exhausted_drain_stays_terminal_for_the_decode_epoch() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test sample rate"));
     let pools = pools();
     let steps = Arc::new(AtomicU64::new(0));
     let discontinuity = Arc::new(Mutex::new(None));
@@ -653,7 +652,7 @@ fn an_engine_and_a_speed_batch_on_one_frame_engage_the_new_engine() {
 #[cfg(feature = "stretch-identity")]
 #[kithara::test]
 fn identity_source_preserves_buffers_despite_initial_and_live_controls(quarter: Vec<f32>) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
     let pools = pools();
     let chunks = [
         chunk_with_frames(&pools, spec, 0, 64, &quarter),

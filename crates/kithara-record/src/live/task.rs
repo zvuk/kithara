@@ -69,8 +69,8 @@ where
     }
 
     fn apply_format(&mut self, change: FormatChange) -> Result<(), LiveRecordingError> {
-        if change.spec.channels != consts::CHANNELS {
-            return Err(LiveRecordingError::ChannelCount(change.spec.channels));
+        if change.spec.channels() != consts::CHANNELS {
+            return Err(LiveRecordingError::ChannelCount(change.spec.channels()));
         }
         self.finish_part()?;
         self.config.set_sample_rate(change.spec.sample_rate.get());

@@ -113,7 +113,7 @@ impl Open for Source {
             !(self.panic_at == Some(PanicAt::Open) && self.armed.load(Ordering::Acquire)),
             "test source open panic"
         );
-        let spec = AudioSpec::new(1, NonZeroU32::new(48_000).expect("rate"));
+        let spec = AudioSpec::mono(NonZeroU32::new(48_000).expect("rate"));
         let (lane, pcm, _commands) = crate::worker::terminal_node(self, spec, false);
         Ok((pcm, lane, FrameCount::new(0)))
     }

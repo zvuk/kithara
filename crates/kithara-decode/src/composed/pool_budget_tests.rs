@@ -19,7 +19,7 @@ fn codec_warm_pool_keeps_allocated_bytes_stable(trim_silence: Vec<f32>) {
 
     let mut codec = ConstFrameCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
         1024,
     );
     for _ in 0..200 {

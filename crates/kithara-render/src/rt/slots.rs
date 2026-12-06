@@ -89,7 +89,7 @@ mod tests {
 
     fn track() -> PlayerTrack {
         let sample_rate = NonZeroU32::new(44_100).expect("static sample rate");
-        let mut ring = PacketRing::new(AudioSpec::new(2, sample_rate), Duration::from_secs(1), 2);
+        let mut ring = PacketRing::new(AudioSpec::stereo(sample_rate), Duration::from_secs(1), 2);
         let resource = Box::new(ring.receiver.take().expect("receiver"));
 
         PlayerTrack::builder()

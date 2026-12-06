@@ -483,7 +483,7 @@ fn copy_samples(
     output: Range<usize>,
     presented: Option<&(SourceSpan, i64, i64, Option<TransportRevision>)>,
 ) {
-    let channels = usize::from(chunk.spec().channels);
+    let channels = usize::from(chunk.spec().channels());
     for frame in 0..output.len() {
         let input = (offset + frame) * channels;
         let output = output.start + frame;
@@ -503,7 +503,7 @@ fn copy_samples(
             pcm_consumed_identity,
             source_revision = chunk.meta.source_revision,
             sample_rate = chunk.meta.spec.sample_rate.get(),
-            channels = u64::from(chunk.meta.spec.channels),
+            channels = u64::from(chunk.meta.spec.channels()),
             origin_present = chunk.meta.media_origin.is_some(),
             transport_revision = transport_revision.map_or(0, u64::from)
         );

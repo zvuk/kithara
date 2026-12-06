@@ -12,7 +12,7 @@ use crate::{
 };
 
 fn renderer() -> WarpRenderer<TestPools> {
-    let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .controls(WarpControls::builder().pitch(Pitch::HELD).build())
@@ -174,7 +174,7 @@ fn scalar_projected(
         renderer.native_projection_rates(capabilities, renderer.pitch_controls().keylock())?,
         None
     );
-    let channels = usize::from(renderer.spec.channels);
+    let channels = usize::from(renderer.spec.channels());
     let stages = renderer.projection_stages()?;
     let lookahead = (capabilities.latency().first() + capabilities.latency().second()) * stages;
     if !renderer.active {

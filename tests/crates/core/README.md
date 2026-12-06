@@ -16,7 +16,7 @@ use kithara_core_test_fixtures::stereo_pair;
 use kithara_signal::{AudioSpec, FrameCount, InterleavedView};
 
 let source = stereo_pair();
-let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("non-zero rate"));
+let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("non-zero rate"));
 let view = InterleavedView::new(&source, spec, FrameCount::new(2)).expect("two stereo frames");
 assert_eq!(view.frames(), FrameCount::new(2));
 assert_eq!(view.samples(), &[1.0, 3.0, 2.0, 6.0]);

@@ -6848,6 +6848,7 @@ dependencies = [
 name = "kithara-signal"
 version = "0.0.1-alpha5"
 dependencies = [
+ "bitflags 2.13.2",
  "delegate",
  "derive-where",
  "derive_more",

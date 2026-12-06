@@ -1,7 +1,7 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use kithara_platform::time::Duration;
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 
@@ -160,7 +160,9 @@ impl EnergyMap {
         grid: &BeatGridModel,
         media_origin: Duration,
     ) -> Vec<Option<[f32; 5]>> {
-        let Ok(origin) = AudioSpec::new(1, self.rate).frame_at(media_origin) else {
+        let Ok(origin) =
+            AudioSpec::new(ChannelLayout::unspecified(1), self.rate).frame_at(media_origin)
+        else {
             return Vec::new();
         };
         let Some(origin) = origin

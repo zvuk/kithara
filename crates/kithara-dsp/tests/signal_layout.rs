@@ -4,13 +4,15 @@ use std::num::NonZeroU32;
 
 use kithara_core_test_fixtures::{channel_signals, negative_pcm_ramp, pcm_ramp, stereo_pair};
 use kithara_dsp::{append_interleaved, deinterleave_channels_into_at, interleave_into};
-use kithara_signal::{AudioSpec, FrameCount, InterleavedView, PlanarBuffer, SignalError};
+use kithara_signal::{
+    AudioSpec, ChannelLayout, FrameCount, InterleavedView, PlanarBuffer, SignalError,
+};
 use kithara_test_utils::{bufpool::pools_with_budget, kithara};
 
 const RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("48 kHz is non-zero");
 
 fn spec(channels: u16) -> AudioSpec {
-    AudioSpec::new(channels, RATE)
+    AudioSpec::new(ChannelLayout::unspecified(channels), RATE)
 }
 fn stereo() -> AudioSpec {
     spec(2)
@@ -257,7 +259,7 @@ fn appended_frames_extend_every_channel_and_interleave_back(#[case] channels: u1
     let pcm_ramp = pcm_ramp();
     let negative_pcm_ramp = negative_pcm_ramp();
     let width = usize::from(channels);
-    let spec = AudioSpec::new(channels, RATE);
+    let spec = AudioSpec::new(ChannelLayout::unspecified(channels), RATE);
     let pools = pools_with_budget(1_024 * size_of::<f32>());
     let mut planar =
         PlanarBuffer::new(&pools, spec, FrameCount::new(2)).expect("planar storage fits");
@@ -299,8 +301,12 @@ fn appending_a_foreign_channel_count_leaves_the_buffer_untouched() {
     let pools = pools_with_budget(64 * size_of::<f32>());
     let mut planar =
         PlanarBuffer::new(&pools, stereo(), FrameCount::new(1)).expect("planar storage fits");
-    let three = InterleavedView::new(&pcm_ramp[..6], AudioSpec::new(3, RATE), FrameCount::new(2))
-        .expect("fixture shape is exact");
+    let three = InterleavedView::new(
+        &pcm_ramp[..6],
+        AudioSpec::new(ChannelLayout::unspecified(3), RATE),
+        FrameCount::new(2),
+    )
+    .expect("fixture shape is exact");
 
     assert_eq!(
         append_interleaved(&mut planar, three),

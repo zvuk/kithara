@@ -28,7 +28,7 @@ fn create_with_probe_uses_hint(#[case] hint: Option<&str>, tone_mp3: &'static [u
     )
     .expect("MP3 signature must identify the encoded input");
     let spec = decoder.spec();
-    assert!(spec.channels > 0);
+    assert!(spec.channels() > 0);
     assert!(spec.sample_rate.get() > 0);
     let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("decode identified MP3")
     else {

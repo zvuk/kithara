@@ -262,7 +262,7 @@ mod tests {
     fn nonblocking_preparation_leaves_commands_for_the_graph() {
         let (mut mixer, mut ends) = mixer();
         let rate = shape().sample_rate;
-        let mut packets = PacketRing::new(AudioSpec::new(2, rate), Duration::from_secs(1), 1);
+        let mut packets = PacketRing::new(AudioSpec::stereo(rate), Duration::from_secs(1), 1);
         let resource = Box::new(packets.receiver.take().expect("PCM receiver"));
         let slot = Slot::new(0);
         send(

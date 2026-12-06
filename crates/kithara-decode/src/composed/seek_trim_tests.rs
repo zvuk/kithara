@@ -13,10 +13,7 @@ use crate::{
 };
 
 pub(super) fn test_spec(sample_rate: u32) -> AudioSpec {
-    AudioSpec::new(
-        1,
-        NonZeroU32::new(sample_rate).expect("test sample rate is non-zero"),
-    )
+    AudioSpec::mono(NonZeroU32::new(sample_rate).expect("test sample rate is non-zero"))
 }
 
 fn test_duration(sample_rate: u32, frames: u64) -> Duration {
@@ -257,7 +254,7 @@ fn pre_target_frames_are_decoded_and_dropped_by_pending_seek_target(
 
     let codec = CountingCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
         FRAME_FRAMES,
     );
     let calls = Arc::clone(&codec.decode_calls);
@@ -286,10 +283,7 @@ fn pre_target_frames_are_decoded_and_dropped_by_pending_seek_target(
     let packet = test_duration(consts::SAMPLE_RATE, 1_024);
     let codec = CountingCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(
-            consts::CHANNELS,
-            NonZeroU32::new(consts::SAMPLE_RATE).expect("test rate"),
-        ),
+        AudioSpec::stereo(NonZeroU32::new(consts::SAMPLE_RATE).expect("test rate")),
         1_024,
     )
     .with_frames([363]);
@@ -348,10 +342,7 @@ fn composed_decoder_observes_head_strip_from_packet_duration(
 
     let codec = CountingCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(
-            consts::CHANNELS,
-            NonZeroU32::new(OUTPUT_SAMPLE_RATE).expect("test rate"),
-        ),
+        AudioSpec::stereo(NonZeroU32::new(OUTPUT_SAMPLE_RATE).expect("test rate")),
         SUPPLIED_FRAMES,
     )
     .with_frames([480, 720]);
@@ -398,7 +389,7 @@ fn a_seek_landing_at_zero_preserves_the_observed_pcm_head_and_sought_suffix(
     #[case] output_millis: u64,
     #[case] frames: u32,
 ) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
     let codec = CountingCodec::new(trim_silence, spec, 480);
     let demuxer = BoundaryFrameDemuxer {
         track: track_with_rate(48_000),
@@ -463,7 +454,7 @@ fn fully_trimmed_seek_packet_is_dropped_before_target_chunk(
     let rounded_past_target = target.saturating_add(Duration::from_nanos(1));
     let codec = CountingCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(2, NonZeroU32::new(SAMPLE_RATE).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("test rate")),
         PACKET_FRAMES,
     );
     let calls = Arc::clone(&codec.decode_calls);
@@ -721,7 +712,7 @@ fn queue_codec_keeps_seek_target_until_straddling_pcm_arrives(
     let target = Duration::from_millis(10);
     let codec = LaggedQueueCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
         FRAME_FRAMES,
     );
     let demuxer = ThreeFrameDemuxer {
@@ -779,10 +770,7 @@ fn seek_trim_lands_first_chunk_on_exact_target_frame(
 ) {
     let codec = CountingCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(
-            consts::CHANNELS,
-            NonZeroU32::new(consts::SAMPLE_RATE).expect("test rate"),
-        ),
+        AudioSpec::stereo(NonZeroU32::new(consts::SAMPLE_RATE).expect("test rate")),
         consts::PACKET_FRAMES,
     );
     let demuxer = BoundaryFrameDemuxer {
@@ -855,10 +843,7 @@ fn seek_trim_uses_codec_output_rate_for_resampled_chunks(
     .expect("output packet frame count fits in u32");
     let codec = CountingCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(
-            consts::CHANNELS,
-            NonZeroU32::new(consts::OUTPUT_SAMPLE_RATE).expect("test rate"),
-        ),
+        AudioSpec::stereo(NonZeroU32::new(consts::OUTPUT_SAMPLE_RATE).expect("test rate")),
         output_packet_frames,
     );
     let demuxer = BoundaryFrameDemuxer {

@@ -1608,7 +1608,7 @@ mod buffered_readiness {
         assert_eq!(chunk.frames(), reference_chunk.frames() - drop_frames);
         assert_eq!(chunk.meta.frame_offset, expected_frame);
         assert_eq!(chunk.meta.timestamp, target);
-        let drop_samples = drop_frames * usize::from(chunk.spec().channels);
+        let drop_samples = drop_frames * usize::from(chunk.spec().channels());
         assert_eq!(
             chunk.samples.as_ref(),
             &reference_chunk.samples[drop_samples..]
@@ -1636,7 +1636,7 @@ mod buffered_readiness {
 }
 
 fn append_left_channel(left: &mut Vec<f32>, chunk: &AudioChunk) {
-    let channels = usize::from(chunk.meta.spec.channels);
+    let channels = usize::from(chunk.meta.spec.channels());
     assert_eq!(
         channels,
         consts::SPLICE_CHANNELS,

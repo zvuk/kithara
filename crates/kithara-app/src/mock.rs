@@ -65,7 +65,7 @@ pub fn render_into<S: RenderSink>(
     sink: &mut S,
 ) -> Result<OfflineRenderReport, OfflineRenderError> {
     let request = OfflineRenderRequest::builder()
-        .spec(AudioSpec::new(2, host.sample_rate()))
+        .spec(AudioSpec::stereo(host.sample_rate()))
         .frames(frames)
         .build();
     host.render(&request, cancel, sink)

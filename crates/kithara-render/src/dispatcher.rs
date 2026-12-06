@@ -716,7 +716,7 @@ mod tests {
             _inbox: Inbox<LaneProtocol>,
         ) -> OpenResult<Self::Opened, Self::Lane> {
             let spec =
-                kithara_signal::AudioSpec::new(1, std::num::NonZeroU32::new(48_000).expect("rate"));
+                kithara_signal::AudioSpec::mono(std::num::NonZeroU32::new(48_000).expect("rate"));
             let (lane, pcm, _commands) = crate::worker::terminal_node(self, spec, true);
             Ok((pcm, lane, FrameCount::new(0)))
         }

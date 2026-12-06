@@ -151,7 +151,7 @@ async fn read_committed_source(audio: &mut Audio<Stream<Hls<TestPools>>>) -> Opt
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn run_seek_pcm_window_check(mut audio: LaneAudio<Stream<Hls<TestPools>>, TestPools>) {
     let spec = audio.spec();
-    let channels = spec.channels as usize;
+    let channels = spec.channels() as usize;
     let sample_rate = spec.sample_rate.get() as usize;
     let mut buf = vec![0.0f32; 4096];
 
@@ -384,15 +384,15 @@ async fn stress_read_samples_integrity(#[future(awt)] stress_source: (TestServer
     let mut audio = create_pipeline_with_url(url).await;
     let spec = audio.spec();
 
-    assert!(spec.channels > 0, "channels must be > 0");
+    assert!(spec.channels() > 0, "channels must be > 0");
     assert!(spec.sample_rate.get() > 0, "sample_rate must be > 0");
     info!(
-        channels = spec.channels,
+        channels = spec.channels(),
         sample_rate = spec.sample_rate,
         "Audio spec"
     );
 
-    let channels = spec.channels as usize;
+    let channels = spec.channels() as usize;
     let mut buf = vec![0.0f32; 4096];
     let mut total_samples = 0usize;
     let target_chunks = 200;
@@ -573,7 +573,7 @@ async fn stress_seek_and_read(#[future(awt)] stress_source: (TestServerHelper, U
 
     let seek_positions = [0.1, 0.5, 0.25, 0.75, 0.0, 0.9, 0.3, 0.6, 0.15, 0.85];
     let spec = audio.spec();
-    let channels = spec.channels as usize;
+    let channels = spec.channels() as usize;
     let mut position_errors = 0u64;
     let mut channel_mismatches = 0u64;
     let mut continuity_errors = 0u64;
@@ -704,7 +704,7 @@ async fn stress_rapid_seeks_must_not_stall(#[future(awt)] stress_source: (TestSe
     let mut audio = create_pipeline_with_url(url).await;
     let spec = audio.spec();
     info!(
-        channels = spec.channels,
+        channels = spec.channels(),
         sample_rate = spec.sample_rate,
         "Pipeline created"
     );
@@ -723,7 +723,7 @@ async fn stress_rapid_seeks_must_not_stall(#[future(awt)] stress_source: (TestSe
 
     const SEEK_COUNT: usize = 1000;
     let sample_rate = audio.spec().sample_rate.get();
-    let channels = audio.spec().channels as usize;
+    let channels = audio.spec().channels() as usize;
     let mut rng = Xorshift64::new(0xdead_beef_cafe_1337);
     let mut dead_seeks = 0u64;
     let mut seek_errors = 0u64;
@@ -934,7 +934,7 @@ async fn stress_seek_to_zero_after_pressure(#[future(awt)] stress_source: (TestS
     wasm_bindgen_test::console_log!("seek-zero pressure done at={} ms", Date::now());
     info!("Stress phase done: 500 seeks");
 
-    let channels = audio.spec().channels as usize;
+    let channels = audio.spec().channels() as usize;
     let sample_rate = audio.spec().sample_rate;
     audio
         .seek(Duration::ZERO)
@@ -1060,7 +1060,7 @@ async fn stress_seek_near_start_after_mid_playback_must_land_inside_first_segmen
 
     let mut audio = create_pipeline_with_url(url).await;
     let spec = audio.spec();
-    let channels = spec.channels as usize;
+    let channels = spec.channels() as usize;
     let sample_rate = spec.sample_rate.get() as usize;
     let mut buf = vec![0.0f32; 4096];
 
@@ -1185,7 +1185,7 @@ async fn stress_seek_events_single_reset_and_monotonic_progress(
     hang_reset!();
     let mut events_rx = audio.event_bus().subscribe::<AudioEvent>();
     let spec = audio.spec();
-    let channels = spec.channels as usize;
+    let channels = spec.channels() as usize;
 
     let mut warmup = 0;
     for _ in 0..20 {

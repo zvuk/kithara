@@ -35,7 +35,7 @@ fn rate() -> NonZeroU32 {
 }
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(1, rate())
+    AudioSpec::mono(rate())
 }
 
 struct Livelock {

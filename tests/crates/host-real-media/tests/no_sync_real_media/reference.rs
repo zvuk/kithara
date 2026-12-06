@@ -274,10 +274,10 @@ fn read_reference_pcm(
     // The reference decodes the source's channels and reads them into
     // `CHANNELS` planes, the same shape the engine renders. A source that is
     // not the one the case declares would compare against the wrong content.
-    if resource.spec().channels != source_channels {
+    if resource.spec().channels() != source_channels {
         return Err(format!(
             "reference has {} channels, expected {source_channels}",
-            resource.spec().channels,
+            resource.spec().channels(),
         ));
     }
     let mut pcm = Vec::with_capacity(requested_frames * usize::from(CHANNELS));

@@ -27,7 +27,7 @@ impl FadeInState {
         if frames == 0 {
             return;
         }
-        let channels = usize::from(chunk.spec().channels.max(1));
+        let channels = usize::from(chunk.spec().channels().max(1));
         let remaining = self.total_frames.saturating_sub(self.applied_frames);
         let to_shape = remaining.min(u16::try_from(frames).unwrap_or(u16::MAX));
         let total = f32::from(self.total_frames.max(1));

@@ -97,7 +97,7 @@ async fn playback_feeds_the_pass_opened_for_the_track_it_plays(
     );
     let (analysis, producer, _completion) = worker
         .analyze(
-            stalled_reader(AudioSpec::new(2, rate)),
+            stalled_reader(AudioSpec::stereo(rate)),
             "played-track".into(),
             rate,
             0,

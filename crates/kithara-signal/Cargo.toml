@@ -15,6 +15,7 @@ kithara-bufpool = { workspace = true }
 kithara-derive = { workspace = true, features = ["ranged"] }
 kithara-platform = { workspace = true }
 
+bitflags = { workspace = true }
 delegate = { workspace = true }
 derive-where = { workspace = true }
 derive_more = { workspace = true }

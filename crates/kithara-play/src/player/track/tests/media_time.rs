@@ -16,7 +16,7 @@ fn curve_source(
     quantum: std::num::NonZeroUsize,
 ) -> kithara_render::WarpSource<kithara_render::mock::ScriptedSource, TestPools> {
     let pools = pools();
-    let spec = AudioSpec::new(2, rate);
+    let spec = AudioSpec::stereo(rate);
     let resume = spec
         .duration_for(origin + 600)
         .expect("consumed source boundary");
@@ -194,7 +194,7 @@ fn assert_quiet_curve_projection(
     rig.with_outbox(|out| track.tick(frame(480), out))
         .expect("native predecessor receipt");
     let consumed = consumed.expect("a consumed predecessor quantum");
-    let spec = AudioSpec::new(2, rate);
+    let spec = AudioSpec::stereo(rate);
     assert_eq!(
         consumed.position,
         spec.duration_for(origin + 600)
@@ -779,7 +779,7 @@ fn public_media_extent_uses_the_same_basis_as_public_position(
     #[case] visible_ms: u64,
     #[case] expected_ms: u64,
 ) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(1_000).expect("millisecond source clock"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("millisecond source clock"));
     let mut packets = kithara_render::mock::PacketRing::with_origin(
         spec,
         Duration::from_secs(2),
@@ -931,7 +931,7 @@ async fn host_rate_change_keeps_raw_resume_custody_without_a_media_seek(
         let old_rate = NonZeroU32::new(48_000).expect("old PCM rate");
         let rate = NonZeroU32::new(44_100).expect("new PCM rate");
         let (mut track, inbox) = prepared_track();
-        let old_spec = AudioSpec::new(2, old_rate);
+        let old_spec = AudioSpec::stereo(old_rate);
         track.source_basis = Some(AudioChunkInfo {
             spec: old_spec,
             frames: 1,
@@ -988,7 +988,7 @@ async fn host_rate_change_keeps_raw_resume_custody_without_a_media_seek(
         );
         track.observed_source = Some(chunk.meta);
         track.extent.duration = Some(
-            AudioSpec::new(2, rate)
+            AudioSpec::stereo(rate)
                 .duration_for(1_000)
                 .expect("native EOF"),
         );
@@ -1056,8 +1056,8 @@ async fn assert_source_end_resume_endpoint() {
 
     let old_rate = NonZeroU32::new(48_000).expect("old host rate");
     let rate = NonZeroU32::new(44_100).expect("new host rate");
-    let native_spec = AudioSpec::new(2, rate);
-    let old_spec = AudioSpec::new(2, old_rate);
+    let native_spec = AudioSpec::stereo(rate);
+    let old_spec = AudioSpec::stereo(old_rate);
     let pools = pools();
     let directory = TestTempDir::new();
     let path = directory.path().join("source-end-resume.wav");

@@ -168,7 +168,7 @@ impl KeylockReference {
             0,
             cursor,
         )?;
-        let channels = usize::from(self.entry.identity.spec.channels);
+        let channels = usize::from(self.entry.identity.spec.channels());
         let source_end = decoded
             .chunks
             .values()

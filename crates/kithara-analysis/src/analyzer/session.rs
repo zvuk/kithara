@@ -6,9 +6,9 @@ use std::{
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::time::Duration;
 use kithara_resampler::ResamplerBackend;
-#[cfg(feature = "analysis-beat")]
-use kithara_signal::AudioSpec;
 use kithara_signal::{AudioChunk, FrameCoverage};
+#[cfg(feature = "analysis-beat")]
+use kithara_signal::{AudioSpec, ChannelLayout};
 use num_traits::cast::ToPrimitive;
 use rangemap::RangeSet;
 use tracing::warn;
@@ -86,7 +86,9 @@ where
         let visible_origin = self.visible_origin.or(visible_origin);
         #[cfg(feature = "analysis-beat")]
         if let Some(origin) = visible_origin {
-            let Ok(frame) = AudioSpec::new(1, self.source_sample_rate).frame_at(origin) else {
+            let Ok(frame) = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate)
+                .frame_at(origin)
+            else {
                 return false;
             };
             if !self.beat.observe_origin(frame) {
@@ -217,7 +219,7 @@ where
             return Ok(Ingest::ForeignClock);
         }
         let channels =
-            NonZeroUsize::new(usize::from(chunk.spec().channels)).unwrap_or(NonZeroUsize::MIN);
+            NonZeroUsize::new(usize::from(chunk.spec().channels())).unwrap_or(NonZeroUsize::MIN);
         let range = chunk.meta.frame_range();
         self.ingest(
             &chunk.samples[..],
@@ -239,10 +241,11 @@ where
         if !self.take_origins(span.media_origin, span.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
-        let frames = (pcm.len() / span.channels).to_u64().unwrap_or(0);
+        let channels = usize::from(span.spec.channels());
+        let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
         self.ingest(
             pcm,
-            NonZeroUsize::new(span.channels).unwrap_or(NonZeroUsize::MIN),
+            NonZeroUsize::new(channels).unwrap_or(NonZeroUsize::MIN),
             span.start..span.start + frames,
             Opens::Extends,
             extent,

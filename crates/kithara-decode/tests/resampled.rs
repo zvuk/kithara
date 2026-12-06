@@ -43,10 +43,7 @@ const POISON: [[f32; FRAMES]; 2] = [
 ];
 
 fn test_spec(sample_rate: u32) -> AudioSpec {
-    AudioSpec::new(
-        CHANNELS,
-        NonZeroU32::new(sample_rate).expect("test sample rate is non-zero"),
-    )
+    AudioSpec::stereo(NonZeroU32::new(sample_rate).expect("test sample rate is non-zero"))
 }
 
 fn test_duration(sample_rate: u32, frames: u64) -> Duration {

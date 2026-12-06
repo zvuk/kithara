@@ -1,4 +1,5 @@
 use ::kithara::warp::{Pitch, WarpControls};
+use kithara::signal::ChannelLayout;
 
 use super::*;
 
@@ -22,7 +23,7 @@ pub(super) fn spec() -> AudioSpec {
     };
     AudioSpec {
         sample_rate,
-        channels: u16::try_from(CH).unwrap_or(2),
+        layout: ChannelLayout::unspecified(u16::try_from(CH).unwrap_or(2)),
     }
 }
 

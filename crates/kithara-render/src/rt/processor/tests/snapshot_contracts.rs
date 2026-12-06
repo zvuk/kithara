@@ -4,7 +4,7 @@ use super::*;
 
 #[kithara::test]
 fn snapshot_frontier_never_trails_position() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(1_000).expect("millisecond rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("millisecond rate"));
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 4);
     packets.push(PcmPacket::Chunk(Box::new(chunk(
         spec,
@@ -56,7 +56,7 @@ fn processor_fade_in_restarts_track_from_zero() {
     let (mut mixer, mut ends) = mixer();
     let segment = SegmentId::FIRST.next();
     let (pcm, _worker, _lane, seeks) = legacy_fixture::prepared_seek(
-        AudioSpec::new(2, legacy_fixture::RATE),
+        AudioSpec::stereo(legacy_fixture::RATE),
         segment,
         Duration::from_secs(12),
     );
@@ -101,7 +101,7 @@ fn processor_fade_in_restarts_track_from_zero() {
 }
 #[kithara::test]
 fn snapshot_carries_the_owner_origin_without_rewriting_raw_pcm_position() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(1_000).expect("millisecond source"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("millisecond source"));
     let mut packets = PacketRing::with_origin(
         spec,
         Duration::from_millis(952),

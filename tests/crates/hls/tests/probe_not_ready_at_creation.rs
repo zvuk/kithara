@@ -195,7 +195,7 @@ async fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: 
         released.expect("decoder probe held the blocking worker before the body was released");
         let audio = audio.expect("cold AES decoder");
         assert_eq!(audio.spec().sample_rate.get(), SAMPLE_RATE);
-        assert_eq!(audio.spec().channels, CHANNELS);
+        assert_eq!(audio.spec().channels(), CHANNELS);
     })
     .await;
     runtime.shutdown_background();

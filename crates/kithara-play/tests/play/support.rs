@@ -9,4 +9,4 @@ pub(crate) const SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
 };
 
 /// Decoded format of every mock track here: 44.1 kHz stereo.
-pub(crate) const AUDIO_SPEC: AudioSpec = AudioSpec::new(2, SAMPLE_RATE);
+pub(crate) const AUDIO_SPEC: AudioSpec = AudioSpec::stereo(SAMPLE_RATE);

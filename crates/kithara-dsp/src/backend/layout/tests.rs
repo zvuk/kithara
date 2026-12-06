@@ -1,7 +1,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use fearless_simd::{Level, dispatch};
-use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, PlanarBuffer};
 use kithara_test_utils::{bufpool::pools, kithara};
 
 use super::{Split, scalar, simd};
@@ -12,7 +12,7 @@ fn native_and_fallback_tiles_preserve_layout_bits_and_generic_split_guards() {
     for channels in 1u16..=12 {
         let count = NonZeroUsize::new(usize::from(channels)).unwrap();
         for frames in [0usize, 1, 3, 4, 5, 7, 8, 9, 17, 257] {
-            let spec = AudioSpec::new(channels, NonZeroU32::MIN);
+            let spec = AudioSpec::new(ChannelLayout::unspecified(channels), NonZeroU32::MIN);
             let mut source = PlanarBuffer::new(&pools(), spec, FrameCount::new(frames)).unwrap();
             for (index, value) in source.as_samples_mut().iter_mut().enumerate() {
                 *value = f32::from_bits(u32::try_from(index).unwrap().wrapping_mul(0x9e37_79b9));
@@ -90,7 +90,7 @@ fn native_and_fallback_tiles_preserve_layout_bits_and_generic_split_guards() {
 #[kithara::test]
 fn registered_layout_forms_execute_the_same_prepared_block() {
     let count = NonZeroUsize::new(3).unwrap();
-    let spec = AudioSpec::new(3, NonZeroU32::MIN);
+    let spec = AudioSpec::new(ChannelLayout::unspecified(3), NonZeroU32::MIN);
     let mut source = PlanarBuffer::new(&pools(), spec, FrameCount::new(5)).unwrap();
     for (index, value) in source.as_samples_mut().iter_mut().enumerate() {
         *value = f32::from(u16::try_from(index).unwrap());

@@ -473,7 +473,7 @@ mod tones_decode {
                 .unwrap_or_else(|e| panic!("{label}: {e}"))
             {
                 DecoderChunkOutcome::Chunk(chunk) => {
-                    channels = usize::from(chunk.spec().channels);
+                    channels = usize::from(chunk.spec().channels());
                     samples.extend_from_slice((*chunk).as_ref());
                 }
                 DecoderChunkOutcome::Pending(_) => panic!("unexpected Pending for `{label}`"),

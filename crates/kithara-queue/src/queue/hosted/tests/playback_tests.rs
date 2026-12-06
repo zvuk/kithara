@@ -329,7 +329,7 @@ async fn play_retries_the_current_track_after_its_prefetch_failed(
     assert_eq!(loaded.opened.src.as_ref(), source);
     assert_eq!(
         loaded.opened.pcm.spec(),
-        AudioSpec::new(2, mock::SAMPLE_RATE)
+        AudioSpec::stereo(mock::SAMPLE_RATE)
     );
     assert!(
         loaded

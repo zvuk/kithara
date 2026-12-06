@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::Duration;
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_stream::AudioCodec;
 use symphonia::core::{
     audio::{Channels, GenericAudioBufferRef},
@@ -193,7 +193,7 @@ impl SymphoniaCodec {
         })?;
         let decoded = self.decoder.last_decoded();
         let total_frames = decoded.frames();
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         while self.decoded_offset < total_frames {
             let available = u64::try_from(total_frames - self.decoded_offset)?;
             match timing.take(available, self.spec)? {
@@ -261,12 +261,13 @@ fn update_decoded_spec(
     let num_samples = decoded.samples_interleaved();
     let actual = decoded.spec();
     let actual_rate = actual.rate();
-    let actual_channels = u16::try_from(actual.channels().count()).unwrap_or(spec.channels);
+    let actual_channels =
+        u16::try_from(actual.channels().count()).unwrap_or_else(|_| spec.channels());
     if !*logged_first_frame {
         tracing::info!(
             target: "kithara_decode::symphonia::codec",
             declared_rate = spec.sample_rate.get(),
-            declared_channels = spec.channels,
+            declared_channels = spec.channels(),
             actual_rate,
             actual_channels,
             decoded_frames = decoded.frames(),
@@ -277,17 +278,17 @@ fn update_decoded_spec(
         *logged_first_frame = true;
     }
     if let Some(nz_actual_rate) = NonZeroU32::new(actual_rate)
-        && (spec.sample_rate != nz_actual_rate || spec.channels != actual_channels)
+        && (spec.sample_rate != nz_actual_rate || spec.channels() != actual_channels)
     {
         tracing::debug!(
             target: "kithara_decode::symphonia::codec",
             old_rate = spec.sample_rate.get(),
-            old_channels = spec.channels,
+            old_channels = spec.channels(),
             new_rate = actual_rate,
             new_channels = actual_channels,
             "SymphoniaCodec: live spec update from decoder output"
         );
-        *spec = AudioSpec::new(actual_channels, nz_actual_rate);
+        *spec = AudioSpec::new(ChannelLayout::unspecified(actual_channels), nz_actual_rate);
     }
 }
 
@@ -307,7 +308,7 @@ fn copy_decoded(
     decoded.copy_to_slice_interleaved(&mut out[..num_samples]);
     out.truncate(num_samples);
     let frames = u32::try_from(decoded.frames()).unwrap_or(u32::MAX);
-    out.truncate(usize::try_from(frames)? * usize::from(spec.channels));
+    out.truncate(usize::try_from(frames)? * usize::from(spec.channels()));
     Ok(crate::codec::DecodedPacket::new(frames, metadata))
 }
 
@@ -423,7 +424,7 @@ impl FrameCodec for SymphoniaCodec {
                     .map_or(0, |codec| u64::from(access_unit_frames(codec)))
             });
         let samples = usize::try_from(frames)?
-            .checked_mul(usize::from(self.spec.channels))
+            .checked_mul(usize::from(self.spec.channels()))
             .ok_or(DecodeError::InvalidData {
                 detail: "codec output sample count overflow",
             })?;

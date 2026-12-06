@@ -76,7 +76,7 @@ async fn the_production_client_plays_the_stopped_broadcast(origin_tone: Vec<f32>
     .expect("open the stopped broadcast as HLS");
     audio.preload().expect("preload the VOD tail");
 
-    let channels = usize::from(audio.spec().channels);
+    let channels = usize::from(audio.spec().channels());
     let left = read_left_channel(&mut audio, (PRIMING_SKIP_FRAMES + READ_FRAMES) * channels);
 
     assert!(
@@ -96,7 +96,7 @@ fn read_left_channel(
     audio: &mut LaneAudio<Stream<Hls<TestPools>>, TestPools>,
     samples: usize,
 ) -> Vec<f32> {
-    let channels = usize::from(audio.spec().channels);
+    let channels = usize::from(audio.spec().channels());
     let mut buf = vec![0.0f32; READ_BUF_SAMPLES];
     let mut left = Vec::new();
     while left.len() * channels < samples {

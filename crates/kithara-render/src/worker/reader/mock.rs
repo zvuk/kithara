@@ -222,7 +222,7 @@ pub fn chunk(
     source_frame: u64,
     samples: &[f32],
 ) -> AudioChunk {
-    let frames = u64::try_from(samples.len() / usize::from(spec.channels)).expect("frames");
+    let frames = u64::try_from(samples.len() / usize::from(spec.channels())).expect("frames");
     AudioChunk::new(
         AudioChunkInfo {
             spec,

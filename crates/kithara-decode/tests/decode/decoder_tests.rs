@@ -47,7 +47,7 @@ fn decode_with_probe(
     let spec = decoder.spec();
 
     assert!(spec.sample_rate.get() > 0);
-    assert!(spec.channels > 0);
+    assert!(spec.channels() > 0);
 
     let outcome = decoder.next_chunk().unwrap();
     assert!(matches!(outcome, DecoderChunkOutcome::Chunk(_)));
@@ -103,7 +103,7 @@ fn from_media_info(
     let spec = decoder.spec();
 
     assert!(spec.sample_rate.get() > 0);
-    assert!(spec.channels > 0);
+    assert!(spec.channels() > 0);
 
     let outcome = decoder.next_chunk().unwrap();
     assert!(matches!(outcome, DecoderChunkOutcome::Chunk(_)));
@@ -114,7 +114,7 @@ fn assert_spec(spec: AudioSpec, ext: &str) {
     match ext {
         "wav" => {
             assert_eq!(spec.sample_rate.get(), 44100);
-            assert_eq!(spec.channels, 2);
+            assert_eq!(spec.channels(), 2);
         }
         "mp3" => {
             assert!(
@@ -122,7 +122,7 @@ fn assert_spec(spec: AudioSpec, ext: &str) {
                 "Unexpected MP3 sample rate: {}",
                 spec.sample_rate
             );
-            assert!(spec.channels == 1 || spec.channels == 2);
+            assert!(spec.channels() == 1 || spec.channels() == 2);
         }
         other => panic!("unhandled format: {other}"),
     }
@@ -184,7 +184,7 @@ fn chunk_has_valid_samples(tone_wav: &'static [u8]) {
     }
 
     assert_eq!(
-        chunk.samples.len() % spec.channels as usize,
+        chunk.samples.len() % spec.channels() as usize,
         0,
         "Sample count should be multiple of channels"
     );
@@ -204,7 +204,7 @@ fn multiple_chunks_consistent(tone_mp3: &'static [u8]) {
     while let Ok(DecoderChunkOutcome::Chunk(chunk)) = decoder.next_chunk() {
         chunk_count += 1;
 
-        assert_eq!(chunk.samples.len() % spec.channels as usize, 0);
+        assert_eq!(chunk.samples.len() % spec.channels() as usize, 0);
 
         if chunk_count > 3
             && let Some(prev) = prev_len

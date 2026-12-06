@@ -23,7 +23,7 @@ use crate::{
 };
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(48_000).expect("test sample rate"))
+    AudioSpec::stereo(NonZeroU32::new(48_000).expect("test sample rate"))
 }
 
 fn resource(receiver: PcmReceiver) -> PlayerResource {

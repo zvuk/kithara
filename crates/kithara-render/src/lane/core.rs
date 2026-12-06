@@ -402,7 +402,7 @@ impl Lane {
     pub(crate) fn stamp(&mut self, chunk: &mut AudioChunk) {
         chunk.meta.segment = self.state.cursor.segment;
         chunk.meta.lane_frame = self.state.cursor.frame;
-        let channels = usize::from(chunk.spec().channels.max(1));
+        let channels = usize::from(chunk.spec().channels().max(1));
         if let Some(jump) = &self.state.jump {
             let whole = chunk.samples.len() / channels * channels;
             let mut gains = [0.0; crate::consts::FADE_CHUNK];
@@ -553,6 +553,7 @@ mod tests {
     use kithara_audio::{AudioReadError, SeekOutcome, TrackStep, WaitingReason};
     use kithara_command::{Batch, ChannelConfig, Sender, When, channel};
     use kithara_dsp::param::SmootherConfig;
+    use kithara_signal::ChannelLayout;
     use kithara_test_utils::kithara;
     use kithara_warp::{Warp, WarpConfig};
 
@@ -606,7 +607,7 @@ mod tests {
         #[case] seconds: f32,
         #[case] expected: usize,
     ) {
-        let spec = AudioSpec::new(1, NonZeroU32::new(44_100).expect("rate"));
+        let spec = AudioSpec::mono(NonZeroU32::new(44_100).expect("rate"));
         let config = crate::rt::DeckMixerConfig::builder()
             .declick(SmootherConfig {
                 smooth_seconds: seconds,
@@ -711,7 +712,7 @@ mod tests {
     #[case::during_fade_down(false)]
     #[case::during_fade_up(true)]
     fn a_jump_during_another_jump_keeps_gain_continuous(#[case] during_up: bool) {
-        let spec = AudioSpec::new(1, NonZeroU32::new(44_100).expect("rate"));
+        let spec = AudioSpec::mono(NonZeroU32::new(44_100).expect("rate"));
         let pools = crate::test_pools::pools();
         let (mut sender, inbox) = channel(ChannelConfig::builder().build());
         let mut lane = Lane::new(
@@ -769,7 +770,7 @@ mod tests {
     fn a_current_segment_command_only_preserves_the_cursor_when_it_cancels_a_repeat(
         #[case] pending_repeat: bool,
     ) {
-        let spec = AudioSpec::new(1, NonZeroU32::new(44_100).expect("rate"));
+        let spec = AudioSpec::mono(NonZeroU32::new(44_100).expect("rate"));
         let (mut sender, inbox) = channel(ChannelConfig::builder().build());
         let mut lane = Lane::new(
             inbox,
@@ -839,8 +840,11 @@ mod tests {
             ),
             (257, &[(0, 0), (1, 0), (2, 0), (0, 256), (1, 256)][..]),
         ] {
-            let spec = AudioSpec::new(channels, NonZeroU32::new(48_000).expect("rate"));
-            let channels = usize::from(spec.channels);
+            let spec = AudioSpec::new(
+                ChannelLayout::unspecified(channels),
+                NonZeroU32::new(48_000).expect("rate"),
+            );
+            let channels = usize::from(spec.channels());
             for frames in [0, 1, 513, (1 << 24) + 9] {
                 for up in [false, true] {
                     for &(length, trailing) in shapes {
