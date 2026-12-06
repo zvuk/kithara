@@ -121,16 +121,8 @@ fn fixture(timed: bool) -> Fixture {
             }
         }
     }
-    finish(
-        &result,
-        !timed,
-        if timed {
-            Some(analysis::analyze(Role::Control, &result.samples))
-        } else {
-            None
-        },
-        Verdict::Control,
-    );
+    let report = timed.then(|| analysis::analyze(Role::Control, &result.samples));
+    finish(&result, !timed, report.as_ref(), Verdict::Control);
     result
 }
 
@@ -157,7 +149,7 @@ fn invocation(f: &Fixture, name: &str, candidate: bool, capture: bool) {
     );
 }
 
-fn finish(f: &Fixture, untimed: bool, analysis: Option<analysis::Analysis>, verdict: Verdict) {
+fn finish(f: &Fixture, untimed: bool, analysis: Option<&analysis::Analysis>, verdict: Verdict) {
     write(&f.run.join("declaration.json"), &f.declaration);
     write(&f.run.join("sequence.json"), &json!(analysis::orders()));
     let digest = sha256(&fs::read(f.run.join("declaration.json")).unwrap());
@@ -241,12 +233,8 @@ fn native_replay_retains_failed_attempt_instead_of_selecting_119_good_samples() 
         .filter(|s| s.block != 0 || s.position != 0)
         .cloned()
         .collect();
-    finish(
-        &f,
-        false,
-        Some(analysis::analyze(Role::Control, &partial)),
-        Verdict::Incomplete,
-    );
+    let report = analysis::analyze(Role::Control, &partial);
+    finish(&f, false, Some(&report), Verdict::Incomplete);
     let output = f.temp.path().join("failed");
     let digest = receipt::pack(&f.run, &output).unwrap();
     let report = replay::inspect(&output, &digest).unwrap();
