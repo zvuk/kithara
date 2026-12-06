@@ -477,6 +477,17 @@ where
             .and_then(|track| track.duration.map(|duration| duration.as_secs_f64()))
     }
 
+    /// Returns duration only when the published track matches `id`.
+    #[must_use]
+    pub fn track_duration_seconds(&self, id: TrackId) -> Option<f64> {
+        let snapshot = self.view.read();
+        snapshot
+            .track
+            .as_ref()
+            .filter(|track| track.item == id)
+            .and_then(|track| track.duration.map(|duration| duration.as_secs_f64()))
+    }
+
     #[must_use]
     pub fn status(&self) -> PlayerStatus {
         let snapshot = self.view.read();
@@ -517,7 +528,12 @@ where
     pub fn playback_view(&self) -> PlaybackView {
         let snapshot = self.view.read();
         let Some(track) = &snapshot.track else {
-            return PlaybackView::default();
+            return PlaybackView {
+                position: snapshot
+                    .held_position
+                    .map(|position| position.as_secs_f64()),
+                ..PlaybackView::default()
+            };
         };
         PlaybackView {
             buffered: snapshot
@@ -653,5 +669,47 @@ mod tests {
         );
         assert!((track.speed - 1.25).abs() < f32::EPSILON);
         assert_eq!(snapshot.sample_rate, 48_000);
+    }
+
+    #[kithara::test]
+    fn playback_view_exposes_held_position_when_no_track_is_published() {
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
+        let mut snapshot = (*queue.view.read()).clone();
+        snapshot.track = None;
+        snapshot.held_position = Some(Duration::from_secs_f64(17.5));
+        queue.view.publish(snapshot);
+
+        assert_eq!(queue.control().playback_view().position, Some(17.5));
+    }
+
+    #[kithara::test]
+    fn track_duration_seconds_ignores_different_active_track() {
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
+        let active_id = TrackId::allocate();
+        let other_id = TrackId::allocate();
+        let player: PlayerImpl = PlayerFactory
+            .track(PlayerConfig {
+                item: active_id,
+                slot: Some(Slot::new(0)),
+                settings: TrackSettings::default(),
+            })
+            .expect("valid track settings");
+        let mut snapshot = (*queue.view.read()).clone();
+        let mut track = player.snapshot();
+        track.duration = Some(Duration::from_secs(180));
+        snapshot.track = Some(track);
+        queue.view.publish(snapshot);
+
+        assert_eq!(
+            queue.control().track_duration_seconds(active_id),
+            Some(180.0)
+        );
+        assert_eq!(queue.control().track_duration_seconds(other_id), None);
     }
 }

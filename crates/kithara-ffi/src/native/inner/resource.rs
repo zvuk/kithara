@@ -4,24 +4,28 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use kithara::{
     abr::AbrMode,
-    download::Downloader,
+    download::{Downloader, DownloaderConfig},
     drm::{KeyProcessor, KeyRequest, KeyRequestFactory},
     events::EventBus,
     hls::{KeyOptions, KeyProcessorRegistry},
-    net::Headers,
-    platform::sync::{Arc, Mutex},
+    net::{Headers, HttpClient},
+    platform::{
+        CancelScope, CancelToken,
+        sync::{Arc, Mutex},
+        tokio::task::spawn_on,
+    },
     play::{
-        ResourceSrc,
+        Resource, ResourceSrc,
         policy::{DomainKeyPolicy, DomainKeyRule},
     },
 };
 
 use crate::{
     asset::FfiAssetStore,
-    item::AudioPlayerItem,
+    item::{ActiveProbe, AudioPlayerItem},
     native::salt,
-    observer::{AUTH_TOKEN_HEADER, FfiKeyProcessor, SALT_HEADER},
-    pools::{FfiResourceConfig, FfiTrackSource},
+    observer::{AUTH_TOKEN_HEADER, FfiKeyProcessor, ItemLoadCallback, SALT_HEADER},
+    pools::{FfiResourceConfig, FfiTrackSource, Pools},
     types::{FfiAbrMode, FfiError, FfiKeyOptions, FfiKeyRule},
 };
 
@@ -91,29 +95,68 @@ impl ResourceFactory {
         }
     }
 
-    /// Builds a resource configuration with the admission's scoped event bus.
-    pub(super) fn source(
+    fn build_resource_config(
         &self,
         item: &AudioPlayerItem,
-        events: &EventBus,
-    ) -> Result<FfiTrackSource, FfiError> {
-        let abr_mode = item.abr_mode().map(|mode| match mode {
-            FfiAbrMode::Auto => AbrMode::Auto(None),
-            FfiAbrMode::Manual { variant_index } => AbrMode::manual(variant_index as usize),
-        });
+        events: Option<EventBus>,
+        cancel: Option<CancelToken>,
+    ) -> Result<FfiResourceConfig, FfiError> {
         let src = ResourceSrc::parse(item.url()).map_err(|e| FfiError::InvalidArgument {
             reason: e.to_string(),
         })?;
-        let config = FfiResourceConfig::for_src(src)
+        Ok(FfiResourceConfig::for_src(src)
             .maybe_beat_grid(item.beat_grid().ok().flatten().cloned())
             .maybe_headers(self.merged_headers(item))
-            .events(events.clone())
+            .maybe_events(events)
             .downloader(self.downloader.clone())
             .store(self.store.handle().clone())
             .keys(self.key_options.lock().clone())
-            .initial_abr_mode(abr_mode.unwrap_or_default())
-            .build();
-        Ok(FfiTrackSource::Config(Box::new(config)))
+            .initial_abr_mode(abr_mode_from_item(item).unwrap_or_default())
+            .maybe_cancel(cancel)
+            .build())
+    }
+
+    pub(crate) fn load_item(
+        &self,
+        item: Arc<AudioPlayerItem>,
+        callback: Arc<dyn ItemLoadCallback>,
+        player_cancel: &CancelToken,
+        queue_loading: bool,
+    ) {
+        let mut view = item.state.lock();
+        if view.is_settled() {
+            let result = view.load_result();
+            drop(view);
+            callback.on_complete(result);
+            return;
+        }
+        view.push_waiter(callback);
+        if queue_loading || view.is_queue_loading() {
+            drop(view);
+            return;
+        }
+        if view
+            .active_probe()
+            .is_some_and(|existing| !existing.detached)
+        {
+            drop(view);
+            return;
+        }
+        let scope = CancelScope::new(Some(player_cancel.clone()));
+        let probe_id = view.alloc_probe_id();
+        let replaced = view.set_active_probe(ActiveProbe {
+            id: probe_id,
+            cancel: scope.token(),
+            detached: false,
+        });
+        drop(view);
+        if let Some(previous) = replaced {
+            previous.cancel.cancel();
+        }
+        let prepared = self
+            .build_resource_config(&item, None, Some(scope.token()))
+            .map(|config| (config, self.store.pools().clone()));
+        spawn_probe(item, probe_id, scope, prepared);
     }
 
     /// Merge player-wide auth and salt headers into the item's own headers.
@@ -139,6 +182,86 @@ impl ResourceFactory {
             Some(merged)
         }
     }
+
+    /// Builds a resource configuration with the admission's scoped event bus.
+    pub(super) fn source(
+        &self,
+        item: &AudioPlayerItem,
+        events: &EventBus,
+    ) -> Result<FfiTrackSource, FfiError> {
+        let config = self.build_resource_config(item, Some(events.clone()), None)?;
+        Ok(FfiTrackSource::Config(Box::new(config)))
+    }
+}
+
+pub(crate) fn probe_detached_item(item: Arc<AudioPlayerItem>, probe_id: u64, scope: CancelScope) {
+    let prepared = build_detached_probe_config(&item, &scope.token());
+    spawn_probe(item, probe_id, scope, prepared);
+}
+
+fn abr_mode_from_item(item: &AudioPlayerItem) -> Option<AbrMode> {
+    item.abr_mode().map(|mode| match mode {
+        FfiAbrMode::Auto => AbrMode::Auto(None),
+        FfiAbrMode::Manual { variant_index } => AbrMode::manual(variant_index as usize),
+    })
+}
+
+fn build_detached_probe_config(
+    item: &AudioPlayerItem,
+    cancel: &CancelToken,
+) -> Result<(FfiResourceConfig, Pools), FfiError> {
+    let src = ResourceSrc::parse(item.url()).map_err(|e| FfiError::InvalidArgument {
+        reason: e.to_string(),
+    })?;
+    let pools = crate::pools::build().map_err(|error| FfiError::Internal {
+        description: error.to_string(),
+    })?;
+    let store = FfiAssetStore::memory_store(pools.clone(), cancel.child());
+    let headers = item.headers().and_then(|map| {
+        if map.is_empty() {
+            None
+        } else {
+            Some(Headers::from(map))
+        }
+    });
+    let downloader = match &src {
+        ResourceSrc::Url(_) => Some(Downloader::new(
+            DownloaderConfig::for_client(HttpClient::new(
+                super::core::default_net_options(),
+                pools.clone(),
+                cancel.child(),
+            ))
+            .runtime(crate::FFI_RUNTIME.clone())
+            .build(),
+        )),
+        ResourceSrc::Path(_) => None,
+    };
+    let config = FfiResourceConfig::for_src(src)
+        .maybe_headers(headers)
+        .maybe_downloader(downloader)
+        .store(store)
+        .initial_abr_mode(abr_mode_from_item(item).unwrap_or_default())
+        .cancel(cancel.clone())
+        .build();
+    Ok((config, pools))
+}
+
+fn spawn_probe(
+    item: Arc<AudioPlayerItem>,
+    probe_id: u64,
+    scope: CancelScope,
+    prepared: Result<(FfiResourceConfig, Pools), FfiError>,
+) {
+    spawn_on(&crate::FFI_RUNTIME, async move {
+        let result = match prepared {
+            Ok((config, pools)) => Resource::probe_metadata(config, pools)
+                .await
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        scope.cancel();
+        item.finish_probe(probe_id, result);
+    });
 }
 
 fn build_processor_closure(processor: Arc<dyn FfiKeyProcessor>, salt: String) -> KeyProcessor {

@@ -599,3 +599,468 @@ fn output_meter_isolated_between_public_players_on_one_host() {
     drop(meters);
     drop(right);
 }
+
+mod item_load_and_early_seek_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::{
+        Router,
+        extract::State,
+        http::{HeaderMap, StatusCode, header},
+        response::{IntoResponse, Response},
+        routing::get,
+    };
+    use bytes::Bytes;
+    use kithara_platform::{
+        CancelScope,
+        sync::{Arc, Mutex, mpsc},
+        time::{Duration, Instant, timeout},
+        tokio::sync::oneshot,
+    };
+    use kithara_test_fixtures::assets;
+    use kithara_test_utils::{TestHttpServer, kithara};
+
+    use crate::{
+        config::FfiPlayerConfig,
+        item::AudioPlayerItem,
+        observer::{ItemLoadCallback, PlayerObserver, SeekCallback},
+        player::AudioPlayer,
+        types::{FfiItemConfig, FfiItemLoadResult, FfiItemStatus, FfiPlayerEvent, FfiTrackStatus},
+    };
+
+    #[derive(Default)]
+    struct LoadResultCell {
+        done: Mutex<Option<FfiItemLoadResult>>,
+    }
+
+    struct SignalLoadCallback {
+        cell: Arc<LoadResultCell>,
+        tx: mpsc::Sender<FfiItemLoadResult>,
+    }
+
+    impl ItemLoadCallback for SignalLoadCallback {
+        fn on_complete(&self, result: FfiItemLoadResult) {
+            *self.cell.done.lock() = Some(result);
+            let _ = self.tx.send(result);
+        }
+    }
+
+    fn load_pair() -> (Arc<SignalLoadCallback>, mpsc::Receiver<FfiItemLoadResult>) {
+        let (tx, rx) = mpsc::channel();
+        let cb = Arc::new(SignalLoadCallback {
+            cell: Arc::new(LoadResultCell::default()),
+            tx,
+        });
+        (cb, rx)
+    }
+
+    fn recv_within<T>(
+        rx: &mpsc::Receiver<T>,
+        timeout: Duration,
+    ) -> Result<T, mpsc::RecvTimeoutError> {
+        rx.recv_timeout(Instant::now() + timeout)
+    }
+
+    struct CaptureSeekCallback {
+        tx: mpsc::Sender<bool>,
+    }
+
+    impl SeekCallback for CaptureSeekCallback {
+        fn on_complete(&self, finished: bool) {
+            let _ = self.tx.send(finished);
+        }
+    }
+
+    struct CollectPlayerEvents {
+        events: Mutex<Vec<FfiPlayerEvent>>,
+        loaded_tx: Option<mpsc::Sender<()>>,
+    }
+
+    impl PlayerObserver for CollectPlayerEvents {
+        fn on_event(&self, event: FfiPlayerEvent) {
+            let is_loaded = matches!(
+                event,
+                FfiPlayerEvent::TrackStatusChanged {
+                    status: FfiTrackStatus::Loaded,
+                    ..
+                }
+            );
+            self.events.lock().push(event);
+            if is_loaded && let Some(tx) = &self.loaded_tx {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    struct MasterGate {
+        seen: mpsc::Sender<()>,
+        release: oneshot::Receiver<()>,
+    }
+
+    #[derive(Clone)]
+    struct FixtureState {
+        encrypted: bool,
+        expected_token: Option<String>,
+        gate: Arc<Mutex<Option<MasterGate>>>,
+        key_requests: Arc<AtomicUsize>,
+        master_requests: Arc<AtomicUsize>,
+        media_requests: Arc<AtomicUsize>,
+        segment_requests: Arc<AtomicUsize>,
+        unauthorized_requests: Arc<AtomicUsize>,
+        wav_bytes: Bytes,
+        wav_requests: Arc<AtomicUsize>,
+    }
+
+    impl FixtureState {
+        fn authorize(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+            let authorized = self.expected_token.as_ref().is_none_or(|token| {
+                headers
+                    .get("x-auth-token")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|got| got == token)
+            });
+            if authorized {
+                Ok(())
+            } else {
+                self.unauthorized_requests.fetch_add(1, Ordering::SeqCst);
+                Err(StatusCode::UNAUTHORIZED)
+            }
+        }
+    }
+
+    fn bytes_response(content_type: &'static str, body: impl Into<Bytes>) -> Response {
+        ([(header::CONTENT_TYPE, content_type)], body.into()).into_response()
+    }
+
+    async fn handle_master(State(state): State<FixtureState>, headers: HeaderMap) -> Response {
+        if let Err(status) = state.authorize(&headers) {
+            return status.into_response();
+        }
+        let gate = state.gate.lock().take();
+        if let Some(gate) = gate {
+            let _ = gate.seen.send(());
+            let _ = timeout(Duration::from_secs(5), gate.release).await;
+        }
+        state.master_requests.fetch_add(1, Ordering::SeqCst);
+        bytes_response(
+            "application/vnd.apple.mpegurl",
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n",
+        )
+    }
+
+    async fn handle_media(State(state): State<FixtureState>, headers: HeaderMap) -> Response {
+        if let Err(status) = state.authorize(&headers) {
+            return status.into_response();
+        }
+        state.media_requests.fetch_add(1, Ordering::SeqCst);
+        let body = if state.encrypted {
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\"\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+        } else {
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+        };
+        bytes_response("application/vnd.apple.mpegurl", body)
+    }
+
+    async fn handle_key(State(state): State<FixtureState>, headers: HeaderMap) -> Response {
+        if let Err(status) = state.authorize(&headers) {
+            return status.into_response();
+        }
+        state.key_requests.fetch_add(1, Ordering::SeqCst);
+        bytes_response("application/octet-stream", vec![0x22_u8; 16])
+    }
+
+    async fn handle_segment(State(state): State<FixtureState>, headers: HeaderMap) -> Response {
+        if let Err(status) = state.authorize(&headers) {
+            return status.into_response();
+        }
+        state.segment_requests.fetch_add(1, Ordering::SeqCst);
+        bytes_response("video/mp2t", vec![0_u8; 188])
+    }
+
+    async fn handle_wav(State(state): State<FixtureState>, headers: HeaderMap) -> Response {
+        if let Err(status) = state.authorize(&headers) {
+            return status.into_response();
+        }
+        state.wav_requests.fetch_add(1, Ordering::SeqCst);
+        bytes_response("audio/wav", state.wav_bytes.clone())
+    }
+
+    struct HlsHttpFixture {
+        server: TestHttpServer,
+        master_requests: Arc<AtomicUsize>,
+        media_requests: Arc<AtomicUsize>,
+        key_requests: Arc<AtomicUsize>,
+        segment_requests: Arc<AtomicUsize>,
+        wav_requests: Arc<AtomicUsize>,
+        unauthorized_requests: Arc<AtomicUsize>,
+    }
+
+    impl HlsHttpFixture {
+        fn start(
+            encrypted: bool,
+            required_token: Option<&str>,
+            gate_master: Option<(mpsc::Sender<()>, oneshot::Receiver<()>)>,
+        ) -> Self {
+            let master_requests = Arc::new(AtomicUsize::new(0));
+            let media_requests = Arc::new(AtomicUsize::new(0));
+            let key_requests = Arc::new(AtomicUsize::new(0));
+            let segment_requests = Arc::new(AtomicUsize::new(0));
+            let wav_requests = Arc::new(AtomicUsize::new(0));
+            let unauthorized_requests = Arc::new(AtomicUsize::new(0));
+            let wav_bytes = Bytes::from(assets::sine_wav_a440_100_frames().bytes().to_vec());
+
+            let state = FixtureState {
+                encrypted,
+                expected_token: required_token.map(str::to_owned),
+                gate: Arc::new(Mutex::new(
+                    gate_master.map(|(seen, release)| MasterGate { seen, release }),
+                )),
+                key_requests: Arc::clone(&key_requests),
+                master_requests: Arc::clone(&master_requests),
+                media_requests: Arc::clone(&media_requests),
+                segment_requests: Arc::clone(&segment_requests),
+                unauthorized_requests: Arc::clone(&unauthorized_requests),
+                wav_bytes,
+                wav_requests: Arc::clone(&wav_requests),
+            };
+
+            let app = Router::new()
+                .route("/master.m3u8", get(handle_master))
+                .route("/media.m3u8", get(handle_media))
+                .route("/key.bin", get(handle_key))
+                .route("/seg0.ts", get(handle_segment))
+                .route("/seg1.ts", get(handle_segment))
+                .route("/track.wav", get(handle_wav))
+                .with_state(state);
+            let server = crate::FFI_RUNTIME.block_on(TestHttpServer::new(app));
+
+            Self {
+                server,
+                master_requests,
+                media_requests,
+                key_requests,
+                segment_requests,
+                wav_requests,
+                unauthorized_requests,
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            self.server.url(path).to_string()
+        }
+    }
+
+    #[kithara::test]
+    #[case::cleartext(false)]
+    #[case::aes128(true)]
+    fn detached_hls_item_load_resolves_duration_and_protection(#[case] encrypted: bool) {
+        let server = HlsHttpFixture::start(encrypted, None, None);
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
+        let (cb, rx) = load_pair();
+
+        item.load(cb);
+
+        let result =
+            recv_within(&rx, Duration::from_secs(5)).expect("detached HLS item.load() completes");
+        assert!(result.is_playable);
+        assert_eq!(result.has_protected_content, encrypted);
+        assert!((item.duration_sec() - 3.5).abs() < 0.01);
+        assert_eq!(server.key_requests.load(Ordering::SeqCst), 0);
+        assert_eq!(server.segment_requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[kithara::test]
+    fn detached_wav_item_load_populates_duration_before_insert() {
+        let path = assets::sine_wav_a440_100_frames()
+            .path()
+            .expect("local WAV fixture");
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(
+            path.to_str().expect("UTF-8 fixture path"),
+        ));
+        let (cb, rx) = load_pair();
+
+        item.load(cb);
+
+        let result =
+            recv_within(&rx, Duration::from_secs(5)).expect("detached WAV item.load() completes");
+        assert!(result.is_playable);
+        assert!(!result.has_protected_content);
+        assert!(item.duration_sec() > 0.0);
+    }
+
+    #[kithara::test]
+    fn player_load_item_uses_auth_header_and_shares_playlist_cache_with_insert() {
+        crate::mock::offline();
+        let server = HlsHttpFixture::start(true, Some("secret-token"), None);
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        player.setup_network("secret-token".to_owned());
+
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
+        let (cb, rx) = load_pair();
+        player.load_item(Arc::clone(&item), cb);
+
+        let result = recv_within(&rx, Duration::from_secs(5))
+            .expect("authenticated player.load_item() resolves");
+        assert!(result.is_playable);
+        assert!(result.has_protected_content);
+        assert!((item.duration_sec() - 3.5).abs() < 0.01);
+        assert_eq!(server.master_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(server.media_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(server.key_requests.load(Ordering::SeqCst), 0);
+
+        player
+            .insert(Arc::clone(&item), None)
+            .expect("insert item after player.load_item()");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let scope = CancelScope::new(None);
+        let mut cursor = 0;
+        while server.key_requests.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            crate::mock::render(cursor..cursor + 512, &scope.token()).expect("offline pull");
+            cursor += 512;
+            kithara_platform::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            server.key_requests.load(Ordering::SeqCst),
+            1,
+            "insert must open the probed source and reach key acquisition"
+        );
+        assert_eq!(
+            server.master_requests.load(Ordering::SeqCst),
+            1,
+            "insert must reuse master playlist cached by player.load_item()"
+        );
+        assert_eq!(
+            server.media_requests.load(Ordering::SeqCst),
+            1,
+            "insert must reuse media playlist cached by player.load_item()"
+        );
+    }
+
+    #[kithara::test]
+    fn player_load_item_on_appended_non_active_item_resolves_without_hanging() {
+        crate::mock::offline();
+        let path = assets::sine_wav_a440_100_frames()
+            .path()
+            .expect("local WAV fixture");
+        let server = HlsHttpFixture::start(false, None, None);
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+
+        let first = AudioPlayerItem::new(FfiItemConfig::for_test(
+            path.to_str().expect("UTF-8 fixture path"),
+        ));
+        let second = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
+        player.insert(first, None).expect("insert first item");
+        player
+            .append(Arc::clone(&second))
+            .expect("append second item");
+
+        let (cb, rx) = load_pair();
+        player.load_item(Arc::clone(&second), cb);
+
+        let result = recv_within(&rx, Duration::from_secs(5))
+            .expect("queued non-active item resolves player.load_item()");
+        assert!(result.is_playable);
+        assert!((second.duration_sec() - 3.5).abs() < 0.01);
+    }
+
+    #[kithara::test]
+    fn failed_unauthenticated_item_load_does_not_poison_subsequent_player_insert() {
+        crate::mock::offline();
+        let server = HlsHttpFixture::start(false, Some("secret-token"), None);
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/track.wav")));
+
+        let (cb, rx) = load_pair();
+        item.load(cb);
+        let first =
+            recv_within(&rx, Duration::from_secs(5)).expect("unauthenticated probe settles");
+        assert!(!first.is_playable);
+        assert_ne!(item.state().status, FfiItemStatus::Failed);
+
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        let (loaded_tx, loaded_rx) = mpsc::channel();
+        player.set_observer(Arc::new(CollectPlayerEvents {
+            events: Mutex::new(Vec::new()),
+            loaded_tx: Some(loaded_tx),
+        }));
+        player.setup_network("secret-token".to_owned());
+        player
+            .insert(Arc::clone(&item), None)
+            .expect("insert item after unauthenticated probe");
+        super::wait_for_player_signal(&loaded_rx);
+
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+        assert!(item.duration_sec() > 0.0);
+        assert!(server.unauthorized_requests.load(Ordering::SeqCst) >= 1);
+        assert!(server.wav_requests.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[kithara::test]
+    #[case::remove_all(false)]
+    #[case::drop_player(true)]
+    fn inserted_item_load_unblocks_on_remove_or_player_drop(#[case] drop_player: bool) {
+        crate::mock::offline();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)));
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        player
+            .insert(Arc::clone(&item), None)
+            .expect("insert gated");
+
+        recv_within(&seen_rx, Duration::from_secs(5))
+            .expect("initial queue load opens /master.m3u8");
+
+        let (cb, rx) = load_pair();
+        item.load(cb);
+        assert!(
+            recv_within(&rx, Duration::from_millis(40)).is_err(),
+            "inserted initial item waits for queue load rather than resolving prematurely"
+        );
+
+        if drop_player {
+            drop(player);
+        } else {
+            player.remove_all_items();
+        }
+        let result = recv_within(&rx, Duration::from_secs(3))
+            .expect("waiting item.load() unblocks when removed or dropped");
+        assert!(!result.is_playable);
+        let _ = release_tx.send(());
+    }
+
+    #[kithara::test]
+    fn early_seek_while_loading_preserves_target_position_until_loaded() {
+        crate::mock::offline();
+        let path = assets::sine_wav_a440_100_frames()
+            .path()
+            .expect("local WAV fixture");
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create FFI player");
+        let (loaded_tx, loaded_rx) = mpsc::channel();
+        player.set_observer(Arc::new(CollectPlayerEvents {
+            events: Mutex::new(Vec::new()),
+            loaded_tx: Some(loaded_tx),
+        }));
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(
+            path.to_str().expect("UTF-8 fixture path"),
+        ));
+        player.insert(item, None).expect("insert local WAV");
+
+        let (seek_tx, seek_rx) = mpsc::channel();
+        let target_seconds = 0.001;
+        player.seek(
+            target_seconds,
+            None,
+            Arc::new(CaptureSeekCallback { tx: seek_tx }),
+        );
+        assert!(
+            (player.current_time() - target_seconds).abs() < 1e-6,
+            "current_time must preserve held early seek position"
+        );
+
+        super::wait_for_player_signal(&loaded_rx);
+        let finished = recv_within(&seek_rx, Duration::from_secs(3)).expect("early seek completes");
+        assert!(finished);
+        assert!((player.current_time() - target_seconds).abs() < 1.0 / 44_100.0);
+    }
+}

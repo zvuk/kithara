@@ -3,7 +3,7 @@ use kithara::platform::sync::Arc;
 use crate::{
     Inner,
     item::AudioPlayerItem,
-    observer::{FfiKeyProcessor, PlayerObserver, SeekCallback},
+    observer::{FfiKeyProcessor, ItemLoadCallback, PlayerObserver, SeekCallback},
     types::{
         FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeSettings, FfiError, FfiKeyRule,
         FfiPlaybackOrder, FfiPlayerSnapshot, FfiRepeatMode,
@@ -130,6 +130,11 @@ impl AudioPlayer {
 
     pub fn items(&self) -> Vec<Arc<AudioPlayerItem>> {
         self.inner.items()
+    }
+
+    /// Resolve item metadata using this player's resource configuration.
+    pub fn load_item(&self, item: Arc<AudioPlayerItem>, callback: Arc<dyn ItemLoadCallback>) {
+        self.inner.load_item(item, callback);
     }
 
     pub fn pause(&self) {

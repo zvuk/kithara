@@ -29,6 +29,9 @@ impl Drop for Mutation<'_> {
                 .map(|(_, item)| item)
                 .collect()
         };
+        for item in &retired {
+            item.detach_from_queue();
+        }
         drop(retired);
     }
 }
@@ -46,6 +49,11 @@ impl NativeInner {
         })
     }
 
+    pub(crate) fn current_item(&self) -> Option<Arc<AudioPlayerItem>> {
+        let entry = self.queue.current()?;
+        self.items.lock().get(&entry.id).cloned()
+    }
+
     /// Registers `item` before `add` puts it into the queue: a load that
     /// fails at once reports its status while `add` is still returning, and
     /// the event bridge drops a status for an item it cannot find.
@@ -59,9 +67,10 @@ impl NativeInner {
             ..ScopeLabel::default()
         });
         let source = self.resources.source(item, &bus)?;
+        let initial_load = self.queue.is_empty();
         let _mutation = self.mutation(Some(item));
         item.admit_bridge(bus, || add(source))?;
-        *item.inserted.lock() = true;
+        item.finish_insert(initial_load);
         Ok(())
     }
 
@@ -77,11 +86,6 @@ impl NativeInner {
             }
         }
         Mutation(self)
-    }
-
-    pub(crate) fn current_item(&self) -> Option<Arc<AudioPlayerItem>> {
-        let entry = self.queue.current()?;
-        self.items.lock().get(&entry.id).cloned()
     }
 
     pub(crate) fn insert(

@@ -29,7 +29,7 @@ pub use playlist::{
     KeyStore, MediaPlaylist, ParsedMaster, PlaylistCache, PlaylistState, SegmentState, VariantId,
     VariantState, VariantStream, parse_master_playlist, parse_media_playlist,
 };
-pub use stream::Hls;
+pub use stream::{Hls, HlsMetadata};
 mod consts;
 
 #[cfg(doctest)]

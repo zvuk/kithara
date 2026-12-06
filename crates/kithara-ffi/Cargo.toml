@@ -208,8 +208,9 @@ kithara = { workspace = true, features = ["test", "usdt", "audio", "decode", "do
 kithara-ffi = { path = ".", default-features = false, features = ["mock"] }
 kithara-platform = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["wav"] }
-kithara-test-utils = { workspace = true, features = ["test", "usdt", "mock", "hang"] }
+kithara-test-utils = { workspace = true, features = ["test", "usdt", "mock", "hang", "http-server"] }
 
+axum = { workspace = true }
 tempfile = { workspace = true }
 unimock = { workspace = true }
 

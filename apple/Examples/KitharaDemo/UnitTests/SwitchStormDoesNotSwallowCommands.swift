@@ -45,9 +45,8 @@ extension IntegrationRegressionsIOS {
 
         let first = items[0]
         try player.insert(first)
-        let beforePlay = await first.load()
         try #require(
-            !beforePlay.isPlayable,
+            !observation.hasLoaded(first.audioId),
             "precondition: the first item became playable before play started during loading"
         )
         player.play()
@@ -59,9 +58,8 @@ extension IntegrationRegressionsIOS {
 
         for (index, target) in items.dropFirst().enumerated() {
             try player.append(target)
-            let load = await target.load()
             try #require(
-                !load.isPlayable,
+                !observation.hasLoaded(target.audioId),
                 "precondition: item \(index + 1) became playable before public next"
             )
             try player.next()
@@ -155,6 +153,7 @@ extension IntegrationRegressionsIOS {
 private final class PublicNextObservation: @unchecked Sendable {
     private let lock = NSLock()
     private var failures: [String] = []
+    private var loadedAudioIDs: Set<TrackId> = []
 
     var failure: String? {
         lock.lock()
@@ -162,13 +161,24 @@ private final class PublicNextObservation: @unchecked Sendable {
         return failures.first
     }
 
+    func hasLoaded(_ audioId: TrackId) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadedAudioIDs.contains(audioId)
+    }
+
     func record(event: PlayerEvent) {
         lock.lock()
         defer { lock.unlock() }
         switch event {
         case let .trackStatusChanged(itemId, status):
-            if case let .failed(reason) = status {
+            switch status {
+            case .loaded:
+                loadedAudioIDs.insert(itemId)
+            case let .failed(reason):
                 failures.append("item \(itemId) failed: \(reason)")
+            default:
+                break
             }
         case let .itemDidFail(itemId):
             failures.append("item \(itemId.map(String.init) ?? "unknown") failed")

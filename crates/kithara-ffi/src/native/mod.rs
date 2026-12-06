@@ -19,5 +19,5 @@ pub(crate) use bridge::{
     event::{EventBridge, Router},
     item::{ItemEventBridge, ItemTracker},
 };
-pub(crate) use inner::Inner;
+pub(crate) use inner::{Inner, probe_detached_item};
 pub(crate) use runtime::FFI_RUNTIME;

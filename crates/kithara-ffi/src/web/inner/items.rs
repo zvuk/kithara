@@ -11,7 +11,7 @@ use kithara::{
 use kithara_command::Seq;
 
 use super::WasmInner;
-use crate::{item::AudioPlayerItem, pools::FfiPools, types::FfiError};
+use crate::{item::AudioPlayerItem, observer::ItemLoadCallback, pools::FfiPools, types::FfiError};
 
 /// Owns caller objects until the owner rejects admission or publishes their removal.
 #[derive(Default)]
@@ -52,19 +52,25 @@ impl ItemRegistry {
         &mut self,
         seq: Seq,
         members: &HashSet<TrackId>,
-    ) -> (Vec<Arc<AudioPlayerItem>>, Vec<oneshot::Sender<()>>) {
+    ) -> (
+        Vec<Arc<AudioPlayerItem>>,
+        Vec<Arc<AudioPlayerItem>>,
+        Vec<oneshot::Sender<()>>,
+    ) {
         if self.pending.remove(&seq).is_none() {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         }
         let completed = self.waiting.remove(&seq).unwrap_or_default();
-        (self.reconcile(members), completed)
+        let (prime, removed) = self.reconcile(members);
+        (prime, removed, completed)
     }
 
     pub(in crate::web) fn reconcile(
         &mut self,
         members: &HashSet<TrackId>,
-    ) -> Vec<Arc<AudioPlayerItem>> {
+    ) -> (Vec<Arc<AudioPlayerItem>>, Vec<Arc<AudioPlayerItem>>) {
         let mut prime: Vec<Arc<AudioPlayerItem>> = Vec::new();
+        let mut removed: Vec<Arc<AudioPlayerItem>> = Vec::new();
         let pending = &self.pending;
         self.items.retain(|id, item| {
             let present = members.contains(id);
@@ -74,10 +80,12 @@ impl ItemRegistry {
             };
             if present && !was_inserted {
                 prime.push(Arc::clone(item));
+            } else if was_inserted && !present {
+                removed.push(Arc::clone(item));
             }
             present || pending.values().any(|pending| *pending == Some(*id))
         });
-        prime
+        (prime, removed)
     }
 }
 
@@ -157,6 +165,15 @@ impl WasmInner {
             .iter()
             .filter_map(|track| items.get(track.id))
             .collect()
+    }
+
+    pub(crate) fn load_item(
+        &self,
+        item: Arc<AudioPlayerItem>,
+        callback: Arc<dyn ItemLoadCallback>,
+    ) {
+        let target = self.items.lock().get(item.track_id()).unwrap_or(item);
+        target.load(callback);
     }
 
     pub(crate) fn remove(&self, item: &AudioPlayerItem) -> Result<(), FfiError> {

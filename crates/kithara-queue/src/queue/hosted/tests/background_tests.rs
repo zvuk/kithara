@@ -1040,3 +1040,78 @@ async fn released_tracks_wait_for_source_retirement_through_the_queue(
         "cleanup acknowledgement refills the released source budget without another command"
     );
 }
+
+#[kithara::test(tokio)]
+async fn early_seek_during_paused_initial_load_preserves_target_position_until_play(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, mut rig, dir) =
+        queue_with_load_settings(&worker_owner.0, NonZeroUsize::new(3).expect("cap"), false);
+    let id = append(&mut queue, &mut rig, &dir, 1)[0];
+    let target_seconds = 0.01;
+    let target = kithara_play::Position::try_from_secs_f64(target_seconds).expect("valid seek");
+
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(queue, QueueCommand::Seek { to: target }, out)
+    })
+    .expect("queue accepts seek during initial load");
+
+    assert_eq!(
+        queue.control().playback_view().position,
+        Some(target_seconds),
+        "held seek position stays visible while the initial track is opening"
+    );
+
+    answer_load(&mut queue, &mut rig, FixtureSource::Decoded).await;
+    crate::mock::finish(&mut queue, &mut rig);
+
+    assert_eq!(queue.current, Some(id));
+    assert!(matches!(
+        queue
+            .current_track()
+            .expect("opened initial track")
+            .snapshot()
+            .status,
+        PlayingStatus::Paused { .. }
+    ));
+    assert_eq!(
+        queue.control().position_seconds(),
+        Some(target_seconds),
+        "loaded paused track preserves the held seek position"
+    );
+    assert_eq!(
+        queue.control().playback_view().position,
+        Some(target_seconds),
+        "playback view preserves the held seek position"
+    );
+
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(queue, QueueCommand::Play { at: When::Next }, out)
+    })
+    .expect("play starts from the sought position");
+    for step in 0_i64..40 {
+        tick_fixture(&mut queue, &mut rig);
+        crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(384 + step * 128));
+        if queue.control().is_playing() {
+            break;
+        }
+        kithara_platform::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    assert!(matches!(
+        queue
+            .current_track()
+            .expect("playing track")
+            .snapshot()
+            .status,
+        PlayingStatus::Playing { .. }
+    ));
+    assert_eq!(
+        queue.control().position_seconds(),
+        Some(target_seconds),
+        "starting playback after an early seek does not reset to 0"
+    );
+
+    drop((queue, rig));
+    dir.finish().await;
+}
