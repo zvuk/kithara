@@ -148,7 +148,9 @@ pub(crate) fn prepare_mixer<E: SessionInbox>(
         let Some(due) = level.next_due(start, 1) else {
             break;
         };
-        mixer.deck.take_due(due, true, read_pcm);
+        mixer
+            .deck
+            .take_due(due, crate::rt::RenderClock::Prepared, read_pcm);
         mixer.deck.resolve_armed(&mut level, start, start);
     }
     loop {

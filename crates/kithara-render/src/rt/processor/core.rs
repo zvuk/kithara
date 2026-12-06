@@ -17,7 +17,7 @@ use triple_buffer::Input;
 
 use super::{
     super::{
-        command::{Armed, DeckPrograms, answer_stop, output_curve},
+        command::{Armed, DeckPrograms, RenderClock, answer_stop, output_curve},
         context::read_render_context,
         tail::SlotTail,
         track::{PlayerResource, PlayerTrack, RtSink, TrackBuffers},
@@ -27,8 +27,8 @@ use super::{
 };
 use crate::{
     bridge::{
-        DeckEvent, DeckPart, DeckProtocol, DeckRefusal, DeckSnapshot, Fade, RtMetrics,
-        SessionInbox, Slot, SlotSnapshot, SlotState,
+        DeckEvent, DeckProtocol, DeckSnapshot, RtMetrics, SessionInbox, Slot, SlotSnapshot,
+        SlotState,
     },
     rt::{MixerInputs, RenderPass, TrackSlots},
 };
@@ -274,28 +274,8 @@ impl<E: SessionInbox> DeckMixer<E> {
                 let Some(due) = level.next_due(start, cursor.saturating_add(1)) else {
                     break;
                 };
-                let musical = due.commands().iter().any(|part| match part {
-                    DeckPart::Start {
-                        fade: Fade::Crossfade(envelope),
-                        ..
-                    }
-                    | DeckPart::Stop {
-                        fade: Fade::Crossfade(envelope),
-                        ..
-                    }
-                    | DeckPart::Fade { envelope, .. } => envelope.beats().is_some(),
-                    _ => false,
-                });
-                if musical
-                    && context
-                        .and_then(|context| context.anchor_at(due.at()))
-                        .is_none()
-                {
-                    due.refuse(DeckRefusal::CrossfadeClock);
-                    continue;
-                }
                 self.deck
-                    .take_due(due, context.is_some(), PlayerResource::read);
+                    .take_due(due, RenderClock::Live(context), PlayerResource::read);
                 self.deck.resolve_armed(level, start, at);
             }
             self.deck.maintain();
@@ -305,8 +285,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             self.deck
                 .fire_ended(level, start, at, context.is_some(), PlayerResource::read);
             if cursor == 0 {
-                self.deck
-                    .resume_continuations(level, start, context.is_some());
+                self.deck.resume_continuations(level, start, context);
             }
             if let Some(context) = context {
                 for (_, track) in self.deck.tracks.iter_mut() {

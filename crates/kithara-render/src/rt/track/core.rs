@@ -6,7 +6,6 @@ use kithara_dsp::param::SmootherConfig;
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_signal::{FrameCount, SegmentId, SessionFrame, SourceElapsed};
-use kithara_sync::SessionBeat;
 use kithara_warp::RenderContext;
 
 use super::{PlayerResource, RtSink, fade::TrackFade, gate::TrackGate, output::SlotOutput};
@@ -16,7 +15,6 @@ use crate::{
     CrossfadeSettings,
     bridge::{DeckEvent, Fade, FadeDir, SlotMark, SlotState, TrackClock},
     consts::DEFAULT_DECLICK,
-    envelope::beat_endpoint,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -26,7 +24,7 @@ enum StopState {
     Pending {
         seq: Seq,
         deadline: SessionFrame,
-        end_beat: Option<SessionBeat>,
+        musical: bool,
     },
     Done {
         seq: Seq,
@@ -227,7 +225,7 @@ impl PlayerTrack {
             self.stop = StopState::Pending {
                 seq,
                 deadline: SessionFrame::new(i64::from(at).saturating_add(frames)),
-                end_beat: envelope.beats().map(|(_, end)| end),
+                musical: envelope.beats().is_some(),
             };
             if self.fade.remaining() > 0 {
                 return;
@@ -236,7 +234,7 @@ impl PlayerTrack {
             self.stop = StopState::Pending {
                 seq,
                 deadline: at,
-                end_beat: None,
+                musical: false,
             };
         }
         self.settle_stop(at);
@@ -253,11 +251,10 @@ impl PlayerTrack {
         self.fade.prepare(context, at);
         if let StopState::Pending {
             deadline,
-            end_beat: Some(end),
+            musical: true,
             ..
         } = &mut self.stop
-            && let Some(anchor) = context.anchor_at(at)
-            && let Some(frame) = beat_endpoint(anchor, *end)
+            && let Some(frame) = self.fade.endpoint()
         {
             *deadline = frame;
         }

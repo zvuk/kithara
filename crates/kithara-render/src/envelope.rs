@@ -3,14 +3,60 @@ use kithara_sync::{SessionAnchor, SessionBeat, TempoTrajectory};
 
 use crate::{CrossfadeLength, CrossfadeSettings};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MusicalInterval {
+    start: SessionBeat,
+    end: SessionBeat,
+    length: f64,
+}
+
 /// One immutable profile and its admitted musical interval, shared by both voices.
 #[derive(Clone, Copy, Debug, PartialEq, fieldwork::Fieldwork)]
-#[fieldwork(get)]
+#[fieldwork(opt_in, get)]
 pub struct CrossfadeEnvelope {
     #[field(get, copy)]
     settings: CrossfadeSettings,
-    #[field(get, copy)]
-    beats: Option<(SessionBeat, SessionBeat)>,
+    interval: Option<MusicalInterval>,
+}
+
+impl CrossfadeEnvelope {
+    pub(crate) const fn physical(settings: CrossfadeSettings) -> Self {
+        Self {
+            settings,
+            interval: None,
+        }
+    }
+
+    /// The admitted musical `(start, end)` beat interval, or `None` for seconds.
+    #[must_use]
+    pub fn beats(&self) -> Option<(SessionBeat, SessionBeat)> {
+        self.interval.map(|interval| (interval.start, interval.end))
+    }
+
+    pub(crate) fn rebase_at(
+        self,
+        anchor: SessionAnchor,
+        at: SessionFrame,
+    ) -> Option<(Self, SessionFrame)> {
+        let interval = self.interval?;
+        let start = anchor.beat_at(at).ok()?;
+        let end = SessionBeat::new(f64::from(start) + interval.length).ok()?;
+        if end <= start {
+            return None;
+        }
+        let endpoint = beat_endpoint(anchor, end)?;
+        Some((
+            Self {
+                settings: self.settings,
+                interval: Some(MusicalInterval {
+                    start,
+                    end,
+                    length: interval.length,
+                }),
+            },
+            endpoint,
+        ))
+    }
 }
 
 impl CrossfadeSettings {
@@ -23,26 +69,24 @@ impl CrossfadeSettings {
         tempo: Option<&TempoTrajectory>,
     ) -> Option<CrossfadeEnvelope> {
         self.validate().ok()?;
-        let beats = match self.duration {
+        let interval = match self.duration {
             CrossfadeLength::Seconds(_) => None,
             CrossfadeLength::Bars(bars) => {
                 let tempo = tempo?;
+                let length = f64::from(bars.get()) * tempo.beats_per_bar();
                 let start = tempo.anchor_at(at).beat_at(at).ok()?;
-                let end = SessionBeat::new(
-                    f64::from(start) + f64::from(bars.get()) * tempo.beats_per_bar(),
-                )
-                .ok()?;
+                let end = SessionBeat::new(f64::from(start) + length).ok()?;
                 if end <= start {
                     return None;
                 }
                 let projected = tempo.try_frame_at(end)?;
                 beat_endpoint(tempo.anchor_at(projected), end)?;
-                Some((start, end))
+                Some(MusicalInterval { start, end, length })
             }
         };
         Some(CrossfadeEnvelope {
             settings: self,
-            beats,
+            interval,
         })
     }
 }

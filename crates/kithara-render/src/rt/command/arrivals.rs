@@ -1,5 +1,7 @@
 use kithara_command::{Due, LevelInbox, Target};
 use kithara_signal::SessionFrame;
+use kithara_sync::SessionAnchor;
+use kithara_warp::RenderContext;
 
 use super::{
     super::{
@@ -8,7 +10,82 @@ use super::{
     },
     state::{Armed, EndAction, shifted_slot},
 };
-use crate::bridge::{DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Slot};
+use crate::{
+    CrossfadeEnvelope,
+    bridge::{DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Fade, Slot},
+};
+
+#[derive(Clone, Copy)]
+pub(crate) enum RenderClock<'a, 'spans> {
+    Live(Option<&'a RenderContext<'spans>>),
+    Prepared,
+}
+
+impl RenderClock<'_, '_> {
+    const fn is_valid(self) -> bool {
+        match self {
+            Self::Live(context) => context.is_some(),
+            Self::Prepared => true,
+        }
+    }
+
+    fn musical_anchor(
+        self,
+        commands: &[DeckPart],
+        at: SessionFrame,
+    ) -> Result<Option<SessionAnchor>, DeckRefusal> {
+        let Self::Live(context) = self else {
+            return Ok(None);
+        };
+        let mut musical = commands
+            .iter()
+            .filter_map(part_envelope)
+            .filter(|envelope| envelope.beats().is_some())
+            .peekable();
+        if musical.peek().is_none() {
+            return Ok(None);
+        }
+        let anchor = context
+            .and_then(|context| context.anchor_at(at))
+            .ok_or(DeckRefusal::CrossfadeClock)?;
+        for envelope in musical {
+            envelope
+                .rebase_at(anchor, at)
+                .ok_or(DeckRefusal::CrossfadeClock)?;
+        }
+        Ok(Some(anchor))
+    }
+}
+
+fn part_envelope(part: &DeckPart) -> Option<CrossfadeEnvelope> {
+    match part {
+        DeckPart::Start {
+            fade: Fade::Crossfade(envelope),
+            ..
+        }
+        | DeckPart::Stop {
+            fade: Fade::Crossfade(envelope),
+            ..
+        }
+        | DeckPart::Fade { envelope, .. } => Some(*envelope),
+        _ => None,
+    }
+}
+
+fn part_envelope_mut(part: &mut DeckPart) -> Option<&mut CrossfadeEnvelope> {
+    match part {
+        DeckPart::Start {
+            fade: Fade::Crossfade(envelope),
+            ..
+        }
+        | DeckPart::Stop {
+            fade: Fade::Crossfade(envelope),
+            ..
+        }
+        | DeckPart::Fade { envelope, .. } => Some(envelope),
+        _ => None,
+    }
+}
 
 impl Deck {
     pub(crate) fn arrivals(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
@@ -41,19 +118,27 @@ impl Deck {
     pub(crate) fn take_due(
         &mut self,
         due: Due<'_, DeckProtocol>,
-        context_valid: bool,
+        clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
     ) {
-        self.take_due_with_prefix(due, context_valid, read_pcm, None);
+        self.take_due_with_prefix(due, clock, read_pcm, None);
     }
 
     pub(super) fn take_due_with_prefix(
         &mut self,
         mut due: Due<'_, DeckProtocol>,
-        context_valid: bool,
+        clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
     ) {
+        let musical_anchor = match clock.musical_anchor(due.commands(), due.at()) {
+            Ok(anchor) => anchor,
+            Err(reason) => {
+                due.refuse(reason);
+                return;
+            }
+        };
+        let context_valid = clock.is_valid();
         if due
             .commands()
             .iter()
@@ -102,6 +187,16 @@ impl Deck {
             }
         };
         let at = due.at();
+        if let Some(anchor) = musical_anchor {
+            for part in due.commands_mut() {
+                if let Some(envelope) = part_envelope_mut(part)
+                    && envelope.beats().is_some()
+                    && let Some((rebased, _)) = envelope.rebase_at(anchor, at)
+                {
+                    *envelope = rebased;
+                }
+            }
+        }
         let seq = due.seq();
         let length = due.commands().len();
         for remaining in (0..length).rev() {

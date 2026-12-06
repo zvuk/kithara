@@ -418,3 +418,218 @@ fn tempo_spans_preserve_the_admitted_gain_law_across_partitions(
         assert_eq!(&out[1..], &[1.0, 1.0]);
     }
 }
+
+#[kithara::test]
+fn pre_start_tempo_edit_rebases_both_voices_while_mid_fade_edit_keeps_interval() {
+    use std::num::NonZeroU16;
+
+    use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
+    use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
+    use kithara_warp::RenderContext;
+
+    use crate::CrossfadeCurve;
+
+    let rate = NonZeroU32::new(1_000).expect("rate");
+    let admission_tempo = TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::DEFAULT,
+        },
+        NonZeroU16::new(4).expect("meter"),
+        rate,
+    );
+    let settings = CrossfadeSettings {
+        curve: CrossfadeCurve::Linear,
+        depth: 1.0,
+        duration: crate::CrossfadeLength::Bars(NonZeroU16::new(2).expect("bars")),
+        position: 0.5,
+    };
+    let start = SessionFrame::new(10_000);
+    let envelope = settings
+        .admit(start, Some(&admission_tempo))
+        .expect("admitted");
+    assert_eq!(
+        envelope.beats(),
+        Some((
+            SessionBeat::new(20.0).expect("start beat"),
+            SessionBeat::new(28.0).expect("end beat"),
+        ))
+    );
+
+    let mut actual_tempo = admission_tempo;
+    actual_tempo
+        .push(
+            SessionFrame::new(5_000),
+            Tempo::new(60.0).expect("pre-start slowdown"),
+        )
+        .expect("pre-start step");
+    actual_tempo
+        .push(SessionFrame::new(12_000), Tempo::DEFAULT)
+        .expect("mid-fade return");
+    let anchors = [
+        actual_tempo.anchor_at(SessionFrame::new(5_000)),
+        actual_tempo.anchor_at(SessionFrame::new(12_000)),
+    ];
+    let context = RenderContext::new(
+        OutputContext::new(
+            SessionFrame::new(10_000)..SessionFrame::new(16_000),
+            rate,
+            SessionEpoch::new(0),
+            None,
+        )
+        .expect("output"),
+        &anchors,
+    )
+    .expect("context");
+
+    let start_beat = actual_tempo.beat_at(start);
+    let total_frames = 5_200;
+    let mut takes_in = Vec::new();
+    let mut takes_out = Vec::new();
+    for block in [127, 513] {
+        let mut fade_in = TrackFade::default();
+        fade_in.fade_in(envelope, rate);
+        let mut fade_out = TrackFade::default();
+        fade_out.play(rate);
+        fade_out.fade_out(envelope, rate);
+
+        let mut take_in = Vec::new();
+        let mut take_out = Vec::new();
+        let mut offset = 0;
+        while offset < total_frames {
+            let frame = SessionFrame::new(10_000 + i64::try_from(offset).expect("offset"));
+            fade_in.prepare(&context, frame);
+            fade_out.prepare(&context, frame);
+            let boundary = context.next_tempo(frame).map_or(total_frames, |next| {
+                usize::try_from(i64::from(next) - 10_000).expect("offset")
+            });
+            let count = block.min(boundary - offset).min(total_frames - offset);
+
+            let mut left_in = vec![1.0; count];
+            let mut right_in = left_in.clone();
+            let mut out_in = vec![0.0; count];
+            let mut other_in = out_in.clone();
+            fade_in.mix_range(
+                &mut [&mut left_in, &mut right_in],
+                &mut [&mut out_in, &mut other_in],
+                0..count,
+            );
+            assert_eq!(out_in, other_in);
+
+            let mut left_out = vec![1.0; count];
+            let mut right_out = left_out.clone();
+            let mut out_out = vec![0.0; count];
+            let mut other_out = out_out.clone();
+            fade_out.mix_range(
+                &mut [&mut left_out, &mut right_out],
+                &mut [&mut out_out, &mut other_out],
+                0..count,
+            );
+            assert_eq!(out_out, other_out);
+
+            take_in.extend(out_in);
+            take_out.extend(out_out);
+            fade_in.advance(count);
+            fade_out.advance(count);
+            offset += count;
+        }
+        assert!(fade_in.settled());
+        assert!(fade_out.settled());
+        for (frame, (&gain_in, &gain_out)) in take_in.iter().zip(&take_out).enumerate() {
+            let session = SessionFrame::new(10_000 + i64::try_from(frame).expect("frame"));
+            let progress = ((f64::from(actual_tempo.beat_at(session)) - f64::from(start_beat))
+                / 8.0)
+                .clamp(0.0, 1.0);
+            assert!(
+                (f64::from(gain_in) - progress).abs() < 1.0e-6,
+                "frame {frame}: incoming {gain_in} != {progress}"
+            );
+            assert!(
+                (f64::from(gain_out) - (1.0 - progress)).abs() < 1.0e-6,
+                "frame {frame}: outgoing {gain_out} != {}",
+                1.0 - progress
+            );
+            assert!((gain_in + gain_out - 1.0).abs() < 1.0e-6);
+        }
+        assert!(
+            take_in[1] > 0.0,
+            "fade starts at start instead of clamping at 0"
+        );
+        assert!(take_in[5_002] < 1.0);
+        assert_eq!(take_in[5_003], 1.0);
+        assert_eq!(take_out[5_003], 0.0);
+        takes_in.push(take_in);
+        takes_out.push(take_out);
+    }
+    assert_eq!(takes_in[0], takes_in[1]);
+    assert_eq!(takes_out[0], takes_out[1]);
+}
+
+#[kithara::test]
+fn pre_start_tempo_speedup_rebases_instead_of_cutting() {
+    use std::num::NonZeroU16;
+
+    use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
+    use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
+    use kithara_warp::RenderContext;
+
+    use crate::CrossfadeCurve;
+
+    let rate = NonZeroU32::new(1_000).expect("rate");
+    let admission_tempo = TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::DEFAULT,
+        },
+        NonZeroU16::new(4).expect("meter"),
+        rate,
+    );
+    let settings = CrossfadeSettings {
+        curve: CrossfadeCurve::Linear,
+        depth: 1.0,
+        duration: crate::CrossfadeLength::Bars(NonZeroU16::new(2).expect("bars")),
+        position: 0.5,
+    };
+    let start = SessionFrame::new(10_000);
+    let envelope = settings
+        .admit(start, Some(&admission_tempo))
+        .expect("admitted");
+
+    let mut fast_tempo = admission_tempo;
+    fast_tempo
+        .push(
+            SessionFrame::new(5_000),
+            Tempo::new(240.0).expect("pre-start speedup"),
+        )
+        .expect("speedup step");
+    let fast_anchor = fast_tempo.anchor_at(SessionFrame::new(5_000));
+    let fast_context = RenderContext::new(
+        OutputContext::new(
+            SessionFrame::new(10_000)..SessionFrame::new(12_500),
+            rate,
+            SessionEpoch::new(1),
+            None,
+        )
+        .expect("output"),
+        &[fast_anchor],
+    )
+    .expect("fast context");
+    let mut fade = TrackFade::default();
+    fade.fade_in(envelope, rate);
+    fade.prepare(&fast_context, start);
+    let mut left = vec![1.0; 2_100];
+    let mut right = left.clone();
+    let mut out = vec![0.0; 2_100];
+    let mut other = out.clone();
+    fade.mix_range(
+        &mut [&mut left, &mut right],
+        &mut [&mut out, &mut other],
+        0..2_100,
+    );
+    assert_eq!(out[0], 0.0);
+    assert!(out[1] > 0.0 && out[1] < 0.01);
+    assert!(out[1_999] < 1.0);
+    assert_eq!(out[2_000], 1.0);
+}

@@ -1,12 +1,14 @@
 use kithara_command::{Due, LevelInbox, Target};
 use kithara_events::TrackId;
 use kithara_signal::{SegmentId, SessionFrame, SourceElapsed};
+use kithara_warp::RenderContext;
 
 use super::{
     super::{
         processor::Deck,
         track::{CutPlan, CutPoint, CutPrefix, PlayerResource, PlayerTrack, same_motion, scan_cut},
     },
+    arrivals::RenderClock,
     state::EndAction,
 };
 use crate::{
@@ -259,7 +261,7 @@ impl Deck {
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
         at: SessionFrame,
-        context_valid: bool,
+        context: Option<&RenderContext<'_>>,
     ) {
         self.release_armed(level);
         for index in 0..self.armed.len() {
@@ -281,7 +283,7 @@ impl Deck {
             if let Some(due) = level.resume(armed.seq, at, at) {
                 self.take_due_with_prefix(
                     due,
-                    context_valid && self.epoch == epoch,
+                    RenderClock::Live(context.filter(|_| self.epoch == epoch)),
                     PlayerResource::read,
                     prefix,
                 );
