@@ -27,7 +27,7 @@ impl Tool {
             Self::Critcmp => "critcmp tool",
         }
     }
-    const fn name(self) -> &'static str {
+    pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Nextest => "cargo-nextest",
             Self::Critcmp => "critcmp",

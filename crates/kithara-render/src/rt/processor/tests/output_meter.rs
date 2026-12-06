@@ -139,6 +139,57 @@ fn output_meter_starts_fresh_after_reenable_and_output_reset() {
 }
 
 #[kithara::test]
+fn output_meter_starts_fresh_after_a_host_rate_change() {
+    /// Frames in one meter window at the resized host rate.
+    const RESIZED: usize = 1600;
+
+    let (mut mixer, mut ends) = mixer();
+    let activation = send(&mut ends, When::Next, vec![DeckPart::OutputMeter(true)]);
+    for (start, frames) in [(0, 512), (512, 512), (1024, 446)] {
+        render_frames(&mut mixer, start, frames);
+    }
+    let before = ends
+        .deck
+        .snapshot
+        .read()
+        .output_meter
+        .expect("first window");
+    assert_eq!(before.activation, activation);
+
+    render_frames(&mut mixer, WINDOW, 512);
+    mixer
+        .mixer
+        .update_sample_rate(NonZeroU32::new(48_000).expect("static sample rate"));
+    render_frames(&mut mixer, WINDOW + 512, 1);
+    assert!(
+        ends.deck.snapshot.read().output_meter.is_none(),
+        "a rate change discards the published report and the partial window"
+    );
+
+    let mut start = WINDOW + 513;
+    let mut rendered = 1;
+    while rendered < RESIZED - 1 {
+        let frames = (RESIZED - 1 - rendered).min(512);
+        render_frames(&mut mixer, start, frames);
+        start += frames;
+        rendered += frames;
+        assert!(
+            ends.deck.snapshot.read().output_meter.is_none(),
+            "the window follows the new rate, so frames before it complete nothing"
+        );
+    }
+    render_frames(&mut mixer, start, 1);
+    let after = ends
+        .deck
+        .snapshot
+        .read()
+        .output_meter
+        .expect("one complete window at the new rate");
+    assert_eq!(after.activation, activation);
+    assert!(after.sequence > before.sequence);
+}
+
+#[kithara::test]
 fn output_meter_reads_the_effect_tail_after_the_source_ends() {
     use kithara_effects::delay::{
         DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass,

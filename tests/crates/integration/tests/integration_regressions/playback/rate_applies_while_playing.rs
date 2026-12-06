@@ -8,8 +8,12 @@ use kithara::{
     play::{PlayerEvent, TrackSettingsChange},
     signal::AudioChunkInfo,
 };
-use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions};
+use kithara_integration_tests::{
+    event::TestEvent,
+    offline::{OfflinePlayer, OfflinePlayerOptions},
+};
 use kithara_test_fixtures::assets;
+use kithara_test_utils::wait_until_blocking;
 
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
@@ -53,8 +57,27 @@ async fn fixed_rate_reader_keeps_source_and_player_clock_at_unity() {
         0.0,
         "the control thread must not publish the requested rate before RT applies it"
     );
-    let _ = completed(oracle.render(BLOCK_FRAMES)).await;
-    let resumed_rates = rate_events(completed(oracle.tick_and_drain()).await);
+    let control = oracle.player().clone();
+    let resumed_rates = completed(oracle.on_owner(move |mut render| {
+        let mut rates = Vec::new();
+        wait_until_blocking(Duration::from_secs(5), "resumed rate receipt", || {
+            let _ = render.render(BLOCK_FRAMES);
+            rates.extend(rate_events(
+                render
+                    .drain_events()
+                    .into_iter()
+                    .filter_map(|event| match event {
+                        TestEvent::Player(event) => Some(event),
+                        _ => None,
+                    })
+                    .collect(),
+            ));
+            control.rate() == FAST_RATE
+        })
+        .expect("the resumed segment becomes ready and its Start receipt applies");
+        rates
+    }))
+    .await;
     assert_eq!(resumed_rates, [FAST_RATE]);
     assert_eq!(oracle.player().rate(), FAST_RATE);
 
