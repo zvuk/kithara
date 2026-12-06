@@ -43,6 +43,12 @@ macro_rules! vector_routes {
                 entry: crate::backend::delay::api::blend;
                 targets: [Scalar, Simd, Simd];
             }
+            delay_read_modulated(plane: &[f32], cursor: usize, delays: &[f64], output: &mut [f32]) -> usize {
+                simd: crate::backend::delay::read_modulated_kernel;
+                scalar: crate::backend::delay::read_modulated_scalar;
+                entry: crate::backend::delay::api::read_modulated;
+                targets: [Scalar, Simd, Simd];
+            }
             delay_diffuse(samples: &mut [f32], history: &[f32], gain: f32, writes: &mut [f32]) -> usize {
                 simd: crate::backend::delay::diffuse_kernel;
                 scalar: crate::backend::delay::diffuse_scalar;
@@ -168,6 +174,12 @@ macro_rules! vector_routes {
                 platform: crate::backend::accelerate::svf_gains;
                 entry: crate::backend::svf::svf_gains;
                 targets: [Platform, Simd, Simd];
+            }
+            sine_f64(input: &[f64], output: &mut [f64]) -> usize {
+                scalar: crate::backend::portable::sine_f64_scalar;
+                platform: crate::backend::accelerate::sine_f64;
+                entry: crate::sine_f64;
+                targets: [Platform, Scalar, Scalar];
             }
             interpolate(method: crate::interp::Interpolation, window: &[f32], positions: &[f32], output: &mut [f32]) -> Result<usize, crate::interp::InterpError> {
                 scalar: crate::backend::interpolate::interpolate;

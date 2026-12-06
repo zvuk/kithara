@@ -84,6 +84,8 @@ assert!(left.iter().chain(&right).all(|s| s.is_finite()));
 
 <tr><td><code>PeakLimiter</code></td><td>Linked peak limiter holding a ceiling; a lookahead delays its output by the frames it reports</td></tr>
 
+<tr><td><code>chorus::Chorus</code></td><td>Bounded stereo deck chorus with ranged BaseDelay, Rate, Depth, and StereoPhase; storage reserved up to constructor maximum rate, retune preserving history</td></tr>
+
 <tr><td><code>reverb::Reverb</code></td><td>Bounded stereo deck reverb with ranged RT60 decay, damping and width; rings are reserved through the constructor's maximum rate and retune preserves their history</td></tr>
 
 <tr><td><code>GainDb</code></td><td>Band gain in dB, clamped to a fixed range</td></tr>

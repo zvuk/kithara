@@ -15,6 +15,14 @@ pub(in crate::backend) fn svf_gains_kernel<S: Simd>(
     }
 }
 
+pub(in crate::backend) fn sine_f64_scalar(input: &[f64], output: &mut [f64]) -> usize {
+    let len = input.len().min(output.len());
+    for (dst, src) in output.iter_mut().zip(input).take(len) {
+        *dst = src.sin();
+    }
+    len
+}
+
 #[inline(always)]
 pub(in crate::backend) fn multiply_in_place_kernel<S: Simd>(
     simd: S,

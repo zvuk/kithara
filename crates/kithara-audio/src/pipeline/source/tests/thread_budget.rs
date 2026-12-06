@@ -2,7 +2,7 @@ use std::{
     future::poll_fn,
     io::{self, Cursor, Read, Seek, SeekFrom},
     pin::pin,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::Poll,
 };
 
@@ -12,25 +12,35 @@ use kithara_decode::{
 };
 use kithara_platform::{
     sync::{Arc, Mutex, Notify},
+    thread,
     time::{Duration, timeout},
-    tokio::{runtime::Builder, sync::mpsc as async_mpsc, task::spawn_blocking_on},
+    tokio::{
+        runtime::{Builder, Handle},
+        sync::mpsc as async_mpsc,
+        task::{spawn_blocking_on, yield_runnable},
+    },
 };
 use kithara_resampler::NoResamplerBackend;
-use kithara_stream::{NotReadyCause, PendingReason, ReaderControl};
+use kithara_stream::{
+    AudioCodec, ContainerFormat, MediaInfo, NotReadyCause, PendingReason, ReaderControl,
+};
 use kithara_test_fixtures::assets;
 use kithara_test_utils::kithara;
 
 use super::{
-    rebuild::{PreparationWake, TestDecoder, test_source},
+    rebuild::{PreparationWake, TestDecoder, produced_data, test_source},
     transition::incoming_plan,
 };
 use crate::{
-    AudioSource, SourceEnd,
-    pipeline::decode::{
-        DecoderGeneration,
-        core::DecoderFactory,
-        transition::{IncomingPrime, OutgoingFrontier},
-        transition_promotion::preparation::IncomingPreparationRequest,
+    AudioSource, SourceEnd, TrackStep,
+    pipeline::{
+        decode::{
+            DecoderGeneration,
+            core::DecoderFactory,
+            transition::{IncomingPrime, OutgoingFrontier},
+            transition_promotion::preparation::IncomingPreparationRequest,
+        },
+        source::core::OwnerPhase,
     },
     test_pools::pools,
 };
@@ -625,4 +635,394 @@ fn incoming_transitions_release_the_single_blocking_thread(#[case] count: usize)
         }
         drop(sources);
     });
+}
+
+struct PrefixGatedInput {
+    input: Cursor<&'static [u8]>,
+    gate_byte: Arc<AtomicUsize>,
+    dropped: Arc<AtomicBool>,
+}
+
+impl Read for PrefixGatedInput {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let pos = usize::try_from(self.input.position()).unwrap_or(usize::MAX);
+        let gate = self.gate_byte.load(Ordering::Acquire);
+        if pos >= gate {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                PendingReason::NotReady(NotReadyCause::SourcePending),
+            ));
+        }
+        let max_len = gate.saturating_sub(pos);
+        let len = bytes.len().min(max_len);
+        self.input.read(&mut bytes[..len])
+    }
+}
+
+impl Seek for PrefixGatedInput {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.input.seek(position)
+    }
+}
+
+impl Drop for PrefixGatedInput {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+    }
+}
+
+fn wav_data_offset(bytes: &[u8]) -> usize {
+    let mut offset = 12;
+    while offset + 8 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().expect("chunk len"));
+        if &bytes[offset..offset + 4] == b"data" {
+            return offset + 8;
+        }
+        let len = usize::try_from(len).expect("chunk size");
+        offset += 8 + len + (len & 1);
+    }
+    panic!("WAV fixture has no data chunk");
+}
+
+fn wav_media_info() -> MediaInfo {
+    MediaInfo::builder()
+        .maybe_codec(Some(AudioCodec::Pcm))
+        .maybe_container(Some(ContainerFormat::Wav))
+        .build()
+}
+
+fn open_gated_wav_decoder(
+    wav_bytes: &'static [u8],
+    gate_byte: Arc<AtomicUsize>,
+    dropped: Arc<AtomicBool>,
+    control: ReaderControl,
+) -> Box<dyn Decoder> {
+    let input = PrefixGatedInput {
+        input: Cursor::new(wav_bytes),
+        gate_byte,
+        dropped,
+    };
+    let config = DecoderConfig::<NoResamplerBackend, _>::builder()
+        .backend(DecoderBackend::Symphonia)
+        .pools(pools())
+        .reader_control(control)
+        .gapless(false)
+        .build();
+    BackendFactory::create_with_probe(input, Some("wav"), config).expect("symphonia WAV decoder")
+}
+
+#[kithara::hang_watchdog]
+async fn next_produced_chunk(
+    source: &mut crate::pipeline::source::core::StreamAudioSource<super::rebuild::TestStream>,
+) -> kithara_signal::AudioChunk {
+    loop {
+        hang_tick!();
+        source.prepare_deferred();
+        match source.step_track() {
+            TrackStep::Produced(fetch) => return produced_data(fetch),
+            TrackStep::StateChanged | TrackStep::Blocked(_) => {}
+            TrackStep::Eof => panic!("unexpected EOF"),
+            TrackStep::Failed(failure) => panic!("unexpected track failure: {failure:?}"),
+        }
+        yield_runnable().await;
+        thread::yield_runnable();
+    }
+}
+
+#[kithara::hang_watchdog]
+async fn drive_source_change_until_settled(
+    source: &mut crate::pipeline::source::core::StreamAudioSource<super::rebuild::TestStream>,
+) {
+    loop {
+        hang_tick!();
+        source.prepare_deferred();
+        if !matches!(
+            source.phase,
+            OwnerPhase::Changing(_) | OwnerPhase::Seeking { .. }
+        ) {
+            return;
+        }
+        yield_runnable().await;
+        thread::yield_runnable();
+    }
+}
+
+#[kithara::hang_watchdog]
+async fn wait_for_dropped(dropped: &AtomicBool, label: &str) {
+    while !dropped.load(Ordering::Acquire) {
+        hang_tick!();
+        yield_runnable().await;
+        thread::yield_runnable();
+    }
+    assert!(dropped.load(Ordering::Acquire), "{label}");
+}
+
+#[kithara::hang_watchdog]
+async fn wait_source_pending(
+    source: &mut crate::pipeline::source::core::StreamAudioSource<super::rebuild::TestStream>,
+    control: &ReaderControl,
+) {
+    while control.pending_reason() != Some(PendingReason::NotReady(NotReadyCause::SourcePending)) {
+        hang_tick!();
+        source.prepare_deferred();
+        yield_runnable().await;
+        thread::yield_runnable();
+    }
+}
+
+#[kithara::hang_watchdog]
+async fn wait_prepare_parked<T>(
+    mut future: std::pin::Pin<&mut impl Future<Output = T>>,
+    control: &ReaderControl,
+) {
+    loop {
+        hang_tick!();
+        let polled = poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await;
+        assert!(
+            polled.is_pending(),
+            "target > ready backlog must stay pending on withheld packet 3"
+        );
+        if control.pending_reason() == Some(PendingReason::NotReady(NotReadyCause::SourcePending)) {
+            return;
+        }
+        yield_runnable().await;
+        thread::yield_runnable();
+    }
+}
+
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+async fn held_packet2_seek_replaces_retired_reader_preserving_target_and_origins() {
+    const PACKET_BYTES: usize = 1_152 * 8;
+
+    let wav_bytes = assets::fixed_constant_wav_cd_half_44100().bytes();
+    let gate_limit = wav_data_offset(wav_bytes) + PACKET_BYTES + 128;
+
+    let mut fixture = test_source(1).await;
+    *fixture.control.media_info.lock() = Some(wav_media_info());
+    let wake = PreparationWake::install(&mut fixture.source);
+
+    let old_gate = Arc::new(AtomicUsize::new(gate_limit));
+    let old_dropped = Arc::new(AtomicBool::new(false));
+    let old_control = ReaderControl::new(None);
+    old_control.set_worker_wake(wake);
+    let initial_decoder = open_gated_wav_decoder(
+        wav_bytes,
+        old_gate.clone(),
+        old_dropped.clone(),
+        old_control.clone(),
+    );
+    drop(fixture.source.decode.replace_active(DecoderGeneration::new(
+        initial_decoder,
+        Some(wav_media_info()),
+        0,
+        None,
+        None,
+        GaplessMode::Disabled,
+    )));
+
+    let factory_calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls_ref = factory_calls.clone();
+    fixture.source.factory = DecoderFactory::new(
+        move |reader, _, _| {
+            factory_calls_ref.fetch_add(1, Ordering::AcqRel);
+            let control = reader.control();
+            let config = DecoderConfig::<NoResamplerBackend, _>::builder()
+                .backend(DecoderBackend::Symphonia)
+                .pools(pools())
+                .reader_control(control)
+                .gapless(false)
+                .build();
+            BackendFactory::create_with_probe(Cursor::new(wav_bytes), Some("wav"), config)
+        },
+        Some(wav_media_info()),
+    );
+
+    let first = next_produced_chunk(&mut fixture.source).await;
+    assert_eq!(first.meta.frame_offset, 0);
+    assert!(first.samples.iter().all(|sample| *sample == 0.5));
+    let visible_origin = fixture.source.decode.active().visible_origin();
+    let media_origin = fixture.source.decode.media_origin();
+    assert_eq!(visible_origin, Some(Duration::ZERO));
+    assert_eq!(media_origin, Some(Duration::ZERO));
+
+    wait_source_pending(&mut fixture.source, &old_control).await;
+
+    // Seek while packet 2 remains held without ever releasing old_gate.
+    fixture
+        .source
+        .seek(Duration::from_millis(250))
+        .expect("seek admission with held packet 2");
+    drive_source_change_until_settled(&mut fixture.source).await;
+
+    wait_for_dropped(&old_dropped, "old input drops after retirement").await;
+    assert!(old_control.is_cancelled());
+    assert_eq!(old_gate.load(Ordering::Acquire), gate_limit);
+    assert_eq!(factory_calls.load(Ordering::Acquire), 1);
+    assert_eq!(
+        fixture.source.decode.active().visible_origin(),
+        visible_origin
+    );
+    assert_eq!(fixture.source.decode.media_origin(), media_origin);
+
+    let post_seek = next_produced_chunk(&mut fixture.source).await;
+    assert!(
+        post_seek.meta.frame_offset >= 11_000,
+        "post-seek PCM must start near 250ms, got offset={}",
+        post_seek.meta.frame_offset
+    );
+    assert!(post_seek.samples.iter().all(|sample| *sample == 0.5));
+
+    // A second seek on the healthy replacement generation completes in-place with 0 recreations.
+    fixture
+        .source
+        .seek(Duration::from_millis(100))
+        .expect("healthy seek admission");
+    drive_source_change_until_settled(&mut fixture.source).await;
+    assert_eq!(factory_calls.load(Ordering::Acquire), 1);
+
+    let in_place = next_produced_chunk(&mut fixture.source).await;
+    assert!(
+        in_place.meta.frame_offset >= 4_400 && in_place.meta.frame_offset < 11_000,
+        "in-place seek must start near 100ms, got offset={}",
+        in_place.meta.frame_offset
+    );
+    assert!(in_place.samples.iter().all(|sample| *sample == 0.5));
+}
+
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+async fn incoming_ready_backlog_advances_while_later_packet_is_withheld() {
+    const PACKET_BYTES: usize = 1_152 * 8;
+
+    let wav_bytes = assets::fixed_constant_wav_cd_half_44100().bytes();
+    let two_packet_gate = wav_data_offset(wav_bytes) + 2 * PACKET_BYTES + 128;
+
+    let mut fixture = test_source(1).await;
+    let dummy_gate = Arc::new(AtomicUsize::new(usize::MAX));
+    let dummy_drop = Arc::new(AtomicBool::new(false));
+    let dummy_control = ReaderControl::new(None);
+    let active_wav = open_gated_wav_decoder(wav_bytes, dummy_gate, dummy_drop, dummy_control);
+    drop(fixture.source.decode.replace_active(DecoderGeneration::new(
+        active_wav,
+        Some(wav_media_info()),
+        0,
+        None,
+        None,
+        GaplessMode::Disabled,
+    )));
+
+    // Case A: target needs 100 + 1764 = 1864 frames (< 2304 in packets 0..2), so prepare_on
+    // must consume the 2 ready packets and reach IncomingPrime::Ready while packet 3 is withheld.
+    let frontier_ready = OutgoingFrontier::Exact {
+        frame: 100,
+        rate: 44_100,
+    };
+    assert!(
+        fixture
+            .source
+            .decode
+            .begin_incoming(incoming_plan().transition(), frontier_ready)
+            .is_none()
+    );
+    let target_ready = fixture
+        .source
+        .decode
+        .incoming_preparation(frontier_ready)
+        .expect("incoming ready target");
+
+    let gate_a = Arc::new(AtomicUsize::new(two_packet_gate));
+    let dropped_a = Arc::new(AtomicBool::new(false));
+    let control_a = ReaderControl::new(None);
+    control_a.require_blocking();
+    let incoming_a = open_gated_wav_decoder(
+        wav_bytes,
+        gate_a.clone(),
+        dropped_a.clone(),
+        control_a.clone(),
+    );
+
+    let (_req_tx_a, mut req_rx_a) = async_mpsc::channel(1);
+    let request_a = IncomingPreparationRequest {
+        generation: DecoderGeneration::new(
+            incoming_a,
+            Some(wav_media_info()),
+            0,
+            None,
+            None,
+            GaplessMode::Disabled,
+        ),
+        target: target_ready,
+    };
+    let handle = Handle::current();
+    let prepared_a = request_a
+        .prepare_on(&handle, &control_a, &mut req_rx_a)
+        .await
+        .expect("open request channel")
+        .expect("incoming ready outcome");
+    assert_eq!(
+        prepared_a.outcome.expect("ready prime"),
+        IncomingPrime::Ready
+    );
+    assert_eq!(gate_a.load(Ordering::Acquire), two_packet_gate);
+    drop(prepared_a.generation);
+    wait_for_dropped(
+        &dropped_a,
+        "case A input drops without lifting packet 3 gate",
+    )
+    .await;
+
+    // Case B: target needs 20_000 frames (> 2304 in ready packets), so prepare_on drains ready
+    // packets, parks on withheld packet 3, and exits cleanly when abandoned without releasing gate.
+    fixture.source.decode.discard_incoming();
+    let frontier_park = OutgoingFrontier::Exact {
+        frame: 20_000,
+        rate: 44_100,
+    };
+    assert!(
+        fixture
+            .source
+            .decode
+            .begin_incoming(incoming_plan().transition(), frontier_park)
+            .is_none()
+    );
+    let target_park = fixture
+        .source
+        .decode
+        .incoming_preparation(frontier_park)
+        .expect("incoming parked target");
+
+    let gate_b = Arc::new(AtomicUsize::new(two_packet_gate));
+    let dropped_b = Arc::new(AtomicBool::new(false));
+    let control_b = ReaderControl::new(None);
+    control_b.require_blocking();
+    let incoming_b = open_gated_wav_decoder(
+        wav_bytes,
+        gate_b.clone(),
+        dropped_b.clone(),
+        control_b.clone(),
+    );
+
+    let (req_tx_b, mut req_rx_b) = async_mpsc::channel(1);
+    let request_b = IncomingPreparationRequest {
+        generation: DecoderGeneration::new(
+            incoming_b,
+            Some(wav_media_info()),
+            0,
+            None,
+            None,
+            GaplessMode::Disabled,
+        ),
+        target: target_park,
+    };
+    let mut prep_b = pin!(request_b.prepare_on(&handle, &control_b, &mut req_rx_b));
+    wait_prepare_parked(prep_b.as_mut(), &control_b).await;
+
+    drop(req_tx_b);
+    let abandoned = prep_b.await;
+    assert!(abandoned.is_none());
+    wait_for_dropped(
+        &dropped_b,
+        "case B input drops without lifting packet 3 gate",
+    )
+    .await;
+    assert_eq!(gate_b.load(Ordering::Acquire), two_packet_gate);
 }

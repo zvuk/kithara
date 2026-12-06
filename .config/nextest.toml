@@ -34,7 +34,7 @@ not (
     + package(kithara-ui-gallery)
     + package(kithara-ui-input)
     + package(kithara-ui-shaping)
-    + (package(kithara-app) & test(/^gui::/))
+    + (package(kithara-app) & test(/^gui::/) & not test(/^gui::zvuk_tests::/))
 )
 """
 fail-fast = false

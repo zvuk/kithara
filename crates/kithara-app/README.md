@@ -55,7 +55,7 @@ CLI `--ui-package` overrides `app.ui_package` in the configuration, which
 overrides the bundled package. Paths are resolved from the executable, so
 moving the application or starting it from Finder needs no checkout.
 
-The release includes `zvuk` and `keystore`: the stock Zvuk catalogue and account
+The release includes `zvuk`, `keystore`, and `system-log`: the stock Zvuk catalogue and account
 connection are available, and its account token stays in macOS Keychain.
 It uses the existing `app.yaml` and build-time environment/`.env` resolution;
 application key values retain their intentional `obfstr` embedding. Set the
@@ -73,6 +73,13 @@ and managed Macs can prohibit that override. Public downloads without this
 manual approval need Developer ID Application signing and Apple notarization.
 Intel runtime validation requires an Intel Mac in addition to the universal
 binary checks performed during packaging.
+
+Packaged macOS applications send runtime logs to Unified Logging. In Console.app,
+filter by subsystem `com.kithara.app` and category `runtime`. `RUST_LOG` controls
+the event filter, followed by the configuration's `app.log_directives`.
+Ordinary local builds retain `app.log` in the working directory;
+`KITHARA_LOG_FILE` selects another file in that mode. To use the packaged logging
+mode locally, enable `--features system-log`.
 
 ### Configuration
 
@@ -106,6 +113,7 @@ DRM providers, no catalogue account, and a playlist of cross-origin streams.
   `stretch-all` — time-stretch engines.
 - `zvuk` — Zvuk catalogue: search, liked tracks, playlists; `keystore` keeps
   its token in the OS keychain.
+- `system-log` — macOS Unified Logging; enabled by `.app` packaging, off by default.
 - `broadcast` — serve the master output as a live HLS stream.
 - `client-reqwest` / `client-wreq`, `tls-rustls` / `tls-native` — HTTP and TLS.
 
