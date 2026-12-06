@@ -1,7 +1,9 @@
 use js_sys::Object;
 use wasm_bindgen::JsValue;
 
-use super::marshal::{consts::KIND, set_bool, set_f64, set_opt_f64, set_opt_id, set_str};
+use super::marshal::{
+    consts::KIND, encode_crossfade_duration, set_bool, set_f64, set_opt_f64, set_opt_id, set_str,
+};
 use crate::types::{
     FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiEvictReason, FfiPlaybackOrder,
     FfiPlayerEvent, FfiPlayerStatus, FfiRepeatMode, FfiRouteChangeReason, FfiStretchBackendKind,
@@ -68,7 +70,7 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
         FfiPlayerEvent::QueueEnded => set_str(&obj, KIND, "QueueEnded"),
         FfiPlayerEvent::CrossfadeStarted { settings } => {
             set_str(&obj, KIND, "CrossfadeStarted");
-            set_f64(&obj, "duration", f64::from(settings.duration));
+            let _ = encode_crossfade_duration(&obj, settings.duration);
             set_str(
                 &obj,
                 "curve",
@@ -83,7 +85,7 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
         }
         FfiPlayerEvent::CrossfadeSettingsChanged { settings } => {
             set_str(&obj, KIND, "CrossfadeSettingsChanged");
-            set_f64(&obj, "duration", f64::from(settings.duration));
+            let _ = encode_crossfade_duration(&obj, settings.duration);
             set_str(
                 &obj,
                 "curve",

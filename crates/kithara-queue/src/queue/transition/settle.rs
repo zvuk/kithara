@@ -14,7 +14,7 @@ use super::super::{
     slots::Role,
     types::{Continuation, SeekPosition, Target, TargetBound},
 };
-use crate::{AdvanceReason, QueueEvent, TrackStatus};
+use crate::{AdvanceReason, CrossfadeLength::Seconds, QueueEvent, TrackStatus};
 
 impl<S, F> Queue<S, F>
 where
@@ -289,19 +289,7 @@ where
             .and_then(|current| self.active.get(current))
             .is_some_and(|active| active.slot != incoming_slot);
         if let Some(current) = outgoing {
-            let slot = self
-                .active
-                .get(current)
-                .ok_or(PlayError::NoActiveSlot)?
-                .slot;
-            self.active
-                .get_mut(current)
-                .ok_or(PlayError::NoActiveSlot)?
-                .role = Role::Outgoing;
-            if !target.chained {
-                self.active
-                    .fade_out(slot, at + self.fade_frames(target.settings.duration)?);
-            }
+            self.retire_outgoing(current, at, target)?;
         }
         self.active
             .get_mut(index)
@@ -314,7 +302,7 @@ where
                 .commit(self.current, target.to, reason, &self.track_ids());
         }
         self.current = Some(target.to);
-        if crossfading && target.playing && target.settings.duration > 0.0 && !target.chained {
+        if crossfading && target.playing && !target.settings.duration.is_zero() && !target.chained {
             self.announce(QueueEvent::CrossfadeStarted {
                 settings: target.settings,
             });
@@ -328,6 +316,31 @@ where
             });
         }
         self.tracks.set_status(target.to, TrackStatus::Consumed);
+        Ok(())
+    }
+
+    fn retire_outgoing(
+        &mut self,
+        current: usize,
+        at: SessionFrame,
+        target: Target,
+    ) -> Result<(), PlayError> {
+        let slot = self
+            .active
+            .get(current)
+            .ok_or(PlayError::NoActiveSlot)?
+            .slot;
+        self.active
+            .get_mut(current)
+            .ok_or(PlayError::NoActiveSlot)?
+            .role = Role::Outgoing;
+        if !target.chained {
+            if let Seconds(seconds) = target.settings.duration {
+                self.active.fade_out(slot, at + self.fade_frames(seconds)?);
+            } else {
+                self.active.clear_fade(slot);
+            }
+        }
         Ok(())
     }
 

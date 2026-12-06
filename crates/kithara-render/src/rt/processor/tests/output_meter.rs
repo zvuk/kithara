@@ -28,10 +28,10 @@ fn output_meter_measures_final_stereo_windows_without_changing_samples() {
                 },
                 DeckPart::Start {
                     slot: A,
-                    fade: Fade::Crossfade(CrossfadeSettings {
-                        duration: 0.0,
+                    fade: Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+                        duration: Seconds(0.0),
                         ..CrossfadeSettings::default()
-                    }),
+                    })),
                 },
             ],
         );
@@ -177,10 +177,10 @@ fn output_meter_reads_the_effect_tail_after_the_source_ends() {
             },
             DeckPart::Start {
                 slot: A,
-                fade: Fade::Crossfade(CrossfadeSettings {
-                    duration: 0.0,
+                fade: Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+                    duration: Seconds(0.0),
                     ..CrossfadeSettings::default()
-                }),
+                })),
             },
         ],
     );
@@ -273,10 +273,10 @@ fn output_meter_peaks_skip_non_finite_samples() {
             },
             DeckPart::Start {
                 slot: A,
-                fade: Fade::Crossfade(CrossfadeSettings {
-                    duration: 0.0,
+                fade: Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+                    duration: Seconds(0.0),
                     ..CrossfadeSettings::default()
-                }),
+                })),
             },
         ],
     );

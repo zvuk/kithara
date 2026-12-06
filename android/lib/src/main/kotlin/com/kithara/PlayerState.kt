@@ -124,14 +124,24 @@ enum class ActionAtItemEnd { Advance, Pause, None }
 
 enum class CrossfadeCurve { Linear, EqualPower }
 
+sealed interface CrossfadeLength {
+    data class Seconds(val value: Float) : CrossfadeLength
+    data class Bars(val value: UShort) : CrossfadeLength
+}
+
 data class CrossfadeSettings(
-    val duration: Float = 1f,
+    val duration: CrossfadeLength = CrossfadeLength.Seconds(1f),
     val curve: CrossfadeCurve = CrossfadeCurve.EqualPower,
     val depth: Float = 1f,
     val position: Float = 0.5f,
 ) {
     init {
-        require(duration.isFinite() && duration >= 0f) { "duration must be finite and non-negative" }
+        when (duration) {
+            is CrossfadeLength.Seconds -> require(duration.value.isFinite() && duration.value >= 0f) {
+                "seconds must be finite and non-negative"
+            }
+            is CrossfadeLength.Bars -> require(duration.value > 0u) { "bars must be positive" }
+        }
         require(depth.isFinite() && depth in 0f..1f) { "depth must be finite and in 0..1" }
         require(position.isFinite() && position > 0f && position < 1f) {
             "position must be finite and inside 0..1"

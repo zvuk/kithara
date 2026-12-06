@@ -294,13 +294,24 @@ pub enum FfiCrossfadeCurve {
     Unknown,
 }
 
+/// Authored physical or musical overlap length; bars must be positive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    all(feature = "uniffi", not(target_arch = "wasm32")),
+    derive(uniffi::Enum)
+)]
+pub enum FfiCrossfadeLength {
+    Seconds(f32),
+    Bars(u16),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
     derive(uniffi::Record)
 )]
 pub struct FfiCrossfadeSettings {
-    pub duration: f32,
+    pub duration: FfiCrossfadeLength,
     pub curve: FfiCrossfadeCurve,
     pub depth: f32,
     pub position: f32,
@@ -1056,7 +1067,7 @@ pub struct FfiPlayerSnapshot {
 #[cfg(test)]
 mod tests {
     use kithara::{
-        play::{CrossfadeSettings, PlayError, TimeRange},
+        play::{CrossfadeLength, CrossfadeSettings, PlayError, TimeRange},
         queue::{ActionAtItemEnd, PlaybackOrder, RepeatMode},
     };
 
@@ -1298,7 +1309,7 @@ mod tests {
         assert!(ActionAtItemEnd::try_from(FfiActionAtItemEnd::Unknown).is_err());
         assert!(
             CrossfadeSettings::try_from(FfiCrossfadeSettings {
-                duration: 1.0,
+                duration: FfiCrossfadeLength::Seconds(1.0),
                 curve: FfiCrossfadeCurve::Unknown,
                 depth: 1.0,
                 position: 0.5,
@@ -1311,19 +1322,19 @@ mod tests {
     fn ffi_crossfade_settings_reject_every_invalid_float_class() {
         for settings in [
             FfiCrossfadeSettings {
-                duration: f32::NAN,
+                duration: FfiCrossfadeLength::Seconds(f32::NAN),
                 curve: FfiCrossfadeCurve::Linear,
                 depth: 1.0,
                 position: 0.5,
             },
             FfiCrossfadeSettings {
-                duration: 1.0,
+                duration: FfiCrossfadeLength::Seconds(1.0),
                 curve: FfiCrossfadeCurve::Linear,
                 depth: f32::INFINITY,
                 position: 0.5,
             },
             FfiCrossfadeSettings {
-                duration: 1.0,
+                duration: FfiCrossfadeLength::Seconds(1.0),
                 curve: FfiCrossfadeCurve::Linear,
                 depth: 1.0,
                 position: 0.0,
@@ -1331,6 +1342,13 @@ mod tests {
         ] {
             assert!(CrossfadeSettings::try_from(settings).is_err());
         }
+    }
+
+    #[kithara::test]
+    fn ffi_crossfade_length_rejects_zero_bars() {
+        assert!(CrossfadeLength::try_from(FfiCrossfadeLength::Bars(0)).is_err());
+        assert!(CrossfadeLength::try_from(FfiCrossfadeLength::Bars(1)).is_ok());
+        assert!(CrossfadeLength::try_from(FfiCrossfadeLength::Seconds(0.0)).is_ok());
     }
 
     #[kithara::test]

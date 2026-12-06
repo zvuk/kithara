@@ -4,6 +4,7 @@
 #[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
 
+mod crossfade_duration;
 mod progressive_continuity;
 #[cfg(not(target_arch = "wasm32"))]
 mod providers;

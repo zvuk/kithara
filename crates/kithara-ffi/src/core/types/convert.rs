@@ -1,12 +1,14 @@
+use std::num::NonZeroU16;
+
 use kithara::{
     abr::AbrMode,
-    play::{CrossfadeCurve, CrossfadeSettings, PlayError, TimeRange},
+    play::{CrossfadeCurve, CrossfadeLength, CrossfadeSettings, PlayError, TimeRange},
     queue::{ActionAtItemEnd, PlaybackOrder, QueueError, RepeatMode, Transition},
 };
 
 use super::{
-    FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiError,
-    FfiPlaybackOrder, FfiRepeatMode, FfiTimeRange, FfiTransition, duration_to_seconds,
+    FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeLength, FfiCrossfadeSettings,
+    FfiError, FfiPlaybackOrder, FfiRepeatMode, FfiTimeRange, FfiTransition, duration_to_seconds,
 };
 
 impl From<PlayError> for FfiError {
@@ -52,10 +54,35 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiError {
     }
 }
 
+impl From<CrossfadeLength> for FfiCrossfadeLength {
+    fn from(value: CrossfadeLength) -> Self {
+        match value {
+            CrossfadeLength::Seconds(secs) => Self::Seconds(secs),
+            CrossfadeLength::Bars(bars) => Self::Bars(bars.get()),
+        }
+    }
+}
+
+impl TryFrom<FfiCrossfadeLength> for CrossfadeLength {
+    type Error = FfiError;
+
+    fn try_from(value: FfiCrossfadeLength) -> Result<Self, Self::Error> {
+        Ok(match value {
+            FfiCrossfadeLength::Seconds(secs) => Self::Seconds(secs),
+            FfiCrossfadeLength::Bars(bars) => {
+                let bars = NonZeroU16::new(bars).ok_or_else(|| FfiError::InvalidArgument {
+                    reason: "crossfade bars must be positive".into(),
+                })?;
+                Self::Bars(bars)
+            }
+        })
+    }
+}
+
 impl From<CrossfadeSettings> for FfiCrossfadeSettings {
     fn from(value: CrossfadeSettings) -> Self {
         Self {
-            duration: value.duration,
+            duration: value.duration.into(),
             curve: match value.curve {
                 CrossfadeCurve::Linear => FfiCrossfadeCurve::Linear,
                 CrossfadeCurve::EqualPower => FfiCrossfadeCurve::EqualPower,
@@ -79,7 +106,8 @@ impl TryFrom<FfiCrossfadeSettings> for CrossfadeSettings {
                 });
             }
         };
-        Self::new(value.duration, curve, value.depth, value.position)
+        let duration = CrossfadeLength::try_from(value.duration)?;
+        Self::new(duration, curve, value.depth, value.position)
             .map_err(|error| FfiError::from(PlayError::from(error)))
     }
 }

@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use kithara::{
-    analysis::Waveform, platform::tokio::runtime::Handle, play::Pitch, ui::render::WaveBucket,
+    analysis::Waveform,
+    platform::tokio::runtime::Handle,
+    play::{CrossfadeLength, Pitch},
+    ui::render::WaveBucket,
 };
 use num_traits::cast::ToPrimitive;
 
@@ -24,6 +27,7 @@ pub(crate) struct ViewCache {
     pub(in crate::gui) stage: StageView,
     pub(in crate::gui) window: WindowState,
     pub(in crate::gui) master_bpm: String,
+    pub(in crate::gui) crossfade_duration: String,
     #[field(get, vis = "pub(in crate::gui)", copy)]
     layout: DeckLayout,
 
@@ -42,6 +46,7 @@ impl Default for ViewCache {
             stage: StageView::default(),
             window: WindowState::default(),
             master_bpm: String::new(),
+            crossfade_duration: String::new(),
             decks: BTreeMap::new(),
             focus_deck: layout.letters()[0],
             layout,
@@ -128,6 +133,10 @@ impl ViewCache {
         }
 
         self.master_bpm = format!("{:.2}", f64::from(snapshot.tempo));
+        self.crossfade_duration = match snapshot.mix.crossfade_length {
+            CrossfadeLength::Seconds(seconds) => seconds.to_string(),
+            CrossfadeLength::Bars(bars) => bars.to_string(),
+        };
         self.window.refresh(self.layout, &self.modules);
     }
 

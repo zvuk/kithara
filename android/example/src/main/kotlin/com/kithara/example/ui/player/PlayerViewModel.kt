@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.kithara.AssetStore
+import com.kithara.CrossfadeLength
 import com.kithara.CrossfadeSettings
 import com.kithara.Kithara
 import com.kithara.KitharaError
@@ -55,7 +56,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
             it.copy(
                 volume = player.volume,
                 isMuted = player.isMuted,
-                crossfadeDuration = player.crossfadeSettings.duration,
+                crossfadeDuration = (player.crossfadeSettings.duration as? CrossfadeLength.Seconds)?.value ?: 0f,
                 eqGains = List(EQ_BAND_COUNT) { band -> player.getEqGain(band) },
             )
         }
@@ -207,7 +208,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun setCrossfadeDuration(duration: Float) {
-        player.crossfadeSettings = player.crossfadeSettings.copy(duration = duration)
+        player.crossfadeSettings = player.crossfadeSettings.copy(duration = CrossfadeLength.Seconds(duration))
         _uiState.update { it.copy(crossfadeDuration = duration) }
     }
 
@@ -275,7 +276,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
                     )
                 ),
                 authToken = readZvukAuthToken(application).orEmpty(),
-                crossfadeSettings = CrossfadeSettings(duration = DEFAULT_CROSSFADE_SECONDS),
+                crossfadeSettings = CrossfadeSettings(duration = CrossfadeLength.Seconds(DEFAULT_CROSSFADE_SECONDS)),
                 playingRate = _uiState.value.selectedRate,
             ),
         )

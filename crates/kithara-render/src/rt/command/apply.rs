@@ -13,7 +13,11 @@ use super::{
     },
     state::{answer_stop, returned_pcm},
 };
-use crate::bridge::{DeckEqChange, DeckPart, DeckProtocol, Fade, Returned, Slot};
+use crate::{
+    CrossfadeLength::Seconds,
+    CrossfadeSettings,
+    bridge::{DeckEqChange, DeckPart, DeckProtocol, Fade, Returned, Slot},
+};
 
 impl Deck {
     pub(super) fn apply(
@@ -50,15 +54,15 @@ impl Deck {
             }
             DeckPart::Fade {
                 slot,
-                settings,
+                envelope,
                 dir,
             } => {
                 if let Some(track) = self.tracks.at_mut(slot) {
-                    track.fade(settings, dir);
+                    track.fade(envelope, dir);
                 }
                 Some(DeckPart::Fade {
                     slot,
-                    settings,
+                    envelope,
                     dir,
                 })
             }
@@ -156,10 +160,14 @@ impl Deck {
 
     fn chain_tracks(&mut self, from: Slot, to: Slot) -> DeckPart {
         if let Some(track) = self.tracks.at_mut(to) {
-            track.start(Fade::Crossfade(crate::CrossfadeSettings {
-                duration: 0.0,
+            if let Some(envelope) = (CrossfadeSettings {
+                duration: Seconds(0.0),
                 ..Default::default()
-            }));
+            })
+            .admit(SessionFrame::new(0), None)
+            {
+                track.start(Fade::Crossfade(envelope));
+            }
             track.snap_gate();
         }
         DeckPart::Chain { from, to }

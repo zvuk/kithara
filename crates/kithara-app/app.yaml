@@ -27,7 +27,7 @@ net:
 queue:
   settings:
     crossfade:
-      duration: 5.0
+      duration: { unit: seconds, value: 5.0 }
 
 # Remote media identity used by the shared AssetStore. Rules are ordered and
 # use exact hosts, `*.domain` subdomains, or `*`. Only listed query parameters

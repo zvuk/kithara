@@ -1,9 +1,15 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use kithara_dsp::fade::{self, FadeCurve};
-use num_traits::{ToPrimitive, cast};
+use kithara_signal::SessionFrame;
+use kithara_sync::{SessionAnchor, SessionBeat};
+use kithara_warp::RenderContext;
+use num_traits::{AsPrimitive, ToPrimitive, cast};
 
-use crate::{CrossfadeSettings, consts::FADE_CHUNK};
+use crate::{
+    CrossfadeEnvelope, CrossfadeLength, CrossfadeSettings, consts::FADE_CHUNK,
+    envelope::beat_endpoint,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Direction {
@@ -25,6 +31,8 @@ pub(super) struct TrackFade {
     from: f32,
     /// Gain at the last session frame.
     gain: f32,
+    beats: Option<(SessionBeat, SessionBeat)>,
+    clock: Option<(SessionAnchor, SessionFrame, SessionFrame)>,
 }
 
 /// A fade that holds its track silent until `fade_in` or `play` starts it.
@@ -38,29 +46,62 @@ impl Default for TrackFade {
             settled: true,
             from: 0.0,
             gain: 0.0,
+            beats: None,
+            clock: None,
         }
     }
 }
 
 impl TrackFade {
-    pub(super) fn fade_in(&mut self, settings: CrossfadeSettings, sample_rate: NonZeroU32) {
-        self.start(Direction::In, settings, sample_rate);
+    pub(super) fn fade_in(&mut self, envelope: CrossfadeEnvelope, sample_rate: NonZeroU32) {
+        self.start(
+            Direction::In,
+            envelope.settings(),
+            sample_rate,
+            envelope.beats(),
+        );
     }
 
-    pub(super) fn fade_out(&mut self, settings: CrossfadeSettings, sample_rate: NonZeroU32) {
-        self.start(Direction::Out, settings, sample_rate);
+    pub(super) fn fade_out(&mut self, envelope: CrossfadeEnvelope, sample_rate: NonZeroU32) {
+        self.start(
+            Direction::Out,
+            envelope.settings(),
+            sample_rate,
+            envelope.beats(),
+        );
     }
 
     pub(super) fn declick_out(&mut self, settings: CrossfadeSettings, sample_rate: NonZeroU32) {
-        self.start(Direction::DeclickOut, settings, sample_rate);
+        self.start(Direction::DeclickOut, settings, sample_rate, None);
     }
 
-    fn frames(duration: f32, sample_rate: NonZeroU32) -> u64 {
+    fn frames(duration: CrossfadeLength, sample_rate: NonZeroU32) -> u64 {
+        let CrossfadeLength::Seconds(duration) = duration else {
+            return u64::MAX;
+        };
         let sample_rate = cast::<u32, f32>(sample_rate.get()).unwrap_or(f32::MAX);
         (duration * sample_rate)
             .round()
             .to_u64()
             .unwrap_or(u64::MAX)
+    }
+
+    pub(super) fn prepare(&mut self, context: &RenderContext<'_>, at: SessionFrame) {
+        if self.settled {
+            return;
+        }
+        if let Some((_, beat)) = self.beats
+            && let Some(anchor) = context.anchor_at(at)
+        {
+            let end = match self.clock {
+                Some((previous, _, end)) if previous == anchor => Some(end),
+                _ => beat_endpoint(anchor, beat),
+            };
+            if let Some(end) = end {
+                self.clock = Some((anchor, at, end));
+                self.frames = self.frame.saturating_add(end.frames_since(at).unwrap_or(0));
+            }
+        }
     }
 
     pub(super) fn mix_range(
@@ -80,7 +121,11 @@ impl TrackFade {
         let input_r = &scratch_bufs[1][range];
         // From the fade's last frame on, every frame holds the final gain:
         // unity or silence.
-        let last = self.frames.saturating_sub(1);
+        let last = if self.beats.is_some() {
+            self.frames
+        } else {
+            self.frames.saturating_sub(1)
+        };
         let fading = usize::try_from(last.saturating_sub(self.frame))
             .unwrap_or(usize::MAX)
             .min(output_l.len());
@@ -88,7 +133,7 @@ impl TrackFade {
         let (output_r, settled_r) = output_r.split_at_mut(fading);
         let (input_l, unity_l) = input_l.split_at(fading);
         let (input_r, unity_r) = input_r.split_at(fading);
-        if !settled_l.is_empty() && self.gain_at(last) == 1.0 {
+        if !settled_l.is_empty() && self.directed_gain(1.0) == 1.0 {
             kithara_dsp::add(unity_l, settled_l);
             kithara_dsp::add(unity_r, settled_r);
         }
@@ -110,6 +155,14 @@ impl TrackFade {
     /// The gains of the frames from `first`, all before the fade's last
     /// frame: `gain_at`'s operations in the same order.
     fn fading_gains(&self, first: u64, gain: &mut [f32]) {
+        if self.beats.is_some() {
+            let mut frame = first;
+            for value in gain.iter_mut() {
+                *value = self.gain_at(frame);
+                frame = frame.saturating_add(1);
+            }
+            return;
+        }
         match self.direction {
             Direction::In => {
                 self.crossfade(first, gain);
@@ -190,10 +243,27 @@ impl TrackFade {
         self.gain = self.gain_at(self.frame.saturating_add(frames - 1));
         self.frame = self.frame.saturating_add(frames);
         self.settled = self.frame >= self.frames;
+        if let Some((_, at, _)) = &mut self.clock {
+            *at = SessionFrame::new(
+                i64::from(*at).saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)),
+            );
+        }
+        if self.settled && self.beats.is_some() {
+            self.gain = self.directed_gain(1.0);
+        }
     }
 
     fn gain_at(&self, frame: u64) -> f32 {
-        let progress = if self.frames <= 1 {
+        let progress = if let (Some((start, end)), Some((anchor, at, _))) = (self.beats, self.clock)
+        {
+            let offset = i64::try_from(frame.saturating_sub(self.frame)).unwrap_or(i64::MAX);
+            let frame = SessionFrame::new(i64::from(at).saturating_add(offset));
+            anchor.beat_at(frame).map_or(0.0, |beat| {
+                ((f64::from(beat) - f64::from(start)) / (f64::from(end) - f64::from(start)))
+                    .clamp(0.0, 1.0)
+                    .as_()
+            })
+        } else if self.frames <= 1 {
             1.0
         } else if matches!(self.direction, Direction::DeclickOut) {
             let frame = cast::<u64, f32>(frame.saturating_add(1)).unwrap_or(f32::MAX);
@@ -204,6 +274,10 @@ impl TrackFade {
             let frames = cast::<u64, f32>(self.frames - 1).unwrap_or(f32::MAX);
             (frame / frames).min(1.0)
         };
+        self.directed_gain(progress)
+    }
+
+    fn directed_gain(&self, progress: f32) -> f32 {
         let (out, into) = self.settings.gains(progress);
         match self.direction {
             Direction::In => (1.0 - self.from).mul_add(into, self.from),
@@ -219,6 +293,8 @@ impl TrackFade {
         self.settled = true;
         self.from = 1.0;
         self.gain = 1.0;
+        self.beats = None;
+        self.clock = None;
     }
 
     /// Starts a fade from the current session gain, so a fade that
@@ -228,8 +304,11 @@ impl TrackFade {
         direction: Direction,
         settings: CrossfadeSettings,
         sample_rate: NonZeroU32,
+        beats: Option<(SessionBeat, SessionBeat)>,
     ) {
         self.settings = settings;
+        self.beats = beats;
+        self.clock = None;
         self.direction = direction;
         self.from = self.gain;
         self.frame = 0;
@@ -262,9 +341,14 @@ impl TrackFade {
         self.settled = true;
         self.from = 0.0;
         self.gain = 0.0;
+        self.beats = None;
+        self.clock = None;
     }
 
     pub(super) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        if self.beats.is_some() {
+            return;
+        }
         let endpoint = match self.direction {
             Direction::DeclickOut => 0,
             Direction::In | Direction::Out => 1,

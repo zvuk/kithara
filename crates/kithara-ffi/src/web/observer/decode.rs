@@ -1,12 +1,14 @@
+use js_sys::Reflect;
 use wasm_bindgen::JsValue;
 
 use super::marshal::{
-    discriminant, get_bool, get_f64, get_id_req, get_opt_id, get_str, narrow_f32,
+    crossfade_length, discriminant, get_bool, get_f64, get_id_req, get_opt_id, get_str, narrow_f32,
 };
 use crate::types::{
-    FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiEvictReason,
-    FfiPlaybackOrder, FfiPlayerEvent, FfiPlayerStatus, FfiRepeatMode, FfiRouteChangeReason,
-    FfiStretchBackendKind, FfiTimeControlStatus, FfiTrackStatus,
+    FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiCrossfadeLength,
+    FfiCrossfadeSettings, FfiEvictReason, FfiPlaybackOrder, FfiPlayerEvent, FfiPlayerStatus,
+    FfiRepeatMode, FfiRouteChangeReason, FfiStretchBackendKind, FfiTimeControlStatus,
+    FfiTrackStatus,
 };
 
 pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
@@ -53,7 +55,7 @@ pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
         "QueueEnded" => FfiPlayerEvent::QueueEnded,
         "CrossfadeStarted" => FfiPlayerEvent::CrossfadeStarted {
             settings: FfiCrossfadeSettings {
-                duration: narrow_f32(get_f64(data, "duration")?),
+                duration: decode_crossfade_duration(data)?,
                 curve: match get_str(data, "curve").as_deref() {
                     Some("Linear") => FfiCrossfadeCurve::Linear,
                     Some("EqualPower") => FfiCrossfadeCurve::EqualPower,
@@ -65,7 +67,7 @@ pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
         },
         "CrossfadeSettingsChanged" => FfiPlayerEvent::CrossfadeSettingsChanged {
             settings: FfiCrossfadeSettings {
-                duration: narrow_f32(get_f64(data, "duration")?),
+                duration: decode_crossfade_duration(data)?,
                 curve: match get_str(data, "curve").as_deref() {
                     Some("Linear") => FfiCrossfadeCurve::Linear,
                     Some("EqualPower") => FfiCrossfadeCurve::EqualPower,
@@ -236,4 +238,8 @@ fn decode_evict_reason(value: Option<String>) -> FfiEvictReason {
         Some("Displaced") => FfiEvictReason::Displaced,
         _ => FfiEvictReason::Unknown,
     }
+}
+
+fn decode_crossfade_duration(data: &JsValue) -> Option<FfiCrossfadeLength> {
+    crossfade_length(&Reflect::get(data, &"duration".into()).ok()?)
 }

@@ -5,7 +5,9 @@ use kithara_worker::Worker;
 
 use super::*;
 use crate::{
-    AdvanceReason, CrossfadeSettings, QueueSettingsChange, Transition,
+    AdvanceReason,
+    CrossfadeLength::Seconds,
+    CrossfadeSettings, QueueSettingsChange, Transition,
     mock::{fixture_uri, seed_fixture},
     queue::types::TargetBound,
 };
@@ -2353,7 +2355,7 @@ async fn manual_next_enters_the_prepared_automatic_successor_before_eof(
     }
     rig.apply(QueueCommand::ConfigureQueue(
         QueueSettingsChange::Crossfade(CrossfadeSettings {
-            duration: 0.05,
+            duration: Seconds(0.05),
             ..Default::default()
         }),
         When::Next,
@@ -2783,7 +2785,7 @@ async fn a_changed_projected_end_only_withdraws_a_timed_handover(
     rig.outgoing_observation(0);
     let projected = rig
         .queue
-        .auto_bound(target.settings)
+        .auto_bound(target.settings, None)
         .expect("new projected bound")
         .map(TargetBound::Flexible);
     assert_ne!(

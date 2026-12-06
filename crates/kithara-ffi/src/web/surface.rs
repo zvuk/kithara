@@ -10,7 +10,10 @@ use crate::{
         FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiItemConfig,
         FfiPlaybackOrder, FfiTransition,
     },
-    web::observer::shim::{ItemObserverJs, KeyProcessorJs, PlayerObserverJs, SeekCallbackJs},
+    web::observer::{
+        marshal::{crossfade_length, encode_crossfade_duration},
+        shim::{ItemObserverJs, KeyProcessorJs, PlayerObserverJs, SeekCallbackJs},
+    },
 };
 
 mod consts {
@@ -112,7 +115,7 @@ impl AudioPlayer {
     pub fn crossfade_settings_js(&self) -> Result<Object, JsValue> {
         let settings = self.inner.crossfade_settings();
         let object = Object::new();
-        Reflect::set(&object, &"duration".into(), &settings.duration.into())?;
+        encode_crossfade_duration(&object, settings.duration)?;
         Reflect::set(
             &object,
             &"curve".into(),
@@ -410,11 +413,13 @@ impl AudioPlayer {
     #[wasm_bindgen(js_name = setCrossfadeSettings)]
     pub fn set_crossfade_settings_js(
         &self,
-        duration: f32,
+        duration: JsValue,
         curve: String,
         depth: f32,
         position: f32,
     ) -> Result<(), JsValue> {
+        let ffi_duration = crossfade_length(&duration)
+            .ok_or_else(|| JsValue::from_str("invalid crossfade duration"))?;
         let curve = match curve.as_str() {
             "linear" => FfiCrossfadeCurve::Linear,
             "equalPower" => FfiCrossfadeCurve::EqualPower,
@@ -422,7 +427,7 @@ impl AudioPlayer {
         };
         self.inner
             .set_crossfade_settings(FfiCrossfadeSettings {
-                duration,
+                duration: ffi_duration,
                 curve,
                 depth,
                 position,

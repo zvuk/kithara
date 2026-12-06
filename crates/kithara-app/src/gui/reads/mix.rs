@@ -1,4 +1,7 @@
-use kithara::ui::render::{Node, ReadValue, Scope, StereoLevels};
+use kithara::{
+    play::CrossfadeLength,
+    ui::render::{Node, ReadValue, Scope, StereoLevels},
+};
 
 use super::value::{Value, impl_child_node};
 use crate::{
@@ -9,18 +12,28 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) struct MixNode<'a> {
     mix: &'a MixState,
+    length_label: &'a str,
 }
 
 impl<'a> MixNode<'a> {
-    pub(super) const fn new(mix: &'a MixState) -> Self {
-        Self { mix }
+    pub(super) const fn new(mix: &'a MixState, length_label: &'a str) -> Self {
+        Self { mix, length_label }
     }
 }
 
 impl<'a> Node<'a> for MixNode<'a> {
     fn child(&self, segment: &str, _scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
         let value = match segment {
+            "crossfade_duration_text" => ReadValue::Text(self.length_label),
             "crossfader" => ReadValue::Scalar(f64::from(self.mix.position)),
+            "crossfade_duration_unit" => ReadValue::Text(match self.mix.crossfade_length {
+                CrossfadeLength::Seconds(_) => "seconds",
+                CrossfadeLength::Bars(_) => "bars",
+            }),
+            "crossfade_duration_value" => ReadValue::Scalar(match self.mix.crossfade_length {
+                CrossfadeLength::Seconds(s) => f64::from(s),
+                CrossfadeLength::Bars(b) => f64::from(b.get()),
+            }),
             _ => return None,
         };
         Some(Box::new(Value(value)))

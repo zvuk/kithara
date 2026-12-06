@@ -30,7 +30,7 @@ use kithara::{
     },
     file::{File, FileConfig, FileSrc},
     platform::time::{Duration, Instant},
-    play::{PlayWorker, PlayWorkerConfig, TrackConfig},
+    play::{CrossfadeLength::Seconds, PlayWorker, PlayWorkerConfig, TrackConfig},
     queue::TrackSource,
     signal::{AudioSpec, OutputContext, SegmentId, SessionEpoch, SessionFrame, TransportRevision},
 };
@@ -110,15 +110,15 @@ impl Lane {
     fn fade(self) -> Fade {
         match self {
             Self::Settled | Self::Gain | Self::Automation { .. } | Self::Eq { .. } => Fade::Declick,
-            Self::Crossfade => Fade::Crossfade(
+            Self::Crossfade => Fade::Crossfade(kithara_render::mock::envelope(
                 CrossfadeSettings::new(
-                    consts::CROSSFADE_SECONDS,
+                    Seconds(consts::CROSSFADE_SECONDS),
                     CrossfadeCurve::EqualPower,
                     consts::CROSSFADE_DEPTH,
                     consts::CROSSFADE_POSITION,
                 )
                 .expect("bench crossfade settings"),
-            ),
+            )),
         }
     }
 
@@ -293,7 +293,7 @@ async fn processor(
         store.insert(BenchInbox(inbox)).is_ok(),
         "install bench inbox"
     );
-    install_render_context(&mut store).expect("install bench render context");
+    install_render_context(&mut store, 65).expect("install bench render context");
     let (logger, _logger_rx) = realtime_logger(RealtimeLoggerConfig::default());
     let stream = StreamInfo {
         sample_rate: shape.sample_rate,
@@ -399,6 +399,7 @@ fn render_block(mixer: &mut BenchMixer, out_l: &mut [f32], out_r: &mut [f32]) ->
             Some(TransportRevision::first()),
         )
         .expect("bench output range"),
+        &[],
     )
     .expect("bench context slot");
     let info = ProcInfo {

@@ -4,6 +4,7 @@ import com.kithara.ffi.AudioPlayer as FfiAudioPlayer
 import com.kithara.ffi.FfiException
 import com.kithara.ffi.FfiActionAtItemEnd
 import com.kithara.ffi.FfiCrossfadeCurve
+import com.kithara.ffi.FfiCrossfadeLength
 import com.kithara.ffi.FfiCrossfadeSettings
 import com.kithara.ffi.FfiKeyOptions
 import com.kithara.ffi.FfiKeyProcessor
@@ -501,8 +502,16 @@ private fun Transition.toFfi(): FfiTransition = when (this) {
     is Transition.CrossfadeWith -> FfiTransition.CrossfadeWith(settings.toFfi())
 }
 
-private fun CrossfadeSettings.toFfi() = FfiCrossfadeSettings(duration, curve.toFfi(), depth, position)
-private fun FfiCrossfadeSettings.toPublic() = CrossfadeSettings(duration, curve.toPublic(), depth, position)
+private fun CrossfadeLength.toFfi(): FfiCrossfadeLength = when (this) {
+    is CrossfadeLength.Seconds -> FfiCrossfadeLength.Seconds(value)
+    is CrossfadeLength.Bars -> FfiCrossfadeLength.Bars(value)
+}
+private fun FfiCrossfadeLength.toPublic(): CrossfadeLength = when (this) {
+    is FfiCrossfadeLength.Seconds -> CrossfadeLength.Seconds(v1)
+    is FfiCrossfadeLength.Bars -> CrossfadeLength.Bars(v1)
+}
+private fun CrossfadeSettings.toFfi() = FfiCrossfadeSettings(duration.toFfi(), curve.toFfi(), depth, position)
+private fun FfiCrossfadeSettings.toPublic() = CrossfadeSettings(duration.toPublic(), curve.toPublic(), depth, position)
 private fun CrossfadeCurve.toFfi() = when (this) {
     CrossfadeCurve.Linear -> FfiCrossfadeCurve.LINEAR
     CrossfadeCurve.EqualPower -> FfiCrossfadeCurve.EQUAL_POWER

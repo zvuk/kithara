@@ -151,10 +151,13 @@ fn render_block(processor: &mut DeadlineMixer, out_l: &mut [f32], out_r: &mut [f
         .0
         .scope(processor.mixer.mixer.scope)
         .expect("live deck scope");
-    processor
-        .mixer
-        .mixer
-        .render_block(Some(level), Some(&context), start, &mut buffers, frames);
+    processor.mixer.mixer.render_block(
+        Some(level),
+        Some(&kithara_warp::RenderContext::new(context, &[]).expect("physical context")),
+        start,
+        &mut buffers,
+        frames,
+    );
 }
 
 fn assert_all_tracks_contributed(

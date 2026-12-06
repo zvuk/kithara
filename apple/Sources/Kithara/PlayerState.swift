@@ -159,17 +159,23 @@ public enum CrossfadeCurve: Sendable, Equatable {
     case equalPower
 }
 
+/// Authored physical or musical overlap length.
+public enum CrossfadeLength: Sendable, Equatable {
+    case seconds(Float)
+    case bars(UInt16)
+}
+
 /// How one item fades into the next.
 public struct CrossfadeSettings: Sendable, Equatable {
     /// One second on the equal-power curve at full depth, pivoting halfway.
     public static let `default` = CrossfadeSettings(
-        validatedDuration: 1,
+        validatedDuration: .seconds(1),
         curve: .equalPower,
         depth: 1,
         position: 0.5
     )
-    /// Length of the overlap in seconds.
-    public let duration: Float
+    /// Authored length of the overlap.
+    public let duration: CrossfadeLength
     /// Gain law the fade follows.
     public let curve: CrossfadeCurve
     /// How far the gains follow ``curve`` rather than a linear ramp, from `0`
@@ -185,13 +191,20 @@ public struct CrossfadeSettings: Sendable, Equatable {
     ///   negative or not finite, `depth` is outside `0...1`, or `position` is
     ///   not strictly inside `0...1`.
     public init(
-        duration: Float = 1,
+        duration: CrossfadeLength = .seconds(1),
         curve: CrossfadeCurve = .equalPower,
         depth: Float = 1,
         position: Float = 0.5
     ) throws {
-        guard duration.isFinite, duration >= 0 else {
-            throw KitharaError.invalidArgument("crossfade duration must be finite and non-negative")
+        switch duration {
+        case .seconds(let seconds):
+            guard seconds.isFinite, seconds >= 0 else {
+                throw KitharaError.invalidArgument("crossfade seconds must be finite and non-negative")
+            }
+        case .bars(let bars):
+            guard bars > 0 else {
+                throw KitharaError.invalidArgument("crossfade bars must be positive")
+            }
         }
         guard depth.isFinite, (0...1).contains(depth) else {
             throw KitharaError.invalidArgument("crossfade depth must be finite and in 0...1")
@@ -206,7 +219,7 @@ public struct CrossfadeSettings: Sendable, Equatable {
     }
 
     private init(
-        validatedDuration duration: Float,
+        validatedDuration duration: CrossfadeLength,
         curve: CrossfadeCurve,
         depth: Float,
         position: Float
@@ -400,15 +413,30 @@ extension CrossfadeCurve {
     var ffi: FfiCrossfadeCurve { self == .linear ? .linear : .equalPower }
 }
 
+extension CrossfadeLength {
+    init(ffi: FfiCrossfadeLength) {
+        switch ffi {
+        case .seconds(let seconds): self = .seconds(seconds)
+        case .bars(let bars): self = .bars(bars)
+        }
+    }
+    var ffi: FfiCrossfadeLength {
+        switch self {
+        case .seconds(let seconds): .seconds(seconds)
+        case .bars(let bars): .bars(bars)
+        }
+    }
+}
+
 extension CrossfadeSettings {
     init(ffi: FfiCrossfadeSettings) {
-        self.duration = ffi.duration
+        self.duration = CrossfadeLength(ffi: ffi.duration)
         self.curve = CrossfadeCurve(ffi: ffi.curve)
         self.depth = ffi.depth
         self.position = ffi.position
     }
     var ffi: FfiCrossfadeSettings {
-        FfiCrossfadeSettings(duration: duration, curve: curve.ffi, depth: depth, position: position)
+        FfiCrossfadeSettings(duration: duration.ffi, curve: curve.ffi, depth: depth, position: position)
     }
 }
 

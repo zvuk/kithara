@@ -4,9 +4,9 @@ use kithara_audio::AudioObserverSlot;
 use kithara_command::{Live, Outcome, ScopedReceipt, Seq};
 use kithara_events::TrackId;
 use kithara_play::{
-    CrossfadeCurve, CrossfadeSettings, DeckMixerConfig, DeckPass, HostedDeck, Outbox, Player,
-    PlayerConfig, PlayerImpl, ResourceConfig, ResourceSrc, Settled, Track, TrackCommand,
-    TrackReceipt, TrackSettings, TrackStatus,
+    CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings, DeckMixerConfig, DeckPass,
+    HostedDeck, Outbox, Player, PlayerConfig, PlayerImpl, ResourceConfig, ResourceSrc, Settled,
+    Track, TrackCommand, TrackReceipt, TrackSettings, TrackStatus,
 };
 use kithara_render::{
     Dispatched,
@@ -228,7 +228,7 @@ fn manual_four_second_batch(before_beat: bool) {
     let plan = hosts.prepare(before_beat);
     let drops = Arc::new(AtomicU64::new(0));
     let (mut taps, metronome) = hosts.capture_outputs(&plan, &drops);
-    let settings = CrossfadeSettings::new(4.0, CrossfadeCurve::EqualPower, 0.7, 0.3)
+    let settings = CrossfadeSettings::new(Seconds(4.0), CrossfadeCurve::EqualPower, 0.7, 0.3)
         .expect("four-second manual fade");
     let transition = hosts.schedule(&plan, settings);
     hosts.state.owner.pass();
@@ -637,7 +637,7 @@ impl ManualHosts {
                                 track.apply(
                                     TrackCommand::Fade {
                                         at: When::At(SessionFrame::new(at as i64)),
-                                        settings,
+                                        envelope: kithara_render::mock::envelope(settings),
                                         dir
                                     },
                                     out
@@ -722,9 +722,9 @@ impl ManualHosts {
                         );
                         assert!(matches!(batch.commands.as_slice(), [
                             DeckPart::Start { slot, fade: Fade::Crossfade(actual_in) },
-                            DeckPart::Fade { slot: outgoing, settings: actual_out, dir: FadeDir::Out },
+                            DeckPart::Fade { slot: outgoing, envelope: actual_out, dir: FadeDir::Out },
                         ] if *slot == Slot::new(1) && usize::from(outgoing.get()) == outgoing_slot
-                            && *actual_in == settings && *actual_out == settings));
+                            && actual_in.settings() == settings && actual_out.settings() == settings));
                         self.state
                             .owner
                             .with_deck(id, &mut |deck, out, pass| {

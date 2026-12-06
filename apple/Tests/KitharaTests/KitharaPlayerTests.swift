@@ -201,7 +201,7 @@ struct KitharaPlayerTests {
     func typedQueuePolicyRoundTrips() throws {
         let player = KitharaPlayer()
         let settings = try CrossfadeSettings(
-            duration: 2.5,
+            duration: .seconds(2.5),
             curve: .linear,
             depth: 0.25,
             position: 0.3
@@ -217,7 +217,7 @@ struct KitharaPlayerTests {
     @Test("crossfade settings reject invalid values")
     func crossfadeSettingsRejectInvalidValues() {
         #expect(throws: KitharaError.self) {
-            try CrossfadeSettings(duration: -.infinity)
+            try CrossfadeSettings(duration: .seconds(-.infinity))
         }
         #expect(throws: KitharaError.self) {
             try CrossfadeSettings(depth: .nan)

@@ -1,9 +1,9 @@
 use std::num::NonZeroU32;
 
 use kithara_test_utils::kithara;
-use num_traits::cast;
+use num_traits::{AsPrimitive, cast};
 
-use crate::{CrossfadeSettings, rt::track::fade::TrackFade};
+use crate::{CrossfadeLength::Seconds, CrossfadeSettings, rt::track::fade::TrackFade};
 
 #[kithara::test]
 fn a_declick_stop_keeps_its_consumed_fraction_when_the_rate_changes() {
@@ -12,7 +12,7 @@ fn a_declick_stop_keeps_its_consumed_fraction_when_the_rate_changes() {
     fade.play(rate);
     fade.declick_out(
         CrossfadeSettings {
-            duration: 0.004,
+            duration: Seconds(0.004),
             ..Default::default()
         },
         rate,
@@ -47,7 +47,7 @@ fn a_declick_stop_changes_its_first_frame_and_reaches_silence_on_its_last() {
     fade.play(rate);
     fade.declick_out(
         CrossfadeSettings {
-            duration: 0.004,
+            duration: Seconds(0.004),
             ..Default::default()
         },
         rate,
@@ -71,10 +71,13 @@ use crate::CrossfadeCurve;
 
 #[kithara::test]
 fn rendered_linear_fade_reaches_both_exact_endpoints() {
-    let settings =
-        CrossfadeSettings::new(0.004, CrossfadeCurve::Linear, 1.0, 0.5).expect("valid settings");
+    let settings = CrossfadeSettings::new(Seconds(0.004), CrossfadeCurve::Linear, 1.0, 0.5)
+        .expect("valid settings");
     let mut fade = TrackFade::default();
-    fade.fade_in(settings, NonZeroU32::new(1_000).expect("nonzero"));
+    fade.fade_in(
+        crate::mock::envelope(settings),
+        NonZeroU32::new(1_000).expect("nonzero"),
+    );
     let mut input_l = [1.0; 4];
     let mut input_r = [1.0; 4];
     let mut output_l = [0.0; 4];
@@ -112,7 +115,7 @@ fn a_fade_sounds_its_crossfade_gains_frame_by_frame() {
     }
 
     let sample_rate = NonZeroU32::new(1_000).expect("nonzero");
-    let settings = CrossfadeSettings::new(0.016, CrossfadeCurve::EqualPower, 0.7, 0.3)
+    let settings = CrossfadeSettings::new(Seconds(0.016), CrossfadeCurve::EqualPower, 0.7, 0.3)
         .expect("valid settings");
     let law = |frame: usize| {
         let frame = cast::<usize, f32>(frame).unwrap_or(f32::MAX);
@@ -121,9 +124,9 @@ fn a_fade_sounds_its_crossfade_gains_frame_by_frame() {
     };
     let mut fade = TrackFade::default();
 
-    fade.fade_in(settings, sample_rate);
+    fade.fade_in(crate::mock::envelope(settings), sample_rate);
     let rising = sounded(&mut fade);
-    fade.fade_out(settings, sample_rate);
+    fade.fade_out(crate::mock::envelope(settings), sample_rate);
     let falling = sounded(&mut fade);
 
     for frame in 0..LAW_FRAMES {
@@ -141,14 +144,14 @@ fn chunked_fades_keep_the_gain_law_through_the_settled_tail() {
     for curve in [CrossfadeCurve::Linear, CrossfadeCurve::EqualPower] {
         for depth in [0.0, 0.7, 1.0] {
             let settings =
-                CrossfadeSettings::new(0.513, curve, depth, 0.3).expect("valid settings");
+                CrossfadeSettings::new(Seconds(0.513), curve, depth, 0.3).expect("valid settings");
             for outgoing in [false, true] {
                 let mut fade = TrackFade::default();
                 if outgoing {
                     fade.play(sample_rate);
-                    fade.fade_out(settings, sample_rate);
+                    fade.fade_out(crate::mock::envelope(settings), sample_rate);
                 } else {
-                    fade.fade_in(settings, sample_rate);
+                    fade.fade_in(crate::mock::envelope(settings), sample_rate);
                 }
                 let mut left = [1.0; RENDER_FRAMES];
                 let mut right = left;
@@ -175,16 +178,16 @@ fn chunked_fades_keep_the_gain_law_through_the_settled_tail() {
 #[kithara::test]
 fn long_fades_keep_the_gain_law_at_curve_edges_and_the_settled_tail() {
     let rate = NonZeroU32::new(1_000).expect("nonzero rate");
-    let settings = CrossfadeSettings::new(1_000.001, CrossfadeCurve::EqualPower, 0.7, 0.3)
+    let settings = CrossfadeSettings::new(Seconds(1_000.001), CrossfadeCurve::EqualPower, 0.7, 0.3)
         .expect("valid settings");
     for first in [0, 5, 999_980] {
         for outgoing in [false, true] {
             let mut fade = TrackFade::default();
             if outgoing {
                 fade.play(rate);
-                fade.fade_out(settings, rate);
+                fade.fade_out(crate::mock::envelope(settings), rate);
             } else {
-                fade.fade_in(settings, rate);
+                fade.fade_in(crate::mock::envelope(settings), rate);
             }
             fade.advance(first);
             let mut left = [0.25; 33];
@@ -212,7 +215,8 @@ fn long_fades_keep_gain_bits_across_block_partitions() {
     const FRAMES: usize = 517;
     let rate = NonZeroU32::new(48_000).expect("nonzero rate");
     for curve in [CrossfadeCurve::Linear, CrossfadeCurve::EqualPower] {
-        let settings = CrossfadeSettings::new(699.050_66, curve, 0.7, 0.5).expect("valid settings");
+        let settings =
+            CrossfadeSettings::new(Seconds(699.050_66), curve, 0.7, 0.5).expect("valid settings");
         for (outgoing, declick) in [(false, false), (true, false), (true, true)] {
             for first in [16_777_215, 16_777_216, 16_777_217] {
                 let mut expected = None;
@@ -223,10 +227,10 @@ fn long_fades_keep_gain_bits_across_block_partitions() {
                         if declick {
                             fade.declick_out(settings, rate);
                         } else {
-                            fade.fade_out(settings, rate);
+                            fade.fade_out(crate::mock::envelope(settings), rate);
                         }
                     } else {
-                        fade.fade_in(settings, rate);
+                        fade.fade_in(crate::mock::envelope(settings), rate);
                     }
                     assert_eq!(fade.remaining(), 33_554_432);
                     fade.advance(first);
@@ -258,5 +262,159 @@ fn long_fades_keep_gain_bits_across_block_partitions() {
                 }
             }
         }
+    }
+}
+
+#[kithara::test]
+#[case::musical(true, false)]
+#[case::physical(false, false)]
+#[case::shaped_musical(true, true)]
+fn tempo_spans_preserve_the_admitted_gain_law_across_partitions(
+    #[case] musical: bool,
+    #[case] shaped: bool,
+) {
+    use std::num::NonZeroU16;
+
+    use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
+    use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
+    use kithara_warp::RenderContext;
+
+    let rate = NonZeroU32::new(1_000).expect("rate");
+    let mut tempo = TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::DEFAULT,
+        },
+        NonZeroU16::new(4).expect("meter"),
+        rate,
+    );
+    tempo
+        .push(SessionFrame::new(2_000), Tempo::new(60.0).expect("tempo"))
+        .expect("step");
+    let settings = CrossfadeSettings {
+        duration: if musical {
+            crate::CrossfadeLength::Bars(NonZeroU16::new(2).expect("bars"))
+        } else {
+            Seconds(5.0)
+        },
+        curve: if shaped {
+            CrossfadeCurve::EqualPower
+        } else {
+            CrossfadeCurve::Linear
+        },
+        depth: 0.7,
+        position: if shaped { 0.3 } else { 0.5 },
+    };
+    if musical {
+        assert!(settings.admit(SessionFrame::new(0), None).is_none());
+        assert!(
+            settings
+                .admit(SessionFrame::new(i64::MAX), Some(&tempo))
+                .is_none()
+        );
+    }
+    let envelope = settings
+        .admit(SessionFrame::new(0), Some(&tempo))
+        .expect("admitted");
+    let anchors = [
+        tempo.anchor_at(SessionFrame::new(0)),
+        tempo.anchor_at(SessionFrame::new(2_000)),
+    ];
+    let context = RenderContext::new(
+        OutputContext::new(
+            SessionFrame::new(0)..SessionFrame::new(10_101),
+            rate,
+            SessionEpoch::new(0),
+            None,
+        )
+        .expect("output"),
+        &anchors,
+    )
+    .expect("tempo spans");
+    let mut takes = Vec::new();
+    for block in [127, 513] {
+        let mut fade = TrackFade::default();
+        fade.fade_in(envelope, rate);
+        let mut take = Vec::new();
+        let mut at = 0;
+        while at < 6_101 {
+            let frame = SessionFrame::new(at as i64);
+            fade.prepare(&context, frame);
+            let boundary = context.next_tempo(frame).map_or(6_101, |frame| {
+                usize::try_from(i64::from(frame)).expect("frame")
+            });
+            let count = block.min(boundary - at).min(6_101 - at);
+            let mut left = vec![1.0; count];
+            let mut right = left.clone();
+            let mut out = vec![0.0; count];
+            let mut other = out.clone();
+            fade.mix_range(
+                &mut [&mut left, &mut right],
+                &mut [&mut out, &mut other],
+                0..count,
+            );
+            assert_eq!(out, other);
+            take.extend(out);
+            fade.advance(count);
+            at += count;
+        }
+        assert!(fade.settled());
+        for (frame, &gain) in take.iter().enumerate() {
+            let seconds: f64 = frame.as_();
+            let seconds = seconds / 1_000.0;
+            let beat = if frame <= 2_000 {
+                seconds * 2.0
+            } else {
+                let elapsed = seconds - 2.0;
+                4.0 + elapsed + 0.005 * (1.0 - (-elapsed / 0.005).exp())
+            };
+            let progress = if musical {
+                (beat / 8.0).min(1.0)
+            } else {
+                (seconds * 1_000.0 / 4_999.0).min(1.0)
+            };
+            let expected = if shaped && progress > 0.0 && progress < 1.0 {
+                let pivot = f64::from(settings.position);
+                let u = if progress <= pivot {
+                    progress / (2.0 * pivot)
+                } else {
+                    0.5 + (progress - pivot) / (2.0 * (1.0 - pivot))
+                };
+                f64::from(settings.depth).mul_add((u * std::f64::consts::FRAC_PI_2).sin() - u, u)
+            } else {
+                progress
+            };
+            assert!(
+                (f64::from(gain) - expected).abs() < if shaped { 2.0e-7 } else { 1.0e-7 },
+                "frame {frame}: {gain} != {expected}"
+            );
+        }
+        takes.push(take);
+    }
+    assert_eq!(takes[0], takes[1]);
+    let end = if musical { 5_995 } else { 4_999 };
+    assert!(takes[0][end - 1] < 1.0);
+    assert_eq!(takes[0][end], 1.0);
+    if musical && !shaped {
+        let envelope = settings
+            .admit(SessionFrame::new(2_003), Some(&tempo))
+            .expect("interval during approach");
+        let mut fade = TrackFade::default();
+        fade.fade_in(envelope, rate);
+        fade.prepare(&context, SessionFrame::new(2_003));
+        fade.advance(7_997);
+        fade.prepare(&context, SessionFrame::new(10_000));
+        let mut left = [1.0; 3];
+        let mut right = left;
+        let mut out = [0.0; 3];
+        let mut other = out;
+        fade.mix_range(
+            &mut [&mut left, &mut right],
+            &mut [&mut out, &mut other],
+            0..3,
+        );
+        assert!(out[0] > 0.99 && out[0] < 1.0);
+        assert_eq!(&out[1..], &[1.0, 1.0]);
     }
 }

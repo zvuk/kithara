@@ -377,6 +377,7 @@ pub(crate) mod tests {
         *,
     };
     use crate::{
+        CrossfadeLength::Seconds,
         QueueError, QueueSettingsChange,
         event::{QueueEvent, QueueRepeatMode, TrackStatus},
         navigation::{ActionAtItemEnd, PlaybackOrder, RepeatMode},
@@ -757,7 +758,7 @@ pub(crate) mod tests {
         )
         .expect("order");
         let mut crossfade = queue.control().crossfade_settings();
-        crossfade.duration = 2.0;
+        crossfade.duration = Seconds(2.0);
         apply(
             &mut queue,
             &mut rig,

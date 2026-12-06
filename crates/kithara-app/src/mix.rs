@@ -1,6 +1,6 @@
 use kithara::{
     host::{CrossfaderBus, PlayError, crossfader_gain},
-    play::{CrossfaderGain, Trim},
+    play::{CrossfadeLength, CrossfadeSettings, CrossfaderGain, Trim},
 };
 
 /// One deck's channel strip.
@@ -32,6 +32,8 @@ impl MixStrip {
 /// The global mix values; `DeckSet` owns them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MixState {
+    /// Authored overlap length sent to both decks.
+    pub crossfade_length: CrossfadeLength,
     pub group_master: f32,
     pub position: f32,
 }
@@ -39,8 +41,9 @@ pub struct MixState {
 impl Default for MixState {
     fn default() -> Self {
         Self {
-            position: 0.5,
+            crossfade_length: CrossfadeSettings::default().duration,
             group_master: 1.0,
+            position: 0.5,
         }
     }
 }
@@ -126,6 +129,7 @@ mod tests {
         let mix = MixState {
             position: 0.0,
             group_master: 0.5,
+            ..MixState::default()
         };
 
         strips[0].trim = 0.5;

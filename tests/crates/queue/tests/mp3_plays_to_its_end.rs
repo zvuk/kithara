@@ -16,7 +16,7 @@ use kithara::{
         sync::Arc,
         time::{self, Duration},
     },
-    play::{ResourceConfig, ResourceSrc},
+    play::{CrossfadeLength::Seconds, ResourceConfig, ResourceSrc},
     queue::{AdvanceReason, Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, Transition},
 };
 use kithara_integration_tests::{
@@ -91,7 +91,7 @@ async fn play_queue(
         .settings(
             kithara::queue::QueueSettings::builder()
                 .crossfade(kithara::play::CrossfadeSettings {
-                    duration: crossfade,
+                    duration: Seconds(crossfade),
                     ..kithara::play::CrossfadeSettings::default()
                 })
                 .build(),

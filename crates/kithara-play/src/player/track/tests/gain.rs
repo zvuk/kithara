@@ -6,7 +6,7 @@ use kithara_render::{
 };
 
 use super::*;
-use crate::CurveShape;
+use crate::{CrossfadeLength::Seconds, CurveShape};
 
 // Allocation cases exclude the test flight recorder, which allocates per probe.
 #[global_allocator]
@@ -378,7 +378,7 @@ fn output_cubic_composes_with_existing_equal_power_track_fade() {
         })
         .expect("prepared cubic");
         let fade = CrossfadeSettings {
-            duration: 17.0 / mock::SAMPLE_RATE.get().to_f32().expect("rate fits f32"),
+            duration: Seconds(17.0 / mock::SAMPLE_RATE.get().to_f32().expect("rate fits f32")),
             ..CrossfadeSettings::default()
         };
         mixer
@@ -386,7 +386,7 @@ fn output_cubic_composes_with_existing_equal_power_track_fade() {
                 When::At(frame(ORIGIN + 5)),
                 DeckPart::Fade {
                     slot: A,
-                    settings: fade,
+                    envelope: kithara_render::mock::envelope(fade),
                     dir: FadeDir::Out,
                 },
             )

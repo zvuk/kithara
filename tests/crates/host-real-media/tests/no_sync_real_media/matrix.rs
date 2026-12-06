@@ -8,8 +8,8 @@ use kithara::{
     host::{HostConfig, HostSettings, Tap},
     platform::time::{self, Duration},
     play::{
-        CrossfadeSettings, CrossfaderGain, DeckMixSettingsChange, PlayWorker, PlayWorkerConfig,
-        ResourcePrep, TrackSettings, WarpControls,
+        CrossfadeLength::Seconds, CrossfadeSettings, CrossfaderGain, DeckMixSettingsChange,
+        PlayWorker, PlayWorkerConfig, ResourcePrep, TrackSettings, WarpControls,
     },
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     signal::{SessionFrame, TransportRevision},
@@ -1175,7 +1175,7 @@ async fn prepare_deck(
             .settings(
                 QueueSettings::builder()
                     .crossfade(CrossfadeSettings {
-                        duration: 0.0,
+                        duration: Seconds(0.0),
                         ..Default::default()
                     })
                     .build(),

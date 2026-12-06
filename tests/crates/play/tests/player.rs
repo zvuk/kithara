@@ -11,9 +11,9 @@ use kithara::{
     },
     platform::{CancelScope, time::Duration},
     play::{
-        BeatGrid, CrossfadeSettings, DeckMixSettingsChange, DeckMixerConfig, PlayError, PlayWorker,
-        PlayWorkerConfig, PlayerEvent, PlayerStatus, ResourcePrep, TrackSettings,
-        TrackSettingsChange, mock,
+        BeatGrid, CrossfadeLength::Seconds, CrossfadeSettings, DeckMixSettingsChange,
+        DeckMixerConfig, PlayError, PlayWorker, PlayWorkerConfig, PlayerEvent, PlayerStatus,
+        ResourcePrep, TrackSettings, TrackSettingsChange, mock,
     },
     queue::{ActionAtItemEnd, Queue, QueueConfig, QueueError, QueueEvent, Transition},
     signal::AudioSpec,
@@ -154,14 +154,14 @@ fn player_muted() {
 #[kithara::test]
 fn player_crossfade_duration() {
     let (_host, player) = player();
-    assert!((player.crossfade_settings().duration - 1.0).abs() < f32::EPSILON);
+    assert_eq!(player.crossfade_settings().duration, Seconds(1.0));
     player
         .set_crossfade_settings(CrossfadeSettings {
-            duration: 3.0,
+            duration: Seconds(3.0),
             ..Default::default()
         })
         .expect("valid crossfade");
-    assert!((player.crossfade_settings().duration - 3.0).abs() < f32::EPSILON);
+    assert_eq!(player.crossfade_settings().duration, Seconds(3.0));
 }
 
 #[kithara::test]
@@ -210,7 +210,7 @@ fn player_config_custom() {
         .settings(
             kithara::queue::QueueSettings::builder()
                 .crossfade(CrossfadeSettings {
-                    duration: 2.0,
+                    duration: Seconds(2.0),
                     ..Default::default()
                 })
                 .build(),
@@ -227,7 +227,7 @@ fn player_config_custom() {
     player
         .set_eq_layout(generate_log_spaced_bands(5))
         .expect("valid EQ layout");
-    assert!((player.crossfade_settings().duration - 2.0).abs() < f32::EPSILON);
+    assert_eq!(player.crossfade_settings().duration, Seconds(2.0));
 }
 
 #[kithara::test]
@@ -275,7 +275,7 @@ fn player_config_builder() {
         .settings(
             kithara::queue::QueueSettings::builder()
                 .crossfade(CrossfadeSettings {
-                    duration: 2.5,
+                    duration: Seconds(2.5),
                     ..Default::default()
                 })
                 .build(),
@@ -308,7 +308,7 @@ fn player_config_builder() {
     render_block(&mut _host, &mut cursor);
     assert_eq!(values.mixer.slots().get(), 8);
     assert!((values.track.speed() - 0.5).abs() < f32::EPSILON);
-    assert!((values.settings.crossfade().duration - 2.5).abs() < f32::EPSILON);
+    assert_eq!(values.settings.crossfade().duration, Seconds(2.5));
     assert!((values.preload_lead.as_secs_f64() - 7.0).abs() < f64::from(f32::EPSILON));
     assert_eq!(player.eq_band_count(), 5);
 }
@@ -357,7 +357,7 @@ fn player_negative_crossfade_duration_clamped() {
     let (_host, player) = player();
     let error = player
         .set_crossfade_settings(CrossfadeSettings {
-            duration: -5.0,
+            duration: Seconds(-5.0),
             ..Default::default()
         })
         .expect_err("the checked crossfade profile rejects negative duration");
@@ -365,7 +365,7 @@ fn player_negative_crossfade_duration_clamped() {
         matches!(error, QueueError::Play(PlayError::InvalidParameter { ref name, value })
         if name == "crossfade.duration" && value == -5.0)
     );
-    assert!((player.crossfade_settings().duration - 1.0).abs() < f32::EPSILON);
+    assert_eq!(player.crossfade_settings().duration, Seconds(1.0));
 }
 
 #[kithara::test]
@@ -444,7 +444,7 @@ fn select_item_rejects_invalid_crossfade_before_index_or_engine_side_effects() {
             TrackId::allocate(),
             Transition::CrossfadeWith {
                 settings: CrossfadeSettings {
-                    duration: -1.0,
+                    duration: Seconds(-1.0),
                     ..Default::default()
                 },
             },

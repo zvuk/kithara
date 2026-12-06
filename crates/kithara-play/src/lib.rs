@@ -37,9 +37,10 @@ pub use kithara_effects::{
 };
 pub use kithara_net::Headers;
 pub use kithara_render::{
-    CrossfadeCurve, CrossfadeSettings, CrossfadeSettingsPatch, CrossfadeSettingsPatchError,
-    DispatcherProtocol, EngineLoad, EngineLoadSnapshot, InvalidCrossfade, LaneId, LoadRefusal,
-    PlayWorker, PlayWorkerConfig, PlayWorkerConfigPatch, PlayerNode, ServiceClass, TrackConfig,
+    CrossfadeCurve, CrossfadeEnvelope, CrossfadeLength, CrossfadeSettings, CrossfadeSettingsPatch,
+    CrossfadeSettingsPatchError, DispatcherProtocol, EngineLoad, EngineLoadSnapshot,
+    InvalidCrossfade, LaneId, LoadRefusal, PlayWorker, PlayWorkerConfig, PlayWorkerConfigPatch,
+    PlayerNode, ServiceClass, TrackConfig,
     bridge::{
         CrossfaderGain, CurveShape, CurveShapeError, DeckEqChange, DeckEvent, DeckFxChange,
         DeckMixSettings, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram, DeckProtocol,

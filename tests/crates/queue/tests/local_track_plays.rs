@@ -10,7 +10,7 @@ use kithara::{
         time::{self, Duration, timeout},
         tokio::sync::broadcast::error::{RecvError, TryRecvError},
     },
-    play::{ResourceConfig, ResourceSrc},
+    play::{CrossfadeLength::Seconds, ResourceConfig, ResourceSrc},
     queue::{QueueControl, QueueEvent, TrackSource, Transition},
 };
 use kithara_integration_tests::{
@@ -500,7 +500,7 @@ async fn local_queue_playlist_behavior(
     queue
         .run(|q| {
             q.set_crossfade_settings(kithara::play::CrossfadeSettings {
-                duration: 2.0,
+                duration: Seconds(2.0),
                 ..Default::default()
             })
         })
@@ -588,6 +588,9 @@ async fn local_queue_playlist_behavior(
         .await
         .unwrap_or_else(|e| panic!("pre-crossfade: next track load [{}]: {e}", urls[1]));
     let xf_duration = queue.crossfade_settings().duration;
+    let Seconds(xf_secs) = xf_duration else {
+        panic!("expected seconds crossfade");
+    };
     queue
         .run(move |q| q.next(Transition::Crossfade))
         .await
@@ -603,10 +606,9 @@ async fn local_queue_playlist_behavior(
     .await
     .expect("CrossfadeStarted event");
     if let QueueEvent::CrossfadeStarted { settings } = started {
-        assert!(
-            (settings.duration - xf_duration).abs() < 0.01,
-            "crossfade duration mismatch: event={:.2} vs config={xf_duration:.2}",
-            settings.duration
+        assert_eq!(
+            settings.duration, xf_duration,
+            "the admitted unit and value are echoed"
         );
     }
     wait_for_queue_event(
@@ -616,8 +618,7 @@ async fn local_queue_playlist_behavior(
         "CurrentTrackChanged after crossfade",
         |ev| matches!(ev, QueueEvent::CurrentTrackChanged { id: Some(id) } if *id == ids[1]),
         Duration::from_millis(
-            num_traits::cast::<f64, u64>(f64::from(xf_duration) * 1000.0).unwrap_or(u64::MAX)
-                + 5_000,
+            num_traits::cast::<f64, u64>(f64::from(xf_secs) * 1000.0).unwrap_or(u64::MAX) + 5_000,
         ),
     )
     .await
@@ -640,7 +641,7 @@ async fn local_queue_playlist_behavior(
                     let dur = queue
                         .duration_seconds()
                         .ok_or_else(|| "duration unknown".to_string())?;
-                    let near_end = (dur - f64::from(xf_duration) - 2.0).max(0.0);
+                    let near_end = (dur - f64::from(xf_secs) - 2.0).max(0.0);
                     queue
                         .run(move |q| q.seek(near_end))
                         .await

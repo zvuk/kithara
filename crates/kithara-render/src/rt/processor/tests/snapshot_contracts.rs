@@ -84,7 +84,7 @@ fn processor_fade_in_restarts_track_from_zero() {
         When::Next,
         vec![DeckPart::Start {
             slot: A,
-            fade: Fade::Crossfade(CrossfadeSettings::default()),
+            fade: Fade::Crossfade(crate::mock::envelope(CrossfadeSettings::default())),
         }],
     );
     assert!(crate::mock::apply_initial_batch(

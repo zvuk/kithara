@@ -9,14 +9,15 @@ use kithara_render::{
     rt::{install_render_context, invalidate_render_context, publish_render_context},
 };
 use kithara_signal::{OutputContext, SessionFrame};
+use kithara_sync::SessionAnchor;
 use kithara_test_utils::kithara;
 use triple_buffer::{Output, triple_buffer};
 
 use super::{
     commit::{SessionGridGeneration, TransportObservation},
     process::{
-        TransportFrame, TransportObservationInput, TransportState, process_transport,
-        restart_transport,
+        TransportFrame, TransportObservationInput, TransportState, applied_spans,
+        process_transport, restart_transport,
     },
 };
 use crate::{
@@ -41,7 +42,14 @@ pub(crate) fn install(
     let store = ctx
         .proc_store_mut()
         .ok_or("session transport store is unavailable while the stream is running")?;
-    install_render_context(store)?;
+    let capacity = config
+        .values()
+        .root
+        .values()
+        .capacity
+        .get()
+        .saturating_add(1);
+    install_render_context(store, capacity)?;
     store
         .insert(TransportState::new(
             inbox,
@@ -53,12 +61,14 @@ pub(crate) fn install(
     store
         .insert(TransportObservationInput::new(observation_input))
         .map_err(|_| "session transport observation store slot already exists")?;
-    ctx.add_node(SessionTransportNode, None)
+    ctx.add_node(SessionTransportNode { capacity }, None)
         .map_err(|_| "session transport node was rejected by the audio graph")?;
     Ok((channel, observation_output))
 }
 
-pub(crate) struct SessionTransportNode;
+pub(crate) struct SessionTransportNode {
+    capacity: usize,
+}
 
 impl AudioNode for SessionTransportNode {
     type Configuration = EmptyConfig;
@@ -68,7 +78,7 @@ impl AudioNode for SessionTransportNode {
         _configuration: &Self::Configuration,
         _cx: ConstructProcessorContext,
     ) -> Result<impl AudioNodeProcessor, NodeError> {
-        Ok(SessionTransportProcessor)
+        Ok(SessionTransportProcessor::new(self.capacity))
     }
 
     fn info(&self, _configuration: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
@@ -78,7 +88,17 @@ impl AudioNode for SessionTransportNode {
     }
 }
 
-pub(crate) struct SessionTransportProcessor;
+pub(crate) struct SessionTransportProcessor {
+    tempos: Vec<SessionAnchor>,
+}
+
+impl SessionTransportProcessor {
+    pub(super) fn new(capacity: usize) -> Self {
+        Self {
+            tempos: Vec::with_capacity(capacity),
+        }
+    }
+}
 
 impl AudioNodeProcessor for SessionTransportProcessor {
     #[kithara::rtsan_forbid_blocking]
@@ -89,13 +109,36 @@ impl AudioNodeProcessor for SessionTransportProcessor {
         extra: &mut ProcExtra,
     ) -> ProcessStatus {
         let processed = process_transport(info, &mut extra.store);
+        self.tempos.clear();
+        let mut complete = true;
+        if let Some(spans) = applied_spans(&extra.store, info.frames) {
+            for (range, span) in spans {
+                if range.is_empty() {
+                    continue;
+                }
+                if let Some(anchor) = span.anchor() {
+                    if self.tempos.last() != Some(&anchor) {
+                        if self.tempos.len() == self.tempos.capacity() {
+                            complete = false;
+                            break;
+                        }
+                        self.tempos.push(anchor);
+                    }
+                } else {
+                    complete = false;
+                }
+            }
+        } else {
+            complete = false;
+        }
         let context = processed
             .as_ref()
             .ok()
+            .filter(|_| complete)
             .and_then(|transport| build(info, transport));
         let invalid = context.is_none();
         let replaced = match context {
-            Some(context) => publish_render_context(&mut extra.store, context),
+            Some(context) => publish_render_context(&mut extra.store, context, &self.tempos),
             None => invalidate_render_context(&mut extra.store),
         };
         if let Err(error) = replaced {

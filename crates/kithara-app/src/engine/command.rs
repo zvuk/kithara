@@ -1,7 +1,7 @@
 use kithara::{
     effects::GainDb,
     host::{DeckId, api::Tempo},
-    play::PitchStep,
+    play::{CrossfadeLength, PitchStep},
     queue::TrackId,
 };
 use kithara_app_library::Playable;
@@ -47,6 +47,7 @@ pub(crate) enum DeckCmd {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum MixCmd {
     Crossfader(f32),
+    CrossfadeDuration(CrossfadeLength),
     Trim(DeckId, f32),
 }
 

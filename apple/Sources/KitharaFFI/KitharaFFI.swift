@@ -4028,14 +4028,14 @@ public func FfiConverterTypeFfiCacheIdentityRule_lower(_ value: FfiCacheIdentity
 
 
 public struct FfiCrossfadeSettings: Equatable, Hashable {
-    public let duration: Float
+    public let duration: FfiCrossfadeLength
     public let curve: FfiCrossfadeCurve
     public let depth: Float
     public let position: Float
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(duration: Float, curve: FfiCrossfadeCurve, depth: Float, position: Float) {
+    public init(duration: FfiCrossfadeLength, curve: FfiCrossfadeCurve, depth: Float, position: Float) {
         self.duration = duration
         self.curve = curve
         self.depth = depth
@@ -4058,7 +4058,7 @@ public struct FfiConverterTypeFfiCrossfadeSettings: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiCrossfadeSettings {
         return
             try FfiCrossfadeSettings(
-                duration: FfiConverterFloat.read(from: &buf),
+                duration: FfiConverterTypeFfiCrossfadeLength.read(from: &buf),
                 curve: FfiConverterTypeFfiCrossfadeCurve.read(from: &buf),
                 depth: FfiConverterFloat.read(from: &buf),
                 position: FfiConverterFloat.read(from: &buf)
@@ -4066,7 +4066,7 @@ public struct FfiConverterTypeFfiCrossfadeSettings: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: FfiCrossfadeSettings, into buf: inout [UInt8]) {
-        FfiConverterFloat.write(value.duration, into: &buf)
+        FfiConverterTypeFfiCrossfadeLength.write(value.duration, into: &buf)
         FfiConverterTypeFfiCrossfadeCurve.write(value.curve, into: &buf)
         FfiConverterFloat.write(value.depth, into: &buf)
         FfiConverterFloat.write(value.position, into: &buf)
@@ -5864,6 +5864,82 @@ public func FfiConverterTypeFfiCrossfadeCurve_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeFfiCrossfadeCurve_lower(_ value: FfiCrossfadeCurve) -> RustBuffer {
     return FfiConverterTypeFfiCrossfadeCurve.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Authored physical or musical overlap length; bars must be positive.
+ */
+
+public enum FfiCrossfadeLength: Equatable, Hashable {
+
+    case seconds(Float
+    )
+    case bars(UInt16
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiCrossfadeLength: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiCrossfadeLength: FfiConverterRustBuffer {
+    typealias SwiftType = FfiCrossfadeLength
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiCrossfadeLength {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .seconds(try FfiConverterFloat.read(from: &buf)
+        )
+
+        case 2: return .bars(try FfiConverterUInt16.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiCrossfadeLength, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .seconds(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterFloat.write(v1, into: &buf)
+
+
+        case let .bars(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt16.write(v1, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiCrossfadeLength_lift(_ buf: RustBuffer) throws -> FfiCrossfadeLength {
+    return try FfiConverterTypeFfiCrossfadeLength.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiCrossfadeLength_lower(_ value: FfiCrossfadeLength) -> RustBuffer {
+    return FfiConverterTypeFfiCrossfadeLength.lower(value)
 }
 
 

@@ -93,6 +93,7 @@ impl Engine {
     fn apply_mix(&mut self, cmd: MixCmd) {
         let result = match cmd {
             MixCmd::Crossfader(position) => self.session.set_crossfader(position),
+            MixCmd::CrossfadeDuration(length) => self.session.set_crossfade_duration(length),
             MixCmd::Trim(id, trim) => self.session.set_trim(id, trim),
         };
         if let Err(error) = result {

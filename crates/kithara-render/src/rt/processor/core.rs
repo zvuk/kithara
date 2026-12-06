@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, num::NonZeroU32, ops::Range};
+use std::{marker::PhantomData, mem::take, num::NonZeroU32, ops::Range};
 
 use firewheel::{
     StreamInfo,
@@ -8,8 +8,10 @@ use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_command::{LevelInbox, ScopeId, Target};
 use kithara_dsp::param::SmootherConfig;
 use kithara_effects::eq::{EqError, GainShapeError};
-use kithara_signal::{FrameCount, OutputContext, SegmentId, SessionEpoch, SessionFrame};
+use kithara_signal::{FrameCount, SegmentId, SessionEpoch, SessionFrame};
+use kithara_sync::SessionAnchor;
 use kithara_test_utils::kithara;
+use kithara_warp::RenderContext;
 use ringbuf::HeapProd;
 use triple_buffer::Input;
 
@@ -25,8 +27,8 @@ use super::{
 };
 use crate::{
     bridge::{
-        DeckEvent, DeckProtocol, DeckSnapshot, RtMetrics, SessionInbox, Slot, SlotSnapshot,
-        SlotState,
+        DeckEvent, DeckPart, DeckProtocol, DeckRefusal, DeckSnapshot, Fade, RtMetrics,
+        SessionInbox, Slot, SlotSnapshot, SlotState,
     },
     rt::{MixerInputs, RenderPass, TrackSlots},
 };
@@ -36,6 +38,7 @@ pub struct DeckMixer<E: SessionInbox> {
     pub(crate) scope: ScopeId,
     pub(crate) deck: Deck,
     scratch: [SampleBuffer; crate::consts::MIN_STEREO],
+    tempos: Vec<SessionAnchor>,
     pub(crate) capacity: usize,
     snapshot: Input<DeckSnapshot>,
     blocks: u64,
@@ -65,6 +68,7 @@ pub(crate) struct Deck {
 pub(crate) struct PreparedDeck {
     pub(crate) shape: StreamShape,
     scratch: [SampleBuffer; crate::consts::MIN_STEREO],
+    tempos: Vec<SessionAnchor>,
     tracks: TrackSlots,
     armed: Vec<Option<Armed>>,
     tails: Vec<SlotTail>,
@@ -111,6 +115,7 @@ impl<E: SessionInbox> DeckMixer<E> {
         );
         Ok(PreparedDeck {
             shape,
+            tempos: Vec::with_capacity(capacity.saturating_add(1)),
             tails: (0..slots.get())
                 .map(|_| SlotTail::new(pools, tail_frames))
                 .collect::<Result<Vec<_>, _>>()?,
@@ -145,6 +150,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             scope,
             snapshot,
             scratch: prepared.scratch,
+            tempos: prepared.tempos,
             capacity,
             blocks: 0,
             recycle_per_block: config.recycle_per_block().get(),
@@ -186,7 +192,7 @@ impl<E: SessionInbox> DeckMixer<E> {
     pub(super) fn render_block(
         &mut self,
         level: Option<LevelInbox<'_, DeckProtocol>>,
-        context: Option<&OutputContext>,
+        context: Option<&RenderContext<'_>>,
         start: SessionFrame,
         buffers: &mut ProcBuffers,
         frames: usize,
@@ -247,7 +253,7 @@ impl<E: SessionInbox> DeckMixer<E> {
     pub(super) fn render_block_in(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
-        context: Option<&OutputContext>,
+        context: Option<&RenderContext<'_>>,
         start: SessionFrame,
         buffers: &mut ProcBuffers,
         frames: usize,
@@ -268,6 +274,26 @@ impl<E: SessionInbox> DeckMixer<E> {
                 let Some(due) = level.next_due(start, cursor.saturating_add(1)) else {
                     break;
                 };
+                let musical = due.commands().iter().any(|part| match part {
+                    DeckPart::Start {
+                        fade: Fade::Crossfade(envelope),
+                        ..
+                    }
+                    | DeckPart::Stop {
+                        fade: Fade::Crossfade(envelope),
+                        ..
+                    }
+                    | DeckPart::Fade { envelope, .. } => envelope.beats().is_some(),
+                    _ => false,
+                });
+                if musical
+                    && context
+                        .and_then(|context| context.anchor_at(due.at()))
+                        .is_none()
+                {
+                    due.refuse(DeckRefusal::CrossfadeClock);
+                    continue;
+                }
                 self.deck
                     .take_due(due, context.is_some(), PlayerResource::read);
                 self.deck.resolve_armed(level, start, at);
@@ -282,6 +308,16 @@ impl<E: SessionInbox> DeckMixer<E> {
                 self.deck
                     .resume_continuations(level, start, context.is_some());
             }
+            if let Some(context) = context {
+                for (_, track) in self.deck.tracks.iter_mut() {
+                    track.prepare_fade(context, at);
+                }
+            }
+            let tempo_frames = context
+                .and_then(|context| context.next_tempo(at))
+                .and_then(|next| next.frames_since(at))
+                .and_then(|count| usize::try_from(count).ok())
+                .unwrap_or(frames - cursor);
             let command_frames = level
                 .frames_until_due(at)
                 .and_then(|count| usize::try_from(count).ok())
@@ -291,7 +327,10 @@ impl<E: SessionInbox> DeckMixer<E> {
                 .tracks
                 .iter_mut()
                 .filter_map(|(_, track)| track.frames_until_boundary(at))
-                .fold((frames - cursor).min(command_frames), usize::min)
+                .fold(
+                    (frames - cursor).min(command_frames).min(tempo_frames),
+                    usize::min,
+                )
                 .max(1);
             let end = cursor.saturating_add(span).min(frames);
             let end = if cursor < self.capacity {
@@ -447,7 +486,7 @@ impl Deck {
 
     fn render_range(
         &mut self,
-        context: Option<&OutputContext>,
+        context: Option<&RenderContext<'_>>,
         buffers: &mut ProcBuffers,
         scratch: &mut [SampleBuffer; crate::consts::MIN_STEREO],
         range: Range<usize>,
@@ -494,7 +533,7 @@ impl Deck {
             let mut sink = RtSink::new(&mut self.events, &self.metrics, slot, start);
             let curve = output_curve(level, track.output_program(), slot);
             let outcome = track.render(
-                context,
+                context.map(|context| &**context),
                 TrackBuffers {
                     scratch: &mut read,
                     bus: &mut bus,
@@ -567,15 +606,23 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
             && self.deck.tails.iter().all(|tail| {
                 tail.capacity() >= self.deck.declick_frames.max(self.deck.evict_frames)
             });
-        let context = read_render_context(&extra.store, info)
+        // Distinct tempo frames cannot outnumber the prepared output frames.
+        let mut tempos = take(&mut self.tempos);
+        tempos.clear();
+        let output = read_render_context(&extra.store, info)
             .ok()
-            .filter(|_| geometry_valid)
-            .cloned();
+            .filter(|context| geometry_valid && context.tempos().len() <= tempos.capacity())
+            .map(|context| {
+                tempos.extend_from_slice(context.tempos());
+                (*context).clone()
+            });
+        let context = output.and_then(|output| RenderContext::new(output, &tempos));
         let level = extra
             .store
             .try_get_mut::<E>()
             .and_then(|session| session.scope(self.scope));
         let sounded = self.render_block(level, context.as_ref(), start, &mut buffers, info.frames);
+        self.tempos = tempos;
         if sounded {
             ProcessStatus::OutputsModified
         } else {

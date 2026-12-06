@@ -10,6 +10,7 @@ use ringbuf::{
 
 use super::super::{PlayerTrack, ReadOutcome, RtSink, TrackBuffers};
 use crate::{
+    CrossfadeLength::Seconds,
     bridge::{DeckEvent, Fade, RtMetrics, Slot, TrackClock},
     mock::pcm_fixture::{PcmFixture, chunk},
     worker::PcmPacket,
@@ -34,10 +35,12 @@ impl Rig {
             .item_id(kithara_events::TrackId::allocate())
             .sample_rate(rate)
             .build(resource);
-        track.start(Fade::Crossfade(crate::CrossfadeSettings {
-            duration: 0.0,
-            ..Default::default()
-        }));
+        track.start(Fade::Crossfade(crate::mock::envelope(
+            crate::CrossfadeSettings {
+                duration: Seconds(0.0),
+                ..Default::default()
+            },
+        )));
         track.set_clock(clock);
         let start = SessionFrame::new(0);
         let output = OutputContext::new(

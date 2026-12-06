@@ -9,7 +9,7 @@ use ::kithara::{
             task,
         },
     },
-    play::{CrossfadeCurve, CrossfadeSettings},
+    play::{CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings},
     queue::QueueEvent,
     ui::{
         module::IconName,
@@ -466,7 +466,7 @@ async fn repeated_pointer_drops_replace_the_same_deck(
         }
         queue
             .set_crossfade_settings(
-                CrossfadeSettings::new(0.5, CrossfadeCurve::Linear, 1.0, 0.5)
+                CrossfadeSettings::new(Seconds(0.5), CrossfadeCurve::Linear, 1.0, 0.5)
                     .expect("overlapping crossfade"),
             )
             .expect("the deck accepts its crossfade");
