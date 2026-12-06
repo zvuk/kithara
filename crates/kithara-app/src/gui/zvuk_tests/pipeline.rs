@@ -261,7 +261,7 @@ fn sounding(rig: &mut Rig, deck: usize) {
 }
 
 #[kithara::test(native, tokio)]
-#[case::native(platform = all, DecoderBackend::default())]
+#[case::native(platform = [default, apple], DecoderBackend::default())]
 #[case::software(platform = apple, DecoderBackend::Symphonia)]
 async fn playlist_account_drm_decks_and_quality_share_the_app_pipeline(
     #[case] backend: DecoderBackend,

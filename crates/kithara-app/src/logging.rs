@@ -85,7 +85,7 @@ mod tests {
     use super::*;
 
     #[cfg(not(all(target_os = "macos", feature = "system-log")))]
-    #[kithara::test(native, platform = all)]
+    #[kithara::test(native, platform = [default, apple])]
     fn file_logging_retains_fields_and_filtering() {
         let dir = kithara_test_utils::TestTempDir::new();
         let path = dir.path().join("app.log");
