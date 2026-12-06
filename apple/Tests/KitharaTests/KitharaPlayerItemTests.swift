@@ -1,9 +1,14 @@
+import Combine
 import Foundation
 import Testing
 @testable import Kithara
 
-@Suite("KitharaPlayerItem")
+@Suite("KitharaPlayerItem", .serialized)
 struct KitharaPlayerItemTests {
+
+    init() throws {
+        try setHostOutput(.null)
+    }
 
     @Test("init sets default audioId and url")
     func initSetsIdAndUrl() {
@@ -106,6 +111,132 @@ struct KitharaPlayerItemTests {
             startTolerance: 5
         ))
     }
+
+    @Test("load prepares valid metadata before insertion without announcing queue readiness")
+    func loadPreparesMetadataBeforeInsertion() async throws {
+        let source = try makeSilentWav()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let item = KitharaPlayerItem(url: source.absoluteString)
+        let ready = LockedValue(0)
+        let subscription = item.readyToPlay.sink { ready.withLock { $0 += 1 } }
+        defer { subscription.cancel() }
+
+        let result = await item.load()
+
+        #expect(result.isPlayable)
+        #expect(!result.hasProtectedContent)
+        #expect(abs(item.durationSec - 2) < 0.001)
+        #expect(ready.withLock { $0 } == 0)
+    }
+
+    @Test("load keeps its nonthrowing signature and reports invalid media")
+    func loadReportsInvalidMedia() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("invalid-\(UUID().uuidString).mp3")
+        try Data("not audio".utf8).write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let item = KitharaPlayerItem(url: source.absoluteString)
+        let errors = LockedValue(0)
+        let subscription = item.eventPublisher.sink {
+            if case .error = $0 { errors.withLock { $0 += 1 } }
+        }
+        defer { subscription.cancel() }
+
+        let result = await item.load()
+
+        #expect(!result.isPlayable)
+        #expect(errors.withLock { $0 } == 1)
+    }
+
+    @Test("pending item replays empty loadedRanges and stays silent on readyToPlay")
+    func pendingItemReplaysEmptyRangesAndStaysSilentOnReadyToPlay() {
+        let item = KitharaPlayerItem(url: "https://example.com/song.mp3")
+        let readyCount = LockedValue(0)
+        let observedRanges = LockedValue<[[ItemLoadedRange]]>([])
+
+        let readyCancellable = item.readyToPlay.sink {
+            readyCount.withLock { $0 += 1 }
+        }
+        let rangesCancellable = item.loadedRanges.sink { ranges in
+            observedRanges.withLock { $0.append(ranges) }
+        }
+
+        #expect(readyCount.withLock { $0 } == 0)
+        #expect(observedRanges.withLock { $0 } == [[]])
+        _ = readyCancellable
+        _ = rangesCancellable
+    }
+
+    @Test("late readyToPlay and loadedRanges subscribers receive current state")
+    func lateSubscribersReceiveCurrentReadyToPlayAndLoadedRanges() async throws {
+        let player = KitharaPlayer()
+        let fixtureURL = try makeSilentWav()
+        defer {
+            player.stop()
+            try? FileManager.default.removeItem(at: fixtureURL)
+        }
+        let item = KitharaPlayerItem(url: fixtureURL.absoluteString)
+
+        let earlyReadyCount = LockedValue(0)
+        let earlyRanges = LockedValue<[[ItemLoadedRange]]>([])
+        let earlyReadyCancellable = item.readyToPlay.sink {
+            earlyReadyCount.withLock { $0 += 1 }
+        }
+        let earlyRangesCancellable = item.loadedRanges.sink { ranges in
+            earlyRanges.withLock { $0.append(ranges) }
+        }
+        #expect(earlyReadyCount.withLock { $0 } == 0)
+        #expect(earlyRanges.withLock { $0 } == [[]])
+
+        try player.insert(item)
+        player.play()
+
+        try await waitUntil("item becomes readyToPlay with non-empty loadedRanges") {
+            earlyReadyCount.withLock { $0 } >= 1
+                && !(earlyRanges.withLock { $0.last } ?? []).isEmpty
+        }
+
+        let latestEarlyRanges = earlyRanges.withLock { $0.last } ?? []
+
+        let lateReadyCount = LockedValue(0)
+        let secondLateReadyCount = LockedValue(0)
+        let lateRanges = LockedValue<[[ItemLoadedRange]]>([])
+
+        let lateReadyCancellable = item.readyToPlay.sink {
+            lateReadyCount.withLock { $0 += 1 }
+        }
+        let secondLateReadyCancellable = item.readyToPlay.sink {
+            secondLateReadyCount.withLock { $0 += 1 }
+        }
+        let lateRangesCancellable = item.loadedRanges.sink { ranges in
+            lateRanges.withLock { $0.append(ranges) }
+        }
+
+        #expect(lateReadyCount.withLock { $0 } == 1)
+        #expect(secondLateReadyCount.withLock { $0 } == 1)
+        #expect(lateRanges.withLock { $0 }.count == 1)
+        #expect(lateRanges.withLock { $0 }.first == latestEarlyRanges)
+        #expect(!(lateRanges.withLock { $0 }.first ?? []).isEmpty)
+
+        _ = earlyReadyCancellable
+        _ = earlyRangesCancellable
+        _ = lateReadyCancellable
+        _ = secondLateReadyCancellable
+        _ = lateRangesCancellable
+    }
+
+    private func waitUntil(
+        _ description: String,
+        condition: () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("timed out waiting for \(description)")
+    }
+
+
 }
 
 private struct ExternalProgress: PlaybackProgressSource {

@@ -1323,13 +1323,27 @@ fn build_single_xcframework(
     Ok(())
 }
 
-/// Prove an assembled single-framework archive autolinks its Rust dependencies
-/// when force-loaded by an empty consumer alongside the matching `RxSwift` archive.
+/// Prove the dynamic framework links with a matching consumer-owned `RxSwift` runtime.
 fn link_single_like_a_consumer(
     arch: &ArchBuild,
     framework: &FsPath,
     tools: &ToolsConfig,
 ) -> Result<()> {
+    let header = Command::new(tools.program("xcrun"))
+        .args(["otool", "-hv"])
+        .arg(framework)
+        .output()
+        .context("inspect single framework runtime")?;
+    ensure!(
+        header.status.success(),
+        "cannot inspect single framework runtime"
+    );
+    ensure!(
+        String::from_utf8_lossy(&header.stdout)
+            .split_whitespace()
+            .any(|word| word == "DYLIB"),
+        "single framework must be dynamic so client targets share one runtime"
+    );
     let source = arch.out.join("main.swift");
     fs::write(&source, "").with_context(|| format!("write {}", source.display()))?;
     // At the framework's 15.x target, Swift compatibility adds -lc++;
@@ -1340,9 +1354,9 @@ fn link_single_like_a_consumer(
         .arg("-target")
         .arg(arch.triple)
         .arg(&source)
-        .args(["-Xlinker", "-force_load", "-Xlinker"])
+        .arg("-Xlinker")
         .arg(framework)
-        .arg(arch.rx_out.join("libRxSwift.a"))
+        .arg(arch.rx_out.join("libRxSwift.dylib"))
         .arg("-o")
         .arg(arch.out.join("consumer"));
     run_quiet(
@@ -1351,7 +1365,7 @@ fn link_single_like_a_consumer(
     )
 }
 
-/// Build one arch slice: temp `RxSwift` module, merged module, libtool merge.
+/// Build one arch slice with one dynamic Swift and Rust runtime.
 fn build_arch(
     arch: &ArchBuild,
     msrc: &[PathBuf],
@@ -1363,16 +1377,10 @@ fn build_arch(
     println!("==> Compiling {} ({})", arch.module, arch.module_triple);
     build_rxswift(arch.triple, arch.sdk, rx_files, arch.rx_out, tools)?;
     build_merged(arch, msrc, tools)?;
-    libtool_merge(
-        &arch.out.join(format!("lib{}Swift.a", arch.module)),
-        arch.rust_lib,
-        &arch.out.join(format!("{}.a", arch.module)),
-        tools,
-    )
+    link_single_runtime(arch, tools)
 }
 
-/// Build a temporary `RxSwift` static module for one arch (the consumer ships
-/// its own `RxSwift`; this only resolves the module at compile time).
+/// Build a temporary `RxSwift` dependency with the consumer framework install name.
 fn build_rxswift(
     triple: &str,
     sdk: &FsPath,
@@ -1385,7 +1393,6 @@ fn build_rxswift(
         "swiftc",
         "-emit-module",
         "-emit-library",
-        "-static",
         "-module-name",
         "RxSwift",
         "-emit-module-path",
@@ -1398,7 +1405,14 @@ fn build_rxswift(
     for f in rx_files {
         cmd.arg(f);
     }
-    cmd.arg("-o").arg(rx_out.join("libRxSwift.a"));
+    cmd.args([
+        "-Xlinker",
+        "-install_name",
+        "-Xlinker",
+        "@rpath/RxSwift.framework/RxSwift",
+    ])
+    .arg("-o")
+    .arg(rx_out.join("libRxSwift.dylib"));
     run_quiet(&mut cmd, "build RxSwift module")
 }
 
@@ -1445,21 +1459,28 @@ fn build_merged(arch: &ArchBuild, msrc: &[PathBuf], tools: &ToolsConfig) -> Resu
     run_quiet(&mut cmd, "compile merged module")
 }
 
-/// Merge the Swift static lib and the Rust static lib into one archive.
-fn libtool_merge(
-    swift_lib: &FsPath,
-    rust_lib: &FsPath,
-    out_lib: &FsPath,
-    tools: &ToolsConfig,
-) -> Result<()> {
-    let program = tools.program("libtool");
-    let mut cmd = Command::new(program);
-    cmd.arg("-static")
+/// Link the framework runtime once; `RxSwift` remains a consumer-owned dependency.
+fn link_single_runtime(arch: &ArchBuild, tools: &ToolsConfig) -> Result<()> {
+    let source = arch.out.join("link.swift");
+    fs::write(&source, "")?;
+    let mut command = Command::new(tools.program("xcrun"));
+    command
+        .args(["swiftc", "-emit-library", "-sdk"])
+        .arg(arch.sdk)
+        .args(["-target", arch.triple])
+        .arg(source)
+        .args(["-Xlinker", "-force_load", "-Xlinker"])
+        .arg(arch.out.join(format!("lib{}Swift.a", arch.module)))
+        .args(["-Xlinker", "-force_load", "-Xlinker"])
+        .arg(arch.rust_lib)
+        .arg("-L")
+        .arg(arch.rx_out)
+        .arg("-lRxSwift")
+        .args(["-Xlinker", "-install_name", "-Xlinker"])
+        .arg(format!("@rpath/{0}.framework/{0}", arch.module))
         .arg("-o")
-        .arg(out_lib)
-        .arg(swift_lib)
-        .arg(rust_lib);
-    run_quiet(&mut cmd, &format!("{program} merge"))
+        .arg(arch.out.join(format!("{}.dylib", arch.module)));
+    run_quiet(&mut command, "link single framework runtime")
 }
 
 /// Assemble a `.framework` for one platform from one or more arch slices.
@@ -1482,7 +1503,7 @@ fn assemble_framework(
     let mut lipo = Command::new(program);
     lipo.arg("-create");
     for slice in slices {
-        lipo.arg(slice.join(format!("{name}.a")));
+        lipo.arg(slice.join(format!("{name}.dylib")));
     }
     lipo.arg("-output").arg(fw.join(name));
     run_quiet(&mut lipo, &format!("{program} framework binary"))?;
@@ -1976,12 +1997,14 @@ mod tests {
         let source = root.join("Probe.swift");
         fs::write(&source, "public var value: Int = 42\n")?;
         fs::write(root.join("module.modulemap"), "module ProbeFFI {}\n")?;
+        let rust_lib = root.join("empty.a");
+        fs::write(&rust_lib, b"!<arch>\n")?;
         let arch = ArchBuild {
             module: "Probe",
             triple: "arm64-apple-ios15.6",
             sdk: &sdk,
             module_map: root,
-            rust_lib: root,
+            rust_lib: &rust_lib,
             out: root,
             module_triple: "arm64-apple-ios",
             rx_out: root,
@@ -2005,6 +2028,13 @@ mod tests {
             .arg(consumer);
         run_quiet(&mut command, "import the merged Swift interface")?;
         assert!(root.join("libProbeSwift.a").is_file());
+        assert!(link_single_like_a_consumer(&arch, &root.join("libProbeSwift.a"), &tools).is_err());
+        let rx_source = root.join("Rx.swift");
+        fs::write(&rx_source, "public let fixture = 0\n")?;
+        build_rxswift(arch.triple, &sdk, &[rx_source], root, &tools)?;
+        link_single_runtime(&arch, &tools)?;
+        link_single_like_a_consumer(&arch, &root.join("Probe.dylib"), &tools)?;
+
         Ok(())
     }
 

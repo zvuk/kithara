@@ -125,7 +125,7 @@ where
             })
             .flatten();
         let replaced = incoming.is_some();
-        let playing = !replaced || self.is_entry_playing(id);
+        let playing = self.is_entry_playing(id);
         let shifted = !replaced && self.current_index().is_some_and(|current| current > index);
         if self.target.is_some_and(|target| target.to == id) {
             self.cancel_target(out)?;

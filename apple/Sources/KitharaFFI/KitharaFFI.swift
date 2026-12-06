@@ -1873,6 +1873,15 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
     func preferredPeakBitrateForExpensiveNetworks()  -> Double
 
     /**
+     * Commit prepared asset metadata without declaring queue playback ready.
+     * Decoder duration takes precedence and terminal failure remains sticky.
+     *
+     * # Errors
+     * Returns an invalid argument error for a non-finite or negative duration.
+     */
+    func prepareMetadata(result: FfiItemLoadResult, durationSeconds: Double?) throws  -> FfiItemLoadResult
+
+    /**
      * Private queue id used by player-level events to route back to the
      * Swift-owned item instance. High-level Swift maps it back to
      * [`Self::audio_id`] before publishing public events.
@@ -1883,6 +1892,11 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
      * Unsubscribes the observer registered under `id`.
      */
     func removeObserver(id: UInt64)
+
+    /**
+     * Frozen source preferences for platform asset preparation.
+     */
+    func sourceConfig()  -> FfiItemConfig
 
     /**
      * Consistent snapshot of status, duration, failure reason and
@@ -2080,6 +2094,23 @@ open func preferredPeakBitrateForExpensiveNetworks() -> Double  {
 }
 
     /**
+     * Commit prepared asset metadata without declaring queue playback ready.
+     * Decoder duration takes precedence and terminal failure remains sticky.
+     *
+     * # Errors
+     * Returns an invalid argument error for a non-finite or negative duration.
+     */
+open func prepareMetadata(result: FfiItemLoadResult, durationSeconds: Double?)throws  -> FfiItemLoadResult  {
+    return try  FfiConverterTypeFfiItemLoadResult_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayeritem_prepare_metadata(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeFfiItemLoadResult_lower(result),
+        FfiConverterOptionDouble.lower(durationSeconds),$0
+    )
+})
+}
+
+    /**
      * Private queue id used by player-level events to route back to the
      * Swift-owned item instance. High-level Swift maps it back to
      * [`Self::audio_id`] before publishing public events.
@@ -2101,6 +2132,17 @@ open func removeObserver(id: UInt64)  {try! rustCall() {
         FfiConverterUInt64.lower(id),$0
     )
 }
+}
+
+    /**
+     * Frozen source preferences for platform asset preparation.
+     */
+open func sourceConfig() -> FfiItemConfig  {
+    return try!  FfiConverterTypeFfiItemConfig_lift(try! rustCall() {
+    uniffi_kithara_ffi_fn_method_audioplayeritem_source_config(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
 
     /**
@@ -10485,10 +10527,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_preferred_peak_bitrate_for_expensive_networks() != 55555) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_prepare_metadata() != 48749) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_queue_id() != 58096) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_remove_observer() != 50876) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_source_config() != 24717) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_state() != 47776) {

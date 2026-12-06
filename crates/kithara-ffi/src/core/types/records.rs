@@ -1030,7 +1030,7 @@ pub struct FfiVariant {
 
 /// Outcome reported by [`crate::observer::ItemLoadCallback::on_complete`]
 /// when [`crate::item::AudioPlayerItem::load`] resolves.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
     derive(uniffi::Record)

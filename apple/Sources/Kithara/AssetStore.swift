@@ -99,6 +99,9 @@ public final class AssetLayoutRegistry: @unchecked Sendable {
 public typealias AssetStore = FfiAssetStore
 
 extension FfiAssetStore {
+    /// The process-wide store used by default player configurations.
+    public static let shared = FfiAssetStore()
+
     /// Creates a store with a snapshot of `layouts`.
     /// A nil root uses Documents/Files/Kithara on iOS and the native default elsewhere.
     public convenience init(root: String? = nil, layouts: AssetLayoutRegistry = .init()) {

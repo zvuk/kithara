@@ -22,6 +22,9 @@ on the `KitharaFFIInternal` binary target, the XCFramework holding the Rust
 core. Depend on `https://github.com/zvuk/kithara` at a tag from the
 [Releases page](https://github.com/zvuk/kithara/releases), or add the unpacked
 `Kithara.xcframework.zip` from the release assets to the app target by hand.
+The single-module framework is dynamic: embed and sign it once in the app,
+so linked client frameworks share one Rust runtime. Its RxSwift dependency
+is supplied by the app.
 
 **Binary selection trap.** `KITHARA_LOCAL_DEV` only *overrides* the choice;
 with it unset the manifest uses a local `apple/KitharaFFIInternal.xcframework`
@@ -73,7 +76,7 @@ try player.insert(second, after: first)
 player.remove(first); player.removeAllItems()
 
 player.play(); player.pause()
-player.stop()                    // pause + clear queue
+player.stop()                    // pause + remove current item; preserve following items
 player.advanceToNextItem()
 player.volume = 0.5; player.isMuted = true
 player.playingRate = 1.5         // target playback speed
@@ -150,6 +153,9 @@ layouts.register(MyHlsAssetLayout(), for: .hls)
 let store = AssetStore(root: appSupportDirectory.path, layouts: layouts)
 let player = KitharaPlayer(config: .init(store: store))
 ```
+
+Default player configurations use the process-wide `AssetStore.shared`.
+An explicit store with its own root retains separate storage ownership.
 
 Ownership: `AssetStore` owns the outer cache directory and an immutable
 snapshot of its layouts, so later registrations reach only later stores and one

@@ -424,7 +424,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         public init(
             eqBandCount: Int = 10,
             keyRules: [KeyRule] = [],
-            store: AssetStore = AssetStore(),
+            store: AssetStore = .shared,
             authToken: String = "",
             playingRate: Float = 1.0,
             playbackOrder: PlaybackOrder = .sequential,
@@ -880,11 +880,11 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         try _inner.returnToPreviousItem()
     }
 
-    /// Stop playback, clear the queue, and reset the current-item
-    /// slot. Mirrors `AVPlayer.stop` semantics — after `stop()`, the
-    /// player is ready to accept a fresh queue via ``insert(_:after:)``.
+    /// Pause playback and remove the current item, preserving following items.
     public func stop() {
-        removeAllItems()
+        let current = currentAudioItem ?? items().first
+        pause()
+        if let current { try? remove(current) }
     }
 
     // MARK: - Network / DRM hooks
