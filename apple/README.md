@@ -22,9 +22,6 @@ on the `KitharaFFIInternal` binary target, the XCFramework holding the Rust
 core. Depend on `https://github.com/zvuk/kithara` at a tag from the
 [Releases page](https://github.com/zvuk/kithara/releases), or add the unpacked
 `Kithara.xcframework.zip` from the release assets to the app target by hand.
-The single-module framework is dynamic: embed and sign it once in the app,
-so linked client frameworks share one Rust runtime. Its RxSwift dependency
-is supplied by the app.
 
 **Binary selection trap.** `KITHARA_LOCAL_DEV` only *overrides* the choice;
 with it unset the manifest uses a local `apple/KitharaFFIInternal.xcframework`
