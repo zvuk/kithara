@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use kithara_platform::{CancelScope, CancelToken};
+use kithara_platform::{CancelScope, CancelToken, tokio::task::spawn_sync};
 use kithara_resampler::NoResamplerBackend;
 use kithara_test_fixtures::analysis_fixtures::analysis_pcm;
 use kithara_test_utils::{
@@ -444,8 +444,8 @@ async fn dropping_the_worker_reports_cancelled() {
     ));
 }
 
-#[kithara::test]
-fn a_shared_base_shutdown_reports_stopped() {
+#[kithara::test(tokio, native)]
+async fn a_shared_base_shutdown_reports_stopped() {
     let base = Worker::new(WorkerConfig::new());
     let worker = AnalysisWorker::new(
         AnalysisWorkerConfig::for_builder(waveform_only(pools()))
@@ -462,12 +462,11 @@ fn a_shared_base_shutdown_reports_stopped() {
         .expect("the pass opens");
     let cancel = pass.cancel_token().clone();
     let completion = worker.start(pass, Box::new(FakeReader::stalled(10_000)));
-    base.shutdown();
+    spawn_sync(move || base.shutdown())
+        .await
+        .expect("native worker shutdown");
     assert!(!cancel.is_cancelled());
-    let outcome = kithara_platform::tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("test runtime")
-        .block_on(completion.outcome());
+    let outcome = completion.outcome().await;
     assert!(matches!(
         outcome,
         crate::AnalysisOutcome::Failed {

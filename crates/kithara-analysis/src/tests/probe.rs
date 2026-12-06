@@ -48,6 +48,7 @@ fn probe_pcm() -> Option<Vec<f32>> {
     Some(pcm)
 }
 
+/// The external real-track performance probe measures and reports wall-clock throughput.
 #[kithara::test(native, flash(false))]
 fn a_real_track_reaches_its_end_whole(probe_pcm: Option<Vec<f32>>) {
     let Some(pcm) = probe_pcm else {

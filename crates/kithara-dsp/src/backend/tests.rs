@@ -2241,3 +2241,171 @@ fn every_routed_prediction_difference_matches_fallback() {
         }
     }
 }
+
+#[kithara::test]
+fn every_routed_delay_read_modulated_matches_fallback_bit_for_bit() {
+    type DelayReadModulatedFn = fn(&[f32], usize, &[f64], &mut [f32]) -> usize;
+    let fallback: DelayReadModulatedFn = |plane, cursor, delays, out| dispatch!(Level::fallback(), simd => delay::read_modulated_kernel(simd, plane, cursor, delays, out));
+    for (name, kernel) in
+        route::table::delay_read_modulated::routes().chain([("fallback", fallback)])
+    {
+        for capacity in [5_usize, 17, 64] {
+            let capacity_f = f64::from(u32::try_from(capacity).expect("capacity"));
+            let plane: Vec<f32> = (0..capacity)
+                .map(|i| f32::from(u8::try_from(i.wrapping_add(1)).expect("plane sample")))
+                .collect();
+            for cursor in [0_usize, 1, 3, capacity.wrapping_sub(1)] {
+                for len in [0_usize, 1, 2, 15, 16, 17, 31, 64, 127, 128] {
+                    let delay_values: Vec<f64> = (0..len)
+                        .map(|i| {
+                            let base = f64::from(u8::try_from(i.wrapping_add(1)).expect("i"));
+                            let delay = 1.0 + (base * 0.37) % capacity_f;
+                            if i.checked_rem(3) == Some(0) {
+                                delay.floor()
+                            } else {
+                                delay
+                            }
+                        })
+                        .collect();
+                    let mut expected = vec![-7.0_f32; len];
+                    let mut write_pos = cursor.checked_rem(capacity).unwrap_or(0);
+                    for (out, &delay) in expected.iter_mut().zip(&delay_values) {
+                        let whole_f = delay.floor();
+                        let whole = whole_f.to_usize().unwrap_or(0);
+                        let frac = (delay - whole_f).to_f32().unwrap();
+                        let step = if whole <= capacity {
+                            whole
+                        } else {
+                            whole.checked_rem(capacity).unwrap_or(0)
+                        };
+                        let newer_idx = if step <= write_pos {
+                            write_pos.wrapping_sub(step)
+                        } else {
+                            write_pos.wrapping_add(capacity).wrapping_sub(step)
+                        };
+                        let older_idx = if frac == 0.0 {
+                            newer_idx
+                        } else if newer_idx == 0 {
+                            capacity.wrapping_sub(1)
+                        } else {
+                            newer_idx.wrapping_sub(1)
+                        };
+                        let newer = plane.get(newer_idx).copied().unwrap_or(0.0);
+                        let older = plane.get(older_idx).copied().unwrap_or(0.0);
+                        *out = frac.mul_add(older - newer, newer);
+                        write_pos = write_pos.wrapping_add(1);
+                        if write_pos >= capacity {
+                            write_pos = 0;
+                        }
+                    }
+                    let mut actual = vec![-7.0_f32; len.saturating_add(4)];
+                    let written = kernel(
+                        &plane,
+                        cursor,
+                        &delay_values,
+                        actual.get_mut(..len).expect("actual prefix"),
+                    );
+                    assert_eq!(
+                        written, len,
+                        "{name}: capacity={capacity} cursor={cursor} len={len}"
+                    );
+                    assert_delay_bits(
+                        &format!("{name}: capacity={capacity} cursor={cursor} len={len}"),
+                        actual.get(..len).expect("actual prefix"),
+                        &expected,
+                    );
+                    for (i, &v) in actual.get(len..).expect("actual tail").iter().enumerate() {
+                        assert_eq!(v.to_bits(), (-7.0_f32).to_bits(), "{name}: tail[{i}]");
+                    }
+                    let mut untouched = [-7.0_f32; 4];
+                    assert_eq!(
+                        kernel(&[], 0, &delay_values, &mut untouched),
+                        0,
+                        "{name}: empty plane"
+                    );
+                    assert!(
+                        untouched
+                            .iter()
+                            .all(|v| v.to_bits() == (-7.0_f32).to_bits()),
+                        "{name}: empty plane untouched"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn every_routed_sine_f64_preserves_specials_prefix_and_precision() {
+    let specials: [f64; 11] = [
+        0.0,
+        -0.0,
+        f64::from_bits(1),
+        -f64::from_bits(1),
+        1e-100,
+        0.1,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+        std::f64::consts::TAU,
+        f64::NAN,
+        f64::INFINITY,
+    ];
+    let sizes: [usize; 13] = [0, 1, 2, 3, 7, 13, 16, 17, 127, 128, 255, 256, 257];
+    for (name, kernel) in route::table::sine_f64::routes() {
+        for &len in &sizes {
+            for &offset in &OFFSETS {
+                let end = offset.saturating_add(len);
+                let input: Vec<f64> = specials.into_iter().cycle().take(end).collect();
+                let slice = input.get(offset..end).expect("input slice");
+                let mut output = vec![-7.0_f64; len.saturating_add(3)];
+                let written = kernel(slice, output.get_mut(..len).expect("output prefix"));
+                assert_eq!(written, len, "{name}: len={len} offset={offset}");
+                for (i, (&actual, &inp)) in output
+                    .get(..len)
+                    .expect("output prefix")
+                    .iter()
+                    .zip(slice)
+                    .enumerate()
+                {
+                    if inp.abs() < f64::MIN_POSITIVE {
+                        assert_eq!(
+                            actual.to_bits(),
+                            inp.sin().to_bits(),
+                            "{name}: len={len} offset={offset} i={i}: signed zero / subnormal"
+                        );
+                    } else if inp.sin().is_nan() {
+                        assert!(
+                            actual.is_nan(),
+                            "{name}: len={len} offset={offset} i={i}: expected NaN"
+                        );
+                    } else {
+                        let err = (actual - inp.sin()).abs();
+                        assert!(
+                            err <= 8.0 * f64::EPSILON,
+                            "{name}: len={len} offset={offset} i={i}: err={err}"
+                        );
+                    }
+                }
+                for (i, &v) in output.get(len..).expect("output tail").iter().enumerate() {
+                    assert_eq!(
+                        v.to_bits(),
+                        (-7.0_f64).to_bits(),
+                        "{name}: tail[{i}] len={len} offset={offset}"
+                    );
+                }
+            }
+        }
+        let mut short = [-7.0_f64; 8];
+        assert_eq!(
+            kernel(&specials, short.get_mut(..3).expect("short slice")),
+            3,
+            "{name}: short output"
+        );
+        let mut empty = [-7.0_f64; 4];
+        assert_eq!(kernel(&[], &mut empty), 0, "{name}: empty input");
+        assert!(
+            empty.iter().all(|v| v.to_bits() == (-7.0_f64).to_bits()),
+            "{name}: empty untouched"
+        );
+    }
+}

@@ -30,7 +30,7 @@ impl BenchMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, clap::ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum AllocatorPolicy {
     #[default]
@@ -56,7 +56,7 @@ impl AllocatorPolicy {
         }
     }
 
-    fn inner_backend(self) -> &'static str {
+    pub(super) fn inner_backend(self) -> &'static str {
         match self {
             Self::System | Self::AllocDisabler | Self::Counting => "system",
             Self::Mimalloc => "mimalloc",
@@ -95,7 +95,7 @@ pub(super) struct CanonicalReport<'a> {
     inner_backend: &'static str,
     required_features: &'a [String],
     collection: CollectionScope,
-    cases: Vec<CanonicalCase>,
+    pub(super) cases: Vec<CanonicalCase>,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,10 +107,10 @@ struct CollectionScope {
 }
 
 #[derive(Debug, Serialize)]
-struct CanonicalCase {
-    identity: String,
-    allocations: u64,
-    allocated_bytes: u64,
+pub(super) struct CanonicalCase {
+    pub(super) identity: String,
+    pub(super) allocations: u64,
+    pub(super) allocated_bytes: u64,
     raw_artifacts: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     guard: Option<GuardObservation>,
@@ -118,8 +118,16 @@ struct CanonicalCase {
     heap: Option<HeapObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     worker: Option<WorkerObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) phases: Option<PhaseObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) cpu: Option<CpuObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) frames: Option<FrameObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) os_memory: Option<OsMemoryObservation>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    observations: BTreeMap<String, serde_json::Value>,
+    pub(super) observations: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -127,7 +135,11 @@ pub(super) struct Observation {
     guard: Option<GuardObservation>,
     heap: Option<HeapObservation>,
     worker: Option<WorkerObservation>,
-    other: BTreeMap<String, serde_json::Value>,
+    phases: Option<PhaseObservation>,
+    cpu: Option<CpuObservation>,
+    frames: Option<FrameObservation>,
+    os_memory: Option<OsMemoryObservation>,
+    pub(super) other: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -152,6 +164,72 @@ struct HeapObservation {
     window: String,
     policy: String,
     inner_backend: String,
+}
+
+/// Named workload phases and the elapsed nanoseconds each one took inside the
+/// measured case window.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "BTreeMap<String, u64>")]
+pub(super) struct PhaseObservation(BTreeMap<String, u64>);
+
+impl TryFrom<BTreeMap<String, u64>> for PhaseObservation {
+    type Error = String;
+
+    fn try_from(phases: BTreeMap<String, u64>) -> Result<Self, Self::Error> {
+        if phases.is_empty() {
+            return Err("phase observation needs at least one named phase".to_owned());
+        }
+        if let Some(name) = phases.keys().find(|name| name.trim().is_empty()) {
+            return Err(format!(
+                "phase observation has an empty phase name {name:?}"
+            ));
+        }
+        Ok(Self(phases))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct CpuObservation {
+    pub(super) user_seconds: f64,
+    pub(super) system_seconds: f64,
+}
+
+impl CpuObservation {
+    pub(super) fn total_seconds(&self) -> f64 {
+        self.user_seconds + self.system_seconds
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct FrameObservation {
+    pub(super) rendered: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct OsMemoryObservation {
+    pub(super) rss_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) physical_footprint_bytes: Option<u64>,
+}
+
+/// The single allocator selection a process declares. A second declaration
+/// anywhere in the same case record means the artifact registered more than one
+/// allocator identity, so its evidence cannot be attributed to either.
+pub(super) fn allocator_identities(other: &BTreeMap<String, serde_json::Value>) -> Vec<String> {
+    other
+        .iter()
+        .filter(|(_, value)| {
+            value
+                .get("policy")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+                && value
+                    .get("inner_backend")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some()
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 pub(super) fn read_observations(
@@ -183,8 +261,30 @@ pub(super) fn read_observations(
             ensure!(observation.worker.is_none(), "duplicate worker observation");
             observation.worker = Some(serde_json::from_value(worker.clone())?);
         }
+        if let Some(phases) = record.observation.get("phases") {
+            ensure!(observation.phases.is_none(), "duplicate phases observation");
+            observation.phases = Some(serde_json::from_value(phases.clone())?);
+        }
+        if let Some(cpu) = record.observation.get("cpu") {
+            ensure!(observation.cpu.is_none(), "duplicate cpu observation");
+            observation.cpu = Some(serde_json::from_value(cpu.clone())?);
+        }
+        if let Some(frames) = record.observation.get("frames") {
+            ensure!(observation.frames.is_none(), "duplicate frames observation");
+            observation.frames = Some(serde_json::from_value(frames.clone())?);
+        }
+        if let Some(os_memory) = record.observation.get("os_memory") {
+            ensure!(
+                observation.os_memory.is_none(),
+                "duplicate os_memory observation"
+            );
+            observation.os_memory = Some(serde_json::from_value(os_memory.clone())?);
+        }
         for (name, value) in &record.observation {
-            if !matches!(name.as_str(), "guard" | "heap" | "worker") {
+            if !matches!(
+                name.as_str(),
+                "guard" | "heap" | "worker" | "phases" | "cpu" | "frames" | "os_memory"
+            ) {
                 ensure!(
                     observation
                         .other
@@ -193,6 +293,17 @@ pub(super) fn read_observations(
                     "duplicate {name} observation"
                 );
             }
+        }
+    }
+    for (identity, observation) in &observations {
+        if let Some(cpu) = &observation.cpu {
+            ensure!(
+                cpu.user_seconds.is_finite()
+                    && cpu.user_seconds >= 0.0
+                    && cpu.system_seconds.is_finite()
+                    && cpu.system_seconds >= 0.0,
+                "case {identity:?} has an invalid cpu observation"
+            );
         }
     }
     Ok(observations)
@@ -269,6 +380,15 @@ impl AllocationReport {
                         entry.identity
                     );
                 }
+                if let Some(observation) = observation {
+                    let declared = allocator_identities(&observation.other);
+                    ensure!(
+                        declared.len() <= 1,
+                        "allocation case {:?} declares multiple allocator registrations {:?}",
+                        entry.identity,
+                        declared
+                    );
+                }
                 match policy {
                     AllocatorPolicy::System | AllocatorPolicy::Mimalloc => {
                         ensure!(
@@ -329,6 +449,10 @@ impl AllocationReport {
                     guard: observation.and_then(|value| value.guard.clone()),
                     heap: observation.and_then(|value| value.heap.clone()),
                     worker: observation.and_then(|value| value.worker.clone()),
+                    phases: observation.and_then(|value| value.phases.clone()),
+                    cpu: observation.and_then(|value| value.cpu.clone()),
+                    frames: observation.and_then(|value| value.frames.clone()),
+                    os_memory: observation.and_then(|value| value.os_memory.clone()),
                     observations: observation
                         .map(|value| value.other.clone())
                         .unwrap_or_default(),
