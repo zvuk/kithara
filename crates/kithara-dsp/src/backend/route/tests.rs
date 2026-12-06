@@ -1,4 +1,7 @@
-use std::mem::{Discriminant, discriminant};
+use std::{
+    collections::BTreeSet,
+    mem::{Discriminant, discriminant},
+};
 
 use fearless_simd::{Level, Simd};
 use kithara_test_utils::kithara;
@@ -25,6 +28,18 @@ routes! {
         scalar: super::plain;
         entry: super::simd_entry;
         targets: [Simd, Simd, Simd];
+    }
+    target_scalar_apple_probe() -> super::Form {
+        simd: super::native;
+        scalar: super::plain;
+        entry: super::target_scalar_apple_entry;
+        targets: [Scalar, Simd, Simd];
+    }
+    target_simd_apple_probe() -> super::Form {
+        simd: super::native;
+        scalar: super::plain;
+        entry: super::target_simd_apple_entry;
+        targets: [Simd, Scalar, Scalar];
     }
 }
 
@@ -73,6 +88,23 @@ fn simd_entry() -> Form {
     route!(simd_probe => ())
 }
 
+fn target_scalar_apple_entry() -> Form {
+    route!(target_scalar_apple_probe => ())
+}
+
+fn target_simd_apple_entry() -> Form {
+    route!(target_simd_apple_probe => ())
+}
+
+fn form_name(form: &Form) -> &'static str {
+    match form {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        Form::Platform => "platform",
+        Form::Scalar => "scalar",
+        Form::Simd(_) => "simd",
+    }
+}
+
 #[kithara::test]
 fn apple_os_stateful_route_matches_target_os_before_arch() {
     let selected = super::mechanism::Route::for_apple_os(
@@ -94,19 +126,48 @@ fn apple_os_stateful_route_matches_target_os_before_arch() {
 #[kithara::test]
 fn entry_executes_the_form_selected_by_its_cell() {
     assert_eq!(scalar_entry(), Form::Scalar);
+    assert_eq!(scalar_probe::selected(), form_name(&scalar_entry()));
     assert_eq!(simd_entry(), Form::Simd(discriminant(&Level::new())));
+    assert_eq!(simd_probe::selected(), form_name(&simd_entry()));
     assert!(scalar_probe::routes().any(|(name, entry)| name == "entry" && entry() == Form::Scalar));
     assert!(
         simd_probe::routes()
             .any(|(name, entry)| name == "entry"
                 && entry() == Form::Simd(discriminant(&Level::new())))
     );
+
+    let apple_scalar = target_scalar_apple_entry();
+    let apple_simd = target_simd_apple_entry();
+    assert_eq!(
+        target_scalar_apple_probe::selected(),
+        form_name(&apple_scalar)
+    );
+    assert_eq!(target_simd_apple_probe::selected(), form_name(&apple_simd));
+    assert!(
+        target_scalar_apple_probe::routes()
+            .any(|(name, entry)| name == "entry" && entry() == apple_scalar)
+    );
+    assert!(
+        target_simd_apple_probe::routes()
+            .any(|(name, entry)| name == "entry" && entry() == apple_simd)
+    );
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    {
+        assert_eq!(apple_scalar, Form::Scalar);
+        assert_eq!(apple_simd, Form::Simd(discriminant(&Level::new())));
+    }
+    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+    {
+        assert_eq!(apple_scalar, Form::Simd(discriminant(&Level::new())));
+        assert_eq!(apple_simd, Form::Scalar);
+    }
 }
 
 #[kithara::test(platform = apple)]
 fn platform_cell_executes_the_accelerate_form() {
     let mut samples = [0.25, -0.5, 1.0];
     assert_eq!(platform_entry(&mut samples), Form::Platform);
+    assert_eq!(platform_probe::selected(), "platform");
     assert_eq!(
         samples.map(f32::to_bits),
         [1.5_f32, 0.0, 3.0].map(f32::to_bits)
@@ -385,6 +446,7 @@ fn dispatch_probe_entry<const C: usize, I: std::ops::Deref<Target = [f32]>>(
 fn optional_simd_monomorphic_route_selects_platform_or_scalar() {
     let mut samples = [0.25_f32, -0.5, 1.0];
     let form = platform_scalar_entry(&mut samples);
+    assert_eq!(platform_scalar_only_probe::selected(), form_name(&form));
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     assert_eq!(form, Form::Platform);
     #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
@@ -408,6 +470,14 @@ fn dispatch_generic_route_executes_selected_cell_and_exposes_routes() {
     let b = [3.0_f32, 4.0];
     let input = [&a[..], &b[..]];
     let out = dispatch_probe_entry(&mut state, &input);
+    assert_eq!(
+        dispatch_probe::selected(),
+        if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+            "scalar"
+        } else {
+            "simd"
+        }
+    );
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     {
         assert!(out);
@@ -441,5 +511,329 @@ fn generic_sibling_bridge_reaches_pub_crate_forms() {
     let _ = fearless_simd::dispatch!(
         Level::new(),
         simd => gen_bridge::run_prepared(simd, &mut s)
+    );
+}
+
+super::dispatch::dispatch_routes! { @dispatch
+    dispatch_scalar_probe[const C: usize](state: &mut super::DispatchLevelState<C>) -> super::Form
+    => (state: &mut super::DispatchLevelState<2>) -> super::Form {
+        simd: super::dispatch_level_simd;
+        scalar: super::dispatch_level_scalar;
+        entry: super::dispatch_scalar_level_entry::<2>;
+        targets: [Scalar, Scalar, Scalar];
+    }
+    dispatch_simd_probe[const C: usize](state: &mut super::DispatchLevelState<C>) -> super::Form
+    => (state: &mut super::DispatchLevelState<2>) -> super::Form {
+        simd: super::dispatch_level_simd;
+        scalar: super::dispatch_level_scalar;
+        entry: super::dispatch_simd_level_entry::<2>;
+        targets: [Simd, Simd, Simd];
+    }
+}
+
+pub(crate) struct DispatchLevelState<const C: usize> {
+    form: Option<Form>,
+}
+
+fn dispatch_level_simd<S: Simd, const C: usize>(
+    simd: S,
+    state: &mut DispatchLevelState<C>,
+) -> Form {
+    let level = discriminant(&simd.level());
+    state.form = Some(Form::Simd(level));
+    Form::Simd(level)
+}
+
+fn dispatch_level_scalar<const C: usize>(state: &mut DispatchLevelState<C>) -> Form {
+    state.form = Some(Form::Scalar);
+    Form::Scalar
+}
+
+fn dispatch_scalar_level_entry<const C: usize>(state: &mut DispatchLevelState<C>) -> Form {
+    route!(dispatch_scalar_probe => (state))
+}
+
+fn dispatch_simd_level_entry<const C: usize>(state: &mut DispatchLevelState<C>) -> Form {
+    route!(dispatch_simd_probe => (state))
+}
+
+#[kithara::test]
+fn dispatch_routes_execute_exact_scalar_and_native_simd_levels() {
+    let mut s = DispatchLevelState::<2> { form: None };
+    let out = dispatch_scalar_level_entry(&mut s);
+    assert_eq!(out, Form::Scalar);
+    assert_eq!(s.form, Some(Form::Scalar));
+    assert_eq!(dispatch_scalar_probe::selected(), "scalar");
+    let (_, scalar_entry) = dispatch_scalar_probe::routes()
+        .find(|(name, _)| *name == "entry")
+        .expect("scalar probe entry");
+    let mut s = DispatchLevelState::<2> { form: None };
+    assert_eq!(scalar_entry(&mut s), Form::Scalar);
+    assert_eq!(s.form, Some(Form::Scalar));
+
+    let mut s = DispatchLevelState::<2> { form: None };
+    let out = dispatch_simd_level_entry(&mut s);
+    let expected = Form::Simd(discriminant(&Level::new()));
+    assert_eq!(out, expected);
+    assert_eq!(s.form, Some(expected));
+    assert_eq!(dispatch_simd_probe::selected(), "simd");
+    let (_, simd_entry) = dispatch_simd_probe::routes()
+        .find(|(name, _)| *name == "entry")
+        .expect("simd probe entry");
+    let mut s = DispatchLevelState::<2> { form: None };
+    let expected = Form::Simd(discriminant(&Level::new()));
+    assert_eq!(simd_entry(&mut s), expected);
+    assert_eq!(s.form, Some(expected));
+}
+
+trait ProbeTarget {
+    const FORM: &'static str;
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) struct ProbePlatform;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl ProbeTarget for ProbePlatform {
+    const FORM: &'static str = "platform";
+}
+
+pub(crate) struct ProbeSimd;
+impl ProbeTarget for ProbeSimd {
+    const FORM: &'static str = "simd";
+}
+
+pub(crate) struct StatefulProbeRunner {
+    executed: Option<&'static str>,
+}
+
+impl StatefulProbeRunner {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn run_platform(&mut self) -> &'static str {
+        self.executed = Some("platform");
+        "platform"
+    }
+
+    fn run_simd(&mut self) -> &'static str {
+        self.executed = Some("simd");
+        "simd"
+    }
+
+    fn run_simd_entry(&mut self) -> &'static str {
+        let form = stateful_simd_probe::Target::FORM;
+        self.executed = Some(form);
+        form
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn run_platform_entry(&mut self) -> &'static str {
+        let form = stateful_platform_probe::Target::FORM;
+        self.executed = Some(form);
+        form
+    }
+}
+
+super::stateful::type_routes! {
+    stateful_simd_probe {
+        type Target {
+            platform: super::ProbePlatform;
+            simd: super::ProbeSimd;
+        }
+        runner: super::StatefulProbeRunner;
+        kernel: fn(&mut super::StatefulProbeRunner) -> &'static str;
+        platform_run: super::StatefulProbeRunner::run_platform;
+        simd_run: super::StatefulProbeRunner::run_simd;
+        simd_on_apple: true;
+        entry: super::StatefulProbeRunner::run_simd_entry;
+        targets: [Simd, Simd, Simd];
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+super::stateful::type_routes! {
+    stateful_platform_probe {
+        type Target {
+            platform: super::ProbePlatform;
+            simd: super::ProbeSimd;
+        }
+        runner: super::StatefulProbeRunner;
+        kernel: fn(&mut super::StatefulProbeRunner) -> &'static str;
+        platform_run: super::StatefulProbeRunner::run_platform;
+        simd_run: super::StatefulProbeRunner::run_simd;
+        simd_on_apple: false;
+        entry: super::StatefulProbeRunner::run_platform_entry;
+        targets: [Platform, Simd, Simd];
+    }
+}
+
+#[kithara::test]
+fn stateful_type_routes_resolve_target_alias_and_expose_selected() {
+    let mut runner = stateful_simd_probe::Runner { executed: None };
+    assert_eq!(stateful_simd_probe::Target::FORM, "simd");
+    assert_eq!(stateful_simd_probe::selected(), "simd");
+    let routes: Vec<_> = stateful_simd_probe::routes().collect();
+    assert_eq!(
+        routes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
+            vec!["platform", "simd", "entry"]
+        } else {
+            vec!["simd", "entry"]
+        }
+    );
+    let (_, entry) = routes
+        .iter()
+        .find(|(name, _)| *name == "entry")
+        .copied()
+        .expect("entry row");
+    assert_eq!(entry(&mut runner), "simd");
+    assert_eq!(runner.executed, Some("simd"));
+    let (_, selected_fn) = routes
+        .iter()
+        .find(|(name, _)| *name == stateful_simd_probe::selected())
+        .copied()
+        .expect("selected row");
+    assert_eq!(selected_fn(&mut runner), "simd");
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let mut platform_runner = stateful_platform_probe::Runner { executed: None };
+        assert_eq!(stateful_platform_probe::Target::FORM, "platform");
+        assert_eq!(stateful_platform_probe::selected(), "platform");
+        let routes: Vec<_> = stateful_platform_probe::routes().collect();
+        assert_eq!(
+            routes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["platform", "entry"]
+        );
+        let (_, entry) = routes
+            .iter()
+            .find(|(name, _)| *name == "entry")
+            .copied()
+            .expect("entry row");
+        assert_eq!(entry(&mut platform_runner), "platform");
+        assert_eq!(platform_runner.executed, Some("platform"));
+    }
+}
+
+fn assert_table_kernel_contract(name: &str, selected: &str, names: &[&str]) {
+    let unique: BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(unique.len(), names.len(), "{name} duplicate route names");
+    assert!(
+        matches!(selected, "platform" | "simd" | "scalar"),
+        "{name} invalid selected {selected}"
+    );
+    assert!(
+        unique.contains(selected),
+        "{name} missing selected route {selected} in {names:?}"
+    );
+    assert!(
+        unique.contains("entry"),
+        "{name} missing entry in {names:?}"
+    );
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        assert_ne!(selected, "platform", "{name}");
+        assert!(!unique.contains("platform"), "{name}");
+    }
+}
+
+macro_rules! check_table_kernels {
+    ($($name:ident),+ $(,)?) => {
+        for (name, selected, names) in [$(
+            (
+                stringify!($name),
+                super::table::$name::selected(),
+                super::table::$name::routes()
+                    .map(|(route, _)| route)
+                    .collect::<Vec<_>>(),
+            ),
+        )+] {
+            assert_table_kernel_contract(name, selected, &names);
+        }
+    };
+}
+
+#[kithara::test]
+fn every_table_kernel_declares_valid_selected_route_and_entry() {
+    check_table_kernels!(
+        layout_interleave,
+        layout_deinterleave_major,
+        layout_downmix,
+        ramp,
+        div,
+        mul_add,
+        delay_blend,
+        delay_read_modulated,
+        delay_diffuse,
+        ratio_ramp,
+        parameter_hold,
+        parameter_linear,
+        parameter_cubic,
+        crossover,
+        sanitize,
+        scale_in_place,
+        crossfade_linear,
+        multiply_squared_in_place,
+        last_loud,
+        fade_gains,
+        attack_release,
+        one_pole_low_pass,
+        all_finite,
+        sum_squares,
+        affine,
+        sub,
+        scale_add,
+        add,
+        multiply_in_place,
+        narrow_f64,
+        svf_gains,
+        sine_f64,
+        interpolate,
+        first_quiet,
+        biquad_window,
+        fir_begin_block,
+        fir_process,
+        fir_magnitude,
+        svf_fixed,
+        svf_process,
+        layout_deinterleave,
+        biquad_cascade,
+        cascade_process,
+    );
+
+    #[cfg(feature = "spectrum")]
+    check_table_kernels!(prediction_difference, correlate, multiply, fft_dft);
+
+    assert_eq!(
+        super::table::ratio_ramp::selected(),
+        if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+            "scalar"
+        } else {
+            "simd"
+        }
+    );
+
+    #[cfg(feature = "routes")]
+    {
+        assert_eq!(
+            crate::routes::ratio_ramp::selected(),
+            super::table::ratio_ramp::selected()
+        );
+        assert_eq!(
+            crate::routes::svf_fixed::selected(),
+            super::table::svf_fixed::selected()
+        );
+        assert_eq!(
+            crate::routes::biquad_cascade::selected(),
+            super::table::biquad_cascade::selected()
+        );
+        assert_eq!(
+            crate::routes::cascade_process::selected(),
+            super::table::cascade_process::selected()
+        );
+    }
+    #[cfg(all(feature = "routes", feature = "spectrum"))]
+    assert_eq!(
+        crate::routes::fft_dft::selected(),
+        super::table::fft_dft::selected()
     );
 }
