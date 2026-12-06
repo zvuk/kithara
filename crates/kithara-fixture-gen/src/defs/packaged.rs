@@ -203,9 +203,8 @@ fn radio_adts() -> Vec<u8> {
         .sample_rate(consts::SAMPLE_RATE)
         .segment_target(Duration::from_secs(2))
         .build();
-    let mut segmenter = Segmenter::new(&config).unwrap_or_else(|error| {
-        panic!("kithara-test-fixtures: broadcast framing failed: {error}")
-    });
+    let mut segmenter = Segmenter::new(&config)
+        .unwrap_or_else(|error| panic!("kithara-test-fixtures: broadcast framing failed: {error}"));
     for unit in aac_track(
         AudioCodec::AacLc,
         consts::AAC_LC_BIT_RATE,
