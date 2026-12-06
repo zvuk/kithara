@@ -147,7 +147,7 @@ mod tests {
     fn registered_plugin_sections_are_strict_and_default_partial_fields() {
         let dir = tempfile::tempdir().expect("config");
         let path = dir.path().join("thresholds.toml");
-        std::fs::write(&path, "[builtin]\nwarn = 4\n[plugin]\nwarn = 7\n").expect("write");
+        fs::write(&path, "[builtin]\nwarn = 4\n[plugin]\nwarn = 7\n").expect("write");
         let config = Thresholds::load(&path, ["builtin", "plugin"]).expect("registered IDs");
         assert_eq!(
             config.parse::<Limit>("plugin").expect("plugin schema"),
@@ -165,7 +165,7 @@ mod tests {
         );
         assert!(Thresholds::load(&path, ["plugin", "plugin"]).is_err());
         assert!(Thresholds::load(&path, ["../escape"]).is_err());
-        std::fs::write(&path, "[plugin]\nwarning = 7\n").expect("typo");
+        fs::write(&path, "[plugin]\nwarning = 7\n").expect("typo");
         let config = Thresholds::load(&path, ["plugin"]).expect("registered ID");
         assert!(config.parse::<Limit>("plugin").is_err());
     }
