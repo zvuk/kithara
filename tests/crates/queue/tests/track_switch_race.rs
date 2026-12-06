@@ -32,7 +32,7 @@ use kithara::{
         time::{self, Duration, sleep},
         tokio::sync::broadcast::error::RecvError,
     },
-    play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
+    play::{CrossfadeLength::Seconds, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
     queue::{
         ActionAtItemEnd, Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, TrackStatus,
         Transition,
@@ -74,7 +74,7 @@ async fn a_press_before_f_on_one_slot_leaves_the_sounding_track_untouched() {
             .settings(
                 QueueSettings::builder()
                     .crossfade(CrossfadeSettings {
-                        duration: 0.5,
+                        duration: Seconds(0.5),
                         ..Default::default()
                     })
                     .build(),

@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 use ringbuf::traits::Producer;
 
 use crate::{
-    LaneFrame, PcmReceiver,
+    CrossfadeEnvelope, CrossfadeSettings, LaneFrame, PcmReceiver,
     bridge::{DeckEvent, DeckPart, DeckProtocol, DeckRefusal, Returned, Slot, SlotMark},
     rt::MixerInputs,
 };
@@ -24,6 +24,17 @@ pub use crate::{
         source_fixture::{ScriptedSource, prepared_node},
     },
 };
+
+/// Admits a physical fixture profile without session beat geometry.
+///
+/// # Panics
+/// Panics for invalid settings or a musical length.
+#[must_use]
+pub fn envelope(settings: CrossfadeSettings) -> CrossfadeEnvelope {
+    settings
+        .admit(SessionFrame::default(), None)
+        .expect("physical fixture envelope")
+}
 
 /// Take the batches the deck's inbox holds, each as its parts, and apply them on `at`, as the
 /// mixer does at its next block.

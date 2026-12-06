@@ -247,7 +247,7 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
                 .settings(
                     kithara::queue::QueueSettings::builder()
                         .crossfade(kithara::play::CrossfadeSettings {
-                            duration: 0.0,
+                            duration: kithara::play::CrossfadeLength::Seconds(0.0),
                             ..kithara::play::CrossfadeSettings::default()
                         })
                         .build(),

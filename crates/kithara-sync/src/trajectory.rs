@@ -116,7 +116,9 @@ impl TempoTrajectory {
             .expect("session frame is not representable")
     }
 
-    pub(crate) fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
+    /// The output frame at `beat`, or `None` outside the representable axis.
+    #[must_use]
+    pub fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
         let index = self
             .steps
             .partition_point(|step| step.beat() <= beat)
@@ -168,7 +170,9 @@ impl TempoTrajectory {
         self.steps.push(anchor);
     }
 
-    pub(crate) fn beats_per_bar(&self) -> f64 {
+    /// The canonical meter used when admitting musical intervals.
+    #[must_use]
+    pub fn beats_per_bar(&self) -> f64 {
         f64::from(self.beats_per_bar.get())
     }
 

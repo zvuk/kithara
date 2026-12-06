@@ -42,11 +42,11 @@ class KitharaPlayerTest {
     @Test
     fun crossfadeSettingsRoundTripAndRejectInvalidValues() {
         KitharaPlayer().use { player ->
-            val settings = CrossfadeSettings(2.5f, CrossfadeCurve.Linear, 0.25f, 0.3f)
+            val settings = CrossfadeSettings(CrossfadeLength.Seconds(2.5f), CrossfadeCurve.Linear, 0.25f, 0.3f)
             player.crossfadeSettings = settings
             assertEquals(settings, player.crossfadeSettings)
             org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
-                CrossfadeSettings(duration = -1f)
+                CrossfadeSettings(duration = CrossfadeLength.Seconds(-1f))
             }
             org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
                 CrossfadeSettings(depth = Float.NaN)
@@ -66,7 +66,7 @@ class KitharaPlayerTest {
 
     @Test
     fun configuredCrossfadeSettingsApplyAtConstruction() {
-        val settings = CrossfadeSettings(duration = 3.5f)
+        val settings = CrossfadeSettings(duration = CrossfadeLength.Seconds(3.5f))
         KitharaPlayer(KitharaPlayer.Config(crossfadeSettings = settings)).use { player ->
             assertEquals(settings, player.crossfadeSettings)
         }

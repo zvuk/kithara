@@ -2218,6 +2218,9 @@ mod answered {
             }
             "ui.library.add_folder" => matches!(answer, Some(Message::AddMusicFolder)),
             "mix.crossfader" => matches!(answer, Some(Message::Mix(MixCmd::Crossfader(_)))),
+            "mix.crossfade_duration_unit" | "mix.crossfade_duration_value" => {
+                matches!(answer, Some(Message::Mix(MixCmd::CrossfadeDuration(_))))
+            }
             "mixer.trim" => {
                 matches!(answer, Some(Message::Mix(MixCmd::Trim(id, _))) if Some(id) == deck_id)
             }

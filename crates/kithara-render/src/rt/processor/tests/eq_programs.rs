@@ -595,10 +595,10 @@ fn future_eq_programs_do_not_shift_a_slots_resume_boundary() {
         at(BLOCK + 4),
         vec![DeckPart::Stop {
             slot: A,
-            fade: Fade::Crossfade(
-                CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5)
+            fade: Fade::Crossfade(crate::mock::envelope(
+                CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
                     .expect("instant stop"),
-            ),
+            )),
         }],
     );
     render_frames(&mut mixer, BLOCK, 64);

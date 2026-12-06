@@ -8,6 +8,7 @@ use kithara::{
         time::{Duration, sleep, timeout},
         tokio::sync::OnceCell,
     },
+    play::CrossfadeLength::Seconds,
     queue::{AdvanceReason, QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
 };
 use kithara_app::pools::AppPools;
@@ -376,7 +377,7 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
     ctx.queue
         .run(|q| {
             q.set_crossfade_settings(kithara::play::CrossfadeSettings {
-                duration: 2.0,
+                duration: Seconds(2.0),
                 ..Default::default()
             })
         })
@@ -450,6 +451,9 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
         .await
         .unwrap_or_else(|e| panic!("pre-crossfade: next track load [{}]: {e}", urls[1]));
     let xf_duration = ctx.queue.crossfade_settings().duration;
+    let Seconds(xf_secs) = xf_duration else {
+        panic!("expected seconds crossfade");
+    };
     ctx.queue
         .run(|q| q.next(Transition::Crossfade))
         .await
@@ -462,16 +466,17 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
     .await
     .expect("CrossfadeStarted event");
     if let QueueEvent::CrossfadeStarted { settings } = started {
-        assert!(
-            (settings.duration - xf_duration).abs() < 0.01,
-            "crossfade duration mismatch: event={:.2} vs config={xf_duration:.2}",
-            settings.duration
+        assert_eq!(
+            settings.duration, xf_duration,
+            "the admitted unit and value are echoed"
         );
     }
     wait_for_queue_event(
         &mut rx,
         |ev| matches!(ev, QueueEvent::CurrentTrackChanged { id: Some(id) } if *id == ids[1]),
-        Duration::from_millis((f64::from(xf_duration) * 1000.0) as u64 + 3_000),
+        Duration::from_millis(
+            num_traits::cast::<f64, u64>(f64::from(xf_secs) * 1000.0).unwrap_or(u64::MAX) + 3_000,
+        ),
     )
     .await
     .expect("CurrentTrackChanged to track 1 after crossfade");
@@ -501,7 +506,7 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
                         .queue
                         .duration_seconds()
                         .ok_or_else(|| "duration unknown".to_string())?;
-                    let near_end = (dur - f64::from(xf_duration) - 2.0).max(0.0);
+                    let near_end = (dur - f64::from(xf_secs) - 2.0).max(0.0);
                     tracing::info!(target: "kithara_test::playlist_progress", phase = "seek_end", index = i, duration = dur, target = near_end);
                     ctx.queue
                         .run(move |q| q.seek(near_end))
@@ -806,7 +811,7 @@ async fn hls_hands_over_to_mpeg_at_its_own_end(#[case] backend: DecoderBackend) 
     ctx.queue
         .run(|q| {
             q.set_crossfade_settings(kithara::play::CrossfadeSettings {
-                duration: CROSSFADE_SECS,
+                duration: Seconds(CROSSFADE_SECS),
                 ..Default::default()
             })
         })

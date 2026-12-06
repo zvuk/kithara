@@ -402,4 +402,40 @@ mod tests {
 
         assert!(error.to_string().contains("resource"), "{error}");
     }
+
+    #[kithara::test(native)]
+    fn a_crossfade_duration_in_seconds_parses() {
+        let document: Document = serde_yaml_ng::from_str(
+            "queue:\n  settings:\n    crossfade:\n      duration: { unit: seconds, value: 3.0 }\n",
+        )
+        .expect("tagged seconds crossfade duration parses");
+        let length = document
+            .queue
+            .settings
+            .crossfade
+            .duration
+            .expect("duration was named");
+        assert!(
+            matches!(length, kithara::play::CrossfadeLength::Seconds(s) if (s - 3.0).abs() < f32::EPSILON),
+            "seconds duration deserializes with authored unit"
+        );
+    }
+
+    #[kithara::test(native)]
+    fn a_crossfade_duration_in_bars_parses() {
+        let document: Document = serde_yaml_ng::from_str(
+            "queue:\n  settings:\n    crossfade:\n      duration: { unit: bars, value: 4 }\n",
+        )
+        .expect("tagged bars crossfade duration parses");
+        let length = document
+            .queue
+            .settings
+            .crossfade
+            .duration
+            .expect("duration was named");
+        assert!(
+            matches!(length, kithara::play::CrossfadeLength::Bars(b) if b.get() == 4),
+            "bars duration deserializes with authored unit"
+        );
+    }
 }

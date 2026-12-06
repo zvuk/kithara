@@ -6,12 +6,17 @@ use kithara_dsp::param::SmootherConfig;
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_signal::{FrameCount, SegmentId, SessionFrame, SourceElapsed};
+use kithara_sync::SessionBeat;
+use kithara_warp::RenderContext;
 
 use super::{PlayerResource, RtSink, fade::TrackFade, gate::TrackGate, output::SlotOutput};
 use crate::{
-    CrossfadeCurve, CrossfadeSettings,
+    CrossfadeCurve, CrossfadeEnvelope,
+    CrossfadeLength::Seconds,
+    CrossfadeSettings,
     bridge::{DeckEvent, Fade, FadeDir, SlotMark, SlotState, TrackClock},
     consts::DEFAULT_DECLICK,
+    envelope::beat_endpoint,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -21,6 +26,7 @@ enum StopState {
     Pending {
         seq: Seq,
         deadline: SessionFrame,
+        end_beat: Option<SessionBeat>,
     },
     Done {
         seq: Seq,
@@ -179,20 +185,24 @@ impl PlayerTrack {
         }
     }
 
-    fn settings(&self, fade: Fade) -> CrossfadeSettings {
+    fn envelope(&self, fade: Fade) -> Option<CrossfadeEnvelope> {
         match fade {
             Fade::Declick => CrossfadeSettings {
-                duration: self.declick.smooth_seconds.max(0.0),
+                duration: Seconds(self.declick.smooth_seconds.max(0.0)),
                 curve: CrossfadeCurve::Linear,
                 depth: 0.0,
                 position: 0.5,
-            },
-            Fade::Crossfade(settings) => settings,
+            }
+            .admit(SessionFrame::new(0), None),
+            Fade::Crossfade(envelope) => Some(envelope),
         }
     }
 
     pub fn start(&mut self, fade: Fade) {
-        self.fade.fade_in(self.settings(fade), self.sample_rate);
+        let Some(envelope) = self.envelope(fade) else {
+            return;
+        };
+        self.fade.fade_in(envelope, self.sample_rate);
         if self.fade.remaining() == 0 {
             self.fade.play(self.sample_rate);
         }
@@ -206,28 +216,50 @@ impl PlayerTrack {
     pub(crate) fn stop(&mut self, seq: Seq, fade: Fade, at: SessionFrame) {
         self.clear_gap();
         if self.state == SlotState::Playing {
+            let Some(envelope) = self.envelope(fade) else {
+                return;
+            };
             match fade {
-                Fade::Declick => self.fade.declick_out(self.settings(fade), self.sample_rate),
-                Fade::Crossfade(settings) => self.fade.fade_out(settings, self.sample_rate),
+                Fade::Declick => self.fade.declick_out(envelope.settings(), self.sample_rate),
+                Fade::Crossfade(envelope) => self.fade.fade_out(envelope, self.sample_rate),
             }
             let frames = i64::try_from(self.fade.remaining()).unwrap_or(i64::MAX);
             self.stop = StopState::Pending {
                 seq,
                 deadline: SessionFrame::new(i64::from(at).saturating_add(frames)),
+                end_beat: envelope.beats().map(|(_, end)| end),
             };
             if self.fade.remaining() > 0 {
                 return;
             }
         } else {
-            self.stop = StopState::Pending { seq, deadline: at };
+            self.stop = StopState::Pending {
+                seq,
+                deadline: at,
+                end_beat: None,
+            };
         }
         self.settle_stop(at);
     }
 
-    pub fn fade(&mut self, settings: CrossfadeSettings, dir: FadeDir) {
+    pub fn fade(&mut self, envelope: CrossfadeEnvelope, dir: FadeDir) {
         match dir {
-            FadeDir::In => self.fade.fade_in(settings, self.sample_rate),
-            FadeDir::Out => self.fade.fade_out(settings, self.sample_rate),
+            FadeDir::In => self.fade.fade_in(envelope, self.sample_rate),
+            FadeDir::Out => self.fade.fade_out(envelope, self.sample_rate),
+        }
+    }
+
+    pub(crate) fn prepare_fade(&mut self, context: &RenderContext<'_>, at: SessionFrame) {
+        self.fade.prepare(context, at);
+        if let StopState::Pending {
+            deadline,
+            end_beat: Some(end),
+            ..
+        } = &mut self.stop
+            && let Some(anchor) = context.anchor_at(at)
+            && let Some(frame) = beat_endpoint(anchor, *end)
+        {
+            *deadline = frame;
         }
     }
 

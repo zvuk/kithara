@@ -74,6 +74,7 @@ fn deck_mut(drawn: &mut EngineSnapshot, id: DeckId) -> Option<&mut DeckSnapshot>
 fn lay_mix(cmd: MixCmd, drawn: &mut EngineSnapshot) {
     match cmd {
         MixCmd::Crossfader(position) => drawn.mix.position = position,
+        MixCmd::CrossfadeDuration(length) => drawn.mix.crossfade_length = length,
         MixCmd::Trim(id, trim) => {
             if let Some(deck) = deck_mut(drawn, id) {
                 deck.strip.trim = trim;
@@ -90,6 +91,33 @@ mod tests {
     use kithara_test_utils::{kithara, off_thread::OffThread};
 
     use crate::gui::rig::Rig;
+
+    #[kithara::test(native, tokio)]
+    async fn crossfade_controls_keep_the_authored_unit_through_the_engine_echo() {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig");
+        rig.call(|rig| {
+            assert_eq!(rig.text("mix.crossfade_duration_unit").as_deref(), Some("seconds"));
+            let before = rig.applied_seq();
+            rig.send("mixer/fade-unit", ControlAction::Activate);
+            rig.send("mixer/fade-value", ControlAction::SetScalar(2.0));
+            assert_eq!(rig.applied_seq(), before);
+            assert_eq!(rig.text("mix.crossfade_duration_unit").as_deref(), Some("bars"));
+            assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
+            assert_eq!(rig.pump().len(), 2);
+            rig.frame();
+            for queue in &rig.queues {
+                assert!(matches!(queue.crossfade_settings().duration, ::kithara::play::CrossfadeLength::Bars(bars) if bars.get() == 2));
+            }
+            for value in [0.0, -1.0, f64::NAN, 1.5, 65_536.0] {
+                rig.send("mixer/fade-value", ControlAction::SetScalar(value));
+            }
+            assert!(rig.pump().is_empty());
+            assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
+        }).await;
+        rig.close().await;
+    }
 
     #[kithara::test(native, tokio)]
     async fn a_moved_fader_draws_its_position_before_and_after_the_echo() {

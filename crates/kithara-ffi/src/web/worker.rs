@@ -5,7 +5,7 @@ use kithara::{
         thread::{assert_not_main_thread, keep_worker_alive},
         tokio::{self, sync::broadcast::error::RecvError, task::spawn as task_spawn},
     },
-    play::{CrossfadeSettings, PlayError},
+    play::{CrossfadeLength, CrossfadeSettings, PlayError},
     queue::{QueueEvent, QueueSettings},
 };
 
@@ -20,7 +20,7 @@ use crate::{
 pub(super) fn queue_settings() -> QueueSettings {
     QueueSettings::builder()
         .crossfade(CrossfadeSettings {
-            duration: 5.0,
+            duration: CrossfadeLength::Seconds(5.0),
             ..Default::default()
         })
         .build()

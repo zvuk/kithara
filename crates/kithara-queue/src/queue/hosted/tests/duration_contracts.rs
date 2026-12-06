@@ -1,10 +1,16 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
-use kithara_play::CrossfadeSettings;
+use kithara_play::{Bound, CrossfadeSettings};
+use kithara_render::bridge::DeckEvent;
+use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
 use kithara_worker::Worker;
 
 use super::*;
-use crate::{QueueSettings, QueueSettingsChange, Transition, mock::fixture_uri};
+use crate::{
+    CrossfadeLength::{Bars, Seconds},
+    QueueSettings, QueueSettingsChange, Transition,
+    mock::{FixtureSource, fixture_uri, selected, with_outbox},
+};
 
 const SAMPLE_RATE: u32 = 48_000;
 const BLOCK_FRAMES: usize = 128;
@@ -40,7 +46,7 @@ impl DurationRig {
             .build();
         let settings = QueueSettings::builder()
             .crossfade(CrossfadeSettings {
-                duration: FADE_SECONDS,
+                duration: Seconds(FADE_SECONDS),
                 ..CrossfadeSettings::default()
             })
             .build();
@@ -235,7 +241,7 @@ impl DurationRig {
 
     fn configure_duration(&mut self, duration: f32) {
         let settings = CrossfadeSettings {
-            duration,
+            duration: Seconds(duration),
             ..self.queue.control().crossfade_settings()
         };
         self.apply(QueueCommand::ConfigureQueue(
@@ -329,4 +335,121 @@ async fn a_changed_crossfade_duration_applies_to_the_next_fade(
         "the next fade runs under the new duration: a tenth of the original settles within three settle windows, the original would not ({})",
         last(&handed_over)
     );
+}
+
+#[kithara::test(tokio)]
+async fn musical_crossfade_bounds_and_untimed_refusal_follow_session_tempo(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, first, second, mut rig, dir) =
+        selected(&worker_owner.0, FixtureSource::Synthetic).await;
+    let slot = queue
+        .active
+        .iter()
+        .find(|active| active.item == first)
+        .expect("current active track")
+        .slot;
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::settle(
+            queue,
+            TrackReceipt::Event(DeckEvent::Ended {
+                slot,
+                at: SessionFrame::new(287_760),
+            }),
+            out,
+        );
+    });
+    let rate = NonZeroU32::new(SAMPLE_RATE).expect("rate");
+    let mut tempo = TempoTrajectory::new(
+        TempoStep {
+            frame: SessionFrame::new(0),
+            beat: SessionBeat::default(),
+            tempo: Tempo::DEFAULT,
+        },
+        NonZeroU16::new(4).expect("meter"),
+        rate,
+    );
+    tempo
+        .push(SessionFrame::new(96_000), Tempo::new(60.0).expect("tempo"))
+        .expect("step");
+    let bars_2 = CrossfadeSettings {
+        duration: Bars(NonZeroU16::new(2).expect("bars")),
+        ..CrossfadeSettings::default()
+    };
+    assert_eq!(
+        queue
+            .auto_bound(bars_2, Some(&tempo))
+            .expect("tempo-projected bound"),
+        Some(Bound::AtOrBefore(SessionFrame::new(0)))
+    );
+    assert!(matches!(
+        queue.auto_bound(bars_2, None),
+        Err(PlayError::Untimed)
+    ));
+    queue.config.settings = QueueSettings::builder()
+        .gapless(true)
+        .crossfade(bars_2)
+        .build();
+    assert_eq!(
+        queue
+            .auto_bound(bars_2, Some(&tempo))
+            .expect("gapless bound"),
+        Some(Bound::AtOrBefore(SessionFrame::new(287_760)))
+    );
+    queue.config.settings = QueueSettings::builder()
+        .gapless(false)
+        .crossfade(bars_2)
+        .build();
+
+    let third = TrackId::allocate();
+    let source = fixture_uri(dir.path(), "entry.wav");
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        queue
+            .apply_command(
+                QueueCommand::Append {
+                    position: kithara_play::Position::ZERO,
+                    id: third,
+                    source: TrackSource::Uri(source),
+                },
+                None,
+                out,
+            )
+            .expect("append third");
+        queue.apply_command(
+            QueueCommand::Select {
+                id: second,
+                transition: Transition::None,
+            },
+            None,
+            out,
+        )
+    })
+    .expect("pre-existing transition");
+    let before = queue
+        .target
+        .map(|target| (target.to, target.transition, target.settings));
+    assert!(before.is_some());
+
+    let result = {
+        let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+        let mut out = Outbox::new(&mut scope, &mut rig.dispatcher);
+        assert!(out.pass().is_none());
+        queue.apply_command(
+            QueueCommand::Next {
+                transition: Transition::Crossfade,
+                at: When::Next,
+            },
+            None,
+            &mut out,
+        )
+    };
+    assert!(matches!(result, Err(QueueError::Play(PlayError::Untimed))));
+    assert_eq!(
+        queue
+            .target
+            .map(|target| (target.to, target.transition, target.settings)),
+        before
+    );
+    drop((queue, rig));
+    dir.finish().await;
 }

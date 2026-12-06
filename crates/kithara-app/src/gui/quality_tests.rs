@@ -368,7 +368,7 @@ async fn catalogue_quality_switch_preserves_the_sounding_track(
         Mixer::Free => (QueueConfigPatch::default(), None),
         Mixer::Crossfading => (
             serde_yaml_ng::from_str(
-                "mixer:\n  slots: 2\nsettings:\n  crossfade:\n    duration: 8.0\n",
+                "mixer:\n  slots: 2\nsettings:\n  crossfade:\n    duration: { unit: seconds, value: 8.0 }\n",
             )
             .expect("a two-slot crossfading queue"),
             Some(Playable::new(

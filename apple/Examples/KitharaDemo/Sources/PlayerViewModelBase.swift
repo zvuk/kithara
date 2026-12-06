@@ -81,7 +81,7 @@ class PlayerViewModelBase: ObservableObject {
         }
         let settings: CrossfadeSettings
         do {
-            settings = try CrossfadeSettings(duration: defaultCrossfadeSeconds)
+            settings = try CrossfadeSettings(duration: .seconds(defaultCrossfadeSeconds))
         } catch {
             preconditionFailure("static crossfade settings must be valid: \(error)")
         }
@@ -150,7 +150,9 @@ class PlayerViewModelBase: ObservableObject {
         volume = player.volume
         isMuted = player.isMuted
         eqGains = Array(repeating: 0, count: player.eqBandCount)
-        crossfadeDuration = player.crossfadeSettings.duration
+        if case .seconds(let seconds) = player.crossfadeSettings.duration {
+            crossfadeDuration = seconds
+        }
 
         bindEvents()
 
@@ -330,7 +332,7 @@ class PlayerViewModelBase: ObservableObject {
     func setCrossfadeDuration(_ seconds: Float) {
         let clamped = min(max(seconds, Self.crossfadeRange.lowerBound), Self.crossfadeRange.upperBound)
         crossfadeDuration = clamped
-        if let settings = try? CrossfadeSettings(duration: clamped) {
+        if let settings = try? CrossfadeSettings(duration: .seconds(clamped)) {
             try? player.setCrossfadeSettings(settings)
         }
     }

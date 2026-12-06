@@ -6,7 +6,9 @@ use kithara::{
     host::HostConfig,
     net::NetOptions,
     platform::{CancelToken, time::Duration},
-    play::{CrossfadeSettings, PlayWorker, PlayWorkerConfig, ResourcePrep},
+    play::{
+        CrossfadeLength::Seconds, CrossfadeSettings, PlayWorker, PlayWorkerConfig, ResourcePrep,
+    },
     queue::{Queue, QueueConfig, QueueSettings},
 };
 
@@ -70,7 +72,7 @@ impl DiskQueue {
             .build();
         let crossfade_settings =
             crossfade_seconds.map_or_else(Default::default, |duration| CrossfadeSettings {
-                duration,
+                duration: Seconds(duration),
                 ..CrossfadeSettings::default()
             });
         let downloader = Downloader::new({

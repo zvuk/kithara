@@ -11,7 +11,7 @@ use kithara_signal::{FrameCount, SegmentId, SessionFrame};
 use super::{
     DeckMixSettingsChange, DeckParameter, DeckProgram, SlotBinding, SlotGainProgram, SlotMark,
 };
-use crate::{CrossfadeSettings, PcmPacket, PcmReceiver};
+use crate::{CrossfadeEnvelope, PcmPacket, PcmReceiver};
 
 /// One scoped deck's commands, clock and verdicts.
 #[derive(Debug)]
@@ -54,6 +54,8 @@ impl Target for Slot {
 /// A whole-batch refusal, before any part changes the deck.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeckRefusal {
+    /// A musical envelope has no accepted beat law on its start frame.
+    CrossfadeClock,
     Occupied {
         slot: Slot,
     },
@@ -101,7 +103,7 @@ pub enum DeckRefusal {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fade {
     Declick,
-    Crossfade(CrossfadeSettings),
+    Crossfade(CrossfadeEnvelope),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -146,7 +148,7 @@ pub enum DeckPart {
     },
     Fade {
         slot: Slot,
-        settings: CrossfadeSettings,
+        envelope: CrossfadeEnvelope,
         dir: FadeDir,
     },
     /// Seats the receiver stopped, whether the slot is empty or occupied.
@@ -330,12 +332,12 @@ impl fmt::Debug for DeckPart {
                 .finish(),
             Self::Fade {
                 slot,
-                settings,
+                envelope,
                 dir,
             } => formatter
                 .debug_struct("Fade")
                 .field("slot", slot)
-                .field("settings", settings)
+                .field("envelope", envelope)
                 .field("dir", dir)
                 .finish(),
             Self::Chain { from, to } => formatter

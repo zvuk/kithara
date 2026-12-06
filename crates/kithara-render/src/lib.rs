@@ -8,6 +8,7 @@ pub mod bridge;
 mod consts;
 mod crossfade;
 mod dispatcher;
+mod envelope;
 mod lane;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
@@ -19,13 +20,14 @@ mod source;
 mod worker;
 pub use bridge::OfflineDeckError;
 pub use crossfade::{
-    CrossfadeCurve, CrossfadeSettings, CrossfadeSettingsPatch, CrossfadeSettingsPatchError,
-    InvalidCrossfade,
+    CrossfadeCurve, CrossfadeLength, CrossfadeSettings, CrossfadeSettingsPatch,
+    CrossfadeSettingsPatchError, InvalidCrossfade,
 };
 pub use dispatcher::{
     Dispatched, DispatcherCommand, DispatcherProtocol, LaneId, LaneStart, LaneTask, LoadRequest,
     Loaded, Open, OpenResult, dispatch,
 };
+pub use envelope::CrossfadeEnvelope;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use lane::{LaneApplied, LaneCommand, LaneFrame, LaneProtocol, LaneSetup, LaneTarget};

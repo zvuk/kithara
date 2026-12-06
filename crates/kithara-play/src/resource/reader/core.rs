@@ -1149,7 +1149,9 @@ mod tests {
                 When::Next,
                 DeckPart::Start {
                     slot: first_slot,
-                    fade: Fade::Crossfade(crate::CrossfadeSettings::default()),
+                    fade: Fade::Crossfade(kithara_render::mock::envelope(
+                        crate::CrossfadeSettings::default(),
+                    )),
                 },
             )
             .expect("start first");
@@ -1220,7 +1222,9 @@ mod tests {
                 When::Next,
                 DeckPart::Start {
                     slot: next_slot,
-                    fade: Fade::Crossfade(crate::CrossfadeSettings::default()),
+                    fade: Fade::Crossfade(kithara_render::mock::envelope(
+                        crate::CrossfadeSettings::default(),
+                    )),
                 },
             )
             .expect("start next");

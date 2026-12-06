@@ -2,6 +2,8 @@ use js_sys::{Object, Reflect};
 use kithara::events::TrackId;
 use wasm_bindgen::JsValue;
 
+use crate::types::FfiCrossfadeLength;
+
 pub(crate) mod consts {
     pub(crate) const KIND: &str = "kind";
 }
@@ -70,4 +72,33 @@ pub(crate) fn narrow_f32(value: f64) -> f32 {
 
 pub(crate) fn discriminant(code: f64) -> u32 {
     num_traits::cast(code).unwrap_or(0)
+}
+
+pub(crate) fn crossfade_length(value: &JsValue) -> Option<FfiCrossfadeLength> {
+    let unit = get_str(value, "unit")?;
+    let value = get_f64(value, "value")?;
+    match unit.as_str() {
+        "seconds" if value.is_finite() && (0.0..=f64::from(f32::MAX)).contains(&value) => {
+            Some(FfiCrossfadeLength::Seconds(num_traits::cast(value)?))
+        }
+        "bars" if value.fract() == 0.0 && (1.0..=f64::from(u16::MAX)).contains(&value) => {
+            Some(FfiCrossfadeLength::Bars(num_traits::cast(value)?))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn encode_crossfade_duration(
+    obj: &Object,
+    duration: FfiCrossfadeLength,
+) -> Result<(), JsValue> {
+    let (unit, value) = match duration {
+        FfiCrossfadeLength::Seconds(seconds) => ("seconds", f64::from(seconds)),
+        FfiCrossfadeLength::Bars(bars) => ("bars", f64::from(bars)),
+    };
+    let dur = Object::new();
+    Reflect::set(&dur, &"unit".into(), &unit.into())?;
+    Reflect::set(&dur, &"value".into(), &value.into())?;
+    Reflect::set(obj, &"duration".into(), &dur.into())?;
+    Ok(())
 }

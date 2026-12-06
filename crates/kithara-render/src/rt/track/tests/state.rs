@@ -6,6 +6,7 @@ use kithara_test_utils::kithara;
 
 use super::stop_seq;
 use crate::{
+    CrossfadeLength::Seconds,
     CrossfadeSettings,
     bridge::{Fade, SlotMark, SlotState},
     rt::track::core::*,
@@ -27,17 +28,17 @@ fn track_state_is_playing() {
     assert_ne!(track.state(), SlotState::Playing);
     assert!(!ring.playing(), "preloading is not audible");
 
-    track.start(Fade::Crossfade(CrossfadeSettings {
-        duration: 0.0,
+    track.start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+        duration: Seconds(0.0),
         ..Default::default()
-    }));
+    })));
     assert_eq!(track.state(), SlotState::Playing);
     assert!(ring.playing());
 
-    let fade = Fade::Crossfade(CrossfadeSettings {
-        duration: 1.0,
+    let fade = Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+        duration: Seconds(1.0),
         ..Default::default()
-    });
+    }));
     track.start(fade);
     assert_eq!(track.state(), SlotState::Playing);
     assert!(ring.playing(), "fading in is audible");
@@ -47,10 +48,10 @@ fn track_state_is_playing() {
 
     track.stop(
         stop_seq(),
-        Fade::Crossfade(CrossfadeSettings {
-            duration: 0.0,
+        Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+            duration: Seconds(0.0),
             ..Default::default()
-        }),
+        })),
         SessionFrame::new(0),
     );
     assert_ne!(track.state(), SlotState::Playing);

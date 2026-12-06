@@ -16,6 +16,7 @@ use kithara_test_utils::kithara;
 
 use super::*;
 use crate::{
+    CrossfadeLength::Seconds,
     CrossfadeSettings, ItemEvent, PlaybackOrder, QueueConfig, QueueSettings, TrackSource,
     Transition,
     queue::{slots::Active, types::TargetBound},
@@ -298,7 +299,7 @@ fn entry_preparation_preserves_the_queue_target_before_any_transition_part(#[cas
             512,
         )))),
         settings: CrossfadeSettings {
-            duration: 0.0,
+            duration: Seconds(0.0),
             ..CrossfadeSettings::default()
         },
         transition: Transition::None,
@@ -1063,7 +1064,7 @@ fn should_arm_crossfade_cases(
     queue.clock = Some((now, FrameCount::new(0)));
     queue.config.action_at_item_end = ActionAtItemEnd::Advance;
     let settings = CrossfadeSettings {
-        duration: crossfade,
+        duration: Seconds(crossfade),
         ..CrossfadeSettings::default()
     };
     queue.config.settings = QueueSettings::builder().crossfade(settings).build();
@@ -1104,7 +1105,7 @@ fn should_arm_crossfade_cases(
             to: incoming,
             bound: Some(
                 queue
-                    .auto_bound(settings)
+                    .auto_bound(settings, None)
                     .expect("auto bound")
                     .map(TargetBound::Flexible)
                     .expect("known duration"),

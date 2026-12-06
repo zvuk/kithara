@@ -24,6 +24,27 @@
                     ),
                 ],
             ),
+            Row(
+                id: "fade-length",
+                size: (w: Fill, h: Fixed(48.0)),
+                pad_x: 8.0,
+                gap: 8.0,
+                children: [
+                    Text(id: "fade-label", style: MicroLabel, label: "FADE"),
+                    Column(
+                        id: "fade-value",
+                        size: (w: Fixed(64.0), h: Fill),
+                        write: Parameter(id: "mix.crossfade_duration_value"),
+                        entry: Telemetry(id: "mix.crossfade_duration_text"),
+                        children: [Text(id: "value", style: Telemetry, read: Telemetry(id: "mix.crossfade_duration_text"))],
+                    ),
+                    Pressable(
+                        id: "fade-unit",
+                        press: Command(id: "mix.crossfade_duration_unit"),
+                        child: Text(id: "unit", size: (w: Fixed(80.0), h: Fill), style: MicroLabel, read: Telemetry(id: "mix.crossfade_duration_unit")),
+                    ),
+                ],
+            ),
             Crossfader(
                 id: "xfade",
                 size: (w: Fill, h: Fixed(64.0)),

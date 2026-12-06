@@ -144,7 +144,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
         store.insert(TestSessionInbox(inbox)).is_ok(),
         "session inbox slot"
     );
-    install_render_context(&mut store).expect("host render context slot");
+    install_render_context(&mut store, 65).expect("host render context slot");
     let (logger, _logs) = realtime_logger(RealtimeLoggerConfig::default());
     let mut extra = ProcExtra {
         logger,
@@ -182,6 +182,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
             None,
         )
         .expect("output block"),
+        &[],
     )
     .expect("publish host context");
 
@@ -221,7 +222,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
         scope,
         DeckPart::Start {
             slot: held,
-            fade: Fade::Crossfade(settings),
+            fade: Fade::Crossfade(kithara_render::mock::envelope(settings)),
         },
     );
     ring.publish().expect("publish loaded deck");
@@ -235,7 +236,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
         scope,
         DeckPart::Start {
             slot: Slot::new(1),
-            fade: Fade::Crossfade(settings),
+            fade: Fade::Crossfade(kithara_render::mock::envelope(settings)),
         },
     );
     for index in 0..ABSENT_FADES {
@@ -244,7 +245,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
             scope,
             DeckPart::Fade {
                 slot: Slot::new(u16::try_from(index + 2).expect("fixture slot fits u16")),
-                settings,
+                envelope: kithara_render::mock::envelope(settings),
                 dir: FadeDir::Out,
             },
         );
@@ -288,6 +289,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
             None,
         )
         .expect("next output block"),
+        &[],
     )
     .expect("publish next host context");
     tracing::dispatcher::with_default(&dispatch, || {
@@ -353,6 +355,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
                 None,
             )
             .expect("transfer block"),
+            &[],
         )
         .expect("publish transfer context");
         tracing::dispatcher::with_default(&dispatch, || {
