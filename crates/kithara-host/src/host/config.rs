@@ -16,7 +16,7 @@ use crate::{HostSettings, consts};
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum RealtimeOutput {
-    /// Platform audio output device.
+    /// Platform audio output device. Native output requires the `backend-cpal` feature.
     #[default]
     Device,
     /// Device-free realtime pacer that pulls audio blocks on a steady clock and discards samples.

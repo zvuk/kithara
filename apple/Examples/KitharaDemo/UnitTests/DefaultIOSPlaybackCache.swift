@@ -92,6 +92,7 @@ extension IntegrationRegressionsIOS {
         baselinePaths: Set<String>
     ) async throws -> [URL] {
         let player = KitharaPlayer()
+        player.isMuted = true
         let item = KitharaPlayerItem(url: fixtureURL.absoluteString)
         defer {
             player.stop()

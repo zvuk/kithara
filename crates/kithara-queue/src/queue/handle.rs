@@ -87,6 +87,19 @@ where
         Ok(id)
     }
 
+    /// Replaces the indexed occurrence in one owner pass.
+    /// # Errors
+    /// Returns an invalid index, duplicate identity, release refusal or closed mailbox.
+    pub fn replace_at_with_id<T: Into<TrackSource<S>>>(
+        &self,
+        index: usize,
+        id: TrackId,
+        source: T,
+    ) -> Result<(), QueueError> {
+        let source = source.into();
+        self.call(QueueCommand::ReplaceAt { index, id, source })
+    }
+
     pub fn play(&self) {
         let _ = self.call(QueueCommand::Play { at: When::Next });
     }

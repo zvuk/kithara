@@ -52,6 +52,7 @@ class KitharaPlayerItem internal constructor(
         FfiAudioPlayerItem(
             FfiItemConfig(
                 abrMode = abrMode,
+                beatGrid = null,
                 audioId = audioId,
                 headers = additionalHeaders,
                 uuidI64 = uuid,

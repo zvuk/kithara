@@ -10,8 +10,11 @@ use kithara::{
 };
 
 use crate::{
-    pools::{FfiPools, FfiQueue, Pools},
-    web::analysis::{AnalysisRequest, AnalysisRuns},
+    pools::{FfiPools, Pools},
+    web::{
+        analysis::{AnalysisRequest, AnalysisRuns},
+        bridge::WebQueue,
+    },
 };
 
 pub(super) fn queue_settings() -> QueueSettings {
@@ -26,7 +29,7 @@ pub(super) fn queue_settings() -> QueueSettings {
 /// Registers the unique Queue and hosts source analysis off the browser main thread.
 /// Playback commands go directly to the Queue's own postbox.
 pub(super) fn worker_main(
-    queue: FfiQueue,
+    queue: WebQueue,
     host_sender: wasm::HostSender<FfiPools>,
     pools: Pools,
     analysis_rx: mpsc::Receiver<AnalysisRequest>,

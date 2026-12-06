@@ -123,6 +123,8 @@ pub struct TrackSnapshot {
     pub status: TrackStatus,
     /// The speed at the last consumed frame.
     pub speed: f32,
+    /// Renderer controls confirmed by the lane's receipts.
+    pub controls: kithara_warp::WarpControls,
     /// Last known media position; an unconsumed segment retains its exact entry mark.
     pub position: Position,
     /// End of the track on the same media clock as its grid and cues.
@@ -149,6 +151,7 @@ impl std::fmt::Debug for TrackSnapshot {
             .field("slot", &self.slot)
             .field("status", &self.status)
             .field("speed", &self.speed)
+            .field("controls", &self.controls)
             .field("position", &self.position)
             .field("duration", &self.duration)
             .field("cached", &self.cached)

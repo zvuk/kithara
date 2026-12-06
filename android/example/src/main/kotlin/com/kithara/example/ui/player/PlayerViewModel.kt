@@ -171,7 +171,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
 
     private fun selectTrack(trackId: String) {
         // Tap on a track in the list -> immediate cut.
-        switchTo(trackId, Transition.None)
+        switchTo(trackId, Transition.Cut)
     }
 
     private fun setRate(rate: Float) {
@@ -306,7 +306,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
         _uiState.update { it.copy(playlist = it.playlist + entry) }
 
         if (autoPlay && wasEmpty) {
-            switchTo(entry.id, Transition.None)
+            switchTo(entry.id, Transition.Cut)
         }
     }
 

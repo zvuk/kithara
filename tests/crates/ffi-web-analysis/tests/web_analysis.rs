@@ -335,6 +335,7 @@ fn clicks_item() -> Arc<AudioPlayerItem> {
     AudioPlayerItem::new(FfiItemConfig {
         url: clicks_url(),
         abr_mode: None,
+        beat_grid: None,
         audio_id: None,
         headers: None,
         uuid_i64: None,

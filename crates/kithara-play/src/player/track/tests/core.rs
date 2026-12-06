@@ -2327,6 +2327,45 @@ fn a_pitch_change_that_moves_nothing_never_reaches_the_lane() {
 }
 
 #[kithara::test]
+fn the_public_pitch_observation_waits_for_the_lanes_applied_receipt() {
+    let mut rig = rig();
+    let (mut track, mut inbox) = prepared_track();
+    let before = track.snapshot().controls;
+    assert!(!before.pitch().keylock());
+    let sent = rig
+        .with_outbox(|out| {
+            track.apply(
+                TrackCommand::Configure(
+                    TrackSettingsChange::Controls(WarpControlsChange::Pitch(Pitch::HELD)),
+                    When::Next,
+                ),
+                out,
+            )
+        })
+        .expect("deck scope")
+        .expect("valid pitch holding");
+    assert!(sent.is_some());
+    assert_eq!(
+        track.snapshot().controls,
+        before,
+        "a request is not an applied renderer setting"
+    );
+    inbox.drain();
+    let segment = track.segment.id;
+    inbox
+        .next_due(LaneFrame { segment, frame: 0 }, 1)
+        .expect("pitch command")
+        .apply(kithara_render::LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+    rig.with_outbox(|out| track.tick(frame(0), out))
+        .expect("receipt intake");
+    assert!(track.snapshot().controls.pitch().keylock());
+}
+
+#[kithara::test]
 async fn play_sounds_from_its_frame_and_pause_reports_where_it_stopped() {
     let mut rig = rig();
     let (mut track, _lane) = loaded(&mut rig, A, "track").await;

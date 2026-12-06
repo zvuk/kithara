@@ -16,10 +16,12 @@ mod native {
     use super::{Duration, NonZeroU32};
 
     /// Firewheel's existing processing limit when the device chooses its callback size.
+    #[cfg(feature = "backend-cpal")]
     pub(crate) const SESSION_OUTPUT_MAX_BLOCK_FRAMES: NonZeroU32 =
         NonZeroU32::new(1024).expect("nonzero graph block limit");
 
     /// Fixed conversion scratch holds at least one frame for every nonzero CPAL u16 channel count.
+    #[cfg(feature = "backend-cpal")]
     pub(crate) const SESSION_OUTPUT_CONVERSION_SAMPLES: usize = 65_536;
 
     /// Default block size for device-free paced realtime output.

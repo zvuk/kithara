@@ -2,6 +2,12 @@ use kithara_stream::ReaderInput;
 
 pub(crate) const ZERO_FRAME_BUDGET: u32 = 32;
 
+#[cfg(symphonia_demuxer)]
+pub(crate) const NATIVE_PARSER_MAX_PREPARED_PACKETS: usize = 4;
+
+#[cfg(symphonia_demuxer)]
+pub(crate) const NATIVE_PARSER_ENCODED_BYTE_TARGET: usize = 64 * 1024;
+
 #[cfg(test)]
 pub(crate) const CHANNELS: u16 = 2;
 

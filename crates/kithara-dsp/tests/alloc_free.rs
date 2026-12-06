@@ -452,6 +452,39 @@ fn delay_reads_writes_and_reset_never_allocate() {
 }
 
 #[kithara::test(native)]
+fn modulated_delay_and_sine_never_allocate() {
+    let mut line = kithara_dsp::delay::DelayLine::new(TWO, PLANE, &pools()).expect("line fits");
+    let input = vec![vec![0.25_f32; FRAMES]; TWO.get()];
+    line.write(&input, 0..FRAMES)
+        .expect("planes cover the block");
+    let delays: Vec<f64> = (0..128)
+        .map(|i| 128.5 + f64::from(u16::try_from(i).expect("small index")))
+        .collect();
+    let phases: [f64; 128] =
+        std::array::from_fn(|i| f64::from(u16::try_from(i).expect("small index")) * 0.125);
+    let mut sines = [0.0_f64; 128];
+    let mut output = [0.0_f32; 128];
+    assert_no_alloc(|| {
+        for size in [0, 1, 17, 128] {
+            assert_eq!(
+                kithara_dsp::sine_f64(&phases[..size], &mut sines[..size]),
+                size
+            );
+        }
+        for len in [0, 1, 15, 16, 17, 128] {
+            line.read_modulated(0, &delays[..len], &mut output[..len])
+                .expect("delays match");
+            line.read_modulated(1, &delays[..len], &mut output[..len])
+                .expect("delays match");
+        }
+        assert_eq!(
+            line.read_modulated(0, &[f64::NAN], &mut output[..1]),
+            Err(kithara_dsp::delay::DelayError::OutOfRange)
+        );
+    });
+}
+
+#[kithara::test(native)]
 fn diffuser_process_and_reset_never_allocate() {
     let line = kithara_dsp::delay::DelayLine::new(TWO, PLANE, &pools()).expect("line fits");
     let mut section = kithara_dsp::delay::DelayDiffuser::<2>::new(line, 0.5).unwrap();

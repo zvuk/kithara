@@ -3,7 +3,7 @@ use std::env;
 use axum::{Router, middleware, routing::get};
 use kithara::{
     download::{Downloader, DownloaderConfig},
-    net::{HttpClient, NetOptions},
+    net::{HttpClient, HttpTransport, NetOptions},
     platform::{CancelToken, sync::Arc},
 };
 use kithara_test_fixtures::{Mp3Shape, SignalAsset, assets::by_name};
@@ -43,10 +43,15 @@ impl TestServerHelper {
     /// Serve this fixture's routes in memory through the normal HTTP client policies.
     #[must_use]
     pub fn modeled_client(&self, options: NetOptions, cancel: CancelToken) -> HttpClient {
-        HttpClient::new_with_transport(
-            options,
-            super::modeled::Transport::new(router(Arc::clone(&self.state)), self.base_url.origin()),
-            cancel,
+        HttpClient::new_with_transport(options, self.modeled_transport(Router::new()), cancel)
+    }
+
+    /// Serve fixture media and additional application routes on the modeled transport.
+    #[must_use]
+    pub fn modeled_transport(&self, routes: Router) -> impl HttpTransport + use<> {
+        super::modeled::Transport::new(
+            router(Arc::clone(&self.state)).merge(routes),
+            self.base_url.origin(),
         )
     }
 

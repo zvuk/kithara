@@ -66,6 +66,22 @@ pub(crate) fn this_workspace() -> Metadata {
 }
 
 #[test]
+fn integration_regressions_keep_flash_with_native_io_backstop() {
+    let project = ProjectConfig::load(&root()).unwrap();
+    let lane = resolve(
+        &project.test,
+        &requested(&project.test, "integration-regressions", None).unwrap(),
+    )
+    .unwrap();
+    assert!(lane.features.iter().any(|feature| feature == "flash"));
+    assert_eq!(
+        lane.env.get("NEXTEST_PROFILE").map(String::as_str),
+        Some("fast")
+    );
+    assert_eq!(lane.cargo.tests, ["suite_integration_regressions"]);
+}
+
+#[test]
 fn fixture_lane_uses_real_clock_backstop_without_disabling_flash() {
     let project = ProjectConfig::load(&root()).unwrap();
     for flash in [None, Some(true), Some(false)] {
@@ -771,7 +787,6 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
     assert!(!apple.cargo.workspace);
     assert!(apple.cargo.lib);
     for excluded in [
-        "kithara-app",
         "kithara-app-document",
         "kithara-app-library",
         "kithara-effects-tests",
@@ -790,6 +805,7 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         );
     }
     for required in [
+        "kithara-app",
         "kithara-apple",
         "kithara-decode",
         "kithara-dsp",
@@ -816,6 +832,32 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
             apple.cargo.tests
         );
     }
+
+    let ios_request = TestRequest::parse(
+        &[
+            "--lane=apple",
+            "--platform=ios",
+            "--net-backend=apple",
+            "--profile",
+            "ios",
+        ]
+        .map(str::to_owned),
+    )
+    .expect("parse ios request");
+    let ios = requested_lane_for_workspace(
+        &project.test,
+        &root,
+        "apple",
+        &ios_request,
+        test_targets_for_platform,
+    )
+    .expect("narrow ios lane");
+    assert!(!ios.cargo.workspace);
+    assert!(
+        !ios.cargo.packages.iter().any(|pkg| pkg == "kithara-app"),
+        "apple --platform=ios must drop kithara-app: {:?}",
+        ios.cargo.packages
+    );
 
     let net_request = TestRequest::parse(
         &[

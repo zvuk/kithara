@@ -6,6 +6,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
     GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
+    chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
     reverb::{Decay, Reverb, ReverbConfig, Width},
 };
@@ -66,6 +67,63 @@ fn reverb_process_reset_and_tail_retirement_never_allocate() {
         reverb.reset();
         for frames in [0, 1, 17, 513, 4096] {
             reverb
+                .process(
+                    [&silence[..frames], &silence[..frames]],
+                    [&mut left[..frames], &mut right[..frames]],
+                )
+                .unwrap();
+        }
+    });
+    assert!(
+        left.iter()
+            .chain(&right)
+            .all(|sample| sample.to_bits() == 0)
+    );
+}
+
+#[kithara::test(native)]
+fn chorus_process_set_retune_reset_and_tail_retirement_never_allocate() {
+    let mut chorus = Chorus::new(
+        NonZeroU32::new(44_100).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        ChorusConfig::default(),
+        &pools(),
+    )
+    .unwrap();
+    let active_in = [0.25_f32; 513];
+    let silence = [0.0_f32; 4096];
+    let mut left = [0.0_f32; 4096];
+    let mut right = left;
+    assert_no_alloc(|| {
+        for rate in [48_000, 96_000, 1, 44_100] {
+            chorus.retune(NonZeroU32::new(rate).unwrap()).unwrap();
+        }
+        for (index, value) in [
+            (0, f64::from(BaseDelay::MAX)),
+            (1, f64::from(Rate::MAX)),
+            (2, f64::from(Depth::MAX)),
+            (3, f64::from(StereoPhase::MAX)),
+            (0, f64::from(BaseDelay::MIN)),
+            (2, f64::from(Depth::MIN)),
+        ] {
+            chorus
+                .set(kithara_effects::FxParamChange { index, value })
+                .unwrap();
+        }
+        chorus
+            .process(
+                [&active_in, &active_in],
+                [&mut left[..513], &mut right[..513]],
+            )
+            .unwrap();
+        chorus.retune(NonZeroU32::new(48_000).unwrap()).unwrap();
+        chorus
+            .process([&silence, &silence], [&mut left, &mut right])
+            .unwrap();
+        assert!(chorus.tail_exhausted());
+        chorus.reset();
+        for frames in [0, 1, 17, 513, 4096] {
+            chorus
                 .process(
                     [&silence[..frames], &silence[..frames]],
                     [&mut left[..frames], &mut right[..frames]],

@@ -4910,6 +4910,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "axum",
  "bon",
  "bytes",
  "clap",
@@ -4948,6 +4949,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-log",
+ "tracing-oslog",
  "tracing-subscriber",
  "tracing-wasm",
  "url",
@@ -5890,6 +5892,7 @@ dependencies = [
  "kithara-file",
  "kithara-hls",
  "kithara-platform",
+ "kithara-signal",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "num-traits",
@@ -6519,6 +6522,7 @@ dependencies = [
  "kithara-analysis",
  "kithara-assets",
  "kithara-audio",
+ "kithara-beat",
  "kithara-bufpool",
  "kithara-command",
  "kithara-config",
@@ -6546,6 +6550,7 @@ dependencies = [
  "kithara-workspace-hack",
  "num-traits",
  "serde",
+ "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tracing",
@@ -6646,6 +6651,7 @@ dependencies = [
  "kithara-analysis",
  "kithara-assets",
  "kithara-audio",
+ "kithara-beat",
  "kithara-bufpool",
  "kithara-command",
  "kithara-config",
@@ -6715,13 +6721,17 @@ version = "0.0.1-alpha5"
 dependencies = [
  "aes 0.9.3",
  "bytes",
+ "keyring-core",
  "kithara",
  "kithara-app",
+ "kithara-app-library",
+ "kithara-app-zvuk",
  "kithara-integration-tests",
  "kithara-test-dylib",
  "kithara-test-utils",
  "reqwest",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -7370,7 +7380,6 @@ version = "0.0.1-alpha5"
 dependencies = [
  "aho-corasick",
  "arrayvec",
- "audioadapter-buffers",
  "bevy_platform",
  "bit-set",
  "bit-vec",
@@ -7390,9 +7399,6 @@ dependencies = [
  "digest 0.10.7",
  "dispatch2",
  "either",
- "firewheel",
- "firewheel-core",
- "firewheel-graph",
  "foldhash 0.2.0",
  "form_urlencoded",
  "futures",
@@ -7445,7 +7451,6 @@ dependencies = [
  "simdutf8",
  "slab",
  "smallvec",
- "symphonia-metadata",
  "syn 2.0.119",
  "syn 3.0.6",
  "sync_wrapper",
@@ -12260,6 +12265,18 @@ dependencies = [
  "log",
  "once_cell",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-oslog"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d76902d2a8d5f9f55a81155c08971734071968c90f2d9bfe645fe700579b2950"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "tracing-core",
+ "tracing-subscriber",
 ]
 
 [[package]]
