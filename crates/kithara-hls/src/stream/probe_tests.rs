@@ -63,8 +63,7 @@ async fn spawn_hls_fixture(
     key_gate: Option<(Arc<Notify>, Arc<Notify>)>,
 ) -> (TestHttpServer, Arc<HlsFixtureCounters>) {
     let counters = Arc::new(HlsFixtureCounters::new());
-    let master_body =
-        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n";
+    let master_body = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n";
     let media_body = if encrypted {
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\"\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
     } else {
