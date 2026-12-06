@@ -9,7 +9,6 @@ rust-version = "1.88"
 description = "Structural duplication and parallel-chain analyzer for Rust workspaces"
 
 [dependencies]
-kithara-config = { workspace = true }
 kithara-devtools-context = { workspace = true }
 kithara-devtools-ratchet = { workspace = true }
 

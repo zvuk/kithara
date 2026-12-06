@@ -29,11 +29,9 @@ pub fn load_optional_config<T: Default + DeserializeOwned>(path: &Path, label: &
 /// project-agnostic xtask. Loaded from `.config/xtask.toml`; every field
 /// defaults to empty so a fresh project starts with no baked-in names and
 /// fills in only what it uses.
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(nested))]
 pub struct ProjectConfig {
-    #[config(value)]
     pub affected: Table,
     pub architecture: ArchitectureConfig,
     #[serde(rename = "ast-grep")]
@@ -49,7 +47,6 @@ pub struct ProjectConfig {
     pub quality: QualityConfig,
     pub stress: StressConfig,
     #[serde(default)]
-    #[config(value)]
     pub ext: Table,
     pub test: TestCommandConfig,
     pub tools: crate::common::tools::ToolsConfig,
@@ -58,39 +55,35 @@ pub struct ProjectConfig {
 }
 
 /// Source scope for the workspace's own ast-grep configuration.
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct AstGrepConfig {
     /// Retain an AST domain that also covers non-Rust project files.
     pub default_roots: Vec<PathBuf>,
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(nested))]
 pub struct ArchitectureConfig {
     pub filters: ArchitectureFilterConfig,
     pub render: ArchitectureRenderBudgets,
     pub runtime: ArchitectureRuntimeConfig,
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct ArchitectureFilterConfig {
     pub exclude_crates: Vec<String>,
     pub exclude_modules: Vec<String>,
 }
 
 /// How much of a diagram's finding set the architecture report renders.
-#[derive(Debug, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct ArchitectureRenderBudgets {
     pub findings: usize,
     pub relations: usize,
@@ -105,10 +98,9 @@ impl Default for ArchitectureRenderBudgets {
     }
 }
 
-#[derive(Debug, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct ArchitectureRuntimeConfig {
     pub scenarios: Vec<RuntimeScenarioConfig>,
     /// Wall-clock budget for the rust-analyzer session the semantic overlay
@@ -235,19 +227,16 @@ impl RuntimeScenarioConfig {
 }
 
 /// Extended advisory clippy lints for the opt-in `just lint audit-clippy` sweep.
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none))]
 pub struct AuditClippyConfig {
-    #[config(value)]
     pub lints: Vec<String>,
 }
 
 /// Product features included by the project's native Clippy gate.
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct ClippyConfig {
     /// Apple-only product surfaces need an explicit gate on their build host.
     pub macos_features: Vec<String>,
@@ -255,10 +244,9 @@ pub struct ClippyConfig {
 
 /// How much of each measurement the consolidated CI report inlines before it
 /// sends the reader to the artifact it was rendered from.
-#[derive(Debug, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct CiReportConfig {
     /// Rows of the CRAP table carried into the report. The whole table runs to
     /// five figures of lines and a step summary is capped at a megabyte.
@@ -286,9 +274,8 @@ impl Default for CiReportConfig {
 }
 
 /// Workspace-wide Rust source selection.
-#[derive(Debug, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct WorkspaceScan {
     /// Empty selects Cargo target roots; explicit lint scopes override these roots.
     pub default_roots: Vec<PathBuf>,
@@ -314,9 +301,8 @@ fn default_top_level_dirs() -> Vec<String> {
     ["tests", "xtask", "benches"].map(String::from).to_vec()
 }
 
-#[derive(Debug, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct OrphansConfig {
     /// Packages excluded from the default `cargo modules orphans` sweep
     /// (generated/helper/macro crates and per-target-gated crates that the
@@ -342,23 +328,20 @@ const fn default_orphans_max_parallelism() -> usize {
     4
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(nested))]
 pub struct QualityConfig {
     /// Repository-specific heavyweight stages used by `quality assess --depth deep`.
     pub assessment: QualityAssessmentConfig,
     pub render: QualityRenderBudgets,
     /// Trait directory whose every `pub trait` must carry workspace mock coverage.
-    #[config(value)]
     pub unimock_traits_dir: String,
 }
 
 /// How much of a quality assessment the artifact and the summary render.
-#[derive(Debug, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Deserialize, Clone)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct QualityRenderBudgets {
     pub architecture_hotspots: usize,
     pub findings: usize,
@@ -375,17 +358,15 @@ impl Default for QualityRenderBudgets {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct QualityAssessmentConfig {
     pub deep_stages: Vec<QualityAssessmentStageConfig>,
     pub not_applicable_tools: Vec<QualityAssessmentToolPolicyConfig>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct QualityAssessmentStageConfig {
     pub name: String,
     pub command: Vec<String>,
@@ -396,17 +377,15 @@ pub struct QualityAssessmentStageConfig {
     pub hard_invariant: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct QualityAssessmentToolPolicyConfig {
     pub reason: String,
     pub tool: String,
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct LintExcludeConfig {
     /// Inline-module names / `::`-paths whose violations are dropped from every
     /// lint namespace, regardless of file.
@@ -441,18 +420,15 @@ impl LintExcludeConfig {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none))]
 pub struct ProjectIdentity {
     /// Used in human-facing labels: health report title, temp-log prefix.
-    #[config(value)]
     pub name: String,
 }
 
-#[derive(Debug, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct HealthConfig {
     /// Package whose dependency closure the unsafe-code census is rooted at.
     pub geiger_package: String,
@@ -515,9 +491,8 @@ const fn default_health_stdout_tail_lines() -> usize {
 /// The crate it applies to is not named here. It is found by the feature that
 /// names the group, so the rule follows the workspace rather than being
 /// repeated beside it.
-#[derive(Clone, Debug, Default, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct FeatureInvariant {
     /// Feature whose presence marks a crate as carrying this rule.
     pub when_feature: String,
@@ -558,10 +533,9 @@ impl FeatureInvariant {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, kithara_config::Config)]
+#[derive(Clone, Debug, Deserialize)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct PerfConfig {
     pub frame_prefix: Option<String>,
     #[serde(default = "default_perf_nextest_profile")]
@@ -581,10 +555,9 @@ impl Default for PerfConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct PerfLane {
     pub backend: String,
     pub flash: bool,
@@ -594,9 +567,8 @@ fn default_perf_nextest_profile() -> String {
     "perf".to_owned()
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct TestCommandConfig {
     pub lanes: BTreeMap<String, TestLaneConfig>,
     pub net_backends: BTreeMap<String, TestNetBackendConfig>,
@@ -609,11 +581,8 @@ pub struct TestCommandConfig {
     /// retry count and the report location where they are declared rather than
     /// keeping a second copy of them here.
     pub nextest_config: String,
-    #[config(nested)]
     pub flash: TestFlashConfig,
-    #[config(nested)]
     pub no_block: TestNoBlockConfig,
-    #[config(nested)]
     pub load: TestLoadConfig,
     pub features: Vec<String>,
     /// Tests whose retried pass a lane tolerates, each naming the issue that
@@ -627,25 +596,21 @@ pub struct TestCommandConfig {
     /// Selection receipts that require an executed case from a given namespace.
     pub required_case_prefixes: BTreeMap<String, String>,
     /// The tests a draft runs whatever it names.
-    #[config(nested)]
     pub required: TestRequiredConfig,
 }
 
 /// The test packages most likely to fail, chosen from CI failure history and
 /// reviewed by hand. A draft runs them beside the tests its pull request names.
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none))]
 pub struct TestRequiredConfig {
-    #[config(value)]
     pub packages: Vec<String>,
 }
 
 /// One test allowed to reach a pass through a retry, and the issue it waits on.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct KnownFlake {
     /// The issue that owns the defect, so the entry names who removes it.
     pub issue: String,
@@ -681,27 +646,22 @@ impl ToggleSchema for TestLoad {
 pub type TestLoadConfig = ToggleConfig<TestLoad>;
 
 /// The tests that require one platform.
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none))]
 pub struct TestPlatformConfig {
     /// The filterset selecting the tests declared for the platform; a
     /// restricted run intersects it with the lane's selection.
-    #[config(value)]
     pub filter: String,
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none))]
 pub struct TestNetBackendConfig {
-    #[config(value)]
     pub features: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize, Clone, kithara_config::Config)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct TestLaneConfig {
     /// Environment the lane runs with, so what the lane exercises is named by
     /// the lane rather than by whatever the caller happened to export.
@@ -793,19 +753,14 @@ pub struct TestCargoRunner {
     pub no_capture: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct StressConfig {
     pub modes: BTreeMap<String, StressModeConfig>,
-    #[config(nested)]
     pub artifacts: StressArtifactConfig,
-    #[config(nested)]
     pub environment: StressEnvironmentConfig,
-    #[config(nested)]
     pub evidence: StressEvidenceConfig,
-    #[config(nested)]
     pub render: StressRenderBudgets,
     /// The directory a lane builds into, relative to the checkout it builds.
     ///
@@ -842,10 +797,9 @@ pub struct StressConfig {
     pub max_test_threads: usize,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct StressArtifactConfig {
     pub envelope_dir: Option<String>,
     pub line_log: Option<String>,
@@ -868,20 +822,17 @@ pub struct StressArtifactConfig {
     pub subject_junit: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none))]
 pub struct StressEnvironmentConfig {
-    #[config(value)]
     pub remove: Vec<String>,
 }
 
 /// One campaign a run can repeat.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct StressTierConfig {
     /// The test lanes every lane mode repeats, in order. The repository owns
     /// the campaign's domain and any distinct feature or backend selections.
@@ -891,10 +842,9 @@ pub struct StressTierConfig {
     pub covers_every_lane: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct StressModeConfig {
     pub raw_path_env: BTreeMap<String, String>,
     pub set_env: BTreeMap<String, String>,
@@ -939,10 +889,9 @@ pub struct StressModeConfig {
     pub owns_repeats: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, kithara_config::Config)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct StressEvidenceConfig {
     pub envelope_marker: Option<String>,
     pub envelope_schema: Option<String>,
@@ -966,10 +915,9 @@ pub struct StressEvidenceConfig {
 /// the frames `backtrace_signature` folds into a failure's key, so lowering it
 /// makes two failures that diverge deep in the stack cluster as one. It shapes
 /// what the evidence says, not how wide a column is.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, kithara_config::Config)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[non_exhaustive]
 #[serde(default, deny_unknown_fields)]
-#[config(builder(none), fields(value))]
 pub struct StressRenderBudgets {
     pub cell_chars: usize,
     pub divergence_rows: usize,
