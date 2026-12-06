@@ -48,6 +48,7 @@ extension IntegrationRegressionsIOS {
         let player = KitharaPlayer(
             config: .init(store: AssetStore(root: cacheURL.path))
         )
+        player.isMuted = true
         let item = KitharaPlayerItem(
             url: try await TestServerFixture.signal(
                 "signal_mp3_track_sine440_187s.mp3",

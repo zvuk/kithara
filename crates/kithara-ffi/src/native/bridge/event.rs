@@ -5,10 +5,12 @@ use kithara::{
         sync::{Arc, Mutex},
         thread::{JoinHandle, sleep, spawn},
         time::Duration,
+        tokio::{self, sync::watch},
     },
-    play::{PlayerEvent, TimeControlStatus},
+    play::PlayerEvent,
     queue::{ItemEvent, QueueEvent},
 };
+use kithara_config::Configure;
 
 use super::pump::spawn_event_pump;
 use crate::{
@@ -16,7 +18,7 @@ use crate::{
     observer::PlayerObserver,
     pools::FfiQueueControl,
     registry::ItemRegistry,
-    types::{FfiItemEvent, FfiPlayerEvent, FfiTimeRange, FfiTrackStatus},
+    types::{FfiItemEvent, FfiPlayerEvent, FfiSyncSnapshot, FfiTimeRange, FfiTrackStatus},
 };
 
 /// Where queue and player signals go: the player observer, the item
@@ -160,24 +162,13 @@ impl Router {
         }
     }
 
-    /// Forward player-level signals (`ItemDidPlayToEnd`, `ItemDidFail`,
-    /// `TimeControlStatusChanged → WaitingToPlay`) to the corresponding
-    /// item-level observer, mapping them onto
-    /// [`FfiItemEvent::DidReachEnd`] / [`FfiItemEvent::DidFail`] /
-    /// [`FfiItemEvent::DidStall`].
+    /// Forward item-addressed completion and failure to the item's observer.
     fn route_player_event_to_item(&self, event: &PlayerEvent) {
         let target = match event {
             PlayerEvent::ItemDidPlayToEnd { item } | PlayerEvent::ItemDidFail { item, .. } => {
                 Some(item.id())
             }
-            PlayerEvent::TimeControlStatusChanged {
-                status: TimeControlStatus::WaitingToPlay,
-                ..
-            } => *self.current.lock(),
-            PlayerEvent::TimeControlStatusChanged {
-                status: TimeControlStatus::Paused | TimeControlStatus::Playing,
-                ..
-            }
+            PlayerEvent::TimeControlStatusChanged { .. }
             | PlayerEvent::StatusChanged { .. }
             | PlayerEvent::RateChanged { .. }
             | PlayerEvent::PlaybackStarted { .. }
@@ -196,8 +187,8 @@ impl Router {
                 item.settle_failed(Self::ITEM_DID_FAIL);
                 FfiItemEvent::DidFail
             }
-            PlayerEvent::TimeControlStatusChanged { .. } => FfiItemEvent::DidStall,
-            PlayerEvent::StatusChanged { .. }
+            PlayerEvent::TimeControlStatusChanged { .. }
+            | PlayerEvent::StatusChanged { .. }
             | PlayerEvent::RateChanged { .. }
             | PlayerEvent::PlaybackStarted { .. }
             | PlayerEvent::VolumeChanged { .. }
@@ -215,6 +206,23 @@ pub(crate) struct EventBridge {
 }
 
 impl EventBridge {
+    pub(crate) fn observe_sync(
+        &self,
+        mut state: watch::Receiver<FfiSyncSnapshot>,
+        observer: Arc<dyn PlayerObserver>,
+    ) {
+        let cancel = self.cancel.clone();
+        drop(tokio::task::spawn_on(&crate::FFI_RUNTIME, async move {
+            loop {
+                let snapshot = state.borrow_and_update().clone();
+                observer.on_event(FfiPlayerEvent::SynchronizationChanged { state: snapshot });
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    changed = state.changed() => if changed.is_err() { break; },
+                }
+            }
+        }));
+    }
     /// Polling interval for time/duration updates (~10 Hz).
     const TIME_POLL_INTERVAL_MS: u64 = 100;
 
@@ -259,6 +267,7 @@ impl EventBridge {
             let mut last_time: Option<f64> = None;
             let mut last_duration: Option<f64> = None;
             let mut last_buffered: Option<f64> = None;
+            let mut last_tempo: Option<f64> = None;
 
             while !cancel.is_cancelled() {
                 sleep(interval);
@@ -270,6 +279,18 @@ impl EventBridge {
                     FfiPlayerEvent::DurationChanged { seconds }
                 });
                 router.emit_loaded_ranges(view.buffered, &mut last_buffered);
+                let tempo = crate::native::session::with_active(|host| {
+                    Ok(f64::from(host.settings().tempo()))
+                })
+                .ok();
+                if tempo != last_tempo {
+                    last_tempo = tempo;
+                    if let Some(beats_per_minute) = tempo {
+                        router
+                            .observer
+                            .on_event(FfiPlayerEvent::SessionTempoChanged { beats_per_minute });
+                    }
+                }
             }
         })
     }
@@ -299,7 +320,8 @@ mod tests {
             tokio::{self, sync::broadcast, task::spawn_blocking},
         },
         play::{
-            ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, TrackRef, TrackSettingsChange,
+            ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, TimeControlStatus, TrackRef,
+            TrackSettingsChange,
         },
         queue::{AdvanceReason, QueueConfig, QueueEvent, QueueRepeatMode, TrackStatus, Transition},
     };
@@ -313,10 +335,12 @@ mod tests {
         core::event_set::ItemBusEvent,
         item::AudioPlayerItem,
         mock::{WaitOutcome, wait_for_eof_advance, wait_for_status},
-        native::bridge::tests::PumpLog,
+        native::{
+            bridge::tests::PumpLog,
+            pools::{self as native_pools, FfiHost, FfiQueue},
+        },
         observer::ItemObserver,
-        pools,
-        pools::{FfiHost, FfiQueue, FfiWorker},
+        pools::{self, FfiWorker},
         types::{
             FfiAdvanceReason, FfiCrossfadeSettings, FfiItemConfig, FfiItemEvent, FfiItemStatus,
             FfiRepeatMode,
@@ -432,6 +456,42 @@ mod tests {
     }
 
     #[kithara::test]
+    #[case::transport_first(true)]
+    #[case::renderer_first(false)]
+    fn one_renderer_stall_is_not_duplicated_by_transport_waiting(#[case] transport_first: bool) {
+        let items = Arc::new(Mutex::new(ItemRegistry::default()));
+        let (item, observer) = register_observed_item(&items);
+        let router = routed_to(&items, Some(item.track_id()));
+        let transport = QueueBusEvent::Player(PlayerEvent::TimeControlStatusChanged {
+            status: TimeControlStatus::WaitingToPlay,
+            reason: None,
+        });
+        let renderer = QueueBusEvent::Item(ItemEvent::PlaybackStalled {
+            id: item.track_id(),
+            position: Duration::from_millis(730),
+        });
+        if transport_first {
+            router.dispatch(&transport);
+            router.dispatch(&renderer);
+        } else {
+            router.dispatch(&renderer);
+            router.dispatch(&transport);
+        }
+        let events = observer.take_events();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    FfiItemEvent::DidStall | FfiItemEvent::UnderrunStarted { .. }
+                ))
+                .count(),
+            1,
+            "one physical stall produces one public stall notification"
+        );
+    }
+
+    #[kithara::test]
     fn state_outlives_the_observer_that_saw_the_events() {
         let items = Arc::new(Mutex::new(ItemRegistry::default()));
         let (item, _observer) = register_observed_item(&items);
@@ -463,9 +523,9 @@ mod tests {
 
         let item_observer_impl = Arc::new(CollectingItemObserver::default());
         let item_observer: Arc<dyn ItemObserver> = item_observer_impl.clone();
-        *item.bus.lock() = Some(scoped.clone());
         item.add_observer(item_observer);
-        item.restart_bridge();
+        item.admit_bridge(scoped.clone(), || Ok(()))
+            .expect("accepted resource wiring");
 
         let items = Arc::new(Mutex::new(ItemRegistry::default()));
         items.lock().insert(item.track_id(), item.clone());
@@ -759,7 +819,7 @@ mod tests {
     }
 
     #[kithara::test]
-    fn event_without_item_identity_routes_to_last_current() {
+    fn transport_waiting_alone_does_not_report_a_renderer_stall() {
         let items = Arc::new(Mutex::new(ItemRegistry::default()));
         let (_previous, previous_observer) = register_observed_item(&items);
         let (current, current_observer) = register_observed_item(&items);
@@ -771,10 +831,7 @@ mod tests {
         });
 
         assert!(previous_observer.take_events().is_empty());
-        assert!(matches!(
-            current_observer.take_events().as_slice(),
-            [FfiItemEvent::DidStall]
-        ));
+        assert!(current_observer.take_events().is_empty());
     }
 
     /// The queue can settle a track before the protocol bridge delivers its
@@ -1072,9 +1129,14 @@ mod tests {
                 .build(),
         );
         let prep = ResourcePrep::builder().worker(worker).build();
-        let mut host = FfiHost::new(HostConfig::offline(pools).build()).expect("offline FFI Host");
+        let mut host =
+            native_pools::host(HostConfig::offline(pools).build()).expect("offline FFI Host");
         let owner = host
-            .insert(FfiQueue::new(QueueConfig::builder().prep(prep).build()))
+            .insert(FfiQueue::new(
+                QueueConfig::with_factory(native_pools::factory(host.settings()))
+                    .prep(prep)
+                    .build(),
+            ))
             .expect("INVARIANT: the FFI test Host accepts its allocated Queue");
         let queue = owner.control().clone();
         let mut events = queue.subscribe();
@@ -1147,9 +1209,14 @@ mod tests {
         // The FFI surface calls the session from the caller's thread, never
         // from a runtime worker.
         let owner = completed(spawn_blocking(move || {
-            crate::native::session::insert_with(|worker| {
+            crate::native::session::insert_with(|worker, settings| {
                 let prep = ResourcePrep::builder().worker(worker).build();
-                FfiQueue::new(QueueConfig::builder().prep(prep).store(queue_store).build())
+                FfiQueue::new(
+                    QueueConfig::with_factory(native_pools::factory(settings))
+                        .prep(prep)
+                        .store(queue_store)
+                        .build(),
+                )
             })
         }))
         .await

@@ -1,14 +1,17 @@
 use std::sync::OnceLock;
 
 use kithara::{
-    host::{HostConfig, HostOwned, HostSettingsControl, RealtimeOutput},
+    host::{HostConfig, HostOwned, HostSettings, HostSettingsControl, RealtimeOutput},
+    link::LinkedDeck,
     platform::{CancelScope, sync::Mutex},
-    play::{DeckControl, HostedDeck, PlayError, PlayWorkerConfig},
+    play::{DeckControl, PlayError, PlayWorkerConfig},
 };
+use kithara_config::Configure;
 
 use crate::{
+    native::pools::FfiHost,
     player::AudioPlayer,
-    pools::{FfiHost, FfiPools, FfiWorker, Pools},
+    pools::{FfiPools, FfiWorker, Pools},
     types::{FfiDuckingMode, FfiError},
 };
 
@@ -31,7 +34,7 @@ struct SessionHost {
 
 impl SessionHost {
     fn new(config: HostConfig<FfiPools>, pools: Pools) -> Result<Self, PlayError> {
-        let host = FfiHost::new(config)?;
+        let host = crate::native::pools::host(config)?;
         let shutdown = CancelScope::new(None);
         let worker = FfiWorker::new(
             PlayWorkerConfig::builder(pools)
@@ -171,14 +174,16 @@ pub fn set_host_output(output: FfiRealtimeOutput) -> Result<(), FfiError> {
     host().lock().set_output(output.into())
 }
 
-pub(crate) fn insert_with<P>(build: impl FnOnce(FfiWorker) -> P) -> Result<HostOwned<P>, PlayError>
+pub(crate) fn insert_with<P>(
+    build: impl FnOnce(FfiWorker, HostSettings) -> P,
+) -> Result<HostOwned<P>, PlayError>
 where
-    P: HostedDeck<FfiPools> + DeckControl,
+    P: LinkedDeck<FfiPools> + DeckControl,
 {
     let mut slot = host().lock();
     let result = {
         let session = slot.active()?;
-        let player = build(session.worker.clone());
+        let player = build(session.worker.clone(), session.host.settings());
         let inserted = session.host.insert(player);
         let tear_down = inserted.is_err() && session.host.is_empty();
         (inserted, tear_down)
@@ -190,7 +195,9 @@ where
     inserted
 }
 
-fn with_active<R>(apply: impl FnOnce(&FfiHost) -> Result<R, PlayError>) -> Result<R, PlayError> {
+pub(crate) fn with_active<R>(
+    apply: impl FnOnce(&FfiHost) -> Result<R, PlayError>,
+) -> Result<R, PlayError> {
     host().lock().session.as_ref().map_or(
         Err(PlayError::SessionGone {
             reason: "process audio Host is unavailable",

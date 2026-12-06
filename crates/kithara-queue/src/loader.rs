@@ -21,7 +21,7 @@ use tracing::{debug, warn};
 
 use crate::{
     error::QueueError,
-    loading::{AnalysisRead, LoadReport, TrackLoad},
+    loading::{AnalysisRead, BeatGridRead, LoadReport, TrackLoad},
     queue::{QueueCommand, QueuePostbox},
     track::TrackSource,
 };
@@ -102,6 +102,31 @@ where
                     id,
                     read: number,
                     analysis,
+                },
+            );
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn read_beat_grid(&self, read: BeatGridRead<S>) -> Result<(), QueueError> {
+        let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
+        let postbox = self.postbox.clone();
+        drop(spawn_on(runtime, async move {
+            let grid = read
+                .config
+                .artifact_fetch()
+                .beat_grid(&read.source, &read.token)
+                .await
+                .map_err(|error| error.to_string());
+            if read.token.is_cancelled() {
+                return;
+            }
+            report(
+                &postbox,
+                LoadReport::BeatGrid {
+                    id: read.id,
+                    read: read.number,
+                    grid: grid.map(Arc::new),
                 },
             );
         }));

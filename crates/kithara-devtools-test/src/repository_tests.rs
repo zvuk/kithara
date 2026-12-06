@@ -66,6 +66,22 @@ pub(crate) fn this_workspace() -> Metadata {
 }
 
 #[test]
+fn integration_regressions_keep_flash_with_native_io_backstop() {
+    let project = ProjectConfig::load(&root()).unwrap();
+    let lane = resolve(
+        &project.test,
+        &requested(&project.test, "integration-regressions", None).unwrap(),
+    )
+    .unwrap();
+    assert!(lane.features.iter().any(|feature| feature == "flash"));
+    assert_eq!(
+        lane.env.get("NEXTEST_PROFILE").map(String::as_str),
+        Some("fast")
+    );
+    assert_eq!(lane.cargo.tests, ["suite_integration_regressions"]);
+}
+
+#[test]
 fn fixture_lane_uses_real_clock_backstop_without_disabling_flash() {
     let project = ProjectConfig::load(&root()).unwrap();
     for flash in [None, Some(true), Some(false)] {

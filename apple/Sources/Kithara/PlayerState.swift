@@ -248,6 +248,8 @@ public typealias TrackId = Int
 
 /// Player event dispatched through ``KitharaPlayer/eventPublisher``.
 public enum PlayerEvent: Sendable, Equatable {
+    case synchronizationChanged(PlayerSynchronization)
+    case sessionTempoChanged(beatsPerMinute: Double)
     case timeChanged(seconds: Double)
     case rateChanged(rate: Float)
     case currentItemChanged(itemId: TrackId?)
@@ -273,14 +275,14 @@ public enum PlayerEvent: Sendable, Equatable {
 /// Transition style for a track switch.
 ///
 /// Mirrors Apple namespace-struct conventions (e.g. `UIBlurEffect.Style`):
-/// - ``none`` — immediate cut. Matches AVQueuePlayer's user-initiated
+/// - ``cut`` - immediate cut. Matches AVQueuePlayer's user-initiated
 ///   selection idiom (tap an item in a list).
 /// - ``crossfade`` — use the player's configured crossfade duration.
 ///   Typical for Next/Prev buttons and auto-advance at track end.
 /// - ``crossfade(settings:)`` — explicit profile override.
 public struct Transition: Sendable, Equatable {
     /// Immediate cut.
-    public static let none = Transition(ffi: .none)
+    public static let cut = Transition(ffi: .cut)
 
     /// Use the player's configured crossfade duration.
     public static let crossfade = Transition(ffi: .crossfade)

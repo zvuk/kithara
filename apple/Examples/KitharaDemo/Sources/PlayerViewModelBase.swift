@@ -342,7 +342,7 @@ class PlayerViewModelBase: ObservableObject {
             player.pause()
         } else {
             if currentTrackId == nil, let first = playlist.first {
-                switchTo(entryId: first.id, transition: .none)
+                switchTo(entryId: first.id, transition: .cut)
                 return
             }
             player.play()
@@ -364,7 +364,7 @@ class PlayerViewModelBase: ObservableObject {
     func selectTrack(_ trackId: TrackId) {
         guard let idx = playlist.firstIndex(where: { $0.id == trackId }) else { return }
         if idx == currentTrackIndex { return }
-        switchTo(index: idx, transition: .none)
+        switchTo(index: idx, transition: .cut)
     }
 
     func removeTrack(_ trackId: TrackId) {

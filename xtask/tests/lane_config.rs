@@ -739,6 +739,6 @@ fn apple_test_lane_matches_target_dependencies() {
         "Apple lane differs from target dependencies"
     );
     let workspace = &config["test"]["lanes"]["workspace"];
-    assert_eq!(apple["default_features"], workspace["default_features"]);
+    assert_eq!(strings(&apple["default_features"]), ["kithara-ffi/apple"]);
     assert_eq!(apple["cargo"]["profile"], workspace["cargo"]["profile"]);
 }

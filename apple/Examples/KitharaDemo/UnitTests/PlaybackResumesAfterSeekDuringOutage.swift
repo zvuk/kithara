@@ -18,7 +18,7 @@ extension IntegrationRegressionsIOS {
     /// cached, so recovery has to fetch for it rather than replay.
     @Test("A seek during an outage still resumes once connectivity returns")
     func seekDuringOutageResumesAfterConnectivityReturns() async throws {
-        try await withRestoredFixtureNetwork {
+        try await TestServerFixture.withRestoredNetwork {
             let audioSession = AVAudioSession.sharedInstance()
             try audioSession.setCategory(.playback)
             try audioSession.setActive(true)
@@ -38,6 +38,7 @@ extension IntegrationRegressionsIOS {
             defer { try? FileManager.default.removeItem(at: cacheURL) }
 
             let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+            player.isMuted = true
             let item = KitharaPlayerItem(
                 url: try await TestServerFixture.pacedHlsMasterURL().absoluteString
             )
@@ -98,19 +99,6 @@ extension IntegrationRegressionsIOS {
         }
     }
 
-    private func withRestoredFixtureNetwork(
-        _ operation: () async throws -> Void
-    ) async throws {
-        try await TestServerFixture.setNetwork(.online)
-        do {
-            try await operation()
-        } catch {
-            let operationError = error
-            try await TestServerFixture.setNetwork(.online)
-            throw operationError
-        }
-        try await TestServerFixture.setNetwork(.online)
-    }
 
     private func waitForSeekOutageFact(
         _ description: String,
