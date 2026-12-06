@@ -406,10 +406,9 @@ fn start_playing_slot_a(
 }
 
 fn replacement_envelope(bars: Option<u16>, tempo: &TempoTrajectory, at: i64) -> CrossfadeEnvelope {
-    let duration = match bars {
-        Some(bars) => CrossfadeLength::Bars(NonZeroU16::new(bars).expect("nonzero bars")),
-        None => Seconds(10.0),
-    };
+    let duration = bars.map_or(Seconds(10.0), |bars| {
+        CrossfadeLength::Bars(NonZeroU16::new(bars).expect("nonzero bars"))
+    });
     CrossfadeSettings {
         curve: CrossfadeCurve::Linear,
         depth: 1.0,
