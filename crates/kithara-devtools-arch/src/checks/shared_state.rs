@@ -22,9 +22,7 @@ impl Check<crate::config::ArchConfig> for SharedState {
         let mut violations = Vec::new();
 
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some((content, file)) = ctx.source_file(path)? else {
-                continue;
-            };
+            let (content, file) = ctx.source_file(path)?;
             let content = content.as_str();
             let file = file.as_ref();
             let test_lines = file.map(collect_cfg_test_lines).unwrap_or_default();

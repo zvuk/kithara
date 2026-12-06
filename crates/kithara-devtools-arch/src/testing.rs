@@ -22,7 +22,7 @@ pub(crate) fn build_index_from_source(
         .no_deps()
         .exec()
         .expect("fixture metadata");
-    let config = ();
+    let config = kithara_devtools_ratchet::thresholds::Thresholds::default();
     let scan = kithara_devtools_ratchet::scan::Scan::new(dir.path());
     let indexes = kithara_devtools_ratchet::SharedIndexes::default();
     let scope = kithara_devtools_context::common::scope::Scope::default();

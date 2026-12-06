@@ -126,7 +126,7 @@ fn check_out_of_table_selection(ctx: &Context<'_>, scoped: &[PathBuf]) -> Result
     );
     let mut violations = Vec::new();
     for path in scoped {
-        let rel = normalize_rel(&relative_to(ctx.workspace_root, path).to_string_lossy());
+        let rel = normalize_rel(&relative_to(ctx.workspace_root, &path).to_string_lossy());
         if !rel.starts_with(&src_dir)
             || rel.starts_with(&route_dir)
             || rel.ends_with("/tests.rs")
@@ -389,7 +389,7 @@ fn check_bench_src_includes(ctx: &Context<'_>, out: &mut Violations) -> Result<(
     )?;
     files.sort();
     for path in files {
-        let rel = normalize_rel(&relative_to(ctx.workspace_root, path).to_string_lossy());
+        let rel = normalize_rel(&relative_to(ctx.workspace_root, &path).to_string_lossy());
         for line in collect_file_src_includes(&fs::read_to_string(&path)?) {
             out.push(Violation::deny(
                 consts::ID,

@@ -1,6 +1,6 @@
-use std::{collections::BTreeSet, fs};
+use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use kithara_devtools_context::common::scope::package_for_path;
 use kithara_devtools_ratchet::{
     exclude::{attrs_are_test_only, attrs_have_test_marker, cfg_test_byte_ranges},
@@ -113,14 +113,19 @@ pub(super) fn production_sources(
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         if is_test_or_bench_path(&rel_str)
             || rel.file_name().and_then(|file| file.to_str()) == Some("tests.rs")
-            || package_for_path(ctx.metadata, &path)
+            || package_for_path(ctx.metadata, path)
                 .is_some_and(|package| exempt.contains(package.name.as_str()))
             || allowed.contains(rel_str.as_str())
         {
             continue;
         }
         sources.push(Source {
-            content: fs::read_to_string(&path)?,
+            content: ctx
+                .scan
+                .source(path)
+                .with_context(|| format!("read {}", path.display()))?
+                .as_ref()
+                .clone(),
             path: rel_str,
         });
     }

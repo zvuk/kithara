@@ -19,7 +19,10 @@ impl Thresholds {
     /// # Errors
     /// Returns an error for unreadable files, invalid TOML, unknown IDs or
     /// duplicate registrations. A missing file is an empty configuration.
-    pub fn load<'a>(path: &Path, ids: impl IntoIterator<Item = &'a str>) -> Result<Self> {
+    pub fn load<'a, I>(path: &Path, ids: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
         let mut known = BTreeSet::new();
         for id in ids {
             ensure!(

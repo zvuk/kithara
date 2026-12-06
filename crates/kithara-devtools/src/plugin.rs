@@ -31,11 +31,11 @@ pub struct PluginRegistry {
 impl PluginRegistry {
     /// Register a namespace-local check. Duplicate IDs fail before execution.
     #[cfg(feature = "lint")]
-    pub fn add_check(&mut self, namespace: Namespace, check: impl Check + 'static) {
+    pub fn add_check<C: Check + 'static>(&mut self, namespace: Namespace, check: C) {
         self.checks.push((namespace, Box::new(check)));
     }
 
-    pub fn set_platform_targets(&mut self, resolver: impl PlatformTargetResolver + 'static) {
+    pub fn set_platform_targets<R: PlatformTargetResolver + 'static>(&mut self, resolver: R) {
         self.platform_targets = Some(Box::new(resolver));
     }
 
@@ -51,13 +51,15 @@ impl PluginRegistry {
     pub(crate) fn test_targets(&self) -> PlatformScan {
         self.platform_targets
             .as_ref()
-            .map_or(missing_test_targets, |resolver| resolver.test_targets())
+            .map_or(missing_test_targets as PlatformScan, |resolver| {
+                resolver.test_targets()
+            })
     }
 
     pub(crate) fn apple_cfg_targets(&self) -> AppleCfgScan {
         self.platform_targets
             .as_ref()
-            .map_or(missing_apple_targets, |resolver| {
+            .map_or(missing_apple_targets as AppleCfgScan, |resolver| {
                 resolver.apple_cfg_targets()
             })
     }

@@ -55,7 +55,7 @@ pub(crate) fn build<C>(
         if matches_any(exempt_globs, rel) {
             continue;
         }
-        let Some((src, file)) = ctx.parsed_source(path)? else {
+        let Some((src, file)) = ctx.parsed_source(path) else {
             continue;
         };
         let rel = rel.to_string_lossy().replace('\\', "/");

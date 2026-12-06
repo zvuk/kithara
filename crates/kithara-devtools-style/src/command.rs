@@ -71,7 +71,7 @@ pub struct StyleArgs {
 /// # Errors
 /// Returns an error if configuration loading, checks, fixing, or reporting fails.
 pub fn run(args: &StyleArgs, workspace: &Ctx) -> Result<()> {
-    let scan = kithara_devtools_ratchet::scan::Scan::new(&workspace.root);
+    let scan = Scan::new(&workspace.root);
     let indexes = kithara_devtools_ratchet::SharedIndexes::default();
     run_with_checks(args, workspace, &[], &scan, &indexes)
 }
@@ -83,8 +83,8 @@ pub fn run(args: &StyleArgs, workspace: &Ctx) -> Result<()> {
 pub fn run_with_checks(
     args: &StyleArgs,
     workspace: &Ctx,
-    plugins: &[&dyn kithara_devtools_ratchet::Check],
-    scan: &kithara_devtools_ratchet::scan::Scan,
+    plugins: &[&dyn Check],
+    scan: &Scan,
     indexes: &kithara_devtools_ratchet::SharedIndexes,
 ) -> Result<()> {
     validate(args)?;

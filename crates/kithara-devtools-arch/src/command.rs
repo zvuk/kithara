@@ -101,7 +101,7 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
 pub fn run_with_checks(
     args: &ArchArgs,
     workspace: &Ctx,
-    plugins: &[&dyn kithara_devtools_ratchet::Check],
+    plugins: &[&dyn Check],
     scan: &kithara_devtools_ratchet::scan::Scan,
     indexes: &kithara_devtools_ratchet::SharedIndexes,
 ) -> Result<()> {

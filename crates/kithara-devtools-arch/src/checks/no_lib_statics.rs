@@ -36,7 +36,7 @@ impl Check<crate::config::ArchConfig> for NoLibStatics {
             if is_main_or_bin(rel) || crate_is_exempt(rel, &exempt) {
                 continue;
             }
-            let Some(parsed) = ctx.parsed_file(path)? else {
+            let Some(parsed) = ctx.parsed_file(path) else {
                 continue;
             };
             let file = &parsed;

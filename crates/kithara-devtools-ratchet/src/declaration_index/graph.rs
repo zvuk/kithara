@@ -38,6 +38,8 @@ pub struct DeclarationIndex {
 }
 
 impl DeclarationIndex {
+    /// # Errors
+    /// Returns an error when the workspace root cannot be resolved.
     pub fn build<C>(ctx: &CheckContext<'_, C>) -> Result<Self> {
         let mut index = Self::default();
         let workspace = fs::canonicalize(ctx.workspace_root)?;
@@ -102,10 +104,10 @@ struct Graph<'a, F> {
 
 impl<F> Graph<'_, F>
 where
-    F: Fn(&Path) -> Result<Option<syn::File>>,
+    F: Fn(&Path) -> Option<syn::File>,
 {
     fn file(&mut self, source: &Source) -> Result<()> {
-        let Some(file) = (self.load)(&source.file)? else {
+        let Some(file) = (self.load)(&source.file) else {
             self.index
                 .modules
                 .entry(source.module.clone())

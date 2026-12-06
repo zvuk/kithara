@@ -25,7 +25,7 @@ fn fixture(files: &[(&str, &str)], scope: &Scope) -> (tempfile::TempDir, Declara
         .no_deps()
         .exec()
         .expect("fixture metadata");
-    let config = ();
+    let config = crate::thresholds::Thresholds::default();
     let scan = Scan::new(dir.path());
     let indexes = SharedIndexes::default();
     let context = Context::new(&config, &metadata, dir.path(), scope, &scan, &indexes);
@@ -419,12 +419,20 @@ fn builtin_root_and_function_attributes_preserve_identity_and_literal_sites() {
         .no_deps()
         .exec()
         .expect("fixture metadata");
-    let config = ();
+    let config = crate::thresholds::Thresholds::default();
     let scope = Scope::default();
     let scan = Scan::new(dir.path());
     let indexes = SharedIndexes::default();
     let context = Context::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
     let facts = crate::struct_index::build_index(&context, &[]).expect("struct index");
+    let again = crate::struct_index::build_index(&context, &[]).expect("shared struct index");
+    assert!(std::sync::Arc::ptr_eq(&facts, &again));
+    let first = context.declaration_index().expect("shared declarations");
+    let second = context
+        .indexes
+        .declarations(&context)
+        .expect("same declarations");
+    assert!(std::ptr::eq(first, second));
     assert_eq!(
         facts
             .literals

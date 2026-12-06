@@ -82,7 +82,7 @@ pub fn run_with_checks(
     args: &IdiomsArgs,
     workspace: &Ctx,
     redundant_accessors: RedundantAccessorsLookup,
-    plugins: &[&dyn kithara_devtools_ratchet::Check],
+    plugins: &[&dyn Check],
     scan: &Scan,
     indexes: &kithara_devtools_ratchet::SharedIndexes,
 ) -> Result<()> {

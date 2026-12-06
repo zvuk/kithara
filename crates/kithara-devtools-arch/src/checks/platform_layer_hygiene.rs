@@ -367,7 +367,7 @@ fn strip_line_comment(line: &str) -> &str {
 mod tests {
     use std::{fs, path::PathBuf};
 
-    use anyhow::{Context as _, Result};
+    use anyhow::Result;
     use cargo_metadata::MetadataCommand;
     use kithara_devtools_context::common::scope::Scope;
     use tempfile::tempdir;

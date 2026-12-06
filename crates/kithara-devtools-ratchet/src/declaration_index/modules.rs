@@ -85,6 +85,7 @@ pub(super) fn module_file(module: &syn::ItemMod, source: &Source) -> Option<Path
     fs::canonicalize(path).ok()
 }
 
+#[must_use]
 pub fn known_attrs(attrs: &[Attribute]) -> bool {
     attrs.iter().all(|attr| known_meta(&attr.meta))
 }

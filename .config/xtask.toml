@@ -5370,6 +5370,13 @@ steps = [
     "fetch",
     "--locked",
   ], label = "prepare tooling dependency graphs" },
+  { program = "cargo", args = [
+    "check",
+    "--locked",
+    "-p",
+    "kithara-devtools",
+    "--no-default-features",
+  ], label = "Check facade without lint and visualization" },
   { args = [
     "test",
     "run",

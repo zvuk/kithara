@@ -96,33 +96,31 @@ impl<'a, C> CheckContext<'a, C> {
         self.indexes.declarations(self)
     }
 
-    /// # Errors
-    /// Returns a source scan error; invalid Rust is left to compiler diagnostics.
-    pub fn parsed_file(&self, path: &Path) -> Result<Option<syn::File>> {
-        Ok(self
-            .scan
+    /// Parsed syntax from the shared snapshot, absent for unreadable or invalid Rust.
+    #[must_use]
+    pub fn parsed_file(&self, path: &Path) -> Option<syn::File> {
+        self.scan
             .source(path)
-            .and_then(|source| syn::parse_file(&source).ok()))
+            .and_then(|source| syn::parse_file(&source).ok())
     }
 
-    /// # Errors
-    /// Returns a source scan error.
-    pub fn parsed_source(&self, path: &Path) -> Result<Option<(Arc<String>, syn::File)>> {
-        Ok(self
-            .scan
+    /// Source and syntax belonging to the same captured generation.
+    #[must_use]
+    pub fn parsed_source(&self, path: &Path) -> Option<(Arc<String>, syn::File)> {
+        self.scan
             .source(path)
-            .and_then(|source| syn::parse_file(&source).ok().map(|file| (source, file))))
+            .and_then(|source| syn::parse_file(&source).ok().map(|file| (source, file)))
     }
 
     /// # Errors
     /// Returns an error when the source cannot be read.
-    pub fn source_file(&self, path: &Path) -> Result<Option<(Arc<String>, Option<syn::File>)>> {
+    pub fn source_file(&self, path: &Path) -> Result<(Arc<String>, Option<syn::File>)> {
         let source = self
             .scan
             .source(path)
             .with_context(|| format!("read {}", path.display()))?;
         let file = syn::parse_file(&source).ok();
-        Ok(Some((source, file)))
+        Ok((source, file))
     }
 
     /// Use the same workspace snapshot with another configuration owner.
@@ -157,10 +155,16 @@ impl CheckConfig for Thresholds {}
 /// One explicitly registered check. Cross-file checks must keep the default
 /// `caches_by_file` answer because neighbours are absent from per-file keys.
 pub trait Check<C: CheckConfig = Thresholds>: Sync {
+    #[must_use]
     fn id(&self) -> &'static str;
+    /// # Errors
+    /// Returns a checker or input error.
     fn run(&self, ctx: &CheckContext<'_, C>) -> Result<Vec<Violation>>;
 
     /// Reject configuration fields unsupported by this plugin before execution.
+    ///
+    /// # Errors
+    /// Returns a plugin schema error.
     fn validate_config(&self, thresholds: &Thresholds) -> Result<()> {
         #[derive(Default, serde::Deserialize)]
         #[serde(default, deny_unknown_fields)]
@@ -168,26 +172,33 @@ pub trait Check<C: CheckConfig = Thresholds>: Sync {
         thresholds.parse::<Empty>(self.id()).map(|_| ())
     }
 
+    #[must_use]
     fn caches_by_file(&self) -> bool {
         C::CACHES_BY_FILE
     }
 
+    #[must_use]
     fn policy(&self) -> ScanPolicy {
         C::policy(self.id())
     }
 
+    #[must_use]
     fn fixer(&self) -> Option<Fixer<C>> {
         None
     }
 
+    #[must_use]
     fn is_fixable(&self) -> bool {
         self.fixer().is_some()
     }
 
+    /// # Errors
+    /// Returns an unsupported-fix or rewrite error.
     fn fix(&self, ctx: &CheckContext<'_, C>, apply: bool) -> Result<FixOutcome> {
         self.fixer().context("check has no autofix")?(ctx, apply)
     }
 
+    #[must_use]
     fn autofix_hint(&self, namespace: Namespace) -> Option<String> {
         let flags: &[&str] = if namespace == Namespace::Arch {
             &["--fix", "--apply"]

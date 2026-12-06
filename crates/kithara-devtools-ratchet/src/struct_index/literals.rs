@@ -212,10 +212,12 @@ fn render_expr(expr: &Expr) -> String {
         .join(" ")
 }
 
+#[must_use]
 pub fn full_literal_sites(sites: &[LiteralSite]) -> Vec<&LiteralSite> {
     sites.iter().filter(|site| !site.has_rest).collect()
 }
 
+#[must_use]
 pub fn unique_consumer(sites: &[LiteralSite]) -> Option<&DeclarationKey> {
     let mut single = None;
     for site in sites {

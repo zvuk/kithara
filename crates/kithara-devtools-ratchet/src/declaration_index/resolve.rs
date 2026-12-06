@@ -8,6 +8,7 @@ use super::{
 };
 
 impl DeclarationIndex {
+    #[must_use]
     pub fn key_for_decl(&self, rel: &str, inline: &[String], name: &str) -> Option<DeclarationKey> {
         let mut key = self.module(rel, inline)?;
         key.1.push(name.to_string());
@@ -15,6 +16,7 @@ impl DeclarationIndex {
         Some(key)
     }
 
+    #[must_use]
     pub fn resolve_path(
         &self,
         rel: &str,
@@ -35,6 +37,7 @@ impl DeclarationIndex {
         )
     }
 
+    #[must_use]
     pub fn resolve_function(
         &self,
         rel: &str,
@@ -45,6 +48,7 @@ impl DeclarationIndex {
         (self.declarations.get(&key)? == &Some(Kind::Function)).then_some(key)
     }
 
+    #[must_use]
     pub fn resolve_type(&self, rel: &str, inline: &[String], ty: &Type) -> Option<DeclarationKey> {
         let Type::Path(TypePath {
             qself: None, path, ..
@@ -56,6 +60,7 @@ impl DeclarationIndex {
         (self.declarations.get(&key)? == &Some(Kind::Type)).then_some(key)
     }
 
+    #[must_use]
     pub fn resolve_impl(
         &self,
         rel: &str,

@@ -54,7 +54,7 @@ impl Check<crate::config::ArchConfig> for FieldPassthrough {
             if matches_any(&exempt, rel) {
                 continue;
             }
-            let Some((src, file)) = ctx.parsed_source(path)? else {
+            let Some((src, file)) = ctx.parsed_source(path) else {
                 continue;
             };
             let src = src.as_str();

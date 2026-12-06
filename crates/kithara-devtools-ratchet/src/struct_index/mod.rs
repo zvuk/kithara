@@ -4,7 +4,7 @@ mod literals;
 
 pub use assignments::crate_name_from_rel;
 pub(crate) use index::build;
-pub use index::{LiteralSite, WorkspaceStructIndex};
+pub use index::{LiteralSite, StructInfo, WorkspaceStructIndex};
 pub use literals::{full_literal_sites, unique_consumer};
 
 /// Shared struct facts for a selected scope and exemption policy.

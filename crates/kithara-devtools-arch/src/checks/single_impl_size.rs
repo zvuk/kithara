@@ -20,7 +20,7 @@ impl Check<crate::config::ArchConfig> for SingleImplSize {
         let mut violations = Vec::new();
 
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path)? else {
+            let Some(parsed) = ctx.parsed_file(path) else {
                 continue;
             };
             let file = &parsed;

@@ -40,7 +40,7 @@ impl Check<crate::config::ArchConfig> for FirewheelDspFacade {
             if cfg.allowed_files.contains(&rel) {
                 continue;
             }
-            let Some(parsed) = ctx.parsed_file(path)? else {
+            let Some(parsed) = ctx.parsed_file(path) else {
                 continue;
             };
             let file = &parsed;

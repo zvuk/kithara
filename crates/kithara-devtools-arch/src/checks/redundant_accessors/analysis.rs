@@ -49,12 +49,11 @@ impl Check<crate::config::ArchConfig> for RedundantAccessors {
             expose_methods: cfg.expose_methods.clone(),
         };
 
-        let mut parsed: Vec<(String, &syn::File)> = Vec::new();
+        let mut parsed: Vec<(String, syn::File)> = Vec::new();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path)? else {
+            let Some(file) = ctx.parsed_file(path) else {
                 continue;
             };
-            let file = &parsed;
             let rel = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
