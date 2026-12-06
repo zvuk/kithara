@@ -153,15 +153,21 @@ enum Conflict {
 }
 
 #[kithara::test]
-#[case::play(Conflict::Play)]
-#[case::pause(Conflict::Pause)]
-#[case::seek(Conflict::Seek)]
-#[case::align(Conflict::Align)]
-#[case::release(Conflict::Release)]
-#[case::host_rate(Conflict::HostRate)]
+#[case::play_preparing(Conflict::Play, false)]
+#[case::play_ready(Conflict::Play, true)]
+#[case::pause_preparing(Conflict::Pause, false)]
+#[case::pause_ready(Conflict::Pause, true)]
+#[case::seek_preparing(Conflict::Seek, false)]
+#[case::seek_ready(Conflict::Seek, true)]
+#[case::align_preparing(Conflict::Align, false)]
+#[case::align_ready(Conflict::Align, true)]
+#[case::release_preparing(Conflict::Release, false)]
+#[case::release_ready(Conflict::Release, true)]
+#[case::host_rate_preparing(Conflict::HostRate, false)]
+#[case::host_rate_ready(Conflict::HostRate, true)]
 fn conflicting_transport_cancels_the_unpublished_candidate(
     #[case] kind: Conflict,
-    #[values(false, true)] ready: bool,
+    #[case] ready: bool,
 ) {
     let (mut track, mut inbox) = sounding();
     let mut rig = rig();
