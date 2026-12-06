@@ -2,11 +2,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    error::Error,
     fs,
     path::PathBuf,
 };
 
-use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Node, Package, TargetKind};
+use cargo_metadata::{
+    CargoOpt, DepKindInfo, DependencyKind, Metadata, MetadataCommand, Node, Package, TargetKind,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -41,12 +44,28 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+#[derive(Clone, Copy)]
+enum DepScope {
+    NormalOnly,
+    RootAllThenNormalAndBuild,
+}
+
 fn load_metadata() -> Metadata {
     MetadataCommand::new()
         .manifest_path(workspace_root().join("Cargo.toml"))
         .other_options(["--offline".to_owned()])
         .exec()
         .expect("load workspace cargo metadata")
+}
+
+fn load_metadata_with(all_features: bool) -> Result<Metadata, cargo_metadata::Error> {
+    let mut cmd = MetadataCommand::new();
+    cmd.manifest_path(workspace_root().join("Cargo.toml"))
+        .other_options(["--offline".to_owned()]);
+    if all_features {
+        cmd.features(CargoOpt::AllFeatures);
+    }
+    cmd.exec()
 }
 
 fn load_direction() -> DirectionFile {
@@ -79,15 +98,36 @@ fn is_proc_macro_only(pkg: &Package) -> bool {
         })
 }
 
-fn normal_transitive_deps(
+fn dep_kind_followed(kind: DependencyKind, scope: DepScope, at_root: bool) -> bool {
+    match scope {
+        DepScope::NormalOnly => matches!(kind, DependencyKind::Normal | DependencyKind::Unknown),
+        DepScope::RootAllThenNormalAndBuild => {
+            at_root
+                || matches!(
+                    kind,
+                    DependencyKind::Normal | DependencyKind::Build | DependencyKind::Unknown
+                )
+        }
+    }
+}
+
+fn is_edge_followed(dep_kinds: &[DepKindInfo], scope: DepScope, at_root: bool) -> bool {
+    dep_kinds.is_empty()
+        || dep_kinds
+            .iter()
+            .any(|dk| dep_kind_followed(dk.kind, scope, at_root))
+}
+
+fn transitive_deps(
     pkg_name: &str,
     metadata: &Metadata,
+    scope: DepScope,
     skip_proc_macros: bool,
-) -> HashSet<String> {
+) -> Result<HashSet<String>, String> {
     let resolve = metadata
         .resolve
         .as_ref()
-        .expect("resolved dependency graph");
+        .ok_or_else(|| "missing resolved dependency graph in cargo metadata".to_owned())?;
     let node_map: HashMap<&str, &Node> = resolve
         .nodes
         .iter()
@@ -102,23 +142,20 @@ fn normal_transitive_deps(
         .packages
         .iter()
         .find(|pkg| pkg.name.as_str() == pkg_name)
-        .unwrap_or_else(|| panic!("workspace package `{pkg_name}` not found in cargo metadata"));
+        .ok_or_else(|| format!("workspace package `{pkg_name}` not found in cargo metadata"))?;
+    let start_id = start.id.repr.as_str();
 
     let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
-    queue.push_back(start.id.repr.as_str());
+    queue.push_back(start_id);
 
     while let Some(current_id) = queue.pop_front() {
         let Some(node) = node_map.get(current_id) else {
             continue;
         };
+        let at_root = current_id == start_id;
         for dep in &node.deps {
-            let is_normal = dep.dep_kinds.is_empty()
-                || dep
-                    .dep_kinds
-                    .iter()
-                    .any(|dk| matches!(dk.kind, DependencyKind::Normal | DependencyKind::Unknown));
-            if !is_normal {
+            if !is_edge_followed(&dep.dep_kinds, scope, at_root) {
                 continue;
             }
             let dep_id = dep.pkg.repr.as_str();
@@ -134,10 +171,21 @@ fn normal_transitive_deps(
         }
     }
 
-    visited
+    Ok(visited
         .iter()
         .filter_map(|id| pkg_map.get(id.as_str()).map(|pkg| pkg.name.to_string()))
-        .collect()
+        .collect())
+}
+
+fn normal_transitive_deps(
+    pkg_name: &str,
+    metadata: &Metadata,
+    skip_proc_macros: bool,
+) -> HashSet<String> {
+    match transitive_deps(pkg_name, metadata, DepScope::NormalOnly, skip_proc_macros) {
+        Ok(deps) => deps,
+        Err(err) => panic!("{err}"),
+    }
 }
 
 #[test]
@@ -248,8 +296,8 @@ fn all_devtools_crates_are_excluded_from_hakari_traversal() {
 }
 
 #[test]
-fn devtools_crates_do_not_depend_on_kithara_runtime_or_test_utils() {
-    let metadata = load_metadata();
+fn devtools_crates_do_not_depend_on_kithara_runtime_or_test_utils() -> Result<(), Box<dyn Error>> {
+    let metadata = load_metadata_with(true)?;
     let forbidden = BTreeSet::from([
         "kithara-config",
         "kithara-platform",
@@ -262,10 +310,11 @@ fn devtools_crates_do_not_depend_on_kithara_runtime_or_test_utils() {
         if !name.starts_with("kithara-devtools") {
             continue;
         }
-        let mut transitive_hits: Vec<_> = normal_transitive_deps(name, &metadata, false)
-            .into_iter()
-            .filter(|dep| forbidden.contains(dep.as_str()))
-            .collect();
+        let mut transitive_hits: Vec<_> =
+            transitive_deps(name, &metadata, DepScope::RootAllThenNormalAndBuild, false)?
+                .into_iter()
+                .filter(|dep| forbidden.contains(dep.as_str()))
+                .collect();
         transitive_hits.sort();
         assert!(
             transitive_hits.is_empty(),
@@ -285,4 +334,72 @@ fn devtools_crates_do_not_depend_on_kithara_runtime_or_test_utils() {
             "devtools crate `{name}` directly depends on forbidden runtime/test crates: {direct_hits:?}"
         );
     }
+
+    Ok(())
+}
+
+#[test]
+fn root_all_scope_follows_dev_and_build_root_edges_and_skips_transitive_dev_edges() {
+    assert!(dep_kind_followed(
+        DependencyKind::Normal,
+        DepScope::RootAllThenNormalAndBuild,
+        true
+    ));
+    assert!(dep_kind_followed(
+        DependencyKind::Development,
+        DepScope::RootAllThenNormalAndBuild,
+        true
+    ));
+    assert!(dep_kind_followed(
+        DependencyKind::Build,
+        DepScope::RootAllThenNormalAndBuild,
+        true
+    ));
+    assert!(dep_kind_followed(
+        DependencyKind::Unknown,
+        DepScope::RootAllThenNormalAndBuild,
+        true
+    ));
+
+    assert!(dep_kind_followed(
+        DependencyKind::Normal,
+        DepScope::RootAllThenNormalAndBuild,
+        false
+    ));
+    assert!(!dep_kind_followed(
+        DependencyKind::Development,
+        DepScope::RootAllThenNormalAndBuild,
+        false
+    ));
+    assert!(dep_kind_followed(
+        DependencyKind::Build,
+        DepScope::RootAllThenNormalAndBuild,
+        false
+    ));
+    assert!(dep_kind_followed(
+        DependencyKind::Unknown,
+        DepScope::RootAllThenNormalAndBuild,
+        false
+    ));
+
+    assert!(dep_kind_followed(
+        DependencyKind::Normal,
+        DepScope::NormalOnly,
+        true
+    ));
+    assert!(!dep_kind_followed(
+        DependencyKind::Development,
+        DepScope::NormalOnly,
+        true
+    ));
+    assert!(!dep_kind_followed(
+        DependencyKind::Build,
+        DepScope::NormalOnly,
+        true
+    ));
+    assert!(dep_kind_followed(
+        DependencyKind::Unknown,
+        DepScope::NormalOnly,
+        true
+    ));
 }
