@@ -122,7 +122,7 @@ fn test_config() -> DownloaderConfig {
         .build()
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(1)))]
+#[kithara::test(tokio, timeout(Quick))]
 async fn downloader_loop_drives_interval_gated_abr_tick_without_fetch_work() {
     /// Arm the interval as the first tick reads the variants, so scheduling
     /// delay cannot consume the gate before the loop evaluates it.
@@ -167,7 +167,7 @@ async fn downloader_loop_drives_interval_gated_abr_tick_without_fetch_work() {
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn cancelled_abr_deadline_does_not_stop_the_downloader_loop() {
     const INTERVAL: Duration = Duration::from_millis(100);
 
@@ -227,7 +227,7 @@ async fn cancelled_abr_deadline_does_not_stop_the_downloader_loop() {
     assert_eq!(second_state.pending_target(), Some(VariantIndex::new(3)));
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn cancelled_abr_deadline_rearms_the_next_live_peer() {
     const INTERVAL: Duration = Duration::from_millis(500);
     const STAGGER: Duration = Duration::from_millis(50);
@@ -402,7 +402,7 @@ impl Peer for QueuedPeer {
 /// ever spawning a fetch, so cancelling the downloader leaves `Downloader::run`
 /// with the queue full — the shape that used to strand every claim those
 /// commands carried.
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn downloader_shutdown_cancels_queued_commands() {
     const COMMANDS: usize = 2;
 
@@ -438,7 +438,7 @@ async fn downloader_shutdown_cancels_queued_commands() {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_new_peer_is_polled_while_fetch_capacity_is_full() {
     let url = Url::parse("http://example.test/queued").expect("valid test URL");
     let cancel = CancelToken::never();
@@ -474,7 +474,7 @@ async fn a_new_peer_is_polled_while_fetch_capacity_is_full() {
     ));
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_cancelled_queued_fetch_settles_without_capacity() {
     let url = Url::parse("http://example.test/queued").expect("valid test URL");
     let epoch = CancelToken::never();
@@ -504,7 +504,7 @@ async fn a_cancelled_queued_fetch_settles_without_capacity() {
     ));
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::epoch_cancelled(false)]
 #[case::downloader_stopped(true)]
 async fn queued_streaming_cancellation_completes_off_the_async_runtime_thread(
@@ -554,7 +554,7 @@ async fn queued_streaming_cancellation_completes_off_the_async_runtime_thread(
 /// A downloader with no parent cancel is shut down by its last handle: the loop
 /// must not keep itself alive, or it strands every command it still queues and
 /// keeps its client and ABR controller for the life of the runtime.
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn dropping_the_last_handle_shuts_a_parentless_downloader_down() {
     const COMMANDS: usize = 2;
 
@@ -588,7 +588,7 @@ async fn dropping_the_last_handle_shuts_a_parentless_downloader_down() {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn streaming_without_writer_still_completes() {
     let app = Router::new().route("/data", get(|| async { "body" }));
     let server = TestHttpServer::new(app).await;
@@ -630,7 +630,7 @@ async fn run_real_time_ahead(by: Duration) {
     time::sleep(by).await;
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn streaming_completion_runs_off_the_async_runtime_thread() {
     let runtime_thread = thread::current().id();
     let app = Router::new().route("/segment", get(|| async { "segment" }));
@@ -663,7 +663,7 @@ async fn streaming_completion_runs_off_the_async_runtime_thread() {
     );
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+#[kithara::test(native, tokio, timeout(Long))]
 #[case::success(false, false)]
 #[case::failure(true, false)]
 #[case::cancelled(false, true)]
@@ -746,7 +746,7 @@ async fn terminal_event_follows_streaming_settlement(
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_downloader_settles_one_streaming_completion_at_a_time() {
     const FETCHES: usize = 2;
     const OVERLAP_HOLD: Duration = Duration::from_millis(200);
@@ -828,7 +828,7 @@ async fn streamed_request_lifecycle(events: &mut EventReceiver<TestEvent>) -> Ve
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn server_delay_is_part_of_streamed_request_duration() {
     const DELAY: Duration = Duration::from_millis(250);
 
@@ -895,7 +895,7 @@ async fn server_delay_is_part_of_streamed_request_duration() {
     drop(handle);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn streamed_request_duration_uses_wall_time() {
     const UNRELATED_DELAY: Duration = Duration::from_secs(2);
 
@@ -961,7 +961,7 @@ fn measure_paced_delay(delay: Duration) -> (Duration, Duration) {
     )
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn completed_request_duration_excludes_real_time_spent_before_it() {
     const RUN_AHEAD: Duration = Duration::from_millis(500);
     const EVENT_BUS_CAPACITY: usize = 16;
@@ -1669,7 +1669,7 @@ async fn spawn_stalled_body_server() -> TestHttpServer {
 
 /// flash(false): this assertion depends on real localhost request progress and
 /// retries, not on virtual scheduler time.
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(tokio, flash(false), timeout(Long))]
 async fn retry_and_first_byte_publish_on_peer_bus() {
     let server = spawn_flaky_retry_server().await;
     let url = server.url("/data");
@@ -1731,7 +1731,7 @@ async fn retry_and_first_byte_publish_on_peer_bus() {
 
 /// flash(false): the stalled-body fixture is a real loopback socket that must
 /// deliver headers before body inactivity is measured.
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(tokio, flash(false), timeout(Long))]
 async fn stalled_body_publishes_resume_and_exhaustion_events() {
     let server = spawn_stalled_body_server().await;
     let url = server.url("/data");
@@ -1797,7 +1797,7 @@ async fn stalled_body_publishes_resume_and_exhaustion_events() {
 /// Active peer (PLAYING=true from the start) must finish its batch
 /// ahead of a preload peer (PLAYING=false) when both share the same
 /// limited `max_concurrent` pool.
-#[kithara::test(tokio, timeout(Duration::from_secs(30)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn active_peer_completes_before_preload_under_contention() {
     const CMDS_PER_PEER: usize = 20;
     const MAX_CONCURRENT: usize = 2;
@@ -1941,7 +1941,7 @@ async fn run_one_batch(dl: &Downloader, gate: &Arc<CompletionGate>, batch: Vec<F
 /// walk it past urgent work stamped after it — otherwise the audible
 /// track starves behind an entire construction window (the
 /// `UrgentDownSwitch` hang: v0's demanded bytes queued behind all of v1).
-#[kithara::test(tokio, timeout(Duration::from_secs(30)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_demanded_prefetch_overtakes_later_stamped_urgent_work() {
     let (dl, server) = one_slot_downloader().await;
     let url = server.url("/data");
@@ -1988,7 +1988,7 @@ async fn a_demanded_prefetch_overtakes_later_stamped_urgent_work() {
 /// One scheduler pass can demote and escalate through the same slot. The
 /// command whose demand dropped yields to the queue, and the newly
 /// demanded one takes the front — neither may be confused for the other.
-#[kithara::test(tokio, timeout(Duration::from_secs(30)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_dropped_demand_yields_to_a_newly_demanded_command() {
     let (dl, server) = one_slot_downloader().await;
     let url = server.url("/data");
@@ -2033,7 +2033,7 @@ async fn a_dropped_demand_yields_to_a_newly_demanded_command() {
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(10)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::equal_priority(false)]
 #[case::later_active_peer(true)]
 async fn admission_capacity_is_shared_by_peer_priority(#[case] later_active: bool) {
@@ -2084,7 +2084,7 @@ async fn admission_capacity_is_shared_by_peer_priority(#[case] later_active: boo
 /// Downloader is free to service them in any order. The test asserts
 /// only liveness — every cmd eventually completes — so we do not lock
 /// in FIFO behaviour that the Registry is not required to uphold.
-#[kithara::test(tokio, timeout(Duration::from_secs(30)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn both_peers_idle_no_priority_ordering_asserted() {
     const CMDS_PER_PEER: usize = 10;
     const MAX_CONCURRENT: usize = 2;
@@ -2143,7 +2143,7 @@ async fn both_peers_idle_no_priority_ordering_asserted() {
 /// submits a command through the public `PeerHandle::execute` path and
 /// confirms the response still flows — proving that the Registry
 /// accepts priority-tagged commands from peers with either priority.
-#[kithara::test(tokio, timeout(Duration::from_secs(10)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn peer_handle_execute_respects_either_peer_priority() {
     struct FlippablePeer {
         cancel: CancelToken,
@@ -2207,7 +2207,7 @@ enum TestEvent {
     Downloader(DownloaderEvent),
 }
 
-#[kithara::test(tokio, native, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, native, timeout(Long))]
 async fn a_peer_registered_outside_a_runtime_leaves_the_loop_serving() {
     let config = test_config();
     let (downloader, _idle_handle) = std::thread::scope(|scope| {
@@ -2253,7 +2253,7 @@ async fn a_peer_registered_outside_a_runtime_leaves_the_loop_serving() {
 /// A request's byte limit holds whatever the response declares: a body that
 /// declares no length and never ends is cut off once it passes the limit, and
 /// a declared length past it is refused before any of its body.
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::endless_undeclared("/endless")]
 #[case::declared_past_the_limit("/declared")]
 async fn a_body_past_the_request_limit_ends_the_download(#[case] path: &str) {
