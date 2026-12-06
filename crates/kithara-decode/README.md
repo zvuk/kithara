@@ -88,4 +88,27 @@ Native parser input uses blocking `Read` semantics. Nonblocking custom inputs sh
 Kithara stream readers pass cancellation into their actual waits. An opaque user `Read`
 implementation must provide its own way to unblock; standard `Read` cannot be interrupted externally.
 
+### Native Parser Preparation
+
+The Symphonia container parser (`symphonia::packets::Packets`) amortizes cross-thread
+packet coordination through one bounded owner-local prepared window: at most `4` packet
+credits covering the current active packet, queued ready backlog, and in-flight reads,
+plus a `64 KiB` encoded-byte read-ahead target tracked independently from `kithara-bufpool`
+PCM budgets. Each completed packet is published immediately without waiting to fill the
+window, and a single valid packet whose size crosses the encoded-byte target stays admitted
+in order while halting further read-ahead until capacity returns. All local-file and
+in-memory inputs share this owner path with no synchronous local or protocol bypass, no
+public tuning knob, and unchanged codec, timeline, gapless-trim, and preroll contracts.
+
+Input readiness and parser operation state remain separate contracts:
+
+- `Decoder::input_state()` (`Idle` / `Busy` / `Retiring` / `Retired`) and
+  `Decoder::release_input()` are the canonical operation-state seam. Stale replies arriving
+  during `Retiring` are discarded without restoring `Idle`, and worker teardown completes
+  separately on `Retired`.
+- `ReaderControl::notify()` publishes byte availability only and does not replace parser
+  operation identity or trigger readiness progress; `ReaderControl::notify_progress()` and
+  `wait_for_progress()` fire on actual parser completion/retirement transitions (and
+  coalesced `Poll` handoffs when ready backlog coexists with in-flight I/O).
+
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-decode) for detailed contracts, invariants, and internals.
