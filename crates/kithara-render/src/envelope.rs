@@ -59,6 +59,43 @@ impl CrossfadeEnvelope {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MusicalDeadline {
+    envelope: CrossfadeEnvelope,
+    anchor: Option<SessionAnchor>,
+}
+
+impl MusicalDeadline {
+    pub(crate) fn new(envelope: CrossfadeEnvelope) -> Option<Self> {
+        envelope.interval.is_some().then_some(Self {
+            envelope,
+            anchor: None,
+        })
+    }
+
+    pub(crate) fn project(
+        &mut self,
+        anchor: SessionAnchor,
+        at: SessionFrame,
+    ) -> Option<SessionFrame> {
+        match self.anchor {
+            None => {
+                let (rebased, end) = self.envelope.rebase_at(anchor, at)?;
+                self.envelope = rebased;
+                self.anchor = Some(anchor);
+                Some(end)
+            }
+            Some(previous) if previous == anchor => None,
+            Some(_) => {
+                let (_, beat) = self.envelope.beats()?;
+                let end = beat_endpoint(anchor, beat)?;
+                self.anchor = Some(anchor);
+                Some(end)
+            }
+        }
+    }
+}
+
 impl CrossfadeSettings {
     /// Admits bars on the session meter and exact start frame; seconds need no beat law.
     /// Returns `None` for invalid settings or unavailable musical geometry.

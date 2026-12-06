@@ -366,3 +366,199 @@ fn queued_musical_stop_rebases_deadline_and_refuses_missing_tempo_clock() {
     assert_eq!(stopped_session, Some(SessionFrame::new(18_000)));
     assert_eq!(mixer.track(A).expect("track").state(), SlotState::Stopped);
 }
+
+fn start_playing_slot_a(
+    rate: NonZeroU32,
+    anchors: &[SessionAnchor],
+) -> (TestMixer, TestEnds, PacketRing) {
+    let (mut mixer, mut ends) = musical_mixer(rate);
+    let (packets, receiver) = dc_packets(rate, 1.0, 20_000);
+    let instant = crate::mock::envelope(
+        CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5).expect("instant"),
+    );
+    let attach_seq = send(
+        &mut ends,
+        When::At(SessionFrame::new(0)),
+        vec![
+            DeckPart::Attach {
+                item_id: kithara_events::TrackId::allocate(),
+                slot: A,
+                pcm: receiver,
+                segment: SegmentId::FIRST,
+            },
+            DeckPart::Start {
+                slot: A,
+                fade: Fade::Crossfade(instant),
+            },
+        ],
+    );
+    let first = render_with_tempos(
+        &mut mixer,
+        rate,
+        SessionEpoch::new(0),
+        0,
+        BLOCK_FRAMES,
+        anchors,
+    );
+    assert!(first.iter().all(|&sample| (sample - 1.0).abs() < 1.0e-6));
+    assert_applied_at(outcome_of(&receipts(&mut ends), attach_seq), 0);
+    (mixer, ends, packets)
+}
+
+fn replacement_envelope(bars: Option<u16>, tempo: &TempoTrajectory, at: i64) -> CrossfadeEnvelope {
+    let duration = match bars {
+        Some(bars) => CrossfadeLength::Bars(NonZeroU16::new(bars).expect("nonzero bars")),
+        None => Seconds(10.0),
+    };
+    CrossfadeSettings {
+        curve: CrossfadeCurve::Linear,
+        depth: 1.0,
+        duration,
+        position: 0.5,
+    }
+    .admit(SessionFrame::new(at), Some(tempo))
+    .expect("replacement envelope")
+}
+
+fn stop_resume_session(parts: Vec<DeckPart>) -> SessionFrame {
+    parts
+        .into_iter()
+        .find_map(|part| match part {
+            DeckPart::Returned(Returned::Stopped {
+                slot: A,
+                resume: Some(mark),
+            }) => Some(mark.session),
+            _ => None,
+        })
+        .expect("Stopped resume mark")
+}
+
+fn assert_replacement_fade_keeps_stop_deadline(
+    mixer: &mut TestMixer,
+    ends: &mut TestEnds,
+    anchors: &[SessionAnchor],
+    stop_seq: Seq,
+    fade_seq: Seq,
+    deadline: i64,
+) {
+    let rate = anchors[0].sample_rate();
+    let epoch = SessionEpoch::new(0);
+    let mut cursor = i64::try_from(BLOCK_FRAMES).expect("block");
+    let mut fade_applied = false;
+    while cursor < deadline - 1 {
+        let count = BLOCK_FRAMES.min(usize::try_from(deadline - 1 - cursor).expect("remaining"));
+        let block_tempos = active_anchors(anchors, cursor, count);
+        let _ = render_with_tempos(mixer, rate, epoch, cursor, count, block_tempos);
+        for (seq, outcome, _) in receipts(ends) {
+            if seq == fade_seq {
+                assert_applied_at(&outcome, 2_000);
+                fade_applied = true;
+            } else {
+                assert_ne!(
+                    seq, stop_seq,
+                    "Stop must remain pending until frame {deadline}"
+                );
+            }
+        }
+        cursor += i64::try_from(count).expect("count");
+    }
+    assert!(fade_applied, "replacement fade applied");
+    assert_eq!(mixer.track(A).expect("track").state(), SlotState::Playing);
+
+    let final_tempos = active_anchors(anchors, deadline - 1, 1);
+    let _ = render_with_tempos(mixer, rate, epoch, deadline - 1, 1, final_tempos);
+    let mut replies = receipts(ends);
+    assert_eq!(replies.len(), 1);
+    let (seq, outcome, parts) = replies.pop().expect("Stop reply");
+    assert_eq!(seq, stop_seq);
+    assert_applied_at(&outcome, 1_000);
+    assert_eq!(stop_resume_session(parts), SessionFrame::new(deadline));
+    assert_eq!(mixer.track(A).expect("track").state(), SlotState::Stopped);
+
+    let tail_tempos = active_anchors(anchors, deadline, BLOCK_FRAMES);
+    let tail = render_with_tempos(mixer, rate, epoch, deadline, BLOCK_FRAMES, tail_tempos);
+    assert_eq!(tail, [0.0; BLOCK_FRAMES]);
+    assert!(receipts(ends).is_empty());
+}
+
+#[kithara::test]
+#[case::longer_musical_fade_out(Some(4), FadeDir::Out)]
+#[case::longer_musical_fade_in(Some(4), FadeDir::In)]
+#[case::seconds_fade_out(None, FadeDir::Out)]
+#[case::seconds_fade_in(None, FadeDir::In)]
+fn musical_stop_keeps_deadline_when_replacement_fade_overrides_envelope(
+    #[case] replacement_bars: Option<u16>,
+    #[case] dir: FadeDir,
+) {
+    let rate = NonZeroU32::new(1_000).expect("rate");
+    let (tempo, stop_envelope) = two_bar_admitted(1_000, rate);
+    let anchors = [tempo.anchor_at(SessionFrame::new(0))];
+    let (mut mixer, mut ends, _packets) = start_playing_slot_a(rate, &anchors);
+    let replacement = replacement_envelope(replacement_bars, &tempo, 2_000);
+
+    let stop_seq = send(
+        &mut ends,
+        When::At(SessionFrame::new(1_000)),
+        vec![DeckPart::Stop {
+            slot: A,
+            fade: Fade::Crossfade(stop_envelope),
+        }],
+    );
+    let fade_seq = send(
+        &mut ends,
+        When::At(SessionFrame::new(2_000)),
+        vec![DeckPart::Fade {
+            slot: A,
+            envelope: replacement,
+            dir,
+        }],
+    );
+
+    assert_replacement_fade_keeps_stop_deadline(
+        &mut mixer, &mut ends, &anchors, stop_seq, fade_seq, 5_000,
+    );
+}
+
+#[kithara::test]
+#[case::after_seconds_fade_out(None, FadeDir::Out)]
+#[case::after_seconds_fade_in(None, FadeDir::In)]
+#[case::after_longer_musical_fade_out(Some(4), FadeDir::Out)]
+#[case::after_longer_musical_fade_in(Some(4), FadeDir::In)]
+fn musical_stop_still_tracks_tempo_edit_after_replacement_fade(
+    #[case] replacement_bars: Option<u16>,
+    #[case] dir: FadeDir,
+) {
+    let rate = NonZeroU32::new(1_000).expect("rate");
+    let (mut tempo, stop_envelope) = two_bar_admitted(1_000, rate);
+    let replacement = replacement_envelope(replacement_bars, &tempo, 2_000);
+    tempo
+        .push(SessionFrame::new(3_000), Tempo::new(60.0).expect("60 bpm"))
+        .expect("tempo slowdown");
+    let anchors = [
+        tempo.anchor_at(SessionFrame::new(0)),
+        tempo.anchor_at(SessionFrame::new(3_000)),
+    ];
+    let (mut mixer, mut ends, _packets) = start_playing_slot_a(rate, &anchors[..1]);
+
+    let stop_seq = send(
+        &mut ends,
+        When::At(SessionFrame::new(1_000)),
+        vec![DeckPart::Stop {
+            slot: A,
+            fade: Fade::Crossfade(stop_envelope),
+        }],
+    );
+    let fade_seq = send(
+        &mut ends,
+        When::At(SessionFrame::new(2_000)),
+        vec![DeckPart::Fade {
+            slot: A,
+            envelope: replacement,
+            dir,
+        }],
+    );
+
+    assert_replacement_fade_keeps_stop_deadline(
+        &mut mixer, &mut ends, &anchors, stop_seq, fade_seq, 6_995,
+    );
+}

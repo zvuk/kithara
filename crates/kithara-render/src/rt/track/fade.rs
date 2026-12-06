@@ -67,10 +67,6 @@ impl TrackFade {
         );
     }
 
-    pub(super) fn endpoint(&self) -> Option<SessionFrame> {
-        self.clock.map(|(_, _, end)| end)
-    }
-
     fn frames(duration: CrossfadeLength, sample_rate: NonZeroU32) -> u64 {
         let CrossfadeLength::Seconds(duration) = duration else {
             return u64::MAX;

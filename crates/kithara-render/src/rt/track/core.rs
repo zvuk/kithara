@@ -15,6 +15,7 @@ use crate::{
     CrossfadeSettings,
     bridge::{DeckEvent, Fade, FadeDir, SlotMark, SlotState, TrackClock},
     consts::DEFAULT_DECLICK,
+    envelope::MusicalDeadline,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -24,7 +25,7 @@ enum StopState {
     Pending {
         seq: Seq,
         deadline: SessionFrame,
-        musical: bool,
+        musical: Option<MusicalDeadline>,
     },
     Done {
         seq: Seq,
@@ -225,7 +226,7 @@ impl PlayerTrack {
             self.stop = StopState::Pending {
                 seq,
                 deadline: SessionFrame::new(i64::from(at).saturating_add(frames)),
-                musical: envelope.beats().is_some(),
+                musical: MusicalDeadline::new(envelope),
             };
             if self.fade.remaining() > 0 {
                 return;
@@ -234,7 +235,7 @@ impl PlayerTrack {
             self.stop = StopState::Pending {
                 seq,
                 deadline: at,
-                musical: false,
+                musical: None,
             };
         }
         self.settle_stop(at);
@@ -251,10 +252,11 @@ impl PlayerTrack {
         self.fade.prepare(context, at);
         if let StopState::Pending {
             deadline,
-            musical: true,
+            musical: Some(musical),
             ..
         } = &mut self.stop
-            && let Some(frame) = self.fade.endpoint()
+            && let Some(anchor) = context.anchor_at(at)
+            && let Some(frame) = musical.project(anchor, at)
         {
             *deadline = frame;
         }
