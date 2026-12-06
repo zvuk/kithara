@@ -541,6 +541,7 @@ impl TryFrom<&QueueEvent> for FfiPlayerEvent {
             },
             QueueEvent::TrackMetadataChanged { .. }
             | QueueEvent::TrackAnalysisChanged { .. }
+            | QueueEvent::TrackBeatGridChanged { .. }
             | QueueEvent::UpcomingChanged => {
                 return Err(NotForwarded);
             }

@@ -2,17 +2,20 @@ use std::vec;
 
 use kithara_analysis::TrackAnalysis;
 use kithara_audio::{AudioObserver, AudioObserverSlot};
+use kithara_beat::BeatGridModel;
 use kithara_bufpool::HasPool;
 use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
-use kithara_play::{ArtifactRequest, ArtifactState, Position, ResourceConfig, ResourceSrc};
+use kithara_play::{
+    ArtifactRequest, ArtifactState, BeatGridSource, Position, ResourceConfig, ResourceSrc,
+};
 use tracing::debug;
 
 use crate::{
     error::QueueError,
     event::{QueueEvent, TrackStatus},
-    loading::{AnalysisClaim, AnalysisRead, LoadReport, TrackLoad},
+    loading::{AnalysisRead, ArtifactClaim, BeatGridRead, LoadReport, TrackLoad},
 };
 
 /// Snapshot of a track entry in the queue.
@@ -33,6 +36,11 @@ pub struct TrackEntry {
     /// What the queue knows of the analysis document the source requests.
     #[field(get)]
     analysis: ArtifactState<TrackAnalysis>,
+    /// The prepared geometry or its refusal; absent until the read answers.
+    #[field(get)]
+    beat_grid: Option<Result<Arc<BeatGridModel>, String>>,
+    /// Whether this occurrence requests prepared geometry.
+    pub beat_grid_requested: bool,
     /// Stable identifier.
     pub id: TrackId,
     /// Current loading status.
@@ -94,6 +102,13 @@ where
             Self::Uri(_) => None,
         }
     }
+
+    pub(crate) fn beat_grid(&self) -> Option<&BeatGridSource> {
+        match self {
+            Self::Config(config) => config.beat_grid(),
+            Self::Uri(_) => None,
+        }
+    }
 }
 
 impl<S> From<&str> for TrackSource<S>
@@ -127,7 +142,9 @@ where
     pub(crate) metadata: TrackMetadata,
     analysis: ArtifactState<TrackAnalysis>,
     /// The analysis read the track holds now; answers for any other are dropped.
-    analysis_read: Option<AnalysisClaim>,
+    analysis_read: Option<ArtifactClaim>,
+    beat_grid: Option<Result<Arc<BeatGridModel>, String>>,
+    beat_grid_read: Option<ArtifactClaim>,
     pub(crate) id: TrackId,
     pub(crate) source: TrackSource<S>,
     source_change: Option<SourceChange<S>>,
@@ -154,6 +171,8 @@ where
             metadata: source.metadata().cloned().unwrap_or_default(),
             analysis: ArtifactState::NotRequested,
             analysis_read: None,
+            beat_grid: None,
+            beat_grid_read: None,
             url: source.uri().map(str::to_string),
             status: TrackStatus::Pending,
             source,
@@ -172,6 +191,8 @@ where
             name: self.name.clone(),
             metadata: self.metadata.clone(),
             analysis: self.analysis.clone(),
+            beat_grid: self.beat_grid.clone(),
+            beat_grid_requested: self.source.beat_grid().is_some(),
             url: self.url.clone(),
             status: self.status.clone(),
             source_changing: self.source_change.is_some(),
@@ -227,8 +248,8 @@ where
     /// Moves with every edit; equal revisions mean equal rows.
     #[field(get, vis = "pub(crate)", copy)]
     revision: u64,
-    /// Analysis reads started so far; each read is numbered by it.
-    analysis_reads: u64,
+    /// Artifact reads started so far; each read is numbered by it.
+    artifact_reads: u64,
     /// The changes made since the queue last took them, in order.
     events: Vec<QueueEvent>,
     /// The records, in queue order.
@@ -252,6 +273,7 @@ where
             LoadReport::Analysis { id, read, analysis } => {
                 self.place_analysis(id, read, analysis);
             }
+            LoadReport::BeatGrid { id, read, grid } => self.place_beat_grid(id, read, grid),
         }
     }
 
@@ -264,8 +286,8 @@ where
         id: TrackId,
         master: &CancelToken,
     ) -> Option<AnalysisRead<S>> {
-        self.analysis_reads += 1;
-        let number = self.analysis_reads;
+        self.artifact_reads += 1;
+        let number = self.artifact_reads;
         let record = self.record_mut(id)?;
         drop(record.analysis_read.take());
         let read = match &record.source {
@@ -280,7 +302,7 @@ where
         };
         let state = match &read {
             Some(read) => {
-                record.analysis_read = Some(AnalysisClaim::new(read.token.clone(), number));
+                record.analysis_read = Some(ArtifactClaim::new(read.token.clone(), number));
                 ArtifactState::Loading
             }
             None => ArtifactState::NotRequested,
@@ -320,6 +342,88 @@ where
         self.events.push(QueueEvent::TrackAnalysisChanged { id });
     }
 
+    pub(crate) fn begin_beat_grid(
+        &mut self,
+        id: TrackId,
+        master: &CancelToken,
+    ) -> Option<BeatGridRead<S>> {
+        self.artifact_reads += 1;
+        let number = self.artifact_reads;
+        let record = self.record_mut(id)?;
+        let previous = record.beat_grid_read.take();
+        let requested_before = previous.is_some() || record.beat_grid.is_some();
+        drop(previous);
+        record.beat_grid = None;
+        let read = match &record.source {
+            TrackSource::Config(config) => config.beat_grid().map(|source| BeatGridRead {
+                id,
+                number,
+                token: master.child(),
+                config: (**config).clone(),
+                source: source.clone(),
+            }),
+            TrackSource::Uri(_) => None,
+        };
+        if let Some(read) = &read {
+            record.beat_grid_read = Some(ArtifactClaim::new(read.token.clone(), number));
+        }
+        if requested_before || read.is_some() {
+            self.events.push(QueueEvent::TrackBeatGridChanged { id });
+        }
+        read
+    }
+
+    pub(crate) fn place_beat_grid(
+        &mut self,
+        id: TrackId,
+        read: u64,
+        grid: Result<Arc<BeatGridModel>, String>,
+    ) {
+        let Some(record) = self.record_mut(id) else {
+            return;
+        };
+        if !record
+            .beat_grid_read
+            .as_ref()
+            .is_some_and(|claim| claim.holds(read))
+        {
+            return;
+        }
+        record.beat_grid = Some(grid);
+        self.events.push(QueueEvent::TrackBeatGridChanged { id });
+    }
+
+    delegate::delegate! {
+        to self {
+            /// The analysis document `id`'s source requests now.
+            #[expr($.and_then(|record| record.source.analysis().cloned()))]
+            #[call(find)]
+            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
+            #[expr($?.source.beat_grid().cloned())]
+            #[call(find)]
+            pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource>;
+        }
+    }
+
+    /// Place the cover a load read for `id` and record
+    /// [`QueueEvent::TrackMetadataChanged`], unless that load's token `load`
+    /// is cancelled: a superseded load's cover is dropped.
+    pub(crate) fn place_cover(&mut self, id: TrackId, load: &CancelToken, cover: Arc<Vec<u8>>) {
+        if load.is_cancelled() {
+            return;
+        }
+        let Some(record) = self.record_mut(id) else {
+            return;
+        };
+        record.metadata.artwork = Some(cover);
+        self.events.push(QueueEvent::TrackMetadataChanged { id });
+    }
+}
+
+impl<S> Tracks<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     /// Attach decoded-audio observation to this track's decoder, or retain it
     /// for the next load when loading has not started yet.
     #[cfg(test)]
@@ -341,10 +445,6 @@ where
             #[expr($.map(|record| &record.status))]
             #[call(find)]
             pub(crate) fn status(&self, id: TrackId) -> Option<&TrackStatus>;
-            /// The analysis document `id`'s source requests now.
-            #[expr($.and_then(|record| record.source.analysis().cloned()))]
-            #[call(find)]
-            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
         }
     }
 
@@ -502,20 +602,6 @@ where
         self.records.iter().find(|record| record.id == id)
     }
 
-    /// Place the cover a load read for `id` and record
-    /// [`QueueEvent::TrackMetadataChanged`], unless that load's token `load`
-    /// is cancelled: a superseded load's cover is dropped.
-    pub(crate) fn place_cover(&mut self, id: TrackId, load: &CancelToken, cover: Arc<Vec<u8>>) {
-        if load.is_cancelled() {
-            return;
-        }
-        let Some(record) = self.record_mut(id) else {
-            return;
-        };
-        record.metadata.artwork = Some(cover);
-        self.events.push(QueueEvent::TrackMetadataChanged { id });
-    }
-
     fn record_mut(&mut self, id: TrackId) -> Option<&mut TrackRecord<S>> {
         self.records_mut().iter_mut().find(|record| record.id == id)
     }
@@ -570,6 +656,23 @@ where
     /// nothing it loads or reads is wanted any more. A track whose read was
     /// still loading ends failed for its analysis, and that is recorded.
     pub(crate) fn cancel_loads(&mut self) {
+        let mut grids_changed = false;
+        for record in &mut self.records {
+            if let Some(read) = record.beat_grid_read.take() {
+                drop(read);
+                if record.beat_grid.is_none() {
+                    record.beat_grid = Some(Err(
+                        "the queue closed before the beat grid arrived".to_owned()
+                    ));
+                    self.events
+                        .push(QueueEvent::TrackBeatGridChanged { id: record.id });
+                    grids_changed = true;
+                }
+            }
+        }
+        if grids_changed {
+            self.revision += 1;
+        }
         let loading: Vec<TrackId> = self
             .records
             .iter()
@@ -661,6 +764,41 @@ mod tests {
             Position::ZERO,
         ));
         tracks
+    }
+
+    #[kithara::test]
+    fn only_the_current_prepared_grid_read_can_answer_an_occurrence() {
+        let id = TrackId(1);
+        let mut tracks = tracks_with(id);
+        let config =
+            ResourceConfig::for_src(ResourceSrc::parse("https://x/a.mp3").expect("source URL"))
+                .store(AssetStore::builder(pools()).build())
+                .beat_grid(BeatGridSource::Json("{}".to_owned()))
+                .build();
+        tracks.record_mut(id).expect("queued occurrence").source = config.into();
+        let master = CancelToken::never();
+        let old = tracks.begin_beat_grid(id, &master).expect("first read");
+        let current = tracks
+            .begin_beat_grid(id, &master)
+            .expect("replacement read");
+        assert!(old.token.is_cancelled());
+        tracks.place_beat_grid(id, old.number, Err("stale".to_owned()));
+        assert!(
+            tracks
+                .find(id)
+                .expect("queued occurrence")
+                .entry()
+                .beat_grid()
+                .is_none()
+        );
+        tracks.place_beat_grid(id, current.number, Err("current".to_owned()));
+        assert!(
+            matches!(tracks.find(id).expect("queued occurrence").entry().beat_grid(), Some(Err(reason)) if reason == "current")
+        );
+        tracks.records_mut().clear();
+        assert!(current.token.is_cancelled());
+        tracks.place_beat_grid(id, current.number, Err("late removed answer".to_owned()));
+        assert!(tracks.records().is_empty());
     }
 
     /// Two queued tracks, each carrying its own source, so a lookup that
