@@ -143,6 +143,14 @@ fn entry_executes_the_form_selected_by_its_cell() {
         form_name(&apple_scalar)
     );
     assert_eq!(target_simd_apple_probe::selected(), form_name(&apple_simd));
+    assert!(
+        target_scalar_apple_probe::routes()
+            .any(|(name, entry)| name == "entry" && entry() == apple_scalar)
+    );
+    assert!(
+        target_simd_apple_probe::routes()
+            .any(|(name, entry)| name == "entry" && entry() == apple_simd)
+    );
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     {
         assert_eq!(apple_scalar, Form::Scalar);
@@ -523,7 +531,7 @@ super::dispatch::dispatch_routes! { @dispatch
     }
 }
 
-struct DispatchLevelState<const C: usize> {
+pub(crate) struct DispatchLevelState<const C: usize> {
     form: Option<Form>,
 }
 
@@ -583,19 +591,19 @@ trait ProbeTarget {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-struct ProbePlatform;
+pub(crate) struct ProbePlatform;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 impl ProbeTarget for ProbePlatform {
     const FORM: &'static str = "platform";
 }
 
-struct ProbeSimd;
+pub(crate) struct ProbeSimd;
 impl ProbeTarget for ProbeSimd {
     const FORM: &'static str = "simd";
 }
 
-struct StatefulProbeRunner {
+pub(crate) struct StatefulProbeRunner {
     executed: Option<&'static str>,
 }
 
