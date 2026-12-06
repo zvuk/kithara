@@ -1,7 +1,6 @@
-#![forbid(unsafe_code)]
-
 use std::{
-    io::Cursor,
+    fs::OpenOptions,
+    io::{Cursor, Write},
     num::{NonZeroU32, NonZeroUsize},
     thread,
 };
@@ -32,18 +31,125 @@ use tempfile::NamedTempFile;
 
 struct Work {
     action: Box<dyn FnMut()>,
+    case: usize,
 }
 
 impl Work {
-    fn new(action: impl FnMut() + 'static) -> Self {
+    fn new(case: usize, action: impl FnMut() + 'static) -> Self {
         Self {
             action: Box::new(action),
+            case,
         }
     }
 
     fn run(&mut self) {
         (self.action)();
     }
+}
+
+fn observe_allocator_identity(identity: &str) {
+    let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
+        return;
+    };
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open benchmark observations");
+    serde_json::to_writer(
+        &mut file,
+        &serde_json::json!({
+            "identity": identity,
+            "observation": {
+                "timing": {
+                    "policy": ALLOCATOR_POLICY,
+                    "inner_backend": ALLOCATOR_POLICY,
+                }
+            }
+        }),
+    )
+    .expect("write benchmark observation");
+    file.write_all(b"\n").expect("terminate observation");
+}
+
+fn observe_decoder(work: Work) {
+    observe_allocator_identity(&format!(
+        "{SESSION_DECODER}/{}",
+        [
+            "decoder_wav",
+            "decoder_probe",
+            "decoder_f32_conversion",
+            "decoder_throughput"
+        ][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_abr(work: Work) {
+    observe_allocator_identity(&format!(
+        "{SESSION_ABR}/{}",
+        [
+            "abr_creation",
+            "abr_decision",
+            "abr_pure_decision",
+            "abr_estimator_loop"
+        ][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_pool(work: Work) {
+    observe_allocator_identity(&format!(
+        "{SESSION_POOL}/{}",
+        [
+            "pool_single_thread",
+            "pool_multi_thread",
+            "pool_allocation_rate",
+            "pool_scalability_1",
+            "pool_scalability_2",
+            "pool_scalability_4",
+            "pool_scalability_8",
+            "pool_scalability_16"
+        ][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_resampler(work: Work) {
+    observe_allocator_identity(&format!(
+        "{SESSION_RESAMPLER}/{}",
+        [
+            "resampler_quality_fast",
+            "resampler_quality_normal",
+            "resampler_quality_good",
+            "resampler_quality_high",
+            "resampler_passthrough",
+            "resampler_breakdown_512",
+            "resampler_breakdown_1024",
+            "resampler_breakdown_4096",
+            "resampler_deinterleave",
+            "resampler_breakdown_2048"
+        ][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_storage(work: Work) {
+    observe_allocator_identity(&format!(
+        "{SESSION_STORAGE}/{}",
+        [
+            "storage_sequential_4096",
+            "storage_sequential_16384",
+            "storage_sequential_65536",
+            "storage_sequential_262144",
+            "storage_write_4096",
+            "storage_write_16384",
+            "storage_write_65536",
+            "storage_random_read",
+            "storage_wait_range"
+        ][work.case]
+    ));
+    drop(work);
 }
 
 fn decoder_config() -> DecoderConfig<NoResamplerBackend, TestPools> {
@@ -58,7 +164,7 @@ fn create_wav_decoder(wav_data: &'static [u8]) -> Box<dyn Decoder> {
 fn prepare_decoder(index: usize) -> Work {
     if index == 0 {
         let mut decoder = create_wav_decoder(audio_wav_44100());
-        return Work::new(move || {
+        return Work::new(index, move || {
             let mut chunks = 0;
             while let Ok(outcome) = decoder.next_chunk() {
                 let Ok(chunk) = AudioChunk::try_from(outcome) else {
@@ -71,7 +177,7 @@ fn prepare_decoder(index: usize) -> Work {
         });
     }
     if index == 1 {
-        return Work::new(|| {
+        return Work::new(index, || {
             for _ in 0..10 {
                 let cursor = Cursor::new(audio_wav_44100().to_vec());
                 let decoder =
@@ -83,7 +189,7 @@ fn prepare_decoder(index: usize) -> Work {
     }
     if index == 2 {
         let mut decoder = create_wav_decoder(audio_wav_44100());
-        return Work::new(move || {
+        return Work::new(index, move || {
             let mut samples = 0;
             while let Ok(outcome) = decoder.next_chunk() {
                 let Ok(chunk) = AudioChunk::try_from(outcome) else {
@@ -95,7 +201,7 @@ fn prepare_decoder(index: usize) -> Work {
         });
     }
     let mut decoder = create_wav_decoder(perf_wav());
-    Work::new(move || {
+    Work::new(index, move || {
         let mut samples = 0;
         while let Ok(outcome) = decoder.next_chunk() {
             let Ok(chunk) = AudioChunk::try_from(outcome) else {
@@ -107,7 +213,7 @@ fn prepare_decoder(index: usize) -> Work {
     })
 }
 
-#[metabench::benchmark(SESSION_DECODER, "session_decoder", "case", gungraun_setup = prepare_decoder)]
+#[metabench::benchmark(SESSION_DECODER, "session_decoder", "case", gungraun_setup = prepare_decoder, gungraun_teardown = observe_decoder)]
 #[bench::decoder_wav(0_usize)]
 #[bench::decoder_probe(1_usize)]
 #[bench::decoder_f32_conversion(2_usize)]
@@ -134,12 +240,12 @@ fn variants() -> Vec<VariantInfo> {
 
 fn prepare_abr(index: usize) -> Work {
     match index {
-        0 => Work::new(|| {
+        0 => Work::new(index, || {
             for _ in 0..100 {
                 std::hint::black_box(AbrController::new(AbrSettings::default()));
             }
         }),
-        1 => Work::new(|| {
+        1 => Work::new(index, || {
             let controller = AbrController::new(AbrSettings::default());
             let state = AbrState::new(AbrMode::Auto(None));
             let variants = variants();
@@ -155,7 +261,7 @@ fn prepare_abr(index: usize) -> Work {
             }
             std::hint::black_box(controller);
         }),
-        2 => Work::new(|| {
+        2 => Work::new(index, || {
             let state = AbrState::new(AbrMode::Auto(None));
             let variants = variants();
             let settings = AbrSettings::default();
@@ -168,7 +274,7 @@ fn prepare_abr(index: usize) -> Work {
             };
             std::hint::black_box(state.decide(&view, Instant::now()));
         }),
-        3 => Work::new(|| {
+        3 => Work::new(index, || {
             let estimator = ThroughputEstimator::new();
             for _ in 0..32 {
                 estimator.push_sample(
@@ -183,7 +289,7 @@ fn prepare_abr(index: usize) -> Work {
     }
 }
 
-#[metabench::benchmark(SESSION_ABR, "session_abr", "case", gungraun_setup = prepare_abr)]
+#[metabench::benchmark(SESSION_ABR, "session_abr", "case", gungraun_setup = prepare_abr, gungraun_teardown = observe_abr)]
 #[bench::abr_creation(0_usize)]
 #[bench::abr_decision(1_usize)]
 #[bench::abr_pure_decision(2_usize)]
@@ -223,7 +329,7 @@ fn prepare_pool(index: usize) -> Work {
     match index {
         0 => {
             let pools = pools();
-            Work::new(move || {
+            Work::new(index, move || {
                 for _ in 0..10_000 {
                     pool_cycle(&pools);
                 }
@@ -231,11 +337,11 @@ fn prepare_pool(index: usize) -> Work {
         }
         1 => {
             let pools = pools();
-            Work::new(move || pool_threads(&pools, 8, 1_000))
+            Work::new(index, move || pool_threads(&pools, 8, 1_000))
         }
         2 => {
             let pools = pools();
-            Work::new(move || {
+            Work::new(index, move || {
                 for _ in 0..1_000 {
                     pool_cycle(&pools);
                 }
@@ -244,13 +350,13 @@ fn prepare_pool(index: usize) -> Work {
         3..=7 => {
             let threads = [1, 2, 4, 8, 16][index - 3];
             let pools = pools();
-            Work::new(move || pool_threads(&pools, threads, 1_000))
+            Work::new(index, move || pool_threads(&pools, threads, 1_000))
         }
         _ => unreachable!(),
     }
 }
 
-#[metabench::benchmark(SESSION_POOL, "session_pool", "case", gungraun_setup = prepare_pool)]
+#[metabench::benchmark(SESSION_POOL, "session_pool", "case", gungraun_setup = prepare_pool, gungraun_teardown = observe_pool)]
 #[bench::pool_single_thread(0_usize)]
 #[bench::pool_multi_thread(1_usize)]
 #[bench::pool_allocation_rate(2_usize)]
@@ -309,7 +415,7 @@ fn prepare_resampler(index: usize) -> Work {
             perf_planar()[1][..2048].to_vec(),
         ];
         let mut output = [vec![0.0; 4096], vec![0.0; 4096]];
-        return Work::new(move || {
+        return Work::new(index, move || {
             for _ in 0..1_000 {
                 std::hint::black_box(process_stereo(&mut *resampler, &input, &mut output));
             }
@@ -317,7 +423,7 @@ fn prepare_resampler(index: usize) -> Work {
     }
     if index == 8 {
         let interleaved = perf_interleaved();
-        return Work::new(move || {
+        return Work::new(index, move || {
             for _ in 0..1_000 {
                 let mut planar: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
                 for (channel, buffer) in planar.iter_mut().enumerate() {
@@ -355,14 +461,14 @@ fn prepare_resampler(index: usize) -> Work {
         vec![0.0; resampler.output_frames_max()],
         vec![0.0; resampler.output_frames_max()],
     ];
-    Work::new(move || {
+    Work::new(index, move || {
         for _ in 0..100 {
             std::hint::black_box(process_stereo(&mut *resampler, &input, &mut output));
         }
     })
 }
 
-#[metabench::benchmark(SESSION_RESAMPLER, "session_resampler", "case", gungraun_setup = prepare_resampler)]
+#[metabench::benchmark(SESSION_RESAMPLER, "session_resampler", "case", gungraun_setup = prepare_resampler, gungraun_teardown = observe_resampler)]
 #[bench::resampler_quality_fast(0_usize)]
 #[bench::resampler_quality_normal(1_usize)]
 #[bench::resampler_quality_good(2_usize)]
@@ -403,7 +509,7 @@ fn prepare_storage(index: usize) -> Work {
         _ => unreachable!(),
     };
     let (storage, temp_file) = create_test_storage(100 * 1024 * 1024);
-    Work::new(move || {
+    Work::new(index, move || {
         let _ = &temp_file;
         match index {
             0..=3 => {
@@ -429,7 +535,7 @@ fn prepare_storage(index: usize) -> Work {
     })
 }
 
-#[metabench::benchmark(SESSION_STORAGE, "session_storage", "case", gungraun_setup = prepare_storage)]
+#[metabench::benchmark(SESSION_STORAGE, "session_storage", "case", gungraun_setup = prepare_storage, gungraun_teardown = observe_storage)]
 #[bench::storage_sequential_4096(0_usize)]
 #[bench::storage_sequential_16384(1_usize)]
 #[bench::storage_sequential_65536(2_usize)]
@@ -625,5 +731,5 @@ metabench::main!(
         SESSION_RESAMPLER,
         SESSION_STORAGE
     ],
-    allocator = std::alloc::System,
+    allocator = BenchAllocator,
 );

@@ -6307,6 +6307,7 @@ dependencies = [
  "kithara-test-utils",
  "memory-stats",
  "metabench",
+ "mimalloc",
  "num-traits",
  "rand 0.10.3",
  "reqwest",
