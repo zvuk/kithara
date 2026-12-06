@@ -14,7 +14,7 @@ use kithara_events::EventBus;
 use kithara_net::NetError;
 use kithara_platform::{CancelToken, sync::Arc};
 use kithara_storage::ResourceStatus;
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 
 use crate::{
     DrmEvent, HlsEvent, HlsFailure,
@@ -415,11 +415,11 @@ where
                 }
             }
             Err(e) => {
-                debug!(
+                warn!(
                     target: "kithara_hls::settle",
                     bytes_written,
                     err = %e,
-                    "success-but-commit-failed"
+                    "HLS resource commit failed"
                 );
                 if let Some((variant_idx, segment_index)) =
                     decrypt_failure_site(planned, variant.as_ref())
