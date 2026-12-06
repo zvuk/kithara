@@ -88,28 +88,18 @@ struct PluginCheck<'a> {
 }
 
 impl<C: CheckConfig> Check<C> for PluginCheck<'_> {
-    fn id(&self) -> &'static str {
-        self.check.id()
+    delegate::delegate! {
+        to self.check {
+            fn id(&self) -> &'static str;
+            fn caches_by_file(&self) -> bool;
+            fn policy(&self) -> ScanPolicy;
+            fn autofix_hint(&self, namespace: Namespace) -> Option<String>;
+            fn is_fixable(&self) -> bool;
+        }
     }
 
     fn run(&self, ctx: &CheckContext<'_, C>) -> Result<Vec<Violation>> {
         self.check.run(&ctx.with_config(self.thresholds))
-    }
-
-    fn caches_by_file(&self) -> bool {
-        self.check.caches_by_file()
-    }
-
-    fn policy(&self) -> ScanPolicy {
-        self.check.policy()
-    }
-
-    fn autofix_hint(&self, namespace: Namespace) -> Option<String> {
-        self.check.autofix_hint(namespace)
-    }
-
-    fn is_fixable(&self) -> bool {
-        self.check.is_fixable()
     }
 
     fn fix(&self, ctx: &CheckContext<'_, C>, apply: bool) -> Result<crate::fix::FixOutcome> {
