@@ -412,15 +412,15 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
     harness.close().await;
 }
 
-/// Installs, changes and clears a deck effect while the deck plays. Under the
-/// realtime sanitizer the callback must neither allocate nor free: the cleared
-/// effect leaves through the receipt.
+/// Opens, changes and switches off a deck effect the deck was built with
+/// while the deck plays. Under the realtime sanitizer the callback must
+/// neither allocate nor free.
 #[kithara::test(tokio, platform = all)]
-async fn deck_fx_install_change_and_clear_during_playback() {
+async fn deck_fx_open_change_and_switch_off_during_playback() {
     use kithara::play::{DeckFxChange, FxMix};
     use kithara_command::When;
 
-    use crate::deck_fx::{Echo, insert};
+    use crate::deck_fx::{Echo, open};
 
     const ECHO: usize = 16 * BLOCK_FRAMES;
     let level = 0.2_f32.to_bits();
@@ -429,6 +429,7 @@ async fn deck_fx_install_change_and_clear_during_playback() {
         OfflinePlayer::with_sample_rate(
             OfflinePlayerOptions::builder()
                 .block_on_underrun(true)
+                .fx(vec![Box::new(Echo::new(ECHO))])
                 .build(),
             SAMPLE_RATE,
         )
@@ -440,9 +441,7 @@ async fn deck_fx_install_change_and_clear_during_playback() {
         |changes: Vec<DeckFxChange>| harness.with_queue(move |queue| queue.fx(When::Next, changes));
     assert!(steady(&render_blocks(&harness, 2).await), "the dry deck");
 
-    send(insert(0, Echo::new(ECHO)))
-        .await
-        .expect("install the echo");
+    send(open(0, FxMix::MAX)).await.expect("open the echo");
     let wet = render_blocks(&harness, 2 * ECHO / BLOCK_FRAMES).await;
     assert!(wet.contains(&0.0), "the fully wet echo starts silent");
     assert!(
@@ -463,33 +462,32 @@ async fn deck_fx_install_change_and_clear_during_playback() {
         "half dry, half echo"
     );
 
-    send(vec![DeckFxChange::Clear { unit: 0 }])
+    send(vec![DeckFxChange::Power { unit: 0, on: false }])
         .await
-        .expect("clear the unit");
+        .expect("switch the unit off");
     assert!(
         steady(&render_blocks(&harness, 2).await),
-        "the cleared deck is dry"
+        "the deck with its unit off is dry"
     );
     assert_eq!(harness.metrics().underruns(), 0);
     harness.close().await;
 }
 
-/// Installs the feedback delay, changes its time and feedback and clears it
-/// while the deck plays. Under the realtime sanitizer the callback must
-/// neither allocate nor free: the delay arrives with its history and leaves
-/// through the receipt.
+/// Opens the feedback delay the deck was built with, changes its time and
+/// feedback and switches it off while the deck plays. Under the realtime
+/// sanitizer the callback must neither allocate nor free.
 #[kithara::test(tokio, platform = all)]
-async fn deck_fx_delay_install_change_and_clear_during_playback() {
+async fn deck_fx_delay_open_change_and_switch_off_during_playback() {
     use kithara::{
         effects::{
             FxParamChange,
             delay::{Feedback, FeedbackHighPass},
         },
-        play::DeckFxChange,
+        play::{DeckFxChange, FxMix},
     };
     use kithara_command::When;
 
-    use crate::deck_fx::{delay_time, feedback_delay, insert};
+    use crate::deck_fx::{delay_time, feedback_delay, open};
 
     const ECHO: usize = 16 * BLOCK_FRAMES;
     let level = 0.2_f32.to_bits();
@@ -498,6 +496,7 @@ async fn deck_fx_delay_install_change_and_clear_during_playback() {
         OfflinePlayer::with_sample_rate(
             OfflinePlayerOptions::builder()
                 .block_on_underrun(true)
+                .fx(vec![Box::new(feedback_delay(ECHO))])
                 .build(),
             SAMPLE_RATE,
         )
@@ -509,9 +508,7 @@ async fn deck_fx_delay_install_change_and_clear_during_playback() {
         |changes: Vec<DeckFxChange>| harness.with_queue(move |queue| queue.fx(When::Next, changes));
     assert!(steady(&render_blocks(&harness, 2).await), "the dry deck");
 
-    send(insert(0, feedback_delay(ECHO)))
-        .await
-        .expect("install the delay");
+    send(open(0, FxMix::MAX)).await.expect("open the delay");
     let wet = render_blocks(&harness, 2 * ECHO / BLOCK_FRAMES).await;
     assert!(wet.contains(&0.0), "the fully wet delay starts silent");
     assert!(
@@ -540,23 +537,22 @@ async fn deck_fx_delay_install_change_and_clear_during_playback() {
         "the shorter delay, feeding nothing back, repeats the deck"
     );
 
-    send(vec![DeckFxChange::Clear { unit: 0 }])
+    send(vec![DeckFxChange::Power { unit: 0, on: false }])
         .await
-        .expect("clear the unit");
+        .expect("switch the unit off");
     assert!(
         steady(&render_blocks(&harness, 2).await),
-        "the cleared deck is dry"
+        "the deck with its unit off is dry"
     );
     assert_eq!(harness.metrics().underruns(), 0);
     harness.close().await;
 }
 
-/// Installs the reverb, moves decay and damping to both extremes and clears it
-/// while the deck plays. Under the realtime sanitizer the callback must neither
-/// allocate nor free: the reverb arrives with every ring and leaves through the
-/// receipt.
+/// Opens the reverb the deck was built with, moves decay and damping to both
+/// extremes and switches it off while the deck plays. Under the realtime
+/// sanitizer the callback must neither allocate nor free.
 #[kithara::test(tokio, platform = all)]
-async fn deck_fx_reverb_install_change_and_clear_during_playback() {
+async fn deck_fx_reverb_open_change_and_switch_off_during_playback() {
     use std::num::NonZeroU32;
 
     use kithara::{
@@ -564,22 +560,26 @@ async fn deck_fx_reverb_install_change_and_clear_during_playback() {
             FxParamChange,
             reverb::{Damping, Decay, Reverb, ReverbConfig},
         },
-        play::DeckFxChange,
+        play::{DeckFxChange, FxMix},
     };
     use kithara_command::When;
     use kithara_test_utils::bufpool::pools;
 
-    use crate::deck_fx::insert;
+    use crate::deck_fx::open;
 
     let level = 0.2_f32.to_bits();
     let steady = |take: &[f32]| take.iter().all(|sample| sample.to_bits() == level);
     let sounds = |take: &[f32]| {
         take.iter().all(|sample| sample.is_finite()) && take.iter().any(|sample| *sample != 0.0)
     };
+    let rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture rate");
+    let reverb = Reverb::new(rate, rate, ReverbConfig::default(), &pools())
+        .expect("the reverb fits the test pools");
     let harness = play_source(
         OfflinePlayer::with_sample_rate(
             OfflinePlayerOptions::builder()
                 .block_on_underrun(true)
+                .fx(vec![Box::new(reverb)])
                 .build(),
             SAMPLE_RATE,
         )
@@ -591,13 +591,10 @@ async fn deck_fx_reverb_install_change_and_clear_during_playback() {
         |changes: Vec<DeckFxChange>| harness.with_queue(move |queue| queue.fx(When::Next, changes));
     assert!(steady(&render_blocks(&harness, 2).await), "the dry deck");
 
-    let rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture rate");
-    let reverb = Reverb::new(rate, rate, ReverbConfig::default(), &pools())
-        .expect("the reverb fits the test pools");
-    send(insert(0, reverb)).await.expect("install the reverb");
+    send(open(0, FxMix::MAX)).await.expect("open the reverb");
     assert!(
         sounds(&render_blocks(&harness, 8).await),
-        "the installed reverb washes the deck"
+        "the open reverb washes the deck"
     );
 
     let param = |index, value| DeckFxChange::Param {
@@ -617,14 +614,125 @@ async fn deck_fx_reverb_install_change_and_clear_during_playback() {
         );
     }
 
-    send(vec![DeckFxChange::Clear { unit: 0 }])
+    send(vec![DeckFxChange::Power { unit: 0, on: false }])
         .await
-        .expect("clear the unit");
+        .expect("switch the unit off");
     assert!(
         steady(&render_blocks(&harness, 2).await),
-        "the cleared deck is dry"
+        "the deck with its unit off is dry"
     );
     assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
+}
+
+/// Opens the chorus the deck was built with, moves rate and depth to both
+/// extremes, switches host sample rate to 48 kHz and switches it off while
+/// the deck plays. Under the realtime sanitizer the callback must neither
+/// allocate, free, nor block.
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_chorus_open_change_retune_and_switch_off_during_playback() {
+    use std::num::{NonZeroU32, NonZeroUsize};
+
+    use kithara::{
+        effects::{
+            FxParamChange,
+            chorus::{Chorus, ChorusConfig, Depth, Rate},
+        },
+        play::{DeckFxChange, FxMix},
+        warp::WarpConfig,
+    };
+    use kithara_command::When;
+    use kithara_test_utils::bufpool::pools;
+
+    use crate::deck_fx::open;
+
+    let sounds = |take: &[f32]| {
+        take.iter().all(|sample| sample.is_finite()) && take.iter().any(|sample| *sample != 0.0)
+    };
+    let rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture rate");
+    let max_rate = NonZeroU32::new(96_000).expect("max rate");
+    let chorus = Chorus::new(rate, max_rate, ChorusConfig::default(), &pools())
+        .expect("the chorus fits the test pools");
+    let harness = OfflinePlayer::with_sample_rate(
+        OfflinePlayerOptions::builder()
+            .block_on_underrun(false)
+            .output_block_frames(NonZeroU32::new(64).expect("nonzero callback size"))
+            .warp(
+                WarpConfig::builder()
+                    .render_quantum_frames(NonZeroUsize::new(64).expect("nonzero quantum"))
+                    .build(),
+            )
+            .fx(vec![Box::new(chorus)])
+            .build(),
+        SAMPLE_RATE,
+    )
+    .await;
+    let mut underruns = underrun::Underruns::new(&harness);
+    let harness = load_source(
+        harness,
+        asset_source(&assets::signal_wav_sine440_1s()).into(),
+    )
+    .await;
+    let _ = render_effect_window(&harness, 2048).await;
+    underruns.checkpoint(harness.metrics(), true, "initial ready playback");
+
+    let send =
+        |changes: Vec<DeckFxChange>| harness.with_queue(move |queue| queue.fx(When::Next, changes));
+    send(open(0, FxMix::MAX)).await.expect("open the chorus");
+
+    let opened = render_effect_window(&harness, 2048).await;
+    assert!(sounds(&opened), "the open chorus outputs audio");
+    assert!(
+        opened
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|frame| frame[0].to_bits() != frame[1].to_bits()),
+        "stereo phase offsets left and right channels"
+    );
+
+    let param = |index, value| DeckFxChange::Param {
+        unit: 0,
+        change: FxParamChange { index, value },
+    };
+    for (lfo_rate, depth) in [(Rate::MAX, Depth::MAX), (Rate::MIN, Depth::MIN)] {
+        send(vec![
+            param(1, f64::from(lfo_rate)),
+            param(2, f64::from(depth)),
+        ])
+        .await
+        .expect("change chorus rate and depth");
+        assert!(
+            sounds(&render_effect_window(&harness, 1024).await),
+            "modulated chorus keeps sounding across parameter updates"
+        );
+    }
+
+    harness
+        .host()
+        .set_sample_rate(NonZeroU32::new(48_000).expect("nonzero target rate"))
+        .await
+        .expect("Host accepts the new rate");
+    let _ = render_effect_window(&harness, 64).await;
+    underruns.checkpoint(
+        harness.metrics(),
+        false,
+        "first 64 frames after chorus rate switch",
+    );
+    assert_eq!(harness.host().spec().await.sample_rate.get(), 48_000);
+    let retuned = render_effect_window(&harness, 2048).await;
+    assert!(sounds(&retuned), "chorus continues cleanly at 48 kHz");
+    underruns.checkpoint(harness.metrics(), true, "continued playback at 48 kHz");
+
+    send(vec![DeckFxChange::Power { unit: 0, on: false }])
+        .await
+        .expect("switch the unit off");
+    let dry_after = render_effect_window(&harness, 1024).await;
+    assert!(
+        sounds(&dry_after),
+        "the deck with its unit off keeps sounding dry"
+    );
+    underruns.checkpoint(harness.metrics(), true, "dry deck playback");
     harness.close().await;
 }
 

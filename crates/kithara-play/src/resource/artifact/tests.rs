@@ -8,7 +8,7 @@ use axum::{
     routing::get,
 };
 use futures::stream;
-use kithara_analysis::{AnalysisToken, TrackAnalysis};
+use kithara_analysis::{AnalysisToken, BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis};
 use kithara_assets::{AssetResource, AssetResourceState, AssetStore, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
 use kithara_net::{Headers, HttpClient, NetOptions};
@@ -21,7 +21,9 @@ use kithara_platform::{
 use kithara_test_utils::{TestHttpServer, TestTempDir, bufpool::pools, kithara, temp_dir};
 use url::Url;
 
-use super::{ArtifactDocument, ArtifactLoadError, ArtifactRequest, Cover, MAX_ARTIFACT_BYTES};
+use super::{
+    ArtifactDocument, ArtifactLoadError, ArtifactRequest, BeatGridSource, Cover, MAX_ARTIFACT_BYTES,
+};
 use crate::{
     resource::{ResourceConfig, ResourceSrc},
     test_pools::TestPools,
@@ -93,6 +95,256 @@ fn document() -> Vec<u8> {
         .write_to(&mut bytes)
         .expect("BUG: a small snapshot encodes");
     bytes
+}
+
+fn prepared_analysis() -> TrackAnalysis {
+    TrackAnalysis::builder()
+        .token(AnalysisToken::from("prepared"))
+        .source_sample_rate(NonZeroU32::new(48_000).expect("nonzero rate"))
+        .media_origin(Duration::from_millis(25))
+        .extent(96_000)
+        .coverage(std::iter::once(0..96_000).collect())
+        .beat(BeatSnapshot::new(
+            BeatArtifact::new(
+                120.0,
+                vec![(6_000, Some(0.9)), (30_000, None), (54_000, Some(0.8))],
+                vec![],
+            ),
+            BeatState::Final,
+            vec![],
+        ))
+        .settled(true)
+        .revision(1)
+        .build()
+}
+
+#[kithara::test(native, tokio)]
+async fn five_prepared_grid_sources_preserve_the_same_media_geometry(temp_dir: TestTempDir) {
+    let analysis = prepared_analysis();
+    let expected = analysis.grid().expect("fixture states geometry");
+    assert_eq!(
+        expected.as_raw().beats[0].at,
+        0.1,
+        "raw media origin is retained"
+    );
+    let mut binary = Vec::new();
+    analysis.write_to(&mut binary).expect("encode fixture");
+    let json = serde_json::to_string(expected).expect("encode grid");
+    let binary_path = temp_dir.path().join("prepared.analysis");
+    let json_path = temp_dir.path().join("prepared.json");
+    fs::write(&binary_path, &binary).expect("binary fixture");
+    fs::write(&json_path, &json).expect("JSON fixture");
+    let binary_server = Served::new(binary).await;
+    let json_server = Served::new(json.as_bytes().to_vec()).await;
+    let local = |path| ArtifactRequest {
+        src: ResourceSrc::Path(path),
+        headers: None,
+    };
+    let sources = [
+        BeatGridSource::Analysis {
+            request: local(binary_path),
+            token: "prepared".into(),
+        },
+        BeatGridSource::Analysis {
+            request: request(binary_server.url()),
+            token: "prepared".into(),
+        },
+        BeatGridSource::Grid(local(json_path)),
+        BeatGridSource::Grid(request(json_server.url())),
+        BeatGridSource::Json(json),
+    ];
+    let config = track(audio(), memory_store());
+    for source in sources {
+        let grid = config
+            .artifact_fetch()
+            .beat_grid(&source, &CancelToken::never())
+            .await
+            .expect("prepared grid reads");
+        assert_eq!(&grid, expected);
+    }
+    assert_eq!(binary_server.requests.count(), 1);
+    assert_eq!(json_server.requests.count(), 1);
+}
+
+#[kithara::test(native, tokio)]
+async fn foreign_prepared_analysis_is_refused_before_it_is_cached() {
+    let mut bytes = Vec::new();
+    prepared_analysis()
+        .write_to(&mut bytes)
+        .expect("encode fixture");
+    let served = Served::new(bytes).await;
+    let config = track(audio(), memory_store());
+    let source = |token: &str| BeatGridSource::Analysis {
+        request: request(served.url()),
+        token: token.into(),
+    };
+    assert!(matches!(
+        config
+            .artifact_fetch()
+            .beat_grid(&source("foreign"), &CancelToken::never())
+            .await,
+        Err(ArtifactLoadError::Decode { .. })
+    ));
+    config
+        .artifact_fetch()
+        .beat_grid(&source("prepared"), &CancelToken::never())
+        .await
+        .expect("correct recording reads");
+    assert_eq!(
+        served.requests.count(),
+        2,
+        "the foreign document was not retained"
+    );
+}
+
+#[kithara::test(native, tokio)]
+async fn a_foreign_token_does_not_evict_a_valid_cached_analysis() {
+    let mut bytes = Vec::new();
+    prepared_analysis()
+        .write_to(&mut bytes)
+        .expect("encode fixture");
+    let served = Served::new(bytes).await;
+    let config = track(audio(), memory_store());
+    let source = |token: &str| BeatGridSource::Analysis {
+        request: request(served.url()),
+        token: token.into(),
+    };
+    let expected = config
+        .artifact_fetch()
+        .beat_grid(&source("prepared"), &CancelToken::never())
+        .await
+        .expect("valid document is stored");
+    assert!(matches!(
+        config
+            .artifact_fetch()
+            .beat_grid(&source("foreign"), &CancelToken::never())
+            .await,
+        Err(ArtifactLoadError::Decode { .. })
+    ));
+    let retained = config
+        .artifact_fetch()
+        .beat_grid(&source("prepared"), &CancelToken::never())
+        .await
+        .expect("the original recording still reads");
+    assert_eq!(retained, expected);
+    assert_eq!(served.requests.count(), 1, "valid URL bytes remain cached");
+}
+
+#[kithara::test(native, tokio)]
+async fn inline_grid_never_interprets_a_string_as_an_address() {
+    let config = ResourceConfig::<TestPools>::for_src(audio())
+        .store(memory_store())
+        .build();
+    for text in ["https://example.com/grid.json", "/missing/grid.json", "{}"] {
+        assert!(matches!(
+            config
+                .artifact_fetch()
+                .beat_grid(&BeatGridSource::Json(text.into()), &CancelToken::never())
+                .await,
+            Err(ArtifactLoadError::Decode { .. })
+        ));
+    }
+    assert!(matches!(
+        config
+            .artifact_fetch()
+            .beat_grid(
+                &BeatGridSource::Json(" ".repeat(MAX_ARTIFACT_BYTES + 1)),
+                &CancelToken::never()
+            )
+            .await,
+        Err(ArtifactLoadError::TooLarge { .. })
+    ));
+}
+
+#[kithara::test(native, tokio)]
+async fn a_prepared_grid_never_inherits_audio_headers_on_the_same_origin() {
+    let json =
+        serde_json::to_vec(prepared_analysis().grid().expect("fixture grid")).expect("JSON grid");
+    let served = Served::new(json).await;
+    let config = track(ResourceSrc::Url(served.url()), memory_store());
+    config
+        .artifact_fetch()
+        .beat_grid(
+            &BeatGridSource::Grid(request(served.url())),
+            &CancelToken::never(),
+        )
+        .await
+        .expect("anonymous grid");
+    assert!(served.requests.headers(0).get("authorization").is_none());
+    let mut headers = Headers::default();
+    headers.insert("Authorization", "Bearer grid-token");
+    let source = BeatGridSource::Grid(ArtifactRequest {
+        src: ResourceSrc::Url(served.server.url("/other")),
+        headers: Some(headers),
+    });
+    config
+        .artifact_fetch()
+        .beat_grid(&source, &CancelToken::never())
+        .await
+        .expect("authenticated grid");
+    assert_eq!(
+        served
+            .requests
+            .headers(1)
+            .get("authorization")
+            .expect("explicit authorization"),
+        "Bearer grid-token"
+    );
+}
+
+#[kithara::test(native, tokio)]
+async fn a_declared_binary_grid_never_probes_json_as_another_format() {
+    let json =
+        serde_json::to_vec(prepared_analysis().grid().expect("fixture grid")).expect("JSON grid");
+    let served = Served::new(json).await;
+    let source = BeatGridSource::Analysis {
+        request: request(served.url()),
+        token: "prepared".into(),
+    };
+    let config = track(audio(), memory_store());
+    assert!(matches!(
+        config
+            .artifact_fetch()
+            .beat_grid(&source, &CancelToken::never())
+            .await,
+        Err(ArtifactLoadError::Decode { .. })
+    ));
+    assert_eq!(served.requests.count(), 1);
+}
+
+#[kithara::test(native, tokio)]
+async fn a_grid_redirect_cannot_forward_an_origin_credential() {
+    let json =
+        serde_json::to_vec(prepared_analysis().grid().expect("fixture grid")).expect("JSON grid");
+    let destination = Served::new(json).await;
+    let target = destination.url().to_string();
+    let redirect = TestHttpServer::new(Router::new().route(
+        "/redirect",
+        get(move || {
+            let target = target.clone();
+            async move { (StatusCode::FOUND, [("location", target)]) }
+        }),
+    ))
+    .await;
+    let mut headers = Headers::default();
+    headers.insert("Authorization", "Bearer origin-only");
+    let source = BeatGridSource::Grid(ArtifactRequest {
+        src: ResourceSrc::Url(redirect.url("/redirect")),
+        headers: Some(headers),
+    });
+    let config = track(audio(), memory_store());
+    config
+        .artifact_fetch()
+        .beat_grid(&source, &CancelToken::never())
+        .await
+        .expect("redirected document");
+    assert!(
+        destination
+            .requests
+            .headers(0)
+            .get("authorization")
+            .is_none()
+    );
 }
 
 /// A source the tests point an artifact at, written into the scratch

@@ -1,26 +1,30 @@
 use std::ops::{Add, Mul, Sub};
 
-use fearless_simd::{Level, dispatch, prelude::*};
+use fearless_simd::prelude::*;
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
-pub(crate) use super::cascade::Cascade;
 use super::simd::{padded, update};
-#[cfg(all(feature = "spectrum", not(any(target_os = "macos", target_os = "ios"))))]
-pub(crate) use super::spectrum::{Dft, Work, correlate};
-pub(crate) use super::{interpolate::interpolate, simd::narrow_f64};
 
-pub(crate) fn svf_gains<S: Simd>(simd: S, cutoffs: &[f64], rate: f64, gains: &mut [f64]) {
+pub(in crate::backend) fn svf_gains_kernel<S: Simd>(
+    simd: S,
+    cutoffs: &[f64],
+    rate: f64,
+    gains: &mut [f64],
+) {
     for gain in super::svf::cutoff_angles(simd, cutoffs, rate, gains) {
         *gain = gain.tan();
     }
 }
 
-pub(crate) fn multiply_in_place(samples: &mut [f32], gains: &[f32]) -> usize {
-    dispatch!(Level::new(), simd => multiply_in_place_kernel(simd, samples, gains))
+pub(in crate::backend) fn sine_f64_scalar(input: &[f64], output: &mut [f64]) -> usize {
+    let len = input.len().min(output.len());
+    for (dst, src) in output.iter_mut().zip(input).take(len) {
+        *dst = src.sin();
+    }
+    len
 }
 
 #[inline(always)]
-pub(super) fn multiply_in_place_kernel<S: Simd>(
+pub(in crate::backend) fn multiply_in_place_kernel<S: Simd>(
     simd: S,
     samples: &mut [f32],
     gains: &[f32],
@@ -29,13 +33,13 @@ pub(super) fn multiply_in_place_kernel<S: Simd>(
 }
 
 #[cfg(feature = "spectrum")]
-pub(crate) fn multiply(a: &[f32], b: &[f32], output: &mut [f32]) -> usize {
-    dispatch!(Level::new(), simd => multiply_kernel(simd, a, b, output))
-}
-
-#[cfg(feature = "spectrum")]
 #[inline(always)]
-pub(super) fn multiply_kernel<S: Simd>(simd: S, a: &[f32], b: &[f32], output: &mut [f32]) -> usize {
+pub(in crate::backend) fn multiply_kernel<S: Simd>(
+    simd: S,
+    a: &[f32],
+    b: &[f32],
+    output: &mut [f32],
+) -> usize {
     zip_map(simd, [a, b], output, Mul::mul)
 }
 
@@ -74,7 +78,7 @@ fn zip_map<S: Simd, F: Fn(S::f32s, S::f32s) -> S::f32s>(
 /// `Σ a[i]·b[i]` over the common prefix: one multiply-add per lane, then
 /// the lanes summed.
 #[inline(always)]
-pub(super) fn dot<S: Simd>(simd: S, a: &[f32], b: &[f32]) -> f32 {
+pub(in crate::backend) fn dot<S: Simd>(simd: S, a: &[f32], b: &[f32]) -> f32 {
     let len = a.len().min(b.len());
     let (Some(a), Some(b)) = (a.get(..len), b.get(..len)) else {
         return 0.0;
@@ -90,21 +94,13 @@ pub(super) fn dot<S: Simd>(simd: S, a: &[f32], b: &[f32]) -> f32 {
         .reduce_sum()
 }
 
-pub(crate) fn sum_squares(samples: &[f32]) -> f32 {
-    dispatch!(Level::new(), simd => sum_squares_kernel(simd, samples))
-}
-
 #[inline(always)]
-pub(super) fn sum_squares_kernel<S: Simd>(simd: S, samples: &[f32]) -> f32 {
+pub(in crate::backend) fn sum_squares_kernel<S: Simd>(simd: S, samples: &[f32]) -> f32 {
     dot(simd, samples, samples)
 }
 
-pub(crate) fn affine(samples: &mut [f32], scale: f32, offset: f32) -> usize {
-    dispatch!(Level::new(), simd => affine_kernel(simd, samples, scale, offset))
-}
-
 #[inline(always)]
-pub(super) fn affine_kernel<S: Simd>(
+pub(in crate::backend) fn affine_kernel<S: Simd>(
     simd: S,
     samples: &mut [f32],
     scale: f32,
@@ -114,30 +110,23 @@ pub(super) fn affine_kernel<S: Simd>(
     update(simd, samples, [], |x, []| x.mul_add_precise(scale, offset))
 }
 
-pub(crate) fn sub(x: &mut [f32], y: &[f32]) -> usize {
-    dispatch!(Level::new(), simd => sub_kernel(simd, x, y))
-}
-
 #[inline(always)]
-pub(super) fn sub_kernel<S: Simd>(simd: S, x: &mut [f32], y: &[f32]) -> usize {
+pub(in crate::backend) fn sub_kernel<S: Simd>(simd: S, x: &mut [f32], y: &[f32]) -> usize {
     update(simd, x, [y], |x, [y]| x.sub(y))
 }
 
-pub(crate) fn scale_add(x: &[f32], gain: f32, acc: &mut [f32]) -> usize {
-    dispatch!(Level::new(), simd => scale_add_kernel(simd, x, gain, acc))
-}
-
 #[inline(always)]
-pub(super) fn scale_add_kernel<S: Simd>(simd: S, x: &[f32], gain: f32, acc: &mut [f32]) -> usize {
+pub(in crate::backend) fn scale_add_kernel<S: Simd>(
+    simd: S,
+    x: &[f32],
+    gain: f32,
+    acc: &mut [f32],
+) -> usize {
     let gain = S::f32s::splat(simd, gain);
     update(simd, acc, [x], |acc, [x]| x.mul_add_precise(gain, acc))
 }
 
-pub(crate) fn add(x: &[f32], acc: &mut [f32]) -> usize {
-    dispatch!(Level::new(), simd => add_kernel(simd, x, acc))
-}
-
 #[inline(always)]
-pub(super) fn add_kernel<S: Simd>(simd: S, x: &[f32], acc: &mut [f32]) -> usize {
+pub(in crate::backend) fn add_kernel<S: Simd>(simd: S, x: &[f32], acc: &mut [f32]) -> usize {
     update(simd, acc, [x], |acc, [x]| acc.add(x))
 }

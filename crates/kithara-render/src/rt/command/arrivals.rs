@@ -233,7 +233,7 @@ impl Deck {
         for (entry, slot) in self.held.iter_mut().zip(self.tracks.slots()) {
             *entry = self.tracks.at(slot).map(PlayerTrack::segment);
         }
-        for (part_index, part) in commands.iter().enumerate() {
+        for part in commands {
             match part {
                 DeckPart::Attach { slot, segment, .. } => {
                     let Some(entry) = self.held.get_mut(slot.index()) else {
@@ -288,7 +288,7 @@ impl Deck {
                     }
                 }
                 DeckPart::Fx(change) => {
-                    self.validate_fx(change, commands.get(..part_index).unwrap_or_default())?;
+                    self.validate_fx(change)?;
                 }
                 DeckPart::ContinueSource { .. }
                 | DeckPart::Clock { .. }
@@ -303,25 +303,14 @@ impl Deck {
         Ok(())
     }
 
-    /// Check an FX change against the unit it names and the parts before it.
-    fn validate_fx(
-        &self,
-        change: &DeckFxChange,
-        preceding: &[DeckPart],
-    ) -> Result<(), DeckRefusal> {
+    /// Check an FX change against the unit it names.
+    fn validate_fx(&self, change: &DeckFxChange) -> Result<(), DeckRefusal> {
         let unit = change.unit();
         if unit >= self.render.fx_units() {
             return Err(DeckRefusal::MissingFxUnit { unit });
         }
         match change {
-            DeckFxChange::Install { effect, .. }
-                if effect.parameters().len() > self.programs.fx_parameters() =>
-            {
-                Err(DeckRefusal::FxParamCapacity { unit })
-            }
-            DeckFxChange::Param { change, .. }
-                if !self.render.accepts_fx(unit, *change, preceding) =>
-            {
+            DeckFxChange::Param { change, .. } if !self.render.accepts_fx(unit, *change) => {
                 Err(DeckRefusal::RefusedFxParam { unit })
             }
             _ => Ok(()),

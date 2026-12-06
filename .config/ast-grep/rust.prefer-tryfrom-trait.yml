@@ -22,9 +22,8 @@ message: |
   For `Option<Self>` use TryFrom with a unit error (`type Error = ()`)
   when the error carries no information, or introduce an enum error.
 
-  Suppress with `// ast-grep-ignore: rust.prefer-tryfrom-trait` when
-  there is a legitimate reason (e.g. a named parser with multiple input
-  types that does not fit a generic TryFrom<X>).
+  Single-&str text parsing is checked by rust.prefer-fromstr. This rule
+  owns non-text conversions, including byte slices.
 severity: error
 language: Rust
 files:
@@ -55,8 +54,12 @@ rule:
     # is already the conversion this rule asks for.
     - not:
         inside: { pattern: "impl $TRAIT for $TYPE { $$$ }", stopBy: end }
+    - not:
+        has:
+          field: parameters
+          pattern: { context: 'fn parse($_ARG: &str) {}', selector: parameters }
 constraints:
   NAME:
     regex: "^from_[a-z][a-z0-9_]*$"
   RET:
-    regex: "^(Result<Self|Option<Self|crate::Result<Self|anyhow::Result<Self)"
+    regex: '^(Result|Option|crate::Result|anyhow::Result)\s*<\s*Self\s*[,>]'

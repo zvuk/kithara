@@ -1,5 +1,11 @@
+mod beat_grid;
+pub use beat_grid::{
+    FfiBeatGridFormat, FfiBeatGridSource, FfiSyncSnapshot, FfiSyncStatus, FfiTrackSync,
+};
 mod convert;
+mod crossfade;
 pub(crate) use convert::peak_bitrate_cap;
+pub use crossfade::FfiCrossfadeGains;
 mod records;
 
 #[cfg(not(target_arch = "wasm32"))]

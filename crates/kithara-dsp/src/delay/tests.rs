@@ -5,6 +5,7 @@ use kithara_test_utils::{
     bufpool::{pools, pools_with_budget},
     kithara,
 };
+use num_traits::ToPrimitive;
 
 use super::{DelayError, DelayLine};
 
@@ -43,6 +44,42 @@ fn read_frame(line: &DelayLine, tap: super::Tap) -> [f32; 2] {
             .expect("one frame fits every tap");
     }
     frame
+}
+
+/// Independent scalar model of [`DelayLine::read_modulated`]: each frame `i`
+/// reads the chord at `delays[i]` frames behind its write slot. After `written`
+/// frames, output frame `i` writes at `written + i`, so it reads the frames at
+/// `written + i - whole` (newer) and one older, drawn from a plain per-channel
+/// history of every frame in write order. Frames before the first write are
+/// silence.
+fn modulated_reference(
+    history: &[[f32; 2]],
+    channel: usize,
+    written: usize,
+    delays: &[f64],
+    output: &mut [f32],
+) {
+    for (i, (&delay, slot)) in delays.iter().zip(output).enumerate() {
+        let whole_f = delay.floor();
+        let fraction = (delay - whole_f).to_f32().expect("fraction");
+        let whole = whole_f.to_usize().expect("whole delay");
+        let at = |back: usize| -> f32 {
+            written
+                .wrapping_add(i)
+                .checked_sub(back)
+                .and_then(|frame| history.get(frame))
+                .and_then(|frame| frame.get(channel))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let newer = at(whole);
+        let older = if fraction == 0.0 {
+            newer
+        } else {
+            at(whole.wrapping_add(1))
+        };
+        *slot = fraction.mul_add(older - newer, newer);
+    }
 }
 
 #[kithara::test]
@@ -368,4 +405,147 @@ fn debug_names_the_shape_without_the_history() {
         text,
         "DelayLine { channels: 2, capacity: 5, cursor: 0, .. }"
     );
+}
+
+/// Modulated reads against a plain scalar history, across several wraps, for a
+/// constant fractional delay (identical to [`DelayLine::read`] with a [`Tap`])
+/// and a per-frame sweep over `[1.5..=capacity - 0.5]`, plus the integer and
+/// fractional near-capacity boundaries.
+#[kithara::test]
+fn modulated_reads_match_scalar_chord_across_wraps_and_constant_delay() {
+    for capacity in [FIVE, NonZeroUsize::new(64).expect("nonzero")] {
+        let spans: &[usize] = if capacity.get() == 5 {
+            &[1, 2, 3, 4]
+        } else {
+            &[1, 4, 15, 16, 17, 32]
+        };
+        let sweeps: Vec<Vec<f64>> = spans
+            .iter()
+            .map(|&span| (0..span).map(|i| 1.5 + delay(i)).collect())
+            .collect();
+
+        let mut line = line(capacity);
+        let mut history: Vec<[f32; 2]> = Vec::new();
+        while history.len() <= 3_usize.wrapping_mul(capacity.get()) {
+            let frame = history.len();
+            push(&mut line, input(frame));
+            history.push(input(frame));
+            if history.len() < capacity.get() {
+                continue;
+            }
+            for (span, delays) in spans.iter().zip(&sweeps) {
+                let mut output = vec![0.0_f32; *span];
+                let mut expected = vec![0.0_f32; *span];
+                for channel in 0..TWO.get() {
+                    line.read_modulated(channel, delays, &mut output)
+                        .expect("sweep stays in range");
+                    modulated_reference(&history, channel, history.len(), delays, &mut expected);
+                    for (actual, expected) in output.iter().zip(&expected) {
+                        assert_eq!(
+                            actual.to_bits(),
+                            expected.to_bits(),
+                            "capacity {capacity}, span {span}, channel {channel}, written {}",
+                            history.len()
+                        );
+                    }
+                }
+            }
+        }
+
+        let cap_f = delay(capacity.get());
+        for frames in [1.5, 2.25, cap_f - 0.5] {
+            let tap = line.tap(frames).expect("tap in range");
+            for span in 1..=tap.whole() {
+                let delays = vec![frames; span];
+                let mut via_tap = vec![0.0_f32; span];
+                let mut via_modulated = vec![0.0_f32; span];
+                for channel in 0..TWO.get() {
+                    line.read(channel, tap, &mut via_tap)
+                        .expect("span within delay");
+                    line.read_modulated(channel, &delays, &mut via_modulated)
+                        .expect("constant delay");
+                    for (actual, expected) in via_modulated.iter().zip(&via_tap) {
+                        assert_eq!(
+                            actual.to_bits(),
+                            expected.to_bits(),
+                            "constant {frames}, span {span}, channel {channel}"
+                        );
+                    }
+                }
+            }
+        }
+
+        for frames in [cap_f, cap_f - 0.5] {
+            let mut output = [0.0_f32; 1];
+            let mut expected = [0.0_f32; 1];
+            for channel in 0..TWO.get() {
+                line.read_modulated(channel, &[frames], &mut output)
+                    .expect("boundary delay in range");
+                modulated_reference(&history, channel, history.len(), &[frames], &mut expected);
+                assert_eq!(
+                    output.first().expect("one").to_bits(),
+                    expected.first().expect("one").to_bits(),
+                    "boundary {frames}, channel {channel}"
+                );
+            }
+        }
+    }
+}
+
+/// `read_modulated` refuses out-of-range and malformed delays without touching
+/// the output slice.
+#[kithara::test]
+fn modulated_read_refuses_out_of_range_and_bad_shapes_untouched() {
+    let mut line = line(FIVE);
+    for n in 0..17 {
+        push(&mut line, input(n));
+    }
+    for frames in [
+        0.0,
+        0.5,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        5.25,
+        6.0,
+    ] {
+        let mut output = [7.0_f32; 3];
+        assert_eq!(
+            line.read_modulated(0, &[frames], output.get_mut(..1).expect("prefix")),
+            Err(DelayError::OutOfRange),
+            "{frames}"
+        );
+        assert_eq!(output, [7.0_f32; 3]);
+    }
+    let mut output = [7.0_f32; 2];
+    assert_eq!(
+        line.read_modulated(0, &[2.5, 5.5], &mut output),
+        Err(DelayError::OutOfRange)
+    );
+    assert_eq!(output, [7.0_f32; 2]);
+
+    let mut output = [7.0_f32; 3];
+    for (channel, delays) in [
+        (0, [2.5, 2.5].as_slice()),
+        (2, [2.5, 2.5, 2.5].as_slice()),
+        (0, [2.5, 2.5, 2.5].as_slice()),
+    ] {
+        assert_eq!(
+            line.read_modulated(channel, delays, &mut output),
+            Err(DelayError::Shape)
+        );
+        assert_eq!(output, [7.0_f32; 3]);
+    }
+
+    let long = self::line(NonZeroUsize::new(10).expect("nonzero"));
+    let mut output = [7.0_f32; 2];
+    assert_eq!(
+        long.read_modulated(0, &[10.0, 1.5], &mut output),
+        Err(DelayError::Shape)
+    );
+    assert_eq!(output, [7.0_f32; 2]);
+
+    let mut empty: [f32; 0] = [];
+    assert_eq!(line.read_modulated(0, &[], &mut empty), Ok(()));
 }

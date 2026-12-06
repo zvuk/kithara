@@ -27,6 +27,8 @@ unsafe extern "C" {
         length: VdspLength,
     );
 
+    pub(super) fn vvsin(output: *mut f64, input: *const f64, length: *const i32);
+
     pub(super) fn vvtan(output: *mut f64, input: *const f64, length: *const i32);
 
     pub(super) fn vDSP_DFT_DestroySetup(setup: VdspDftSetup);

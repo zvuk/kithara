@@ -104,9 +104,16 @@ async fn two_decks_keep_separate_effects() {
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_other_deck_is_unaffected() {
-    let halved = || crate::deck_fx::insert(0, crate::deck_fx::Curve(|sample| sample * 0.5));
-    let alone = MixHarness::new(1).await;
-    alone.fx(0, halved()).await;
+    let halved = |deck: usize| -> Vec<Box<dyn kithara::play::DeckEffect>> {
+        if deck == 0 {
+            vec![Box::new(crate::deck_fx::Curve(|sample| sample * 0.5))]
+        } else {
+            Vec::new()
+        }
+    };
+    let opened = || crate::deck_fx::wet_units(1);
+    let alone = MixHarness::with_fx(1, halved).await;
+    alone.fx(0, opened()).await;
     alone
         .play(&[assets::fixed_constant_wav_cd_fifth_1323000()])
         .await;
@@ -117,8 +124,8 @@ async fn deck_fx_other_deck_is_unaffected() {
         false,
     )
     .await;
-    let both = MixHarness::new(2).await;
-    both.fx(0, halved()).await;
+    let both = MixHarness::with_fx(2, halved).await;
+    both.fx(0, opened()).await;
     both.play(&[
         assets::fixed_constant_wav_cd_fifth_1323000(),
         assets::fixed_constant_wav_cd_three_tenths_1323000(),
@@ -225,6 +232,14 @@ impl MixHarness {
     // Players are built but not started, so a level set before `play` is kept for
     // each player's first slot.
     async fn new(count: usize) -> Self {
+        Self::with_fx(count, |_| Vec::new()).await
+    }
+
+    /// `count` decks, deck `n` built with the effects `fx(n)`.
+    async fn with_fx(
+        count: usize,
+        fx: impl Fn(usize) -> Vec<Box<dyn kithara::play::DeckEffect>>,
+    ) -> Self {
         let pools = pools();
         let store_dir = TestTempDir::new();
         let store = AssetStore::builder(pools.clone())
@@ -241,9 +256,10 @@ impl MixHarness {
         .await
         .expect("create product offline Host");
         let mut players = Vec::with_capacity(count);
-        for _ in 0..count {
+        for deck in 0..count {
             let config = QueueConfig::builder()
                 .store(store.clone())
+                .fx(fx(deck))
                 .prep(
                     ResourcePrep::builder()
                         .worker(PlayWorker::new(

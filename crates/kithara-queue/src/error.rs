@@ -5,6 +5,10 @@ use kithara_play::PlayError;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum QueueError {
+    #[error("item index {index} out of range (len: {len})")]
+    InvalidIndex { index: usize, len: usize },
+    #[error("track identity is already queued: {0:?}")]
+    DuplicateTrackId(TrackId),
     /// Source URL failed to parse as a URL or absolute file path.
     #[error("invalid URL or path: {0}")]
     InvalidUrl(String),

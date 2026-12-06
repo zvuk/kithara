@@ -1,46 +1,43 @@
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod accelerate;
 #[cfg(feature = "spectrum")]
-mod bins;
-#[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
-mod cascade;
+pub(in crate::backend) mod bins;
+#[cfg(any(
+    test,
+    feature = "routes",
+    not(any(target_os = "macos", target_os = "ios"))
+))]
+pub(crate) mod cascade;
 pub(crate) mod crossover;
 pub(crate) mod curve;
 pub(crate) mod delay;
-mod envelope;
-mod fir;
-mod interpolate;
+pub(in crate::backend) mod envelope;
+pub(crate) mod fir;
+pub(crate) mod interpolate;
 pub(crate) mod layout;
-mod one_pole;
-#[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
+pub(crate) mod one_pole;
 pub(crate) mod portable;
 pub(crate) mod route;
-mod simd;
-#[cfg(all(
-    feature = "spectrum",
-    any(test, not(any(target_os = "macos", target_os = "ios")))
-))]
-mod spectrum;
-mod svf;
+pub(in crate::backend) mod simd;
+#[cfg(feature = "spectrum")]
+pub(crate) mod spectrum;
+pub(crate) mod svf;
 #[cfg(test)]
 mod tests;
-mod window;
+pub(in crate::backend) mod window;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) use accelerate as platform;
 #[cfg(feature = "spectrum")]
 pub(crate) use bins::prediction_difference;
 pub(crate) use curve::{fade::gains, ratio::ratio_ramp};
-pub(crate) use delay::read as delay_read;
+pub(crate) use delay::{read as delay_read, read_modulated as delay_read_modulated};
 pub(crate) use envelope::attack_release;
 pub use fir::Fir;
 pub(crate) use interpolate::quadratic;
 pub(crate) use one_pole::low_pass as one_pole_low_pass;
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
-pub(crate) use portable as platform;
 pub use simd::sanitize;
 pub(crate) use simd::{
     crossfade_linear, div, first_quiet, last_loud, mul_add, multiply_squared_in_place, ramp,
     scale_in_place,
 };
+pub(crate) use svf::svf_gains;
 pub(crate) use window::{all_finite, biquad_window};

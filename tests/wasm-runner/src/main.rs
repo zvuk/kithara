@@ -190,7 +190,11 @@ async fn report(session: &Session, limit: Duration) -> Result<bool> {
     let mut output = String::new();
     let mut offset = 0;
     loop {
-        let (chunk, next) = session.text_since("output", offset, deadline).await?;
+        // Let one read run a full poll interval even when the report deadline
+        // is nearer, so a slow-but-healthy read is not cut off and misread as
+        // a stalled script call; the report deadline still bounds the loop.
+        let read_deadline = deadline.max(Instant::now() + POLL);
+        let (chunk, next) = session.text_since("output", offset, read_deadline).await?;
         offset = next;
         io::stdout().write_all(chunk.as_bytes())?;
         output.push_str(&chunk);

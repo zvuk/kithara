@@ -66,7 +66,7 @@ impl Case {
         }
     }
 
-    fn fingerprint(&self) -> String {
+    pub(super) fn fingerprint(&self) -> String {
         let canonical = serde_json::to_vec(&(&self.id, &self.parameters, &self.boundary))
             .expect("case declaration serialization is infallible");
         sha256(&canonical)

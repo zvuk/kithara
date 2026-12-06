@@ -52,8 +52,8 @@ pub use buffer::{append_interleaved, deinterleave_channels_into_at, interleave_i
 pub use layout::{deinterleave_channel_major, deinterleave_variable, downmix};
 pub use vector::{
     add, affine, crossfade_linear, div, last_loud, mul_add, multiply_in_place,
-    multiply_squared_in_place, narrow_f64, ramp, ratio_ramp, scale_add, scale_in_place, sub,
-    sum_squares,
+    multiply_squared_in_place, narrow_f64, ramp, ratio_ramp, scale_add, scale_in_place, sine_f64,
+    sub, sum_squares,
 };
 
 #[cfg(doctest)]

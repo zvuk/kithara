@@ -1,6 +1,6 @@
 use std::{num::NonZeroUsize, ops::Range};
 
-use fearless_simd::{Level, Simd, dispatch};
+use fearless_simd::Simd;
 use kithara_signal::PlanarView;
 
 use super::{Split, scalar, simd};
@@ -10,13 +10,13 @@ pub(crate) fn interleave(source: PlanarView<'_>, output: &mut [f32]) -> usize {
     route!(table::layout_interleave => (source, output))
 }
 
-pub(crate) fn split<'a, I: ExactSizeIterator<Item = &'a mut [f32]>>(
+pub(crate) fn split<Vout: AsMut<[f32]>>(
     input: &[f32],
     channels: NonZeroUsize,
-    planes: I,
+    output: &mut [Vout],
     range: Range<usize>,
 ) -> usize {
-    split_prepared(Split::prepared(input, channels, planes, range))
+    route!(table::layout_deinterleave => (input, channels, output, range))
 }
 
 pub(crate) fn major(
@@ -33,10 +33,32 @@ pub(crate) fn downmix(input: &[f32], channels: NonZeroUsize, output: &mut [f32])
     route!(table::layout_downmix => (input, channels, output))
 }
 
-pub(in crate::backend) fn split_native<'a, I: ExactSizeIterator<Item = &'a mut [f32]>>(
-    job: Split<'_, I>,
+#[inline(always)]
+pub(in crate::backend) fn split_kernel<S: Simd, Vout: AsMut<[f32]>>(
+    level: S,
+    input: &[f32],
+    channels: NonZeroUsize,
+    output: &mut [Vout],
+    range: Range<usize>,
 ) -> usize {
-    dispatch!(Level::new(), level => simd::split_kernel(level, job))
+    simd::split_kernel(
+        level,
+        Split::prepared(input, channels, output.iter_mut().map(AsMut::as_mut), range),
+    )
+}
+
+pub(in crate::backend) fn split_scalar<Vout: AsMut<[f32]>>(
+    input: &[f32],
+    channels: NonZeroUsize,
+    output: &mut [Vout],
+    range: Range<usize>,
+) -> usize {
+    scalar::split(Split::prepared(
+        input,
+        channels,
+        output.iter_mut().map(AsMut::as_mut),
+        range,
+    ))
 }
 
 #[inline(always)]
@@ -59,10 +81,4 @@ pub(in crate::backend) fn major_scalar(
     range: Range<usize>,
 ) -> usize {
     scalar::split(Split::major(input, channels, output, stride, range))
-}
-
-pub(in crate::backend) fn split_prepared<'a, I: ExactSizeIterator<Item = &'a mut [f32]>>(
-    job: Split<'_, I>,
-) -> usize {
-    route!(table::layout_deinterleave => (job))
 }

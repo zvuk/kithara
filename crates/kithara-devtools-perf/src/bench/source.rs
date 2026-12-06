@@ -233,13 +233,27 @@ pub(super) fn build_provenance(
         true,
     )?;
     let mut proof = format!(
-        "controller {}\nOS {}\nARCH {}\ndeclaration SHA-256 {digest}\n{PREFLIGHT_STRIP}=none\n",
+        "controller {}\nOS {}\nARCH {}\ndeclaration SHA-256 {digest}\n",
         std::str::from_utf8(&controller.stdout)?.trim(),
         std::env::consts::OS,
         std::env::consts::ARCH
     );
-    let base = sources.base.as_deref().context("preflight base source")?;
-    for (arm, root) in [("base", base), ("head", &sources.head)] {
+    if sources.base.is_some() {
+        writeln!(proof, "{PREFLIGHT_STRIP}=none")?;
+    } else {
+        writeln!(
+            proof,
+            "{PREFLIGHT_STRIP}={:?}",
+            std::env::var_os(PREFLIGHT_STRIP)
+        )?;
+    }
+    for (arm, root) in sources
+        .base
+        .as_deref()
+        .map(|base| ("base", base))
+        .into_iter()
+        .chain(std::iter::once(("head", sources.head.as_path())))
+    {
         let commit = log.output(
             Command::new("git")
                 .args(["cat-file", "commit", "HEAD"])

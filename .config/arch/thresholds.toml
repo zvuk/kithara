@@ -545,9 +545,6 @@ export_attrs = [
 # Symbol names never flagged (escape hatch for false positives the syntactic
 # scanner cannot resolve — e.g. names reached only through a macro expansion or
 # a non-Rust caller).
-#   advance_to_next_item: documented public QueuePlayer API (AVQueuePlayer
-#   analogue) exposed to Swift via the uniffi FFI layer; the only in-tree Rust
-#   caller is a test.
 #   ensure_thread_pool: emitted by the #[kithara::test(browser)] macro on the
 #   WASM path (kithara_platform::tokio::ensure_thread_pool().await); the call
 #   lives in cfg-disabled macro expansion the default-target scan cannot see.
@@ -573,7 +570,6 @@ export_attrs = [
 #   queue.rs test modules, so it cannot relocate into either without
 #   duplicating the backend mock.
 exempt = [
-  "advance_to_next_item",
   "ensure_thread_pool",
   "env_mutation_lock",
   "active_named_thread_count",
@@ -585,3 +581,17 @@ exempt = [
 # module dirs whose callers live in cfg-disabled or non-Rust (JNI) code the
 # scan cannot see. Reporting still lists them; deletion is held for review.
 fix_protect_paths = ["/android/"]
+
+[dsp_kernel_routes]
+enabled = true
+crate_src_dir = "crates/kithara-dsp/src/"
+route_dir = "crates/kithara-dsp/src/backend/route/"
+route_table = "crates/kithara-dsp/src/backend/route/table.rs"
+bench_dir = "crates/kithara-dsp/benches/"
+selection_patterns = [
+  "Level::new",
+  "Level::fallback",
+  "dispatch!",
+  "platform::",
+  "as platform",
+]

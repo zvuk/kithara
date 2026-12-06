@@ -68,6 +68,10 @@ impl HostedDeck<TestPools> for ManualDeck {
         self.mixer
     }
 
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
+        Vec::new()
+    }
+
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {

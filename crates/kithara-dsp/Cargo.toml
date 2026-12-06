@@ -80,7 +80,14 @@ required-features = ["routes"]
 [[bench]]
 name = "vector_fade"
 harness = false
+required-features = ["routes"]
 
 [[bench]]
 name = "biquad_planes"
 harness = false
+required-features = ["routes"]
+
+[[bench]]
+name = "chorus_primitives"
+harness = false
+required-features = ["routes"]

@@ -28,12 +28,7 @@ impl DeckObservation {
     pub(super) fn new(config: DeckMixerConfig) -> Self {
         Self {
             mix: config.mix(),
-            mixer: DeckSnapshot::new(
-                config.slots(),
-                config.eq_bands(),
-                config.fx_units(),
-                config.fx_parameters(),
-            ),
+            mixer: DeckSnapshot::new(config.slots(), config.eq_bands()),
             suspended: false,
             meter_activation: None,
         }
@@ -421,6 +416,26 @@ where
     #[must_use]
     pub fn warp_controls(&self) -> Option<WarpControls> {
         self.view.read().controls
+    }
+
+    /// Renderer controls confirmed on the shown track, absent before a track opens.
+    #[must_use]
+    pub fn applied_controls(&self) -> Option<WarpControls> {
+        self.view
+            .read()
+            .track
+            .as_ref()
+            .filter(|track| {
+                matches!(
+                    track.status,
+                    PlayingStatus::Loaded
+                        | PlayingStatus::Playing { .. }
+                        | PlayingStatus::Paused { .. }
+                        | PlayingStatus::Faded { .. }
+                        | PlayingStatus::Ended { .. }
+                )
+            })
+            .map(|track| track.controls)
     }
 
     /// Mix settings applied by the deck's last receipt.

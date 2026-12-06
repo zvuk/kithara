@@ -17,7 +17,7 @@ use kithara_devtools_ratchet::{
 use super::{
     super::config::ArchConfig, arc_clone_hotspots, args_wrapper_struct, cancel_root_sites,
     canonical_types, cfg_density, dead_exports, declaration_index::DeclarationIndex, direction,
-    duplicate_error_enums, facade_pool_owner, field_always_constant,
+    dsp_kernel_routes, duplicate_error_enums, facade_pool_owner, field_always_constant,
     field_always_equals_other_field, field_passthrough, file_density, file_size,
     firewheel_dsp_facade, flat_directory, fn_arg_count, fn_cyclomatic, generic_param_count,
     god_module, god_struct, god_trait, max_nesting, mixed_entities, module_fan_out, module_layers,
@@ -255,6 +255,7 @@ pub(crate) fn registry() -> Vec<Box<dyn Check>> {
         Box::new(single_impl_size::SingleImplSize),
         Box::new(single_word_filenames::SingleWordFilenames),
         Box::new(module_layers::ModuleLayers),
+        Box::new(dsp_kernel_routes::DspKernelRoutes),
     ]
 }
 

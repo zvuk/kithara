@@ -3,18 +3,16 @@ use std::{
     ops::{Add, Deref, Div, Mul, Range, Shr, Sub},
 };
 
-#[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
-use fearless_simd::f64x2;
-use fearless_simd::{Level, dispatch, prelude::*};
+use fearless_simd::{f64x2, prelude::*};
 use num_traits::AsPrimitive;
 
-use super::{last_loud_kernel, padded};
+use super::padded;
 use crate::backend::route::{route, table};
 
 /// Replaces `NaN`, ±infinity, subnormals and −0.0 with `+0.0` in place; every
 /// other value keeps its bits.
 pub fn sanitize(samples: &mut [f32]) {
-    dispatch!(Level::new(), simd => sanitize_kernel(simd, samples));
+    route!(table::sanitize => (samples));
 }
 
 #[inline(always)]
@@ -39,21 +37,9 @@ pub(in crate::backend) fn div_kernel<S: Simd>(simd: S, samples: &mut [f32], divi
     update(simd, samples, [], |x, []| x.div(divisor))
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
 pub(crate) fn scale_in_place(samples: &mut [f32], gain: f32) -> usize {
-    let level = Level::new();
-    // The target already supplies NEON, without a feature trampoline.
-    if let Some(neon) = level.as_neon() {
-        return scale_in_place_kernel(neon, samples, gain);
-    }
-    dispatch!(level, simd => scale_in_place_kernel(simd, samples, gain))
-}
-
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-#[inline(never)]
-pub(crate) fn scale_in_place(samples: &mut [f32], gain: f32) -> usize {
-    dispatch!(Level::new(), simd => scale_in_place_kernel(simd, samples, gain))
+    route!(table::scale_in_place => (samples, gain))
 }
 
 #[inline(always)]
@@ -249,7 +235,7 @@ pub(crate) fn crossfade_linear(
     first: usize,
     frames: usize,
 ) -> usize {
-    dispatch!(Level::new(), simd => crossfade_linear_kernel(simd, outgoing, samples, channels, first, frames))
+    route!(table::crossfade_linear => (outgoing, samples, channels, first, frames))
 }
 
 #[inline(always)]
@@ -455,7 +441,7 @@ pub(crate) fn first_quiet<P: Deref<Target = [f32]>>(
     range: Range<usize>,
     limit: f32,
 ) -> usize {
-    dispatch!(Level::new(), simd => first_quiet_kernel(simd, planes, range, limit))
+    route!(table::first_quiet => (planes, range, limit))
 }
 
 #[inline(always)]
@@ -497,12 +483,6 @@ pub(in crate::backend) fn first_quiet_kernel<S: Simd, P: Deref<Target = [f32]>>(
         .unwrap_or(range.end)
 }
 
-#[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
-pub(crate) fn narrow_f64(input: &[f64], output: &mut [f32]) -> usize {
-    dispatch!(Level::new(), simd => narrow_kernel(simd, input, output))
-}
-
-#[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
 pub(in crate::backend) fn narrow_kernel<S: Simd>(
     simd: S,
     input: &[f64],
@@ -530,7 +510,7 @@ pub(crate) fn multiply_squared_in_place(
     square: &[f32],
     gains: &[f32],
 ) -> usize {
-    dispatch!(Level::new(), simd => multiply_squared_kernel(simd, samples, square, gains))
+    route!(table::multiply_squared_in_place => (samples, square, gains))
 }
 
 pub(in crate::backend) fn multiply_squared_kernel<S: Simd>(
@@ -549,5 +529,5 @@ pub(crate) fn last_loud(samples: &[f32], limit: f32) -> Option<usize> {
     if last.abs() > limit {
         return Some(prefix.len());
     }
-    dispatch!(Level::new(), simd => last_loud_kernel(simd, samples, limit))
+    route!(table::last_loud => (samples, limit))
 }

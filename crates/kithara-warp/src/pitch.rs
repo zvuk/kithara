@@ -48,6 +48,8 @@ pub enum PitchStep {
     Reset,
     /// Keylock switched, the shift kept.
     ToggleKeylock,
+    /// Sets keylock without changing the shift.
+    Keylock(bool),
 }
 
 impl Default for Pitch {
@@ -67,14 +69,14 @@ impl Pitch {
     /// This pitch moved by `step`.
     #[must_use]
     pub const fn step(self, step: PitchStep) -> Self {
+        let shift = self.shift();
         match step {
-            PitchStep::Up => self.with_shift(self.shift().step_up()),
-            PitchStep::Down => self.with_shift(self.shift().step_down()),
+            PitchStep::Up => self.with_shift(shift.step_up()),
+            PitchStep::Down => self.with_shift(shift.step_down()),
             PitchStep::Reset => self.with_shift(Semitones::DEFAULT),
-            PitchStep::ToggleKeylock => match self {
-                Self::Vinyl { shift } => Self::Held { shift },
-                Self::Held { shift } => Self::Vinyl { shift },
-            },
+            PitchStep::Keylock(true) => Self::Held { shift },
+            PitchStep::Keylock(false) => Self::Vinyl { shift },
+            PitchStep::ToggleKeylock => self.step(PitchStep::Keylock(!self.keylock())),
         }
     }
 
@@ -133,6 +135,14 @@ mod tests {
     #[case::lock_keeps_the_shift(
         Pitch::Vinyl { shift: semitones(5) }.step(PitchStep::ToggleKeylock),
         Pitch::Held { shift: semitones(5) }
+    )]
+    #[case::keylock_on_is_idempotent(
+        Pitch::Vinyl { shift: semitones(5) }.step(PitchStep::Keylock(true)).step(PitchStep::Keylock(true)),
+        Pitch::Held { shift: semitones(5) }
+    )]
+    #[case::keylock_off_is_idempotent(
+        Pitch::Held { shift: semitones(5) }.step(PitchStep::Keylock(false)).step(PitchStep::Keylock(false)),
+        Pitch::Vinyl { shift: semitones(5) }
     )]
     #[case::up(
         Pitch::Held { shift: semitones(2) }.step(PitchStep::Up),

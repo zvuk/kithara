@@ -497,12 +497,7 @@ fn native_marked_at<R>(
     let output = mock::output(None).get();
     let spec = AudioSpec::new(2, mock::SAMPLE_RATE);
     let mixer_config = DeckMixerConfig::default();
-    let mut snapshot = DeckSnapshot::new(
-        mixer_config.slots(),
-        mixer_config.eq_bands(),
-        mixer_config.fx_units(),
-        mixer_config.fx_parameters(),
-    );
+    let mut snapshot = DeckSnapshot::new(mixer_config.slots(), mixer_config.eq_bands());
     snapshot.slots[0].mark = Some(mark);
     snapshot.slots[0].position = mark.position.as_secs_f64();
     snapshot.slots[0].source = Some(AudioChunkInfo {

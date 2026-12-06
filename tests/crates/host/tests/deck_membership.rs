@@ -17,9 +17,9 @@ use kithara::{
         thread,
     },
     play::{
-        BufferGeometryError, DeckControl, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError,
-        PlayWorker, PlayWorkerConfig, PlayerFactory, ResourcePrep, SessionError, SessionEvent,
-        TrackReceipt,
+        BufferGeometryError, DeckControl, DeckEffect, DeckMixerConfig, DeckPass, HostedDeck,
+        Outbox, PlayError, PlayWorker, PlayWorkerConfig, PlayerFactory, ResourcePrep, SessionError,
+        SessionEvent, TrackReceipt,
     },
     queue::{Queue, QueueConfig},
     warp::WarpConfig,
@@ -215,6 +215,7 @@ impl<S, P: HostedDeck<S>> HostedDeck<S> for ThreadProbe<P> {
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
+            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
             fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>);
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);

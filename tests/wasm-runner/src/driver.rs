@@ -396,7 +396,10 @@ mod tests {
                         .unwrap_or_default();
                     match target {
                         "output" => {
-                            sleep(Duration::from_millis(10)).await;
+                            // Slower than the 60 ms report limit below yet
+                            // within a poll interval, so a healthy slow read is
+                            // not mistaken for a stalled script call.
+                            sleep(Duration::from_millis(80)).await;
                             json!({ "value": { "chunk": "", "next": 0 } }).to_string()
                         }
                         "console_output" => {

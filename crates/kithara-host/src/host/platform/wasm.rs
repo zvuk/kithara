@@ -229,6 +229,10 @@ mod tests {
             DeckMixerConfig::default()
         }
 
+        fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
+            Vec::new()
+        }
+
         fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
             self.close.result()?;
             self.detach.result()

@@ -2,6 +2,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Component, Path},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -84,6 +85,13 @@ pub(super) fn digest(path: &Path, limit: u64, label: &str) -> Result<String> {
     Ok(hex::encode(Sha256::digest(text.as_bytes())))
 }
 
+pub(super) fn unix_ms() -> Result<u64> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("clock before epoch")?;
+    u64::try_from(elapsed.as_millis()).context("measurement timestamp overflows")
+}
+
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let limit = u64::try_from(kithara_devtools_context::consts::MAX_MANIFEST_BYTES)
         .context("metadata limit")?;
@@ -144,7 +152,7 @@ pub(super) fn validate_plan(plan: &MatrixPlan, run_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn directories(path: &Path) -> Result<BTreeSet<String>> {
+pub(super) fn directories(path: &Path) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     for entry in fs::read_dir(path).with_context(|| format!("read {}", path.display()))? {
         let entry = entry.context("read measurement directory entry")?;

@@ -4,7 +4,10 @@ use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 use num_traits::ToPrimitive;
 
 use super::{FftLen, SpectrumError};
-use crate::{backend::platform, consts};
+use crate::{
+    backend::route::{route, table},
+    consts,
+};
 
 /// A real FFT of one length behind a Hann window.
 ///
@@ -15,7 +18,7 @@ use crate::{backend::platform, consts};
 pub struct Fft {
     len: FftLen,
     window: Box<[f32]>,
-    dft: platform::Dft,
+    dft: table::fft_dft::Dft,
 }
 
 /// One frame's spectrum: bins `0..=N/2` as real and imaginary planes, and
@@ -25,7 +28,7 @@ pub struct Spectrum {
     len: FftLen,
     re: SampleBuffer,
     im: SampleBuffer,
-    work: platform::Work,
+    work: table::fft_dft::Work,
 }
 
 impl Fft {
@@ -34,8 +37,8 @@ impl Fft {
     pub fn new(len: FftLen) -> Result<Self, SpectrumError> {
         Ok(Self {
             len,
-            window: hann(len, platform::Dft::WINDOW_SCALE),
-            dft: platform::Dft::try_from(len)?,
+            window: hann(len, table::fft_dft::Dft::WINDOW_SCALE),
+            dft: table::fft_dft::Dft::try_from(len)?,
         })
     }
 
@@ -77,7 +80,7 @@ impl Fft {
             .input_mut()
             .split_at_mut_checked(frame.len())
             .ok_or(SpectrumError::Shape)?;
-        let _ = platform::multiply(frame, &self.window, signal);
+        let _ = route!(table::multiply => (frame, &self.window, signal));
         padding.fill(0.0);
         let (re, im): (&mut [f32], &mut [f32]) = (re, im);
         self.dft.forward(work, [re, im])
@@ -101,7 +104,7 @@ impl Spectrum {
 
 /// `A0 − A0·cos(2πn / (N − 1))` times `scale`, the backend's gain
 /// correction.
-pub(super) fn hann(len: FftLen, scale: f32) -> Box<[f32]> {
+pub(crate) fn hann(len: FftLen, scale: f32) -> Box<[f32]> {
     let step = TAU / len.get().saturating_sub(1).to_f32().unwrap_or(f32::NAN);
     (0..len.get())
         .map(|n| {
