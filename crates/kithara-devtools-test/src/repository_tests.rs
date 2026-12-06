@@ -160,6 +160,38 @@ fn nextest_process_deadlines_follow_the_resolved_mode() {
 }
 
 #[test]
+fn radio_endurance_deadlines_keep_ci_short_and_bound_manual_runs() {
+    let shipped: toml::Value =
+        toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();
+    let filter = "package(=kithara-ffi) and test(live_radio_endurance)";
+    for (profile, period, count) in [
+        ("default", "26s", 1),
+        ("flash", "26s", 1),
+        ("radio-soak", "30s", 63),
+    ] {
+        let rule = shipped["profile"][profile]["overrides"]
+            .as_array()
+            .and_then(|rules| {
+                rules
+                    .iter()
+                    .find(|rule| rule["filter"].as_str() == Some(filter))
+            })
+            .unwrap_or_else(|| panic!("{profile} must bound the radio matrix"));
+        let timeout = &rule["slow-timeout"];
+        assert_eq!(timeout["period"].as_str(), Some(period), "{profile}");
+        assert_eq!(
+            timeout["terminate-after"].as_integer(),
+            Some(count),
+            "{profile}"
+        );
+    }
+    assert_eq!(
+        shipped["profile"]["radio-soak"]["retries"].as_integer(),
+        Some(0)
+    );
+}
+
+#[test]
 fn shipped_flash_deadline_exceptions_are_explicit() {
     let shipped: toml::Value =
         toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();

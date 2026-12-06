@@ -37,12 +37,12 @@ fn seconds() -> u64 {
             .expect("KITHARA_RADIO_TEST_SECONDS must be an integer")
     });
     assert!(
-        (6..=86_400).contains(&seconds),
-        "radio duration must be 6..86400 seconds"
+        (6..=1800).contains(&seconds),
+        "radio duration must be 6..1800 seconds"
     );
     assert!(
-        seconds <= 30 || env::var("NEXTEST_PROFILE").as_deref() == Ok("radio-soak"),
-        "long radio runs require the manual radio-soak profile"
+        seconds == 6 || env::var("NEXTEST_PROFILE").as_deref() == Ok("radio-soak"),
+        "nondefault radio durations require the manual radio-soak profile"
     );
     seconds
 }
@@ -65,13 +65,8 @@ fn external_urls() -> Option<[String; 2]> {
     }
 }
 
-fn radio_budget() -> Duration {
-    let seconds = seconds();
-    Duration::from_secs(seconds + 20 + seconds / 20)
-}
-
 // Native codecs, NSURLSession and the autonomous output pacer use OS clocks.
-#[kithara::test(platform = apple, tokio, multi_thread, flash(false), timeout(radio_budget()))]
+#[kithara::test(platform = apple, tokio, multi_thread, flash(false))]
 #[case::mpeg_ts(ContainerFormat::MpegTs, AudioCodec::AacLc, true)]
 #[case::adts(ContainerFormat::Adts, AudioCodec::AacLc, false)]
 #[case::fmp4(ContainerFormat::Fmp4, AudioCodec::AacLc, false)]

@@ -86,7 +86,9 @@ advances the playlist through a 70-second pause while the short case waits only
 one second. Output windows, media time and the paused rate are checked; separate
 stereo channels identify the two fixture stations after switching.
 
-The manual profile leaves CI timeouts unchanged.
+Nextest bounds each short CI case to 26 seconds including setup and teardown.
+Nondefault durations (6 through 1800 seconds) require the explicit manual
+`radio-soak` profile, which bounds each case to 1890 seconds.
 Long fixtures use 0.96-second segments to keep playlist generation bounded;
 the short cases retain 0.25-second segments and the same accelerated expiry.
 Run all formats for 30 minutes:
