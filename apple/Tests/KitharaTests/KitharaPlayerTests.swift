@@ -169,6 +169,48 @@ struct KitharaPlayerTests {
         #expect(player.items().first === fresh)
     }
 
+    @Test("stop preserves the empty publication before reusing a caller uuid")
+    func stopPublishesEmptyBeforeSameUuidReinsert() throws {
+        let source = try makeSilentWav()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let old = KitharaPlayerItem(url: source.absoluteString, audioId: 42, uuid: 17)
+        let next = KitharaPlayerItem(url: source.absoluteString, audioId: 42, uuid: 17)
+        let observed = LockedValue<[KitharaPlayerItem?]>([])
+        let blocksFirst = LockedValue(true)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        let subscription = player.currentItem.sink { item in
+            observed.withLock { $0.append(item) }
+            if item === old && blocksFirst.withLock({ value in
+                let result = value
+                value = false
+                return result
+            }) {
+                entered.signal()
+                release.wait()
+            }
+            if item === next && observed.withLock({ values in
+                guard let first = values.firstIndex(where: { $0 === old }) else { return false }
+                return values.dropFirst(first + 1).contains { $0 == nil }
+            }) {
+                completed.signal()
+            }
+        }
+        defer { release.signal(); subscription.cancel(); player.removeAllItems() }
+        try player.insert(old)
+        let initial = entered.wait(timeout: .now() + 1)
+        try #require(initial == .success)
+        player.stop()
+        try player.insert(next)
+        #expect(player.currentAudioItem === next)
+        release.signal()
+        #expect(completed.wait(timeout: .now() + 1) == .success)
+        #expect(observed.withLock { $0.map { $0?.ffiTrackId } } == [nil, old.ffiTrackId, nil, next.ffiTrackId])
+    }
+
     @Test("stop pauses and removes only the current item")
     func stopPreservesFollowingItem() async throws {
         let source = try makeSilentWav()

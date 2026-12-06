@@ -1,19 +1,22 @@
 import KitharaFFI
 
 struct ItemRegistry {
-    struct Entry {
+    // Representation references are opaque; the SDK transports their identity without accessing their state.
+    struct Entry: @unchecked Sendable {
         let item: KitharaPlayerItem
         let representation: AnyObject?
         let version: UInt64
     }
 
-    enum Selection { case initial(KitharaFFI.TrackId?), native }
+    enum Selection { case initial(KitharaFFI.TrackId?), native(KitharaFFI.TrackId) }
 
     private var committed: [KitharaFFI.TrackId: Entry] = [:]
     private var staged: [UInt64: Entry] = [:]
     var selection = Selection.initial(nil)
     private var pending = 0
     private var revision: UInt64 = 0
+
+    var settledRevision: UInt64? { pending == 0 ? revision : nil }
 
     var entries: [KitharaFFI.TrackId: Entry] {
         var snapshot = committed
@@ -33,8 +36,9 @@ struct ItemRegistry {
     }
 
     mutating func currentEntry(native current: KitharaFFI.TrackId?, queued ids: [KitharaFFI.TrackId]) -> Entry? {
-        if let current { selection = .native; return committed[current] }
+        if let current, ids.contains(current), let entry = committed[current] { selection = .native(current); return entry }
         if ids.isEmpty { selection = .initial(nil); return nil }
+        if case .native(let previous) = selection, !ids.contains(previous) { selection = .initial(nil) }
         guard case .initial(let initial) = selection else { return nil }
         let id = initial.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
         selection = .initial(id)

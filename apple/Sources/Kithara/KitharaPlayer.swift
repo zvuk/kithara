@@ -245,7 +245,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
 
     private func currentItemSnapshot() -> ItemRegistry.Entry? {
         let current = _inner.currentItem()?.queueId()
-        let ids = current == nil ? _inner.items().map { $0.queueId() } : []
+        let ids = _inner.items().map { $0.queueId() }
         return _knownItems.withLock { $0.currentEntry(native: current, queued: ids) }
     }
 
@@ -618,9 +618,12 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     }
 
     private func publishCurrentItem() {
+        let revision = _knownItems.withLock { $0.settledRevision }
         _currentItemDelivery.async { [weak self] in
-            guard let self else { return }
-            self._currentItemPublication.publish(self.currentItemSnapshot())
+            guard let self, let revision else { return }
+            let snapshot = self.currentItemSnapshot()
+            guard self._knownItems.withLock({ $0.settledRevision == revision }) else { return }
+            self._currentItemPublication.publish(snapshot)
         }
     }
 
@@ -714,7 +717,11 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
             let retired = _knownItems.withLock { $0.reconcile(ids, at: version) }
             withExtendedLifetime(retired) {}
         }
-        publishCurrentItem()
+        // Accepted mutations retain their empty transition even when a later insertion precedes delivery.
+        let snapshot = currentItemSnapshot()
+        _currentItemDelivery.async { [weak self] in
+            self?._currentItemPublication.publish(snapshot)
+        }
     }
 
     private func register(_ item: KitharaPlayerItem, representation: AnyObject?, adding: () throws -> Void) throws {
