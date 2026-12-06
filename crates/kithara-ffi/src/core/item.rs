@@ -10,8 +10,8 @@ use crate::{
     core::observer_set::ObserverSet,
     observer::{ItemLoadCallback, ItemObserver},
     types::{
-        FfiItemConfig, FfiItemEvent, FfiItemLoadResult, FfiItemState, FfiItemStatus, FfiTimeRange,
-        FfiTrackStatus,
+        FfiError, FfiItemConfig, FfiItemEvent, FfiItemLoadResult, FfiItemState, FfiItemStatus,
+        FfiTimeRange, FfiTrackStatus,
     },
 };
 
@@ -36,17 +36,22 @@ mod native {
     }
 }
 
-/// Loading lifecycle of an item. A sum type so the contradictory
-/// boolean combinations the old packed struct allowed
-/// (`ready && failed`, `failed && duration`) are unrepresentable: a
-/// duration only exists inside `Ready`, and `Ready` / `Failed` are
-/// mutually exclusive.
+/// Asset metadata can be prepared before queue playback becomes ready.
+#[derive(Debug, Clone, Copy, Default)]
+struct ItemMetadata {
+    duration_sec: Option<f64>,
+    load_result: FfiItemLoadResult,
+}
+
 #[derive(Debug, Clone, Copy)]
 enum LoadingState {
-    /// Inserted but not playable yet (and not failed).
-    Pending,
-    /// Playable; `duration_sec` is known once the metadata layer answers.
-    Ready { duration_sec: Option<f64> },
+    /// Queue playback is not ready, including detached items.
+    Pending { metadata: Option<ItemMetadata> },
+    /// Playback metadata resolved; `announced` records queue readiness.
+    Ready {
+        metadata: ItemMetadata,
+        announced: bool,
+    },
     /// Terminal failure — sticky, carries no duration.
     Failed,
 }
@@ -60,7 +65,6 @@ pub(crate) struct ItemView {
     loading: LoadingState,
     error: Option<String>,
     loaded_ranges: Vec<FfiTimeRange>,
-    has_protected_content: bool,
     is_live_stream: bool,
 }
 
@@ -68,8 +72,7 @@ impl ItemView {
     const fn new(is_live_stream: bool) -> Self {
         Self {
             is_live_stream,
-            loading: LoadingState::Pending,
-            has_protected_content: false,
+            loading: LoadingState::Pending { metadata: None },
             error: None,
             loaded_ranges: Vec::new(),
         }
@@ -77,35 +80,40 @@ impl ItemView {
 
     /// Folds the state an event carries into the view before observers
     /// see the event.
-    pub(crate) fn absorb(&mut self, event: &FfiItemEvent) -> bool {
-        let pending = matches!(self.loading, LoadingState::Pending);
+    pub(crate) fn absorb(&mut self, event: &FfiItemEvent) {
         match event {
             FfiItemEvent::DurationChanged { seconds } => self.resolve_duration(*seconds),
             FfiItemEvent::LoadedRangesChanged { ranges } => self.loaded_ranges.clone_from(ranges),
             _ => {}
         }
-        pending && self.is_ready()
     }
 
-    /// Resolved duration in seconds; `None` while pending, failed, or
-    /// playable without metadata.
-    const fn duration(&self) -> Option<f64> {
+    const fn metadata(&self) -> Option<ItemMetadata> {
         match self.loading {
-            LoadingState::Ready { duration_sec } => duration_sec,
-            LoadingState::Pending | LoadingState::Failed => None,
+            LoadingState::Pending { metadata } => metadata,
+            LoadingState::Ready { metadata, .. } => Some(metadata),
+            LoadingState::Failed => None,
         }
     }
 
-    /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
-    fn duration_sec(&self) -> f64 {
-        self.duration().unwrap_or(0.0)
+    /// Resolved duration in seconds, including pre-insertion preparation.
+    const fn duration(&self) -> Option<f64> {
+        match self.metadata() {
+            Some(metadata) => metadata.duration_sec,
+            None => None,
+        }
     }
 
-    /// Whether the item resolved metadata and is playable. False while
-    /// pending or after a failure — `Ready` and `Failed` are exclusive,
-    /// so this is the typed replacement for `is_ready_to_play && !is_failed`.
-    const fn is_ready(&self) -> bool {
-        matches!(self.loading, LoadingState::Ready { .. })
+    delegate::delegate! {
+        to self {
+            #[expr($.map_or_default(|metadata| metadata.load_result))]
+            #[call(metadata)]
+            fn load_result(&self) -> FfiItemLoadResult;
+            /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
+            #[expr($.unwrap_or(0.0))]
+            #[call(duration)]
+            fn duration_sec(&self) -> f64;
+        }
     }
 
     /// Terminal failure transition from any state. Reports whether this call
@@ -123,49 +131,101 @@ impl ItemView {
 
     /// Playable without a resolved duration yet: the queue reports a track
     /// loaded before the metadata layer answers. Reports whether this call
-    /// changed the state, so a repeated or post-failure `Loaded` stays
-    /// silent.
+    /// changed the state or announced `ReadyToPlay` for the first time.
     #[must_use]
-    pub(crate) const fn mark_ready(&mut self) -> bool {
-        if matches!(self.loading, LoadingState::Pending) {
-            self.loading = LoadingState::Ready { duration_sec: None };
-            return true;
+    pub(crate) fn mark_ready(&mut self) -> bool {
+        match self.loading {
+            LoadingState::Pending { metadata } => {
+                let mut metadata = metadata.unwrap_or_default();
+                metadata.load_result.is_playable = true;
+                self.loading = LoadingState::Ready {
+                    metadata,
+                    announced: true,
+                };
+                true
+            }
+            LoadingState::Ready {
+                mut metadata,
+                announced: false,
+            } => {
+                metadata.load_result.is_playable = true;
+                self.loading = LoadingState::Ready {
+                    metadata,
+                    announced: true,
+                };
+                true
+            }
+            LoadingState::Ready {
+                announced: true, ..
+            }
+            | LoadingState::Failed => false,
         }
-        false
     }
 
     /// Metadata resolved with `duration_sec`. A no-op once `Failed`
     /// (failure is sticky), mirroring the old `is_failed` flag never
     /// being cleared.
-    const fn resolve_duration(&mut self, duration_sec: f64) {
-        if !matches!(self.loading, LoadingState::Failed) {
-            self.loading = LoadingState::Ready {
-                duration_sec: Some(duration_sec),
-            };
+    fn resolve_duration(&mut self, duration_sec: f64) {
+        match self.loading {
+            LoadingState::Pending { metadata } => {
+                let mut metadata = metadata.unwrap_or_default();
+                metadata.duration_sec = Some(duration_sec);
+                metadata.load_result.is_playable = true;
+                self.loading = LoadingState::Ready {
+                    metadata,
+                    announced: false,
+                };
+            }
+            LoadingState::Ready {
+                mut metadata,
+                announced,
+            } => {
+                metadata.duration_sec = Some(duration_sec);
+                metadata.load_result.is_playable = true;
+                self.loading = LoadingState::Ready {
+                    metadata,
+                    announced,
+                };
+            }
+            LoadingState::Failed => {}
+        }
+    }
+
+    fn prepare_metadata(&mut self, prepared: ItemMetadata) {
+        match &mut self.loading {
+            LoadingState::Pending { metadata } => *metadata = Some(prepared),
+            LoadingState::Ready { metadata, .. } => {
+                if metadata.duration_sec.is_none() {
+                    metadata.duration_sec = prepared.duration_sec;
+                }
+                metadata.load_result.has_protected_content =
+                    prepared.load_result.has_protected_content;
+            }
+            LoadingState::Failed => {}
         }
     }
 
     pub(crate) const fn status(&self) -> FfiItemStatus {
         match self.loading {
-            LoadingState::Pending => FfiItemStatus::Unknown,
-            LoadingState::Ready { .. } => FfiItemStatus::ReadyToPlay,
+            LoadingState::Pending { .. }
+            | LoadingState::Ready {
+                announced: false, ..
+            } => FfiItemStatus::Unknown,
+            LoadingState::Ready {
+                announced: true, ..
+            } => FfiItemStatus::ReadyToPlay,
             LoadingState::Failed => FfiItemStatus::Failed,
         }
     }
 }
 
-/// Settles an item event before publishing its readiness transition and payload.
+/// Settles an item payload before delivering it to observers.
 pub(crate) fn deliver_item_event(
     state: &Mutex<ItemView>,
     observer: &dyn ItemObserver,
     event: FfiItemEvent,
 ) {
-    let became_ready = state.lock().absorb(&event);
-    if became_ready {
-        observer.on_event(FfiItemEvent::StatusChanged {
-            status: FfiItemStatus::ReadyToPlay,
-        });
-    }
+    state.lock().absorb(&event);
     observer.on_event(event);
 }
 
@@ -210,9 +270,7 @@ pub struct AudioPlayerItem {
     /// the wasm worker owns the queue and its event bus.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) bus: Mutex<Option<EventBus>>,
-    /// Inserted-into-queue flag — flipped by `AudioPlayer::insert` so
-    /// [`Self::load`] can tell "still detached" from "loaded enough to
-    /// answer playable". Pre-insert / post-remove value is `false`.
+    /// Queue membership used to validate removal of an item.
     pub(crate) inserted: Mutex<bool>,
     config: FfiItemConfig,
     beat_grid: Result<Option<kithara::play::BeatGridSource>, crate::core::grid::GridSourceError>,
@@ -328,16 +386,8 @@ impl AudioPlayerItem {
             .any(|r| progress >= r.start_seconds && progress < r.start_seconds + r.duration_seconds)
     }
 
-    /// Resolve `callback` with the item's current load status. If the
-    /// item has not yet been inserted into a queue (or has been
-    /// removed), the callback fires with
-    /// `FfiItemLoadResult { has_protected_content: false, is_playable: false }`.
-    ///
-    /// `load` does not trigger an additional fetch — `AudioPlayer::insert`
-    /// already kicks off background loading. This method is the FFI
-    /// answer to the iOS protocol's `func load() -> Observable<…>`:
-    /// it surfaces the cached state once the metadata layer has caught
-    /// up.
+    /// Resolve the currently prepared metadata. Platform SDKs perform asset
+    /// preparation first; queue loading can also resolve these values.
     #[cfg_attr(
         all(),
         expect(
@@ -346,20 +396,36 @@ impl AudioPlayerItem {
         )
     )]
     pub fn load(&self, callback: Arc<dyn ItemLoadCallback>) {
-        let inserted = *self.inserted.lock();
-        let result = if inserted {
-            let view = self.state.lock();
-            FfiItemLoadResult {
-                has_protected_content: view.has_protected_content,
-                is_playable: view.is_ready(),
-            }
-        } else {
-            FfiItemLoadResult {
-                has_protected_content: false,
-                is_playable: false,
-            }
-        };
+        let result = self.state.lock().load_result();
         callback.on_complete(result);
+    }
+
+    /// Frozen source preferences for platform asset preparation.
+    pub fn source_config(&self) -> FfiItemConfig {
+        self.config.clone()
+    }
+
+    /// Commit prepared asset metadata without declaring queue playback ready.
+    /// Decoder duration takes precedence and terminal failure remains sticky.
+    ///
+    /// # Errors
+    /// Returns an invalid argument error for a non-finite or negative duration.
+    pub fn prepare_metadata(
+        &self,
+        result: FfiItemLoadResult,
+        duration_seconds: Option<f64>,
+    ) -> Result<FfiItemLoadResult, FfiError> {
+        if duration_seconds.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
+            return Err(FfiError::InvalidArgument {
+                reason: "asset duration must be finite and non-negative".to_owned(),
+            });
+        }
+        let mut view = self.state.lock();
+        view.prepare_metadata(ItemMetadata {
+            duration_sec: duration_seconds,
+            load_result: result,
+        });
+        Ok(view.load_result())
     }
 
     pub const fn preferred_peak_bitrate(&self) -> f64 {
@@ -466,8 +532,8 @@ impl AudioPlayerItem {
     pub(crate) fn admit_bridge(
         &self,
         bus: EventBus,
-        admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
-    ) -> Result<(), crate::types::FfiError> {
+        admit: impl FnOnce() -> Result<(), FfiError>,
+    ) -> Result<(), FfiError> {
         let mut active = self.event_bridge.lock();
         let bridge = ItemEventBridge::spawn(
             bus.subscribe(),
@@ -721,6 +787,9 @@ mod tests {
         item.add_observer(Arc::clone(&second) as Arc<dyn ItemObserver>);
 
         item.deliver(FfiItemEvent::DurationChanged { seconds: 1.0 });
+        assert_eq!(first.seen().len(), 1);
+        assert_eq!(second.seen().len(), 1);
+        item.apply_track_status(&FfiTrackStatus::Loaded);
         assert_eq!(first.seen().len(), 2);
         assert_eq!(second.seen().len(), 2);
 
@@ -747,6 +816,33 @@ mod tests {
                     status: FfiItemStatus::ReadyToPlay
                 }
             )]
+        );
+    }
+
+    #[kithara::test]
+    fn duration_before_loaded_still_announces_ready_to_play_once() {
+        let item = item_for("https://example.com/a.mp3");
+        let observer = Arc::new(CountingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+
+        item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+        assert_eq!(item.duration_sec(), 42.0);
+        assert_eq!(
+            observer.seen(),
+            vec![
+                format!("{:?}", FfiItemEvent::DurationChanged { seconds: 42.0 }),
+                format!(
+                    "{:?}",
+                    FfiItemEvent::StatusChanged {
+                        status: FfiItemStatus::ReadyToPlay,
+                    }
+                ),
+            ]
         );
     }
 
@@ -940,16 +1036,118 @@ mod tests {
     #[kithara::test]
     fn item_view_pending_is_not_ready_and_zero_duration() {
         let view = ItemView::new(false);
-        assert!(!view.is_ready());
+        assert_eq!(view.status(), FfiItemStatus::Unknown);
         assert_eq!(view.duration_sec(), 0.0);
     }
 
     #[kithara::test]
-    fn item_view_resolve_duration_sets_ready() {
+    fn prepared_metadata_exists_before_queue_readiness_and_survives_admission() {
+        let item = item_for("https://example.com/prepared.mp3");
+        let loaded = item
+            .prepare_metadata(
+                FfiItemLoadResult {
+                    has_protected_content: true,
+                    is_playable: true,
+                },
+                Some(120.0),
+            )
+            .expect("valid metadata");
+        assert!(loaded.is_playable && loaded.has_protected_content);
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert_eq!(item.state().duration_seconds, Some(120.0));
+
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+        assert_eq!(item.state().duration_seconds, Some(120.0));
+    }
+
+    #[kithara::test]
+    fn late_asset_preparation_cannot_replace_decoder_duration() {
+        let item = item_for("https://example.com/prepared.mp3");
+        item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
+        item.prepare_metadata(
+            FfiItemLoadResult {
+                has_protected_content: true,
+                is_playable: false,
+            },
+            Some(120.0),
+        )
+        .expect("valid metadata");
+        assert_eq!(item.state().duration_seconds, Some(42.0));
+        assert!(item.state.lock().load_result().is_playable);
+        assert!(item.state.lock().load_result().has_protected_content);
+    }
+
+    #[kithara::test]
+    fn failed_item_cannot_be_revived_by_asset_preparation() {
+        let item = item_for("https://example.com/prepared.mp3");
+        item.settle_failed("decoder failed");
+        let result = item
+            .prepare_metadata(
+                FfiItemLoadResult {
+                    has_protected_content: true,
+                    is_playable: true,
+                },
+                Some(120.0),
+            )
+            .expect("valid metadata does not revive a failed item");
+        assert!(!result.is_playable);
+        assert_eq!(item.state().status, FfiItemStatus::Failed);
+        assert_eq!(item.state().duration_seconds, None);
+    }
+
+    #[kithara::test]
+    #[case::nan(f64::NAN)]
+    #[case::infinity(f64::INFINITY)]
+    #[case::negative(-1.0)]
+    fn invalid_asset_duration_is_refused_before_mutating_metadata(#[case] seconds: f64) {
+        let item = item_for("https://example.com/prepared.mp3");
+        let result = item.prepare_metadata(
+            FfiItemLoadResult {
+                has_protected_content: true,
+                is_playable: true,
+            },
+            Some(seconds),
+        );
+        assert!(matches!(result, Err(FfiError::InvalidArgument { .. })));
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert_eq!(item.state().duration_seconds, None);
+        assert!(!item.state.lock().load_result().has_protected_content);
+    }
+
+    #[kithara::test]
+    fn source_config_is_a_frozen_snapshot_including_item_headers() {
+        let item = AudioPlayerItem::new(FfiItemConfig {
+            headers: Some(HashMap::from([(
+                "X-Item".to_owned(),
+                "original".to_owned(),
+            )])),
+            ..FfiItemConfig::for_test("https://example.com/prepared.mp3")
+        });
+        let mut snapshot = item.source_config();
+        snapshot
+            .headers
+            .as_mut()
+            .expect("item headers")
+            .insert("X-Item".to_owned(), "changed".to_owned());
+        assert_eq!(
+            item.source_config()
+                .headers
+                .expect("frozen headers")
+                .get("X-Item")
+                .map(String::as_str),
+            Some("original")
+        );
+    }
+
+    #[kithara::test]
+    fn item_view_resolves_duration_before_queue_readiness() {
         let mut view = ItemView::new(false);
         view.resolve_duration(42.0);
-        assert!(view.is_ready());
+        assert_eq!(view.status(), FfiItemStatus::Unknown);
         assert_eq!(view.duration_sec(), 42.0);
+        assert!(view.mark_ready());
+        assert_eq!(view.status(), FfiItemStatus::ReadyToPlay);
     }
 
     #[kithara::test]
@@ -957,7 +1155,7 @@ mod tests {
         let mut view = ItemView::new(false);
         view.resolve_duration(42.0);
         assert!(view.mark_failed("test failure"));
-        assert!(!view.is_ready());
+        assert_eq!(view.status(), FfiItemStatus::Failed);
         assert_eq!(view.duration_sec(), 0.0);
     }
 
@@ -976,8 +1174,9 @@ mod tests {
         let mut view = ItemView::new(false);
         assert!(view.mark_failed("test failure"));
         view.resolve_duration(42.0);
-        assert!(
-            !view.is_ready(),
+        assert_eq!(
+            view.status(),
+            FfiItemStatus::Failed,
             "resolve_duration must not un-fail a Failed item"
         );
         assert_eq!(view.duration_sec(), 0.0);
