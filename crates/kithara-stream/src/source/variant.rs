@@ -23,7 +23,9 @@ pub trait VariantControl: Send + Sync + 'static {
     /// Open byte zero of one variant without changing playback, its seek
     /// projection or ABR intent. The reader derives its lifetime from the caller;
     /// reads and seeks use the source's scheduler and shared asset store.
-    /// `None` retains metadata-unavailable, rather than declaration-absent.
+    /// `head_end` permits bounded prefetch for a selected head; without it,
+    /// dispatch follows only the metadata reader's actual demand.
+    /// A missing reader retains metadata-unavailable, rather than declaration-absent.
     ///
     /// # Errors
     /// Returns source acquisition errors and track cancellation.
@@ -31,6 +33,7 @@ pub trait VariantControl: Send + Sync + 'static {
         &self,
         _variant: usize,
         _cancel: CancelToken,
+        _head_end: Option<Duration>,
     ) -> StreamResult<Option<OpenedReader>> {
         Ok(None)
     }

@@ -16,9 +16,15 @@ where
             return None;
         }
         let delay = self.resolved_delay()?;
+        let profile = self.codec_delay_profile()?;
+        let rebase = kithara_signal::rescale_frame_round(
+            profile.rebase_frames,
+            profile.sample_rate,
+            delay.sample_rate,
+        )?;
         Some((
             crate::mp4::TrackEdit::Offset {
-                media_time: delay.frames,
+                media_time: delay.frames.checked_sub(rebase)?,
                 segment: None,
             },
             crate::mp4::Mp4MediaTiming {

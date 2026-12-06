@@ -208,6 +208,6 @@ fn encoder_delay_includes_backend_mp3_delay(tone_mp3: &'static [u8]) {
             .delay_profile()
             .expect("decoded profile")
             .table_frames(),
-        1_105
+        Some(1_105)
     );
 }

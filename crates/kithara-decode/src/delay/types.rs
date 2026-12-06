@@ -5,29 +5,30 @@ use kithara_stream::AudioCodec;
 
 use crate::{DecodeResult, Decoder};
 
-/// Decoded profile, backend delay and stripped prefix in the native PCM clock.
+/// Decoded profile, backend delay and clock rebase in the native PCM clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DelayProfile {
     pub codec: AudioCodec,
     pub sample_rate: NonZeroU32,
     pub decoder_frames: u64,
-    pub removed_frames: u64,
+    pub rebase_frames: u64,
 }
 
 impl DelayProfile {
     /// Reference encoder bound in this profile's decoded clock.
     #[must_use]
-    pub const fn table_frames(self) -> u64 {
+    pub const fn table_frames(self) -> Option<u64> {
         let encoder: u64 = match self.codec {
             AudioCodec::AacLc => 2_112,
             AudioCodec::AacHe => 4_224,
             AudioCodec::AacHeV2 => 6_144,
             AudioCodec::Mp3 => 576,
             AudioCodec::Opus => 312,
-            _ => 0,
+            AudioCodec::Flac | AudioCodec::Alac | AudioCodec::Pcm | AudioCodec::Ape => 0,
+            _ => return None,
         };
-        encoder.saturating_add(self.decoder_frames)
+        Some(encoder.saturating_add(self.decoder_frames))
     }
 
     /// Whether this decoded profile is an exact zero-delay anchor.

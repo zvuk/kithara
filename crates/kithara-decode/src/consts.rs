@@ -1,5 +1,7 @@
+use kithara_platform::time::Duration;
 use kithara_stream::ReaderInput;
 
+pub(crate) const ENCODER_DELAY_HEAD_DURATION: Duration = Duration::from_secs(3);
 pub(crate) const ZERO_FRAME_BUDGET: u32 = 32;
 
 #[cfg(test)]

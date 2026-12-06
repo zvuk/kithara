@@ -68,6 +68,7 @@ where
         &self,
         index: usize,
         cancel: CancelToken,
+        head_end: Option<kithara_platform::time::Duration>,
     ) -> StreamResult<Option<OpenedReader>> {
         if self.cancel.is_cancelled() || cancel.is_cancelled() {
             return Err(StreamError::Source(SourceError::Cancelled));
@@ -92,6 +93,7 @@ where
             self.signal(),
             index,
             projection,
+            head_end,
         ));
         self.inactive.install(Arc::clone(&session))?;
         let reader = HlsSessionReader::open_inactive(session, control);
@@ -122,7 +124,7 @@ mod tests {
         let (coord, _, ctx, _) = crate::stream::coord::tests::switch_coord();
         let caller = kithara_stream::ReaderControl::new(None);
         let first = coord
-            .open_inactive_reader(1, caller.cancel_token())
+            .open_inactive_reader(1, caller.cancel_token(), None)
             .expect("open")
             .expect("reader");
         let first_control = first.control();
@@ -133,7 +135,7 @@ mod tests {
         assert!(!coord.active_session().is_retired());
         let next_caller = kithara_stream::ReaderControl::new(None);
         let next = coord
-            .open_inactive_reader(1, next_caller.cancel_token())
+            .open_inactive_reader(1, next_caller.cancel_token(), None)
             .expect("replacement")
             .expect("reader");
         drop(first);
@@ -148,7 +150,11 @@ mod tests {
         active.set_position(123);
         let variant = coord.variant_index();
         let mut reader = coord
-            .open_inactive_reader(1, kithara_stream::ReaderControl::new(None).cancel_token())
+            .open_inactive_reader(
+                1,
+                kithara_stream::ReaderControl::new(None).cancel_token(),
+                None,
+            )
             .expect("inactive open")
             .expect("complete metadata")
             .into_inner();

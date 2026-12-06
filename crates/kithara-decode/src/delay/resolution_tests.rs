@@ -60,7 +60,7 @@ impl Decoder for TestDecoder {
             codec: self.codec,
             sample_rate: self.delay.sample_rate,
             decoder_frames: 0,
-            removed_frames: 0,
+            rebase_frames: 0,
         })
     }
     fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
@@ -109,7 +109,7 @@ impl Decoder for TestDecoder {
 
 struct Candidates {
     info: Vec<MediaInfo>,
-    opened: Mutex<Vec<usize>>,
+    opened: Mutex<Vec<(usize, Option<Duration>)>>,
     unavailable: Option<usize>,
 }
 
@@ -140,8 +140,9 @@ impl VariantControl for Candidates {
         &self,
         index: usize,
         cancel: CancelToken,
+        head_end: Option<Duration>,
     ) -> StreamResult<Option<OpenedReader>> {
-        self.opened.lock().push(index);
+        self.opened.lock().push((index, head_end));
         Ok((self.unavailable != Some(index)).then(|| {
             OpenedReader::new(
                 Cursor::new(vec![u8::try_from(index).expect("test variant index")]),
@@ -356,8 +357,12 @@ fn encoder_delay_selected_heads_resolve_once(#[case] silent: bool, #[case] over_
         .expect("resolved comparison");
     assert_eq!(
         *source.opened.lock(),
-        [2, 0],
-        "only the verified lossless anchor and playing head are acquired"
+        [
+            (2, None),
+            (2, Some(Duration::from_secs(3))),
+            (0, Some(Duration::from_secs(3)))
+        ],
+        "only the verified anchor and playing variant acquire PCM head windows"
     );
     let expected = if silent {
         DelayLevel::Profile {
@@ -388,7 +393,14 @@ fn encoder_delay_selected_heads_resolve_once(#[case] silent: bool, #[case] over_
             |_, _| panic!("seek/recreate must reuse settled delay"),
         )
         .expect("cached decision");
-    assert_eq!(*source.opened.lock(), [2, 0]);
+    assert_eq!(
+        *source.opened.lock(),
+        [
+            (2, None),
+            (2, Some(Duration::from_secs(3))),
+            (0, Some(Duration::from_secs(3)))
+        ]
+    );
 }
 
 #[kithara::test]
@@ -479,7 +491,13 @@ fn encoder_delay_reuses_cached_anchor_evidence(#[case] lossless: bool) {
             },
         )
         .expect("cached anchor comparison");
-    assert_eq!(*source.opened.lock(), [anchor, 0]);
+    assert_eq!(
+        *source.opened.lock(),
+        [
+            (anchor, Some(Duration::from_secs(3))),
+            (0, Some(Duration::from_secs(3)))
+        ]
+    );
     let settled = record.get(0).expect("measured delay");
     assert_eq!(settled.frames, 4_224);
     assert_eq!(settled.level, DelayLevel::Measured { anchor });
@@ -506,7 +524,14 @@ fn encoder_delay_cold_declared_anchor_stops_sequential_discovery() {
             },
         )
         .expect("cold declared anchor");
-    assert_eq!(*source.opened.lock(), [1, 0]);
+    assert_eq!(
+        *source.opened.lock(),
+        [
+            (1, None),
+            (1, Some(Duration::from_secs(3))),
+            (0, Some(Duration::from_secs(3)))
+        ]
+    );
     assert_eq!(record.get(0).expect("measurement").frames, 4_224);
 }
 
@@ -559,7 +584,7 @@ fn encoder_delay_pending_playing_header_is_not_reopened_on_variant_change() {
         })
         .expect("inspect the original complete headers without PCM");
     assert!(record.get(0).is_none(), "original PCM is still unavailable");
-    assert_eq!(*source.opened.lock(), [1]);
+    assert_eq!(*source.opened.lock(), [(1, None)]);
     source.unavailable = Some(0);
     let mut next = TestDecoder::new(AudioCodec::AacLc, 2_112, profile);
     record
@@ -568,7 +593,7 @@ fn encoder_delay_pending_playing_header_is_not_reopened_on_variant_change() {
         })
         .expect("switch without waiting for the stalled original input");
     assert_eq!(record.get(1).expect("settled next profile").level, profile);
-    assert_eq!(*source.opened.lock(), [1]);
+    assert_eq!(*source.opened.lock(), [(1, None)]);
 }
 
 #[kithara::test]

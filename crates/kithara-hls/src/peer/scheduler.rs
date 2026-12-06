@@ -250,7 +250,11 @@ mod tests {
         let (coord, _, ctx, _) = crate::stream::switch_coord();
         coord.active().rebuild(&ctx, 0);
         let _reader = coord
-            .open_inactive_reader(1, kithara_stream::ReaderControl::new(None).cancel_token())
+            .open_inactive_reader(
+                1,
+                kithara_stream::ReaderControl::new(None).cancel_token(),
+                None,
+            )
             .expect("open")
             .expect("reader");
         let held = coord.dispatch_inactive(&ctx, 2).expect("inactive session");
@@ -271,7 +275,11 @@ mod tests {
         kithara_platform::sync::Arc::make_mut(&mut ctx.config).download_batch_size = 2;
         coord.active().rebuild(&ctx, 0);
         let _reader = coord
-            .open_inactive_reader(1, kithara_stream::ReaderControl::new(None).cancel_token())
+            .open_inactive_reader(
+                1,
+                kithara_stream::ReaderControl::new(None).cancel_token(),
+                None,
+            )
             .expect("open")
             .expect("reader");
         let held = SessionTurns::default().dispatch(&coord, &ctx, 2);
@@ -290,7 +298,11 @@ mod tests {
         let (coord, _, ctx, _) = crate::stream::switch_coord();
         coord.active().rebuild(&ctx, 0);
         let _reader = coord
-            .open_inactive_reader(1, kithara_stream::ReaderControl::new(None).cancel_token())
+            .open_inactive_reader(
+                1,
+                kithara_stream::ReaderControl::new(None).cancel_token(),
+                None,
+            )
             .expect("open")
             .expect("reader");
         let mut turns = SessionTurns::default();

@@ -546,9 +546,7 @@ where
                     end.checked_add(previous)?.checked_sub(resolved)?,
                 ))
             }
-            crate::DecoderDuration::RawLength(length) => Some(crate::DecoderDuration::RawLength(
-                length.checked_sub(self.codec.media_time_rebase()?)?,
-            )),
+            raw @ crate::DecoderDuration::RawLength(_) => Some(raw),
         }
     }
 
@@ -592,8 +590,6 @@ where
             info.gapless = edit
                 .gapless(media, self.spec.sample_rate.get(), None)
                 .and_then(|mut gapless| {
-                    let removed = self.spec.frame_at(self.codec.media_time_rebase()?).ok()?;
-                    gapless.leading_frames = gapless.leading_frames.checked_sub(removed)?;
                     if matches!(
                         self.resolved_delay()?.level,
                         crate::delay::DelayLevel::Declared

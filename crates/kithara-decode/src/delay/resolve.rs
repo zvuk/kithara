@@ -5,15 +5,51 @@ use kithara_stream::{MediaInfo, OpenedReader, ReaderControl, VariantControl};
 use super::{
     DelayHead, DelayLevel, DelayReason, DiscoveryFailure, EncoderDelay, EncoderDelays, measure,
 };
-use crate::{DecodeError, DecodeResult, Decoder, DecoderChunkOutcome};
+use crate::{DecodeError, DecodeResult, Decoder, DecoderChunkOutcome, consts};
 
 struct Anchor {
     index: usize,
-    decoder: Box<dyn Decoder>,
+    info: MediaInfo,
     delay: EncoderDelay,
 }
 
 impl Anchor {
+    fn read_head<F>(
+        &self,
+        source: &dyn VariantControl,
+        control: &ReaderControl,
+        open: &mut F,
+    ) -> DecodeResult<Result<DelayHead, DelayReason>>
+    where
+        F: FnMut(OpenedReader, &MediaInfo) -> DecodeResult<Box<dyn Decoder>>,
+    {
+        let mut anchor = match open_head(&self.info, source, control, open) {
+            Ok(Some(decoder)) => decoder,
+            result => {
+                check_cancel(control)?;
+                return Ok(Err(DelayReason::DiscoveryIncomplete {
+                    variant: self.index,
+                    cause: if result.is_err() {
+                        DiscoveryFailure::OpenFailed
+                    } else {
+                        DiscoveryFailure::ReaderUnavailable
+                    },
+                }));
+            }
+        };
+        let Ok(head) = acquire_head(&mut *anchor, control) else {
+            check_cancel(control)?;
+            return Ok(Err(DelayReason::DiscoveryIncomplete {
+                variant: self.index,
+                cause: DiscoveryFailure::HeadFailed,
+            }));
+        };
+        anchor.release_input();
+        drop(anchor);
+        check_cancel(control)?;
+        Ok(Ok(head))
+    }
+
     fn compare<F>(
         self,
         info: &MediaInfo,
@@ -24,36 +60,21 @@ impl Anchor {
     where
         F: FnMut(OpenedReader, &MediaInfo) -> DecodeResult<Box<dyn Decoder>>,
     {
-        let Self {
-            index,
-            decoder: mut anchor,
-            delay: anchor_delay,
-        } = self;
-        let Ok(anchor_head) = acquire_head(&mut *anchor, control) else {
-            check_cancel(control)?;
-            return Ok(Err(DelayReason::DiscoveryIncomplete {
-                variant: index,
-                cause: DiscoveryFailure::HeadFailed,
-            }));
+        let anchor_head = match self.read_head(source, control, open)? {
+            Ok(head) => head,
+            Err(reason) => return Ok(Err(reason)),
         };
-        anchor.release_input();
-        drop(anchor);
-        check_cancel(control)?;
+        let index = self.index;
+        let anchor_delay = self.delay;
         let variant = info.variant_index.ok_or(DecodeError::InvalidData {
             detail: "comparison variant index is missing",
         })? as usize;
-        let Some(reader) = source
-            .open_inactive_reader(variant, control.cancel_token())
-            .map_err(|error| DecodeError::Io {
-                source: io::Error::other(error),
-            })?
-        else {
+        let Some(mut head_decoder) = open_head(info, source, control, open)? else {
             return Ok(Err(DelayReason::DiscoveryIncomplete {
                 variant,
                 cause: DiscoveryFailure::ReaderUnavailable,
             }));
         };
-        let mut head_decoder = open(reader, info)?;
         let playing_head = acquire_head(&mut *head_decoder, control)?;
         let initial = head_decoder
             .encoder_delay()
@@ -76,8 +97,11 @@ impl Anchor {
         .ok_or(DecodeError::InvalidData {
             detail: "anchor delay overflow",
         })?;
+        let table_frames = profile.table_frames().ok_or(DecodeError::InvalidData {
+            detail: "decoded comparison profile has no fixed delay estimate",
+        })?;
         let bound = kithara_signal::rescale_frame_round(
-            profile.table_frames(),
+            table_frames,
             profile.sample_rate,
             playing_head.sample_rate,
         )
@@ -92,7 +116,7 @@ impl Anchor {
                     level: DelayLevel::Measured { anchor: index },
                 },
                 Err(reason) => EncoderDelay {
-                    frames: profile.table_frames(),
+                    frames: table_frames,
                     sample_rate: profile.sample_rate,
                     level: DelayLevel::Profile { reason },
                 },
@@ -240,11 +264,17 @@ impl EncoderDelays {
                         continue;
                     }
                     DelayLevel::Measured { .. } => continue,
-                    DelayLevel::Declared | DelayLevel::Lossless => {}
+                    DelayLevel::Declared | DelayLevel::Lossless => {
+                        return Ok(Ok(Anchor {
+                            index,
+                            info,
+                            delay: settled,
+                        }));
+                    }
                 }
             }
             check_cancel(control)?;
-            let reader = match source.open_inactive_reader(index, control.cancel_token()) {
+            let reader = match source.open_inactive_reader(index, control.cancel_token(), None) {
                 Ok(Some(reader)) => reader,
                 result => {
                     check_cancel(control)?;
@@ -285,9 +315,10 @@ impl EncoderDelays {
                 }
                 DelayLevel::Measured { .. } => continue,
             };
+            drop(anchor);
             return Ok(Ok(Anchor {
                 index,
-                decoder: anchor,
+                info,
                 delay: anchor_delay,
             }));
         }
@@ -317,6 +348,31 @@ impl EncoderDelays {
     }
 }
 
+fn open_head<F>(
+    info: &MediaInfo,
+    source: &dyn VariantControl,
+    control: &ReaderControl,
+    open: &mut F,
+) -> DecodeResult<Option<Box<dyn Decoder>>>
+where
+    F: FnMut(OpenedReader, &MediaInfo) -> DecodeResult<Box<dyn Decoder>>,
+{
+    let index = info.variant_index.ok_or(DecodeError::InvalidData {
+        detail: "head variant index is missing",
+    })? as usize;
+    source
+        .open_inactive_reader(
+            index,
+            control.cancel_token(),
+            Some(consts::ENCODER_DELAY_HEAD_DURATION),
+        )
+        .map_err(|error| DecodeError::Io {
+            source: io::Error::other(error),
+        })?
+        .map(|reader| open(reader, info))
+        .transpose()
+}
+
 fn check_cancel(control: &ReaderControl) -> DecodeResult<()> {
     if control.cancel_token().is_cancelled() {
         return Err(DecodeError::Io {
@@ -333,7 +389,7 @@ fn acquire_head(decoder: &mut dyn Decoder, control: &ReaderControl) -> DecodeRes
     let mut head = DelayHead {
         samples: Vec::new(),
         sample_rate: decoder.spec().sample_rate,
-        removed_frames: 0,
+        rebase_frames: 0,
     };
     loop {
         check_cancel(control)?;
@@ -344,8 +400,8 @@ fn acquire_head(decoder: &mut dyn Decoder, control: &ReaderControl) -> DecodeRes
                     let profile = decoder.delay_profile().ok_or(DecodeError::InvalidData {
                         detail: "head PCM profile is unavailable",
                     })?;
-                    head.removed_frames = kithara_signal::rescale_frame_round(
-                        profile.removed_frames,
+                    head.rebase_frames = kithara_signal::rescale_frame_round(
+                        profile.rebase_frames,
                         profile.sample_rate,
                         head.sample_rate,
                     )
@@ -357,11 +413,12 @@ fn acquire_head(decoder: &mut dyn Decoder, control: &ReaderControl) -> DecodeRes
                         detail: "head PCM rate changed",
                     });
                 }
-                let frames = usize::try_from(head.sample_rate.get())?
-                    .checked_mul(3)
-                    .ok_or(DecodeError::InvalidData {
-                        detail: "head frame count overflow",
-                    })?;
+                let frames = usize::try_from(
+                    chunk
+                        .meta
+                        .spec
+                        .frame_at(consts::ENCODER_DELAY_HEAD_DURATION)?,
+                )?;
                 let channels = usize::from(chunk.meta.spec.channels);
                 if channels == 0 {
                     return Err(DecodeError::InvalidData {

@@ -6,7 +6,7 @@ use super::DelayReason;
 pub(super) struct DelayHead {
     pub(super) samples: Vec<f32>,
     pub(super) sample_rate: NonZeroU32,
-    pub(super) removed_frames: u64,
+    pub(super) rebase_frames: u64,
 }
 
 /// Compare two raw heads. The anchor's known delay restores the common content clock.
@@ -23,10 +23,10 @@ pub(super) fn measure(
         return Err(DelayReason::DifferentRates);
     }
     let anchor_delay = anchor_delay
-        .checked_sub(anchor.removed_frames)
+        .checked_sub(anchor.rebase_frames)
         .ok_or(DelayReason::OutsideBound)?;
     let bound = bound
-        .checked_sub(playing.removed_frames)
+        .checked_sub(playing.rebase_frames)
         .ok_or(DelayReason::OutsideBound)?;
     let onset = |samples: &[f32]| samples.iter().position(|sample| sample.abs() > 0.001);
     let playing_onset = onset(&playing.samples).ok_or(DelayReason::SilentHead)?;
@@ -44,8 +44,8 @@ pub(super) fn measure(
     tracing::debug!(
         relative_delay = delay,
         bound,
-        playing_removed = playing.removed_frames,
-        anchor_removed = anchor.removed_frames,
+        playing_rebase = playing.rebase_frames,
+        anchor_rebase = anchor.rebase_frames,
         anchor_delay,
         "encoder delay head comparison"
     );
@@ -53,7 +53,7 @@ pub(super) fn measure(
         return Err(DelayReason::OutsideBound);
     }
     delay
-        .checked_add(playing.removed_frames)
+        .checked_add(playing.rebase_frames)
         .ok_or(DelayReason::OutsideBound)
 }
 

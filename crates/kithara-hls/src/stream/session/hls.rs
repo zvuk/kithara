@@ -45,6 +45,9 @@ where
 
 enum SessionReadiness {
     Active,
+    Inactive {
+        head_end: Option<Duration>,
+    },
     Profiled {
         preparation: Mutex<VariantReaderPreparation>,
         profile: ReaderProfile,
@@ -89,9 +92,11 @@ where
         signal: SizeSignal,
         variant_index: usize,
         variant: Arc<HlsVariant<S>>,
+        head_end: Option<Duration>,
     ) -> Self {
         let mut session = Self::active(cancel, signal, variant_index, variant, 0);
         *session.active.get_mut() = false;
+        session.readiness = SessionReadiness::Inactive { head_end };
         session
     }
 
@@ -141,7 +146,16 @@ where
             .variant
             .demand_segment_at_offset(self.position())
             .unwrap_or(0);
-        self.dispatch_capped(ctx, budget, Some(segment))
+        let end = match self.readiness {
+            SessionReadiness::Inactive {
+                head_end: Some(end),
+            } => self
+                .variant
+                .segment_index_at_time(end.saturating_sub(Duration::from_nanos(1)))
+                .map_or(segment, |head| head.max(segment)),
+            _ => segment,
+        };
+        self.dispatch_capped(ctx, budget, Some(end))
     }
 
     fn dispatch_capped(
@@ -179,7 +193,7 @@ where
         budget: usize,
     ) -> Vec<FetchCmd> {
         let cap = match &self.readiness {
-            SessionReadiness::Active => None,
+            SessionReadiness::Active | SessionReadiness::Inactive { .. } => None,
             SessionReadiness::Profiled { preparation, .. } => {
                 Some(self.variant.construction_segment_end(&preparation.lock()))
             }
@@ -259,7 +273,7 @@ where
     /// The caller owes [`wake_peer_for_readiness`] after releasing the transition lock.
     pub(crate) fn is_ready(&self) -> StreamResult<bool> {
         match &self.readiness {
-            SessionReadiness::Active => Ok(true),
+            SessionReadiness::Active | SessionReadiness::Inactive { .. } => Ok(true),
             SessionReadiness::Profiled { preparation, .. } => {
                 self.variant.reader_is_ready(&preparation.lock())
             }

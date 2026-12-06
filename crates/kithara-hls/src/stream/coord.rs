@@ -462,8 +462,9 @@ where
         &self,
         variant: usize,
         cancel: CancelToken,
+        head_end: Option<Duration>,
     ) -> StreamResult<Option<OpenedReader>> {
-        self.open_delay_reader(variant, cancel)
+        self.open_delay_reader(variant, cancel, head_end)
     }
 
     fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader {

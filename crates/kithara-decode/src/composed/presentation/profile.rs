@@ -26,7 +26,7 @@ where
             codec,
             sample_rate,
             decoder_frames: self.codec.decoder_algo_delay(codec),
-            removed_frames: kithara_signal::AudioSpec::new(self.spec.channels, sample_rate)
+            rebase_frames: kithara_signal::AudioSpec::new(self.spec.channels, sample_rate)
                 .frame_at(self.codec.media_time_rebase()?)
                 .ok()?,
         })
@@ -50,7 +50,7 @@ where
             });
         }
         Some(EncoderDelay {
-            frames: profile.table_frames(),
+            frames: profile.table_frames()?,
             sample_rate: profile.sample_rate,
             level: if profile.is_lossless() {
                 DelayLevel::Lossless

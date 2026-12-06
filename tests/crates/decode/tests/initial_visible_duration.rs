@@ -36,6 +36,7 @@ use kithara_test_utils::kithara;
 #[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH)]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3)]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3)]
+#[case(SignalAsset::PROFILE_OGG_VORBIS_44100_2CH)]
 async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] asset: SignalAsset) {
     let server = TestServerHelper::new().await;
     let url = server.signal(asset);
@@ -577,4 +578,94 @@ async fn preloaded_original_pcm_preserves_its_origin_through_the_first_raw_seek(
     assert_eq!(completions.len(), 1);
     let endpoint = endpoint.expect("sought suffix emitted PCM");
     assert_eq!(audio.duration(), Some(endpoint - origin));
+}
+
+#[kithara::test(native, platform = all)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH)]
+#[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH)]
+fn raw_duration_matches_the_emitted_pcm_extent(#[case] asset: SignalAsset) {
+    let encoded = kithara_test_fixtures::assets::by_name(asset.name())
+        .expect("registered profile")
+        .bytes()
+        .to_vec();
+    let mut decoder = DecoderFactory::create_with_probe(
+        Cursor::new(encoded),
+        Some(asset.ext()),
+        DecoderConfig::<NoResamplerBackend, TestPools>::builder()
+            .pools(pools())
+            .build(),
+    )
+    .expect("raw profile decoder");
+    let declared = decoder.duration().expect("raw declared extent");
+    let spec = decoder.spec();
+    let mut frames = 0u64;
+    loop {
+        match decoder.next_chunk().expect("untrimmed profile PCM") {
+            DecoderChunkOutcome::Chunk(chunk) => {
+                frames += u64::try_from(chunk.frames()).expect("frame count");
+            }
+            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Eof => break,
+        }
+    }
+    let ::kithara::decode::DecoderDuration::RawLength(duration) = declared else {
+        panic!("raw extent");
+    };
+    let reported = spec.frame_at(duration).expect("reported frames");
+    assert!(
+        reported.abs_diff(frames) <= 1,
+        "{} raw length={reported}, emitted={frames}, gapless={:?}, origin={:?}",
+        asset.name(),
+        decoder.track_info().gapless,
+        decoder.media_origin()
+    );
+}
+
+#[kithara::test(native, platform = all)]
+fn vorbis_granule_end_is_a_media_endpoint() {
+    let asset = SignalAsset::PROFILE_OGG_VORBIS_44100_2CH;
+    let encoded = kithara_test_fixtures::assets::by_name(asset.name())
+        .expect("registered profile")
+        .bytes()
+        .to_vec();
+    let mut pages = encoded.as_slice();
+    let mut granules = Vec::new();
+    while !pages.is_empty() {
+        assert_eq!(&pages[..4], b"OggS");
+        granules.push(u64::from_le_bytes(
+            pages[6..14].try_into().expect("granule"),
+        ));
+        let header = 27 + usize::from(pages[26]);
+        let payload = pages[27..header]
+            .iter()
+            .map(|size| usize::from(*size))
+            .sum::<usize>();
+        pages = &pages[header + payload..];
+    }
+    let granule = *granules.last().expect("final Ogg page");
+    let mut decoder = DecoderFactory::create_with_probe(
+        Cursor::new(encoded),
+        Some(asset.ext()),
+        DecoderConfig::<NoResamplerBackend, TestPools>::builder()
+            .pools(pools())
+            .build(),
+    )
+    .expect("Vorbis decoder");
+    let expected = Some(::kithara::decode::DecoderDuration::MediaEnd(
+        decoder
+            .spec()
+            .duration_for(granule)
+            .expect("container granule endpoint"),
+    ));
+    assert_eq!(
+        decoder.duration(),
+        expected,
+        "the final granule excludes overlap and tail padding"
+    );
+    assert!(matches!(
+        decoder.next_chunk().expect("Vorbis PCM"),
+        DecoderChunkOutcome::Chunk(_)
+    ));
+    assert_eq!(decoder.duration(), expected);
 }

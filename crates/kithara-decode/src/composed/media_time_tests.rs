@@ -70,6 +70,10 @@ impl FrameCodec for RebasedCodec {
         self.rebase
     }
 
+    fn decoded_pts(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+
     delegate::delegate! {
         to self.inner {
                 fn decode_frame(
@@ -245,12 +249,14 @@ fn encoder_delay_mp3_projection_uses_one_emitted_clock(
     } else {
         crate::DecoderDuration::RawLength(Duration::from_secs(2))
     };
-    let raw = if declared {
-        kithara_signal::rescale_frame_round(expected_reference, reference, spec.sample_rate)
-            .expect("raw zero")
-    } else {
-        1_105
-    };
+    let rebase = kithara_signal::rescale_frame_round(removed, spec.sample_rate, reference)
+        .expect("reference rebase");
+    let emitted = kithara_signal::rescale_frame_round(
+        expected_reference - rebase,
+        reference,
+        spec.sample_rate,
+    )
+    .expect("emitted origin");
     let demuxer = NativeClock {
         inner: BoundaryFrameDemuxer {
             track,
@@ -268,7 +274,7 @@ fn encoder_delay_mp3_projection_uses_one_emitted_clock(
         inner: CountingCodec::new(vec![0.25, -0.5], spec, 2),
         rebase: Some(spec.duration_for(removed).expect("removed head")),
         algorithmic: 529,
-        gapless: declared.then_some(crate::GaplessInfo::new(raw - removed, 0)),
+        gapless: declared.then_some(crate::GaplessInfo::new(emitted, 0)),
     };
     let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
     let delay = decoder.encoder_delay().expect("raw delay");
@@ -278,21 +284,27 @@ fn encoder_delay_mp3_projection_uses_one_emitted_clock(
         .expect("settled presentation");
     assert_eq!(
         decoder.media_origin(),
-        Some(spec.duration_for(raw).expect("raw content zero"))
+        Some(spec.duration_for(emitted).expect("emitted content zero"))
     );
-    let trim = decoder.track_info().gapless.expect("emitted trim");
-    assert_eq!(trim.leading_frames, raw - removed);
+    let trim = decoder.track_info().gapless;
+    assert_eq!(
+        trim,
+        (emitted != 0).then_some(crate::GaplessInfo::new(emitted, 0))
+    );
     let DecoderChunkOutcome::Chunk(first) = decoder.next_chunk().expect("PCM") else {
         panic!("PCM");
     };
     let first_frame = spec
         .frame_at(first.meta.timestamp)
         .expect("first PCM frame");
-    assert_eq!(first_frame + trim.leading_frames, raw);
+    assert_eq!(
+        first_frame + trim.map_or(0, |info| info.leading_frames),
+        emitted
+    );
     let expected_duration = if media_end {
-        crate::DecoderDuration::MediaEnd(Duration::from_millis(1_471))
+        crate::DecoderDuration::MediaEnd(Duration::from_secs(2))
     } else {
-        crate::DecoderDuration::RawLength(spec.duration_for(2_000 - removed).expect("emitted span"))
+        crate::DecoderDuration::RawLength(Duration::from_secs(2))
     };
     assert_eq!(decoder.duration(), Some(expected_duration));
 }
