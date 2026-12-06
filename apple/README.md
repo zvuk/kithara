@@ -73,7 +73,7 @@ try player.insert(second, after: first)
 player.remove(first); player.removeAllItems()
 
 player.play(); player.pause()
-player.stop()                    // pause + clear queue
+player.stop()                    // pause + remove current item; preserve following items
 player.advanceToNextItem()
 player.volume = 0.5; player.isMuted = true
 player.playingRate = 1.5         // target playback speed
@@ -144,6 +144,9 @@ layouts.register(MyHlsAssetLayout(), for: .hls)
 let store = AssetStore(root: appSupportDirectory.path, layouts: layouts)
 let player = KitharaPlayer(config: .init(store: store))
 ```
+
+Default player configurations use the process-wide `AssetStore.shared`.
+An explicit store with its own root retains separate storage ownership.
 
 Ownership: `AssetStore` owns the outer cache directory and an immutable
 snapshot of its layouts, so later registrations reach only later stores and one

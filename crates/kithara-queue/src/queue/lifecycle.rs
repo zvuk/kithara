@@ -125,15 +125,13 @@ where
             })
             .flatten();
         let replaced = incoming.is_some();
-        let playing = !replaced || self.is_entry_playing(id);
+        let playing = self.is_entry_playing(id);
         let shifted = !replaced && self.current_index().is_some_and(|current| current > index);
         if self.target.is_some_and(|target| target.to == id) {
             self.cancel_target(out)?;
         }
         let (sent, removal_seq) = self.release_removed_item(id, replacement, pending, out)?;
-        drop(self.tracks.records_mut().remove(index));
-        self.navigation.reconcile(&self.track_ids());
-        self.announce(QueueEvent::TrackRemoved { id });
+        self.remove_record(index, id, replacement);
         if let Some((new_id, source)) = incoming {
             self.insert_entry(new_id, source, Position::ZERO, Placement::At(index));
         }
@@ -171,6 +169,17 @@ where
         }
         self.reap_released();
         Ok(sent)
+    }
+
+    fn remove_record(&mut self, index: usize, id: TrackId, replacement: Option<TrackId>) {
+        drop(self.tracks.records_mut().remove(index));
+        if self.current == Some(id) && replacement.is_none() {
+            self.current = None;
+            self.held_position = None;
+            self.announce(QueueEvent::CurrentTrackChanged { id: None });
+        }
+        self.navigation.reconcile(&self.track_ids());
+        self.announce(QueueEvent::TrackRemoved { id });
     }
 
     fn neighbor_id(&self, index: usize) -> Option<TrackId> {
@@ -317,7 +326,9 @@ where
         let (track, load) = if let Some(mut parked) = taken {
             let result = (|| {
                 if let Some(to) = self.held_position.and_then(SeekPosition::held) {
-                    parked.track.apply(TrackCommand::Seek { to }, out)?;
+                    if !Self::holds_position(&parked.track, to) {
+                        parked.track.apply(TrackCommand::Seek { to }, out)?;
+                    }
                     self.held_position = None;
                 }
                 parked.track.apply(
@@ -442,7 +453,9 @@ where
         };
         let (track, load) = if let Some(mut parked) = taken {
             if let Some(to) = self.held_position.and_then(SeekPosition::held) {
-                if let Err(error) = parked.track.apply(TrackCommand::Seek { to }, out) {
+                if !Self::holds_position(&parked.track, to)
+                    && let Err(error) = parked.track.apply(TrackCommand::Seek { to }, out)
+                {
                     if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
                         warn!(%error, "a refused background seek waits to release");
                     }

@@ -150,8 +150,8 @@ struct KitharaPlayerTests {
         #expect(player.items().isEmpty)
     }
 
-    @Test("stop clears the queue and allows a fresh item")
-    func stopClearsQueueAndAllowsFreshItem() throws {
+    @Test("stop removes the only item and allows a fresh item")
+    func stopRemovesOnlyItemAndAllowsFreshItem() throws {
         let player = KitharaPlayer()
         player.isMuted = true
         let old = KitharaPlayerItem(url: "https://example.com/old.mp3")
@@ -167,6 +167,49 @@ struct KitharaPlayerTests {
         try player.insert(fresh)
         #expect(player.itemCount == 1)
         #expect(player.items().first === fresh)
+    }
+
+    @Test("stop pauses and removes only the current item")
+    func stopPreservesFollowingItem() async throws {
+        let source = try makeSilentWav()
+        let player = KitharaPlayer()
+        let current = KitharaPlayerItem(url: source.absoluteString)
+        let next = KitharaPlayerItem(url: source.absoluteString)
+        defer {
+            player.removeAllItems()
+            try? FileManager.default.removeItem(at: source)
+        }
+        try player.append(current)
+        try player.append(next)
+        player.play()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while player.currentTime < 0.05 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(player.currentTime >= 0.05)
+
+        player.stop()
+        let stopped = ContinuousClock.now + .seconds(1)
+        while player.currentRate != 0 && ContinuousClock.now < stopped {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(player.itemCount == 1)
+        #expect(player.items().first === next)
+        #expect(player.currentRate == 0)
+        #expect(player.currentTime < 0.1, "the following item must not run through to its natural end")
+    }
+
+    @Test("default configs share one store while explicit stores remain isolated")
+    func defaultStoreIsShared() {
+        let first = KitharaPlayer.Config()
+        let second = KitharaPlayer.Config()
+        #expect(first.store === second.store)
+        let explicit = AssetStore(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).path)
+        let configured = KitharaPlayer.Config(store: explicit)
+        #expect(configured.store === explicit)
+        #expect(configured.store !== first.store)
     }
 
     @Test("Output meter readers share a measurement with independent cursors")

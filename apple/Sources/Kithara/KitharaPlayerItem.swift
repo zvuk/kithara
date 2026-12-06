@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 import KitharaFFI
@@ -5,8 +6,8 @@ import KitharaFFI
 /// A single audio item that can be queued in ``KitharaPlayer``.
 ///
 /// All preferences (bitrate caps, ABR mode, headers) are frozen at
-/// construction. Loading starts automatically when the item is inserted
-/// into a ``KitharaPlayer``.
+/// construction. ``load()`` prepares asset metadata before insertion;
+/// playback loading starts when the item is inserted into a ``KitharaPlayer``.
 ///
 /// ```swift
 /// let item = KitharaPlayerItem(url: "https://example.com/song.mp3")
@@ -37,32 +38,27 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
     /// Whether the source is an endless live stream.
     public nonisolated var isLiveStream: Bool { _inner.isLiveStream() }
 
-    /// Cached duration in seconds. Defaults to `0` until the underlying
-    /// resource emits a duration update.
+    /// Duration from asset preparation or playback metadata; `0` while unknown.
     public nonisolated var durationSec: TimeInterval { _inner.durationSec() }
 
     // MARK: - Event stream
 
     private let _eventSubject = PassthroughSubject<ItemEvent, Never>()
+    private let _statusSubject: CurrentValueSubject<FfiItemStatus, Never>
+    private let _loadedRangesSubject: CurrentValueSubject<[ItemLoadedRange], Never>
 
-    /// Single stream of all item events from Rust.
+    /// Single stream of item events.
     public nonisolated var eventPublisher: AnyPublisher<ItemEvent, Never> {
         _eventSubject.eraseToAnyPublisher()
     }
 
     // MARK: - Discrete publishers (KitharaPlayerItemProtocol)
 
-    /// Buffered byte ranges. Each emission is the full set. Combine
+    /// Buffered byte ranges. Each emission is the full set. A new subscriber
+    /// receives the current ranges first, then every update. Combine
     /// equivalent of iOS `rxLoadedRanges`.
     public nonisolated var loadedRanges: AnyPublisher<[ItemLoadedRange], Never> {
-        _eventSubject
-            .compactMap { event -> [ItemLoadedRange]? in
-                if case let .loadedRangesChanged(ranges) = event {
-                    return ranges.map(ItemLoadedRange.init(ffi:))
-                }
-                return nil
-            }
-            .eraseToAnyPublisher()
+        _loadedRangesSubject.eraseToAnyPublisher()
     }
 
     /// Duration publisher (seconds). Combine equivalent of an iOS
@@ -135,16 +131,14 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
             .eraseToAnyPublisher()
     }
 
-    /// Fires once the metadata layer reports `ReadyToPlay`. Combine
-    /// equivalent of iOS `rxReadyToPlay`.
+    /// Fires once the metadata layer reports `ReadyToPlay`. A subscriber
+    /// joining after the item is already ready receives the signal
+    /// immediately. Combine equivalent of iOS `rxReadyToPlay`.
     public nonisolated var readyToPlay: AnyPublisher<Void, Never> {
-        _eventSubject
-            .compactMap { event -> Void? in
-                if case let .statusChanged(status) = event, status == .readyToPlay {
-                    return ()
-                }
-                return nil
-            }
+        _statusSubject
+            .removeDuplicates()
+            .filter { $0 == .readyToPlay }
+            .map { _ in () }
             .eraseToAnyPublisher()
     }
 
@@ -252,9 +246,19 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         self._inner = AudioPlayerItem(config: config)
         self.ffiTrackId = _inner.queueId()
         self.audioId = TrackId(ffi: _inner.audioId())
-        self.url = URL(string: url) ?? URL(fileURLWithPath: url)
+        self.url = Self.sourceURL(url) ?? URL(string: url) ?? URL(fileURLWithPath: url)
 
-        let observer = ItemObserverBridge(subject: _eventSubject)
+        let initialState = _inner.state()
+        self._statusSubject = CurrentValueSubject(initialState.status)
+        self._loadedRangesSubject = CurrentValueSubject(
+            initialState.loadedRanges.map(ItemLoadedRange.init(ffi:))
+        )
+
+        let observer = ItemObserverBridge(
+            eventSubject: _eventSubject,
+            statusSubject: _statusSubject,
+            loadedRangesSubject: _loadedRangesSubject
+        )
         self._observerId = _inner.addObserver(observer: observer)
     }
 
@@ -264,10 +268,28 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         self.ffiTrackId = inner.queueId()
         self.audioId = TrackId(ffi: inner.audioId())
         let urlString = inner.url()
-        self.url = URL(string: urlString) ?? URL(fileURLWithPath: urlString)
+        self.url = Self.sourceURL(urlString) ?? URL(string: urlString) ?? URL(fileURLWithPath: urlString)
 
-        let observer = ItemObserverBridge(subject: _eventSubject)
+        let initialState = inner.state()
+        self._statusSubject = CurrentValueSubject(initialState.status)
+        self._loadedRangesSubject = CurrentValueSubject(
+            initialState.loadedRanges.map(ItemLoadedRange.init(ffi:))
+        )
+
+        let observer = ItemObserverBridge(
+            eventSubject: _eventSubject,
+            statusSubject: _statusSubject,
+            loadedRangesSubject: _loadedRangesSubject
+        )
         self._observerId = inner.addObserver(observer: observer)
+
+        let postState = inner.state()
+        if postState.status != initialState.status {
+            _statusSubject.send(postState.status)
+        }
+        if postState.loadedRanges != initialState.loadedRanges {
+            _loadedRangesSubject.send(postState.loadedRanges.map(ItemLoadedRange.init(ffi:)))
+        }
     }
 
     deinit {
@@ -281,17 +303,69 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         return converted
     }
 
+    private static func sourceURL(_ source: String) -> URL? {
+        if source.hasPrefix("/") {
+            return URL(fileURLWithPath: source)
+        }
+        guard let url = URL(string: source),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https", "file"].contains(scheme) else {
+            return nil
+        }
+        return url
+    }
+
+    private static func metadataAsset(for config: FfiItemConfig) -> AVURLAsset? {
+        guard let source = sourceURL(config.url) else { return nil }
+        var options: [String: Any] = [:]
+        options["AVURLAssetHTTPHeaderFieldsKey"] = config.headers
+        if source.isFileURL && source.pathExtension.lowercased() == "flac" {
+            options[AVURLAssetPreferPreciseDurationAndTimingKey] = true
+        }
+        return AVURLAsset(url: source, options: options)
+    }
+
     // MARK: - Load / playability
 
-    /// Resolve a ``ItemLoadResult`` describing the item's current load
-    /// status. The result reflects cached state — `KitharaPlayer.insert`
-    /// already kicks off background loading.
+    /// Prepare source metadata before insertion, including duration. Playback
+    /// readiness remains queue-owned. Failures publish an item error and
+    /// return a non-playable result.
     public func load() async -> ItemLoadResult {
-        await withCheckedContinuation { continuation in
-            let bridge = ItemLoadCallbackBridge { result in
-                continuation.resume(returning: result)
+        guard let asset = Self.metadataAsset(for: _inner.sourceConfig()) else {
+            _eventSubject.send(.error(error: "Unsupported asset source"))
+            return ItemLoadResult(ffi: FfiItemLoadResult(
+                hasProtectedContent: false, isPlayable: false
+            ))
+        }
+        return await withTaskCancellationHandler {
+            do {
+                try Task.checkCancellation()
+                let (playable, duration, protected) = try await asset.load(
+                    .isPlayable, .duration, .hasProtectedContent
+                )
+                try Task.checkCancellation()
+                let seconds: TimeInterval? = duration.isIndefinite ? nil : duration.seconds
+                let result = try _inner.prepareMetadata(
+                    result: FfiItemLoadResult(
+                        hasProtectedContent: protected, isPlayable: playable
+                    ),
+                    durationSeconds: seconds,
+                    isLiveStream: duration.isIndefinite
+                )
+                return ItemLoadResult(ffi: result)
+            } catch {
+                if !Task.isCancelled {
+                    let failure = error as NSError
+                    _eventSubject.send(.error(
+                        error: "Asset metadata preparation failed (\(failure.domain), \(failure.code))"
+                    ))
+                }
+                return ItemLoadResult(ffi: FfiItemLoadResult(
+                    hasProtectedContent: false, isPlayable: false
+                ))
             }
-            _inner.load(callback: bridge)
+        } onCancel: {
+            asset.cancelLoading()
         }
     }
 
@@ -346,7 +420,7 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
 
 /// Outcome reported by ``KitharaPlayerItem/load()``.
 public struct ItemLoadResult: Sendable, Equatable {
-    /// `true` once the metadata layer recognises encrypted segments.
+    /// Whether asset metadata reports protected content.
     public let hasProtectedContent: Bool
     /// `true` when the item has enough metadata to start playback.
     public let isPlayable: Bool
@@ -430,27 +504,29 @@ extension PlaybackProgress: PlaybackProgressSource {}
 // MARK: - ItemObserver bridge (single on_event callback)
 
 private final class ItemObserverBridge: KitharaFFI.ItemObserver, @unchecked Sendable {
-    private let subject: PassthroughSubject<ItemEvent, Never>
+    private let eventSubject: PassthroughSubject<ItemEvent, Never>
+    private let statusSubject: CurrentValueSubject<FfiItemStatus, Never>
+    private let loadedRangesSubject: CurrentValueSubject<[ItemLoadedRange], Never>
 
-    init(subject: PassthroughSubject<ItemEvent, Never>) {
-        self.subject = subject
+    init(
+        eventSubject: PassthroughSubject<ItemEvent, Never>,
+        statusSubject: CurrentValueSubject<FfiItemStatus, Never>,
+        loadedRangesSubject: CurrentValueSubject<[ItemLoadedRange], Never>
+    ) {
+        self.eventSubject = eventSubject
+        self.statusSubject = statusSubject
+        self.loadedRangesSubject = loadedRangesSubject
     }
 
     func onEvent(event: FfiItemEvent) {
-        subject.send(event)
-    }
-}
-
-// MARK: - ItemLoadCallback bridge
-
-private final class ItemLoadCallbackBridge: KitharaFFI.ItemLoadCallback, @unchecked Sendable {
-    private let handler: (ItemLoadResult) -> Void
-
-    init(handler: @escaping (ItemLoadResult) -> Void) {
-        self.handler = handler
-    }
-
-    func onComplete(result: FfiItemLoadResult) {
-        handler(ItemLoadResult(ffi: result))
+        switch event {
+        case let .statusChanged(status):
+            statusSubject.send(status)
+        case let .loadedRangesChanged(ranges):
+            loadedRangesSubject.send(ranges.map(ItemLoadedRange.init(ffi:)))
+        default:
+            break
+        }
+        eventSubject.send(event)
     }
 }

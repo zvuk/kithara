@@ -1832,9 +1832,7 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
     func durationSec()  -> Double
 
     /**
-     * Whether this item represents a live HLS feed. The flag is set
-     * from [`FfiItemConfig::is_live_stream`] at construction; in the
-     * future this getter will also surface auto-detected live streams.
+     * Whether the source preferences or prepared asset metadata identify a live stream.
      */
     func isLiveStream()  -> Bool
 
@@ -1846,22 +1844,23 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
     func isPlayable(progress: Double, ranges: [FfiTimeRange])  -> Bool
 
     /**
-     * Resolve `callback` with the item's current load status. If the
-     * item has not yet been inserted into a queue (or has been
-     * removed), the callback fires with
-     * `FfiItemLoadResult { has_protected_content: false, is_playable: false }`.
-     *
-     * `load` does not trigger an additional fetch — `AudioPlayer::insert`
-     * already kicks off background loading. This method is the FFI
-     * answer to the iOS protocol's `func load() -> Observable<…>`:
-     * it surfaces the cached state once the metadata layer has caught
-     * up.
+     * Resolve the currently prepared metadata. Platform SDKs perform asset
+     * preparation first; queue loading can also resolve these values.
      */
     func load(callback: ItemLoadCallback)
 
     func preferredPeakBitrate()  -> Double
 
     func preferredPeakBitrateForExpensiveNetworks()  -> Double
+
+    /**
+     * Commit prepared asset metadata without declaring queue playback ready.
+     * Decoder duration takes precedence and terminal failure remains sticky.
+     *
+     * # Errors
+     * Returns an invalid argument error for a non-finite or negative duration.
+     */
+    func prepareMetadata(result: FfiItemLoadResult, durationSeconds: Double?, isLiveStream: Bool) throws  -> FfiItemLoadResult
 
     /**
      * Private queue id used by player-level events to route back to the
@@ -1874,6 +1873,11 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
      * Unsubscribes the observer registered under `id`.
      */
     func removeObserver(id: UInt64)
+
+    /**
+     * Frozen source preferences for platform asset preparation.
+     */
+    func sourceConfig()  -> FfiItemConfig
 
     /**
      * Consistent snapshot of status, duration, failure reason and
@@ -2015,9 +2019,7 @@ open func durationSec() -> Double  {
 }
 
     /**
-     * Whether this item represents a live HLS feed. The flag is set
-     * from [`FfiItemConfig::is_live_stream`] at construction; in the
-     * future this getter will also surface auto-detected live streams.
+     * Whether the source preferences or prepared asset metadata identify a live stream.
      */
 open func isLiveStream() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -2043,16 +2045,8 @@ open func isPlayable(progress: Double, ranges: [FfiTimeRange]) -> Bool  {
 }
 
     /**
-     * Resolve `callback` with the item's current load status. If the
-     * item has not yet been inserted into a queue (or has been
-     * removed), the callback fires with
-     * `FfiItemLoadResult { has_protected_content: false, is_playable: false }`.
-     *
-     * `load` does not trigger an additional fetch — `AudioPlayer::insert`
-     * already kicks off background loading. This method is the FFI
-     * answer to the iOS protocol's `func load() -> Observable<…>`:
-     * it surfaces the cached state once the metadata layer has caught
-     * up.
+     * Resolve the currently prepared metadata. Platform SDKs perform asset
+     * preparation first; queue loading can also resolve these values.
      */
 open func load(callback: ItemLoadCallback)  {try! rustCall() {
     uniffi_kithara_ffi_fn_method_audioplayeritem_load(
@@ -2079,6 +2073,24 @@ open func preferredPeakBitrateForExpensiveNetworks() -> Double  {
 }
 
     /**
+     * Commit prepared asset metadata without declaring queue playback ready.
+     * Decoder duration takes precedence and terminal failure remains sticky.
+     *
+     * # Errors
+     * Returns an invalid argument error for a non-finite or negative duration.
+     */
+open func prepareMetadata(result: FfiItemLoadResult, durationSeconds: Double?, isLiveStream: Bool)throws  -> FfiItemLoadResult  {
+    return try  FfiConverterTypeFfiItemLoadResult_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+    uniffi_kithara_ffi_fn_method_audioplayeritem_prepare_metadata(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeFfiItemLoadResult_lower(result),
+        FfiConverterOptionDouble.lower(durationSeconds),
+        FfiConverterBool.lower(isLiveStream),$0
+    )
+})
+}
+
+    /**
      * Private queue id used by player-level events to route back to the
      * Swift-owned item instance. High-level Swift maps it back to
      * [`Self::audio_id`] before publishing public events.
@@ -2100,6 +2112,17 @@ open func removeObserver(id: UInt64)  {try! rustCall() {
         FfiConverterUInt64.lower(id),$0
     )
 }
+}
+
+    /**
+     * Frozen source preferences for platform asset preparation.
+     */
+open func sourceConfig() -> FfiItemConfig  {
+    return try!  FfiConverterTypeFfiItemConfig_lift(try! rustCall() {
+    uniffi_kithara_ffi_fn_method_audioplayeritem_source_config(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
 
     /**
@@ -10393,13 +10416,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_duration_sec() != 43850) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_live_stream() != 3373) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_live_stream() != 14493) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_playable() != 38758) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_load() != 14409) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_load() != 4130) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_preferred_peak_bitrate() != 21837) {
@@ -10408,10 +10431,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_preferred_peak_bitrate_for_expensive_networks() != 55555) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_prepare_metadata() != 53977) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_queue_id() != 58096) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_remove_observer() != 50876) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_source_config() != 24717) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_state() != 47776) {

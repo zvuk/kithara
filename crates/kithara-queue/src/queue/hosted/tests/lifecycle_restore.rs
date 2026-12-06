@@ -521,6 +521,68 @@ async fn cold_navigation_and_removal_preserve_item_identity(#[by_ref] worker_own
 }
 
 #[kithara::test(tokio)]
+#[case::paused(false)]
+#[case::playing(true)]
+async fn removing_current_preserves_playback_state(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] playing: bool,
+) {
+    let (mut queue, first, second, mut rig, dir) =
+        crate::mock::selected(&worker_owner.0, FixtureSource::Synthetic).await;
+    if !playing {
+        apply(&mut queue, &mut rig, QueueCommand::Pause { at: When::Next })
+            .expect("pause current item");
+        crate::mock::finish(&mut queue, &mut rig);
+    }
+    assert_eq!(queue.control().rate() > 0.0, playing);
+    apply(&mut queue, &mut rig, QueueCommand::Remove(first)).expect("remove current item");
+    answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
+    crate::mock::finish(&mut queue, &mut rig);
+    assert_eq!(
+        queue.control().current().map(|entry| entry.id),
+        Some(second)
+    );
+    assert_eq!(queue.control().rate() > 0.0, playing);
+    drop((queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[case::before_release(false)]
+#[case::after_release(true)]
+async fn play_after_removing_the_last_item_starts_the_new_queue(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] settle_release: bool,
+) {
+    let (mut queue, first, second, mut rig, dir) =
+        crate::mock::selected(&worker_owner.0, FixtureSource::Synthetic).await;
+    apply(&mut queue, &mut rig, QueueCommand::Remove(second)).expect("retain current");
+    apply(&mut queue, &mut rig, QueueCommand::Pause { at: When::Next }).expect("pause");
+    apply(&mut queue, &mut rig, QueueCommand::Remove(first)).expect("remove last");
+    if settle_release {
+        crate::mock::finish(&mut queue, &mut rig);
+    }
+    let fresh = TrackId::allocate();
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::Append {
+            position: kithara_play::Position::ZERO,
+            id: fresh,
+            source: TrackSource::Uri(fixture_uri(dir.path(), "fresh.wav")),
+        },
+    )
+    .expect("append fresh");
+    apply(&mut queue, &mut rig, QueueCommand::Play { at: When::Next }).expect("play fresh");
+    answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
+    crate::mock::finish(&mut queue, &mut rig);
+    assert_eq!(queue.control().current().map(|entry| entry.id), Some(fresh));
+    assert!(queue.control().rate() > 0.0);
+    drop((queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 async fn remove_at_shifts_current_and_reopens_announce(#[by_ref] worker_owner: &WorkerOwner) {
     hang_tick!();

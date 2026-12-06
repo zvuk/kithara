@@ -203,6 +203,9 @@ tracing-android = { workspace = true }
 [target.'cfg(target_os = "ios")'.dependencies]
 kithara-apple = { workspace = true, features = ["foundation"] }
 
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios"), not(target_os = "android")))'.dev-dependencies]
+kithara-integration-tests = { workspace = true, default-features = false, features = ["audio"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kithara = { workspace = true, features = ["test", "usdt", "audio", "decode", "download", "net", "offline", "signal"] }
 kithara-ffi = { path = ".", default-features = false, features = ["mock"] }
