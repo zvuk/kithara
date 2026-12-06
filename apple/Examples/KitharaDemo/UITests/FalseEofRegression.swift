@@ -46,16 +46,6 @@ final class FalseEofRegression: XCTestCase {
         continueAfterFailure = false
     }
 
-    /// A prod-DRM track from the demo's seed playlist. Adding it through
-    /// the URL input keeps the test independent of the demo's default
-    /// playlist — which is empty when build-time DRM secrets are
-    /// missing or `player.insert()` fails on first launch.
-    ///
-    /// The track the crash was captured on (`171515249_1`,
-    /// `app.log @ 09:43:50` / `@ 11:50`) answers 502 — the slicer no longer
-    /// serves it, so the test failed on the catalogue rather than on the
-    /// player. The scrub is a normalized slider position, so any
-    /// multi-minute track carries the scenario.
     private static let prodDrmTrackUrl =
         "https://cdn-hls-slicer.zvuk.com/drm/track/79829257_2/master.m3u8"
 
@@ -74,65 +64,22 @@ final class FalseEofRegression: XCTestCase {
             "demo app did not finish launching within 10 s"
         )
 
-        // The demo's default seed playlist contains the prod-DRM
-        // track at a stable URL; locate it directly via the
-        // accessibility identifier (which folds the URL into the
-        // string — see `PlayerView.playlistRow`). This avoids the
-        // Add-via-URL-input flow which is fragile on iOS Simulator
-        // (TextField focus + keyboard interplay) and unnecessary
-        // when the track is already in the seed.
+        let urlInput = app.textFields["urlInput"]
+        XCTAssertTrue(urlInput.waitForExistence(timeout: 10))
+        urlInput.activate()
+        urlInput.typeText(Self.prodDrmTrackUrl)
+        let addButton = app.buttons["addTrackButton"]
+        XCTAssertTrue(addButton.isEnabled)
+        addButton.activate()
         let urlNeedle = "79829257_2/master.m3u8"
-        let prodRowPredicate = NSPredicate(
-            format: "(identifier CONTAINS %@) OR (label CONTAINS %@)",
-            urlNeedle, urlNeedle
-        )
-
-        // Probe across every container kind SwiftUI can wrap the row
-        // into on each platform. On iOS the row surfaces as
-        // `buttons` (we replaced `List` with `ScrollView+LazyVStack`
-        // in PlayerView so the row's Button identifier propagates).
-        func findProdRow() -> XCUIElement? {
-            let buckets: [XCUIElementQuery] = [
-                app.buttons.matching(prodRowPredicate),
-                app.cells.matching(prodRowPredicate),
-                app.outlines.cells.matching(prodRowPredicate),
-                app.tables.cells.matching(prodRowPredicate),
-                app.descendants(matching: .any).matching(prodRowPredicate),
-            ]
-            for query in buckets where query.count > 0 {
-                return query.firstMatch
-            }
-            return nil
+        let row = app.buttons.matching(
+            NSPredicate(format: "identifier CONTAINS %@", urlNeedle)
+        ).firstMatch
+        for _ in 0..<30 where !row.exists {
+            app.swipeUp()
         }
-
-        // Lazy containers only render visible rows; if the prod row
-        // is below the fold we must scroll the playlist until it
-        // materialises. Try a few swipe-ups before giving up.
-        var prodRow = findProdRow()
-        if prodRow == nil || !prodRow!.exists {
-            for _ in 0..<8 where prodRow == nil || !prodRow!.exists {
-                app.swipeUp()
-                prodRow = findProdRow()
-                if let row = prodRow, row.exists { break }
-            }
-        }
-        guard let prodRow = prodRow, prodRow.waitForExistence(timeout: 5) else {
-            let allRowIds = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "identifier BEGINSWITH 'trackRow_'"))
-                .allElementsBoundByIndex
-                .prefix(30)
-                .map { $0.identifier }
-                .joined(separator: ", ")
-            XCTFail(
-                "Could not locate prod-DRM track row (needle '\(urlNeedle)') " +
-                "in the seed playlist. Visible row ids: [\(allRowIds)]. " +
-                "Either the demo's baked playlist no longer contains the " +
-                "79829257 track or the iOS XCFramework was built without " +
-                ".env DRM keys (so the row failed `player.insert`)."
-            )
-            return
-        }
-        prodRow.activate()
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "The added DRM track is missing")
+        row.activate()
 
         // The now-playing label must reflect the selection AND
         // point at the prod DRM track we just added — otherwise we

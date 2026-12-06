@@ -24,7 +24,7 @@ struct DemoOutputMeter: View {
         let level = min(max(CGFloat(peak), 0), 1)
         return GeometryReader { geometry in
             ZStack(alignment: .leading) {
-                Rectangle().fill(Color.kitharaBg)
+                Rectangle().fill(Color.secondary.opacity(0.15))
                 Rectangle().fill(Color.kitharaGold).frame(width: geometry.size.width * level)
             }
         }
