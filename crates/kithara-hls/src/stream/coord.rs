@@ -10,7 +10,6 @@ use delegate::delegate;
 use kithara_abr::{AbrHandle, AbrState};
 use kithara_assets::{AssetScope, ResourceKey};
 use kithara_bufpool::HasPool;
-use kithara_events::DeferredBus;
 use kithara_platform::{
     CancelToken, SerialLane,
     sync::{Arc, Mutex},
@@ -32,6 +31,7 @@ use super::{
 use crate::{
     HlsEvent,
     config::HlsConfig,
+    event::HlsEvents,
     signal::SizeSignal,
     variant::{HlsVariant, PlanCtx},
 };
@@ -44,7 +44,7 @@ pub(crate) struct HlsCoordEnv<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) emit: Arc<DeferredBus<HlsEvent>>,
+    pub(crate) emit: Arc<HlsEvents>,
     pub(crate) scope: AssetScope<S>,
     pub(crate) cancel: CancelToken,
     pub(crate) config: Arc<HlsConfig<S>>,
@@ -60,7 +60,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub(crate) abr: AbrHandle,
-    pub(crate) emit: Arc<DeferredBus<HlsEvent>>,
+    pub(crate) emit: Arc<HlsEvents>,
     pub(crate) variants: Arc<[Arc<HlsVariant<S>>]>,
     pub(crate) scope: AssetScope<S>,
     pub(crate) cancel: CancelToken,
@@ -690,7 +690,7 @@ pub(super) mod tests {
                 scope: ctx.scope.clone(),
                 config: Arc::clone(&ctx.config),
                 look_ahead_segments: ctx.look_ahead_segments,
-                emit: Arc::new(DeferredBus::new(bus.clone(), 8)),
+                emit: Arc::new(HlsEvents::new(bus.clone(), 8)),
             },
             Arc::new(PlayheadState::new()),
             ActivityWriter::new(),
@@ -2146,6 +2146,8 @@ pub(super) mod tests {
     }
 
     async fn assert_active_reader_stays_pinned() {
+        use kithara_stream::ReaderEventSink as _;
+
         let (coord, bus, ctx, _abr) = switch_coord();
         coord.set_position(17);
         let mut events = bus.subscribe();
@@ -2153,6 +2155,12 @@ pub(super) mod tests {
         let retired_control = opened.control();
         let retired_map = opened.byte_map().expect("fixed outgoing byte map");
         let mut retired_sink = opened.take_event_sink().expect("fixed outgoing event sink");
+        let mut active_sink =
+            crate::reader::HlsReaderEventSink::new(Arc::clone(&coord.emit), Arc::clone(&coord));
+        active_sink.on_seek(ReaderSeekSignal::Landed {
+            landed_byte: Some(17),
+            preroll: PrerollHint::NotNeeded,
+        });
         let retired_gate = opened
             .construction_gate()
             .expect("outgoing construction gate");
@@ -2222,14 +2230,13 @@ pub(super) mod tests {
             preroll: PrerollHint::NotNeeded,
         });
         retired_sink.flush();
-        let seek =
-            std::iter::from_fn(|| events.try_recv().ok()).find_map(|envelope| {
-                match envelope.event {
-                    HlsEvent::ReaderSeek { variant, .. } => Some(variant),
-                    _ => None,
-                }
-            });
-        assert_eq!(seek, Some(Some(0)));
+        let seeks = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|envelope| match envelope.event {
+                HlsEvent::ReaderSeek { variant, .. } => Some(variant),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(seeks, [Some(0), Some(0)]);
         retired_control.cancel();
         let cancelled = open_active_test_reader(&coord).await;
         let cancelled_control = cancelled.control();

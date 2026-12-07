@@ -6,7 +6,6 @@ use delegate::delegate;
 use kithara_assets::EvictionSubscription;
 use kithara_bufpool::HasPool;
 use kithara_download::PeerHandle;
-use kithara_events::DeferredBus;
 use kithara_platform::{CancelScope, CancelToken, sync::Arc, time::Duration};
 use kithara_storage::WaitOutcome;
 use kithara_stream::{
@@ -15,7 +14,7 @@ use kithara_stream::{
 };
 
 use super::coord::{HlsCoord, HlsProbe};
-use crate::{HlsEvent, peer::HlsPeer, reader::HlsReaderEventSink};
+use crate::{event::HlsEvents, peer::HlsPeer, reader::HlsReaderEventSink};
 
 /// HLS source: thin façade over [`HlsCoord`].
 ///
@@ -34,7 +33,7 @@ where
     /// [`HlsReaderEventSink`] in [`Source::take_reader_event_sink`] so
     /// the decoder's per-seek / per-chunk signals reach test subscribers
     /// as `HlsEvent::ReaderSeek` / `HlsEvent::ReadProgress`.
-    emit: Arc<DeferredBus<HlsEvent>>,
+    emit: Arc<HlsEvents>,
     stream_scope: CancelScope,
     hls_peer: Option<Arc<HlsPeer<S>>>,
     /// Eviction-subscription guard. Dropping it deregisters this stream's
@@ -54,7 +53,7 @@ where
 {
     pub(crate) const fn new(
         coord: Arc<HlsCoord<S>>,
-        emit: Arc<DeferredBus<HlsEvent>>,
+        emit: Arc<HlsEvents>,
         stream_scope: CancelScope,
     ) -> Self {
         Self {
@@ -305,7 +304,7 @@ mod tests {
                     scope: ctx.scope.clone(),
                     config: Arc::clone(&ctx.config),
                     look_ahead_segments: ctx.look_ahead_segments,
-                    emit: Arc::new(DeferredBus::new(bus.clone(), 8)),
+                    emit: Arc::new(HlsEvents::new(bus.clone(), 8)),
                     signal: ctx.signal.clone(),
                 },
                 Arc::new(PlayheadState::new()),
@@ -393,7 +392,7 @@ mod tests {
             let variant = coord.active();
             let mut source = HlsSource::new(
                 Arc::clone(&coord),
-                Arc::new(DeferredBus::new(bus, 8)),
+                Arc::new(HlsEvents::new(bus, 8)),
                 CancelScope::new(Some(cancel.clone())),
             );
             let peer = Arc::new(HlsPeer::new(

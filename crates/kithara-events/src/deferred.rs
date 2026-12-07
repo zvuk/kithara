@@ -6,13 +6,13 @@ use crate::{BusEvent, EventBus, EventSet, bus::ts_micros};
 
 /// Decode-core → shell hand-off for reader-hook events.
 ///
-/// Reader hooks resolve events on the worker's forbid-blocking decode core,
+/// Reader hooks record observations on the worker's forbid-blocking decode core,
 /// where `tokio::broadcast::Sender::send` cannot run: it takes an internal
 /// lock. [`enqueue`](Self::enqueue) pushes into a fixed lock-free ring;
 /// [`flush`](Self::flush) drains it FIFO, stamping each envelope, from the
 /// scheduler's unchecked shell once per pass.
 ///
-/// The ring carries a consumer event set, published through each member channel.
+/// Queued observations resolve into a consumer event set before publication.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct DeferredBus<E> {
@@ -28,7 +28,7 @@ struct DeferredEvent<E> {
     seq: u64,
 }
 
-impl<E: EventSet> DeferredBus<E> {
+impl<E> DeferredBus<E> {
     /// Build a deferred sink over `bus` with a fixed ring of `capacity`
     /// slots. `capacity` is clamped to at least one.
     #[must_use]
@@ -42,7 +42,7 @@ impl<E: EventSet> DeferredBus<E> {
         }
     }
 
-    /// Queue a resolved event for shell-side publish.
+    /// Queue an observation for shell-side publication.
     ///
     /// Lock-free, alloc-free and clock-free, so it is safe to call from the
     /// decode core.
@@ -60,15 +60,16 @@ impl<E: EventSet> DeferredBus<E> {
         }
     }
 
-    /// Drain the ring and publish every queued event in FIFO order.
+    /// Resolve queued observations and publish their events in FIFO order.
     ///
     /// Runs in the unchecked scheduler shell, so the `broadcast::send` lock and
     /// the stamp's clock read stay off the decode core. `seq`, taken at
     /// enqueue, carries the producer's order.
-    pub fn flush(&self) {
+    pub fn flush_map<T: EventSet, F: FnMut(E) -> T>(&self, mut resolve: F) {
         while let Some(event) = self.pending.pop() {
+            let resolved = resolve(event.event);
             let meta = self.bus.meta(event.seq, ts_micros());
-            E::publish(&self.bus, meta, event.event);
+            T::publish(&self.bus, meta, resolved);
         }
         let dropped = self.dropped.swap(0, Ordering::Relaxed);
         if dropped > 0 {
@@ -77,6 +78,13 @@ impl<E: EventSet> DeferredBus<E> {
                 scope: self.bus.scope.id(),
             });
         }
+    }
+}
+
+impl<E: EventSet> DeferredBus<E> {
+    /// Drain resolved events through the unchecked shell in FIFO order.
+    pub fn flush(&self) {
+        self.flush_map(std::convert::identity);
     }
 }
 
@@ -180,5 +188,36 @@ mod tests {
                 "stamp {ts} lies outside the {before}..={after} the flush spans"
             );
         }
+    }
+    #[kithara::test(tokio)]
+    async fn flush_map_preserves_order_and_overflow_for_raw_observations() {
+        let bus = EventBus::new(8);
+        let mut events = bus.subscribe::<Progress>();
+        let mut overflow = bus.subscribe::<BusEvent>();
+        let deferred = DeferredBus::<u64>::new(bus, 2);
+        deferred.enqueue(10_u64);
+        deferred.enqueue(20_u64);
+        deferred.enqueue(30_u64);
+        assert!(events.try_recv().is_err());
+
+        let mut resolved = Vec::new();
+        deferred.flush_map(|observation| {
+            resolved.push(observation);
+            progress(observation + 1)
+        });
+        assert_eq!(resolved, [10, 20]);
+        let first = events.try_recv().expect("first resolved observation");
+        let second = events.try_recv().expect("second resolved observation");
+        assert_progress(&first, 11);
+        assert_progress(&second, 21);
+        assert!(first.meta.seq < second.meta.seq);
+        assert!(matches!(
+            overflow.try_recv().expect("bounded overflow").event,
+            BusEvent::Overflow { dropped: 1, .. }
+        ));
+        assert!(events.try_recv().is_err());
+        deferred.flush_map(progress);
+        assert!(events.try_recv().is_err());
+        assert!(overflow.try_recv().is_err());
     }
 }
