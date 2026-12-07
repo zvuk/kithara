@@ -4925,7 +4925,9 @@ async fn a_seated_paused_replacement_owns_its_slot_until_its_receipt(
     );
     assert_eq!(rig.deck.mixer.held(slot), Some(id));
     assert!(matches!(
-        rig.apply(QueueCommand::Seek { to: Position::ZERO }),
+        rig.apply(QueueCommand::Seek {
+            to: Position::from_secs(1)
+        }),
         Ok(Some(_))
     ));
     rig.finish().await;

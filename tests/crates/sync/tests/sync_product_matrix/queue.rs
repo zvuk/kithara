@@ -1195,6 +1195,7 @@ fn a_pending_cue_allows_the_consumer_turn_that_releases_its_producer() {
         ring_depth: FrameCount::new(5631),
         lane_room: 128,
         pending_lane: false,
+        pending_playing: None,
         attached: true,
         declick: FrameCount::new(240),
     };

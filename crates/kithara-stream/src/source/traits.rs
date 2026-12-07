@@ -206,7 +206,9 @@ pub trait Source: Send + MaybeSync + 'static {
         None
     }
 
-    /// Wait for `range`; `None` waits for readiness or source cancellation without a wall-clock budget.
+    /// Arm read demand for `range` and wait for readable input within it.
+    /// `Ready` may expose only a contiguous prefix; callers must accept short reads.
+    /// `None` waits for readiness or source cancellation without a wall-clock budget.
     /// A supplied timeout permits an implementation-defined non-ready outcome and cooperative worker yield.
     ///
     /// # Errors

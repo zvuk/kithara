@@ -1,6 +1,6 @@
 use std::{
     assert_matches,
-    num::NonZeroU64,
+    num::{NonZeroU16, NonZeroU64},
     sync::{Barrier, OnceLock, atomic::Ordering},
     thread,
 };
@@ -4362,6 +4362,320 @@ fn refresh_live(variant: &HlsVariant, ctx: &PlanCtx, media: &MediaPlaylist, read
         .expect("refresh live window");
 }
 
+#[kithara::test(tokio)]
+#[case::published_on_next_window(false, 1, false)]
+#[case::expired_from_next_window(false, 5, false)]
+#[case::finite_resource(true, 0, false)]
+#[case::cache_eviction_keeps_publication_wait(false, 1, true)]
+async fn live_media_404_waits_for_publication(
+    #[case] finite: bool,
+    #[case] next_first: usize,
+    #[case] evicted: bool,
+) {
+    let ctx = test_ctx(5);
+    let media = live_manifest(0, 5, finite);
+    let variant = build_live_variant(&ctx, &live_master(), &media);
+    variant.rebuild(&ctx, 0);
+    let session = active_session(&variant, &ctx, 0);
+    let mut commands = session.dispatch(&ctx, 5);
+    assert_eq!(commands.len(), 5);
+    let target = variant.segments()[4].clone();
+    let range = variant.descriptor(4).expect("announced segment").byte_range;
+    let mut pending = commands.pop().expect("publication frontier");
+    assert_eq!(pending.url(), target.url());
+    for mut command in commands {
+        command.take_writer().expect("body writer")(&[9; 32]).expect("body");
+        command.take_on_complete().expect("completion")(32, None, None);
+    }
+    let error = kithara_net::NetError::Status {
+        status: NonZeroU16::new(404).expect("HTTP status"),
+        url: Some(target.url().clone()),
+        body: None,
+    };
+    pending.take_on_complete().expect("404 completion")(0, None, Some(&error));
+    assert_eq!(target.state().is_failed(), finite);
+    assert!(
+        session.dispatch(&ctx, 5).is_empty(),
+        "no immediate request loop"
+    );
+    if finite {
+        return;
+    }
+    assert!(matches!(
+        variant.wait_range(range.clone(), Some(Duration::ZERO)),
+        Err(StreamError::Source(SourceError::WaitBudgetExceeded))
+    ));
+    if evicted {
+        assert_eq!(variant.on_evict(target.resource_id()), Some(4));
+        variant.rebuild(&ctx, 0);
+    }
+    refresh_live(&variant, &ctx, &media, 0);
+    assert!(
+        session.dispatch(&ctx, 5).is_empty(),
+        "the same publication does not rearm the slot"
+    );
+    assert!(!queue_seg_indices(&variant).contains(&4));
+    refresh_live(&variant, &ctx, &live_manifest(next_first, 5, false), 0);
+    if next_first > 4 {
+        assert!(
+            target.state().is_failed(),
+            "expired unavailable media is terminal"
+        );
+        assert!(matches!(
+            variant.wait_range(range, Some(Duration::ZERO)),
+            Err(StreamError::Source(SourceError::SegmentUnavailable))
+        ));
+        return;
+    }
+    let mut commands = session.dispatch(&ctx, 5);
+    let command = commands
+        .iter_mut()
+        .find(|command| command.url() == target.url())
+        .expect("still-announced media is requested again");
+    command.take_writer().expect("published body writer")(&[7; 32]).expect("published body");
+    command.take_on_complete().expect("published completion")(32, None, None);
+    assert_eq!(
+        variant
+            .wait_range(range, Some(Duration::ZERO))
+            .expect("published media"),
+        WaitOutcome::Ready
+    );
+}
+
+#[kithara::test(tokio)]
+async fn expired_live_404_stays_terminal() {
+    let ctx = test_ctx(1);
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 1, false));
+    variant.rebuild(&ctx, 0);
+    let session = active_session(&variant, &ctx, 0);
+    let mut command = session.dispatch(&ctx, 1).pop().expect("announced fetch");
+    let target = variant.segments()[0].clone();
+    refresh_live(&variant, &ctx, &live_manifest(1, 1, false), 0);
+    let error = kithara_net::NetError::Status {
+        status: NonZeroU16::new(404).expect("HTTP status"),
+        url: Some(target.url().clone()),
+        body: None,
+    };
+    command.take_on_complete().expect("late 404")(0, None, Some(&error));
+    assert!(
+        target.state().is_failed(),
+        "expired media cannot wait for publication"
+    );
+}
+
+#[kithara::test(tokio)]
+async fn failing_live_playlist_releases_unpublished_blocking_reader() {
+    use kithara_platform::tokio::{sync::oneshot, task::spawn_sync};
+
+    let ctx = test_ctx(1);
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 1, false));
+    let target = variant.segments()[0].clone();
+    let range = variant.descriptor(0).expect("announced segment").byte_range;
+    target
+        .state()
+        .try_claim(
+            PlannedFetch::Segment(0),
+            variant.flow.queue.revision(),
+            Arc::downgrade(&variant),
+            ctx.signal.clone(),
+        )
+        .expect("fetch claim")
+        .into_unpublished();
+    let session = active_session(&variant, &ctx, range.start);
+    let control = kithara_stream::ReaderControl::new(None);
+    let pending_control = control.clone();
+    let pending_range = range.clone();
+    let (started, entered) = oneshot::channel();
+    let pending = spawn_sync(move || {
+        started.send(()).expect("announce reader");
+        session.wait_range(pending_range, None, Some(&pending_control))
+    });
+    entered.await.expect("reader starts");
+    kithara_test_utils::wait_until(Duration::from_secs(1), "reader parks", || {
+        variant.flow.reader.wait_end() == Some(range.end)
+    })
+    .await
+    .expect("blocked reader arms its range");
+    variant.fail_live(&ctx);
+    let failed = target.state().is_failed();
+    if !failed {
+        control.cancel();
+    }
+    let outcome = pending.await.expect("reader completes");
+    assert!(failed, "playlist failure must settle unpublished media");
+    assert_matches!(
+        outcome,
+        Err(StreamError::Source(SourceError::SegmentUnavailable))
+    );
+    assert_matches!(
+        variant.wait_range(range, Some(Duration::ZERO)),
+        Err(StreamError::Source(SourceError::SegmentUnavailable))
+    );
+}
+
+#[kithara::test(tokio)]
+async fn identical_backpressured_manifest_does_not_rearm_unpublished_media() {
+    let mut ctx = test_ctx(5);
+    Arc::get_mut(&mut ctx.config)
+        .expect("owned config")
+        .ephemeral_cache_max_media_window = 5;
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 5, false));
+    let target = variant.segments()[4].clone();
+    let unpublished = || {
+        target
+            .state()
+            .try_claim(
+                PlannedFetch::Segment(4),
+                variant.flow.queue.revision(),
+                Arc::downgrade(&variant),
+                ctx.signal.clone(),
+            )
+            .expect("fetch claim")
+            .into_unpublished()
+    };
+    unpublished();
+    let next = live_manifest(1, 5, false);
+    refresh_live(&variant, &ctx, &next, 0);
+    assert!(
+        !target.state().is_unpublished(),
+        "new announcement rearms once"
+    );
+    assert_eq!(variant.segment_end(), 5);
+    unpublished();
+    refresh_live(&variant, &ctx, &next, 0);
+    assert!(
+        target.state().is_unpublished(),
+        "identical blocked publication cannot retry"
+    );
+    refresh_live(&variant, &ctx, &next, 4);
+    assert_eq!(
+        variant.segment_end(),
+        6,
+        "reader progress admits the pending catalogue"
+    );
+    assert!(
+        target.state().is_unpublished(),
+        "admission is not a new announcement"
+    );
+    refresh_live(&variant, &ctx, &live_manifest(2, 5, false), 4);
+    assert!(
+        !target.state().is_unpublished(),
+        "a newer announcement can retry"
+    );
+}
+
+#[kithara::test(tokio)]
+async fn backpressured_publication_reconciles_a_late_expired_404() {
+    let mut ctx = test_ctx(5);
+    Arc::get_mut(&mut ctx.config)
+        .expect("owned config")
+        .ephemeral_cache_max_media_window = 5;
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 5, false));
+    let target = variant.segments()[0].clone();
+    let claim = target
+        .state()
+        .try_claim(
+            PlannedFetch::Segment(0),
+            variant.flow.queue.revision(),
+            Arc::downgrade(&variant),
+            ctx.signal.clone(),
+        )
+        .expect("in-flight expired segment");
+    refresh_live(&variant, &ctx, &live_manifest(1, 5, false), 0);
+    assert_eq!(variant.segment_end(), 5);
+    assert!(
+        !variant.announces_live_media(0),
+        "announcement advances before catalogue admission"
+    );
+    claim.into_unpublished();
+    assert!(
+        target.state().is_failed(),
+        "late expired 404 cannot become unpublished"
+    );
+}
+
+#[kithara::test(tokio)]
+#[case::still_advertised(1, false)]
+#[case::expired(5, true)]
+async fn live_publication_reconciles_while_catalogue_is_backpressured(
+    #[case] next_first: usize,
+    #[case] expired: bool,
+) {
+    let mut ctx = test_ctx(5);
+    Arc::get_mut(&mut ctx.config)
+        .expect("owned config")
+        .ephemeral_cache_max_media_window = 5;
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 5, false));
+    let target = variant.segments()[4].clone();
+    target
+        .state()
+        .try_claim(
+            PlannedFetch::Segment(4),
+            variant.flow.queue.revision(),
+            Arc::downgrade(&variant),
+            ctx.signal.clone(),
+        )
+        .expect("fetch claim")
+        .into_unpublished();
+    assert!(target.state().is_unpublished());
+
+    refresh_live(&variant, &ctx, &live_manifest(next_first, 5, false), 0);
+    assert_eq!(
+        variant.segments().segment_end(),
+        5,
+        "reader blocks catalogue growth"
+    );
+    assert!(
+        !target.state().is_unpublished(),
+        "publication must unblock the held reader"
+    );
+    assert_eq!(target.state().is_failed(), expired);
+    if !expired {
+        assert!(
+            queue_seg_indices(&variant).contains(&4),
+            "published slot returns to the fetch plan"
+        );
+    }
+}
+
+#[kithara::test(tokio)]
+#[case::closure_before_settle(true)]
+#[case::closure_after_settle(false)]
+async fn closing_playlist_between_404_check_and_settle_cannot_strand_media(
+    #[case] close_first: bool,
+) {
+    let ctx = test_ctx(1);
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 1, false));
+    let target = variant.segments()[0].clone();
+    let claim = target
+        .state()
+        .try_claim(
+            PlannedFetch::Segment(0),
+            variant.flow.queue.revision(),
+            Arc::downgrade(&variant),
+            ctx.signal.clone(),
+        )
+        .expect("in-flight fetch");
+    assert!(
+        variant.announces_live_media(0),
+        "404 first observes an open playlist"
+    );
+    if close_first {
+        refresh_live(&variant, &ctx, &live_manifest(0, 1, true), 0);
+        assert!(!variant.announces_live_media(0));
+        claim.into_unpublished();
+    } else {
+        claim.into_unpublished();
+        assert!(target.state().is_unpublished());
+        refresh_live(&variant, &ctx, &live_manifest(0, 1, true), 0);
+    }
+    assert!(
+        target.state().is_failed(),
+        "closing publication settles unavailable media"
+    );
+    assert!(!target.state().is_unpublished());
+}
+
 fn advance_live(variant: &Arc<HlsVariant>, ctx: &PlanCtx, media: &mut MediaPlaylist, reader: u32) {
     let mut next = media.segments.last().expect("live tail").clone();
     media.segments.remove(0);
@@ -4427,6 +4741,10 @@ async fn live_catalogue_retains_a_bounded_window(
         let global = u32::try_from(index).expect("fixture index");
         let media = live_manifest(index, count, false);
         let before = variant.segments();
+        let offsets = (0..count_segments)
+            .map(|segment| variant.segment_byte_offset(segment))
+            .collect::<Vec<_>>();
+        let total = variant.total_bytes();
         let mut queued = queue_seg_indices(&variant);
         let result = variant.refresh_playlist(
             &media,
@@ -4436,10 +4754,39 @@ async fn live_catalogue_retains_a_bounded_window(
             Some(if lagging { 0 } else { global }),
         );
         if lagging {
-            assert_matches!(result, Err(crate::HlsError::SegmentNotFound(_)));
-            assert!(Arc::ptr_eq(&before, &variant.segments()));
+            result.expect("a held reader backpressures live publication");
+            let retained = variant.segments();
+            assert_eq!(retained.segment_end(), before.segment_end());
+            for ((before_index, before_segment), (index, segment)) in
+                before.entries().zip(retained.entries())
+            {
+                assert_eq!(index, before_index);
+                assert!(
+                    Arc::ptr_eq(segment, before_segment),
+                    "backpressure retains every media slot"
+                );
+            }
+            assert_eq!(variant.total_bytes(), total);
+            assert_eq!(
+                (0..count_segments)
+                    .map(|segment| variant.segment_byte_offset(segment))
+                    .collect::<Vec<_>>(),
+                offsets,
+                "pending announcements cannot shift the held reader's byte coordinates"
+            );
             assert_eq!(variant.segments().len(), count);
             assert_eq!(variant.segments().first_segment(), 0);
+            variant
+                .refresh_playlist(
+                    &media,
+                    &live_master().variants[0],
+                    &vec![None; count],
+                    &ctx,
+                    Some(2),
+                )
+                .expect("publication continues when the reader advances");
+            assert_eq!(variant.segment_end() as usize, count + index);
+            assert!(variant.segments().len() <= count + 1);
             return;
         }
         result.expect("reader is within the window");

@@ -740,6 +740,7 @@ pub(super) fn ordinary() -> (ScriptedTrack, Control) {
             ring_depth: FrameCount::new(0),
             lane_room: 32,
             pending_lane: false,
+            pending_playing: None,
             attached: true,
             declick: FrameCount::new(0),
         },

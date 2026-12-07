@@ -46,6 +46,8 @@ pub struct Hls<S>(PhantomData<fn() -> S>);
 pub struct HlsMetadata {
     pub duration: Option<Duration>,
     pub has_protected_content: bool,
+    /// The producer advertises an open media timeline.
+    pub is_live: bool,
 }
 
 impl<S> Hls<S>
@@ -73,10 +75,12 @@ where
                 let metadata = HlsMetadata {
                     duration: playlist_state.track_duration(),
                     has_protected_content: has_protected_content(&media_playlists),
+                    is_live: media_playlists.iter().any(|playlist| !playlist.has_end_list),
                 };
                 peer.bus.publish(HlsEvent::PlaylistsLoaded {
                     duration: metadata.duration,
                     has_protected_content: metadata.has_protected_content,
+                    is_live: metadata.is_live,
                 });
                 Ok(metadata)
             } => res,
@@ -190,10 +194,10 @@ where
         let (master, media_playlists, loaders) =
             load_playlists(&stream_peer, &bus, &config).await?;
 
-        if media_playlists
+        let is_live = media_playlists
             .iter()
-            .any(|playlist| !playlist.has_end_list)
-        {
+            .any(|playlist| !playlist.has_end_list);
+        if is_live {
             config.store = live_memory_store(&config, cancel.clone(), bus.clone());
         }
         let scope = config
@@ -224,6 +228,7 @@ where
         bus.publish(HlsEvent::PlaylistsLoaded {
             duration,
             has_protected_content: protected,
+            is_live,
         });
 
         let abr_variants: Vec<VariantInfo> = FromWithParams::build(&master, &media_playlists[..]);

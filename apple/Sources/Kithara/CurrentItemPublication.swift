@@ -1,7 +1,9 @@
 import Combine
+import Foundation
 
-final class CurrentItemPublication {
+final class CurrentItemPublication: @unchecked Sendable {
     private let subject = CurrentValueSubject<ItemRegistry.Entry?, Never>(nil)
+    private let captureLock = NSLock()
 
     var items: AnyPublisher<KitharaPlayerItem?, Never> {
         subject
@@ -20,5 +22,12 @@ final class CurrentItemPublication {
             || previous?.representation !== snapshot?.representation {
             subject.send(snapshot)
         }
+    }
+
+    func captureAndEnqueue(on queue: DispatchQueue, snapshot: () -> ItemRegistry.Entry?) {
+        captureLock.lock()
+        defer { captureLock.unlock() }
+        let value = snapshot()
+        queue.async { [weak self] in self?.publish(value) }
     }
 }

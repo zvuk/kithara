@@ -9,8 +9,9 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     /// Returns evicted `seg_idx` (`-1` for init), or `None` if `key` doesn't belong to this variant.
-    /// The slot ends `Missing`, through its claim if a fetch is in flight; queue reseeding is the
-    /// caller's job (see `HlsCoord::broadcast_eviction` for resident reader sessions; variants
+    /// Cached bytes return to `Missing`, through the claim if a fetch is in flight; an
+    /// unpublished slot keeps waiting for its playlist. Queue reseeding is the caller's job
+    /// (see `HlsCoord::broadcast_eviction` for resident reader sessions; variants
     /// without a reader are rebuilt lazily on the next ABR flip).
     #[kithara::probe(variant = self.variant as u64)]
     pub(crate) fn on_evict(&self, key: &ResourceKey) -> Option<i32> {

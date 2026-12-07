@@ -331,11 +331,20 @@ where
     }
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
         self.ensure_not_cancelled()?;
+        let requested_end = offset.saturating_add(buf.len() as u64);
+        let read_end = self
+            .inner
+            .asset
+            .reader
+            .next_gap(offset, requested_end)
+            .map_or(requested_end, |gap| gap.start);
+        let read_len = usize::try_from(read_end.saturating_sub(offset))
+            .map_or(buf.len(), |len| len.min(buf.len()));
         let n = self
             .inner
             .asset
             .reader
-            .read_at(offset, buf)
+            .read_at(offset, &mut buf[..read_len])
             .map_err(|e| StreamError::Source(FileSourceError::Storage(e).into()))?;
 
         let Some(count) = NonZeroUsize::new(n) else {
@@ -384,6 +393,12 @@ where
         };
 
         self.update_read_demand(&range, range.end);
+
+        // Demand covers the read window; progress requires only its cursor byte.
+        let range = range.start..range.end.min(range.start.saturating_add(1));
+        if self.phase_at(range.clone()) == SourcePhase::Ready {
+            return Ok(WaitOutcome::Ready);
+        }
 
         if timeout.is_some() {
             return Err(StreamError::Source(StreamSourceError::WaitBudgetExceeded));

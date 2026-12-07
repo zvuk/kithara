@@ -716,6 +716,7 @@ mod item_load_and_early_seek_tests {
     #[derive(Clone)]
     struct FixtureState {
         encrypted: bool,
+        live: bool,
         expected_token: Option<String>,
         gate: Arc<Mutex<Option<MasterGate>>>,
         key_requests: Arc<AtomicUsize>,
@@ -769,11 +770,14 @@ mod item_load_and_early_seek_tests {
             return status.into_response();
         }
         state.media_requests.fetch_add(1, Ordering::SeqCst);
-        let body = if state.encrypted {
-            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\",IV=0x00000000000000000000000000000000\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+        let mut body = (if state.encrypted {
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin\",IV=0x00000000000000000000000000000000\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n"
         } else {
-            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
-        };
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:1.5,\nseg1.ts\n"
+        }).to_owned();
+        if !state.live {
+            body.push_str("#EXT-X-ENDLIST\n");
+        }
         bytes_response("application/vnd.apple.mpegurl", body)
     }
 
@@ -825,6 +829,7 @@ mod item_load_and_early_seek_tests {
             encrypted: bool,
             required_token: Option<&str>,
             gate_master: Option<(mpsc::Sender<()>, oneshot::Receiver<()>)>,
+            live: bool,
         ) -> Self {
             let master_requests = Arc::new(AtomicUsize::new(0));
             let media_requests = Arc::new(AtomicUsize::new(0));
@@ -836,6 +841,7 @@ mod item_load_and_early_seek_tests {
 
             let state = FixtureState {
                 encrypted,
+                live,
                 expected_token: required_token.map(str::to_owned),
                 gate: Arc::new(Mutex::new(
                     gate_master.map(|(seen, release)| MasterGate { seen, release }),
@@ -876,10 +882,15 @@ mod item_load_and_early_seek_tests {
     }
 
     #[kithara::test]
-    #[case::cleartext(false)]
-    #[case::aes128(true)]
-    fn detached_hls_item_load_resolves_duration_and_protection(#[case] encrypted: bool) {
-        let server = HlsHttpFixture::start(encrypted, None, None);
+    #[case::cleartext(false, false)]
+    #[case::aes128(true, false)]
+    #[case::live_cleartext(false, true)]
+    #[case::live_aes128(true, true)]
+    fn detached_hls_item_load_resolves_duration_and_protection(
+        #[case] encrypted: bool,
+        #[case] live: bool,
+    ) {
+        let server = HlsHttpFixture::start(encrypted, None, None, live);
         let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
         let (cb, rx) = load_pair();
 
@@ -889,7 +900,14 @@ mod item_load_and_early_seek_tests {
             recv_within(&rx, Duration::from_secs(5)).expect("detached HLS item.load() completes");
         assert!(result.is_playable);
         assert_eq!(result.has_protected_content, encrypted);
-        assert!((item.duration_sec() - 3.5).abs() < 0.01);
+        assert_eq!(item.is_live_stream(), live);
+        assert_eq!(item.is_playable(0.0, Vec::new()), live);
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        if live {
+            assert!(item.state().duration_seconds.is_none());
+        } else {
+            assert!((item.duration_sec() - 3.5).abs() < 0.01);
+        }
         assert_eq!(server.key_requests.load(Ordering::SeqCst), 0);
         assert_eq!(server.segment_requests.load(Ordering::SeqCst), 0);
     }
@@ -914,9 +932,26 @@ mod item_load_and_early_seek_tests {
     }
 
     #[kithara::test]
+    fn player_load_item_propagates_live_hls_metadata() {
+        crate::mock::offline();
+        let server = HlsHttpFixture::start(false, None, None, true);
+        let (_cache_dir, player) = isolated_player();
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
+        let (callback, received) = load_pair();
+        player.load_item(Arc::clone(&item), callback);
+        let result =
+            recv_within(&received, Duration::from_secs(5)).expect("live metadata resolves");
+        assert!(result.is_playable);
+        assert!(item.is_live_stream());
+        assert!(item.state().duration_seconds.is_none());
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert_eq!(server.segment_requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[kithara::test]
     fn player_load_item_uses_auth_header_and_shares_playlist_cache_with_insert() {
         crate::mock::offline();
-        let server = HlsHttpFixture::start(true, Some("secret-token"), None);
+        let server = HlsHttpFixture::start(true, Some("secret-token"), None, false);
         let (_cache_dir, player) = isolated_player();
         player.setup_network("secret-token".to_owned());
 
@@ -966,7 +1001,7 @@ mod item_load_and_early_seek_tests {
         let path = assets::sine_wav_a440_100_frames()
             .path()
             .expect("local WAV fixture");
-        let server = HlsHttpFixture::start(false, None, None);
+        let server = HlsHttpFixture::start(false, None, None, false);
         let (_cache_dir, player) = isolated_player();
 
         let first = AudioPlayerItem::new(FfiItemConfig::for_test(
@@ -990,7 +1025,7 @@ mod item_load_and_early_seek_tests {
     #[kithara::test]
     fn failed_unauthenticated_item_load_does_not_poison_subsequent_player_insert() {
         crate::mock::offline();
-        let server = HlsHttpFixture::start(false, Some("secret-token"), None);
+        let server = HlsHttpFixture::start(false, Some("secret-token"), None, false);
         let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/track.wav")));
 
         let (cb, rx) = load_pair();
@@ -1007,6 +1042,12 @@ mod item_load_and_early_seek_tests {
             loaded_tx: Some(loaded_tx),
         }));
         player.setup_network("secret-token".to_owned());
+        let (callback, retried) = load_pair();
+        player.load_item(Arc::clone(&item), callback);
+        let result = recv_within(&retried, Duration::from_secs(5))
+            .expect("authenticated player metadata probe retries the item");
+        assert!(result.is_playable);
+        assert_ne!(item.state().status, FfiItemStatus::Failed);
         player
             .insert(Arc::clone(&item), None)
             .expect("insert item after unauthenticated probe");
@@ -1025,7 +1066,7 @@ mod item_load_and_early_seek_tests {
         crate::mock::offline();
         let (seen_tx, seen_rx) = mpsc::channel();
         let (release_tx, release_rx) = oneshot::channel();
-        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)));
+        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)), false);
         let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
         let (_cache_dir, player) = isolated_player();
         player
@@ -1093,7 +1134,7 @@ mod item_load_and_early_seek_tests {
         crate::mock::offline();
         let (seen_tx, seen_rx) = mpsc::channel();
         let (release_tx, release_rx) = oneshot::channel();
-        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)));
+        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)), false);
         let wav_path = assets::sine_wav_a440_100_frames()
             .path()
             .expect("local WAV fixture");
@@ -1151,7 +1192,7 @@ mod item_load_and_early_seek_tests {
         crate::mock::offline();
         let (seen_tx, seen_rx) = mpsc::channel();
         let (release_tx, release_rx) = oneshot::channel();
-        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)));
+        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)), false);
         let (_cache_dir, player) = isolated_player();
         let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
 

@@ -58,6 +58,7 @@ impl TrackFactory for SnapshotFactory {
                 ring_depth: FrameCount::new(0),
                 lane_room: 0,
                 pending_lane: false,
+                pending_playing: None,
                 attached: true,
                 declick: FrameCount::new(0),
             },

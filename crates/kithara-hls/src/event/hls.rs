@@ -31,6 +31,7 @@ pub enum HlsEvent {
     PlaylistsLoaded {
         duration: Option<Duration>,
         has_protected_content: bool,
+        is_live: bool,
     },
     /// Reader entered a new segment (or first segment after open / seek).
     SegmentReadStart {

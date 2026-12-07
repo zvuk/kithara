@@ -160,7 +160,7 @@ public protocol KitharaPlayerProtocol: AnyObject, Sendable {
     /// Remove all items from the queue.
     func removeAllItems()
 
-    /// Stop playback, clear the queue, and reset the current-item slot.
+    /// Pause playback and remove the current item, preserving following items.
     func stop()
 
     /// Start or resume playback.

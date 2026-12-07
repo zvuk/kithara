@@ -74,6 +74,18 @@ retries = 1
 [profile.ci.junit]
 path = "junit.xml"
 
+# Manual endurance runs use the bounded radio override below; CI stays short.
+[profile.radio-soak]
+fail-fast = false
+retries = 0
+test-threads = 4
+leak-timeout = { period = "2s", result = "fail" }
+
+[profile.radio-soak.junit]
+path = "junit.xml"
+store-success-output = true
+store-failure-output = true
+
 # Miri runs one interpreter per test so independent tests use the executor's
 # available CPUs. Keep Cargo libtest's slow-test reporting and the CI job's
 # overall deadline; native wall-time backstops do not bound interpreted work.
@@ -205,6 +217,18 @@ test-group = 'macos-app'
 platform = 'cfg(target_os = "macos")'
 filter = 'package(kithara-app)'
 test-group = 'macos-app'
+
+[[profile.default.overrides]]
+filter = 'package(=kithara-ffi) and test(live_radio_endurance)'
+slow-timeout = { period = "60s", terminate-after = 1 }
+
+[[profile.flash.overrides]]
+filter = 'package(=kithara-ffi) and test(live_radio_endurance)'
+slow-timeout = { period = "60s", terminate-after = 1 }
+
+[[profile.radio-soak.overrides]]
+filter = 'package(=kithara-ffi) and test(live_radio_endurance)'
+slow-timeout = { period = "30s", terminate-after = 63 }
 
 [[profile.default.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'

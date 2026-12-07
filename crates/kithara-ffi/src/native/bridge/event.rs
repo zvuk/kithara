@@ -3,7 +3,7 @@ use kithara::{
     platform::{
         CancelToken,
         sync::{Arc, Mutex},
-        thread::{JoinHandle, sleep, spawn},
+        thread::{JoinHandle, sleep, spawn_named},
         time::Duration,
         tokio::{self, sync::watch},
     },
@@ -277,7 +277,7 @@ impl EventBridge {
         router: Arc<Router>,
         cancel: CancelToken,
     ) -> JoinHandle<()> {
-        spawn(move || {
+        spawn_named("kithara-ffi-time", move || {
             let interval = Duration::from_millis(Self::TIME_POLL_INTERVAL_MS);
             let mut last_time: Option<f64> = None;
             let mut last_duration: Option<f64> = None;
@@ -332,6 +332,7 @@ mod tests {
         platform::{
             CancelScope,
             sync::{Arc, Mutex},
+            thread::paced_backoff,
             tokio::{self, sync::broadcast, task::spawn_blocking},
         },
         play::{
@@ -1156,11 +1157,14 @@ mod tests {
         result
     }
 
+    /// A counted pool waiter yields its clock credit while the named worker exits.
     #[hang_watchdog(timeout = Duration::from_secs(1))]
     #[kithara::flash(io)]
     fn joined(thread: JoinHandle<()>) -> std::thread::Result<()> {
         while !thread.is_finished() {
-            hang_park!(|remaining: Duration| sleep(remaining.min(Duration::from_millis(10))));
+            hang_park!(|remaining: Duration| paced_backoff(
+                remaining.min(Duration::from_millis(10))
+            ));
         }
         hang_reset!();
         thread.join()

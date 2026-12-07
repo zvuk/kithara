@@ -99,7 +99,7 @@ final class KitharaAudioPlayer: AudioPlayerProtocol {
     func removeAllItems() { native.removeAllItems(); itemSubscriptions.removeAll(); current.send(nil) }
     func play() { native.play() }
     func pause() { native.pause() }
-    func stop() { native.stop(); itemSubscriptions.removeAll(); current.send(nil) }
+    func stop() { pause(); removeAllItems() }
     func seek(to: Double, tolerance: Double?, completionHandler: @escaping (Bool) -> Void) {
         native.seek(to: to, tolerance: tolerance, completionHandler: completionHandler)
     }

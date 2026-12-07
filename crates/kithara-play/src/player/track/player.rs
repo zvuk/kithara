@@ -189,6 +189,14 @@ impl Player for PlayerImpl {
             item: self.item,
             slot: self.seat.slot(),
             status: self.status,
+            pending_playing: self.play.map(|_| true).or_else(|| {
+                self.playback_commands
+                    .iter()
+                    .rev()
+                    .filter(|operation| !operation.obsolete)
+                    .find_map(|operation| operation.action)
+                    .map(|action| action == PlaybackAction::Start)
+            }),
             controls: self.settings.config().controls(),
             speed: self
                 .consumed_speed()

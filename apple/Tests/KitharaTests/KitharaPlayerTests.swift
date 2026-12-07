@@ -102,6 +102,50 @@ struct KitharaPlayerTests {
         try setHostOutput(.null)
     }
 
+    @Test("Concurrent mutation snapshots retain capture order through delivery")
+    func concurrentMutationSnapshotsRetainCaptureOrder() {
+        let old = KitharaPlayerItem(url: "https://example.invalid/old.mp3")
+        let next = KitharaPlayerItem(url: "https://example.invalid/next.mp3")
+        let oldEntry = ItemRegistry.Entry(item: old, representation: nil, version: 1)
+        let nextEntry = ItemRegistry.Entry(item: next, representation: nil, version: 2)
+        let publication = CurrentItemPublication()
+        let delivery = DispatchQueue(label: "test.current-item-delivery")
+        let observed = LockedValue<[UInt64?]>([])
+        publication.publish(oldEntry)
+        let subscription = publication.items.sink { item in
+            observed.withLock { $0.append(item?.ffiTrackId) }
+        }
+        defer { subscription.cancel() }
+        let captured = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let secondCaptured = DispatchSemaphore(value: 0)
+        let completed = DispatchGroup()
+        completed.enter()
+        DispatchQueue.global().async {
+            publication.captureAndEnqueue(on: delivery) {
+                captured.signal()
+                release.wait()
+                return nil
+            }
+            completed.leave()
+        }
+        #expect(captured.wait(timeout: .now() + 2) == .success)
+        completed.enter()
+        DispatchQueue.global().async {
+            publication.captureAndEnqueue(on: delivery) {
+                secondCaptured.signal()
+                return nextEntry
+            }
+            completed.leave()
+        }
+        #expect(secondCaptured.wait(timeout: .now() + 0.1) == .timedOut,
+                "a later capture must wait for the earlier submission")
+        release.signal()
+        #expect(completed.wait(timeout: .now() + 2) == .success)
+        delivery.sync {}
+        #expect(observed.withLock { $0 } == [old.ffiTrackId, nil, next.ffiTrackId])
+    }
+
     @Test("setHostOutput rejects mode change after host starts")
     func setHostOutputRejectsModeChangeAfterHostStarts() throws {
         let player = KitharaPlayer()
@@ -150,8 +194,8 @@ struct KitharaPlayerTests {
         #expect(player.items().isEmpty)
     }
 
-    @Test("stop clears the queue and allows a fresh item")
-    func stopClearsQueueAndAllowsFreshItem() throws {
+    @Test("stop removes the only item and allows a fresh item")
+    func stopRemovesOnlyItemAndAllowsFreshItem() throws {
         let player = KitharaPlayer()
         player.isMuted = true
         let old = KitharaPlayerItem(url: "https://example.com/old.mp3")
@@ -167,6 +211,103 @@ struct KitharaPlayerTests {
         try player.insert(fresh)
         #expect(player.itemCount == 1)
         #expect(player.items().first === fresh)
+    }
+
+    @Test("stop preserves the empty publication before reusing a caller uuid")
+    func stopPublishesEmptyBeforeSameUuidReinsert() throws {
+        let source = try makeSilentWav()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let old = KitharaPlayerItem(url: source.absoluteString, audioId: 42, uuid: 17)
+        let next = KitharaPlayerItem(url: source.absoluteString, audioId: 42, uuid: 17)
+        let observed = LockedValue<[KitharaPlayerItem?]>([])
+        let blocksFirst = LockedValue(true)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        let subscription = player.currentItem.sink { item in
+            observed.withLock { $0.append(item) }
+            if item === old && blocksFirst.withLock({ value in
+                let result = value
+                value = false
+                return result
+            }) {
+                entered.signal()
+                release.wait()
+            }
+            if item === next && observed.withLock({ values in
+                guard let first = values.firstIndex(where: { $0 === old }) else { return false }
+                return values.dropFirst(first + 1).contains { $0 == nil }
+            }) {
+                completed.signal()
+            }
+        }
+        defer { release.signal(); subscription.cancel(); player.removeAllItems() }
+        try player.insert(old)
+        let initial = entered.wait(timeout: .now() + 1)
+        try #require(initial == .success)
+        player.stop()
+        try player.insert(next)
+        #expect(player.currentAudioItem === next)
+        release.signal()
+        #expect(completed.wait(timeout: .now() + 1) == .success)
+        #expect(observed.withLock { $0.map { $0?.ffiTrackId } } == [nil, old.ffiTrackId, nil, next.ffiTrackId])
+    }
+
+    @Test("stop pauses and removes only the current item")
+    func stopPreservesFollowingItem() async throws {
+        let source = try makeSilentWav()
+        let player = KitharaPlayer()
+        let current = KitharaPlayerItem(url: source.absoluteString)
+        let next = KitharaPlayerItem(url: source.absoluteString)
+        defer {
+            player.removeAllItems()
+            try? FileManager.default.removeItem(at: source)
+        }
+        try player.append(current)
+        try player.append(next)
+        player.play()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while player.currentTime < 0.05 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(player.currentTime >= 0.05)
+
+        player.stop()
+        let stopped = ContinuousClock.now + .seconds(1)
+        let ready = LockedValue(false)
+        let subscription = next.readyToPlay.sink { ready.withLock { $0 = true } }
+        defer { subscription.cancel() }
+        while (!ready.withLock({ $0 }) || player.currentAudioItem !== next || player.currentRate != 0)
+            && ContinuousClock.now < stopped {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(ready.withLock { $0 }, "following item finishes loading")
+        try #require(player.currentAudioItem === next, "following item becomes current")
+        try #require(player.currentRate == 0, "pause is applied before checking the following item")
+        let settled = ContinuousClock.now + .milliseconds(250)
+        while ContinuousClock.now < settled {
+            #expect(player.currentRate == 0, "following item remains paused after loading")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(player.itemCount == 1)
+        #expect(player.items().first === next)
+        #expect(player.currentRate == 0)
+        #expect(player.currentTime < 0.1, "the following item must not run through to its natural end")
+    }
+
+    @Test("default configs share one store while explicit stores remain isolated")
+    func defaultStoreIsShared() {
+        let first = KitharaPlayer.Config()
+        let second = KitharaPlayer.Config()
+        #expect(first.store === second.store)
+        let explicit = AssetStore(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).path)
+        let configured = KitharaPlayer.Config(store: explicit)
+        #expect(configured.store === explicit)
+        #expect(configured.store !== first.store)
     }
 
     @Test("Output meter readers share a measurement with independent cursors")

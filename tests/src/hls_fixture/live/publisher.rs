@@ -20,12 +20,13 @@ use kithara_test_fixtures::assets::{
 use kithara_test_utils::TestHttpServer;
 use url::Url;
 
+use super::encoded;
 use crate::bufpool_ext::TestPools;
 
 #[derive(Default)]
-struct RadioState {
-    first: usize,
-    served: usize,
+pub(super) struct RadioState {
+    pub(super) first: usize,
+    pub(super) served: usize,
     session: usize,
     masters: usize,
     segments: usize,
@@ -33,14 +34,16 @@ struct RadioState {
     finished: bool,
 }
 
-/// A pre-encoded sliding window with expiring session-scoped media URLs.
-#[derive(fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
+pub(super) enum RadioMedia {
+    Repeating(Bytes),
+    Encoded(encoded::EncodedRadio),
+}
+
+/// A controlled live publisher with pre-encoded or generated media.
 pub struct LiveRadio {
-    server: TestHttpServer,
-    state: Arc<Mutex<RadioState>>,
-    #[field(get(name = segment_bytes))]
-    body: Bytes,
+    pub(super) server: TestHttpServer,
+    pub(super) state: Arc<Mutex<RadioState>>,
+    pub(super) media: RadioMedia,
 }
 
 impl LiveRadio {
@@ -124,8 +127,15 @@ impl LiveRadio {
         Self {
             server: TestHttpServer::new(app).await,
             state,
-            body,
+            media: RadioMedia::Repeating(body),
         }
+    }
+
+    pub fn segment_bytes(&self) -> &Bytes {
+        let RadioMedia::Repeating(body) = &self.media else {
+            panic!("repeating radio segment bytes");
+        };
+        body
     }
 
     pub fn resource_config(
