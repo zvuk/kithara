@@ -290,7 +290,7 @@ impl AppleCodec {
             frames_per_packet,
             input_bytes_per_packet,
             source_sample_rate: track.sample_rate,
-            input_state: Box::new(ConverterInputState::default()),
+            input_state: Box::new(ConverterInputState::new(input_format)),
             track_info: DecoderTrackInfo {
                 gapless: resolved_gapless,
                 ..DecoderTrackInfo::default()

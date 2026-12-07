@@ -45,12 +45,11 @@ impl PacketDescriptionsOut<'_> {
     }
 }
 
-#[derive(Default)]
 pub struct AudioConverterPacketInput {
+    format: AudioStreamBasicDescription,
     packet_ptr: *const u8,
     packet_desc: AudioStreamPacketDescription,
     packet_len: UInt32,
-    has_packet: bool,
     reached_eof: bool,
 }
 
@@ -59,17 +58,31 @@ pub struct AudioConverterPacketInput {
 unsafe impl Send for AudioConverterPacketInput {}
 
 impl AudioConverterPacketInput {
+    /// Creates an input cursor using the converter's source packet format.
+    #[must_use]
+    pub const fn new(format: AudioStreamBasicDescription) -> Self {
+        Self {
+            format,
+            packet_ptr: ptr::null(),
+            packet_desc: AudioStreamPacketDescription {
+                start_offset: 0,
+                variable_frames_in_packet: 0,
+                data_byte_size: 0,
+            },
+            packet_len: 0,
+            reached_eof: false,
+        }
+    }
+
     pub const fn clear(&mut self) {
         self.packet_ptr = ptr::null();
         self.packet_len = 0;
-        self.has_packet = false;
         self.reached_eof = false;
     }
 
     pub const fn finish(&mut self) {
         self.packet_ptr = ptr::null();
         self.packet_len = 0;
-        self.has_packet = false;
         self.reached_eof = true;
     }
 
@@ -77,6 +90,12 @@ impl AudioConverterPacketInput {
         let Ok(len) = UInt32::try_from(data.len()) else {
             return PARAM_ERR;
         };
+        if self.format.channels_per_frame == 0
+            || (self.format.bytes_per_packet != 0
+                && !len.is_multiple_of(self.format.bytes_per_packet))
+        {
+            return PARAM_ERR;
+        }
         self.packet_ptr = data.as_ptr();
         self.packet_len = len;
         self.packet_desc = AudioStreamPacketDescription {
@@ -84,7 +103,6 @@ impl AudioConverterPacketInput {
             variable_frames_in_packet: description.variable_frames_in_packet,
             data_byte_size: len,
         };
-        self.has_packet = true;
         self.reached_eof = false;
         NO_ERR
     }
@@ -92,7 +110,7 @@ impl AudioConverterPacketInput {
 
 impl AudioConverterInput for AudioConverterPacketInput {
     fn fill(&mut self, mut request: AudioConverterInputRequest<'_>) -> OSStatus {
-        if !self.has_packet {
+        if self.packet_len == 0 {
             *request.packets = 0;
             return if self.reached_eof {
                 NO_ERR
@@ -101,14 +119,32 @@ impl AudioConverterInput for AudioConverterPacketInput {
             };
         }
 
-        let status =
-            set_compressed_packet_buffer(&mut request.buffers, self.packet_len, self.packet_ptr);
+        let (packets, bytes, variable_packet) = if let Some(available_packets) =
+            self.packet_len.checked_div(self.format.bytes_per_packet)
+        {
+            let packets = available_packets.min(*request.packets);
+            (packets, self.format.bytes_per_packet * packets, false)
+        } else {
+            let packets = 1.min(*request.packets);
+            (packets, self.packet_len * packets, true)
+        };
+        let status = set_packet_buffer(
+            &mut request.buffers,
+            self.format.channels_per_frame,
+            bytes,
+            self.packet_ptr,
+        );
         if status != NO_ERR {
             return status;
         }
-        *request.packets = 1;
-        request.packet_descriptions.set_one(&mut self.packet_desc);
-        self.has_packet = false;
+        *request.packets = packets;
+        if variable_packet && packets != 0 {
+            request.packet_descriptions.set_one(&mut self.packet_desc);
+        } else {
+            request.packet_descriptions.clear();
+        }
+        self.packet_ptr = self.packet_ptr.wrapping_add(bytes as usize);
+        self.packet_len -= bytes;
         NO_ERR
     }
 }
@@ -267,14 +303,220 @@ where
     })
 }
 
-fn set_compressed_packet_buffer(
+fn set_packet_buffer(
     buffers: &mut AudioBufferListWriter<'_>,
+    channels: UInt32,
     packet_len: UInt32,
     packet_ptr: *const u8,
 ) -> OSStatus {
     if buffers.set_number_buffers(1).is_err() {
         return PARAM_ERR;
     }
-    buffers.set_raw_buffer(0, 1, packet_len, packet_ptr.cast_mut().cast());
+    buffers.set_raw_buffer(0, channels, packet_len, packet_ptr.cast_mut().cast());
     NO_ERR
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::audio_toolbox::{
+        AUDIO_FORMAT_FLAGS_NATIVE_FLOAT_PACKED, AUDIO_FORMAT_LINEAR_PCM, AUDIO_FORMAT_MPEG4_AAC,
+        AudioBuffer, OwnedAudioBufferList,
+    };
+
+    fn pcm_format(channels: u32) -> AudioStreamBasicDescription {
+        AudioStreamBasicDescription {
+            sample_rate: 44_100.0,
+            format_id: AUDIO_FORMAT_LINEAR_PCM,
+            format_flags: AUDIO_FORMAT_FLAGS_NATIVE_FLOAT_PACKED,
+            bytes_per_packet: channels * 4,
+            frames_per_packet: 1,
+            bytes_per_frame: channels * 4,
+            channels_per_frame: channels,
+            bits_per_channel: 32,
+            ..Default::default()
+        }
+    }
+
+    fn fill_request(
+        input: &mut AudioConverterPacketInput,
+        buffers: &mut OwnedAudioBufferList,
+        requested: u32,
+        descriptions: &mut *mut AudioStreamPacketDescription,
+    ) -> (OSStatus, u32) {
+        let mut packets = requested;
+        let status = input.fill(AudioConverterInputRequest {
+            packets: &mut packets,
+            buffers: buffers.writer(),
+            packet_descriptions: PacketDescriptionsOut {
+                ptr: Some(descriptions),
+            },
+        });
+        (status, packets)
+    }
+
+    fn first_buffer(buffers: &mut OwnedAudioBufferList) -> AudioBuffer {
+        // SAFETY: the owned list was allocated for one initialized buffer.
+        unsafe { (*buffers.as_audio_buffer_list_mut_ptr()).buffers[0] }
+    }
+
+    struct ObservedInput {
+        input: AudioConverterPacketInput,
+        packets: Vec<u32>,
+    }
+
+    impl AudioConverterInput for ObservedInput {
+        fn fill(&mut self, request: AudioConverterInputRequest<'_>) -> OSStatus {
+            let AudioConverterInputRequest {
+                packets,
+                buffers,
+                packet_descriptions,
+            } = request;
+            let status = self.input.fill(AudioConverterInputRequest {
+                packets: &mut *packets,
+                buffers,
+                packet_descriptions,
+            });
+            if *packets > 0 {
+                self.packets.push(*packets);
+            }
+            status
+        }
+    }
+
+    #[kithara::test(platform = apple)]
+    #[case::mono(1)]
+    #[case::stereo(2)]
+    fn pcm_blocks_report_one_packet_per_frame(#[case] channels: u32) {
+        let format = pcm_format(channels);
+        let samples = 4096 * usize::try_from(channels).expect("test channel count");
+        let input: Vec<u8> = vec![0.25f32; samples]
+            .into_iter()
+            .flat_map(f32::to_ne_bytes)
+            .collect();
+        let mut observed = ObservedInput {
+            input: AudioConverterPacketInput::new(format),
+            packets: Vec::new(),
+        };
+        assert_eq!(
+            observed
+                .input
+                .set(&input, AudioStreamPacketDescription::default()),
+            NO_ERR
+        );
+        let mut output_samples = vec![0.0f32; samples];
+        let mut output = OwnedAudioBufferList::new(1).expect("one interleaved buffer");
+        output.writer().set_raw_buffer(
+            0,
+            channels,
+            u32::try_from(input.len()).expect("test byte count"),
+            output_samples.as_mut_ptr().cast(),
+        );
+        let mut converter = AudioConverter::new(&format, &format).expect("valid PCM formats");
+        let mut frames = 4096;
+        let status = converter.fill_complex_buffer(&mut observed, 1, &mut frames, &mut output);
+
+        assert_eq!(observed.packets, vec![4096]);
+        assert_eq!(status, NO_ERR);
+        assert_eq!(frames, 4096);
+        assert_eq!(output_samples, vec![0.25f32; samples]);
+    }
+
+    #[kithara::test(platform = apple)]
+    fn fixed_packets_preserve_the_tail_between_limited_requests() {
+        let data = [0u8; 32];
+        let mut input = AudioConverterPacketInput::new(pcm_format(1));
+        assert_eq!(
+            input.set(&data, AudioStreamPacketDescription::default()),
+            NO_ERR
+        );
+        let mut buffers = OwnedAudioBufferList::new(1).expect("one input buffer");
+        let mut descriptions = ptr::dangling_mut();
+
+        for (requested, expected, offset) in [(0, 0, 0), (3, 3, 0), (3, 3, 12), (8, 2, 24)] {
+            assert_eq!(
+                fill_request(&mut input, &mut buffers, requested, &mut descriptions),
+                (NO_ERR, expected)
+            );
+            let buffer = first_buffer(&mut buffers);
+            assert_eq!(buffer.number_channels, 1);
+            assert_eq!(buffer.data_byte_size, expected * 4);
+            assert_eq!(
+                buffer.data.cast_const(),
+                data.as_ptr().wrapping_add(offset).cast()
+            );
+            assert!(descriptions.is_null());
+        }
+        assert_eq!(
+            fill_request(&mut input, &mut buffers, 1, &mut descriptions),
+            (AUDIO_CONVERTER_ERR_NO_DATA_NOW, 0)
+        );
+        input.finish();
+        assert_eq!(
+            fill_request(&mut input, &mut buffers, 1, &mut descriptions),
+            (NO_ERR, 0)
+        );
+    }
+
+    #[kithara::test(platform = apple)]
+    fn variable_packets_preserve_description_and_channel_count() {
+        let data = [0u8; 32];
+        let format = AudioStreamBasicDescription {
+            sample_rate: 44_100.0,
+            format_id: AUDIO_FORMAT_MPEG4_AAC,
+            frames_per_packet: 1024,
+            channels_per_frame: 2,
+            ..Default::default()
+        };
+        let mut input = AudioConverterPacketInput::new(format);
+        assert_eq!(
+            input.set(
+                &data,
+                AudioStreamPacketDescription {
+                    variable_frames_in_packet: 1024,
+                    ..Default::default()
+                }
+            ),
+            NO_ERR
+        );
+        let mut buffers = OwnedAudioBufferList::new(1).expect("one input buffer");
+        let mut descriptions = ptr::null_mut();
+        assert_eq!(
+            fill_request(&mut input, &mut buffers, 8, &mut descriptions),
+            (NO_ERR, 1)
+        );
+        let buffer = first_buffer(&mut buffers);
+        assert_eq!(buffer.number_channels, 2);
+        assert_eq!(buffer.data_byte_size, 32);
+        assert!(!descriptions.is_null());
+        // SAFETY: fill_request points at the live input's packet description.
+        let description = unsafe { &*descriptions };
+        assert_eq!(description.variable_frames_in_packet, 1024);
+        assert_eq!(description.data_byte_size, 32);
+    }
+
+    #[kithara::test(platform = apple)]
+    fn misaligned_pcm_input_does_not_replace_pending_data() {
+        let data = [0u8; 4];
+        let mut input = AudioConverterPacketInput::new(pcm_format(1));
+        assert_eq!(
+            input.set(&data, AudioStreamPacketDescription::default()),
+            NO_ERR
+        );
+        assert_eq!(
+            input.set(&[0; 5], AudioStreamPacketDescription::default()),
+            PARAM_ERR
+        );
+        let mut buffers = OwnedAudioBufferList::new(1).expect("one input buffer");
+        let mut descriptions = ptr::null_mut();
+        assert_eq!(
+            fill_request(&mut input, &mut buffers, 1, &mut descriptions),
+            (NO_ERR, 1)
+        );
+        let buffer = first_buffer(&mut buffers);
+        assert_eq!(buffer.data_byte_size, 4);
+        assert_eq!(buffer.data.cast_const(), data.as_ptr().cast());
+    }
 }
