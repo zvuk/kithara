@@ -102,6 +102,36 @@ fn a_knob_program_is_frame_exact_in_any_block_partition(#[case] block: usize) {
 }
 
 #[kithara::test]
+fn the_high_pass_and_volume_follow_their_simultaneous_programs() {
+    const SPAN: usize = 32;
+    let (mut mixer, mut ends) = prepared();
+    let filter = program_part(&mut ends, linear(BLOCK, BLOCK + SPAN, 0.0, 1.0));
+    let volume = DeckProgram::new(
+        DeckParameter::Volume,
+        vec![
+            ParameterKnot::new(frame_at(BLOCK), 1.0, CurveShape::LINEAR).expect("start"),
+            ParameterKnot::new(frame_at(BLOCK + SPAN), 0.25, CurveShape::HOLD).expect("end"),
+        ],
+    )
+    .expect("volume program");
+    let volume = program_part(&mut ends, volume);
+    send(&mut ends, at(BLOCK), vec![filter, volume]);
+    let actual = render_frames(&mut mixer, BLOCK, SPAN + 1);
+    let knobs: Vec<_> = (0..=SPAN)
+        .map(|frame| position(frame, 0, SPAN, 0.0, 1.0))
+        .collect();
+    let mut filter = reference(shape().sample_rate, FilterKnob::DEFAULT);
+    let mut expected = programmed(&mut filter, &knobs);
+    for (sample, frame) in expected.iter_mut().zip(0..=SPAN) {
+        let volume = position(frame, 0, SPAN, 1.0, 0.25)
+            .to_f32()
+            .expect("volume");
+        *sample *= volume * volume;
+    }
+    assert_eq!(bits(&actual), bits(&expected));
+}
+
+#[kithara::test]
 fn a_manual_turn_takes_over_from_the_last_applied_position() {
     let mut outputs = Vec::new();
     for manual_first in [false, true] {

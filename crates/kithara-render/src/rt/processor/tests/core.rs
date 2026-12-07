@@ -271,12 +271,22 @@ pub(super) fn eq_layout(gains: &[GainDb]) -> Box<EqLayout> {
 }
 
 pub(super) fn start_dc(mixer: &mut TestMixer, ends: &mut TestEnds, slots: &[Slot]) {
+    send(ends, When::Next, dc_start(slots));
+    render(mixer, 0);
+    assert_eq!(receipts(ends).len(), 1);
+}
+
+pub(super) fn dc_start(slots: &[Slot]) -> Vec<DeckPart> {
+    pcm_start(slots, &[1.0; 8192], false)
+}
+
+pub(super) fn pcm_start(slots: &[Slot], samples: &[f32], ended: bool) -> Vec<DeckPart> {
     let mut parts = Vec::new();
     for slot in slots {
         parts.push(DeckPart::Attach {
             item_id: kithara_events::TrackId::allocate(),
             slot: *slot,
-            pcm: pcm_samples(1.0, &vec![1.0; 8192], false),
+            pcm: pcm_samples(1.0, samples, ended),
             segment: SegmentId::FIRST,
         });
         parts.push(DeckPart::Start {
@@ -287,9 +297,7 @@ pub(super) fn start_dc(mixer: &mut TestMixer, ends: &mut TestEnds, slots: &[Slot
             )),
         });
     }
-    send(ends, When::Next, parts);
-    render(mixer, 0);
-    assert_eq!(receipts(ends).len(), 1);
+    parts
 }
 
 pub(super) fn assert_stopped_once(

@@ -104,9 +104,6 @@ pub trait DeckEffect: Send {
     /// from the next frame processed, without allocating or freeing.
     fn set(&mut self, change: FxParamChange);
 
-    /// Clears DSP history and tail, retaining current native parameter values and configuration.
-    fn reset(&mut self);
-
     /// Whether the wet signal stays silent while the input does.
     fn tail_exhausted(&self) -> bool;
 

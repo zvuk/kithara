@@ -411,26 +411,6 @@ fn a_comb_rings_out_once_its_window_passes_without_a_loud_write(#[case] section:
 }
 
 #[kithara::test]
-fn a_reset_silences_the_comb_and_lands_the_waiting_change() {
-    let mut played = comb(high_pass(), GAIN);
-    let changes = [(100, Change::Delay(200.0)), (110, Change::Delay(80.0))];
-    run(&mut played, &signal(120), &REGULAR, &changes);
-    played.reset();
-    assert!(played.rung_out(), "a reset comb has rung out");
-    let input = signal(700);
-    assert_eq!(
-        bits(&run(&mut played, &input, &IRREGULAR, &[])),
-        bits(&run(
-            &mut comb_at(80.0, high_pass(), GAIN),
-            &input,
-            &IRREGULAR,
-            &[]
-        )),
-        "a reset comb plays as a fresh one at the waiting delay"
-    );
-}
-
-#[kithara::test]
 fn a_mismatched_plane_set_is_refused_untouched() {
     let input = signal(256);
     let mut refused = comb(high_pass(), GAIN);
@@ -483,7 +463,7 @@ fn an_invalid_cutoff_or_a_delay_past_the_capacity_is_refused() {
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 #[kithara::test(native)]
-fn feedback_comb_process_retime_retune_and_reset_never_allocate() {
+fn feedback_comb_process_retime_and_retune_never_allocate() {
     use assert_no_alloc::assert_no_alloc;
 
     const FRAMES: usize = 1024;
@@ -519,7 +499,5 @@ fn feedback_comb_process_retime_retune_and_reset_never_allocate() {
         )
         .expect("design");
         comb.retune(design);
-        comb.reset();
     });
-    assert!(comb.rung_out(), "a reset comb has rung out");
 }

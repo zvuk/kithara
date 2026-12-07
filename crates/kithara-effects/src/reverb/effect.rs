@@ -497,10 +497,6 @@ impl DeckEffect for Reverb {
         let _ = Self::set(self, change);
     }
 
-    fn reset(&mut self) {
-        Self::reset(self);
-    }
-
     fn tail_exhausted(&self) -> bool {
         Self::tail_exhausted(self)
     }

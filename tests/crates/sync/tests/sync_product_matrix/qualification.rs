@@ -7,7 +7,7 @@ use kithara::{
         reverb::{Decay, Reverb, ReverbConfig},
     },
     platform::{time::Duration, tokio},
-    play::{CrossfaderGain, DeckFxChange, DeckMixSettings, FxMix, TrackSettings, WarpControls},
+    play::{CrossfaderGain, DeckFxChange, DeckMixSettings, RouteKnob, TrackSettings, WarpControls},
     queue::QueueControl,
     warp::Pitch,
 };
@@ -65,7 +65,7 @@ async fn open_effects(rig: &ProductHarness) {
     for deck in &rig.decks {
         let control = deck.control().clone();
         rig.host
-            .run(move || configure_effect(&control, FxMix::MAX))
+            .run(move || configure_effect(&control, RouteKnob::MAX))
             .await;
     }
 }
@@ -87,17 +87,14 @@ fn effect(reverb: bool) -> Box<dyn DeckEffect> {
     }
 }
 
-fn configure_effect(control: &QueueControl<TestPools>, wet: FxMix) {
+fn configure_effect(control: &QueueControl<TestPools>, route: RouteKnob) {
     control
         .fx(
             When::Next,
-            vec![
-                DeckFxChange::Mix {
-                    unit: 0,
-                    value: wet,
-                },
-                DeckFxChange::Power { unit: 0, on: true },
-            ],
+            vec![DeckFxChange::Route {
+                unit: 0,
+                value: route,
+            }],
         )
         .expect("FX batch reaches the deck owner");
 }
@@ -123,7 +120,7 @@ fn active(snapshot: &DeckSnapshot, speed: f32, pcm: &[f32]) -> Result<(), &'stat
     if snapshot
         .fx
         .first()
-        .is_none_or(|fx| fx.mix.value().is_none_or(|mix| mix <= 0.0))
+        .is_none_or(|fx| fx.route.value().is_none_or(|route| route <= 0.0))
     {
         return Err(
             "FX publication and a positive wet target are required before the PCM reference",
@@ -232,7 +229,7 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
         &stems,
         mix,
         move || vec![effect(reverb)],
-        |control| configure_effect(control, FxMix::MAX),
+        |control| configure_effect(control, RouteKnob::MAX),
     )
     .await;
     let bypass = pre_effect_reference(&stems, mix, Vec::new, |_| {}).await;
@@ -478,9 +475,9 @@ async fn primary_capture(
             .run(move || {
                 control.fx(
                     When::Next,
-                    vec![DeckFxChange::Mix {
+                    vec![DeckFxChange::Route {
                         unit: 0,
-                        value: FxMix::MIN,
+                        value: RouteKnob::DEFAULT,
                     }],
                 )
             })
@@ -542,9 +539,8 @@ async fn check_pitch_capture(mut rig: ProductHarness, case: SyncCase, key_lock: 
     for deck in &rig.decks {
         let control = deck.control().clone();
         rig.host
-            .run(move || control.fx(When::Next, vec![DeckFxChange::Power { unit: 0, on: false }]))
-            .await
-            .expect("disable the real effect for the output negative control");
+            .run(move || configure_effect(&control, RouteKnob::DEFAULT))
+            .await;
     }
     let _ = rig.capture_paced(case, RATE as usize).await;
     let bypass = rig.capture_paced(case, RATE as usize * 2).await;

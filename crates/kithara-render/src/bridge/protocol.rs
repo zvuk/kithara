@@ -228,20 +228,19 @@ pub enum DeckEqChange {
     Reset,
 }
 
-/// An FX unit's dry/wet: `0.0` sounds its input alone, `1.0` its effect's wet
-/// signal alone.
+/// An FX unit's route: a positive value opens its INSERT at that mix of its
+/// effect's wet signal, and zero or a negative value closes it.
 #[derive(Clone, Copy, Debug, PartialEq, Ranged)]
-#[ranged(min = 0.0, max = 1.0)]
-pub struct FxMix(f32);
+#[ranged(min = -1.0, max = 1.0, default = 0.0)]
+pub struct RouteKnob(f32);
 
 /// A change of one of the deck's FX units, which run in series after its
 /// equaliser, each holding its effect for the deck's lifetime.
 #[derive(Debug)]
 pub enum DeckFxChange {
-    /// Switches `unit` on, its effect reset, or off to pass its input.
-    Power { unit: usize, on: bool },
-    /// Ramps the dry/wet of `unit` to `value`.
-    Mix { unit: usize, value: FxMix },
+    /// Moves `unit` to `value`, its INSERT opening, closing or changing its
+    /// mix over a short linear transition that keeps the effect's history.
+    Route { unit: usize, value: RouteKnob },
     /// Changes a parameter of the effect in `unit`, checked against the effect
     /// it holds when the batch arrives.
     Param { unit: usize, change: FxParamChange },
@@ -251,7 +250,7 @@ impl DeckFxChange {
     #[must_use]
     pub const fn unit(&self) -> usize {
         match self {
-            Self::Power { unit, .. } | Self::Mix { unit, .. } | Self::Param { unit, .. } => *unit,
+            Self::Route { unit, .. } | Self::Param { unit, .. } => *unit,
         }
     }
 }

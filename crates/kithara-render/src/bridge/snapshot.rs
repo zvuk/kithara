@@ -46,8 +46,9 @@ pub struct OutputMeterReport {
 /// One FX unit as its mixer last published it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FxSnapshot {
-    /// The dry/wet the unit applied.
-    pub mix: ParameterSnapshot,
+    /// The unit's route as set: its manual target from the frame it takes
+    /// effect, or its program's value.
+    pub route: ParameterSnapshot,
     /// The effect parameters the unit last delivered, one entry for each its
     /// effect declares.
     pub params: Vec<ParameterSnapshot>,
@@ -129,7 +130,7 @@ impl DeckSnapshot {
             DeckParameter::Fx { unit, target } => {
                 let unit = self.fx.get(unit)?;
                 match target {
-                    FxTarget::Mix => Some(unit.mix),
+                    FxTarget::Route => Some(unit.route),
                     FxTarget::Param(index) => unit.params.get(index).copied(),
                 }
             }

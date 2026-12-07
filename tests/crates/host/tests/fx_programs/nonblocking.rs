@@ -43,11 +43,11 @@ fn window_program(
 type EffectFactory = fn() -> Box<dyn DeckEffect>;
 
 /// Build a false-mode starvation deck with `unit` in FX unit 0 open at its
-/// dry/wet when present, and run the three withheld-segment windows, issuing a program on
+/// route when present, and run the three withheld-segment windows, issuing a program on
 /// whichever window `on_window` returns one for.
 async fn false_mode(
     cancel_token: CancelToken,
-    unit: Option<(EffectFactory, FxMix)>,
+    unit: Option<(EffectFactory, RouteKnob)>,
     on_window: impl FnMut(&OfflinePlayer, usize) -> Option<ProgramPlan>,
 ) {
     let server = TestServerHelper::new().await;
@@ -90,9 +90,9 @@ async fn false_mode(
         .initial_abr_mode(AbrMode::manual(0))
         .build();
     let setup = async move |harness: &OfflinePlayer| {
-        if let Some((_, mix)) = unit {
+        if let Some((_, route)) = unit {
             harness
-                .with_queue(move |queue| queue.fx(When::Next, open(0, mix)))
+                .with_queue(move |queue| queue.fx(When::Next, route_to(0, route)))
                 .await
                 .expect("the deck opens unit 0");
         }
@@ -101,19 +101,19 @@ async fn false_mode(
 }
 
 #[kithara::test(tokio, multi_thread)]
-async fn a_dry_wet_program_callback_returns_while_its_segment_gate_is_closed(
+async fn a_route_program_callback_returns_while_its_segment_gate_is_closed(
     cancel_token: CancelToken,
 ) {
     false_mode(
         cancel_token,
-        Some((halving, FxMix::MIN)),
+        Some((halving, RouteKnob::DEFAULT)),
         |harness, index| {
             if index != 0 {
                 return None;
             }
             let parameter = DeckParameter::Fx {
                 unit: 0,
-                target: FxTarget::Mix,
+                target: FxTarget::Route,
             };
             let program = window_program(harness, parameter, 0.0, 0.5);
             Some(ProgramPlan {
@@ -130,21 +130,25 @@ async fn a_dry_wet_program_callback_returns_while_its_segment_gate_is_closed(
 async fn an_effect_parameter_program_callback_returns_while_its_segment_gate_is_closed(
     cancel_token: CancelToken,
 ) {
-    false_mode(cancel_token, Some((tone, FxMix::MAX)), |harness, index| {
-        if index != 0 {
-            return None;
-        }
-        let parameter = DeckParameter::Fx {
-            unit: 0,
-            target: FxTarget::Param(0),
-        };
-        let program = window_program(harness, parameter, 1.0, 1.5);
-        Some(ProgramPlan {
-            program,
-            parameter,
-            endpoint: 1.5,
-        })
-    })
+    false_mode(
+        cancel_token,
+        Some((tone, RouteKnob::MAX)),
+        |harness, index| {
+            if index != 0 {
+                return None;
+            }
+            let parameter = DeckParameter::Fx {
+                unit: 0,
+                target: FxTarget::Param(0),
+            };
+            let program = window_program(harness, parameter, 1.0, 1.5);
+            Some(ProgramPlan {
+                program,
+                parameter,
+                endpoint: 1.5,
+            })
+        },
+    )
     .await;
 }
 

@@ -15,7 +15,7 @@ use kithara::{
         sync::{Arc, Mutex},
         time::Duration,
     },
-    play::{DeckFxChange, DeckMixSettings, FxMix, Trim},
+    play::{DeckFxChange, DeckMixSettings, RouteKnob, Trim},
     queue::{QueueControl, TrackSource},
     signal::SessionFrame,
     warp::WarpConfig,
@@ -68,8 +68,6 @@ impl DeckEffect for Curve {
 
     fn set(&mut self, _: FxParamChange) {}
 
-    fn reset(&mut self) {}
-
     fn tail_exhausted(&self) -> bool {
         true
     }
@@ -79,7 +77,7 @@ impl DeckEffect for Curve {
 
 /// Its wet signal is its input `delay` frames late, the left input it hears
 /// kept in `heard`.
-pub(super) struct Echo {
+struct Echo {
     line: Vec<[f32; 2]>,
     cursor: usize,
     quiet: usize,
@@ -87,7 +85,7 @@ pub(super) struct Echo {
 }
 
 impl Echo {
-    pub(super) fn new(delay: usize) -> Self {
+    fn new(delay: usize) -> Self {
         Self {
             line: vec![[0.0; 2]; delay],
             cursor: 0,
@@ -129,12 +127,6 @@ impl DeckEffect for Echo {
 
     fn set(&mut self, _: FxParamChange) {}
 
-    fn reset(&mut self) {
-        self.line.fill([0.0; 2]);
-        self.cursor = 0;
-        self.quiet = self.line.len();
-    }
-
     fn tail_exhausted(&self) -> bool {
         self.quiet >= self.line.len()
     }
@@ -163,10 +155,6 @@ impl DeckEffect for Clock {
     }
 
     fn set(&mut self, _: FxParamChange) {}
-
-    fn reset(&mut self) {
-        self.0 = 0.0;
-    }
 
     fn tail_exhausted(&self) -> bool {
         true
@@ -208,17 +196,21 @@ pub(super) fn feedback_delay(frames: usize) -> FeedbackDelay {
     .expect("the delay fits the test pools")
 }
 
-/// `unit` on at `mix`: what opens a unit to the effect the deck was built with.
-pub(super) fn open(unit: usize, mix: FxMix) -> Vec<DeckFxChange> {
-    vec![
-        DeckFxChange::Mix { unit, value: mix },
-        DeckFxChange::Power { unit, on: true },
-    ]
+/// `unit` routed to `value`: a positive value opens its INSERT at that mix.
+pub(super) fn route_to(unit: usize, value: RouteKnob) -> Vec<DeckFxChange> {
+    vec![DeckFxChange::Route { unit, value }]
 }
 
 /// The first `units` units open fully wet.
 pub(super) fn wet_units(units: usize) -> Vec<DeckFxChange> {
-    (0..units).flat_map(|unit| open(unit, FxMix::MAX)).collect()
+    (0..units)
+        .flat_map(|unit| route_to(unit, RouteKnob::MAX))
+        .collect()
+}
+
+/// Frames a route transition takes: 5 ms, rounded up.
+fn transition() -> usize {
+    usize::try_from(SAMPLE_RATE.div_ceil(200)).expect("a transition fits usize")
 }
 
 /// The interleaved wet signal `effect` makes of the interleaved `take`.
@@ -268,6 +260,13 @@ async fn render(harness: &OfflinePlayer, frames: usize) -> Vec<f32> {
     output
 }
 
+/// Send `changes` to the deck before it plays and render silence until the
+/// transitions they start have ended.
+async fn set_up(harness: &OfflinePlayer, changes: Vec<DeckFxChange>) {
+    send(harness, When::Next, changes).await;
+    render(harness, transition()).await;
+}
+
 async fn send(harness: &OfflinePlayer, at: When<SessionFrame>, changes: Vec<DeckFxChange>) {
     harness
         .with_queue(move |queue| queue.fx(at, changes))
@@ -303,7 +302,7 @@ async fn take(
     frames: usize,
 ) -> Vec<f32> {
     if !setup.is_empty() {
-        send(&harness, When::Next, setup).await;
+        set_up(&harness, setup).await;
     }
     let harness = load_source(harness, asset_source(&asset).into()).await;
     let base = harness.host().position();
@@ -527,77 +526,6 @@ async fn deck_fx_units_run_in_order() {
 }
 
 #[kithara::test(tokio, platform = all)]
-async fn deck_fx_off_is_bypass_on_is_reset() {
-    const OFF: usize = LEAD + 3000;
-    const ON: usize = LEAD + 7000;
-
-    let dry = plain_take(assets::fixed_constant_wav_cd_half_44100(), Vec::new()).await;
-    let fx = take(
-        deck(vec![Box::new(Echo::new(ECHO))], DeckMixSettings::default()).await,
-        assets::fixed_constant_wav_cd_half_44100(),
-        wet_units(1),
-        vec![
-            (OFF, vec![DeckFxChange::Power { unit: 0, on: false }]),
-            (ON, vec![DeckFxChange::Power { unit: 0, on: true }]),
-        ],
-        None,
-        TAKE,
-    )
-    .await;
-    let echoed = wet(&mut Echo::new(ECHO), &dry[..OFF * CHANNELS]);
-    let fresh = wet(&mut Echo::new(ECHO), &dry[ON * CHANNELS..]);
-    assert_same(&fx[..OFF * CHANNELS], &echoed, "the unit runs while on");
-    assert_same(
-        &fx[OFF * CHANNELS..ON * CHANNELS],
-        &dry[OFF * CHANNELS..ON * CHANNELS],
-        "an unpowered unit passes its input",
-    );
-    assert_same(
-        &fx[ON * CHANNELS..],
-        &fresh,
-        "a unit switched on starts its effect clean",
-    );
-}
-
-#[kithara::test(tokio, platform = all)]
-async fn deck_fx_unit_turned_dry_while_off_switches_on_dry() {
-    const OFF: usize = LEAD + 3000;
-    const ON: usize = LEAD + 7000;
-
-    let dry = plain_take(assets::fixed_constant_wav_cd_half_44100(), Vec::new()).await;
-    let fx = take(
-        deck(
-            vec![Box::new(Curve(|sample| -sample))],
-            DeckMixSettings::default(),
-        )
-        .await,
-        assets::fixed_constant_wav_cd_half_44100(),
-        wet_units(1),
-        vec![
-            (
-                OFF,
-                vec![
-                    DeckFxChange::Power { unit: 0, on: false },
-                    DeckFxChange::Mix {
-                        unit: 0,
-                        value: FxMix::MIN,
-                    },
-                ],
-            ),
-            (ON, vec![DeckFxChange::Power { unit: 0, on: true }]),
-        ],
-        None,
-        TAKE,
-    )
-    .await;
-    assert_same(
-        &fx[OFF * CHANNELS..],
-        &dry[OFF * CHANNELS..],
-        "a unit switched on at dry/wet zero passes its input through",
-    );
-}
-
-#[kithara::test(tokio, platform = all)]
 async fn deck_fx_one_state_across_queue_crossfade() {
     let dry = crossfade_take(Vec::new()).await;
     let fx = crossfade_take(vec![Box::new(Echo::new(ECHO))]).await;
@@ -619,7 +547,7 @@ async fn crossfade_take(fx: Vec<Box<dyn DeckEffect>>) -> Vec<f32> {
     let units = fx.len();
     let harness = deck(fx, DeckMixSettings::default()).await;
     if units > 0 {
-        send(&harness, When::Next, wet_units(units)).await;
+        set_up(&harness, wet_units(units)).await;
     }
     let harness = load_source(
         harness,
@@ -760,7 +688,7 @@ async fn deck_fx_fader_cuts_tail() {
     .await;
     let tail = wet(&mut Echo::new(LONG), &dry);
     let harness = deck(vec![Box::new(Echo::new(LONG))], DeckMixSettings::default()).await;
-    send(&harness, When::Next, wet_units(1)).await;
+    set_up(&harness, wet_units(1)).await;
     let harness = load_source(
         harness,
         asset_source(&assets::fixed_constant_wav_cd_half_44100()).into(),
@@ -834,108 +762,28 @@ async fn deck_fx_change_lands_on_its_frame() {
             .position(|(changed, dry)| changed == dry)
             .expect("the unit settles dry");
     assert!(
-        settled <= DRY_AT + ramp(),
-        "the dry ramp settles within its smoothing, on frame {settled}"
+        settled <= DRY_AT + transition(),
+        "the unit closes within its transition, on frame {settled}"
     );
     assert_same(
         &regular[settled * CHANNELS..WET_AT * CHANNELS],
         &dry[settled * CHANNELS..WET_AT * CHANNELS],
         "the dry unit passes its input through",
     );
-    let skipped = (WET_AT - settled) * CHANNELS;
-    let wet = (WET_AT + ramp()) * CHANNELS;
+    let skipped = (WET_AT - DRY_AT - transition()) * CHANNELS;
+    let wet = (WET_AT + transition()) * CHANNELS;
     assert_same(
         &regular[wet..],
         &unchanged[wet - skipped..unchanged.len() - skipped],
-        "the effect sat out exactly the frames its unit was settled dry",
+        "the effect with no tail sat out exactly the frames its unit was closed",
     );
-}
-
-#[kithara::test(tokio, platform = all)]
-async fn deck_fx_ramp_outlives_a_unit_settling_dry() {
-    let coarse = settling_take(CREST.end..CREST.end).await;
-    let fine = settling_take(CREST).await;
-    assert!(
-        coarse[again() * CHANNELS..]
-            .iter()
-            .any(|sample| *sample != 0.0),
-        "the echo sounds again once its unit turns wet"
-    );
-    assert_same(
-        &fine,
-        &coarse,
-        "a ramping unit renders the same in any block partition while another settles dry",
-    );
-}
-
-/// The frame [`settling_take`] pauses its deck on, on a callback's start.
-const HUSH: usize = LEAD + 2048;
-/// The frame it turns its echo dry, long after the deck's slot stopped and
-/// before the echo is spent.
-const SPENT: usize = HUSH + 4096;
-/// The frame it starts its second unit's ramp, which outlasts the echo's
-/// ramp to dry.
-const HALF: usize = SPENT + 1500;
-/// Callback-aligned frames around the one the echo's unit settles dry on and
-/// [`again`].
-const CREST: std::ops::Range<usize> = SPENT + 2048..SPENT + 2816;
-
-/// The frame [`settling_take`] turns its echo wet again, while its second unit
-/// still ramps: just after the echo's unit settles dry, in the same callback,
-/// so a deck called back in whole callbacks never renders that unit idle.
-fn again() -> usize {
-    (SPENT + ramp() - CALLBACK).next_multiple_of(CALLBACK) - 4
-}
-
-/// A paused deck whose echo on unit 0 turns dry and back to wet while unit 1
-/// ramps its dry/wet, rendered a frame at a time over `fine` and in
-/// [`CALLBACK`] blocks elsewhere.
-async fn settling_take(fine: std::ops::Range<usize>) -> Vec<f32> {
-    let harness = deck(
-        vec![
-            Box::new(Echo::new(ECHO * 4)),
-            Box::new(Curve(|sample| sample * 0.5)),
-        ],
-        DeckMixSettings::default(),
-    )
-    .await;
-    send(&harness, When::Next, wet_units(2)).await;
-    let harness = load_source(
-        harness,
-        asset_source(&assets::fixed_constant_wav_cd_half_44100()).into(),
-    )
-    .await;
-    let base = harness.host().position();
-    let mut output = render(&harness, HUSH).await;
-    harness.with_queue(QueueControl::pause).await;
-    let half = FxMix::checked(0.5).expect("half is a dry/wet");
-    for (offset, unit, value) in [
-        (SPENT, 0, FxMix::MIN),
-        (HALF, 1, half),
-        (again(), 0, FxMix::MAX),
-    ] {
-        send(
-            &harness,
-            at(base, offset),
-            vec![DeckFxChange::Mix { unit, value }],
-        )
-        .await;
-    }
-    output.extend(render(&harness, fine.start - HUSH).await);
-    for _ in fine.clone() {
-        output.extend(harness.render(1).await);
-    }
-    output.extend(render(&harness, TAKE - fine.end).await);
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
-    output
 }
 
 /// A take whose unit 0 clock turns dry at a frame inside a block and wet
 /// again later, rendered in blocks of the sizes `blocks` cycles through.
 async fn partitioned_take(blocks: &[usize]) -> Vec<f32> {
     let harness = deck(vec![Box::new(Clock::default())], DeckMixSettings::default()).await;
-    send(&harness, When::Next, wet_units(1)).await;
+    set_up(&harness, wet_units(1)).await;
     let harness = load_source(
         harness,
         asset_source(&assets::fixed_constant_wav_cd_half_44100()).into(),
@@ -943,13 +791,8 @@ async fn partitioned_take(blocks: &[usize]) -> Vec<f32> {
     .await;
     let base = harness.host().position();
     let mut output = render(&harness, LEAD).await;
-    for (offset, value) in [(DRY_AT, FxMix::MIN), (WET_AT, FxMix::MAX)] {
-        send(
-            &harness,
-            at(base, offset),
-            vec![DeckFxChange::Mix { unit: 0, value }],
-        )
-        .await;
+    for (offset, value) in [(DRY_AT, RouteKnob::DEFAULT), (WET_AT, RouteKnob::MAX)] {
+        send(&harness, at(base, offset), route_to(0, value)).await;
     }
     let mut rendered = LEAD;
     for &block in blocks.iter().cycle() {
@@ -979,11 +822,14 @@ async fn deck_fx_missing_unit_refuses_batch() {
         vec![(
             LEAD + 500,
             vec![
-                DeckFxChange::Mix {
+                DeckFxChange::Route {
                     unit: 0,
-                    value: FxMix::MIN,
+                    value: RouteKnob::DEFAULT,
                 },
-                DeckFxChange::Power { unit: 2, on: true },
+                DeckFxChange::Route {
+                    unit: 2,
+                    value: RouteKnob::MAX,
+                },
             ],
         )],
         None,
@@ -1103,8 +949,6 @@ impl DeckEffect for ParameterGain {
         self.gain = change.value;
     }
 
-    fn reset(&mut self) {}
-
     fn tail_exhausted(&self) -> bool {
         true
     }
@@ -1173,9 +1017,9 @@ async fn deck_fx_mismatched_param_refuses_batch() {
         timed.push((
             LEAD + 500 + index * 1000,
             vec![
-                DeckFxChange::Mix {
+                DeckFxChange::Route {
                     unit: 0,
-                    value: FxMix::MIN,
+                    value: RouteKnob::DEFAULT,
                 },
                 DeckFxChange::Param { unit: 1, change },
             ],
@@ -1223,9 +1067,9 @@ async fn deck_fx_delay_mismatched_param_refuses_batch() {
         .map(|(index, (unit, mut changes))| {
             changes.insert(
                 0,
-                DeckFxChange::Mix {
+                DeckFxChange::Route {
                     unit,
-                    value: FxMix::MIN,
+                    value: RouteKnob::DEFAULT,
                 },
             );
             (LEAD + 500 + index * 1000, changes)
@@ -1295,7 +1139,7 @@ async fn deck_fx_chorus_follows_audio_time() {
     .await;
 
     let harness = deck(vec![Box::new(make_chorus())], DeckMixSettings::default()).await;
-    send(&harness, When::Next, wet_units(1)).await;
+    set_up(&harness, wet_units(1)).await;
     let harness = load_source(harness, asset_source(&asset()).into()).await;
     let base = harness.host().position();
     let mut irregular = render(&harness, LEAD).await;
@@ -1313,6 +1157,8 @@ async fn deck_fx_chorus_follows_audio_time() {
     harness.close().await;
 
     let mut reference = make_chorus();
+    // The setup callback opens INSERT on silence and advances the chorus phase.
+    let _ = wet(&mut reference, &vec![0.0; transition() * CHANNELS]);
     let mut expected_wet = wet(&mut reference, &dry[..CHANGE_AT * CHANNELS]);
     reference
         .set(FxParamChange {

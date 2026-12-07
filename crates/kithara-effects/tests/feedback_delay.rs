@@ -703,47 +703,6 @@ fn feedback_delay_refuses_a_time_beyond_its_capacity() {
 }
 
 #[kithara::test]
-fn feedback_delay_reset_returns_to_silence_and_keeps_its_settings() {
-    let settings = settings(300, 512, 0.5, f32::from(FeedbackHighPass::MIN));
-    let input = impulses(2048);
-    let mut used = delay(settings);
-    run(&mut used, &input, &REGULAR, &[(100, time(200.0))]);
-    used.reset();
-    assert!(used.tail_exhausted(), "a reset delay holds silence");
-    let fresh = run(
-        &mut delay(Settings {
-            time: 200,
-            ..settings
-        }),
-        &input,
-        &REGULAR,
-        &[],
-    );
-    let fresh = fresh.each_ref().map(|plane| bits(plane));
-    assert_eq!(
-        run(&mut used, &input, &REGULAR, &[])
-            .each_ref()
-            .map(|plane| bits(plane)),
-        fresh,
-        "a reset delay plays as one prepared at the time it was set to"
-    );
-    // A unit switched off takes changes without playing: the second waits for
-    // the cross the first starts.
-    let mut off = delay(settings);
-    run(&mut off, &input, &REGULAR, &[]);
-    off.set(time(250.0));
-    off.set(time(200.0));
-    off.reset();
-    assert_eq!(
-        run(&mut off, &input, &REGULAR, &[])
-            .each_ref()
-            .map(|plane| bits(plane)),
-        fresh,
-        "a reset drops the cross and lands the change waiting on it"
-    );
-}
-
-#[kithara::test]
 fn feedback_delay_tuned_to_a_rate_plays_as_one_prepared_at_it() {
     const LENGTH: usize = 32_768;
     const CHANGE: usize = 2048;

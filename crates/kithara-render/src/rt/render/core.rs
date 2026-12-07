@@ -11,7 +11,7 @@ use kithara_effects::{
 };
 use num_traits::cast::AsPrimitive;
 
-use super::fx::FxUnit;
+use super::fx::{FxBuffers, FxUnit};
 use crate::{
     bridge::{CrossfaderGain, DeckMixSettings, DeckMixSettingsChange, DeckParameter},
     consts::GAIN_SPAN,
@@ -33,8 +33,8 @@ pub(crate) struct RenderPass {
     pub(super) units: Box<[FxUnit]>,
     /// The deck filter, after the FX units; transparent at its center.
     filter: FilterEffect,
-    /// The wet signal of the unit running now.
-    wet: [SampleBuffer; crate::consts::MIN_STEREO],
+    /// The gated input and the wet signal of the unit running now.
+    pub(super) fx: FxBuffers,
     /// Fader times crossfader after the units, cutting their tails; programmed factors stay outside its target.
     output: SmoothedParam,
     output_current: f32,
@@ -77,10 +77,16 @@ impl RenderPass {
             output_owners: [None; DeckParameter::CHANNELS],
             eq,
             units: Box::default(),
-            wet: [
-                pools.get_with_len::<f32>(capacity)?,
-                pools.get_with_len::<f32>(capacity)?,
-            ],
+            fx: FxBuffers {
+                input: [
+                    pools.get_with_len::<f32>(capacity)?,
+                    pools.get_with_len::<f32>(capacity)?,
+                ],
+                wet: [
+                    pools.get_with_len::<f32>(capacity)?,
+                    pools.get_with_len::<f32>(capacity)?,
+                ],
+            },
             filter,
             control_buffers: [
                 pools.get_with_len::<f32>(capacity)?,
@@ -100,25 +106,8 @@ impl RenderPass {
         priming
     }
 
-    pub(in crate::rt) fn finish(
-        &mut self,
-        left: &mut [f32],
-        right: &mut [f32],
-    ) -> Result<(), GainShapeError> {
-        self.run(left, right, None)
-    }
-
-    pub(in crate::rt) fn finish_curves(
-        &mut self,
-        left: &mut [f32],
-        right: &mut [f32],
-        programs: &DeckPrograms,
-    ) -> Result<(), GainShapeError> {
-        self.run(left, right, Some(programs))
-    }
-
-    /// Pass a stereo chunk through the chain under the values prepared for this chunk.
-    fn run(
+    /// Pass a stereo chunk through the chain under its prepared controls.
+    pub(in crate::rt) fn run(
         &mut self,
         left: &mut [f32],
         right: &mut [f32],
@@ -135,9 +124,7 @@ impl RenderPass {
         apply_gain(trim_state, left, right, trim);
         let gains = programs.map_or(&[][..], DeckPrograms::eq_values);
         self.eq.process_with_gains(left, right, gains)?;
-        for (index, unit) in self.units.iter_mut().enumerate() {
-            unit.run(index, [&mut *left, &mut *right], &mut self.wet, programs);
-        }
+        self.run_fx(left, right, programs);
         let planes = &mut [&mut left[..frames], &mut right[..frames]];
         let knobs = programs.and_then(|rows| rows.values(DeckParameter::FILTER, frames));
         if let Some(knobs) = knobs {
@@ -251,20 +238,11 @@ impl RenderPass {
         self.trim_value = self.trim.target_value();
         self.output.reset_to_target();
         self.output_current = self.output.target_value();
-        for unit in &mut self.units {
-            unit.mix.reset_to_target();
-        }
     }
 
-    /// Whether a unit still sounds a tail of input the deck no longer plays,
-    /// or still ramps its dry/wet, which settles on its own frame only while
-    /// the chain renders.
-    pub(in crate::rt) fn ringing(&self, programs: Option<&DeckPrograms>, frames: usize) -> bool {
-        !self.filter.tail_exhausted()
-            || self.units.iter().enumerate().any(|(index, unit)| {
-                unit.running(programs.and_then(|rows| rows.mix_values(index, frames)))
-                    && (!unit.mix.has_settled() || !unit.effect.tail_exhausted())
-            })
+    /// Whether the filter or an effect, open or closed, still holds a tail.
+    pub(in crate::rt) fn has_tail(&self) -> bool {
+        !self.filter.tail_exhausted() || self.units.iter().any(FxUnit::has_tail)
     }
 
     delegate::delegate! {
@@ -304,8 +282,7 @@ impl RenderPass {
         retune(&mut self.trim, sample_rate);
         retune(&mut self.output, sample_rate);
         for unit in &mut self.units {
-            retune(&mut unit.mix, sample_rate);
-            unit.effect.update_sample_rate(sample_rate);
+            unit.update_sample_rate(sample_rate);
         }
         self.eq.update_sample_rate(sample_rate);
         self.filter.update_sample_rate(sample_rate);
@@ -408,7 +385,7 @@ fn apply_gain(state: Option<SmoothedParam>, left: &mut [f32], right: &mut [f32],
     }
 }
 
-pub(super) fn smoothed(value: f32, sample_rate: NonZeroU32) -> SmoothedParam {
+fn smoothed(value: f32, sample_rate: NonZeroU32) -> SmoothedParam {
     SmoothedParam::new(value, GAIN_SPAN, SmootherConfig::default(), sample_rate)
 }
 
@@ -455,8 +432,8 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{
-            CrossfaderGain, DeckFxChange, DeckMixSettings, DeckProtocol, FxMix, ParameterCurve,
-            ParameterKnot, Trim,
+            CrossfaderGain, DeckFxChange, DeckMixSettings, DeckProtocol, ParameterCurve,
+            ParameterKnot, RouteKnob, Trim,
         },
         consts::FADE_CHUNK,
         rt::DeckMixerConfig,
@@ -556,8 +533,6 @@ mod tests {
 
         fn set(&mut self, _: FxParamChange) {}
 
-        fn reset(&mut self) {}
-
         fn tail_exhausted(&self) -> bool {
             true
         }
@@ -598,16 +573,15 @@ mod tests {
             vec![Box::new(Tuned(Arc::new(Mutex::new(Vec::new())), 0.25))],
             rate,
         );
-        for change in [
-            DeckFxChange::Power { unit: 0, on: true },
-            DeckFxChange::Mix {
-                unit: 0,
-                value: FxMix::checked(1.0).expect("fully wet"),
-            },
-        ] {
-            render.change_fx(&change);
+        render.change_fx(&DeckFxChange::Route {
+            unit: 0,
+            value: RouteKnob::MAX,
+        });
+        for _ in 0..240_usize.div_ceil(4) {
+            render
+                .run(&mut [0.0; 4], &mut [0.0; 4], None)
+                .expect("the route opens over 5 ms");
         }
-        render.idle();
         let start = SessionFrame::new(32);
         let program = ParameterCurve::new(vec![
             ParameterKnot::new(start, 6.0, kithara_dsp::curve::CurveShape::HOLD)
@@ -624,7 +598,7 @@ mod tests {
         programs.write_curve(DeckParameter::eq_index(0), &program, start, 4);
         let (mut left, mut right) = ([0.125; 4], [-0.5; 4]);
         render
-            .finish_curves(&mut left, &mut right, &programs)
+            .run(&mut left, &mut right, Some(&programs))
             .expect("valid gain rows");
         assert_eq!(left.map(f32::to_bits), [0.125_f32.to_bits(); 4]);
         assert_eq!(right.map(f32::to_bits), [0.125_f32.to_bits(); 4]);
@@ -653,7 +627,7 @@ mod tests {
         render.set_mix(DeckMixSettingsChange::Volume(volume));
         render.set_mix(DeckMixSettingsChange::Crossfader(crossfader));
         let (mut left, mut right) = ([0.5; 16], [0.5; 16]);
-        render.finish(&mut left, &mut right).expect("manual PCM");
+        render.run(&mut left, &mut right, None).expect("manual PCM");
         assert_eq!(left.map(f32::to_bits), expected.map(f32::to_bits));
         assert_eq!(right.map(f32::to_bits), expected.map(f32::to_bits));
     }
@@ -704,10 +678,10 @@ mod tests {
         let (mut actual_left, mut actual_right) = ([0.5; 3], [-0.25; 3]);
         let (mut reference_left, mut reference_right) = (actual_left, actual_right);
         actual
-            .finish(&mut actual_left, &mut actual_right)
+            .run(&mut actual_left, &mut actual_right, None)
             .expect("actual PCM");
         reference
-            .finish(&mut reference_left, &mut reference_right)
+            .run(&mut reference_left, &mut reference_right, None)
             .expect("reference PCM");
         assert_eq!(
             actual_left.map(f32::to_bits),
@@ -727,7 +701,7 @@ mod tests {
         let mut actual =
             RenderPass::new(&pools(), shape(rate(48_000)), config()).expect("initial render chain");
         let (mut left, mut right) = ([0.25; 4], [-0.5; 4]);
-        actual.finish(&mut left, &mut right).expect("warm PCM");
+        actual.run(&mut left, &mut right, None).expect("warm PCM");
         actual.update_sample_rate(rate(2_000));
         actual.set_eq_gain(1, GainDb::checked(-6.0).expect("middle gain"));
         actual.set_eq_gain(2, GainDb::MAX);
@@ -740,10 +714,10 @@ mod tests {
         let (mut actual_left, mut actual_right) = ([0.25, -0.5, 0.75, -1.0], [0.5; 4]);
         let (mut fresh_left, mut fresh_right) = (actual_left, actual_right);
         actual
-            .finish(&mut actual_left, &mut actual_right)
+            .run(&mut actual_left, &mut actual_right, None)
             .expect("retuned PCM");
         fresh
-            .finish(&mut fresh_left, &mut fresh_right)
+            .run(&mut fresh_left, &mut fresh_right, None)
             .expect("fresh PCM");
         assert_eq!(actual_left.map(f32::to_bits), fresh_left.map(f32::to_bits));
         assert_eq!(
@@ -769,14 +743,14 @@ mod tests {
                 ),
             ]
         };
-        let dry_wet = |value| DeckFxChange::Mix {
+        let route = |value| DeckFxChange::Route {
             unit: 0,
-            value: FxMix::checked(value).expect("a dry/wet"),
+            value: RouteKnob::checked(value).expect("a route"),
         };
         let block = |render: &mut RenderPass| {
             let (mut left, mut right) = ([INPUT; BLOCK], [INPUT; BLOCK]);
             render
-                .finish(&mut left, &mut right)
+                .run(&mut left, &mut right, None)
                 .expect("manual gain rows");
             [left, right]
         };
@@ -799,9 +773,7 @@ mod tests {
                 vec![Box::new(Tuned(Arc::new(Mutex::new(Vec::new())), 0.0))],
                 rate(from),
             );
-            for change in [DeckFxChange::Power { unit: 0, on: true }, dry_wet(mix_from)] {
-                render.change_fx(&change);
-            }
+            render.change_fx(&route(mix_from));
             for change in levels(level_from) {
                 render.set_mix(change);
             }
@@ -809,7 +781,7 @@ mod tests {
             for change in levels(level_to) {
                 render.set_mix(change);
             }
-            render.change_fx(&dry_wet(mix_to));
+            render.change_fx(&route(mix_to));
             block(&mut render);
             render.update_sample_rate(rate(to));
             let ramp = Duration::from_secs_f32(DEFAULT_SMOOTH_SECONDS).as_nanos() * u128::from(to);
@@ -826,7 +798,7 @@ mod tests {
                 "{from} Hz to {to} Hz: the chain sounds {settled} once settled"
             );
             assert!(
-                !render.ringing(None, 0),
+                !render.has_tail() && !render.route_transition(None, BLOCK),
                 "{from} Hz to {to} Hz: a settled unit with its tail spent no longer rings"
             );
         }

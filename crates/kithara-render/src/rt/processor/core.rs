@@ -364,7 +364,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             if self.retired { None } else { self.deck.epoch },
             self.deck.render.control_values(),
             self.deck.render.filter_knob(),
-            self.deck.render.fx_mixes(),
+            self.deck.render.fx_routes(),
             |unit, index| self.deck.render.fx_delivered(unit, index),
         );
         self.snapshot.publish();
@@ -486,10 +486,6 @@ impl Deck {
             }
             return Ok(false);
         }
-        let at = SessionFrame::new(
-            i64::from(start).saturating_add(i64::try_from(range.start).unwrap_or(i64::MAX)),
-        );
-        self.programs.write(level, at, range.len());
         if self.render.take_priming() {
             for (_, track) in self.tracks.iter_mut() {
                 track.snap_gate();
@@ -539,14 +535,13 @@ impl Deck {
                 sounded = true;
             }
         }
-        sounded |= self.render.ringing(Some(&self.programs), range.len());
         self.finish_range(
             level,
             start,
             range.clone(),
-            sounded.then_some([&mut left[range.clone()], &mut right[range]]),
-        )?;
-        Ok(sounded)
+            [&mut left[range.clone()], &mut right[range]],
+            sounded,
+        )
     }
 
     fn tails_quiet(&self) -> bool {

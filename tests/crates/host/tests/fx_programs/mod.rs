@@ -5,8 +5,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use kithara::{
     effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit},
     play::{
-        CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckRefusal, FxMix, FxTarget,
-        ParameterKnot, PlayError,
+        CurveShape, DeckParameter, DeckProgram, DeckRefusal, FxTarget, ParameterKnot, PlayError,
+        RouteKnob,
     },
     queue::QueueError,
     signal::SessionFrame,
@@ -18,7 +18,7 @@ use kithara_test_fixtures::assets;
 use num_traits::ToPrimitive;
 
 use crate::{
-    deck_fx::{Curve, open},
+    deck_fx::{Curve, route_to},
     mix_tap::load_source,
 };
 

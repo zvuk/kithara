@@ -1,14 +1,17 @@
 use kithara_effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
 use kithara_platform::sync::{Arc, Mutex};
 
-use super::*;
+use super::{filter::bits, *};
 use crate::{
     bridge::{
-        CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckProtocol, FxMix, FxTarget,
-        ParameterKnot,
+        CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckProtocol, FxTarget,
+        ParameterCurveError, ParameterKnot, RouteKnob,
     },
     mock::mixer_with_shape,
-    rt::{DeckMixer, MixerInputs},
+    rt::{
+        DeckMixer, MixerInputs,
+        test_effects::{Scaled, TRANSITION as N, feedback_delay, heard},
+    },
 };
 
 /// Its wet signal is its input `delay` frames late, scaled by its first
@@ -59,11 +62,6 @@ impl DeckEffect for Probe {
         }
     }
 
-    fn reset(&mut self) {
-        self.line.fill(0.0);
-        self.cursor = 0;
-    }
-
     fn tail_exhausted(&self) -> bool {
         self.line.iter().all(|sample| *sample == 0.0)
     }
@@ -84,19 +82,56 @@ fn shape_at(hz: u32) -> StreamShape {
     )
 }
 
-/// Units `0..units` on and fully wet from the next frame.
-fn open(units: usize) -> Vec<DeckPart> {
-    (0..units)
-        .flat_map(|unit| {
-            [
-                DeckPart::Fx(DeckFxChange::Power { unit, on: true }),
-                DeckPart::Fx(DeckFxChange::Mix {
-                    unit,
-                    value: FxMix::MAX,
-                }),
-            ]
+/// Unit `unit` routed to `value`.
+fn route_to(unit: usize, value: f32) -> DeckPart {
+    DeckPart::Fx(DeckFxChange::Route {
+        unit,
+        value: RouteKnob::checked(value).expect("a route"),
+    })
+}
+
+const ROUTE: DeckParameter = DeckParameter::Fx {
+    unit: 0,
+    target: FxTarget::Route,
+};
+
+fn doubled() -> Vec<Box<dyn DeckEffect>> {
+    vec![Scaled::boxed(2.0, &heard())]
+}
+
+const fn param(unit: usize, index: usize) -> DeckParameter {
+    DeckParameter::Fx {
+        unit,
+        target: FxTarget::Param(index),
+    }
+}
+
+fn deck(fx: Vec<Box<dyn DeckEffect>>) -> (TestMixer, TestEnds) {
+    mixer_with_shape(DeckMixerConfig::default(), fx, 64, shape())
+}
+
+fn live_epoch(ends: &mut TestEnds) -> SessionEpoch {
+    ends.deck.snapshot.read().epoch.expect("live axis")
+}
+
+/// A program of `parameter` through `knots`, each a frame, a value and the
+/// shape leaving it, on the live axis and taking over from no owner.
+fn unowned(
+    ends: &mut TestEnds,
+    parameter: DeckParameter,
+    knots: &[(usize, f64, CurveShape)],
+) -> DeckPart {
+    let knots = knots
+        .iter()
+        .map(|&(frame, value, shape)| {
+            ParameterKnot::new(frame_at(frame), value, shape).expect("a knot")
         })
-        .collect()
+        .collect();
+    DeckPart::Program {
+        epoch: live_epoch(ends),
+        authority: None,
+        program: DeckProgram::new(parameter, knots).expect("a program"),
+    }
 }
 
 #[kithara::test]
@@ -151,12 +186,7 @@ fn two_decks_built_with_the_same_effect_kind_keep_separate_instances() {
         if impulse {
             samples[IMPULSE * 2..IMPULSE * 2 + 2].fill(1.0);
         }
-        let (mut mixer, mut ends) = mixer_with_shape(
-            DeckMixerConfig::default(),
-            vec![Probe::boxed(0, DELAY, &rates())],
-            64,
-            shape(),
-        );
+        let (mut mixer, mut ends) = deck(vec![Probe::boxed(0, DELAY, &rates())]);
         send(
             &mut ends,
             When::Next,
@@ -177,7 +207,7 @@ fn two_decks_built_with_the_same_effect_kind_keep_separate_instances() {
             ],
         );
         render(&mut mixer, 0);
-        send(&mut ends, at(BLOCK), open(1));
+        send(&mut ends, at(BLOCK), vec![route_to(0, 0.5)]);
         (mixer, ends)
     };
     let (mut fed, _fed_ends) = deck(true);
@@ -211,12 +241,10 @@ fn two_decks_built_with_the_same_effect_kind_keep_separate_instances() {
 
 #[kithara::test]
 fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
-    let (mut mixer, mut ends) = mixer_with_shape(
-        DeckMixerConfig::default(),
-        vec![Probe::boxed(1, 0, &rates()), Probe::boxed(4, 0, &rates())],
-        64,
-        shape(),
-    );
+    let (mut mixer, mut ends) = deck(vec![
+        Probe::boxed(1, 0, &rates()),
+        Probe::boxed(4, 0, &rates()),
+    ]);
     {
         let initial = ends.deck.snapshot.read();
         assert_eq!(initial.fx.len(), 2);
@@ -224,10 +252,6 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
         assert_eq!(initial.fx[1].params.len(), 4);
     }
     start_dc(&mut mixer, &mut ends, &[A]);
-    let param = |unit, index| DeckParameter::Fx {
-        unit,
-        target: FxTarget::Param(index),
-    };
     let manual = send(
         &mut ends,
         at(BLOCK),
@@ -257,7 +281,7 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
         outcome_of(&replies, missing),
         Outcome::Rejected(Rejection::Refused(DeckRefusal::RefusedFxParam { unit: 0 }))
     ));
-    let epoch = ends.deck.snapshot.read().epoch.expect("live axis");
+    let epoch = live_epoch(&mut ends);
     let programs = [param(0, 0), param(1, 0), param(1, 3)]
         .into_iter()
         .map(|parameter| {
@@ -303,4 +327,365 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
             .and_then(|field| field.value()),
         None
     );
+}
+
+#[kithara::test]
+fn a_programmed_route_mixes_while_positive_and_closes_the_gate_from_its_crossing() {
+    const START: usize = 2 * BLOCK;
+    /// Frames from the program's first knot to its last: zero falls between
+    /// frames `START + N - 1` and `START + N`.
+    const SPAN: usize = 2 * N - 1;
+    let heard = heard();
+    let (mut mixer, mut ends) = deck(vec![Scaled::boxed(2.0, &heard)]);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    send(&mut ends, at(BLOCK), vec![route_to(0, 0.5)]);
+    render(&mut mixer, BLOCK);
+    let knot = |at: usize, value: f64, shape| {
+        ParameterKnot::new(frame_at(at), value, shape).expect("a route knot")
+    };
+    assert_eq!(
+        DeckProgram::new(ROUTE, vec![knot(START, -1.5, CurveShape::HOLD)]).err(),
+        Some(ParameterCurveError::Range),
+        "a route program stays inside -1..=1"
+    );
+    let snapshot = ends.deck.snapshot.read().clone();
+    let program = DeckProgram::new(
+        ROUTE,
+        vec![
+            knot(START, 0.5, CurveShape::LINEAR),
+            knot(START + SPAN, -0.5, CurveShape::HOLD),
+        ],
+    )
+    .expect("a route program across zero");
+    let programmed = send(
+        &mut ends,
+        at(START),
+        vec![DeckPart::Program {
+            epoch: snapshot.epoch.expect("live axis"),
+            authority: snapshot
+                .parameter(ROUTE)
+                .and_then(|field| field.authority()),
+            program,
+        }],
+    );
+    let output = render(&mut mixer, START);
+    let heard = heard.lock().clone();
+    let input = heard[START - BLOCK - 1];
+    for (offset, sample) in output.iter().enumerate().take(N) {
+        let value = 0.5 - offset.to_f32().expect("offset") / SPAN.to_f32().expect("span");
+        let expected = input * (1.0 + value);
+        assert!(
+            (sample - expected).abs() <= 1e-5,
+            "frame {offset}: {sample} against {expected} while the route is positive"
+        );
+    }
+    assert!(
+        output[N..]
+            .iter()
+            .all(|sample| (sample - input).abs() <= 1e-6),
+        "from the crossing the slot passes its input"
+    );
+    for k in 1..=N {
+        let gate = 1.0 - k.to_f32().expect("k") / N.to_f32().expect("N");
+        let actual = heard[START - BLOCK + N + k - 1];
+        assert!(
+            (actual - input * gate).abs() <= 1e-5,
+            "gate frame {k}: the effect hears {actual} against {}",
+            input * gate
+        );
+    }
+    assert_eq!(
+        heard.len(),
+        START + 2 * N - BLOCK,
+        "the closed slot stops calling its effect once the gate closes"
+    );
+    render(&mut mixer, START + BLOCK);
+    let field = ends
+        .deck
+        .snapshot
+        .read()
+        .parameter(ROUTE)
+        .expect("a route record");
+    assert_eq!(
+        field.value(),
+        Some(-0.5),
+        "the snapshot reports the signed value"
+    );
+    assert_eq!(field.program(), Some(programmed));
+}
+
+#[kithara::test]
+fn the_snapshot_reports_a_manual_route_as_set() {
+    let (mut mixer, mut ends) = deck(doubled());
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let value = |ends: &mut TestEnds| {
+        let field = ends
+            .deck
+            .snapshot
+            .read()
+            .parameter(ROUTE)
+            .expect("a route record");
+        assert_eq!(field.program(), None, "a manual owner");
+        field.value()
+    };
+    send(&mut ends, at(BLOCK), vec![route_to(0, -0.65)]);
+    render(&mut mixer, BLOCK);
+    assert_eq!(value(&mut ends), Some(f64::from(-0.65_f32)));
+    send(&mut ends, at(3 * BLOCK - 100), vec![route_to(0, 0.8)]);
+    render(&mut mixer, 2 * BLOCK);
+    assert_eq!(value(&mut ends), Some(f64::from(0.8_f32)), "mid-transition");
+}
+
+#[kithara::test]
+fn a_route_sent_with_the_first_track_fades_in_from_frame_zero() {
+    let take = |parts: Vec<DeckPart>| {
+        let (mut mixer, mut ends) = deck(doubled());
+        send(&mut ends, When::Next, parts);
+        render_frames(&mut mixer, 0, N + 1)
+    };
+    let dry = take(dc_start(&[A]));
+    let mut opened = dc_start(&[A]);
+    opened.push(route_to(0, 1.0));
+    let wet = take(opened);
+    for (k, (dry, wet)) in (1..).zip(dry.iter().zip(&wet)) {
+        let step = k.min(N).to_f32().expect("k") / N.to_f32().expect("N");
+        let expected = dry * (1.0 - step + 2.0 * step * step);
+        assert!(
+            (wet - expected).abs() <= 1e-6,
+            "frame {k}: {wet} against {expected}"
+        );
+    }
+}
+
+#[kithara::test]
+fn a_route_programmed_open_on_a_silent_deck_fades_its_gate_in_from_the_crossing_frame() {
+    const FRAMES: usize = 16;
+    let take = |source: usize| {
+        let (mut mixer, mut ends) = deck(doubled());
+        render_frames(&mut mixer, 0, 1);
+        let program = unowned(&mut ends, ROUTE, &[(1, 1.0, CurveShape::HOLD)]);
+        send(&mut ends, at(1), vec![program]);
+        send(&mut ends, at(source), dc_start(&[A]));
+        render_frames(&mut mixer, 1, FRAMES)
+    };
+    let sounding = take(1);
+    for (k, sample) in (1..).zip(&sounding) {
+        let gate = k.to_f32().expect("k") / N.to_f32().expect("N");
+        assert!(
+            (sample - 2.0 * gate).abs() <= 1e-6,
+            "frame {k}: {sample} against {}",
+            2.0 * gate
+        );
+    }
+    let late = take(2);
+    assert_eq!(late[0], 0.0, "nothing sounds before the track");
+    assert_eq!(
+        bits(&late[1..]),
+        bits(&sounding[1..]),
+        "the gate ran on the silent frame"
+    );
+}
+
+#[kithara::test]
+fn a_closed_slot_on_an_idle_deck_takes_the_latest_value_before_processing() {
+    /// It keeps every value set on its one parameter and has no tail.
+    struct Logged([FxParamDescriptor; 1], Arc<Mutex<Vec<f64>>>);
+    impl DeckEffect for Logged {
+        fn process(&mut self, _: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+            let held = self
+                .1
+                .lock()
+                .last()
+                .copied()
+                .expect("a value before processing");
+            for channel in wet {
+                channel.fill(held.to_f32().expect("a bounded gain"));
+            }
+        }
+
+        fn parameters(&self) -> &[FxParamDescriptor] {
+            &self.0
+        }
+
+        fn set(&mut self, change: FxParamChange) {
+            self.1.lock().push(change.value);
+        }
+
+        fn tail_exhausted(&self) -> bool {
+            true
+        }
+
+        fn update_sample_rate(&mut self, _: NonZeroU32) {}
+    }
+    let set = Arc::new(Mutex::new(Vec::new()));
+    let descriptor =
+        FxParamDescriptor::checked(0.0..=1.0, FxParamUnit::Ratio, Some(FxParamMapping::Linear))
+            .expect("a finite test domain");
+    let (mut mixer, mut ends) = deck(vec![Box::new(Logged([descriptor], Arc::clone(&set)))]);
+    render_frames(&mut mixer, 0, 1);
+    let program = unowned(
+        &mut ends,
+        param(0, 0),
+        &[(1, 0.0, CurveShape::LINEAR), (5, 1.0, CurveShape::HOLD)],
+    );
+    send(&mut ends, at(1), vec![program]);
+    assert_eq!(render_frames(&mut mixer, 1, 5), vec![0.0; 5]);
+    assert_eq!(
+        *set.lock(),
+        [1.0],
+        "only the latest value of the idle block"
+    );
+
+    send(&mut ends, at(6), vec![route_to(0, 1.0)]);
+    let first = render_frames(&mut mixer, 6, 1);
+    assert_eq!(first, vec![1.0 / N.to_f32().expect("transition length")]);
+    assert_eq!(
+        *set.lock(),
+        [1.0],
+        "the opened effect already holds the value"
+    );
+}
+
+#[kithara::test]
+fn an_earlier_tail_feeds_the_next_slot_after_the_track_stops() {
+    let take = |block| {
+        let (mut mixer, mut ends) = deck(vec![feedback_delay(100, 0.0), feedback_delay(200, 0.0)]);
+        send(&mut ends, at(0), vec![route_to(0, 1.0), route_to(1, 1.0)]);
+        render_frames(&mut mixer, 0, N);
+        send(&mut ends, at(N), pcm_start(&[A], &[1.0; 2], true));
+        (0..BLOCK)
+            .step_by(block)
+            .flat_map(|frame| render_frames(&mut mixer, N + frame, block.min(BLOCK - frame)))
+            .collect::<Vec<_>>()
+    };
+    let mut expected = vec![0; BLOCK];
+    expected[300] = 1.0_f32.to_bits();
+    for block in [1, 13, BLOCK] {
+        assert_eq!(bits(&take(block)), expected);
+    }
+}
+
+#[kithara::test]
+fn closing_without_a_track_keeps_the_delay_on_audio_time() {
+    const DELAY: usize = 1000;
+    for block in [1, 13, BLOCK] {
+        let (mut mixer, mut ends) = deck(vec![feedback_delay(DELAY, 0.0)]);
+        send(&mut ends, at(0), vec![route_to(0, 1.0)]);
+        render_frames(&mut mixer, 0, N);
+        send(&mut ends, at(N), pcm_start(&[A], &[1.0; 2], true));
+        send(&mut ends, at(N + 1), vec![route_to(0, 0.0)]);
+        send(&mut ends, at(N + 350), vec![route_to(0, 1.0)]);
+        let mut expected = vec![0; 2 * BLOCK];
+        expected[DELAY] = 1.0_f32.to_bits();
+        let actual: Vec<_> = (0..2 * BLOCK)
+            .step_by(block)
+            .flat_map(|frame| render_frames(&mut mixer, N + frame, block.min(2 * BLOCK - frame)))
+            .map(f32::to_bits)
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[kithara::test]
+fn delay_time_and_route_programs_publish_their_own_values_and_keep_other_slots_closed() {
+    let take = |block| {
+        let (mut mixer, mut ends) = deck(vec![feedback_delay(300, 0.0), feedback_delay(400, 0.0)]);
+        start_dc(&mut mixer, &mut ends, &[A]);
+        let programs =
+            [(ROUTE, 0.5, -0.5), (param(0, 0), 300.0, 100.0)].map(|(parameter, a, b)| {
+                let program = unowned(
+                    &mut ends,
+                    parameter,
+                    &[
+                        (BLOCK, a, CurveShape::LINEAR),
+                        (2 * BLOCK, b, CurveShape::HOLD),
+                    ],
+                );
+                let seq = send(&mut ends, at(BLOCK), vec![program]);
+                (parameter, a, b, seq)
+            });
+        (0..2 * BLOCK)
+            .step_by(block)
+            .flat_map(|offset| {
+                let pcm = render_frames(&mut mixer, BLOCK + offset, block);
+                let snapshot = ends.deck.snapshot.read();
+                assert_eq!(snapshot.at, frame_at(BLOCK + offset + block));
+                for (parameter, a, b, seq) in programs {
+                    let fraction = (offset + block - 1).min(BLOCK).to_f64().expect("frame") / 512.0;
+                    let entry = snapshot.parameter(parameter).expect("published parameter");
+                    assert_eq!(entry.value(), Some(a + (b - a) * fraction));
+                    assert_eq!(entry.program(), Some(seq));
+                }
+                assert_eq!(snapshot.fx[1].route.value(), Some(0.0));
+                assert_eq!(snapshot.fx[1].params[0].value(), None);
+                pcm.into_iter().map(f32::to_bits)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(take(8), take(128));
+}
+
+#[kithara::test]
+fn trim_after_an_idle_fx_transition_is_frame_exact() {
+    use crate::bridge::{DeckMixSettingsChange, Trim};
+
+    let take = |block| {
+        let (mut mixer, mut ends) = deck(doubled());
+        render_frames(&mut mixer, 0, 1);
+        let trim = DeckPart::Mix(DeckMixSettingsChange::Trim(
+            Trim::checked(0.25).expect("trim"),
+        ));
+        send(&mut ends, at(1), vec![route_to(0, 1.0), trim]);
+        for frame in (1..=BLOCK).step_by(block) {
+            render_frames(&mut mixer, frame, block);
+        }
+        send(&mut ends, at(BLOCK + 1), dc_start(&[A]));
+        render_frames(&mut mixer, BLOCK + 1, 10)
+    };
+    assert_eq!((take(1), take(BLOCK)), (vec![0.5; 10], vec![0.5; 10]));
+}
+
+#[kithara::test]
+fn the_eq_alone_does_not_hold_the_deck_after_eof() {
+    let config = DeckMixerConfig::builder().eq_bands(3).build();
+    let (mut mixer, mut ends) =
+        mixer_with_shape(config, vec![feedback_delay(100, 0.0)], 64, shape());
+    send(
+        &mut ends,
+        at(0),
+        vec![DeckPart::Eq(DeckEqChange::Gain {
+            band: 0,
+            gain: GainDb::MIN,
+        })],
+    );
+    render_frames(&mut mixer, 0, BLOCK);
+    send(&mut ends, at(BLOCK), pcm_start(&[A], &[1.0; 2], true));
+    let impulse = render_frames(&mut mixer, BLOCK, 1);
+    assert!(
+        impulse[0] > 0.0 && impulse[0] < 1.0,
+        "the impulse excites the EQ"
+    );
+    assert_eq!(
+        render_frames(&mut mixer, BLOCK + 1, BLOCK),
+        vec![0.0; BLOCK]
+    );
+    assert!(!mixer.mixer.deck.render.has_tail());
+}
+
+#[kithara::test]
+fn same_frame_open_and_close_leaves_the_envelopes_settled() {
+    let calls = heard();
+    let config = DeckMixerConfig::builder().eq_bands(0).build();
+    let (mut mixer, mut ends) =
+        mixer_with_shape(config, vec![Scaled::boxed(2.0, &calls)], 64, shape());
+    start_dc(&mut mixer, &mut ends, &[A]);
+    send(
+        &mut ends,
+        at(BLOCK),
+        vec![route_to(0, 1.0), route_to(0, 0.0)],
+    );
+    render_frames(&mut mixer, BLOCK, 1);
+    let moving = mixer.mixer.deck.render.route_transition(None, 1);
+    render_frames(&mut mixer, BLOCK + 1, 300);
+    assert_eq!((moving, calls.lock().len()), (false, 0));
 }

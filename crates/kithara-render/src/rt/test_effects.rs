@@ -1,0 +1,78 @@
+//! Effects the render tests run through the FX units.
+
+use std::num::{NonZeroU32, NonZeroUsize};
+
+use kithara_effects::{
+    DeckEffect, FxParamChange, FxParamDescriptor,
+    delay::{DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass},
+};
+use kithara_platform::sync::{Arc, Mutex};
+use num_traits::ToPrimitive;
+
+use crate::test_pools::pools;
+
+/// The left input an effect has heard, in order.
+pub(super) type Heard = Arc<Mutex<Vec<f32>>>;
+
+/// Frames a route transition takes at 44.1 kHz: 5 ms, rounded up.
+pub(super) const TRANSITION: usize = 221;
+
+pub(super) fn heard() -> Heard {
+    Arc::new(Mutex::new(Vec::new()))
+}
+
+/// A memoryless effect whose wet signal is its input times `gain`; it keeps
+/// the left input it hears.
+pub(super) struct Scaled {
+    gain: f32,
+    heard: Heard,
+}
+
+impl Scaled {
+    pub(super) fn boxed(gain: f32, heard: &Heard) -> Box<dyn DeckEffect> {
+        Box::new(Self {
+            gain,
+            heard: Arc::clone(heard),
+        })
+    }
+}
+
+impl DeckEffect for Scaled {
+    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+        self.heard.lock().extend_from_slice(input[0]);
+        for (input, wet) in input.into_iter().zip(wet) {
+            for (sample, out) in input.iter().zip(wet) {
+                *out = self.gain * *sample;
+            }
+        }
+    }
+
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
+    fn set(&mut self, _: FxParamChange) {}
+
+    fn tail_exhausted(&self) -> bool {
+        true
+    }
+
+    fn update_sample_rate(&mut self, _: NonZeroU32) {}
+}
+
+/// A delay of `time` frames at 44.1 kHz feeding `feedback` of each echo back.
+pub(super) fn feedback_delay(time: usize, feedback: f32) -> Box<dyn DeckEffect> {
+    Box::new(
+        FeedbackDelay::new(
+            FeedbackDelayConfig::builder()
+                .sample_rate(NonZeroU32::new(44_100).expect("rate"))
+                .capacity(NonZeroUsize::new(2048).expect("capacity"))
+                .time(DelayTime::checked(time.to_f64().expect("frames")).expect("a delay time"))
+                .feedback(Feedback::checked(feedback).expect("a feedback"))
+                .high_pass(FeedbackHighPass::MIN)
+                .build(),
+            &pools(),
+        )
+        .expect("the delay fits the test pools"),
+    )
+}

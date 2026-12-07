@@ -82,7 +82,7 @@ fn reverb_process_reset_and_tail_retirement_never_allocate() {
 }
 
 #[kithara::test(native)]
-fn chorus_process_set_retune_reset_and_tail_retirement_never_allocate() {
+fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
     let mut chorus = Chorus::new(
         NonZeroU32::new(44_100).unwrap(),
         NonZeroU32::new(96_000).unwrap(),
@@ -121,7 +121,6 @@ fn chorus_process_set_retune_reset_and_tail_retirement_never_allocate() {
             .process([&silence, &silence], [&mut left, &mut right])
             .unwrap();
         assert!(chorus.tail_exhausted());
-        chorus.reset();
         for frames in [0, 1, 17, 513, 4096] {
             chorus
                 .process(

@@ -30,8 +30,8 @@ impl LayoutRevision {
 /// What an FX program moves in its unit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FxTarget {
-    /// The unit's dry/wet.
-    Mix,
+    /// The unit's route, in its `-1.0..=1.0` control domain.
+    Route,
     /// A continuous parameter the held effect declares, by its index.
     Param(usize),
 }
@@ -101,7 +101,11 @@ impl DeckProgram {
         let curve = ParameterCurve::new(knots)?;
         let range = curve.value_range();
         let domain = match parameter {
-            DeckParameter::Filter => -1.0..=1.0,
+            DeckParameter::Filter
+            | DeckParameter::Fx {
+                target: FxTarget::Route,
+                ..
+            } => -1.0..=1.0,
             DeckParameter::EqBand { .. } => {
                 f64::from(f32::from(GainDb::MIN))..=f64::from(f32::from(GainDb::MAX))
             }
