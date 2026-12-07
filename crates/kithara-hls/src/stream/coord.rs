@@ -71,6 +71,7 @@ where
     pub(super) abr_state: Arc<AbrState>,
     /// One authoritative active session and at most one exact incoming session.
     pub(super) sessions: SessionSlots<S>,
+    pub(super) inactive: super::inactive::InactiveSlot<S>,
     /// Backing playhead state — the coord owns the `Arc` directly and
     /// vends narrow trait-object handles from it.
     playhead: Arc<PlayheadState>,
@@ -130,6 +131,7 @@ where
             look_ahead_segments: env.look_ahead_segments,
             emit: env.emit,
             sessions: SessionSlots::new(active_session),
+            inactive: super::inactive::InactiveSlot::default(),
             signal: env.signal,
             lane: env.lane,
             dispatch_generation: AtomicU64::default(),
@@ -178,6 +180,14 @@ where
             let lost = variant.on_evict(key).is_some();
             active_lost |= lost && variant_idx == active_idx;
             incoming_lost |= lost && incoming_idx == Some(variant_idx);
+        }
+        if let Some(session) = self.inactive.current() {
+            let variant = session.variant();
+            if variant.on_evict(key).is_some()
+                && let Some(segment) = variant.demand_segment_at_offset(session.position())
+            {
+                variant.rebuild(ctx, segment);
+            }
         }
         if active_lost {
             self.active().rebuild(ctx, seg_at_reader);
@@ -331,11 +341,23 @@ where
         }
     }
 
+    pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
+        let inactive = self.inactive.current();
+        let head = inactive
+            .filter(|session| session.variant_index() == variant)
+            .and_then(|session| {
+                session
+                    .variant()
+                    .published_reader_segment(session.position())
+            });
+        self.sessions
+            .reader_floor(variant, reader)
+            .into_iter()
+            .chain(head)
+            .min()
+    }
+
     delegate! {
-        to self.sessions {
-            #[call(reader_floor)]
-            pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32>;
-        }
         to self.active_session() {
             #[call(variant)]
             pub(crate) fn active(&self) -> Arc<HlsVariant<S>>;
@@ -435,6 +457,24 @@ impl<S> VariantControl for HlsCoord<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    fn delay_candidates(&self) -> Option<Vec<MediaInfo>> {
+        Some(
+            self.variants
+                .iter()
+                .map(|variant| variant.media_info())
+                .collect(),
+        )
+    }
+
+    fn open_inactive_reader(
+        &self,
+        variant: usize,
+        cancel: CancelToken,
+        head_end: Option<Duration>,
+    ) -> StreamResult<Option<OpenedReader>> {
+        self.open_delay_reader(variant, cancel, head_end)
+    }
+
     fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader {
         HlsSessionReader::open(
             self.active_session(),
@@ -552,8 +592,7 @@ pub(super) mod tests {
     type TestHlsVariant = HlsVariant<crate::test_pools::TestPools>;
     type TestPlanCtx = PlanCtx<crate::test_pools::TestPools>;
 
-    pub(in crate::stream) fn switch_coord()
-    -> (Arc<TestHlsCoord>, EventBus, TestPlanCtx, Arc<AbrState>) {
+    pub(crate) fn switch_coord() -> (Arc<TestHlsCoord>, EventBus, TestPlanCtx, Arc<AbrState>) {
         switch_coord_with_reason(AbrReason::ManualOverride)
     }
 

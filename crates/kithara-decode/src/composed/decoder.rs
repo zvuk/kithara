@@ -1,11 +1,9 @@
-use std::{num::NonZeroU32, sync::atomic::Ordering};
+use std::sync::atomic::Ordering;
 
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, rescale_frame_round};
-use kithara_stream::{
-    AudioCodec, NotReadyCause, PendingReason, ReaderChunkSignal, ReaderSeekSignal,
-};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_stream::{NotReadyCause, PendingReason, ReaderChunkSignal, ReaderSeekSignal};
 use kithara_test_utils::kithara;
 
 use super::{ComposedDecoder, DecoderRuntime, HeadStrip, PcmOriginState, Prefill, state::SeekTrim};
@@ -13,6 +11,7 @@ use crate::{
     InputState, PcmOrigin, PrepareWait,
     codec::FrameCodec,
     consts,
+    delay::EncoderDelay,
     demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
     error::{DecodeError, DecodeResult},
     traits::{Decoder, DecoderChunkOutcome, DecoderSeekOutcome},
@@ -47,6 +46,7 @@ where
             demuxer,
             codec,
             spec,
+            encoder_delay: None,
             origin: PcmOriginState::Observing(None),
             pools: runtime.pools,
             output: None,
@@ -61,12 +61,6 @@ where
             head_strip: HeadStrip::default(),
             zero_frame_count: 0,
         }
-    }
-
-    fn source_media_origin(&self) -> Option<Duration> {
-        self.demuxer
-            .media_origin()?
-            .checked_sub(self.codec.media_time_rebase()?)
     }
 
     /// Build the output `AudioChunk` from a just-filled pool buffer plus
@@ -544,29 +538,69 @@ where
         }
     }
 
-    fn default_priming_frames(&self, codec: AudioCodec) -> u64 {
-        let source_frames = AudioCodec::encoder_priming_frames(codec)
-            .saturating_add(self.codec.decoder_algo_delay(codec));
-        NonZeroU32::new(self.demuxer.track_info().sample_rate)
-            .and_then(|source_rate| {
-                rescale_frame_round(source_frames, source_rate, self.spec.sample_rate)
-            })
-            .unwrap_or(u64::MAX)
+    fn duration(&self) -> Option<crate::DecoderDuration> {
+        match self.demuxer.duration()? {
+            crate::DecoderDuration::MediaEnd(end) => {
+                let (previous, resolved) = self.edit_projection()?;
+                Some(crate::DecoderDuration::MediaEnd(
+                    end.checked_add(previous)?.checked_sub(resolved)?,
+                ))
+            }
+            raw @ crate::DecoderDuration::RawLength(_) => Some(raw),
+        }
     }
 
     delegate::delegate! {
         to self {
             #[call(source_media_origin)]
             fn media_origin(&self) -> Option<Duration>;
-        }
-        to self.codec {
-            fn track_info(&self) -> crate::DecoderTrackInfo;
+            #[call(resolved_delay)]
+            fn encoder_delay(&self) -> Option<EncoderDelay>;
+            #[call(codec_delay_profile)]
+            fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
         }
         to self.demuxer {
-            fn duration(&self) -> Option<crate::DecoderDuration>;
             fn input_state(&self) -> InputState;
             fn release_input(&mut self) -> InputState;
         }
+    }
+
+    fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {
+        matches!(
+            self.prefill,
+            Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(_)))
+        )
+        .then(|| self.resolved_delay())
+        .flatten()
+    }
+
+    fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
+        self.encoder_delay = Some(delay);
+        let origin = self.source_media_origin();
+        if let Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(chunk))) = &mut self.prefill {
+            chunk.meta.media_origin = origin;
+        }
+        Ok(())
+    }
+
+    fn track_info(&self) -> crate::DecoderTrackInfo {
+        let mut info = self.codec.track_info();
+        if let Some((edit, media)) = self.resolved_edit() {
+            let leading = edit
+                .gapless(media, self.spec.sample_rate.get(), None)
+                .map_or(0, |gapless| gapless.leading_frames);
+            let trailing = if self
+                .resolved_delay()
+                .is_some_and(|delay| matches!(delay.level, crate::delay::DelayLevel::Declared))
+            {
+                info.gapless.map_or(0, |gapless| gapless.trailing_frames)
+            } else {
+                0
+            };
+            info.gapless = (leading != 0 || trailing != 0)
+                .then_some(crate::GaplessInfo::new(leading, trailing));
+        }
+        info
     }
 }
 

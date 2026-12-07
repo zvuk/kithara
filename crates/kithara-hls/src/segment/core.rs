@@ -38,6 +38,33 @@ pub(crate) enum Segment {
 }
 
 impl Segment {
+    /// Independent acquisition state over the same immutable asset identity.
+    pub(crate) fn reader_projection(&self) -> Self {
+        let size = if self.size().is_exact() {
+            SegmentSize::seed(self.read_len())
+        } else {
+            SegmentSize::placeholder(self.len())
+        };
+        match self {
+            Self::Init(segment) => Self::Init(InitSegment {
+                state: SegmentSlotState::missing(),
+                resource_id: segment.resource_id.clone(),
+                content: segment.content.clone(),
+                size,
+                url: segment.url.clone(),
+            }),
+            Self::Media(segment) => Self::Media(MediaSegment {
+                state: SegmentSlotState::missing(),
+                resource_id: segment.resource_id.clone(),
+                content: segment.content.clone(),
+                size,
+                url: segment.url.clone(),
+                decode_time: segment.decode_time,
+                duration: segment.duration,
+            }),
+        }
+    }
+
     /// The media arm, or `None` for the init slot — the seam for the
     /// media-only `decode_time` / `duration` accessors. `segments()` only ever
     /// holds `Media` arms, so callers iterating it always get `Some`.

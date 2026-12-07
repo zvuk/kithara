@@ -143,7 +143,7 @@ impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
         let reader = shared.open_initial_reader();
         reader.control().set_worker_wake(Arc::clone(&wake));
         let gate = reader.construction_gate();
-        let factory = create_decoder_factory(&deps, user_info, hint);
+        let factory = create_decoder_factory(&deps, user_info, hint, shared.variant_control());
         let initial = create_initial_decoder(reader, info.clone(), factory.clone(), rate).await?;
         let spec = initial.spec();
         let track_info = initial.track_info();
@@ -155,19 +155,22 @@ impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
             crate::pipeline::gapless::visible_origin(origin.position(), profile, mode)
         });
         // A decoder that declares no duration leaves the stream's measured extent in place.
-        if let Some(declared) = initial.duration() {
-            playhead.set_duration(visible_duration(
+        if let Some(duration) = initial.duration().and_then(|declared| {
+            visible_duration(
                 Some(declared),
                 profile,
                 mode,
                 visible_origin,
                 initial.media_origin(),
-            ));
+            )
+        }) {
+            playhead.set_duration(Some(duration));
         }
         let duration = playhead.duration();
         deps.publish_initial_events(&bus, info.as_ref(), spec, &track_info, duration, rate);
         let generation =
-            DecoderGeneration::new(initial, info, 0, gate, None, deps.decoder.gapless_mode());
+            DecoderGeneration::new(initial, info, 0, gate, None, deps.decoder.gapless_mode())
+                .with_encoder_delays(Some(Arc::clone(factory.encoder_delays())));
         let decode = ActiveDecode::new(generation, deps.decoder.gapless_mode(), observer, &pools)
             .map_err(|error| DecodeError::Io {
             source: IoError::other(error),
@@ -209,6 +212,7 @@ fn create_decoder_factory<B, S>(
     deps: &DecoderDeps<B, S>,
     user_info: Option<MediaInfo>,
     hint: Option<String>,
+    variants: Option<Arc<dyn kithara_stream::VariantControl>>,
 ) -> StreamDecoderFactory
 where
     B: Default + ResamplerBackend,
@@ -238,6 +242,7 @@ where
         },
         configured,
     )
+    .with_variants(variants)
 }
 async fn create_initial_decoder(
     reader: OpenedReader,
@@ -398,7 +403,7 @@ mod tests {
                 .build(),
             pools: pools(),
         };
-        let factory = create_decoder_factory(&deps, None, Some("wav".to_owned()));
+        let factory = create_decoder_factory(&deps, None, Some("wav".to_owned()), None);
         let mut decoder = create_initial_decoder(reader, Some(info), factory, None)
             .await
             .expect("resident WAV decoder");

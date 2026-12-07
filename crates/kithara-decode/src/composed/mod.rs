@@ -28,6 +28,7 @@ use crate::{consts, traits::DecoderSeekOutcome};
 use crate::{error::DecodeError, traits::Decoder};
 
 mod decoder;
+mod presentation;
 mod state;
 mod trim;
 

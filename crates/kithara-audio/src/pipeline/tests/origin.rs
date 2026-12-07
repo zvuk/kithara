@@ -64,7 +64,12 @@ impl Decoder for OriginDecoder {
     }
 
     fn gapless_profile(&self, _codec: Option<AudioCodec>) -> GaplessProfile {
-        GaplessProfile::new(self.spec, self.gapless, None, self.priming)
+        GaplessProfile::new(
+            self.spec,
+            self.gapless
+                .or_else(|| Some(GaplessInfo::new(self.priming, 0))),
+            None,
+        )
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -123,7 +128,7 @@ fn chunk(pools: &Pools, spec: AudioSpec, start: u64) -> AudioChunk {
 }
 
 #[kithara::test]
-#[case::media_only(GaplessMode::MediaOnly, None, 0, 19)]
+#[case::media_only(GaplessMode::MediaOnly, None, 19, 19)]
 #[case::codec_priming(GaplessMode::CodecPriming, None, 19, 19)]
 #[case::disabled(GaplessMode::Disabled, None, 0, 0)]
 #[case::media_metadata(GaplessMode::MediaOnly, Some(GaplessInfo::new(7, 0)), 7, 7)]
@@ -168,7 +173,7 @@ fn live_decoder_gap_extends_comparison_without_recounting_the_original_pcm_head(
         GaplessMode::MediaOnly,
     );
 
-    assert_eq!(generation.visible_origin(), Some(Duration::from_millis(59)));
+    assert_eq!(generation.visible_origin(), Some(Duration::from_millis(78)));
     assert_eq!(
         generation.comparison_origin(GaplessMode::MediaOnly),
         Some(78)
@@ -178,7 +183,7 @@ fn live_decoder_gap_extends_comparison_without_recounting_the_original_pcm_head(
         generation.comparison_origin(GaplessMode::MediaOnly),
         Some(92)
     );
-    assert_eq!(generation.visible_origin(), Some(Duration::from_millis(59)));
+    assert_eq!(generation.visible_origin(), Some(Duration::from_millis(78)));
 }
 
 #[kithara::test]
@@ -195,8 +200,8 @@ fn first_original_pcm_keeps_its_comparison_basis_past_a_sought_suffix() {
     generation.stage(*input).expect("valid gapless PCM");
     let original = generation.pop_staged().expect("original PCM");
 
-    assert_eq!(original.meta.timestamp, Duration::from_millis(42));
-    assert_eq!(generation.visible_origin(), Some(Duration::from_millis(42)));
+    assert_eq!(original.meta.timestamp, Duration::from_millis(61));
+    assert_eq!(generation.visible_origin(), Some(Duration::from_millis(61)));
     assert_eq!(
         generation.comparison_origin(GaplessMode::MediaOnly),
         Some(61)
@@ -211,7 +216,7 @@ fn first_original_pcm_keeps_its_comparison_basis_past_a_sought_suffix() {
     let suffix = generation.pop_staged().expect("sought PCM");
     assert_eq!(suffix.meta.frame_offset, 500);
     assert_eq!(suffix.meta.frames, 64);
-    assert_eq!(generation.visible_origin(), Some(Duration::from_millis(42)));
+    assert_eq!(generation.visible_origin(), Some(Duration::from_millis(61)));
     assert_eq!(
         generation.comparison_origin(GaplessMode::MediaOnly),
         Some(61)
@@ -261,7 +266,10 @@ async fn observed_incoming_origin_keeps_the_shared_gap_after_promotion() {
         resume_head: crate::SourceEnd::new(64, rate),
     }));
     assert_eq!(decode.active().timeline_gap(), 17);
-    assert_eq!(decode.active().visible_origin(), Some(Duration::ZERO));
+    assert_eq!(
+        decode.active().visible_origin(),
+        Some(Duration::from_millis(19))
+    );
     assert_eq!(
         decode.active().comparison_origin(GaplessMode::MediaOnly),
         Some(36)

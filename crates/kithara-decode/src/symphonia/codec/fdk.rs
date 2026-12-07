@@ -5,7 +5,7 @@ use symphonia::core::{
         GenericAudioBufferRef, layouts,
     },
     codecs::{
-        CodecInfo,
+        CodecInfo, CodecProfile,
         audio::{
             AudioCodecParameters, AudioDecoder, AudioDecoderOptions, FinalizeResult,
             well_known::{
@@ -31,6 +31,16 @@ mod consts {
     /// Pre-allocated per-frame PCM buffer. AAC frames are at most
     /// 2048 samples × 2 channels for HE-AAC v2.
     pub(super) const MAX_SAMPLES: usize = 8192;
+}
+
+fn decoded_profile(info: &StreamInfo) -> CodecProfile {
+    if info.aacNumChannels < info.numChannels {
+        CODEC_PROFILE_AAC_HE_V2
+    } else if info.sampleRate > info.aacSampleRate || info.extAot == 5 {
+        CODEC_PROFILE_AAC_HE
+    } else {
+        CODEC_PROFILE_AAC_LC
+    }
 }
 
 fn native_error(error: &FdkError) -> Error {
@@ -253,6 +263,7 @@ impl AacDecoder {
         }
         self.config = config;
         self.codec_params.sample_rate = Some(output_rate);
+        self.codec_params.profile = Some(decoded_profile(info));
         self.codec_params.max_frames_per_packet = Some(u64::from(frame_size));
         self.delay_remaining = info.outputDelay;
         self.tail_remaining = info.outputDelay;

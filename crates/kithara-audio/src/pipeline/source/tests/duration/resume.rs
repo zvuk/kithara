@@ -170,7 +170,7 @@ async fn same_coordinate_promotion_retains_the_final_admitted_frontier() {
 #[kithara::test(tokio)]
 async fn empty_promoted_tail_keeps_its_own_resume_endpoint_without_refining_duration() {
     let mut outgoing = extent(Some(Duration::from_secs(60)), 700, true);
-    outgoing.media_origin = Some(Duration::ZERO);
+    outgoing.media_origin = Some(Duration::from_millis(17));
     outgoing.frames = 64;
     let mut incoming = outgoing;
     incoming.origin = 0;

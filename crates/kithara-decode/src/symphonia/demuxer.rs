@@ -500,8 +500,8 @@ mod raw_clock_tests {
         assert_eq!(second.0 - first.0 - first.1, Duration::from_millis(280));
         assert_eq!(
             demuxer.duration(),
-            Some(crate::DecoderDuration::RawLength(Duration::from_nanos(
-                333_061_224
+            Some(crate::DecoderDuration::MediaEnd(Duration::from_millis(
+                1_020
             )))
         );
     }
@@ -526,8 +526,8 @@ mod ogg_raw_clock_tests {
 
     use super::SymphoniaDemuxer;
     use crate::{
-        CodecPriming, DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory,
-        PcmOrigin,
+        CodecPriming, DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderDuration,
+        DecoderFactory, PcmOrigin,
         demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer},
         test_pools::{TestPools, pools},
     };
@@ -560,14 +560,14 @@ mod ogg_raw_clock_tests {
             .expect("Ogg decoder opens");
         assert_eq!(
             decoder.duration(),
-            Some(crate::DecoderDuration::RawLength(duration(266_240, 44_100))),
+            Some(DecoderDuration::MediaEnd(duration(264_640, 44_100))),
             "seekable Ogg must establish its terminal granule before playback"
         );
     }
 
     #[kithara::test]
-    #[case::vorbis(signal_profile_ogg_vorbis_44100_2ch().bytes(), 44_100, -1_024, 1_024, 576, 264_640, 266_240)]
-    #[case::opus(signal_profile_opus_libopus_48000_2ch().bytes(), 48_000, 0, 312, 648, 288_312, 288_960)]
+    #[case::vorbis(signal_profile_ogg_vorbis_44100_2ch().bytes(), 44_100, -1_024, 1_024, 576, 264_640, (266_240, DecoderDuration::MediaEnd(duration(264_640, 44_100))))]
+    #[case::opus(signal_profile_opus_libopus_48000_2ch().bytes(), 48_000, 0, 312, 648, 288_312, (288_960, DecoderDuration::RawLength(duration(288_960, 48_000))))]
     #[kithara::hang_watchdog]
     fn ogg_declared_origin_and_raw_extent_match_real_packet_geometry(
         #[case] bytes: &'static [u8],
@@ -576,8 +576,9 @@ mod ogg_raw_clock_tests {
         #[case] delay: u32,
         #[case] padding: u32,
         #[case] native_end: u64,
-        #[case] raw_extent: u64,
+        #[case] extent: (u64, DecoderDuration),
     ) {
+        let (raw_extent, expected_duration) = extent;
         let mut native = reader(bytes);
         let track = native
             .default_track(TrackType::Audio)
@@ -626,12 +627,7 @@ mod ogg_raw_clock_tests {
             DemuxOutcome::Eof
         ));
         assert_eq!(coded_frames, raw_extent);
-        assert_eq!(
-            demuxer.duration(),
-            Some(crate::DecoderDuration::RawLength(duration(
-                raw_extent, rate
-            )))
-        );
+        assert_eq!(demuxer.duration(), Some(expected_duration));
     }
 
     #[kithara::test]
@@ -699,6 +695,7 @@ mod ogg_raw_clock_tests {
         raw_extent: u64,
         first_frame: u64,
         emitted_frames: u64,
+        expected_duration: DecoderDuration,
     ) {
         let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, TestPools>::builder()
             .backend(DecoderBackend::Symphonia)
@@ -712,12 +709,7 @@ mod ogg_raw_clock_tests {
         let mut decoder =
             DecoderFactory::create_from_media_info(Cursor::new(bytes.to_vec()), &media, config)
                 .expect("real Ogg codec");
-        assert_eq!(
-            decoder.duration(),
-            Some(crate::DecoderDuration::RawLength(duration(
-                raw_extent, rate
-            )))
-        );
+        assert_eq!(decoder.duration(), Some(expected_duration));
         let mut frames = 0u64;
         loop {
             hang_tick!();
@@ -763,6 +755,7 @@ mod ogg_raw_clock_tests {
             266_240,
             1_024,
             265_216,
+            DecoderDuration::MediaEnd(duration(264_640, 44_100)),
         );
     }
 
@@ -776,6 +769,7 @@ mod ogg_raw_clock_tests {
             288_960,
             0,
             288_960,
+            DecoderDuration::RawLength(duration(288_960, 48_000)),
         );
     }
 }

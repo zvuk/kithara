@@ -2,6 +2,7 @@
 
 mod coord;
 mod hls;
+mod inactive;
 mod session;
 mod source;
 mod transition;
@@ -13,3 +14,5 @@ pub use hls::Hls;
 pub(crate) use session::HlsSession;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod live_tests;
+#[cfg(test)]
+pub(crate) use coord::tests::switch_coord;

@@ -34,7 +34,6 @@ mod consts {
 #[case::trim_ramp(kithara_core_test_fixtures::trim_ramp())]
 #[case::trim_silence(vec![0.0; 4096])]
 #[case::trim_codec_priming_drops_leading_frames_and_fades_in(vec![1.0_f32; 276])]
-#[case::trim_codec_priming_metadata_takes_precedence_when_combined(vec![0.5_f32; 200])]
 #[case::accelerate_ramp(vec![0.0, 1.0, 2.0, 3.0])]
 #[case::accelerate_wave(vec![0.0, 1.0, 0.0, -1.0, 0.0])]
 #[case::limiter_peak(vec![2.0_f32; 8])]

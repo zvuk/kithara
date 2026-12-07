@@ -1,5 +1,7 @@
 use std::num::NonZeroU64;
 
+use kithara_platform::time::Duration;
+
 use super::{ItunSmpb, Mp4EditListEntry, Mp4MediaTiming};
 use crate::GaplessInfo;
 
@@ -39,6 +41,28 @@ impl From<&[Mp4EditListEntry]> for TrackEdit {
 }
 
 impl TrackEdit {
+    pub(crate) fn media_origin(self, media: Mp4MediaTiming) -> Option<Duration> {
+        match self {
+            Self::Identity => Some(Duration::ZERO),
+            Self::Offset { media_time, .. } => duration(media_time, media.timescale),
+            Self::Unsupported => None,
+        }
+    }
+
+    pub(crate) fn presented_end(
+        self,
+        media: Mp4MediaTiming,
+        movie_timescale: Option<u32>,
+    ) -> Option<Duration> {
+        match self {
+            Self::Identity => {
+                duration(media.duration, media.timescale).filter(|end| !end.is_zero())
+            }
+            Self::Offset { segment, .. } => duration(segment?.get(), movie_timescale?),
+            Self::Unsupported => None,
+        }
+    }
+
     /// Leading and trailing frames the edit trims at `sample_rate`.
     pub(crate) fn gapless(
         self,
@@ -67,6 +91,13 @@ impl TrackEdit {
             trailing_frames: trailing,
         })
     }
+}
+
+fn duration(ticks: u64, timescale: u32) -> Option<Duration> {
+    let nanos = u128::from(ticks)
+        .checked_mul(1_000_000_000)?
+        .checked_div(u128::from(timescale))?;
+    Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
 }
 
 impl ItunSmpb {

@@ -16,6 +16,7 @@ mod config_with_downloader;
 mod cpal_cold_seek_synthetic;
 mod deferred_abr;
 mod driver_test;
+mod encoder_delay;
 mod ephemeral;
 mod flac_swallow_fixture;
 mod hls_seek_cancels_stale_fetches;

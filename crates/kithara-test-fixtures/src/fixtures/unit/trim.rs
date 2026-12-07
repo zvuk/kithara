@@ -22,10 +22,3 @@ pub fn trim_silence() -> Vec<f32> {
 pub fn trim_codec_priming_drops_leading_frames_and_fades_in() -> Vec<f32> {
     samples(&assets::unit_pcm_trim_codec_priming_drops_leading_frames_and_fades_in())
 }
-
-/// Prepared build-time PCM input for trim codec priming metadata takes precedence when combined.
-#[kithara::fixture]
-#[must_use]
-pub fn trim_codec_priming_metadata_takes_precedence_when_combined() -> Vec<f32> {
-    samples(&assets::unit_pcm_trim_codec_priming_metadata_takes_precedence_when_combined())
-}

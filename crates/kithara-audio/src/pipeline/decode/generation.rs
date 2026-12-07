@@ -7,9 +7,9 @@ use std::{
 
 use kithara_decode::{
     DecodeError, DecodeResult, Decoder, DecoderChunkOutcome, GaplessMode, GaplessProfile,
-    PcmOrigin, PrepareWait,
+    PcmOrigin, PrepareWait, delay::EncoderDelays,
 };
-use kithara_platform::time::Duration;
+use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
 use kithara_stream::{ConstructionGate, MediaInfo};
 #[cfg(test)]
@@ -55,9 +55,11 @@ pub(crate) enum StageOutput {
 }
 
 #[derive(fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
+#[fieldwork(opt_in, get, with)]
 pub(crate) struct DecoderGeneration {
     decoder: Box<dyn Decoder>,
+    #[field(with, vis = "pub(crate)")]
+    encoder_delays: Option<Arc<EncoderDelays>>,
     construction_gate: Option<ConstructionGate>,
     #[field(get, vis = "pub(crate)", copy)]
     gapless_profile: GaplessProfile,
@@ -123,7 +125,6 @@ impl DecoderGeneration {
         decoded_end: Option<Duration>,
     ) -> Option<Duration> {
         let declared = self.decoder.duration();
-        let content_shift = self.undeclared_priming(mode)?;
         crate::pipeline::gapless::media_end(
             declared,
             self.gapless_profile,
@@ -133,7 +134,6 @@ impl DecoderGeneration {
             self.media_origin,
             decoded_end,
         )
-        .map(|end| end.saturating_sub(content_shift))
     }
 
     pub(crate) fn new(
@@ -165,6 +165,7 @@ impl DecoderGeneration {
         );
         Self {
             decoder,
+            encoder_delays: None,
             media_info,
             base_offset,
             construction_gate,
@@ -251,30 +252,8 @@ impl DecoderGeneration {
             .checked_add(self.comparison_base_frames()?)
     }
 
-    /// Raw PCM coordinate of content zero: media zero moved past the priming
-    /// it leaves undeclared, so every variant of one stream reports one
-    /// content time.
-    pub(crate) fn content_origin(&self, mode: GaplessMode) -> Option<Duration> {
-        self.media_origin?
-            .checked_add(self.undeclared_priming(mode)?)
-    }
-
-    /// Leading frames past media zero that only the timeline origin a variant
-    /// switch compares accounts for. A container that declares a nonzero
-    /// media zero covers its leading frames there; one that declares none
-    /// leaves the timeline origin to cover its priming.
-    fn undeclared_priming(&self, mode: GaplessMode) -> Option<Duration> {
-        match self.media_origin {
-            Some(media) if !media.is_zero() => Some(Duration::ZERO),
-            _ => self.timeline_origin_duration(mode),
-        }
-    }
-
-    fn timeline_origin_duration(&self, mode: GaplessMode) -> Option<Duration> {
-        self.decoder
-            .spec()
-            .duration_for(self.timeline_origin(mode))
-            .ok()
+    pub(crate) fn content_origin(&self, _mode: GaplessMode) -> Option<Duration> {
+        self.media_origin
     }
 
     pub(crate) fn comparison_origin_with_gap(&self, mode: GaplessMode, gap: u64) -> Option<u64> {
@@ -394,10 +373,9 @@ impl DecoderGeneration {
         let leading = if matches!(mode, GaplessMode::Disabled) {
             0
         } else {
-            self.gapless_profile.gapless().map_or_else(
-                || self.gapless_profile.default_priming_frames(),
-                |info| info.leading_frames,
-            )
+            self.gapless_profile
+                .gapless()
+                .map_or(0, |info| info.leading_frames)
         };
         leading.saturating_add(gap)
     }
@@ -490,7 +468,12 @@ mod tests {
                 .then_some(self.late_tail_frames)
                 .flatten()
                 .map(GaplessTailCompensation::new);
-            GaplessProfile::new(self.spec, self.gapless, tail, self.default_priming)
+            GaplessProfile::new(
+                self.spec,
+                self.gapless
+                    .or_else(|| Some(GaplessInfo::new(self.default_priming, 0))),
+                tail,
+            )
         }
 
         fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -675,6 +658,32 @@ mod tests {
         let output = generation.next().expect("output after priming trim");
         assert_eq!(output.meta.frame_offset, 1_024);
         assert_eq!(output.frames(), 1_024);
+    }
+
+    #[kithara::test]
+    fn encoder_delay_partial_leading_trim_survives_preparation_without_admitted_pcm() {
+        let pools = pools();
+        let spec = spec(1, 44_100);
+        let mut generation = priming_generation(spec, GaplessMode::CodecPriming);
+        for start in [0, 512] {
+            generation
+                .prepare_deferred(true, GaplessMode::CodecPriming)
+                .expect("prepare");
+            generation
+                .push(chunk(&pools, &vec![0.25; 512], spec, start, 512, 512))
+                .expect("trim prefix");
+            assert!(generation.next().is_none());
+            assert!(generation.native_pcm_basis.is_none());
+        }
+        generation
+            .prepare_deferred(true, GaplessMode::CodecPriming)
+            .expect("prepare content");
+        generation
+            .push(chunk(&pools, &[0.25; 2], spec, 1_024, 2, 2))
+            .expect("content");
+        let first = generation.next().expect("leading trim finishes once");
+        assert_eq!(first.meta.frame_offset, 1_024);
+        assert_eq!(first.frames(), 2);
     }
 
     #[kithara::test]
@@ -1082,7 +1091,7 @@ mod tests {
         }
 
         fn gapless_profile(&self, _codec: Option<kithara_stream::AudioCodec>) -> GaplessProfile {
-            GaplessProfile::new(self.spec, None, None, 1_024)
+            GaplessProfile::new(self.spec, Some(GaplessInfo::new(1_024, 0)), None)
         }
 
         fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -1278,23 +1287,7 @@ mod tests {
             assert_eq!(output.meta.frame_offset, output_start + trimmed);
             assert_eq!(output.frames() as u64, 2_048 - trimmed);
             assert_eq!(output.samples.len() as u64, 2 * (2_048 - trimmed));
-            if trimmed == 0 {
-                assert!(output.samples.iter().all(|value| *value == 0.25));
-            } else {
-                const FADE_FRAMES: usize = 4;
-                assert_eq!(&output.samples[..2], &[0.0; 2]);
-                let mut previous = 0.0;
-                for frame in output.samples[..FADE_FRAMES * 2].as_chunks::<2>().0 {
-                    assert_eq!(frame[0], frame[1]);
-                    assert!(frame[0] >= previous && frame[0] < 0.25);
-                    previous = frame[0];
-                }
-                assert!(
-                    output.samples[FADE_FRAMES * 2..]
-                        .iter()
-                        .all(|value| *value == 0.25)
-                );
-            }
+            assert!(output.samples.iter().all(|value| *value == 0.25));
         }
     }
 }

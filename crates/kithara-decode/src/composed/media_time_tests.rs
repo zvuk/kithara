@@ -20,11 +20,12 @@ use crate::{
 struct NativeClock {
     inner: BoundaryFrameDemuxer,
     media_origin: Option<Duration>,
+    duration: crate::DecoderDuration,
 }
 
 impl Demuxer for NativeClock {
     fn duration(&self) -> Option<crate::DecoderDuration> {
-        Some(crate::DecoderDuration::MediaEnd(Duration::from_secs(2)))
+        Some(self.duration)
     }
     fn media_origin(&self) -> Option<Duration> {
         self.media_origin
@@ -50,23 +51,50 @@ impl Demuxer for NativeClock {
 struct RebasedCodec {
     inner: CountingCodec,
     rebase: Option<Duration>,
+    algorithmic: u64,
+    gapless: Option<crate::GaplessInfo>,
+    pts: Option<Duration>,
 }
 
 impl FrameCodec for RebasedCodec {
+    fn decoder_algo_delay(&self, _: AudioCodec) -> u64 {
+        self.algorithmic
+    }
+    fn track_info(&self) -> crate::DecoderTrackInfo {
+        crate::DecoderTrackInfo {
+            gapless: self.gapless,
+            ..Default::default()
+        }
+    }
+
     fn media_time_rebase(&self) -> Option<Duration> {
         self.rebase
     }
 
+    fn decoded_pts(&self) -> Option<Duration> {
+        self.pts
+    }
+
+    fn decode_frame(
+        &mut self,
+        frame: crate::demuxer::Frame<'_>,
+        metadata: crate::demuxer::PacketMetadata,
+        out: &mut SampleBuffer,
+    ) -> DecodeResult<crate::codec::DecodedPacket> {
+        let decoded = self.inner.decode_frame(frame, metadata, out)?;
+        self.pts = Some(frame.pts);
+        Ok(decoded)
+    }
+
+    fn flush(&mut self) -> DecodeResult<()> {
+        self.inner.flush()?;
+        self.pts = None;
+        Ok(())
+    }
+
     delegate::delegate! {
         to self.inner {
-                fn decode_frame(
-                    &mut self,
-                    frame: crate::demuxer::Frame<'_>,
-            metadata: crate::demuxer::PacketMetadata,
-                    out: &mut SampleBuffer,
-                ) -> DecodeResult<crate::codec::DecodedPacket>;
-                fn flush(&mut self) -> DecodeResult<()>;
-                fn spec(&self) -> AudioSpec;
+            fn spec(&self) -> AudioSpec;
         }
     }
 }
@@ -97,10 +125,14 @@ fn media_zero_uses_native_translation_and_codec_rebase_without_observing_pcm(
             idx: 0,
         },
         media_origin: native.map(Duration::from_millis),
+        duration: crate::DecoderDuration::MediaEnd(Duration::from_secs(2)),
     };
     let codec = RebasedCodec {
         inner: CountingCodec::new(samples.to_vec(), spec, 2),
         rebase: removed.map(Duration::from_millis),
+        algorithmic: 0,
+        gapless: None,
+        pts: None,
     };
     let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
     let expected = expected.map(Duration::from_millis);
@@ -139,6 +171,275 @@ fn media_zero_uses_native_translation_and_codec_rebase_without_observing_pcm(
     assert_eq!(replayed.meta.media_origin, expected);
     assert_eq!(replayed.meta.timestamp, first.meta.timestamp);
     assert_eq!(replayed.samples.as_ref(), first.samples.as_ref());
+}
+
+#[kithara::test]
+#[case::cold(false)]
+#[case::prepared(true)]
+fn settled_profile_projects_an_equal_provisional_delay(
+    zero_packet: &'static [u8],
+    #[case] prepared: bool,
+) {
+    let spec = test_spec(48_000);
+    let make_decoder = || {
+        let mut track = track_with_rate(48_000);
+        track.codec = AudioCodec::AacLc;
+        let demuxer = NativeClock {
+            inner: BoundaryFrameDemuxer {
+                track,
+                frames: vec![BoundaryFrame {
+                    pts: Duration::ZERO,
+                    duration: spec.duration_for(4_096).expect("packet span"),
+                }],
+                held: zero_packet.to_vec(),
+                idx: 0,
+            },
+            media_origin: Some(Duration::ZERO),
+            duration: crate::DecoderDuration::RawLength(Duration::from_secs(1)),
+        };
+        ComposedDecoder::new(
+            demuxer,
+            CountingCodec::new(vec![0.25; 4_096], spec, 4_096),
+            DecoderRuntime::for_test(),
+        )
+    };
+    let delays = crate::delay::EncoderDelays::default();
+    let mut original = make_decoder();
+    original.prepare_next_chunk();
+    delays
+        .resolve(
+            &mut original,
+            0,
+            None,
+            &kithara_stream::ReaderControl::new(None),
+            |_, _| panic!("a single variant needs no comparison reader"),
+        )
+        .expect("settled native profile");
+    let saved = delays.get(0).expect("saved decision");
+    assert_eq!(
+        saved.level,
+        crate::delay::DelayLevel::Profile {
+            reason: crate::delay::DelayReason::NoAnchor
+        }
+    );
+    assert_eq!(saved.frames, 2_112);
+    let mut decoder = make_decoder();
+    if prepared {
+        decoder.prepare_next_chunk();
+    }
+    assert_eq!(decoder.encoder_delay(), Some(saved));
+    assert_eq!(decoder.track_info().gapless, None);
+    assert_eq!(decoder.media_origin(), Some(Duration::ZERO));
+    assert!(
+        delays
+            .settle_prepared(&mut decoder, 0)
+            .expect("project saved profile")
+    );
+    let origin = spec.duration_for(saved.frames).expect("saved origin");
+    assert_eq!(
+        decoder.track_info().gapless,
+        Some(crate::GaplessInfo::new(2_112, 0))
+    );
+    assert_eq!(decoder.media_origin(), Some(origin));
+    assert!(
+        !delays
+            .settle_prepared(&mut decoder, 0)
+            .expect("stable projection")
+    );
+    let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("retained PCM") else {
+        panic!("PCM chunk");
+    };
+    assert_eq!(chunk.meta.media_origin, Some(origin));
+}
+
+#[kithara::test]
+#[case::unrebased(0)]
+#[case::rebased_mp3(529)]
+fn declared_tail_survives_a_zero_resolved_leading_trim(#[case] removed: u64) {
+    let spec = test_spec(1_000);
+    let tail = crate::GaplessInfo::new(0, 7);
+    let mut track = track_with_rate(1_000);
+    track.codec = AudioCodec::Mp3;
+    track.gapless = Some(crate::gapless::DeclaredGapless {
+        info: tail,
+        rate: spec.sample_rate,
+    });
+    let demuxer = NativeClock {
+        inner: BoundaryFrameDemuxer {
+            track,
+            frames: Vec::new(),
+            held: Vec::new(),
+            idx: 0,
+        },
+        media_origin: Some(Duration::ZERO),
+        duration: crate::DecoderDuration::RawLength(Duration::from_secs(2)),
+    };
+    let codec = RebasedCodec {
+        inner: CountingCodec::new(Vec::new(), spec, 0),
+        rebase: Some(spec.duration_for(removed).expect("backend rebase")),
+        algorithmic: removed,
+        gapless: Some(tail),
+        pts: None,
+    };
+    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    assert_eq!(decoder.track_info().gapless, Some(tail));
+    let delay = decoder.encoder_delay().expect("declared delay");
+    assert_eq!(delay.frames, removed);
+    decoder
+        .set_encoder_delay(delay)
+        .expect("settled declaration");
+    decoder.seek(Duration::ZERO).expect("reset presentation");
+    assert_eq!(decoder.media_origin(), Some(Duration::ZERO));
+    assert_eq!(decoder.track_info().gapless, Some(tail));
+}
+
+#[kithara::test]
+fn encoder_delay_synthetic_edit_replaces_later_metadata_without_accumulating_on_seek() {
+    use crate::{
+        GaplessInfo,
+        delay::{DelayLevel, DelayReason, DiscoveryFailure, EncoderDelay},
+        gapless::DeclaredGapless,
+    };
+
+    let spec = test_spec(48_000);
+    let mut track = track_with_rate(48_000);
+    track.gapless = Some(DeclaredGapless {
+        info: GaplessInfo::new(1_024, 0),
+        rate: spec.sample_rate,
+    });
+    let declared_origin = spec.duration_for(1_024).expect("declared origin");
+    let demuxer = NativeClock {
+        inner: BoundaryFrameDemuxer {
+            track,
+            frames: Vec::new(),
+            held: Vec::new(),
+            idx: 0,
+        },
+        media_origin: Some(declared_origin),
+        duration: crate::DecoderDuration::MediaEnd(Duration::from_secs(2)),
+    };
+    let codec = CountingCodec::new(Vec::new(), spec, 0);
+    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    let settled = EncoderDelay {
+        frames: 6_144,
+        sample_rate: spec.sample_rate,
+        level: DelayLevel::Profile {
+            reason: DelayReason::DiscoveryIncomplete {
+                variant: 1,
+                cause: DiscoveryFailure::MetadataUnavailable,
+            },
+        },
+    };
+    let expected_origin = spec.duration_for(settled.frames).expect("settled origin");
+    for target in [Duration::ZERO, Duration::from_secs(1), Duration::ZERO] {
+        decoder
+            .set_encoder_delay(settled)
+            .expect("retained decision");
+        decoder.seek(target).expect("seek");
+        assert_eq!(decoder.media_origin(), Some(expected_origin));
+        assert_eq!(
+            decoder.track_info().gapless,
+            Some(GaplessInfo::new(6_144, 0))
+        );
+        assert_eq!(
+            decoder.duration(),
+            Some(crate::DecoderDuration::MediaEnd(
+                Duration::from_secs(2) + declared_origin - expected_origin
+            ))
+        );
+    }
+}
+
+#[kithara::test]
+#[case::symphonia_declared(1_105, 0, Some(576), 1_000, 1_105, false)]
+#[case::apple_declared(1_105, 529, Some(576), 1_000, 1_105, false)]
+#[case::android_declared(0, 529, Some(576), 1_000, 1_105, false)]
+#[case::apple_undeclared(0, 529, None, 1_000, 1_105, false)]
+#[case::android_zero_encoder(0, 529, Some(0), 1_000, 529, false)]
+#[case::independent_reference_rate(0, 529, Some(200), 500, 465, false)]
+#[case::apple_mp4(576, 529, Some(576), 1_000, 1_105, true)]
+fn encoder_delay_mp3_projection_uses_one_emitted_clock(
+    zero_packet: &'static [u8],
+    #[case] native_ms: u64,
+    #[case] removed: u64,
+    #[case] encoder: Option<u64>,
+    #[case] reference_rate: u32,
+    #[case] expected_reference: u64,
+    #[case] media_end: bool,
+) {
+    let spec = test_spec(1_000);
+    let reference = std::num::NonZeroU32::new(reference_rate).expect("reference rate");
+    let mut track = track_with_rate(1_000);
+    track.codec = AudioCodec::Mp3;
+    let declared = encoder.is_some();
+    track.gapless = encoder.map(|frames| crate::gapless::DeclaredGapless {
+        info: crate::GaplessInfo::new(frames, 0),
+        rate: reference,
+    });
+    let duration = if media_end {
+        crate::DecoderDuration::MediaEnd(Duration::from_secs(2))
+    } else {
+        crate::DecoderDuration::RawLength(Duration::from_secs(2))
+    };
+    let rebase = kithara_signal::rescale_frame_round(removed, spec.sample_rate, reference)
+        .expect("reference rebase");
+    let emitted = kithara_signal::rescale_frame_round(
+        expected_reference - rebase,
+        reference,
+        spec.sample_rate,
+    )
+    .expect("emitted origin");
+    let demuxer = NativeClock {
+        inner: BoundaryFrameDemuxer {
+            track,
+            frames: vec![BoundaryFrame {
+                pts: Duration::ZERO,
+                duration: spec.duration_for(removed + 2).expect("packet span"),
+            }],
+            held: zero_packet.to_vec(),
+            idx: 0,
+        },
+        media_origin: Some(Duration::from_millis(native_ms)),
+        duration,
+    };
+    let codec = RebasedCodec {
+        inner: CountingCodec::new(vec![0.25, -0.5], spec, 2),
+        rebase: Some(spec.duration_for(removed).expect("removed head")),
+        algorithmic: 529,
+        gapless: declared.then_some(crate::GaplessInfo::new(emitted, 0)),
+        pts: None,
+    };
+    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    let delay = decoder.encoder_delay().expect("raw delay");
+    assert_eq!(delay.frames, expected_reference);
+    decoder
+        .set_encoder_delay(delay)
+        .expect("settled presentation");
+    assert_eq!(
+        decoder.media_origin(),
+        Some(spec.duration_for(emitted).expect("emitted content zero"))
+    );
+    let trim = decoder.track_info().gapless;
+    assert_eq!(
+        trim,
+        (emitted != 0).then_some(crate::GaplessInfo::new(emitted, 0))
+    );
+    let DecoderChunkOutcome::Chunk(first) = decoder.next_chunk().expect("PCM") else {
+        panic!("PCM");
+    };
+    let first_frame = spec
+        .frame_at(first.meta.timestamp)
+        .expect("first PCM frame");
+    assert_eq!(
+        first_frame + trim.map_or(0, |info| info.leading_frames),
+        emitted
+    );
+    let expected_duration = if media_end {
+        crate::DecoderDuration::MediaEnd(Duration::from_secs(2))
+    } else {
+        crate::DecoderDuration::RawLength(Duration::from_secs(2))
+    };
+    assert_eq!(decoder.duration(), Some(expected_duration));
 }
 
 /// How a demuxer turns a container tick count into packet time.
