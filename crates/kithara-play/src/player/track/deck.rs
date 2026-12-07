@@ -4,7 +4,7 @@ use kithara_command::{Seq, Target, When};
 use kithara_config::LiveConfig;
 use kithara_render::{
     LaneCommand,
-    bridge::{DeckPart, Fade, Slot, SlotGainProgram, SlotMark, SlotState, TrackClock},
+    bridge::{DeckPart, Fade, FadeDir, Slot, SlotGainProgram, SlotMark, SlotState, TrackClock},
 };
 use kithara_signal::SessionFrame;
 use kithara_sync::SpeedCurve;
@@ -247,6 +247,7 @@ impl PlayerImpl {
             .iter()
             .rev()
             .find_map(|part| PlaybackAction::try_from((part, slot)).ok());
+        let fade = playback_fade(&parts, slot);
         let basis = parts
             .iter()
             .flat_map(super::super::outbox::slots)
@@ -260,20 +261,14 @@ impl PlayerImpl {
         if let Some(pending) = self.playback_commands.iter_mut().find(|operation| {
             seq.is_none() && operation.seq.is_none() && operation.segment == self.segment.id
         }) {
-            if action.is_some() {
-                pending.action = action;
-            }
-            for basis in basis {
-                if !pending.basis.contains(&basis) {
-                    pending.basis.push(basis);
-                }
-            }
+            merge_playback(pending, action, fade, basis);
         } else {
             self.playback_commands.push(PlaybackOperation {
                 seq,
                 segment: self.segment.id,
                 basis,
                 action,
+                fade,
                 obsolete: false,
                 transparent: None,
             });
@@ -322,6 +317,34 @@ impl PlayerImpl {
             && attach.seq == basis
         {
             attach.obsolete = true;
+        }
+    }
+}
+
+fn playback_fade(parts: &[DeckPart], slot: Slot) -> Option<FadeDir> {
+    parts.iter().rev().find_map(|part| match part {
+        DeckPart::Fade {
+            slot: faded, dir, ..
+        } if *faded == slot => Some(*dir),
+        _ => None,
+    })
+}
+
+fn merge_playback(
+    pending: &mut PlaybackOperation,
+    action: Option<PlaybackAction>,
+    fade: Option<FadeDir>,
+    basis: Vec<(Slot, Option<Seq>)>,
+) {
+    if action.is_some() {
+        pending.action = action;
+        pending.fade = fade;
+    } else if fade.is_some() {
+        pending.fade = fade;
+    }
+    for entry in basis {
+        if !pending.basis.contains(&entry) {
+            pending.basis.push(entry);
         }
     }
 }

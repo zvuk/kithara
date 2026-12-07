@@ -1,6 +1,7 @@
 mod factory;
 mod hosted;
 mod outbox;
+mod publication;
 mod settings;
 mod track;
 

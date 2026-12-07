@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use kithara_command::{Batch, Outcome, Rejection, Seq, When};
 use kithara_render::{
     LaneCommand, LaneFrame,
-    bridge::{DeckPart, DeckProtocol, DeckRefusal, Returned, SlotMark},
+    bridge::{DeckPart, DeckProtocol, DeckRefusal, FadeDir, Returned, SlotMark},
 };
 use kithara_signal::SessionFrame;
 use kithara_sync::SpeedCurve;
@@ -286,13 +286,10 @@ impl PlayerImpl {
             return;
         }
         for part in &batch.commands {
+            if transport_current {
+                settle_transport_part(self, part, at);
+            }
             match part {
-                DeckPart::Start { slot, .. } | DeckPart::Chain { to: slot, .. }
-                    if Some(*slot) == self.seat.slot() && transport_current =>
-                {
-                    self.status = TrackStatus::Playing { since: at };
-                    self.resume = None;
-                }
                 DeckPart::Returned(Returned::SourceContinued {
                     to,
                     mark,
@@ -301,11 +298,6 @@ impl PlayerImpl {
                     self.mark = Some(*mark);
                     self.position = self.content_position_from(*media_origin, mark.position);
                     self.observe(out);
-                }
-                DeckPart::Returned(Returned::Stopped { slot, resume })
-                    if Some(*slot) == self.seat.slot() && transport_current =>
-                {
-                    self.stopped(*resume);
                 }
                 DeckPart::Returned(Returned::Pcm { slot, .. })
                     if Some(*slot) == self.seat.slot() && !attaching =>
@@ -326,12 +318,15 @@ impl PlayerImpl {
             self.position = position;
         }
         self.status = TrackStatus::Paused { at: self.position };
+        self.fading_out = false;
+        self.cancel_speed();
     }
 
     /// Drops what the track holds only while its deck plays it.
     pub(super) fn leave_deck(&mut self) {
         self.segment.ready = false;
         self.play = None;
+        self.fading_out = false;
         self.playback_commands.clear();
         self.adoptions.clear();
     }
@@ -393,5 +388,30 @@ impl PlayerImpl {
             }
         }
         Ok(())
+    }
+}
+
+fn settle_transport_part(track: &mut PlayerImpl, part: &DeckPart, at: SessionFrame) {
+    match part {
+        DeckPart::Start { slot, .. } | DeckPart::Chain { to: slot, .. }
+            if Some(*slot) == track.seat.slot() =>
+        {
+            track.status = TrackStatus::Playing { since: at };
+            track.fading_out = false;
+            track.resume = None;
+        }
+        DeckPart::Fade { slot, dir, .. } if Some(*slot) == track.seat.slot() => {
+            track.fading_out = *dir == FadeDir::Out
+                && matches!(
+                    track.status,
+                    TrackStatus::Playing { since } if at.frames_since(since).is_some()
+                );
+        }
+        DeckPart::Returned(Returned::Stopped { slot, resume })
+            if Some(*slot) == track.seat.slot() =>
+        {
+            track.stopped(*resume);
+        }
+        _ => {}
     }
 }

@@ -4,6 +4,41 @@ use super::*;
 use crate::{Publication, PublicationState};
 
 #[kithara::test]
+#[case::queued(false)]
+#[case::retained(true)]
+fn an_aborted_later_proposal_does_not_conflict_with_its_earlier_replacement(
+    #[case] retained: bool,
+) {
+    let (mut sender, mut inbox) = pair(2, 0);
+    let (old, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let cancelled = sender
+        .propose(Frame(128), batch(1, &[]), votes.pop().expect("old vote"))
+        .expect("later proposal");
+    if retained {
+        inbox.drain();
+    }
+    drop(old);
+    let (mut replacement, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let accepted = sender
+        .propose(Frame(64), batch(2, &[]), votes.pop().expect("new vote"))
+        .expect("earlier replacement");
+    assert!(inbox.prepare_timed(Frame(0), |_| Ok(())));
+    assert_eq!(replacement.state(), PublicationState::Ready);
+    assert_eq!(
+        outcomes(&mut sender),
+        [(cancelled, Outcome::Rejected(Rejection::Aborted))]
+    );
+    replacement
+        .publish()
+        .expect("live replacement is admissible");
+    assert_eq!(run_block(&mut inbox, 64, 1), [(0, 2)]);
+    assert_eq!(outcomes(&mut sender), [(accepted, applied(64))]);
+    assert!(run_block(&mut inbox, 128, 1).is_empty());
+    assert!(outcomes(&mut sender).is_empty());
+    assert_eq!(sender.available(), 2);
+}
+
+#[kithara::test]
 #[case::publish_first(true)]
 #[case::expiry_first(false)]
 fn timed_proposals_share_one_publish_or_expiry_decision(#[case] publish_first: bool) {
@@ -458,4 +493,100 @@ fn readiness_registration_racing_a_vote_keeps_a_wake(#[case] abort: bool) {
     } else {
         assert_eq!(result, Poll::Ready(terminal));
     }
+}
+
+#[kithara::test]
+fn unaccepted_proposal_preserves_the_senders_accepted_future() {
+    let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(3, 1);
+    let old = send(
+        &mut sender,
+        When::At(Frame(128)),
+        batch(1, &[(Slot(0), None)]),
+    );
+    let candidate = sender
+        .propose(
+            Frame(64),
+            batch(2, &[(Slot(0), None)]),
+            votes.pop().expect("vote"),
+        )
+        .expect("candidate");
+    assert_eq!(sender.basis(Slot(0), When::At(Frame(64))), None);
+    assert_eq!(sender.basis(Slot(0), When::At(Frame(128))), Some(old));
+    assert_eq!(sender.current_pending().collect::<Vec<_>>(), vec![old]);
+    drop(owner);
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(
+        outcomes(&mut sender),
+        [(candidate, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert_eq!(run_block(&mut inbox, 128, 1), [(0, 1)]);
+    assert_eq!(outcomes(&mut sender).len(), 1);
+    assert_eq!(sender.available(), 3);
+}
+
+#[kithara::test]
+fn sender_basis_changes_at_publication_instead_of_the_ready_vote() {
+    let (mut owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(1, 1);
+    let seq = sender
+        .propose(
+            Frame(64),
+            batch(2, &[(Slot(0), None)]),
+            votes.pop().expect("vote"),
+        )
+        .expect("candidate");
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(owner.state(), PublicationState::Ready);
+    assert_eq!(sender.basis(Slot(0), When::At(Frame(64))), None);
+    assert!(sender.current_pending().next().is_none());
+    owner.publish().expect("one acceptance");
+    assert_eq!(sender.basis(Slot(0), When::At(Frame(64))), Some(seq));
+    assert_eq!(sender.current_pending().collect::<Vec<_>>(), vec![seq]);
+    assert_eq!(run_block(&mut inbox, 64, 1), [(0, 2)]);
+    assert_eq!(outcomes(&mut sender).len(), 1);
+    assert_eq!(sender.basis(Slot(0), When::Next), Some(seq));
+    assert_eq!(sender.available(), 1);
+}
+
+#[kithara::test]
+fn a_decision_notification_wakes_an_executor_with_no_new_batch() {
+    let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let (mut sender, mut inbox) = pair(1, 0);
+    let (wake, wakes) = waker();
+    let mut cx = Context::from_waker(&wake);
+    assert_eq!(inbox.poll_drain(&mut cx), Poll::Pending);
+    let seq = sender
+        .propose(Frame(64), batch(7, &[]), votes.pop().expect("vote"))
+        .expect("proposal");
+    assert_eq!(wakes.count(), 1);
+    assert_eq!(inbox.poll_drain(&mut cx), Poll::Ready(()));
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(owner.state(), PublicationState::Ready);
+    let timed = inbox
+        .next_timed()
+        .expect("prepared proposal stays scheduled");
+    assert_eq!(timed.at(), Frame(64));
+    assert_eq!(timed.commands(), &[7]);
+    assert!(!timed.published());
+    assert_eq!(inbox.poll_drain(&mut cx), Poll::Ready(()));
+    assert!(outcomes(&mut sender).is_empty());
+    assert_eq!(sender.available(), 0);
+    let before = wakes.count();
+    drop(owner);
+    assert_eq!(wakes.count(), before);
+    sender.notify();
+    assert_eq!(wakes.count(), before + 1);
+    assert_eq!(sender.available(), 0);
+    inbox.prepare_timed(Frame(0), |_| {
+        panic!("an aborted proposal is not validated again")
+    });
+    assert_eq!(
+        outcomes(&mut sender),
+        [(seq, Outcome::Rejected(Rejection::Aborted))]
+    );
+    assert_eq!(sender.available(), 1);
+    assert!(outcomes(&mut sender).is_empty());
+    assert!(run_block(&mut inbox, 64, 1).is_empty());
+    assert_eq!(inbox.poll_drain(&mut cx), Poll::Pending);
 }

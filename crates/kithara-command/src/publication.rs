@@ -28,6 +28,7 @@ pub struct Publication(Arc<Decision>);
 #[derive(Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct Participant {
+    #[field(get(deref = false), vis = "pub(crate)")]
     decision: Arc<Decision>,
     #[field(get = is_prepared, vis = "pub(crate)")]
     prepared: bool,
@@ -37,12 +38,16 @@ pub struct Participant {
 /// Sequential consistency orders readiness observation against wake registration
 /// and publishes the final decision without waiting on an executor thread.
 #[derive(Debug)]
-struct Decision {
+pub(crate) struct Decision {
     remaining: AtomicUsize,
     ready: AtomicWaker,
 }
 
 impl Decision {
+    pub(crate) fn is_published(&self) -> bool {
+        self.remaining.load(Ordering::SeqCst) == Self::PUBLISHED
+    }
+
     const PUBLISHED: usize = usize::MAX;
     const ABORTED: usize = usize::MAX - 1;
 

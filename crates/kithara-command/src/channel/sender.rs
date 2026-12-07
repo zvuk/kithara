@@ -90,6 +90,11 @@ impl Drop for Doorbell {
 }
 
 impl<P: Protocol> Sender<P> {
+    /// Rechecks pending proposals after their owner's publication or cancellation.
+    pub fn notify(&self) {
+        self.doorbell.0.wake();
+    }
+
     /// Wakes `waker` after each receipt from now on, so its owner reads the
     /// answer when it arrives instead of on its next tick. An owner whose
     /// executor runs on the audio thread never holds its sender: the audio
@@ -198,6 +203,9 @@ impl<P: Protocol> Sender<P> {
         }
         let seq = self.next;
         let basis = batch.basis.clone();
+        let decision = publication
+            .as_ref()
+            .map(|participant| Arc::clone(participant.decision()));
         if let Err(sent) = self.commands.try_push(Sent {
             batch,
             seq,
@@ -206,7 +214,7 @@ impl<P: Protocol> Sender<P> {
         }) {
             return Err(SendError::Full(sent.batch));
         }
-        self.book.spend(when, seq, &basis);
+        self.book.spend(when, seq, &basis, decision);
         self.next = seq.next();
         Ok(seq)
     }

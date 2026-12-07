@@ -1,5 +1,8 @@
+use std::task::Waker;
+
 use kithara_command::{
-    Batch, Live, LiveError, Outcome, Port, Receipt, Rejection, SendError, Sender, Seq, When,
+    Batch, Live, LiveError, Outcome, Participant, Port, Receipt, Rejection, SendError, Sender, Seq,
+    When,
 };
 use kithara_render::{
     DispatcherCommand, DispatcherProtocol, LaneFrame, LaneId, LaneProtocol, LoadRequest,
@@ -55,7 +58,14 @@ pub trait Player {
 ///
 /// Inside [`Outbox::together`] every deck part goes into one batch, so the
 /// halves of a transition two players send apply on one frame or not at all.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, with)]
 pub struct Outbox<'a> {
+    #[field(
+        get(vis = "pub(crate)"),
+        with(doc = "Lends the owner wake used by non-realtime lane admissions and receipts.")
+    )]
+    waker: Waker,
     deck: &'a mut dyn Port<DeckProtocol>,
     dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
     group: Option<Group>,
@@ -79,19 +89,25 @@ impl<'a> Outbox<'a> {
         sender: &mut Sender<LaneProtocol>,
         at: When<LaneFrame>,
         batch: Batch<LaneProtocol>,
+        participant: Option<Participant>,
     ) -> Result<(Seq, Batch<LaneProtocol>), PlayError> {
-        let seq = sender
-            .send(
-                at,
-                Batch {
-                    basis: batch.basis.clone(),
-                    commands: batch.commands.clone(),
-                },
-            )
-            .map_err(|error| match error {
-                SendError::Full(_) => PlayError::Full("lane"),
-                SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
-            })?;
+        let sent = Batch {
+            basis: batch.basis.clone(),
+            commands: batch.commands.clone(),
+        };
+        let seq = match participant {
+            Some(participant) => {
+                let When::At(at) = at else {
+                    return Err(PlayError::Untimed);
+                };
+                sender.propose(at, sent, participant)
+            }
+            None => sender.send(at, sent),
+        }
+        .map_err(|error| match error {
+            SendError::Full(_) => PlayError::Full("lane"),
+            SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
+        })?;
         Ok((seq, batch))
     }
 
@@ -101,6 +117,7 @@ impl<'a> Outbox<'a> {
         dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
     ) -> Self {
         Self {
+            waker: Waker::noop().clone(),
             deck,
             dispatcher,
             group: None,

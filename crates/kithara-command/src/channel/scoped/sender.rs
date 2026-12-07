@@ -280,7 +280,7 @@ fn push<R: Protocol, M: Protocol, P: Protocol>(
         when,
         publication: None,
     }));
-    book.spend(when, seq, &basis);
+    book.spend(when, seq, &basis, None);
     *next = seq.next();
     Ok(seq)
 }

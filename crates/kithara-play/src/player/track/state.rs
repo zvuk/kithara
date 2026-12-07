@@ -50,10 +50,17 @@ pub enum TrackCommand {
         at: SessionFrame,
     },
     Configure(TrackSettingsChange, When<SessionFrame>),
-    /// Replaces the speed programme and retires older dependent future programmes.
+    /// Replaces the speed programme as one atomic lane batch.
     SetSpeed {
         speed: SpeedCurve,
         at: When<SessionFrame>,
+    },
+    /// Admits an exact speed edit before publishing its future projection.
+    /// Successful conflicting transport cancels preparation; after publication
+    /// conflicts are refused until the native receipt.
+    AdmitSpeed {
+        speed: SpeedCurve,
+        at: SessionFrame,
     },
     /// Opens a new segment at the output route's rate.
     SetHostRate {
@@ -349,6 +356,7 @@ pub(super) struct PlaybackOperation {
     pub(super) segment: SegmentId,
     pub(super) basis: Vec<(Slot, Option<Seq>)>,
     pub(super) action: Option<PlaybackAction>,
+    pub(super) fade: Option<FadeDir>,
     /// A later applied transport already determines this operation's status.
     pub(super) obsolete: bool,
     /// The newest applied envelope descendant of this pending transport.
@@ -383,6 +391,7 @@ pub(super) struct ProjectedEnd {
 /// Live operations ordered for the selected segment, with one-shot feedback.
 #[derive(Default)]
 pub(super) struct LaneCommands {
+    pub(super) admission: Option<super::super::publication::SpeedAdmission>,
     commands: Vec<LaneOperation>,
     pub(super) receipts: VecDeque<Settled<LaneFrame>>,
     projected_end: RefCell<Option<ProjectedEnd>>,
@@ -426,6 +435,7 @@ impl LaneCommands {
     }
 
     pub(super) fn clear(&mut self) {
+        self.admission = None;
         self.commands.clear();
         *self.projected_end.get_mut() = None;
     }

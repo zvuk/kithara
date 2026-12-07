@@ -101,7 +101,11 @@ where
             ));
         }
         let scope = self.open_deck_scope(deck.mixer_config().slots().get())?;
-        let (mut record, inputs) = Deck::new(deck, scope);
+        let (mut record, inputs) = Deck::new(
+            deck,
+            scope,
+            DeckWake::waker(&self.inbox, DeckMsg::Admission(id)),
+        );
         if let Err(error) = graph::install_deck(&mut self.session, id, inputs, pools, bus) {
             if let Some(channel) = &mut self.session.channel {
                 let _ = channel.close(scope);
@@ -753,6 +757,7 @@ impl<'a, D: ?Sized> DeckVisit<'a, D> {
             planned_tempo,
         };
         let mut out = Outbox::new(port, dispatcher)
+            .with_waker(record.admission_waker.clone())
             .lend_mix(&mut record.mix)
             .lend_session(
                 &mut record.suspended_at,

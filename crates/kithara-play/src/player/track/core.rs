@@ -39,6 +39,7 @@ pub struct PlayerImpl {
     pub(super) playback_commands: Vec<PlaybackOperation>,
     pub(super) play: Option<When<SessionFrame>>,
     pub(super) repeat: bool,
+    pub(super) fading_out: bool,
     /// The clock the track keeps through a dropout.
     pub(super) clock: TrackClock,
     /// The clock its seated RT track was last sent.
@@ -78,6 +79,7 @@ impl PlayerImpl {
             playback_commands: Vec::new(),
             play: None,
             repeat: false,
+            fading_out: false,
             clock: TrackClock::Media,
             seated_clock: TrackClock::Media,
             resume: None,
@@ -126,6 +128,7 @@ impl PlayerImpl {
             return;
         }
         self.settle_lane();
+        self.cancel_speed();
         self.settings.abandon();
         self.lane.retire();
         self.playhead = None;
@@ -139,10 +142,14 @@ impl PlayerImpl {
 
     pub(super) fn finish_lane(&mut self) {
         self.settle_lane();
+        self.lane_commands.admission = None;
         self.lane = Lane::None;
     }
 
     pub(super) fn select_segment(&mut self, segment: Segment) {
+        if segment.id != self.segment.id {
+            self.cancel_speed();
+        }
         self.segment = segment;
         self.lane_commands.select(self.segment.id);
     }

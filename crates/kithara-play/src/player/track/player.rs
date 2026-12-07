@@ -54,7 +54,24 @@ impl Player for PlayerImpl {
         {
             return Err(PlayError::Lane(failure));
         }
-        match command {
+        let conflicts = matches!(
+            &command,
+            TrackCommand::Play { .. }
+                | TrackCommand::Pause { .. }
+                | TrackCommand::Seek { .. }
+                | TrackCommand::SetHostRate { .. }
+                | TrackCommand::Jump { .. }
+                | TrackCommand::Align { .. }
+                | TrackCommand::Fade { .. }
+                | TrackCommand::PlayAfter { .. }
+                | TrackCommand::Release
+                | TrackCommand::Seat { .. }
+                | TrackCommand::Supersede
+        );
+        if self.speed_unanswered() && conflicts && !matches!(&command, TrackCommand::Release) {
+            return Err(PlayError::NotReady);
+        }
+        let sent = match command {
             TrackCommand::GainProgram(program) => self.gain_program(program, out),
             TrackCommand::Load { item, position } => self.load(item, position, out),
             command @ (TrackCommand::Play { .. }
@@ -68,13 +85,18 @@ impl Player for PlayerImpl {
             | TrackCommand::Supersede) => self.apply_transport(command, out),
             TrackCommand::Configure(change, at) => self.configure(change, at, out),
             TrackCommand::SetSpeed { speed, at } => self.set_speed(speed, at, out),
+            TrackCommand::AdmitSpeed { speed, at } => self.admit_speed(speed, at, out),
             TrackCommand::Release => self.release_track(out),
             TrackCommand::Seat { slot, at } => self.seat_at(slot, at, out),
             TrackCommand::Clock(clock) => {
                 self.clock = clock;
                 self.sync_clock(out)
             }
+        };
+        if conflicts && sent.is_ok() {
+            self.cancel_speed();
         }
+        sent
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
@@ -134,6 +156,7 @@ impl Player for PlayerImpl {
         self.observe(out);
         self.settle_lane();
         self.fail_preparation(now);
+        self.publish_speed(out);
         self.adopt_newest_epoch(out);
         self.promote(out);
         self.retry_clock(out);
@@ -445,10 +468,14 @@ impl PlayerImpl {
                     && at.frames_since(since).is_some()
                 {
                     self.status = TrackStatus::Failed { at, fault };
+                    self.fading_out = false;
+                    self.cancel_speed();
                 }
             }
             DeckEvent::Ended { slot, at } if Some(slot) == self.seat.slot() && !self.repeat => {
-                self.status = TrackStatus::Ended { at }
+                self.status = TrackStatus::Ended { at };
+                self.fading_out = false;
+                self.cancel_speed();
             }
             DeckEvent::Faded { slot, at }
                 if Some(slot) == self.seat.slot()
@@ -459,7 +486,9 @@ impl PlayerImpl {
                     && !matches!(self.status, TrackStatus::Playing { since }
                         if at.frames_since(since).is_none()) =>
             {
-                self.status = TrackStatus::Faded { at }
+                self.status = TrackStatus::Faded { at };
+                self.fading_out = false;
+                self.cancel_speed();
             }
             DeckEvent::UnderrunStarted { slot, item, .. }
             | DeckEvent::UnderrunEnded { slot, item, .. }
@@ -492,6 +521,7 @@ impl PlayerImpl {
             self.withdraw_play();
             self.adoptions.newest_epoch = None;
             self.repeat = false;
+            self.fading_out = false;
             if let Some(attaching) = self.seat.attaching_mut() {
                 attaching.obsolete = true;
             }

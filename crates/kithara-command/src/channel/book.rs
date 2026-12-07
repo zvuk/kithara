@@ -1,4 +1,6 @@
-use crate::{Batch, Outcome, Protocol, Receipt, Seq, Target, When};
+use kithara_platform::sync::Arc;
+
+use crate::{Batch, Outcome, Protocol, Receipt, Seq, Target, When, publication::Decision};
 
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -11,6 +13,7 @@ pub(super) struct Book<P: Protocol> {
 }
 
 struct Pending<P: Protocol> {
+    decision: Option<Arc<Decision>>,
     when: When<P::Clock>,
     seq: Seq,
     basis: Vec<(usize, Option<Seq>)>,
@@ -38,6 +41,7 @@ impl<P: Protocol> Book<P> {
         when: When<P::Clock>,
         seq: Seq,
         basis: &[(P::Target, Option<Seq>)],
+        decision: Option<Arc<Decision>>,
     ) {
         self.credits -= 1;
         if basis.is_empty() {
@@ -49,6 +53,7 @@ impl<P: Protocol> Book<P> {
         self.pending.insert(
             index,
             Pending {
+                decision,
                 when,
                 seq,
                 basis: basis
@@ -86,6 +91,12 @@ impl<P: Protocol> Book<P> {
         self.pending
             .iter()
             .take_while(move |pending| pending.when <= when)
+            .filter(|pending| {
+                pending
+                    .decision
+                    .as_ref()
+                    .is_none_or(|decision| decision.is_published())
+            })
             .filter(move |pending| {
                 let current = pending
                     .basis

@@ -1,3 +1,5 @@
+use std::task::Waker;
+
 use kithara_command::{Live, ScopeId, Seq};
 use kithara_play::{HostedDeck, PlayError};
 use kithara_render::{
@@ -11,6 +13,7 @@ use crate::{DeckId, session::SessionError};
 /// The sole owner record for a held deck and its mixer endpoints.
 pub(crate) struct Deck<S, D: ?Sized> {
     pub(crate) deck: Box<D>,
+    pub(crate) admission_waker: Waker,
     pub(crate) scope: ScopeId,
     pub(crate) releasing: bool,
     pub(crate) dispatches: Vec<Seq>,
@@ -23,7 +26,11 @@ pub(crate) struct Deck<S, D: ?Sized> {
 }
 
 impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
-    pub(crate) fn new(mut deck: Box<D>, scope: ScopeId) -> (Self, MixerInputs) {
+    pub(crate) fn new(
+        mut deck: Box<D>,
+        scope: ScopeId,
+        admission_waker: Waker,
+    ) -> (Self, MixerInputs) {
         let config = deck.mixer_config();
         let Ok(mix) = Live::new(config.mix());
         let (ends, inputs) = MixerInputs::new(scope, config, deck.take_fx());
@@ -33,6 +40,7 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
         (
             Self {
                 deck,
+                admission_waker,
                 scope,
                 releasing: false,
                 dispatches: Vec::new(),
