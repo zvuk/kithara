@@ -203,15 +203,12 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub(super) fn refresh_cached(&self) {
-        if let Some(total) = self.source.coord.total_bytes() {
-            let cursor = self.source.coord.position().min(total);
-            let end = self
-                .asset
+        self.source.coord.publish_cached(|cursor, total| {
+            self.asset
                 .reader
                 .next_gap(cursor, total)
-                .map_or(total, |gap| gap.start);
-            self.source.coord.set_download_pos(end);
-        }
+                .map_or(total, |gap| gap.start)
+        });
     }
 
     fn set_position(&self, pos: u64) {

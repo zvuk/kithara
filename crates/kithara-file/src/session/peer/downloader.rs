@@ -1603,6 +1603,137 @@ mod tests {
             assert_eq!(source.playhead_read().cached(), Duration::from_secs(1024));
         }
 
+        #[kithara::test(native, timeout(Duration::from_secs(2)))]
+        fn concurrent_seek_and_download_refresh_do_not_publish_stale_coverage() {
+            use kithara_stream::Source;
+
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            inner
+                .source
+                .coord
+                .playhead_write()
+                .set_duration(Some(Duration::from_secs(4096)));
+            let fetch = FetchWriter {
+                cancel: inner.source.cancel.child(),
+                epoch: writer.epoch(),
+                inner: Arc::downgrade(&inner),
+                invalid_response: Arc::new(AtomicBool::new(false)),
+                offset: Arc::new(AtomicU64::new(0)),
+            };
+            fetch.write(&[0; 1024]).expect("prefix lands");
+            fetch.offset.store(3072, Ordering::Release);
+            fetch.write(&[0; 1024]).expect("tail lands");
+
+            let source =
+                FileSource::with_inner(Arc::clone(&inner), Arc::clone(&inner.source.coord));
+            source.set_position(3072);
+            assert_eq!(source.playhead_read().cached(), Duration::from_secs(4096));
+
+            let captured = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let publisher = thread::spawn({
+                let inner = Arc::clone(&inner);
+                let captured = Arc::clone(&captured);
+                let release = Arc::clone(&release);
+                let mut pass = 0_u8;
+                move || {
+                    inner.source.coord.publish_cached(|cursor, total| {
+                        let end = inner
+                            .asset
+                            .reader
+                            .next_gap(cursor, total)
+                            .map_or(total, |gap| gap.start);
+                        if pass == 0 {
+                            pass += 1;
+                            assert_eq!(cursor, 3072);
+                            assert_eq!(end, 4096);
+                            captured.wait();
+                            release.wait();
+                        }
+                        end
+                    });
+                }
+            });
+
+            captured.wait();
+            source.set_position(0);
+            release.wait();
+            publisher.join().expect("publisher must finish cleanly");
+
+            assert_eq!(
+                source.playhead_read().cached(),
+                Duration::from_secs(1024),
+                "stale 3072..4096 sample must not overwrite the 0..1024 backward-seek span"
+            );
+        }
+
+        #[kithara::test(native, timeout(Duration::from_secs(2)))]
+        fn concurrent_download_write_during_seek_refresh_is_not_lost() {
+            use kithara_stream::Source;
+
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            inner
+                .source
+                .coord
+                .playhead_write()
+                .set_duration(Some(Duration::from_secs(4096)));
+            let fetch = FetchWriter {
+                cancel: inner.source.cancel.child(),
+                epoch: writer.epoch(),
+                inner: Arc::downgrade(&inner),
+                invalid_response: Arc::new(AtomicBool::new(false)),
+                offset: Arc::new(AtomicU64::new(0)),
+            };
+            fetch.write(&[0; 1024]).expect("prefix lands");
+            fetch.offset.store(3072, Ordering::Release);
+            fetch.write(&[0; 1024]).expect("tail lands");
+
+            let source =
+                FileSource::with_inner(Arc::clone(&inner), Arc::clone(&inner.source.coord));
+            source.set_position(0);
+            assert_eq!(source.playhead_read().cached(), Duration::from_secs(1024));
+
+            let captured = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let publisher = thread::spawn({
+                let inner = Arc::clone(&inner);
+                let captured = Arc::clone(&captured);
+                let release = Arc::clone(&release);
+                let mut pass = 0_u8;
+                move || {
+                    inner.source.coord.publish_cached(|cursor, total| {
+                        let end = inner
+                            .asset
+                            .reader
+                            .next_gap(cursor, total)
+                            .map_or(total, |gap| gap.start);
+                        if pass == 0 {
+                            pass += 1;
+                            assert_eq!(cursor, 0);
+                            assert_eq!(end, 1024);
+                            captured.wait();
+                            release.wait();
+                        }
+                        end
+                    });
+                }
+            });
+
+            captured.wait();
+            fetch.offset.store(1024, Ordering::Release);
+            fetch.write(&[0; 2048]).expect("middle gap lands");
+            release.wait();
+            publisher.join().expect("publisher must finish cleanly");
+
+            assert_eq!(
+                source.playhead_read().cached(),
+                Duration::from_secs(4096),
+                "stale 0..1024 sample must not hide newly landed 1024..3072 bytes"
+            );
+        }
+
         #[kithara::test]
         #[case::backward(3072, 1024)]
         #[case::past_bounded_span(0, 3072)]

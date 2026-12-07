@@ -49,6 +49,7 @@ pub struct MpaReader<'s> {
     seek_index: Option<MpegSeekIndex>,
 }
 
+#[derive(Clone, Copy)]
 struct MpegSeekIndex {
     start: u64,
     len: u64,
@@ -318,6 +319,19 @@ impl<'s> MpaReader<'s> {
         Ok(())
     }
 
+    fn coarse_seek_index(&self) -> Option<MpegSeekIndex> {
+        if let Some(index) = self.seek_index {
+            return Some(index);
+        }
+        let byte_len = self.reader.byte_len()?;
+        let len = byte_len.checked_sub(self.first_packet_pos)?;
+        (len > 0).then_some(MpegSeekIndex {
+            start: self.first_packet_pos,
+            len,
+            toc: None,
+        })
+    }
+
     fn preseek_coarse(
         &mut self,
         required_ts: Timestamp,
@@ -325,9 +339,8 @@ impl<'s> MpaReader<'s> {
         max_ts: Option<Timestamp>,
         packet_buf: &mut [u8],
     ) -> Result<()> {
-        let audio_byte_len = match self.reader.byte_len() {
-            Some(byte_len) if byte_len > self.first_packet_pos => byte_len - self.first_packet_pos,
-            _ => return seek_error(SeekErrorKind::Unseekable),
+        let Some(index) = self.coarse_seek_index() else {
+            return seek_error(SeekErrorKind::Unseekable);
         };
 
         let max_ts = match max_ts {
@@ -340,12 +353,6 @@ impl<'s> MpaReader<'s> {
 
         let total_dur = u128::from(max_ts.abs_delta(min_ts).get());
 
-        let linear_index = MpegSeekIndex {
-            start: self.first_packet_pos,
-            len: audio_byte_len,
-            toc: None,
-        };
-        let index = self.seek_index.as_ref().unwrap_or(&linear_index);
         let elapsed = u128::from(required_ts.abs_delta(min_ts).get());
         let estimate = index.byte_at(elapsed, total_dur);
         let seek_pos = estimate
@@ -359,7 +366,6 @@ impl<'s> MpaReader<'s> {
 
         let header = read_mpeg_frame_strict_into(&mut self.reader, packet_buf)?;
 
-        let index = self.seek_index.as_ref().unwrap_or(&linear_index);
         let elapsed = index.elapsed_at(self.reader.pos(), total_dur);
         let dur_to_pkt = Duration::from(
             u64::try_from(elapsed).map_err(|_| Error::SeekError(SeekErrorKind::OutOfRange))?,

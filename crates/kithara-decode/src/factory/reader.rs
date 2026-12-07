@@ -1,6 +1,7 @@
 use std::{num::NonZeroU16, sync::atomic::Ordering};
 
 use kithara_bufpool::HasPool;
+use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
 use kithara_stream::ReaderControl;
 use symphonia_core::{formats::FormatReader, io::MediaSourceStream};
@@ -33,13 +34,14 @@ where
     let seek_enabled = adapter.seek_enabled_handle();
     let reader = open(MediaSourceStream::from(adapter))?;
     seek_enabled.store(true, Ordering::Release);
-    let demuxer = SymphoniaDemuxer::from_reader_with_layout(
+    let mut demuxer = SymphoniaDemuxer::from_reader_with_layout(
         reader,
         Some(byte_pos),
         config.byte_map.take(),
         block_align,
         control,
     )?;
+    demuxer.set_byte_len_handle(Some(Arc::clone(&byte_len)));
     config.byte_len_handle = Some(byte_len);
     Ok(demuxer)
 }

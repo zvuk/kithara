@@ -60,13 +60,14 @@ impl SymphoniaDemuxer {
             probe_with_seek(source, &config, format_opts, false)?
         };
         let len_handle = bootstrap.byte_len_handle.clone();
-        let demuxer = Self::from_reader_with_layout(
+        let mut demuxer = Self::from_reader_with_layout(
             bootstrap.format_reader,
             Some(bootstrap.byte_pos_handle),
             byte_map,
             bootstrap.wav_block_align,
             control,
         )?;
+        demuxer.set_byte_len_handle(Some(Arc::clone(&len_handle)));
         Ok((demuxer, len_handle))
     }
 }

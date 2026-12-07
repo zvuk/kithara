@@ -1,5 +1,8 @@
+use std::sync::atomic::AtomicU64;
+
 use kithara_bufpool::HasPool;
 use kithara_mpa::MpaReader;
+use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
 use kithara_stream::{AudioCodec, ContainerFormat};
 use symphonia_core::{
@@ -51,12 +54,16 @@ where
     control.require_blocking();
     let adapter = ReadSeekAdapter::new(source, config.byte_len_handle.take(), true)
         .with_control(control.clone());
+    let byte_len_handle = adapter.byte_len_handle();
+    let byte_pos_handle = adapter.byte_pos_handle();
+    let demuxer_byte_len = range.as_ref().map_or_else(
+        || Arc::clone(&byte_len_handle),
+        |range| Arc::new(AtomicU64::new(range.end - range.start)),
+    );
     let adapter = match range {
         Some(range) => adapter.with_range(range)?,
         None => adapter,
     };
-    let byte_len_handle = adapter.byte_len_handle();
-    let byte_pos_handle = adapter.byte_pos_handle();
     let mut stream = MediaSourceStream::from(adapter);
     if container != Some(ContainerFormat::Wav) {
         stream
@@ -72,6 +79,7 @@ where
         None,
         control,
     )?;
+    demuxer.set_byte_len_handle(Some(demuxer_byte_len));
     demuxer.set_gapless(gapless);
     let codec = open_codec(&mut demuxer)?;
     config.byte_len_handle = Some(byte_len_handle);
