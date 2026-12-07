@@ -127,7 +127,7 @@ impl WasmInner {
     pub(crate) fn playing_rate(&self) -> f32 {
         self.bridge.queue().map_or_else(
             || TrackSettings::default().speed(),
-            FfiQueueControl::default_rate,
+            FfiQueueControl::projected_rate,
         )
     }
 

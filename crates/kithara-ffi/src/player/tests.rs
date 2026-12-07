@@ -143,6 +143,54 @@ fn a_non_numeric_playing_rate_is_refused() {
 }
 
 #[kithara::test]
+fn playing_rate_reflects_accepted_speed_while_playing_before_rt_settles() {
+    crate::mock::offline();
+    let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create player");
+    let path = assets::output_meter_wav_left()
+        .path()
+        .expect("local stereo WAV");
+    let item = test_item(path.to_str().expect("fixture path"));
+    player.append(Arc::clone(&item)).expect("append");
+    player
+        .select(&item, FfiTransition::Cut)
+        .expect("select and play");
+
+    let scope = kithara_platform::CancelScope::new(None);
+    let cancel = scope.token();
+    let mut cursor = 0;
+    wait_for_publication(|| {
+        crate::mock::render(cursor..cursor + 512, &cancel).expect("offline render");
+        cursor += 512;
+        (player.rate() - 1.0).abs() < f32::EPSILON
+    });
+    assert!((player.rate() - 1.0).abs() < f32::EPSILON);
+    assert!((player.playing_rate() - 1.0).abs() < f32::EPSILON);
+
+    player.set_playing_rate(1.5).expect("accept 1.5x");
+    assert!((player.playing_rate() - 1.5).abs() < f32::EPSILON);
+    assert!((player.snapshot().playing_rate - 1.5).abs() < f32::EPSILON);
+    assert!((player.rate() - 1.0).abs() < f32::EPSILON);
+
+    player.set_playing_rate(0.75).expect("accept 0.75x");
+    assert!((player.playing_rate() - 0.75).abs() < f32::EPSILON);
+    assert!((player.snapshot().playing_rate - 0.75).abs() < f32::EPSILON);
+    assert!((player.rate() - 1.0).abs() < f32::EPSILON);
+
+    assert!(player.set_playing_rate(f32::NAN).is_err());
+    assert!((player.playing_rate() - 0.75).abs() < f32::EPSILON);
+    assert!((player.snapshot().playing_rate - 0.75).abs() < f32::EPSILON);
+
+    wait_for_publication(|| {
+        crate::mock::render(cursor..cursor + 512, &cancel).expect("offline render");
+        cursor += 512;
+        (player.rate() - 0.75).abs() < f32::EPSILON
+    });
+    assert!((player.rate() - 0.75).abs() < f32::EPSILON);
+    assert!((player.playing_rate() - 0.75).abs() < f32::EPSILON);
+    assert!((player.snapshot().playing_rate - 0.75).abs() < f32::EPSILON);
+}
+
+#[kithara::test]
 fn items_initially_empty() {
     crate::mock::offline();
     let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create player");

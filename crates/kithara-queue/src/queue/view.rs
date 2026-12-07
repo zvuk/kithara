@@ -401,10 +401,21 @@ where
         self.view.read().follows_host
     }
 
-    /// Target playback rate for the shown track, including accepted in-flight
-    /// rate changes before the audio thread confirms them.
+    /// Confirmed playback speed for the shown track, or the initial
+    /// configured speed before a track opens.
     #[must_use]
     pub fn default_rate(&self) -> f32 {
+        let snapshot = self.view.read();
+        snapshot
+            .track
+            .as_ref()
+            .map_or_else(|| snapshot.initial.speed(), |track| track.speed)
+    }
+
+    /// Target playback speed for the shown track, including accepted
+    /// in-flight rate changes before the audio thread confirms them.
+    #[must_use]
+    pub fn projected_rate(&self) -> f32 {
         self.view.read().projected_rate
     }
 

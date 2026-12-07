@@ -62,7 +62,7 @@ impl NativeInner {
             current_time: view.position,
             duration: view.duration,
             rate: self.queue.rate(),
-            playing_rate: self.queue.default_rate(),
+            playing_rate: self.queue.projected_rate(),
             volume: f32::from(self.queue.mix_settings().volume()),
             is_muted: self.queue.mix_settings().muted(),
         }
@@ -86,7 +86,7 @@ impl NativeInner {
             pub(crate) fn current_time(&self) -> f64;
             pub(crate) fn pause(&self);
             pub(crate) fn play(&self);
-            #[call(default_rate)]
+            #[call(projected_rate)]
             pub(crate) fn playing_rate(&self) -> f32;
             pub(crate) fn rate(&self) -> f32;
             #[expr($.into())]

@@ -108,7 +108,7 @@ async fn rate_events_follow_applied_playback_without_duplicates(
 }
 
 #[kithara::test(tokio)]
-async fn default_rate_reflects_accepted_speed_before_rt_settles_while_playing(
+async fn projected_rate_reflects_accepted_speed_while_default_rate_waits_for_rt(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
     let (mut queue, _, _, mut rig, dir) = pending_selection(&worker_owner.0);
@@ -117,6 +117,7 @@ async fn default_rate_reflects_accepted_speed_before_rt_settles_while_playing(
     finish(&mut queue, &mut rig);
     assert_eq!(control.rate(), 1.0);
     assert_eq!(control.default_rate(), 1.0);
+    assert_eq!(control.projected_rate(), 1.0);
 
     apply(
         &mut queue,
@@ -126,15 +127,31 @@ async fn default_rate_reflects_accepted_speed_before_rt_settles_while_playing(
     .expect("1.5x accepted");
     queue.publish();
     assert_eq!(
-        control.default_rate(),
+        control.projected_rate(),
         1.5,
-        "playingRate must immediately expose the accepted speed while playing"
+        "projected_rate must immediately expose the accepted speed while playing"
+    );
+    assert_eq!(
+        control.default_rate(),
+        1.0,
+        "confirmed default_rate stays at 1.0 before 1.5x settles"
     );
     assert_eq!(
         control.rate(),
         1.0,
-        "effective rate stays at 1.0 until the RT receipt confirms 1.5x"
+        "effective rate stays at 1.0 before 1.5x settles"
     );
+
+    kithara_test_utils::wait_until(Duration::from_secs(1), "settled 1.5x rate", || {
+        tick_fixture(&mut queue, &mut rig);
+        crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(384));
+        tick_fixture(&mut queue, &mut rig);
+        control.rate() == 1.5
+    })
+    .await
+    .expect("RT receipt settles rate to 1.5x");
+    assert_eq!(control.default_rate(), 1.5);
+    assert_eq!(control.projected_rate(), 1.5);
 
     apply(
         &mut queue,
@@ -143,7 +160,9 @@ async fn default_rate_reflects_accepted_speed_before_rt_settles_while_playing(
     )
     .expect("0.75x accepted");
     queue.publish();
-    assert_eq!(control.default_rate(), 0.75);
+    assert_eq!(control.projected_rate(), 0.75);
+    assert_eq!(control.default_rate(), 1.5);
+    assert_eq!(control.rate(), 1.5);
 
     let refused = apply(
         &mut queue,
@@ -152,16 +171,18 @@ async fn default_rate_reflects_accepted_speed_before_rt_settles_while_playing(
     );
     assert!(refused.is_err());
     queue.publish();
-    assert_eq!(control.default_rate(), 0.75);
+    assert_eq!(control.projected_rate(), 0.75);
+    assert_eq!(control.default_rate(), 1.5);
 
     kithara_test_utils::wait_until(Duration::from_secs(1), "settled 0.75x rate", || {
         tick_fixture(&mut queue, &mut rig);
-        crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(384));
+        crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(512));
         tick_fixture(&mut queue, &mut rig);
         control.rate() == 0.75
     })
     .await
     .expect("RT receipt settles rate to 0.75x");
+    assert_eq!(control.projected_rate(), 0.75);
     assert_eq!(control.default_rate(), 0.75);
     drop((queue, rig));
     dir.finish().await;
