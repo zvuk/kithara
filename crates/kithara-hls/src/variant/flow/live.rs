@@ -205,21 +205,20 @@ where
             .max(2);
         let forward_alias = (!needs_exact_byte_sizes(self.profile.codec, self.profile.container))
             .then_some(&self.seek.alias);
-        let Some(window) =
+        if let Some(window) =
             self.layout
                 .append_live(entries, playlist, reader, limit, forward_alias, || {
                     self.init_route_size()
                 })?
-        else {
-            return Ok(());
-        };
-        let advertised = advertised_first as usize..window.end as usize;
-        self.flow.queue.advance_window(window);
+        {
+            self.flow.queue.advance_window(window);
+        }
+        let advertised = advertised_first as usize..self.segments().segment_end() as usize;
         let mut rearmed = false;
         for (index, segment) in self.segments().entries() {
             rearmed |= segment
                 .state()
-                .apply_publication(advertised.contains(&index));
+                .apply_publication(!playlist.has_end_list && advertised.contains(&index));
         }
         if rearmed {
             self.rebuild(ctx, reader);

@@ -4463,6 +4463,88 @@ async fn expired_live_404_stays_terminal() {
     );
 }
 
+#[kithara::test(tokio)]
+#[case::still_advertised(1, false)]
+#[case::expired(5, true)]
+async fn live_publication_reconciles_while_catalogue_is_backpressured(
+    #[case] next_first: usize,
+    #[case] expired: bool,
+) {
+    let mut ctx = test_ctx(5);
+    Arc::get_mut(&mut ctx.config)
+        .expect("owned config")
+        .ephemeral_cache_max_media_window = 5;
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 5, false));
+    let target = variant.segments()[4].clone();
+    target
+        .state()
+        .try_claim(
+            PlannedFetch::Segment(4),
+            variant.flow.queue.revision(),
+            Arc::downgrade(&variant),
+            ctx.signal.clone(),
+        )
+        .expect("fetch claim")
+        .into_unpublished();
+    assert!(target.state().is_unpublished());
+
+    refresh_live(&variant, &ctx, &live_manifest(next_first, 5, false), 0);
+    assert_eq!(
+        variant.segments().segment_end(),
+        5,
+        "reader blocks catalogue growth"
+    );
+    assert!(
+        !target.state().is_unpublished(),
+        "publication must unblock the held reader"
+    );
+    assert_eq!(target.state().is_failed(), expired);
+    if !expired {
+        assert!(
+            queue_seg_indices(&variant).contains(&4),
+            "published slot returns to the fetch plan"
+        );
+    }
+}
+
+#[kithara::test(tokio)]
+#[case::closure_before_settle(true)]
+#[case::closure_after_settle(false)]
+async fn closing_playlist_between_404_check_and_settle_cannot_strand_media(
+    #[case] close_first: bool,
+) {
+    let ctx = test_ctx(1);
+    let variant = build_live_variant(&ctx, &live_master(), &live_manifest(0, 1, false));
+    let target = variant.segments()[0].clone();
+    let claim = target
+        .state()
+        .try_claim(
+            PlannedFetch::Segment(0),
+            variant.flow.queue.revision(),
+            Arc::downgrade(&variant),
+            ctx.signal.clone(),
+        )
+        .expect("in-flight fetch");
+    assert!(
+        variant.announces_live_media(0),
+        "404 first observes an open playlist"
+    );
+    if close_first {
+        refresh_live(&variant, &ctx, &live_manifest(0, 1, true), 0);
+        assert!(!variant.announces_live_media(0));
+        claim.into_unpublished();
+    } else {
+        claim.into_unpublished();
+        assert!(target.state().is_unpublished());
+        refresh_live(&variant, &ctx, &live_manifest(0, 1, true), 0);
+    }
+    assert!(
+        target.state().is_failed(),
+        "closing publication settles unavailable media"
+    );
+    assert!(!target.state().is_unpublished());
+}
+
 fn advance_live(variant: &Arc<HlsVariant>, ctx: &PlanCtx, media: &mut MediaPlaylist, reader: u32) {
     let mut next = media.segments.last().expect("live tail").clone();
     media.segments.remove(0);

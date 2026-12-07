@@ -68,7 +68,7 @@ with room for at least one advertised window plus one predecessor for decoder
 preroll. A held reader backpressures catalogue publication at that bound; the
 reader's byte coordinates remain valid and refresh continues when it advances.
 An advertised live media segment may precede its body publication. A 404 waits
-for a newer admitted playlist: a still-advertised resource returns to the fetch
+for a newer playlist: a still-advertised resource returns to the fetch
 plan, while an expired resource fails. Unchanged playlists and cache eviction
 do not rearm that wait. Init resources and finite-media 404s remain terminal.
 Disjoint newer windows are ordered by program date/time or media sequence and

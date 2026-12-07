@@ -3,7 +3,7 @@ use kithara::{
     platform::{
         CancelToken,
         sync::{Arc, Mutex},
-        thread::{JoinHandle, sleep, spawn},
+        thread::{JoinHandle, sleep, spawn_named},
         time::Duration,
         tokio::{self, sync::watch},
     },
@@ -277,7 +277,7 @@ impl EventBridge {
         router: Arc<Router>,
         cancel: CancelToken,
     ) -> JoinHandle<()> {
-        spawn(move || {
+        spawn_named("kithara-ffi-time", move || {
             let interval = Duration::from_millis(Self::TIME_POLL_INTERVAL_MS);
             let mut last_time: Option<f64> = None;
             let mut last_duration: Option<f64> = None;

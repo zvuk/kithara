@@ -35,8 +35,7 @@ impl PlayerObserver for Events {
     }
 }
 
-// NSURLSession and the autonomous output pacer use OS clocks.
-#[kithara::test(platform = apple, tokio, multi_thread, flash(false), timeout(Duration::from_secs(30)))]
+#[kithara::test(platform = apple, tokio, multi_thread, timeout(Duration::from_secs(30)))]
 #[case::direct(0, false)]
 #[case::zero_during_load(1, false)]
 #[case::repeated_zero_during_load(3, false)]

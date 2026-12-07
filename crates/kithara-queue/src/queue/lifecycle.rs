@@ -195,18 +195,19 @@ where
     }
 
     fn is_entry_playing(&self, id: TrackId) -> bool {
+        if let Some(target) = self.target.filter(|target| target.to == id) {
+            return target.playing;
+        }
         self.active_current_index()
             .and_then(|index| self.active.get(index))
             .is_some_and(|active| {
+                let snapshot = active.track.snapshot();
+                let snapshot = snapshot.as_ref();
                 active.item == id
-                    && matches!(
-                        active.track.snapshot().as_ref().status,
-                        PlayingStatus::Playing { .. }
-                    )
+                    && snapshot
+                        .pending_playing
+                        .unwrap_or(matches!(snapshot.status, PlayingStatus::Playing { .. }))
             })
-            || self
-                .target
-                .is_some_and(|target| target.to == id && target.playing)
     }
 
     fn release_removed_item(

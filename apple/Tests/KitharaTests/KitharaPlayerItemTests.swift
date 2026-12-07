@@ -1,5 +1,7 @@
+import AVFoundation
 import Combine
 import Foundation
+import KitharaFFI
 import Testing
 @testable import Kithara
 
@@ -129,6 +131,30 @@ struct KitharaPlayerItemTests {
         #expect(ready.withLock { $0 } == 0)
     }
 
+    @Test("playable metadata accepts unknown CMTime durations", arguments: [
+        CMTime.invalid, CMTime.positiveInfinity, CMTime.negativeInfinity,
+        CMTime.indefinite, CMTime(seconds: -1, preferredTimescale: 1)
+    ])
+    func playableMetadataAcceptsUnknownDuration(duration: CMTime) throws {
+        let item = KitharaPlayerItem(url: "https://example.com/song.mp3")
+        let result = try item.prepareMetadata(playable: true, duration: duration, protected: false)
+        #expect(result.isPlayable)
+        #expect(item.durationSec == 0)
+        #expect(item.isLiveStream == duration.isIndefinite)
+    }
+
+    @Test("wrapping an item cannot overwrite an observed failure with a stale snapshot")
+    func wrappingItemPreservesNewerFailure() {
+        let original = KitharaPlayerItem(url: "https://example.com/song.mp3")
+        let inner = SnapshotRacingItem(unsafeFromHandle: original._inner.uniffiCloneHandle())
+        let item = KitharaPlayerItem(inner: inner)
+        let ready = LockedValue(0)
+        let subscription = item.readyToPlay.sink { ready.withLock { $0 += 1 } }
+        defer { subscription.cancel() }
+        #expect(inner.deliveredFailure)
+        #expect(ready.withLock { $0 } == 0)
+    }
+
     @Test("load keeps its nonthrowing signature and reports invalid media")
     func loadReportsInvalidMedia() async throws {
         let source = FileManager.default.temporaryDirectory.appendingPathComponent("invalid-\(UUID().uuidString).mp3")
@@ -248,4 +274,25 @@ private struct ExternalProgress: PlaybackProgressSource {
 private struct ExternalRange: ItemLoadedRangeSource {
     let start: TimeInterval
     let duration: TimeInterval
+}
+
+private final class SnapshotRacingItem: AudioPlayerItem, @unchecked Sendable {
+    private var observer: (any ItemObserver)?
+    private(set) var deliveredFailure = false
+
+    override func addObserver(observer: any ItemObserver) -> UInt64 {
+        self.observer = observer
+        return super.addObserver(observer: observer)
+    }
+
+    override func state() -> FfiItemState {
+        let snapshot = super.state()
+        guard let observer else { return snapshot }
+        observer.onEvent(event: .statusChanged(status: .failed))
+        deliveredFailure = true
+        return FfiItemState(
+            status: .readyToPlay, durationSeconds: snapshot.durationSeconds,
+            error: snapshot.error, loadedRanges: snapshot.loadedRanges
+        )
+    }
 }

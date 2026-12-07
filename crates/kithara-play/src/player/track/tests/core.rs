@@ -4985,7 +4985,11 @@ async fn a_playing_fade_in_preserves_its_native_transport(#[case] future_stop: b
 }
 
 #[kithara::test]
-async fn a_fade_in_after_an_outstanding_native_stop_sends_a_real_start() {
+#[case::in_order(false)]
+#[case::resume_before_stop(true)]
+async fn a_fade_in_after_an_outstanding_native_stop_sends_a_real_start(
+    #[case] reverse_receipts: bool,
+) {
     let mut rig = rig();
     let (mut track, _lane) = loaded(&mut rig, A, "stop-then-fade").await;
     command_at_zero(
@@ -5000,6 +5004,7 @@ async fn a_fade_in_after_an_outstanding_native_stop_sends_a_real_start() {
     settle(&mut track, &mut rig, &mut started);
     let stopped = command_at_zero(&mut track, &mut rig, TrackCommand::Pause { at: When::Next })
         .expect("actual outstanding Stop");
+    assert_eq!(track.snapshot().pending_playing, Some(false));
     let resumed = rig
         .with_outbox(|out| {
             track.apply(
@@ -5014,6 +5019,7 @@ async fn a_fade_in_after_an_outstanding_native_stop_sends_a_real_start() {
         .expect("live scope")
         .expect("resume admission")
         .expect("actual resumed Start");
+    assert_eq!(track.snapshot().pending_playing, Some(true));
     let mut receipts = rig.block(frame(128), 3.0);
     let stop = receipts
         .iter()
@@ -5030,7 +5036,11 @@ async fn a_fade_in_after_an_outstanding_native_stop_sends_a_real_start() {
     assert!(
         matches!(start.batch.commands.as_slice(), [DeckPart::Start { slot, fade: Fade::Crossfade(_) }] if *slot == A)
     );
+    if reverse_receipts {
+        receipts.reverse();
+    }
     settle(&mut track, &mut rig, &mut receipts);
+    assert_eq!(track.snapshot().pending_playing, None);
     assert_eq!(
         track.snapshot().status,
         TrackStatus::Playing { since: frame(128) }
@@ -5054,6 +5064,7 @@ async fn a_hard_rejected_native_stop_leaves_the_next_playing_fade_ordinary() {
     settle(&mut track, &mut rig, &mut applied);
     let stopped = command_at_zero(&mut track, &mut rig, TrackCommand::Pause { at: When::Next })
         .expect("native Stop");
+    assert_eq!(track.snapshot().pending_playing, Some(false));
     let rejected = answer_next(&mut rig, Err(DeckRefusal::Deferral));
     assert_eq!(rejected.seq(), stopped);
     assert!(matches!(
@@ -5063,6 +5074,7 @@ async fn a_hard_rejected_native_stop_leaves_the_next_playing_fade_ordinary() {
     assert!(
         matches!(answer_track(&mut track, &mut rig, rejected), Settled::Rejected { seq, .. } if seq == stopped)
     );
+    assert_eq!(track.snapshot().pending_playing, None);
     assert_eq!(
         track.snapshot().status,
         TrackStatus::Playing { since: frame(0) }

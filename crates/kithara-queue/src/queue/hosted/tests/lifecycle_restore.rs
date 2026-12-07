@@ -522,20 +522,29 @@ async fn cold_navigation_and_removal_preserve_item_identity(#[by_ref] worker_own
 }
 
 #[kithara::test(tokio)]
-#[case::paused(false)]
-#[case::playing(true)]
+#[case::paused(false, true)]
+#[case::pause_pending(false, false)]
+#[case::resume_pending(true, false)]
+#[case::playing(true, true)]
 async fn removing_current_preserves_playback_state(
     #[by_ref] worker_owner: &WorkerOwner,
     #[case] playing: bool,
+    #[case] settle_pause: bool,
 ) {
     let (mut queue, first, second, mut rig, dir) =
         crate::mock::selected(&worker_owner.0, FixtureSource::Synthetic).await;
-    if !playing {
+    if !playing || !settle_pause {
         apply(&mut queue, &mut rig, QueueCommand::Pause { at: When::Next })
             .expect("pause current item");
-        crate::mock::finish(&mut queue, &mut rig);
+        if playing {
+            apply(&mut queue, &mut rig, QueueCommand::Play { at: When::Next })
+                .expect("resume current item");
+        }
+        if settle_pause {
+            crate::mock::finish(&mut queue, &mut rig);
+        }
     }
-    assert_eq!(queue.control().rate() > 0.0, playing);
+    assert_eq!(queue.control().rate() > 0.0, playing || !settle_pause);
     apply(&mut queue, &mut rig, QueueCommand::Remove(first)).expect("remove current item");
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     crate::mock::finish(&mut queue, &mut rig);

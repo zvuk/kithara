@@ -232,7 +232,19 @@ struct KitharaPlayerTests {
 
         player.stop()
         let stopped = ContinuousClock.now + .seconds(1)
-        while player.currentRate != 0 && ContinuousClock.now < stopped {
+        let ready = LockedValue(false)
+        let subscription = next.readyToPlay.sink { ready.withLock { $0 = true } }
+        defer { subscription.cancel() }
+        while (!ready.withLock({ $0 }) || player.currentAudioItem !== next || player.currentRate != 0)
+            && ContinuousClock.now < stopped {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(ready.withLock { $0 }, "following item finishes loading")
+        try #require(player.currentAudioItem === next, "following item becomes current")
+        try #require(player.currentRate == 0, "pause is applied before checking the following item")
+        let settled = ContinuousClock.now + .milliseconds(250)
+        while ContinuousClock.now < settled {
+            #expect(player.currentRate == 0, "following item remains paused after loading")
             try await Task.sleep(for: .milliseconds(5))
         }
 

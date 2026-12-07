@@ -283,13 +283,7 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         )
         self._observerId = inner.addObserver(observer: observer)
 
-        let postState = inner.state()
-        if postState.status != initialState.status {
-            _statusSubject.send(postState.status)
-        }
-        if postState.loadedRanges != initialState.loadedRanges {
-            _loadedRangesSubject.send(postState.loadedRanges.map(ItemLoadedRange.init(ffi:)))
-        }
+        observer.synchronize(with: inner.state())
     }
 
     deinit {
@@ -344,15 +338,9 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
                     .isPlayable, .duration, .hasProtectedContent
                 )
                 try Task.checkCancellation()
-                let seconds: TimeInterval? = duration.isIndefinite ? nil : duration.seconds
-                let result = try _inner.prepareMetadata(
-                    result: FfiItemLoadResult(
-                        hasProtectedContent: protected, isPlayable: playable
-                    ),
-                    durationSeconds: seconds,
-                    isLiveStream: duration.isIndefinite
+                return try prepareMetadata(
+                    playable: playable, duration: duration, protected: protected
                 )
-                return ItemLoadResult(ffi: result)
             } catch {
                 if !Task.isCancelled {
                     let failure = error as NSError
@@ -367,6 +355,16 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         } onCancel: {
             asset.cancelLoading()
         }
+    }
+
+    func prepareMetadata(playable: Bool, duration: CMTime, protected: Bool) throws -> ItemLoadResult {
+        let seconds: TimeInterval? = duration.isNumeric
+            && duration.seconds.isFinite && duration.seconds >= 0 ? duration.seconds : nil
+        return try ItemLoadResult(ffi: _inner.prepareMetadata(
+            result: FfiItemLoadResult(hasProtectedContent: protected, isPlayable: playable),
+            durationSeconds: seconds,
+            isLiveStream: duration.isIndefinite
+        ))
     }
 
     /// Whether the item is playable at `progress` (seconds) given the
@@ -504,6 +502,9 @@ extension PlaybackProgress: PlaybackProgressSource {}
 // MARK: - ItemObserver bridge (single on_event callback)
 
 private final class ItemObserverBridge: KitharaFFI.ItemObserver, @unchecked Sendable {
+    private let lock = NSRecursiveLock()
+    private var receivedStatus = false
+    private var receivedRanges = false
     private let eventSubject: PassthroughSubject<ItemEvent, Never>
     private let statusSubject: CurrentValueSubject<FfiItemStatus, Never>
     private let loadedRangesSubject: CurrentValueSubject<[ItemLoadedRange], Never>
@@ -518,11 +519,27 @@ private final class ItemObserverBridge: KitharaFFI.ItemObserver, @unchecked Send
         self.loadedRangesSubject = loadedRangesSubject
     }
 
+    func synchronize(with state: FfiItemState) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !receivedStatus && statusSubject.value != state.status {
+            statusSubject.send(state.status)
+        }
+        let ranges = state.loadedRanges.map(ItemLoadedRange.init(ffi:))
+        if !receivedRanges && loadedRangesSubject.value != ranges {
+            loadedRangesSubject.send(ranges)
+        }
+    }
+
     func onEvent(event: FfiItemEvent) {
+        lock.lock()
+        defer { lock.unlock() }
         switch event {
         case let .statusChanged(status):
+            receivedStatus = true
             statusSubject.send(status)
         case let .loadedRangesChanged(ranges):
+            receivedRanges = true
             loadedRangesSubject.send(ranges.map(ItemLoadedRange.init(ffi:)))
         default:
             break
