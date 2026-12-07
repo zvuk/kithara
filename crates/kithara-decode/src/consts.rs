@@ -11,9 +11,6 @@ pub(crate) const NATIVE_PARSER_MAX_PREPARED_PACKETS: usize = 4;
 pub(crate) const NATIVE_PARSER_ENCODED_BYTE_TARGET: usize = 64 * 1024;
 
 #[cfg(test)]
-pub(crate) const CHANNELS: u16 = 2;
-
-#[cfg(test)]
 pub(crate) const OUTPUT_SAMPLE_RATE: u32 = 48_000;
 
 #[cfg(test)]

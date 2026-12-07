@@ -27,7 +27,7 @@ pub(super) const B: Slot = Slot::new(1);
 
 fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
     let mark = track.mark.expect("observed fixture mark");
-    let spec = AudioSpec::new(2, rate);
+    let spec = AudioSpec::stereo(rate);
     let source = AudioChunkInfo {
         spec,
         timestamp: mark.position,
@@ -983,7 +983,7 @@ async fn a_zero_frame_observation_retains_the_exact_commanded_cue(
     let mut rig = rig();
     let (mut track, _inbox) = loaded(&mut rig, A, "exact cue observation").await;
     let cue = Duration::from_nanos(43_636_354_167);
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
     let origin = spec.duration_for(origin_frames).expect("media origin");
     let raw = origin + cue + spec.duration_for(consumed).expect("consumed frame time");
     track.position = cue;
@@ -1055,7 +1055,7 @@ async fn a_zero_frame_stop_retains_the_exact_commanded_cue(
     command_at_zero(&mut track, &mut rig, TrackCommand::Pause { at: When::Next })
         .expect("native Stop");
     let cue = Duration::from_nanos(43_636_354_167);
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
     let origin = spec.duration_for(origin_frames).expect("media origin");
     let raw = origin + cue + spec.duration_for(consumed).expect("consumed frame time");
     track.position = cue;
@@ -3963,7 +3963,7 @@ async fn an_unconsumed_pending_speed_load_keeps_its_exact_content_entry() {
         .is_none()
     );
 
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("native rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("native rate"));
     let mut packets = kithara_render::mock::PacketRing::with_origin(
         spec,
         Position::from_secs(162) - position,
@@ -4410,7 +4410,7 @@ fn planned_end_uses_the_visible_length_in_the_raw_source_clock(#[case] origin: O
     );
     for rate in [44_100, 48_000] {
         let rate = NonZeroU32::new(rate).expect("native rate");
-        let spec = AudioSpec::new(2, rate);
+        let spec = AudioSpec::stereo(rate);
         let mut exact = self::track(A);
         let source = AudioChunkInfo {
             spec,
@@ -4442,7 +4442,7 @@ fn planned_end_uses_the_visible_length_in_the_raw_source_clock(#[case] origin: O
     let rate = NonZeroU32::new(1_000).expect("fractional PTS rate");
     let origin = Duration::from_nanos(42_250_000);
     let source = AudioChunkInfo {
-        spec: AudioSpec::new(2, rate),
+        spec: AudioSpec::stereo(rate),
         frame_offset: 42,
         frames: 4,
         timestamp: origin,
@@ -4488,7 +4488,7 @@ fn planned_end_uses_the_visible_length_in_the_raw_source_clock(#[case] origin: O
 
 fn projecting_track() -> (Track, NonZeroU32) {
     let rate = NonZeroU32::new(1_000).expect("fixture native rate");
-    let spec = AudioSpec::new(2, rate);
+    let spec = AudioSpec::stereo(rate);
     let source = AudioChunkInfo {
         spec,
         frames: 32,
@@ -4859,7 +4859,7 @@ fn planned_end_projects_a_raw_jump_through_the_same_original_origin() {
     );
     let rate = NonZeroU32::new(1_000).expect("native fractional PTS rate");
     let basis = AudioChunkInfo {
-        spec: AudioSpec::new(2, rate),
+        spec: AudioSpec::stereo(rate),
         frame_offset: 37,
         frames: 4,
         timestamp: Duration::from_nanos(37_750_000),

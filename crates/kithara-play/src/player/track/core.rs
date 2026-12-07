@@ -353,7 +353,7 @@ mod tests {
             settings: TrackSettings::default(),
         })
         .expect("valid track");
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("native rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("native rate"));
         let origin = Position::from_millis(12);
         let raw = Position::from_nanos(512_009_070);
         track.position = Position::from_millis(500);

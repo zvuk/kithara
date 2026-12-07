@@ -191,8 +191,7 @@ mod tests {
 
     fn request(frames: Range<u64>) -> OfflineRenderRequest {
         OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(
-                2,
+            .spec(AudioSpec::stereo(
                 NonZeroU32::new(48_000).expect("test sample rate"),
             ))
             .frames(frames)

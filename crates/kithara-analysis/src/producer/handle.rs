@@ -69,7 +69,7 @@ mod tests {
 
     use kithara_audio::{AudioObserveError, AudioObserver};
     use kithara_platform::time::Duration;
-    use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+    use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
     use kithara_test_fixtures::{
         analysis_beat_fixtures::{producer_mono, producer_stereo, producer_unity},
         analysis_fixtures::{analysis_silence, waveform_mix},
@@ -84,7 +84,7 @@ mod tests {
 
     fn spec(rate: u32, channels: u16) -> AudioSpec {
         AudioSpec {
-            channels,
+            layout: ChannelLayout::unspecified(channels),
             sample_rate: NonZeroU32::new(rate).expect("test rate is non-zero"),
         }
     }

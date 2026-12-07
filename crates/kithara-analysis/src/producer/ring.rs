@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, RingCons, RingProd, SampleBuffer};
 use kithara_platform::time::Duration;
-use kithara_signal::AudioChunkInfo;
+use kithara_signal::{AudioChunkInfo, AudioSpec};
 use num_traits::cast::ToPrimitive;
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
@@ -14,7 +14,7 @@ use tracing::warn;
 pub(crate) struct Span {
     pub(crate) start: u64,
     frames: usize,
-    pub(crate) channels: usize,
+    pub(crate) spec: AudioSpec,
     pub(crate) media_origin: Option<Duration>,
     pub(crate) visible_origin: Option<Duration>,
 }
@@ -70,7 +70,10 @@ impl Writer {
     }
 
     pub(crate) fn push(&mut self, info: &AudioChunkInfo, pcm: &[f32]) -> bool {
-        let channels = usize::from(info.spec.channels.max(1));
+        let Ok(channels) = info.spec.channel_count() else {
+            return false;
+        };
+        let channels = channels.get();
         let frames = pcm.len() / channels;
         let samples = frames.saturating_mul(channels);
         if frames == 0 || self.samples.vacant_len() < samples || self.spans.is_full() {
@@ -80,7 +83,7 @@ impl Writer {
         self.spans
             .try_push(Span {
                 frames,
-                channels,
+                spec: info.spec,
                 start: info.frame_offset,
                 media_origin: info.media_origin,
                 visible_origin: info.visible_origin,
@@ -98,7 +101,9 @@ impl Reader {
     pub(crate) fn pop(&mut self, out: &mut SampleBuffer) -> Option<Span> {
         let span = self.spans.try_pop()?;
         out.clear();
-        let samples = span.frames.saturating_mul(span.channels);
+        let samples = span
+            .frames
+            .saturating_mul(usize::from(span.spec.channels()));
         if out.ensure_len(samples).is_err() {
             warn!(
                 frames = span.frames,
@@ -118,7 +123,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use kithara_platform::time::Duration;
-    use kithara_signal::{AudioChunkInfo, AudioSpec};
+    use kithara_signal::{AudioChunkInfo, AudioSpec, ChannelLayout};
     use kithara_test_fixtures::{
         fixtures::pcm_ramp,
         unit_fixtures::{
@@ -131,12 +136,30 @@ mod tests {
 
     fn info(frame_offset: u64) -> AudioChunkInfo {
         AudioChunkInfo {
-            spec: AudioSpec::new(1, NonZeroU32::new(44_100).expect("test rate is non-zero")),
+            spec: AudioSpec::mono(NonZeroU32::new(44_100).expect("test rate is non-zero")),
             frame_offset,
             media_origin: Some(Duration::ZERO),
             visible_origin: Some(Duration::ZERO),
             ..Default::default()
         }
+    }
+
+    #[kithara::test]
+    fn pcm_offer_preserves_complete_layout_identity() {
+        let pools = pools();
+        let (mut tx, mut rx) = open(&pools, 64, 4).expect("test ring fits");
+        let mut out = pools.get::<f32>();
+        for layout in [ChannelLayout::STEREO, ChannelLayout::unspecified(2)] {
+            let info = AudioChunkInfo {
+                spec: AudioSpec::new(layout, NonZeroU32::MIN),
+                ..info(0)
+            };
+            assert!(tx.push(&info, &[0.25, -0.5]));
+            assert_eq!(rx.pop(&mut out).expect("accepted offer").spec, info.spec);
+            assert_eq!(&out[..], &[0.25, -0.5]);
+        }
+        assert!(!tx.push(&AudioChunkInfo::default(), &[0.25]));
+        assert!(rx.pop(&mut out).is_none());
     }
 
     #[kithara::test]

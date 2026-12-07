@@ -6,7 +6,7 @@ use super::*;
 
 #[kithara::test]
 fn pcm_endpoint_does_not_retain_source_observation() {
-    let spec = AudioSpec::new(2, std::num::NonZeroU32::new(48_000).expect("rate"));
+    let spec = AudioSpec::stereo(std::num::NonZeroU32::new(48_000).expect("rate"));
     let mut source = PacketRing::new(spec, Duration::from_secs(1), 4);
     let playhead = Arc::downgrade(&source.playhead);
     source.push(PcmPacket::Chunk(Box::new(chunk(
@@ -31,7 +31,7 @@ fn pcm_endpoint_does_not_retain_source_observation() {
 
 #[kithara::test]
 fn producer_drop_releases_the_offline_notification_while_pcm_remains_live() {
-    let spec = AudioSpec::new(2, std::num::NonZeroU32::new(48_000).expect("source rate"));
+    let spec = AudioSpec::stereo(std::num::NonZeroU32::new(48_000).expect("source rate"));
     let (mut receiver, mut producer) = packet_fixture(true, spec);
     let released = Arc::downgrade(producer.ready.0.as_ref().expect("producer readiness"));
     producer
@@ -57,10 +57,7 @@ fn producer_drop_releases_the_offline_notification_while_pcm_remains_live() {
 fn producer_drop_releases_ownership_before_the_final_deferred_wake() {
     let (receiver, producer) = packet_fixture(
         true,
-        AudioSpec::new(
-            2,
-            std::num::NonZeroU32::new(44_100).expect("test sample rate"),
-        ),
+        AudioSpec::stereo(std::num::NonZeroU32::new(44_100).expect("test sample rate")),
     );
     let ready = receiver
         .ready
@@ -107,10 +104,7 @@ fn terminal_recreate_failure_wakes_the_reader_once() {
     use kithara_worker::{Task, TickResult};
     let (mut node, receiver, _lane) = super::super::super::terminal_node(
         RecreateFailureSource,
-        AudioSpec::new(
-            2,
-            std::num::NonZeroU32::new(44_100).expect("test sample rate"),
-        ),
+        AudioSpec::stereo(std::num::NonZeroU32::new(44_100).expect("test sample rate")),
         true,
     );
     let ready = receiver

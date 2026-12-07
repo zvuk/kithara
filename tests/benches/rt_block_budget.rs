@@ -59,7 +59,6 @@ use kithara_test_utils::wait_until_blocking;
 
 mod consts {
     pub(super) const BLOCK_FRAMES: u32 = 128;
-    pub(super) const CHANNELS: u16 = 2;
     /// Longer than each warm-up and measured window, at most 22 000 blocks
     /// of 128 frames at 48 kHz (about 58.7 s), so every measured block of
     /// the crossfade lane mixes through the fade law.
@@ -158,10 +157,7 @@ fn block_frames(frames: u32) -> usize {
 }
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(
-        consts::CHANNELS,
-        non_zero(consts::SAMPLE_RATE, "sample rate"),
-    )
+    AudioSpec::stereo(non_zero(consts::SAMPLE_RATE, "sample rate"))
 }
 
 struct BenchInbox(ScopedInbox<DeckProtocol, DeckProtocol>);

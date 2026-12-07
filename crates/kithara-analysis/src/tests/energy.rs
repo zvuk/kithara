@@ -5,7 +5,7 @@ use std::{
 
 use kithara_platform::time::Duration;
 use kithara_resampler::NoResamplerBackend;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 use kithara_test_fixtures::{
     analysis_fixtures::{analysis_pcm, analysis_silence, waveform_peak_tones},
     assets, reference,
@@ -214,7 +214,7 @@ fn energy_sine_bands_match_in_mono_stereo_and_antiphase(waveform_peak_tones: [Ve
             let chunk = AudioChunk::new(
                 AudioChunkInfo {
                     frames: u32::try_from(mono.len()).expect("frames"),
-                    spec: AudioSpec::new(channels, rate),
+                    spec: AudioSpec::new(ChannelLayout::unspecified(channels), rate),
                     ..Default::default()
                 },
                 sample_buffer(&pools, &pcm),
@@ -377,7 +377,7 @@ fn fixed_pcm_corpus_meets_the_complete_document_budget(#[case] index: usize) {
                 AudioChunkInfo {
                     frames: u32::try_from(pcm.len() / usize::from(corpus.channels)).expect("chunk"),
                     frame_offset,
-                    spec: AudioSpec::new(corpus.channels, rate),
+                    spec: AudioSpec::new(ChannelLayout::unspecified(corpus.channels), rate),
                     media_origin: Some(Duration::from_nanos(corpus.document.media_origin_ns)),
                     visible_origin: Some(Duration::ZERO),
                     ..Default::default()

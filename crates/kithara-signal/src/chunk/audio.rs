@@ -6,7 +6,7 @@ use std::{
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::Duration;
 
-use crate::{AudioSpec, SegmentId, SourceSpan};
+use crate::{AudioSpec, ChannelLayout, SegmentId, SourceSpan};
 
 /// Position and provenance facts for one decoded-audio chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +104,7 @@ impl Default for AudioChunkInfo {
         };
 
         Self {
-            spec: AudioSpec::new(0, PLACEHOLDER_RATE),
+            spec: AudioSpec::new(ChannelLayout::unspecified(0), PLACEHOLDER_RATE),
             end_timestamp: Duration::ZERO,
             timestamp: Duration::ZERO,
             media_origin: None,
@@ -143,7 +143,7 @@ impl AudioChunk {
     /// Number of complete audio frames in this chunk.
     #[must_use]
     pub fn frames(&self) -> usize {
-        let channels = self.meta.spec.channels as usize;
+        let channels = self.meta.spec.channels() as usize;
         self.samples.len().checked_div(channels).unwrap_or(0)
     }
 
@@ -171,7 +171,7 @@ mod tests {
 
     fn audio_spec(channels: u16, sample_rate: u32) -> AudioSpec {
         AudioSpec::new(
-            channels,
+            ChannelLayout::unspecified(channels),
             NonZeroU32::new(sample_rate).expect("test rate must be non-zero"),
         )
     }
@@ -217,7 +217,7 @@ mod tests {
     fn metadata_default_preserves_placeholder_contract() {
         let info = AudioChunkInfo::default();
         assert_eq!(info.spec.sample_rate.get(), 48_000);
-        assert_eq!(info.spec.channels, 0);
+        assert_eq!(info.spec.channels(), 0);
         assert_eq!(info.frame_offset, 0);
         assert_eq!(info.timestamp, Duration::ZERO);
         assert_eq!(info.media_end, None);

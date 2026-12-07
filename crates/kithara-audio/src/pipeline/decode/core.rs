@@ -591,7 +591,7 @@ mod tests {
     #[kithara::test]
     fn steady_output_bypasses_transition_staging(decode_quarter: Vec<f32>) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let mut decode = active_decode(&pools, generation(spec), GaplessMode::Disabled);
         let initial_capacity = decode.active().staged_capacity();
         let mut cursor = ResumeCursor::default();
@@ -602,7 +602,7 @@ mod tests {
                     frames: 64,
                     ..Default::default()
                 },
-                sample_buffer(&pools, &decode_quarter[..64 * usize::from(spec.channels)]),
+                sample_buffer(&pools, &decode_quarter[..64 * usize::from(spec.channels())]),
             ))
             .expect("steady fixture PCM is valid");
 
@@ -625,14 +625,12 @@ mod tests {
         decode_quarter: Vec<f32>,
     ) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let observer = Unimock::new(
             AudioObserverMock::try_observe
                 .next_call(matching!((chunk) if
                     chunk.spec()
-                        == AudioSpec::new(
-                            2,
-                            NonZeroU32::new(44_100).expect("test rate"),
+                        == AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"),
                         )
                         && chunk.samples.first() == Some(&0.25)
                 ))
@@ -651,7 +649,7 @@ mod tests {
                     frames: 64,
                     ..Default::default()
                 },
-                sample_buffer(&pools, &decode_quarter[..64 * usize::from(spec.channels)]),
+                sample_buffer(&pools, &decode_quarter[..64 * usize::from(spec.channels())]),
             ))
             .expect("fixture PCM is valid");
         let mut cursor = ResumeCursor::default();
@@ -672,7 +670,7 @@ mod tests {
             .max_retained_capacity(1)
             .build();
         let pools = crate::test_pools::pools_with(1024 * 1024, config, config);
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let active = generation(spec);
         let incoming = generation(spec);
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -702,7 +700,7 @@ mod tests {
                     frames: 4,
                     ..Default::default()
                 },
-                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels)]),
+                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels())]),
             )
         };
         decode
@@ -726,7 +724,7 @@ mod tests {
     #[kithara::test(tokio)]
     async fn a_seek_retires_the_transition_join_it_invalidated(decode_quarter: Vec<f32>) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let active = generation(spec);
         let incoming = generation(spec);
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -756,7 +754,7 @@ mod tests {
                     frames: 4,
                     ..Default::default()
                 },
-                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels)]),
+                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels())]),
             )
         };
         decode
@@ -785,7 +783,7 @@ mod tests {
             .max_retained_capacity(1)
             .build();
         let pools = crate::test_pools::pools_with(1024 * 1024, config, config);
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let mut active = generation(spec);
         active
             .stage(AudioChunk::new(
@@ -794,7 +792,7 @@ mod tests {
                     frames: 4,
                     ..Default::default()
                 },
-                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels)]),
+                sample_buffer(&pools, &decode_quarter[..4 * usize::from(spec.channels())]),
             ))
             .expect("valid gapless PCM");
         let rejected = AudioChunk::new(
@@ -804,7 +802,7 @@ mod tests {
                 frames: 4,
                 ..Default::default()
             },
-            sample_buffer(&pools, &cursor_half[..4 * usize::from(spec.channels)]),
+            sample_buffer(&pools, &cursor_half[..4 * usize::from(spec.channels())]),
         );
         let rejected_bytes = rejected.samples.capacity() * size_of::<f32>();
         active.stage(rejected).expect("valid gapless PCM");
@@ -861,7 +859,7 @@ mod tests {
     #[kithara::test(tokio)]
     async fn unheld_output_drains_pcm_parked_for_a_priming_join(decode_quarter: Vec<f32>) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let active = generation(spec);
         let incoming = generation(spec);
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
@@ -883,7 +881,7 @@ mod tests {
             frontier: OutgoingFrontier::Awaiting,
         });
         decode.prepare_incoming_profile(spec);
-        let samples = decode_quarter[..128 * usize::from(spec.channels)].to_vec();
+        let samples = decode_quarter[..128 * usize::from(spec.channels())].to_vec();
         decode
             .push(AudioChunk::new(
                 AudioChunkInfo {
@@ -936,7 +934,7 @@ mod tests {
             ),
             (191_999, 191_997, 3, 2, 3, 1, 2, 15_625),
         ] {
-            let spec = AudioSpec::new(1, NonZeroU32::new(new_rate).expect("new route rate"));
+            let spec = AudioSpec::mono(NonZeroU32::new(new_rate).expect("new route rate"));
             let source_end = crate::SourceEnd::new(
                 source_frame,
                 NonZeroU32::new(old_rate).expect("old route rate"),
@@ -1068,7 +1066,7 @@ mod tests {
         const INCOMING_FRAMES: u32 = 2_500;
 
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
         abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
         let claim = abr
@@ -1093,7 +1091,7 @@ mod tests {
                         0.5;
                         usize::try_from(INCOMING_FRAMES)
                             .expect("test frames fit usize")
-                            .saturating_mul(usize::from(spec.channels))
+                            .saturating_mul(usize::from(spec.channels()))
                     ],
                 ),
             ))
@@ -1126,7 +1124,7 @@ mod tests {
                             0.25;
                             usize::try_from(frames)
                                 .expect("test frames fit usize")
-                                .saturating_mul(usize::from(spec.channels))
+                                .saturating_mul(usize::from(spec.channels()))
                         ],
                     ),
                 ))
@@ -1146,7 +1144,7 @@ mod tests {
                     frames: 32,
                     ..Default::default()
                 },
-                sample_buffer(&pools, &vec![0.25; 32 * usize::from(spec.channels)]),
+                sample_buffer(&pools, &vec![0.25; 32 * usize::from(spec.channels())]),
             ))
             .expect("outgoing PCM must complete the exact promotion cut");
         assert!(!decode.outgoing_holdback_needs_pcm());
@@ -1171,7 +1169,7 @@ mod tests {
         const FRAMES: u32 = 2_500;
 
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
         abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
         let claim = abr
@@ -1196,7 +1194,7 @@ mod tests {
                         0.25;
                         usize::try_from(FRAMES)
                             .expect("test frames fit usize")
-                            .saturating_mul(usize::from(spec.channels))
+                            .saturating_mul(usize::from(spec.channels()))
                     ],
                 ),
             )
@@ -1240,7 +1238,7 @@ mod tests {
         const FRAMES: u32 = 8_192;
 
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
         abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
         let claim = abr
@@ -1278,7 +1276,7 @@ mod tests {
                         0.25;
                         usize::try_from(FRAMES)
                             .expect("test frames fit usize")
-                            .saturating_mul(usize::from(spec.channels))
+                            .saturating_mul(usize::from(spec.channels()))
                     ],
                 ),
             )
@@ -1307,7 +1305,7 @@ mod tests {
     #[kithara::hang_watchdog]
     async fn incoming_variant_change_invalidates_the_stale_generation() {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
         abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
         let claim = abr
@@ -1368,7 +1366,7 @@ mod tests {
         decode_negative_quarter: Vec<f32>,
     ) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let mut incoming = generation(spec);
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
         abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
@@ -1384,7 +1382,7 @@ mod tests {
         let frames = u32::try_from(decode.blender.join_frame_count()).expect("test join fits u32");
         let samples = usize::try_from(frames)
             .expect("test join fits usize")
-            .saturating_mul(usize::from(spec.channels));
+            .saturating_mul(usize::from(spec.channels()));
         let active_samples = decode_quarter
             .iter()
             .copied()
@@ -1495,7 +1493,7 @@ mod tests {
 
         let trace = kithara_test_utils::test::usdt::scope();
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
         abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
         let claim = abr
@@ -1565,7 +1563,7 @@ mod tests {
         }));
         assert_ne!(decode.discontinuity().revision(), initial);
         let shifted = decode.discontinuity().revision();
-        let incoming_spec = AudioSpec::new(1, NonZeroU32::new(48_000).expect("incoming rate"));
+        let incoming_spec = AudioSpec::mono(NonZeroU32::new(48_000).expect("incoming rate"));
         drop(decode.commit_prepared_promotion(&ResumeCursor::default(), PreparedPromotion {
             preparation:
                 crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
@@ -1600,13 +1598,13 @@ mod tests {
         const FRAMES: u32 = 1_115;
 
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
         let r441 = NonZeroU32::new(44_100).expect("44.1 kHz");
         let r24 = NonZeroU32::new(24_000).expect("24 kHz");
         let den48 = NonZeroU128::from(spec.sample_rate);
         let samples = usize::try_from(FRAMES)
             .expect("frame count fits usize")
-            .saturating_mul(usize::from(spec.channels));
+            .saturating_mul(usize::from(spec.channels()));
 
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
         abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
@@ -1731,7 +1729,7 @@ mod tests {
     #[kithara::test]
     fn latched_incoming_preparation_keeps_outgoing_pcm_running(decode_quarter: Vec<f32>) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
         let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
         abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
         let claim = abr
@@ -1751,7 +1749,7 @@ mod tests {
                     frames: 64,
                     ..Default::default()
                 },
-                sample_buffer(&pools, &decode_quarter[..64 * usize::from(spec.channels)]),
+                sample_buffer(&pools, &decode_quarter[..64 * usize::from(spec.channels())]),
             ))
             .expect("valid gapless PCM");
         decode.incoming = Some(IncomingDecode::Preparing {

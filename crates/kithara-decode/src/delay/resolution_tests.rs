@@ -94,7 +94,7 @@ impl Decoder for TestDecoder {
         ))))
     }
     fn spec(&self) -> AudioSpec {
-        AudioSpec::new(1, self.delay.sample_rate)
+        AudioSpec::mono(self.delay.sample_rate)
     }
     fn track_info(&self) -> DecoderTrackInfo {
         DecoderTrackInfo::default()

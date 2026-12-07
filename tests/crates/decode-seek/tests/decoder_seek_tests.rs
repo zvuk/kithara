@@ -258,7 +258,7 @@ async fn decoder_file_single_seek(
     };
 
     let spec = decoder.spec();
-    assert!(spec.sample_rate.get() > 0 && spec.channels > 0);
+    assert!(spec.sample_rate.get() > 0 && spec.channels() > 0);
 
     next_chunk(&mut decoder, "before seek").await;
 
@@ -268,7 +268,7 @@ async fn decoder_file_single_seek(
 
     let spec_after = decoder.spec();
     assert_eq!(spec.sample_rate, spec_after.sample_rate);
-    assert_eq!(spec.channels, spec_after.channels);
+    assert_eq!(spec.channels(), spec_after.channels());
 }
 
 /// Decoder<Stream<File>> can seek backward to the beginning after a warmup.

@@ -305,7 +305,7 @@ async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: 
     }
     while ring.receipt().is_some() {}
 
-    let spec = AudioSpec::new(2, SAMPLE_RATE);
+    let spec = AudioSpec::stereo(SAMPLE_RATE);
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 1);
     let mut receiver = Box::new(packets.receiver.take().expect("receiver"));
     receiver

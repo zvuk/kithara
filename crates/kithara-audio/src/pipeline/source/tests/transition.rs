@@ -657,7 +657,7 @@ async fn raw_decode_head_is_independent_of_downstream_frame_shape(route_pcm: Rou
     transformed.meta.frames /= 2;
     let samples = usize::try_from(transformed.meta.frames)
         .unwrap_or(usize::MAX)
-        .saturating_mul(usize::from(transformed.meta.spec.channels));
+        .saturating_mul(usize::from(transformed.meta.spec.channels()));
     transformed.samples.truncate(samples);
 
     let raw_head = fixture

@@ -93,7 +93,7 @@ fn entering(spec: AudioSpec, seq: Seq, from: Duration) -> AudioChunkInfo {
 impl LaneFixture {
     fn new() -> Self {
         let (sender, inbox) = channel(ChannelConfig::builder().targets(1).build());
-        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
         let warp = Warp::new((), &WarpConfig::builder().build());
         Self {
             lane: Lane::new(
@@ -366,7 +366,7 @@ fn a_segment_positioned_ahead_of_the_visible_origin_enters_there(
 #[kithara::test]
 fn a_speed_change_during_preparation_admits_only_its_q32_entry() {
     let mut fixture = LaneFixture::new();
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("trace sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("trace sample rate"));
     fixture.spec = spec;
     fixture.renderer = Warp::new((), &WarpConfig::builder().build()).renderer(spec, pools());
     let from = Duration::from_nanos(98_329_848_902);

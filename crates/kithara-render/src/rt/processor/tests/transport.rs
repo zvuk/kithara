@@ -575,7 +575,7 @@ async fn a_chain_starts_its_slot_on_the_frame_after_the_end(constant_half: &'sta
 #[kithara::test]
 fn a_deferred_adopt_restarts_an_ended_slot_after_repeated_eof_observation() {
     let (mut mixer, mut ends) = mixer_without_declick();
-    let spec = AudioSpec::new(2, shape().sample_rate);
+    let spec = AudioSpec::stereo(shape().sample_rate);
     let old = SegmentId::FIRST;
     let current = old.next();
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 4);
@@ -1121,7 +1121,7 @@ async fn a_transport_reset_finishes_the_active_underrun_once(#[case] reset: Deck
     render(&mut mixer, 0);
     assert!(ends.events.drain().next().is_none());
     render(&mut mixer, BLOCK);
-    let position = AudioSpec::new(1, NonZeroU32::new(48_000).expect("rate"))
+    let position = AudioSpec::mono(NonZeroU32::new(48_000).expect("rate"))
         .duration_for(u64::try_from(BLOCK).expect("block frames"))
         .expect("block duration");
     assert!(matches!(
@@ -1188,7 +1188,7 @@ fn a_parked_cut_requests_pcm_through_a_tempo_ramp(#[case] private: bool, #[case]
     use kithara_signal::{ExponentialApproach, FrameCount, SourceSpan};
 
     let (mut mixer, mut ends) = mixer_without_declick();
-    let spec = AudioSpec::new(2, NonZeroU32::new(RATE).unwrap());
+    let spec = AudioSpec::stereo(NonZeroU32::new(RATE).unwrap());
     let duration = Duration::from_secs(12);
     let item = TrackId::allocate();
     let segment = SegmentId::FIRST;
@@ -1354,11 +1354,11 @@ fn a_source_continuation_catches_up_to_the_executed_pcm_cut(
     use kithara_signal::SourceSpan;
 
     let (mut mixer, mut ends) = mixer_without_declick();
-    let spec = AudioSpec::new(2, NonZeroU32::new(RATE).unwrap());
+    let spec = AudioSpec::stereo(NonZeroU32::new(RATE).unwrap());
     let duration = Duration::from_secs(12);
     let mut outgoing = PacketRing::new(spec, duration, 2);
     let mut incoming = PacketRing::new(spec, duration, 3);
-    let incoming_spec = AudioSpec::new(2, NonZeroU32::new(RATE * 2).unwrap());
+    let incoming_spec = AudioSpec::stereo(NonZeroU32::new(RATE * 2).unwrap());
     let packet = |lane, origin, frames, value, source: AudioSpec, advance| {
         let scale = u64::from(source.sample_rate.get() / RATE);
         let raw = origin + 2 * scale * lane;

@@ -99,7 +99,7 @@ pub mod consts {
     /// Default channel count.
     pub const CHANNELS: u16 = SawWav::DEFAULT.channels;
     /// Default decoded-audio format used by playback fixtures.
-    pub const AUDIO_SPEC: AudioSpec = AudioSpec::new(CHANNELS, NON_ZERO_SAMPLE_RATE);
+    pub const AUDIO_SPEC: AudioSpec = AudioSpec::stereo(NON_ZERO_SAMPLE_RATE);
     /// Default packaged HLS segment size (bytes).
     pub const SEGMENT_SIZE: usize = SawWav::DEFAULT.segment_size;
 

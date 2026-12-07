@@ -328,7 +328,7 @@ pub(super) fn assert_stopped_once(
                 segment: SegmentId::FIRST,
                 frame: interrupt_at as u64
             },
-            position: AudioSpec::new(2, shape().sample_rate)
+            position: AudioSpec::stereo(shape().sample_rate)
                 .duration_for(interrupt_at as u64)
                 .expect("position"),
         })]
@@ -494,7 +494,7 @@ fn adopt_never_mixes_a_blocked_older_packet_or_publishes_its_mark(#[case] check_
         .recycle_per_block(NonZeroUsize::new(1).expect("one recycle per block"))
         .build();
     let (mut mixer, mut ends) = mixer_with_config(config, 8);
-    let spec = AudioSpec::new(2, shape().sample_rate);
+    let spec = AudioSpec::stereo(shape().sample_rate);
     let old = SegmentId::FIRST;
     let current = old.next();
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 2);

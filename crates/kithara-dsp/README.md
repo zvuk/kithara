@@ -42,7 +42,7 @@ use std::num::NonZeroU32;
 use kithara_signal::{AudioSpec, FrameCount, InterleavedView};
 
 let samples = [1.0_f32, -1.0, 2.0, -2.0, 3.0, -3.0];
-let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("non-zero rate"));
+let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("non-zero rate"));
 let source = InterleavedView::new(&samples, spec, FrameCount::new(3)).expect("three stereo frames");
 let (mut left, mut right) = ([0.0; 3], [0.0; 3]);
 kithara_dsp::deinterleave_channels_into_at(source, &mut [&mut left, &mut right], 0)

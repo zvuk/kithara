@@ -298,7 +298,7 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
 
     let encoded = rhythm_mp3_deck_b_120bpm_48k();
     let rate = NonZeroU32::new(48_000).expect("source and host rate");
-    let spec = AudioSpec::new(2, rate);
+    let spec = AudioSpec::stereo(rate);
     let media_origin = spec.duration_for(1_105).expect("tagged recording origin");
     let target = Duration::from_secs(2);
     let expected_raw = media_origin + target;
@@ -551,13 +551,13 @@ async fn a_nonzero_initial_hls_load_returns_while_its_segment_is_pending_and_adm
         audio::AudioEvent,
         events::EventBus,
         platform::{flash::real_io, time, tokio::sync::oneshot},
-        signal::AudioSpec,
+        signal::{AudioSpec, ChannelLayout},
     };
     use kithara_render::dispatch;
 
     let _real_io = real_io();
     let rate = NonZeroU32::new(44_100).expect("source and host rate");
-    let spec = AudioSpec::new(2, rate);
+    let spec = AudioSpec::new(ChannelLayout::unspecified(2), rate);
     let target = Duration::from_millis(5_500);
     let (_helper, hls, gate) = initial_hls::fixture(spec, target).await;
 

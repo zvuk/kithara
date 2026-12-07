@@ -424,7 +424,7 @@ fn cached_source_progress_does_not_need_a_render_turn() {
     })
     .expect("valid background track");
     let seq = load(&mut track, &mut rig, Position::from_secs(10));
-    let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("source rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("source rate"));
     let mut packets = PacketRing::with_duration(spec, None, 1);
     packets.push(PcmPacket::Chunk(Box::new(chunk(
         spec,

@@ -18,7 +18,7 @@ use crate::worker::{
 };
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"))
+    AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"))
 }
 
 fn pcm_samples(input: &'static [u8], frames: usize) -> Vec<f32> {

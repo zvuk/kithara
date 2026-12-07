@@ -275,7 +275,7 @@ mod tests {
 
     use kithara_platform::{sync::Arc, time::Duration};
     use kithara_resampler::{NoResamplerBackend, rubato::RubatoBackend};
-    use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCoverage};
+    use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout, FrameCoverage};
     use kithara_test_fixtures::analysis_fixtures::analysis_silence;
     use kithara_test_utils::{
         bufpool::{Pools, TestPools, pools, sample_buffer},
@@ -299,7 +299,7 @@ mod tests {
 
     fn spec() -> AudioSpec {
         AudioSpec {
-            channels: 2,
+            layout: ChannelLayout::STEREO,
             sample_rate: NonZeroU32::new(44_100).expect("test sample rate is non-zero"),
         }
     }
@@ -413,7 +413,7 @@ mod tests {
         let foreign = AudioChunk::new(
             AudioChunkInfo {
                 spec: AudioSpec {
-                    channels: 2,
+                    layout: ChannelLayout::STEREO,
                     sample_rate: NonZeroU32::new(48_000).expect("test rate is non-zero"),
                 },
                 frames: 1024,

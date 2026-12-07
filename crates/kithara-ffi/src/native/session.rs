@@ -146,7 +146,7 @@ pub(crate) mod mock {
             .as_mut()
             .expect("offline process Host is installed");
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(2, session.host.sample_rate()))
+            .spec(AudioSpec::stereo(session.host.sample_rate()))
             .frames(frames)
             .build();
         let result = session.host.render(&request, cancel, &mut Discard);

@@ -52,7 +52,7 @@ impl SourceResidency {
         meta: AudioChunkInfo,
         input: &[f32],
     ) -> Result<(), ElasticError> {
-        let channels = usize::from(meta.spec.channels.max(1));
+        let channels = usize::from(meta.spec.channels().max(1));
         let frames = input.len() / channels;
         if frames == 0 {
             return Ok(());
@@ -386,7 +386,7 @@ impl SourceResidency {
         input: &[f32],
         frontier: Option<u64>,
     ) -> Result<(), ElasticError> {
-        let channels = usize::from(meta.spec.channels.max(1));
+        let channels = usize::from(meta.spec.channels().max(1));
         if let Some(frontier) = frontier {
             self.retain_from(frontier, channels);
         }

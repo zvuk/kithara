@@ -265,7 +265,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     }
 
     fn prime_native_projection(&mut self, cue: u64) -> Result<(), ElasticError> {
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let latency = self
             .engine
             .as_ref()
@@ -337,7 +337,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         span: SourceSpan,
         speed: f64,
     ) -> Result<(usize, usize, usize), ElasticError> {
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let frames =
             usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
         let count = frames

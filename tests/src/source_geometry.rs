@@ -7,7 +7,7 @@ use std::{
 
 use kithara::{
     platform::time::Duration,
-    signal::{AudioChunkInfo, AudioSpec, SourceSpan, TransportRevision},
+    signal::{AudioChunkInfo, AudioSpec, ChannelLayout, SourceSpan, TransportRevision},
 };
 use kithara_test_utils::{
     test::usdt::{self, ProbeEvent},
@@ -143,7 +143,7 @@ impl Pending {
         self.transport_revision =
             NonZeroU64::new(field(event, "transport_revision")?).map(TransportRevision::from);
         self.identity = Some((
-            AudioSpec::new(channels, rate),
+            AudioSpec::new(ChannelLayout::unspecified(channels), rate),
             field(event, "source_revision")?,
             present == 1,
         ));
@@ -314,7 +314,7 @@ impl Capture {
                 .map_err(|error| error.to_string())?
             || spec.sample_rate.get() != self.sample_rate
             || source.sample_rate().get() != self.sample_rate
-            || spec.channels != CHANNELS
+            || spec.channels() != CHANNELS
             || !present
             || source.render_revision() != pending.revision
             || source.start() != pending.source_start
@@ -633,7 +633,7 @@ mod tests {
     fn fixture_capture(span: SourceSpan, cuts: &[u64]) -> Capture {
         let rate = span.sample_rate();
         let identity = SourceIdentity {
-            spec: AudioSpec::new(CHANNELS, rate),
+            spec: AudioSpec::stereo(rate),
             source_revision: 7,
             media_origin: Some(Duration::ZERO),
         };
@@ -754,7 +754,7 @@ mod tests {
             revision: source.render_revision(),
             source_start: source.start(),
             source_end: source.end(),
-            identity: Some((AudioSpec::new(CHANNELS, rate), 7, true)),
+            identity: Some((AudioSpec::stereo(rate), 7, true)),
             segment: Some(0),
             transport_revision: None,
             origin: Some(Duration::ZERO),
@@ -783,7 +783,7 @@ mod tests {
     fn revision_capture(first_new: u64) -> Capture {
         let rate = NonZeroU32::new(48_000).expect("test sample rate");
         let identity = SourceIdentity {
-            spec: AudioSpec::new(CHANNELS, rate),
+            spec: AudioSpec::stereo(rate),
             source_revision: 7,
             media_origin: Some(Duration::ZERO),
         };

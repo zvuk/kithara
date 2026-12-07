@@ -29,7 +29,7 @@ fn mp3_universal_decoder_emits_non_empty_chunks(tone_mp3: &'static [u8]) {
             DecoderChunkOutcome::Chunk(chunk) => {
                 assert!(chunk.frames() > 0, "Chunk frames must be > 0");
                 assert!(chunk.spec().sample_rate.get() > 0);
-                assert!(chunk.spec().channels > 0);
+                assert!(chunk.spec().channels() > 0);
                 got_chunk = true;
                 break;
             }

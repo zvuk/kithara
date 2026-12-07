@@ -22,7 +22,6 @@ mod consts {
     /// and this window keeps even that history inside `usdt::MAX_EVENTS`, so
     /// the walk count is what fails there, not the recorder.
     pub(in crate::rt) const CENSUS_BLOCKS: usize = 32;
-    pub(in crate::rt) const CHANNELS: u16 = 2;
     /// Callbacks a cell renders after warmup, read as
     /// `MEASURED_BLOCKS / CENSUS_BLOCKS` windows. Every one of them is checked
     /// for the exact sum of all its tracks, so the length is the PCM evidence;
@@ -45,10 +44,7 @@ fn non_zero(value: u32, label: &str) -> NonZeroU32 {
 }
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(
-        consts::CHANNELS,
-        non_zero(consts::SAMPLE_RATE, "sample rate"),
-    )
+    AudioSpec::stereo(non_zero(consts::SAMPLE_RATE, "sample rate"))
 }
 
 fn processor(block_frames: u32) -> (DeadlineMixer, TestEnds) {

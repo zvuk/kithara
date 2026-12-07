@@ -69,7 +69,7 @@ fn take_fade_envelopes(parts: Vec<DeckPart>) -> (CrossfadeEnvelope, CrossfadeEnv
 }
 
 fn dc_packets(rate: NonZeroU32, sample: f32, frames: usize) -> (PacketRing, Box<PcmReceiver>) {
-    let spec = AudioSpec::new(2, rate);
+    let spec = AudioSpec::stereo(rate);
     let mut packets = PacketRing::new(spec, Duration::from_secs(60), 2);
     let samples = vec![sample; frames * 2];
     packets.push(PcmPacket::Chunk(Box::new(chunk(

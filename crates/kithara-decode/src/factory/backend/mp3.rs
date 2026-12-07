@@ -222,8 +222,8 @@ fn decode(mut decoder: Box<dyn Decoder>, seek: Option<Duration>) -> Decoded {
                     first + mono.len(),
                     "decoded PCM must stay contiguous"
                 );
-                let channels = usize::from(chunk.meta.spec.channels);
-                let scale = f32::from(chunk.meta.spec.channels);
+                let channels = usize::from(chunk.meta.spec.channels());
+                let scale = f32::from(chunk.meta.spec.channels());
                 mono.extend(
                     chunk
                         .samples

@@ -31,7 +31,7 @@ struct OriginDecoder {
 impl OriginDecoder {
     fn new(initial: Option<Duration>, gap: u64) -> Self {
         Self {
-            spec: AudioSpec::new(2, NonZeroU32::new(1_000).expect("source rate")),
+            spec: AudioSpec::stereo(NonZeroU32::new(1_000).expect("source rate")),
             initial: initial.map(|position| {
                 PcmOrigin::new(
                     position,

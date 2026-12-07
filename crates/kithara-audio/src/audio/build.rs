@@ -409,7 +409,7 @@ mod tests {
             .expect("resident WAV decoder");
         spawn_blocking(move || {
             assert_eq!(decoder.spec().sample_rate.get(), 44_100);
-            assert_eq!(decoder.spec().channels, 2);
+            assert_eq!(decoder.spec().channels(), 2);
             let mut frames = 0;
             loop {
                 match decoder.next_chunk().expect("resident PCM") {

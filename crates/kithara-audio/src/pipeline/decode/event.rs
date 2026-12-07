@@ -88,7 +88,7 @@ fn decoder_resampler_event(
         backend: map_resampler_kind(backend),
         input_rate,
         output_rate,
-        channels: spec.channels,
+        channels: spec.channels(),
         bypassed: input_rate == output_rate,
     })
 }

@@ -96,10 +96,13 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::consts;
+    use crate::{ChannelLayout, consts};
 
     fn spec(channels: u16) -> AudioSpec {
-        AudioSpec::new(channels, consts::INTERLEAVED_RATE)
+        AudioSpec::new(
+            ChannelLayout::unspecified(channels),
+            consts::INTERLEAVED_RATE,
+        )
     }
 
     #[kithara::test]

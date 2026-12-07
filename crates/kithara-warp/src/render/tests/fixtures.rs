@@ -1,7 +1,7 @@
 use std::{num::NonZero, ops::ControlFlow};
 
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 #[cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
@@ -36,7 +36,7 @@ pub(super) fn chunk(pools: &Pools, samples: &[f32]) -> AudioChunk {
     AudioChunk::new(
         AudioChunkInfo {
             spec: AudioSpec {
-                channels: consts::CH,
+                layout: ChannelLayout::STEREO,
                 sample_rate: NonZero::new(consts::SR).unwrap(),
             },
             frames: u32::try_from(frames).unwrap_or(0),
@@ -82,7 +82,7 @@ pub(super) fn expected_bin(freq: f64) -> usize {
 
 pub(super) fn spec() -> AudioSpec {
     AudioSpec {
-        channels: consts::CH,
+        layout: ChannelLayout::STEREO,
         sample_rate: NonZero::new(consts::SR).unwrap(),
     }
 }

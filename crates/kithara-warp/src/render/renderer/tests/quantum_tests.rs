@@ -12,10 +12,7 @@ use crate::{
 const PACKET: usize = 512;
 
 fn unity_renderer(backend: StretchKind) -> WarpRenderer<TestPools> {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(backend)
         .speed(1.0)
@@ -81,10 +78,7 @@ fn prepared_output_storage_follows_the_quantum_without_narrowing_rates(
     #[case] quantum: Option<usize>,
     #[case] expected: usize,
 ) {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Glide)
         .maybe_render_quantum_frames(quantum.and_then(NonZeroUsize::new))
@@ -107,7 +101,7 @@ fn prepared_output_storage_follows_the_quantum_without_narrowing_rates(
                 .as_ref()
                 .expect("prepared output scratch")
                 .capacity(),
-            expected * usize::from(spec.channels)
+            expected * usize::from(spec.channels())
         );
         let envelope = capabilities.rate_envelope();
         assert_eq!(envelope.min_source_frames_per_output(), 0.05);
@@ -120,10 +114,7 @@ fn prepared_output_storage_follows_the_quantum_without_narrowing_rates(
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_output_preparation_retains_native_priming_capacity(#[case] backend: StretchKind) {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(backend)
         .controls(WarpControls::builder().pitch(Pitch::HELD).build())
@@ -149,7 +140,7 @@ fn keylocked_output_preparation_retains_native_priming_capacity(#[case] backend:
 fn keylocked_quantum_bounds_scratch_and_reuses_pooled_buffers(#[case] backend: StretchKind) {
     use crate::test_pools::sample_buffer;
 
-    let spec = AudioSpec::new(consts::CH, NonZeroU32::new(consts::SR).expect("sr"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sr"));
     let quantum = NonZeroUsize::new(64).expect("quantum");
     let config = WarpConfig::builder()
         .backend(backend)
@@ -166,7 +157,7 @@ fn keylocked_quantum_bounds_scratch_and_reuses_pooled_buffers(#[case] backend: S
         .capabilities()
         .latency()
         .second();
-    let ch = usize::from(spec.channels);
+    let ch = usize::from(spec.channels());
     assert_eq!(
         r.scratch.as_ref().expect("scratch").capacity(),
         quantum.get().max(lat).max(r.source_block_frames.get()) * ch,

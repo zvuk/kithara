@@ -8,7 +8,7 @@ use kithara_play::{
     Bound, Outbox, OutputSnapshot, PlayError, Player, Track, TrackCommand, TrackFactory,
     TrackStatus as PlayingStatus,
 };
-use kithara_signal::{AudioSpec, FrameCount, SessionFrame};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, SessionFrame};
 
 use super::{
     super::{
@@ -232,7 +232,7 @@ where
 
     pub(in crate::queue) fn frames(&self, duration: Duration) -> Result<FrameCount, PlayError> {
         let sample_rate = NonZeroU32::new(self.deck.mixer.sample_rate).ok_or(PlayError::Untimed)?;
-        let spec = AudioSpec::new(1, sample_rate);
+        let spec = AudioSpec::new(ChannelLayout::unspecified(1), sample_rate);
         spec.frames_for(duration)
             .map_err(|error| PlayError::Internal(error.to_string()))
     }

@@ -1,5 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::num::NonZeroU64;
 use std::{num::NonZeroU32, ops::Deref};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -97,9 +95,11 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+use std::num::NonZeroU64;
+
+#[cfg(not(target_arch = "wasm32"))]
 use crate::usdt_trace;
 
-const CHANNELS: u16 = 2;
 /// Cadence a device-free harness renders itself at when the test is not
 /// pulling the playhead — the audio-device tick an offline session has no
 /// device to receive.
@@ -806,8 +806,7 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     let rate = host.output_sample_rate().output();
-    AudioSpec::new(
-        CHANNELS,
+    AudioSpec::stereo(
         NonZeroU32::new(rate).expect("product offline Host renders at a non-zero rate"),
     )
 }

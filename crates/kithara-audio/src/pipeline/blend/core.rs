@@ -47,7 +47,7 @@ impl GaplessBlender {
             return;
         };
         let channels =
-            NonZeroUsize::new(usize::from(chunk.spec().channels)).unwrap_or(NonZeroUsize::MIN);
+            NonZeroUsize::new(usize::from(chunk.spec().channels())).unwrap_or(NonZeroUsize::MIN);
         let outgoing_start = usize::from(*frame).saturating_mul(channels.get());
         let outgoing_end = usize::from(*frames).saturating_mul(channels.get());
         let processed = crossfade_linear(
@@ -155,5 +155,5 @@ fn join_frames(spec: AudioSpec) -> u16 {
 }
 
 fn join_samples(spec: AudioSpec) -> usize {
-    usize::from(join_frames(spec)).saturating_mul(usize::from(spec.channels.max(1)))
+    usize::from(join_frames(spec)).saturating_mul(usize::from(spec.channels().max(1)))
 }

@@ -67,7 +67,7 @@ fn recording_config(sample_rate: u32, packet_frames: usize) -> RecordingConfig {
 }
 
 fn offline_render(sample_rate: NonZeroU32, frames: u64) -> (Host<TestPools>, OfflineRenderRequest) {
-    let spec = AudioSpec::new(CHANNELS, sample_rate);
+    let spec = AudioSpec::stereo(sample_rate);
     let session = HostConfig::offline(pools())
         .settings(HostSettings::builder().sample_rate(sample_rate).build())
         .build();

@@ -215,7 +215,7 @@ fn a_frame_100224_blend_is_not_a_completed_abr_switch() {
     const START: usize = 100_224;
     const CHUNK: usize = 1_152;
     const JOIN: usize = 1_764;
-    let spec = AudioSpec::new(2, 44_100u32.try_into().expect("sample rate"));
+    let spec = AudioSpec::stereo(44_100u32.try_into().expect("sample rate"));
     let sample = |wave: Wave, frame| f32::from(wave.sample(frame, 44_100)) / 32_768.0;
     let samples: Vec<_> = (0..CHUNK * (2 + consts::POST_SWITCH_CHUNKS))
         .map(|offset| {
@@ -263,7 +263,7 @@ fn a_completed_join_does_not_hide_corrupt_post_switch_pcm() {
     use kithara::{audio::mock::TestPcmReader, signal::AudioSpec};
 
     let _trace = usdt_trace::scope();
-    let spec = AudioSpec::new(2, 44_100u32.try_into().expect("sample rate"));
+    let spec = AudioSpec::stereo(44_100u32.try_into().expect("sample rate"));
     let mut audio = TestPcmReader::with_samples(spec, vec![0.25; 128]);
     let frontier = spec.duration_for(32).expect("frontier");
     tracing::event!(target: "kithara_audio_probe", tracing::Level::TRACE,
@@ -636,15 +636,15 @@ async fn stress_seek_abr_audio(
     let spec = audio.spec();
     info!(
         sample_rate = spec.sample_rate,
-        channels = spec.channels,
+        channels = spec.channels(),
         "Audio pipeline created"
     );
 
     let result = spawn_blocking(move || {
         let _ = audio.preload();
-        let channels = usize::from(spec.channels);
+        let channels = usize::from(spec.channels());
         let chunk_samples = num_traits::cast::<f64, usize>(
-            consts::CHUNK_SECS * f64::from(spec.sample_rate.get()) * f64::from(spec.channels),
+            consts::CHUNK_SECS * f64::from(spec.sample_rate.get()) * f64::from(spec.channels()),
         )
         .unwrap_or(usize::MAX);
         let mut buf = vec![0.0f32; chunk_samples];

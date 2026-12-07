@@ -18,7 +18,7 @@ fn sample_buffer(values: &[f32]) -> SampleBuffer {
 }
 
 fn chunk(spec: AudioSpec, frame_offset: u64, frames: usize, input: &[f32]) -> AudioChunk {
-    let samples = frames.saturating_mul(usize::from(spec.channels));
+    let samples = frames.saturating_mul(usize::from(spec.channels()));
     let pcm = &input[..samples];
     AudioChunk::new(
         AudioChunkInfo {
@@ -31,7 +31,7 @@ fn chunk(spec: AudioSpec, frame_offset: u64, frames: usize, input: &[f32]) -> Au
 }
 
 fn mono_spec() -> AudioSpec {
-    AudioSpec::new(1, NonZeroU32::new(48_000).expect("test rate"))
+    AudioSpec::mono(NonZeroU32::new(48_000).expect("test rate"))
 }
 
 fn collect_pcm(out: &[AudioChunk]) -> Vec<f32> {
@@ -56,7 +56,7 @@ fn leading_trim_updates_offset_and_timestamp(trim_ramp: Vec<f32>) {
     assert_eq!(out.meta.timestamp, Duration::from_millis(12));
     assert_eq!(out.samples[0], 576.0);
 
-    let spec = AudioSpec::new(1, NonZeroU32::new(44_100).expect("fractional frame rate"));
+    let spec = AudioSpec::mono(NonZeroU32::new(44_100).expect("fractional frame rate"));
     for phase in [Duration::ZERO, Duration::from_micros(250)] {
         let mut whole = GaplessTrimmer::from(GaplessInfo {
             leading_frames: 1_015,

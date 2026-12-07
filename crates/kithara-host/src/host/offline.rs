@@ -29,7 +29,6 @@ mod consts {
         Some(value) => value,
         None => unreachable!(),
     };
-    pub(super) const CHANNELS: u16 = 2;
     #[cfg(test)]
     pub(super) const SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
         Some(value) => value,
@@ -270,7 +269,7 @@ where
                 "offline session reported a zero output rate".into(),
             ))
         })?;
-        let spec = AudioSpec::new(consts::CHANNELS, rate);
+        let spec = AudioSpec::stereo(rate);
         let (_platform, runtime) = self
             ._session
             .offline_mut()
@@ -290,7 +289,7 @@ mod tests {
     use kithara_effects::LookaheadMs;
     use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSinkError};
     use kithara_platform::CancelScope;
-    use kithara_signal::SessionFrame;
+    use kithara_signal::{ChannelLayout, SessionFrame};
     use kithara_test_utils::{
         bufpool::{TestPools, pools},
         kithara,
@@ -372,7 +371,7 @@ mod tests {
         let mut host = Host::<TestPools>::new(HostConfig::builder(pools()).build())
             .expect("fixture realtime Host");
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(consts::CHANNELS, consts::SAMPLE_RATE))
+            .spec(AudioSpec::stereo(consts::SAMPLE_RATE))
             .frames(0..1)
             .build();
         let cancel = CancelScope::new(None);
@@ -381,6 +380,32 @@ mod tests {
             host.render(&request, &cancel.token(), &mut Discard),
             Err(OfflineRenderError::SessionModeUnavailable)
         ));
+    }
+
+    #[kithara::test(native)]
+    fn offline_host_requires_positioned_stereo_and_rejects_unspecified_layout() {
+        let mut host = tempo_host();
+        let rate = host.sample_rate();
+        let unspecified = AudioSpec::new(ChannelLayout::unspecified(2), rate);
+        let bad_request = OfflineRenderRequest::builder()
+            .spec(unspecified)
+            .frames(0..4)
+            .build();
+        let ok_request = OfflineRenderRequest::builder()
+            .spec(AudioSpec::stereo(rate))
+            .frames(0..4)
+            .build();
+        let cancel = CancelScope::new(None);
+
+        assert!(matches!(
+            host.render(&bad_request, &cancel.token(), &mut Discard),
+            Err(OfflineRenderError::SpecMismatch { expected, actual })
+                if expected == AudioSpec::stereo(rate) && actual == unspecified
+        ));
+        let report = host
+            .render(&ok_request, &cancel.token(), &mut Discard)
+            .expect("positioned stereo offline capture request succeeds");
+        assert_eq!(report.frames, 4);
     }
 
     /// The output block of [`tempo_host`]: one block is the delivery of a
@@ -412,7 +437,7 @@ mod tests {
         sink: &mut dyn RenderSink,
     ) {
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(consts::CHANNELS, consts::SAMPLE_RATE))
+            .spec(AudioSpec::stereo(consts::SAMPLE_RATE))
             .frames(frames)
             .build();
         let cancel = CancelScope::new(None);
@@ -602,7 +627,7 @@ mod tests {
         let pre_roll = render_samples(&mut delayed, 0..latency);
         render_frames(&mut delayed, latency..CONTENT.start + latency);
         let request = OfflineRenderRequest::builder()
-            .spec(AudioSpec::new(consts::CHANNELS, consts::SAMPLE_RATE))
+            .spec(AudioSpec::stereo(consts::SAMPLE_RATE))
             .frames(CONTENT.start + latency..CONTENT.end + latency)
             .build();
         let mut recording = Capture::default();

@@ -263,7 +263,7 @@ mod tests {
     ) {
         const MICRO: u128 = 1_000_000;
         let rate = NonZeroU32::new(48_000).expect("rate");
-        let spec = AudioSpec::new(2, rate);
+        let spec = AudioSpec::stereo(rate);
         let denominator = NonZeroU128::new(denominator * MICRO).expect("denominator");
         let outgoing = SourceSpan::try_from((
             outgoing_residue,

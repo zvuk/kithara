@@ -17,7 +17,7 @@ fn scripted_decoder_exposes_gapless_track_info() {
     let mut track_info = DecoderTrackInfo::default();
     track_info.gapless = Some(gapless);
 
-    let spec = AudioSpec::new(2, NonZeroU32::new(44100).expect("test rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44100).expect("test rate"));
     let (decoder, _) = scripted_decoder(
         spec,
         Vec::new(),

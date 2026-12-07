@@ -23,10 +23,7 @@ fn synthetic_gapless_tracks_have_no_boundary_energy_dip(
     gapless_sine_whole: Vec<f32>,
 ) {
     let pools = pools();
-    let spec = AudioSpec::new(
-        GAPLESS_CHANNELS,
-        NonZeroU32::new(GAPLESS_SAMPLE_RATE).expect("test rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(GAPLESS_SAMPLE_RATE).expect("test rate"));
     let leading_frames = usize::try_from(AAC_GAPLESS_ENCODER_DELAY).expect("AAC delay fits usize");
     let trailing_frames =
         usize::try_from(AAC_GAPLESS_TRAILING_DELAY).expect("AAC padding fits usize");

@@ -112,12 +112,12 @@ fn radio_profile_matches_prepared_pcm(
     }
     let spec = decoder.spec();
     assert_eq!(
-        (spec.sample_rate.get(), spec.channels),
+        (spec.sample_rate.get(), spec.channels()),
         (reference.sample_rate, reference.channels)
     );
     assert!(!pcm.is_empty() && pcm.iter().all(|sample| sample.is_finite()));
-    let skip = 8192 * usize::from(spec.channels);
-    let window = 8000 * usize::from(spec.channels);
+    let skip = 8192 * usize::from(spec.channels());
+    let window = 8000 * usize::from(spec.channels());
     assert!(pcm.len() >= skip + window && reference.samples.len() >= skip + window);
     // Eighty tone periods after priming and before final padding.
     let candidate = rms(&pcm[skip..skip + window]);

@@ -223,7 +223,7 @@ where
         output_limit: usize,
     ) -> Option<AudioChunk> {
         let meta = self.pending_unity_meta?;
-        let channels = usize::from(meta.spec.channels);
+        let channels = usize::from(meta.spec.channels());
         let frames = usize::try_from(meta.frames).ok()?;
         if frames > output_limit {
             return self.emit_unity_prefix(meta, frames, channels, replacement, output_limit);
@@ -292,7 +292,7 @@ where
     S: HasPool<f32>,
 {
     pub(super) fn process_unity(&mut self, mut chunk: AudioChunk) -> Option<AudioChunk> {
-        let channels = usize::from(self.spec.channels.max(1));
+        let channels = usize::from(self.spec.channels().max(1));
         if !self.active {
             if let Some(resident) = self.residency.as_mut()
                 && let Err(error) = resident.blend_replacement(&mut chunk.samples, channels)
@@ -467,7 +467,7 @@ where
     }
 
     fn emit_mapped_drain(&mut self, span: SourceSpan) -> Result<AudioChunk, ElasticError> {
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         self.residency
             .as_mut()
             .ok_or(ElasticError::PoolCapacity)?
@@ -537,7 +537,7 @@ where
             return Err(crate::WarpRenderError::NeedsService);
         }
         self.output_start_meta = None;
-        let channels = usize::from(self.spec.channels.max(1));
+        let channels = usize::from(self.spec.channels().max(1));
         if self.pending_unity_meta.is_some() {
             return Ok(self.advance_transition(channels, None, output_limit));
         }
@@ -596,7 +596,7 @@ where
 
     fn render_mapped_chunk(&mut self, chunk: AudioChunk, span: SourceSpan) -> Option<AudioChunk> {
         self.mapped_render = true;
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         if span.output_frames() == 0 {
             self.last_input_meta = Some(chunk.meta);
             self.defer_scratch(Some(chunk.samples));
@@ -732,7 +732,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     /// Output frames of the running engine's tail that source supports: its
     /// cached projection output plus its output latency.
     pub(in crate::render) fn supported_tail_frames(&self) -> Result<usize, ElasticError> {
-        let channels = usize::from(self.spec.channels.max(1));
+        let channels = usize::from(self.spec.channels().max(1));
         let cached_frames = self
             .projection
             .as_ref()
@@ -829,7 +829,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     /// now and runs over that prefix.
     #[kithara::hang_watchdog]
     fn retain_replacement(&mut self) -> Result<(), ElasticError> {
-        let channels = usize::from(self.spec.channels.max(1));
+        let channels = usize::from(self.spec.channels().max(1));
         let supported_frames = self.supported_tail_frames()?;
         let supported_samples = supported_frames
             .checked_mul(channels)

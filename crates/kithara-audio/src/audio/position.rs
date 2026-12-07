@@ -108,7 +108,7 @@ mod tests {
 
     fn metadata(rate: u32, offset: u64, frames: u32, timestamp: Duration) -> AudioChunkInfo {
         AudioChunkInfo {
-            spec: AudioSpec::new(2, NonZeroU32::new(rate).expect("test rate")),
+            spec: AudioSpec::stereo(NonZeroU32::new(rate).expect("test rate")),
             frame_offset: offset,
             frames,
             timestamp,

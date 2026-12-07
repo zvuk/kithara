@@ -577,7 +577,10 @@ fn voice_intervals(
         "actual first SourceSpan starts at the supplied first grid boundary"
     );
     assert_eq!(
-        (first_info.spec.sample_rate.get(), first_info.spec.channels),
+        (
+            first_info.spec.sample_rate.get(),
+            first_info.spec.channels()
+        ),
         (RATE, 2),
         "UNSUPPORTED_ORACLE_WITNESS: the fixed native source format never changes"
     );

@@ -26,7 +26,9 @@ where
             codec,
             sample_rate,
             decoder_frames: self.codec.decoder_algo_delay(codec),
-            rebase_frames: kithara_signal::AudioSpec::new(self.spec.channels, sample_rate)
+            rebase_frames: self
+                .spec
+                .with_sample_rate(sample_rate)
                 .frame_at(self.codec.media_time_rebase()?)
                 .ok()?,
         })

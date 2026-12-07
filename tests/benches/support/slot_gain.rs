@@ -33,7 +33,7 @@ pub(super) async fn loaded_player() -> OfflinePlayer {
         RATE,
     )
     .await;
-    let spec = AudioSpec::new(2, NonZeroU32::new(RATE).expect("nonzero fixture rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(RATE).expect("nonzero fixture rate"));
     let TrackSource::Uri(uri) = harness.pcm_deck(Box::new(TestPcmReader::with_pcm(
         spec,
         600.0,

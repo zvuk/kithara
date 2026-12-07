@@ -12,7 +12,7 @@ pub(in crate::composed) fn write_silent_test_frame(
 ) -> DecodeResult<u32> {
     let frames = usize::try_from(frames_per_call)?;
     let samples = frames
-        .checked_mul(usize::from(spec.channels))
+        .checked_mul(usize::from(spec.channels()))
         .ok_or_else(|| DecodeError::InvalidData {
             detail: "test frame sample count overflow",
         })?;

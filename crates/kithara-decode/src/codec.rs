@@ -62,7 +62,7 @@ pub(crate) fn decoded_profile(
     if codec == AudioCodec::AacLc
         && input.sample_rate.get().checked_mul(2) == Some(output.sample_rate.get())
     {
-        if input.channels == 1 && output.channels == 2 {
+        if input.channels() == 1 && output.channels() == 2 {
             AudioCodec::AacHeV2
         } else {
             AudioCodec::AacHe
@@ -202,6 +202,7 @@ pub(crate) trait FrameCodec: Send + 'static {
 
 #[cfg(test)]
 mod tests {
+    use kithara_signal::ChannelLayout;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -221,8 +222,14 @@ mod tests {
         #[case] channels: u16,
         #[case] expected: AudioCodec,
     ) {
-        let input = AudioSpec::new(1, NonZeroU32::new(24_000).expect("core rate"));
-        let output = AudioSpec::new(channels, NonZeroU32::new(48_000).expect("output rate"));
+        let input = AudioSpec::new(
+            ChannelLayout::unspecified(1),
+            NonZeroU32::new(24_000).expect("core rate"),
+        );
+        let output = AudioSpec::new(
+            ChannelLayout::unspecified(channels),
+            NonZeroU32::new(48_000).expect("output rate"),
+        );
         assert_eq!(decoded_profile(AudioCodec::AacLc, input, output), expected);
         assert_eq!(
             decoded_profile(AudioCodec::AacLc, input, input),

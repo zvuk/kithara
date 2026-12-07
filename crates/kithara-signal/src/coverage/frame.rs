@@ -55,12 +55,12 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{FrameCoverage, Range, RangeSet};
-    use crate::{AudioChunkInfo, AudioSpec, consts};
+    use crate::{AudioChunkInfo, AudioSpec, ChannelLayout, consts};
 
     fn meta(frame_offset: u64, frames: u32) -> AudioChunkInfo {
         AudioChunkInfo {
             spec: AudioSpec {
-                channels: 2,
+                layout: ChannelLayout::STEREO,
                 sample_rate: consts::FRAME_RATE,
             },
             frame_offset,

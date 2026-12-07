@@ -521,14 +521,14 @@ async fn stress_seek_lifecycle_with_zero_reset(
     let spec = audio.spec();
     info!(
         sample_rate = spec.sample_rate,
-        channels = spec.channels,
+        channels = spec.channels(),
         "Audio pipeline created"
     );
 
     let result = spawn_blocking(move || {
-        let channels = usize::from(spec.channels);
+        let channels = usize::from(spec.channels());
         let chunk_samples = num_traits::cast::<f64, usize>(
-            0.05 * f64::from(spec.sample_rate.get()) * f64::from(spec.channels),
+            0.05 * f64::from(spec.sample_rate.get()) * f64::from(spec.channels()),
         )
         .unwrap_or(usize::MAX);
         let mut buf = vec![0.0f32; chunk_samples];

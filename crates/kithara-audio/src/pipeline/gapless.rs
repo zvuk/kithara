@@ -256,7 +256,7 @@ mod tests {
         #[case] leading: u64,
         #[case] expected_ns: u64,
     ) {
-        let spec = AudioSpec::new(2, NonZeroU32::new(rate).expect("source rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(rate).expect("source rate"));
         let profile = GaplessProfile::new(
             spec,
             Some(kithara_decode::GaplessInfo::new(leading, 0)),
@@ -305,7 +305,7 @@ mod tests {
 
     #[kithara::test]
     fn disabled_visible_origin_preserves_unrepresentable_source_frames() {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("source rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("source rate"));
         let profile =
             GaplessProfile::new(spec, Some(kithara_decode::GaplessInfo::new(661, 0)), None);
         assert_eq!(

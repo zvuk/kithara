@@ -53,7 +53,7 @@ impl Decoder for FailedDecoder {
         Err(self.seek_error.take().expect("one scripted seek"))
     }
     fn spec(&self) -> AudioSpec {
-        AudioSpec::new(2, NonZeroU32::MIN)
+        AudioSpec::stereo(NonZeroU32::MIN)
     }
     fn update_byte_len(&self, _len: u64) {}
 }
@@ -401,7 +401,7 @@ impl Decoder for ByteEofDecoder {
         })
     }
     fn spec(&self) -> AudioSpec {
-        AudioSpec::new(2, NonZeroU32::MIN)
+        AudioSpec::stereo(NonZeroU32::MIN)
     }
     fn update_byte_len(&self, _len: u64) {}
 }

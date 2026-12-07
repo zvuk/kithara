@@ -2580,7 +2580,7 @@ fn check_seek_source_payload(
             || info.segment.get() != segment
             || info.spec.sample_rate.get() != SAMPLE_RATE
             || span.sample_rate().get() != SAMPLE_RATE
-            || info.spec.channels != CHANNELS
+            || info.spec.channels() != CHANNELS
             || info.media_origin != Some(Duration::ZERO)
             || info.render_revision != span.render_revision()
             || info.mapping_revision != span.mapping_revision()

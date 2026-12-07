@@ -22,7 +22,7 @@ fn empty_slot(
     ends: &mut TestEnds,
     playing: bool,
 ) -> (PacketRing, *const crate::PcmReceiver) {
-    let spec = AudioSpec::new(2, shape().sample_rate);
+    let spec = AudioSpec::stereo(shape().sample_rate);
     let mut packets = PacketRing::new(spec, Duration::from_secs(1), 2);
     let resource = Box::new(packets.receiver.take().expect("receiver"));
     let receiver = std::ptr::from_ref(resource.as_ref());
@@ -323,7 +323,7 @@ fn a_shorter_fade_does_not_move_the_pending_stop_deadline_or_invent_source_frame
         DeckPart::Returned(Returned::Stopped { slot: A, resume: Some(mark) })
             if mark.session == frame_at(BLOCK + 64)
                 && mark.lane.frame == (BLOCK + 32) as u64
-                && mark.position == AudioSpec::new(2, shape().sample_rate)
+                && mark.position == AudioSpec::stereo(shape().sample_rate)
                     .duration_for((BLOCK + 32) as u64).expect("consumed frontier")
     )));
 }

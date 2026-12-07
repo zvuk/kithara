@@ -212,7 +212,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         output: std::ops::Range<usize>,
         nominal: Option<SourceSpan>,
     ) -> Result<(), ElasticError> {
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let resident = self.residency.as_ref().ok_or(ElasticError::PoolCapacity)?;
         if output.is_empty() {
             return Ok(());
@@ -261,7 +261,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     }
 
     fn prepare_projection_buffer(&mut self, frames: usize) -> Result<(), ElasticError> {
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let count = frames
             .checked_mul(channels)
             .ok_or(ElasticError::SampleCountOverflow)?;
@@ -391,7 +391,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         {
             return self.render_native_projection(span, speed);
         }
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let latency = capabilities.latency();
         let stages = self.projection_stages()?;
         let lookahead = latency
@@ -508,7 +508,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         if history == 0 || warm == 0 {
             return Ok(());
         }
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let lead = self.prepare_prime_source(span, history, warm, stages)?;
         let speed = self.mapped_frame_speed(span.start(), self.spec.sample_rate, 0)?;
         let factors = pitch_factors(self.target_pitch(speed) / speed, stages);

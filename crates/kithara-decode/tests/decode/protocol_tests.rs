@@ -144,7 +144,7 @@ fn total_frames_are_consistent_across_backends(#[case] backend: Backend, tone_mp
     let frames = |backend: Backend| {
         let mut dec = backend.make_mp3(tone_mp3);
         let samples = drain_all(&mut *dec);
-        samples.len() / dec.spec().channels.max(1) as usize
+        samples.len() / dec.spec().channels().max(1) as usize
     };
     let first = frames(Backend::Default);
     let other = frames(backend);
@@ -214,13 +214,13 @@ fn wav_pcm_round_trip_matches_signal_across_backends(
         "{backend:?}: sample rate mismatch"
     );
     assert_eq!(
-        spec.channels,
+        spec.channels(),
         consts::WAV_CHANNELS,
         "{backend:?}: channel count mismatch"
     );
 
     let samples = drain_all(&mut *dec);
-    let channels = usize::from(spec.channels).max(1);
+    let channels = usize::from(spec.channels()).max(1);
     let frames = samples.len() / channels;
 
     let tol = consts::WAV_FRAMES / 200;
@@ -287,10 +287,10 @@ fn apple_decodes_standalone(#[case] case: StandaloneCase, standalone_audio: [&'s
         spec.sample_rate.get() >= 8000,
         "{case:?} sample rate sanity"
     );
-    assert!(spec.channels >= 1, "{case:?} channel count sanity");
+    assert!(spec.channels() >= 1, "{case:?} channel count sanity");
 
     let samples = drain_all(&mut *decoder);
-    let frames = samples.len() / usize::from(spec.channels.max(1));
+    let frames = samples.len() / usize::from(spec.channels().max(1));
     let expected: usize = spec.sample_rate.get().as_(); // 1-second fixtures
     let tol = expected / 10;
     assert!(

@@ -1,4 +1,5 @@
 use kithara_effects::eq::{EqConfig, IsolatorEq};
+use kithara_signal::ChannelLayout;
 use kithara_test_fixtures::unit_fixtures::{
     eq_finite, eq_half, eq_oscillation, eq_silence, eq_sine_40, eq_sine_1000, eq_sine_10000,
     eq_sine_15000, eq_transition,
@@ -10,7 +11,10 @@ use super::{
 };
 
 fn spec(channels: u16) -> AudioSpec {
-    AudioSpec::new(channels, NonZeroU32::new(44_100).expect("positive rate"))
+    AudioSpec::new(
+        ChannelLayout::unspecified(channels),
+        NonZeroU32::new(44_100).expect("positive rate"),
+    )
 }
 
 fn equalizer(pools: &Pools, count: usize) -> StereoEq {

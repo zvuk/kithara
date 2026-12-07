@@ -7,10 +7,7 @@ pub(in crate::pipeline::source) fn produced_data(fetch: Fetch<AudioChunk>) -> Au
 }
 
 pub(in crate::pipeline::source) fn spec(sample_rate: u32) -> AudioSpec {
-    AudioSpec::new(
-        consts::REBUILD_CHANNELS,
-        NonZeroU32::new(sample_rate).expect("test sample rate is non-zero"),
-    )
+    AudioSpec::stereo(NonZeroU32::new(sample_rate).expect("test sample rate is non-zero"))
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -130,7 +127,7 @@ impl Decoder for TestDecoder {
     }
 
     fn spec(&self) -> AudioSpec {
-        AudioSpec::new(2, NonZeroU32::MIN)
+        AudioSpec::stereo(NonZeroU32::MIN)
     }
 
     fn update_byte_len(&self, _len: u64) {}
@@ -162,7 +159,7 @@ impl Decoder for FailingDecoder {
     }
 
     fn spec(&self) -> AudioSpec {
-        AudioSpec::new(2, NonZeroU32::MIN)
+        AudioSpec::stereo(NonZeroU32::MIN)
     }
 
     fn update_byte_len(&self, _len: u64) {}
@@ -199,7 +196,7 @@ impl Decoder for ProfileCountingDecoder {
     }
 
     fn spec(&self) -> AudioSpec {
-        AudioSpec::new(2, NonZeroU32::MIN)
+        AudioSpec::stereo(NonZeroU32::MIN)
     }
 
     fn update_byte_len(&self, _len: u64) {}

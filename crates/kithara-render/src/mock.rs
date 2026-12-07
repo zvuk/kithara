@@ -342,7 +342,7 @@ mod tests {
     }
 
     fn pcm() -> Box<PcmReceiver> {
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
         let mut packets = PacketRing::new(spec, Duration::from_secs(1), 1);
         Box::new(packets.receiver.take().expect("receiver"))
     }

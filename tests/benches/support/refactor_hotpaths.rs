@@ -147,7 +147,7 @@ fn native_hls<F: FnMut()>(work: NativeWork<F>) -> NativeWork<F> {
 fn prepare_layout_interleave(channels: u16) -> NativeWork<impl FnMut()> {
     let pools = pools();
     let frames = FrameCount::new(LAYOUT_FRAMES);
-    let spec = AudioSpec::new(channels, LAYOUT_RATE);
+    let spec = AudioSpec::new(ChannelLayout::unspecified(channels), LAYOUT_RATE);
     let width = usize::from(channels);
     let planar = PlanarBuffer::new(&pools, spec, frames).expect("planar");
     let mut interleaved = vec![0.0_f32; LAYOUT_FRAMES * width];
@@ -158,7 +158,7 @@ fn prepare_layout_interleave(channels: u16) -> NativeWork<impl FnMut()> {
 
 fn prepare_layout_deinterleave(channels: u16) -> NativeWork<impl FnMut()> {
     let frames = FrameCount::new(LAYOUT_FRAMES);
-    let spec = AudioSpec::new(channels, LAYOUT_RATE);
+    let spec = AudioSpec::new(ChannelLayout::unspecified(channels), LAYOUT_RATE);
     let width = usize::from(channels);
     let source = vec![0.25_f32; LAYOUT_FRAMES * width];
     let mut planes = vec![vec![0.0_f32; LAYOUT_FRAMES]; width];

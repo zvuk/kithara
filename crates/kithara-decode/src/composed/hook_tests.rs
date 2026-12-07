@@ -131,7 +131,7 @@ fn build(
 ) -> ComposedDecoder<StubDemuxer, ConstFrameCodec, crate::test_pools::TestPools> {
     let codec = ConstFrameCodec::new(
         trim_silence.to_vec(),
-        AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
         1,
     );
     let hooks: BoxedEventSink = Box::new(LoggingHooks { log });
@@ -297,7 +297,7 @@ fn zero_frame_codec_yields_pending_before_demux_eof(
     let demuxer = StubDemuxer::with_outcomes(zero_packet, outcomes, Vec::new());
     let codec = ConstFrameCodec::new(
         trim_silence.clone(),
-        AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
         0,
     );
     let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
@@ -376,7 +376,7 @@ fn seek_emits_signal(
     let demuxer = StubDemuxer::with_outcomes(zero_packet, Vec::new(), outcomes);
     let codec = test_counting_codec::CountingCodec::new(
         trim_silence,
-        AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate")),
+        AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
         1,
     );
     let flushes = Arc::clone(&codec.flush_calls);

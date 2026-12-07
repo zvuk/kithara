@@ -211,7 +211,7 @@ where
             }
         };
         let frames = frames.get();
-        let Some(required) = frames.checked_mul(usize::from(self.spec.channels.max(1))) else {
+        let Some(required) = frames.checked_mul(usize::from(self.spec.channels().max(1))) else {
             self.quantum_failed = true;
             return;
         };
@@ -277,7 +277,7 @@ where
     }
 
     fn accept_source_chunk(&mut self, mut data: AudioChunk) -> TrackStep<AudioChunk> {
-        let channels = usize::from(data.spec().channels);
+        let channels = usize::from(data.spec().channels());
         if channels == 0 || !data.samples.len().is_multiple_of(channels) {
             return self.fail(TrackFailureKind::Render);
         }
@@ -385,7 +385,7 @@ where
     }
 
     pub(super) fn stage_pending(&mut self) -> bool {
-        let channels = usize::from(self.spec.channels.max(1));
+        let channels = usize::from(self.spec.channels().max(1));
         let Some(capacity) = self
             .prepared_frames
             .and_then(|frames| frames.checked_mul(channels))
@@ -481,7 +481,7 @@ where
     }
 
     fn staged_frames(&self) -> usize {
-        let channels = usize::from(self.spec.channels.max(1));
+        let channels = usize::from(self.spec.channels().max(1));
         self.render_input.as_ref().map_or(0, |input| input.len()) / channels
     }
 }
@@ -664,7 +664,7 @@ where
                 return self.fail(TrackFailureKind::Render);
             }
         }
-        let channels = usize::from(self.spec.channels.max(1));
+        let channels = usize::from(self.spec.channels().max(1));
         let Some(samples) = frames.checked_mul(channels) else {
             self.quantum_failed = true;
             return self.fail(TrackFailureKind::Render);
@@ -944,7 +944,7 @@ mod tests {
     #[case::failed_during_the_cut(true)]
     fn decoder_discontinuity_drains_the_staged_outgoing_quantum(#[case] failed: bool) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
         let next = SourceDiscontinuity::new(1, spec);
         let decoded = Unimock::new(
             AudioSourceMock::discontinuity
@@ -1009,7 +1009,7 @@ mod tests {
     #[case::failed_after_ready(3)]
     fn admission_requires_a_live_basis_after_revision_adoption(#[case] kind: u8) {
         let pools = pools();
-        let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("rate"));
         let next = SourceDiscontinuity::new(if kind >= 2 { 0 } else { 1 }, spec);
         let decoded = Unimock::new(
             AudioSourceMock::discontinuity
@@ -1109,7 +1109,7 @@ mod tests {
     fn natural_eof_uses_the_same_drain_path_under_repeated_maintenance() {
         let render = |natural| {
             let pools = pools();
-            let spec = AudioSpec::new(2, NonZeroU32::new(8_000).expect("rate"));
+            let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("rate"));
             let mut pcm = pools.get::<f32>();
             pcm.ensure_len(4096 * 2).expect("decoded source");
             pcm.fill(0.25);
@@ -1178,7 +1178,7 @@ mod tests {
         let decoded_rate = NonZeroU32::new(48_000).expect("decoded sample rate");
         let source_rate = NonZeroU32::new(44_100).expect("source sample rate");
         let original = AudioChunkInfo {
-            spec: AudioSpec::new(2, decoded_rate),
+            spec: AudioSpec::stereo(decoded_rate),
             frame_offset: 48_000,
             frames: 48_000,
             source_span: SourceSpan::new(44_100, 88_200, source_rate, 48_000),

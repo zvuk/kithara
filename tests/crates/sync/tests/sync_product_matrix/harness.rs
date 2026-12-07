@@ -3304,7 +3304,7 @@ mod tests {
                     interval.source.sample_rate().get(),
                     super::ONE_DECK.sample_rate
                 );
-                assert_eq!(interval.identity.spec.channels, super::CHANNELS);
+                assert_eq!(interval.identity.spec.channels(), super::CHANNELS);
                 assert_eq!(interval.segment, consumed_segment);
                 cursor += i64::try_from(interval.source.output_frames())
                     .expect("interval frames fit i64");

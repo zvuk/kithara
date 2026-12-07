@@ -9,7 +9,7 @@ use std::{
 use kithara_dsp::routes::{
     layout_deinterleave, layout_deinterleave_major, layout_downmix, layout_interleave,
 };
-use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, PlanarBuffer};
 use kithara_test_utils::{bufpool::pools, kithara};
 
 #[kithara::test]
@@ -17,7 +17,7 @@ fn layout_forms_share_bits_shapes_and_guards() {
     for channels in [1u16, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
         let count = NonZeroUsize::new(usize::from(channels)).unwrap();
         for frames in [0, 1, 3, 4, 5, 7, 8, 9, 16, 17, 257] {
-            let spec = AudioSpec::new(channels, NonZeroU32::MIN);
+            let spec = AudioSpec::new(ChannelLayout::unspecified(channels), NonZeroU32::MIN);
             let stride = frames + 7;
             let mut source = PlanarBuffer::new(&pools(), spec, FrameCount::new(stride)).unwrap();
             for (index, sample) in source.as_samples_mut().iter_mut().enumerate() {

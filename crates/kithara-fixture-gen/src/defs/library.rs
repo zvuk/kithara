@@ -601,13 +601,13 @@ mod tests {
                 .expect("decode resampled 48k FLAC");
         let spec = decoder.spec();
         assert_eq!(spec.sample_rate.get(), 48_000);
-        assert_eq!(spec.channels, 2);
+        assert_eq!(spec.channels(), 2);
 
         let mut frames = 0usize;
         loop {
             match decoder.next_chunk().expect("decode chunk") {
                 DecoderChunkOutcome::Chunk(chunk) => {
-                    frames += chunk.samples.len() / usize::from(spec.channels);
+                    frames += chunk.samples.len() / usize::from(spec.channels());
                 }
                 DecoderChunkOutcome::Pending(PendingReason::Retry) => continue,
                 DecoderChunkOutcome::Pending(reason) => panic!("unexpected pending: {reason:?}"),

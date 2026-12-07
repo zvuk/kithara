@@ -51,7 +51,7 @@ fn identity_preserves_pcm_and_unity_accounting_despite_live_controls() {
         0xbe80_0000,
     ];
     let samples = bits.map(f32::from_bits);
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
     let pools = pools();
     let config = WarpConfig::builder()
         .speed(0.5)
@@ -133,7 +133,7 @@ fn identity_preserves_pcm_and_unity_accounting_despite_live_controls() {
 
 #[kithara::test]
 fn warp_unity_preserves_original_samples(warp_sine: Vec<f32>) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("fixture sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("fixture sample rate"));
     let pools = pools();
     let config = WarpConfig::builder().build();
     let mut renderer = Warp::new((), &config).renderer(spec, pools.clone());

@@ -13,7 +13,7 @@ const SHORT: u32 = 363;
 const LONG: u32 = 661;
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(44_100).expect("test sample rate"))
+    AudioSpec::stereo(NonZeroU32::new(44_100).expect("test sample rate"))
 }
 
 /// Source frames `frame..frame + frames` as a stereo ramp: every sample holds

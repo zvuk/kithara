@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, SourceSpan};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout, SourceSpan};
 use kithara_test_fixtures::{
     signal::{self, SignalDirection, Wave},
     unit_fixtures::{
@@ -16,13 +16,13 @@ use crate::test_pools::{Pools, pools, sample_buffer};
 
 fn spec(channels: u16, sample_rate: u32) -> AudioSpec {
     AudioSpec::new(
-        channels,
+        ChannelLayout::unspecified(channels),
         NonZeroU32::new(sample_rate).expect("test rate must be non-zero"),
     )
 }
 
 fn chunk(pools: &Pools, spec: AudioSpec, samples: &[f32]) -> AudioChunk {
-    let frames = samples.len() / usize::from(spec.channels);
+    let frames = samples.len() / usize::from(spec.channels());
     AudioChunk::new(
         AudioChunkInfo {
             spec,
@@ -122,7 +122,7 @@ fn a_frame_100224_join_can_look_descending_before_the_blend_finishes() {
     let trace = kithara_test_utils::test::usdt::scope();
     let pools = pools();
     let spec = spec(2, 44_100);
-    let channels = usize::from(spec.channels);
+    let channels = usize::from(spec.channels());
     let sample =
         |wave: Wave, frame| f32::from(wave.sample(frame, spec.sample_rate.get())) / 32_768.0;
     let outgoing: Vec<_> = (START..START + JOIN)
@@ -216,7 +216,7 @@ fn real_outgoing_pcm_is_blended_for_the_full_linear_join(
 
     let pools = pools();
     let spec = spec(2, 44_100);
-    let channels = usize::from(spec.channels);
+    let channels = usize::from(spec.channels());
     let mut outgoing = blend_outgoing
         .into_iter()
         .cycle()
@@ -284,7 +284,7 @@ fn reset_cancels_an_active_join(
         .take(
             usize::try_from(blender.join_frame_count())
                 .expect("join frame count fits usize")
-                .saturating_mul(usize::from(spec.channels)),
+                .saturating_mul(usize::from(spec.channels())),
         )
         .collect::<Vec<_>>();
     blender

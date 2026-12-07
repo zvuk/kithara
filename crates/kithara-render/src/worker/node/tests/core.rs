@@ -23,7 +23,7 @@ pub(super) use crate::{
 
 pub(in crate::worker) fn empty_chunk(_pools: &Pools) -> AudioChunk {
     chunk(
-        AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate")),
+        AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate")),
         SegmentId::FIRST,
         0,
         0,
@@ -102,7 +102,7 @@ async fn worker_preload_gate_fires_on_failure() {
 #[case::pending_failure(false)]
 #[case::delivered_failure(true)]
 async fn proposal_after_node_failure_never_votes_ready(#[case] delivered: bool) {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let (mut node, mut receiver, mut lane) = prepared_node(source_at(spec), 1, 1).await;
     assert_eq!(node.tick(), TickResult::Progress);
     assert!(node.source.is_preloaded());
@@ -180,7 +180,7 @@ async fn proposal_after_node_failure_never_votes_ready(#[case] delivered: bool) 
 
 #[kithara::test(tokio)]
 async fn worker_telemetry_throttles_immediate_repeats() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let packet = chunk(spec, SegmentId::FIRST, 0, 0, &vec![0.0; 30_870]);
     let (mut node, mut receiver, _lane) = prepared_node(
         ScriptedSource::new([TrackStep::Produced(Fetch::data(packet))]),
@@ -255,7 +255,7 @@ async fn decoder_node_upstream_park_after_audio_opens_the_preload_gate(
 
 #[kithara::test(tokio)]
 async fn decoder_node_operation_pending_keeps_preload_shut_until_the_quota() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let produced_frame = |frame| {
         TrackStep::Produced(Fetch::data(chunk(
             spec,
@@ -331,7 +331,7 @@ async fn decoder_node_does_not_republish_exhausted_warp_source_eof() {
     use kithara_signal::{AudioChunkInfo, SourceSpan};
     use unimock::{MockFn, Unimock};
 
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("source rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("source rate"));
     let mapping = std::num::NonZeroU64::new(3);
     for (old_segment, old_revision) in [
         (SegmentId::FIRST, 7),
@@ -399,7 +399,7 @@ async fn decoder_node_does_not_republish_exhausted_warp_source_eof() {
 async fn decoder_node_records_engine_load_on_produced(node_silence: Vec<f32>) {
     let meter = Arc::new(EngineLoad::default());
     assert!(!meter.snapshot().is_active(), "idle before any tick");
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let packet = chunk(spec, SegmentId::FIRST, 0, 0, &node_silence[..8_820]);
     let (mut node, _receiver, _lane) = prepared_node(
         ScriptedSource::new([TrackStep::Produced(Fetch::data(packet))]),
@@ -414,7 +414,7 @@ async fn decoder_node_records_engine_load_on_produced(node_silence: Vec<f32>) {
 
 #[kithara::test(tokio)]
 async fn worker_observation_reads_do_not_republish_packets() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let packet = chunk(spec, SegmentId::FIRST, 0, 0, &vec![0.0; 30_870]);
     let (mut node, mut receiver, _lane) = prepared_node(
         ScriptedSource::new([TrackStep::Produced(Fetch::data(packet))]),
@@ -481,7 +481,7 @@ async fn an_admitted_eof_keeps_its_segment_after_a_later_segment_opens() {
 
 #[kithara::test(tokio)]
 async fn decoded_frontier_advances_only_after_final_port_admission() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let packet = chunk(spec, SegmentId::FIRST, 1, 1, &vec![0.0; 66_148]);
     let source = ScriptedSource::new([produced(), TrackStep::Produced(Fetch::data(packet))]);
     let (mut node, mut receiver, _lane) = prepared_node(source, 1, 1).await;
@@ -512,7 +512,7 @@ async fn decoded_frontier_advances_only_after_final_port_admission() {
 
 #[kithara::test(tokio)]
 async fn a_pending_packet_stops_at_a_scheduled_speed_boundary() {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let second = chunk(spec, SegmentId::FIRST, 0, 1, &[0.0; 8]);
     let source = ScriptedSource::new([produced(), TrackStep::Produced(Fetch::data(second))]);
     let (mut node, mut receiver, mut lane) = prepared_node(source, 1, 1).await;
@@ -575,7 +575,7 @@ async fn a_pending_packet_stops_at_a_scheduled_speed_boundary() {
 #[kithara::test(tokio)]
 async fn source_end_commits_only_after_final_port_admission() {
     let end = SourceEnd::new(12_345, NonZeroU32::new(44_100).expect("rate"));
-    let spec = AudioSpec::new(2, end.sample_rate());
+    let spec = AudioSpec::stereo(end.sample_rate());
     let packet = chunk(spec, SegmentId::FIRST, 0, 12_344, &[0.0; 2]);
     let source = ScriptedSource::new([TrackStep::Produced(Fetch::rendered(packet, end))]);
     let commits = Arc::clone(&source.commits);

@@ -76,7 +76,7 @@ async fn test_resource_from_reader_spec(make_resource: Resource) {
     let resource = make_resource;
     let spec = resource.spec();
     assert_eq!(spec.sample_rate.get(), 44100);
-    assert_eq!(spec.channels, 2);
+    assert_eq!(spec.channels(), 2);
 }
 
 #[kithara::test(tokio)]

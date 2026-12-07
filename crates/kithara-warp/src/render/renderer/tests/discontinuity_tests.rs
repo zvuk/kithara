@@ -19,7 +19,7 @@ const CUTS: [(u64, u32); 4] = [
 ];
 
 fn spec(rate: u32) -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(rate).expect("sample rate"))
+    AudioSpec::stereo(NonZeroU32::new(rate).expect("sample rate"))
 }
 
 fn fraction((numerator, denominator): (u128, NonZeroU128)) -> Fraction {

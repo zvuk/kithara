@@ -1,3 +1,4 @@
+
 struct NativeWork<F> {
     action: F,
     case: usize,
@@ -259,7 +260,7 @@ fn native_stretch_control<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> 
 fn prepare_stretch_process(index: usize) -> NativeWork<impl FnMut()> {
     let pools = pools();
     let pcm = make_pcm(consts::STRETCH_FRAMES);
-    let spec = AudioSpec::new(2, NonZeroU32::new(consts::SAMPLE_RATE).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SAMPLE_RATE).expect("rate"));
     let config = WarpConfig::builder()
         .speed(0.8)
         .backend(backend(index))

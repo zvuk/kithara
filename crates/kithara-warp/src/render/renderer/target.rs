@@ -45,7 +45,7 @@ where
                 .backend(backend)
                 .backends(config.backends())
                 .sample_rate(spec.sample_rate.get())
-                .channels(usize::from(spec.channels.max(1)))
+                .channels(usize::from(spec.channels().max(1)))
                 .pools(pools.clone())
                 .max_source_frames(config.source_block_frames().get())
                 .max_output_frames(max_output_frames)
@@ -89,7 +89,7 @@ where
         } = reusable;
         drop(reusable_projection);
         drop(reusable_engine);
-        let channels = usize::from(spec.channels.max(1));
+        let channels = usize::from(spec.channels().max(1));
         let engine = Self::build_target_engine(kind, pitch_engine, config, spec, pools)?;
         let bounds = Self::prepare_residency_bounds(
             config,
@@ -168,7 +168,7 @@ where
         measure_capabilities: bool,
     ) -> Result<ResidencyBounds, ElasticError> {
         let (kind, pitch_engine) = Self::stretch_for(config.backend(), config.controls().pitch());
-        let channels = usize::from(spec.channels.max(1));
+        let channels = usize::from(spec.channels().max(1));
         let source_block_frames = config.source_block_frames();
         let mut bounds = ResidencyBounds {
             history_frames: reusable_residency
@@ -293,7 +293,7 @@ where
         let second = Self::config_for(kind, config, spec, pools).and_then(build_engine)?;
         let samples = projection_frames
             .max(config.source_block_frames().get())
-            .checked_mul(usize::from(spec.channels.max(1)))
+            .checked_mul(usize::from(spec.channels().max(1)))
             .ok_or(ElasticError::SampleCountOverflow)?;
         let mut first_buffer = Self::prepare_buffer(pools, None, samples)?;
         let mut second_buffer = Self::prepare_buffer(pools, None, samples)?;
@@ -337,7 +337,7 @@ where
             max_output_frames
         };
         frames
-            .checked_mul(usize::from(spec.channels.max(1)))
+            .checked_mul(usize::from(spec.channels().max(1)))
             .map(SampleCount::new)
             .ok_or(ElasticError::SampleCountOverflow)
     }

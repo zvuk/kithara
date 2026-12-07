@@ -36,7 +36,8 @@ use kithara::{
         ResamplerSettings, create_resampler, rubato::RubatoBackend,
     },
     signal::{
-        AudioSpec, ExponentialApproach, FrameCount, InterleavedView, PlanarBuffer, SourceSpan,
+        AudioSpec, ChannelLayout, ExponentialApproach, FrameCount, InterleavedView, PlanarBuffer,
+        SourceSpan,
     },
     stream::Stream,
 };
@@ -459,7 +460,7 @@ fn bench_layout(c: &mut Criterion) {
     let pools = pools();
     let frames = FrameCount::new(LAYOUT_FRAMES);
     for channels in [2_u16, 6] {
-        let spec = AudioSpec::new(channels, LAYOUT_RATE);
+        let spec = AudioSpec::new(ChannelLayout::unspecified(channels), LAYOUT_RATE);
         let width = usize::from(channels);
         let planar = PlanarBuffer::new(&pools, spec, frames)
             .unwrap_or_else(|err| panic!("bench planar storage: {err}"));
@@ -621,7 +622,7 @@ async fn render_player(ducking: SessionDuckingMode) -> OfflinePlayer {
     )
     .await;
     let source = player.pcm_deck(Box::new(TestPcmReader::with_pcm(
-        AudioSpec::new(2, rate),
+        AudioSpec::stereo(rate),
         120.0,
         benchmark_half(),
     )));

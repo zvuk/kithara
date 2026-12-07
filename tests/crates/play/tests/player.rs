@@ -69,7 +69,7 @@ impl RenderSink for Capture {
 
 fn render_block(host: &mut Host<TestPools>, cursor: &mut u64) {
     let request = OfflineRenderRequest::builder()
-        .spec(AudioSpec::new(2, mock::SAMPLE_RATE))
+        .spec(AudioSpec::stereo(mock::SAMPLE_RATE))
         .frames(*cursor..*cursor + 512)
         .build();
     host.render(
@@ -111,7 +111,7 @@ fn player_basic_behaviors(#[case] scenario: PlayerBasicScenario) {
         PlayerBasicScenario::EngineAccessor => {
             assert!(!player.is_playing());
             let request = OfflineRenderRequest::builder()
-                .spec(AudioSpec::new(2, mock::SAMPLE_RATE))
+                .spec(AudioSpec::stereo(mock::SAMPLE_RATE))
                 .frames(0..16)
                 .build();
             let mut sink = Capture::default();
@@ -238,7 +238,7 @@ fn a_configured_sample_rate_reaches_the_engine_it_prepares() {
         .insert(Queue::new(config()))
         .expect("host accepts its deck");
     let request = OfflineRenderRequest::builder()
-        .spec(AudioSpec::new(2, sample_rate))
+        .spec(AudioSpec::stereo(sample_rate))
         .frames(0..1)
         .build();
     host.render(
@@ -419,8 +419,7 @@ fn a_player_hands_its_sync_attachment_only_to_the_first_session_it_binds() {
 fn host_rejects_a_player_built_for_another_sample_rate() {
     let (mut host, _player) = player();
     let request = OfflineRenderRequest::builder()
-        .spec(AudioSpec::new(
-            2,
+        .spec(AudioSpec::stereo(
             NonZeroU32::new(48_000).expect("48000 is not zero"),
         ))
         .frames(0..1)
@@ -562,7 +561,7 @@ fn select_item_without_runtime_errors_without_bookkeeping() {
         );
     }
     let request = OfflineRenderRequest::builder()
-        .spec(AudioSpec::new(2, mock::SAMPLE_RATE))
+        .spec(AudioSpec::stereo(mock::SAMPLE_RATE))
         .frames(0..16)
         .build();
     let mut sink = Capture::default();

@@ -249,7 +249,7 @@ pub(crate) mod mock {
         let start = rig.rendered_frames;
         let end = start.checked_add(frames).expect("fixture frame range");
         if let Some(device) = &mut rig.device {
-            device.wait(AudioSpec::new(2, host.sample_rate()), start);
+            device.wait(AudioSpec::stereo(host.sample_rate()), start);
         }
         let report = crate::mock::render_into(host, start..end, &rig.shutdown, sink)
             .expect("the offline app output renders");

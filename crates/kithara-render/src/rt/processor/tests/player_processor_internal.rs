@@ -33,7 +33,7 @@ fn create_mock_player_resource(input: &'static [u8]) -> Resource {
     create_mock_player_resource_with_duration(input, 60.0)
 }
 fn create_mock_player_resource_with_duration(input: &'static [u8], seconds: f64) -> Resource {
-    legacy_fixture::resource(input, seconds, AudioSpec::new(2, RATE))
+    legacy_fixture::resource(input, seconds, AudioSpec::stereo(RATE))
 }
 fn create_duration_player_resource(duration: Duration) -> Resource {
     create_mock_player_resource_with_duration(&[0, 0, 0, 63], duration.as_secs_f64())
@@ -141,7 +141,7 @@ async fn processor_multiple_seek_epochs_only_last_applies() {
     let second = first.next();
     let third = second.next();
     let (pcm, mut worker, _lane, seek_log) =
-        legacy_fixture::prepared_seek(AudioSpec::new(2, RATE), third, Duration::from_secs(30));
+        legacy_fixture::prepared_seek(AudioSpec::stereo(RATE), third, Duration::from_secs(30));
     push(
         &mut control,
         DeckPart::Attach {
@@ -364,7 +364,7 @@ async fn a_prepared_delayed_final_packet_stitches_its_successor_inside_the_same_
     let (mut processor, mut control) = make_processor();
     let leading = Slot::new(0);
     let successor = Slot::new(1);
-    let spec = AudioSpec::new(2, RATE);
+    let spec = AudioSpec::stereo(RATE);
     let wake = kithara_worker::Wake::default();
     let packets = PacketRing::with_wake(spec, Duration::from_secs(1), 8, 8, true, wake.clone());
     attach(

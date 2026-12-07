@@ -126,7 +126,7 @@ async fn test_audio_new_publishes_initial_decoder_changed(wav_1000: NamedTempFil
         }) => {
             assert_eq!(backend, expected_backend);
             assert_eq!(sample_rate, audio.spec().sample_rate.get());
-            assert_eq!(channels, audio.spec().channels);
+            assert_eq!(channels, audio.spec().channels());
             assert_eq!(cause, DecoderChangeCause::Initial);
         }
         other => panic!("expected initial DecoderChanged event, got {other:?}"),
@@ -143,7 +143,7 @@ fn a_shared_receiver_prefers_its_earlier_declared_topic() {
     let bus = EventBus::new(16);
     let mut shared: EventReceiver<TestEvent> = bus.subscribe();
     let mut decoder: EventReceiver<DecoderEvent> = bus.subscribe();
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
 
     bus.publish(DecoderEvent::TransitionHold {
         source_exhausted: false,
@@ -172,7 +172,7 @@ async fn test_audio_spec(wav_1000: NamedTempFile) {
 
     let spec = audio.spec();
     assert_eq!(spec.sample_rate.get(), 44100);
-    assert_eq!(spec.channels, 2);
+    assert_eq!(spec.channels(), 2);
 }
 
 #[kithara::test(tokio, timeout(Duration::from_secs(20)), platform = all)]

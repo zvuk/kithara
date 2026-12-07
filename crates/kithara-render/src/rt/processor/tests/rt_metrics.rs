@@ -40,7 +40,7 @@ fn block_len() -> usize {
 }
 
 fn spec() -> AudioSpec {
-    AudioSpec::new(2, NonZeroU32::new(SAMPLE_RATE).expect("non-zero rate"))
+    AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("non-zero rate"))
 }
 
 fn processor() -> (TestMixer, Control) {
@@ -123,7 +123,7 @@ fn source_with_nothing_ready_renders_silence_and_counts_an_underrun() {
 
 #[kithara::test]
 fn repeated_pcm_starvation_recovers_without_reloading_or_playing_again() {
-    let spec = AudioSpec::new(2, super::shape().sample_rate);
+    let spec = AudioSpec::stereo(super::shape().sample_rate);
     let packets = PacketRing::new(spec, Duration::from_secs(60), 2);
     let resource = legacy_fixture::from_packets(packets);
     let (mut processor, mut control) =

@@ -46,7 +46,7 @@ async fn ready_pcm_does_not_wait_for_deferred_source_preparation(
 ) {
     let (entered, preparing) = oneshot::channel();
     let (release, released) = mpsc::channel();
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
     let next = chunk(spec, SegmentId::FIRST, 0, 1, &[0.5, 0.5]);
     let source = DeferredSource {
         source: ScriptedSource::new([produced(), TrackStep::Produced(Fetch::data(next))]),

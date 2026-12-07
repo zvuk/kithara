@@ -197,7 +197,7 @@ impl DecoderGeneration {
         frames: u64,
         output: &mut [f32],
     ) -> bool {
-        let channels = usize::from(spec.channels);
+        let channels = usize::from(spec.channels());
         let Ok(frame_count) = usize::try_from(frames) else {
             return false;
         };

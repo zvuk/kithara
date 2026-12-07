@@ -20,7 +20,7 @@ fn input(renderer: &WarpRenderer<TestPools>, source: u64, frames: usize) -> Audi
         },
         sample_buffer(
             &renderer.pools,
-            &vec![0.25; frames * usize::from(renderer.spec.channels)],
+            &vec![0.25; frames * usize::from(renderer.spec.channels())],
         ),
     )
 }
@@ -29,10 +29,7 @@ fn input(renderer: &WarpRenderer<TestPools>, source: u64, frames: usize) -> Audi
 #[kithara::hang_watchdog]
 #[cfg(feature = "stretch-signalsmith")]
 fn keylock_reprime_retains_projected_source_history() {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .speed(4.0)
@@ -94,10 +91,7 @@ fn retiring_keylock_admits_both_engines_source_packets(
     #[case] backend: StretchKind,
     #[case] keylock: bool,
 ) {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(backend)
         .maybe_controls(
@@ -131,10 +125,7 @@ fn retiring_keylock_admits_both_engines_source_packets(
 #[kithara::test]
 #[cfg(feature = "stretch-glide")]
 fn complete_unity_chunks_advance_the_next_prepared_mapping() {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Glide)
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
@@ -177,10 +168,7 @@ fn complete_unity_chunks_advance_the_next_prepared_mapping() {
 #[kithara::hang_watchdog]
 #[cfg(feature = "stretch-signalsmith")]
 fn a_new_source_origin_rebases_the_prepared_unity_mapping() {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
@@ -221,10 +209,7 @@ fn a_new_source_origin_rebases_the_prepared_unity_mapping() {
 #[case::evicted_history(0)]
 #[case::unresident_future(1_000_000)]
 fn lost_source_history_terminates_until_an_explicit_reset(#[case] start: u64) {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Glide)
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
@@ -332,10 +317,7 @@ fn remember_mapping_trims_oldest_frames_preserving_history_window() {
 #[kithara::test]
 #[cfg(feature = "stretch-glide")]
 fn glide_residency_does_not_measure_unrelated_keylock_backends() {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Glide)
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))
@@ -358,10 +340,7 @@ fn glide_residency_does_not_measure_unrelated_keylock_backends() {
 #[case::signalsmith(StretchKind::Signalsmith)]
 #[case::bungee(StretchKind::Bungee)]
 fn residency_measures_only_selected_backend(#[case] backend: StretchKind) {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(consts::SR).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
     let varispeed_config = WarpConfig::builder()
         .backend(backend)
         .render_quantum_frames(NonZeroUsize::new(128).expect("quantum"))

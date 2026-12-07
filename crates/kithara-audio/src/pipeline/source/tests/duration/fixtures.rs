@@ -51,7 +51,7 @@ impl PhysicalDecoder {
         Self {
             next_frame: extent.origin * u64::from(rate.get()) / 1_000,
             extent,
-            spec: AudioSpec::new(2, rate),
+            spec: AudioSpec::stereo(rate),
             pools,
             original: extent.reports_origin.then(|| {
                 let position = Duration::from_millis(extent.origin);

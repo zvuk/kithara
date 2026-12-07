@@ -30,7 +30,7 @@ fn request_seek(fixture: &mut NodeFixture) {
 }
 
 fn decoded_at(frame: u64) -> TrackStep<AudioChunk> {
-    let spec = AudioSpec::new(2, NonZeroU32::new(44_100).expect("test rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
     TrackStep::Produced(Fetch::data(chunk(
         spec,
         SegmentId::FIRST,

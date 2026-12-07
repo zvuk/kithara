@@ -270,7 +270,7 @@ fn manual_four_second_batch(before_beat: bool) {
 
 impl ManualSources {
     fn new(directory: &TestTempDir) -> Self {
-        let spec = AudioSpec::new(2, NonZeroU32::new(RATE).expect("fixture rate"));
+        let spec = AudioSpec::stereo(NonZeroU32::new(RATE).expect("fixture rate"));
         let outgoing_path = directory.path().join("manual-outgoing.wav");
         let incoming_path = directory.path().join("manual-incoming.wav");
         let outgoing = kithara_test_fixtures::unit_fixtures::host_manual_outgoing();

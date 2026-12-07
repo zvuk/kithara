@@ -41,7 +41,7 @@ impl TestPcmReader {
         let frames = frames_for(spec, duration_secs);
         Self::with_samples(
             spec,
-            vec![TEST_PCM_DEFAULT_VALUE; frames * usize::from(spec.channels)],
+            vec![TEST_PCM_DEFAULT_VALUE; frames * usize::from(spec.channels())],
         )
     }
 
@@ -180,7 +180,7 @@ impl AudioRead for TestPcmReader {
         if self.at_natural_end() {
             return Ok(self.eof_outcome());
         }
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         if channels == 0 || buf.is_empty() {
             return Ok(self.buffering());
         }
@@ -200,7 +200,7 @@ impl AudioRead for TestPcmReader {
         if self.at_natural_end() {
             return Ok(self.eof_outcome());
         }
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         if output.is_empty() || channels == 0 || output.len() < channels {
             return Ok(self.buffering());
         }

@@ -10,7 +10,7 @@ use kithara_platform::{
     tokio::sync::{oneshot, watch},
 };
 use kithara_resampler::ResamplerBackend;
-use kithara_signal::{AudioSpec, FrameCoverage};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCoverage};
 use kithara_worker::TickResult;
 use rangemap::RangeSet;
 use tracing::{debug, warn};
@@ -403,7 +403,9 @@ where
             return TickResult::Progress;
         };
 
-        let Ok(position) = AudioSpec::new(1, self.rate).duration_for(at) else {
+        let Ok(position) =
+            AudioSpec::new(ChannelLayout::unspecified(1), self.rate).duration_for(at)
+        else {
             warn!(
                 at,
                 "analysis: scheduled frame cannot be represented as a duration"

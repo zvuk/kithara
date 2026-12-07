@@ -1,6 +1,6 @@
 use kithara_decode::DecodeResult;
 use kithara_platform::time::Duration;
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ResumeTarget {
@@ -13,9 +13,11 @@ impl From<ResumeTarget> for DecodeResult<Duration> {
     fn from(target: ResumeTarget) -> Self {
         match target {
             ResumeTarget::Position(position) | ResumeTarget::Render(position) => Ok(position),
-            ResumeTarget::Source(end) => {
-                Ok(AudioSpec::new(1, end.sample_rate()).duration_for(end.frame())?)
-            }
+            ResumeTarget::Source(end) => Ok(AudioSpec::new(
+                ChannelLayout::unspecified(1),
+                end.sample_rate(),
+            )
+            .duration_for(end.frame())?),
         }
     }
 }

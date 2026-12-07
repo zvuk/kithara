@@ -91,7 +91,7 @@ impl MockReader {
 
     #[must_use]
     pub fn seek_tracking(seek_log: Arc<Mutex<Vec<u64>>>) -> Self {
-        let spec = AudioSpec::new(2, consts::SEEK_TRACKING_RATE);
+        let spec = AudioSpec::stereo(consts::SEEK_TRACKING_RATE);
         let mut reader = Self::with_behavior(spec, MockBehavior::SeekTracking { seek_log });
         reader.metadata.title = Some("Tracking".to_owned());
         reader
@@ -204,7 +204,7 @@ impl AudioRead for MockReader {
         else {
             return self.fixed_outcome();
         };
-        let channels = usize::from(self.spec.channels);
+        let channels = usize::from(self.spec.channels());
         let frames = (buf.len() / channels).min(*remaining_frames);
         if frames == 0 {
             return Ok(ReadOutcome::Eof {

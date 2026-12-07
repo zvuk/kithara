@@ -246,7 +246,7 @@ pub(super) fn source_frame(position: f64, label: &str) -> i64 {
         .round()
         .to_u64()
         .expect("source frame fits an unsigned frame coordinate");
-    let spec = AudioSpec::new(CHANNELS, NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
+    let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
     assert_eq!(
         position,
         spec.duration_for(frame).expect("frame time").as_secs_f64(),
@@ -834,7 +834,7 @@ fn source_frame_preserves_the_public_nanosecond_position(
     #[case] position: f64,
 ) {
     assert_eq!(
-        AudioSpec::new(CHANNELS, NonZeroU32::new(SAMPLE_RATE).expect("sample rate"))
+        AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"))
             .duration_for(u64::try_from(frame).expect("fixture source frame fits u64"))
             .expect("frame time")
             .as_secs_f64(),

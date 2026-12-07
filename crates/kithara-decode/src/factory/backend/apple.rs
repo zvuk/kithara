@@ -222,7 +222,7 @@ mod apple_factory_tests {
 
     use kithara_bufpool::SampleBuffer;
     use kithara_platform::{sync::Arc, time::Duration};
-    use kithara_signal::{AudioChunk, AudioSpec};
+    use kithara_signal::{AudioChunk, AudioSpec, ChannelLayout};
     use kithara_stream::{AudioCodec, ByteMap, MediaInfo};
     use kithara_test_fixtures::{
         mock_fixtures::one_packet,
@@ -305,7 +305,7 @@ mod apple_factory_tests {
     ) {
         let mut decoder = mpeg_ts_decoder(asset.bytes().to_vec(), codec);
         assert_eq!(decoder.spec().sample_rate.get(), 44_100);
-        assert_eq!(decoder.spec().channels, 2);
+        assert_eq!(decoder.spec().channels(), 2);
         let (frames, peak) = decoded_stats(decoder.as_mut()).expect("MPEG-TS AAC PCM");
         let reference =
             kithara_test_fixtures::reference::audio(&source).expect("independent source PCM");
@@ -349,7 +349,7 @@ mod apple_factory_tests {
     impl PacketDemuxer {
         fn source_spec(&self) -> AudioSpec {
             AudioSpec::new(
-                self.track.channels,
+                ChannelLayout::unspecified(self.track.channels),
                 NonZeroU32::new(self.source_rate).expect("test source rate is non-zero"),
             )
         }
@@ -452,7 +452,7 @@ mod apple_factory_tests {
         out: &mut SampleBuffer,
     ) -> DecodeResult<u32> {
         let samples = usize::try_from(frames)?
-            .checked_mul(usize::from(spec.channels))
+            .checked_mul(usize::from(spec.channels()))
             .ok_or(DecodeError::InvalidData {
                 detail: "factory test sample count overflow",
             })?;
@@ -618,7 +618,7 @@ mod apple_factory_tests {
         let codec = OutputDomainCodec {
             frames_per_call,
             pcm: trim_silence,
-            spec: AudioSpec::new(2, NonZeroU32::new(OUTPUT_RATE).expect("test rate")),
+            spec: AudioSpec::stereo(NonZeroU32::new(OUTPUT_RATE).expect("test rate")),
             track_info: DecoderTrackInfo {
                 gapless: Some(output_gapless),
                 ..DecoderTrackInfo::default()
@@ -881,7 +881,7 @@ mod apple_output_clock_tests {
                     assert_eq!(chunk.frames(), chunk.meta.frames as usize);
                     assert_eq!(
                         chunk.samples.len(),
-                        chunk.frames() * usize::from(chunk.meta.spec.channels)
+                        chunk.frames() * usize::from(chunk.meta.spec.channels())
                     );
                     assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
                     metadata.push(chunk.meta);

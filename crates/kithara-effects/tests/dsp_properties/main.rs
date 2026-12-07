@@ -13,7 +13,7 @@ use kithara_resampler::{
     Resampler, ResamplerConfig, ResamplerMode, ResamplerOptions, ResamplerQuality,
     ResamplerSettings, create_resampler, rubato::RubatoBackend,
 };
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_test_fixtures::integration_fixtures::{
     dsp_silence, dsp_sweep, dsp_tone_a220, dsp_tone_a440, dsp_tone_ceiling, dsp_tone_ceiling_low,
     dsp_tone_ceiling_unity, dsp_tone_round_low, dsp_tone_round_mid, dsp_tone_round_poison,
@@ -53,7 +53,7 @@ fn test_pools() -> Pools {
 
 fn host_spec(channels: u16) -> AudioSpec {
     AudioSpec::new(
-        channels,
+        ChannelLayout::unspecified(channels),
         NonZeroU32::new(u32::from(HOST_RATE)).expect("host rate is non-zero"),
     )
 }
@@ -74,14 +74,14 @@ fn eq_with_bands(pools: &Pools, bands: &[EqBandConfig], rate: NonZeroU32) -> Ste
 }
 
 fn settle(eq: &mut StereoEq, spec: AudioSpec, silence: &[f32]) {
-    let samples = &silence[..SETTLE_FRAMES * usize::from(spec.channels)];
+    let samples = &silence[..SETTLE_FRAMES * usize::from(spec.channels())];
     let _ = process_eq(eq, spec, samples);
 }
 
 /// Runs interleaved PCM through the deck's stereo EQ; mono feeds both sides
 /// and reads the left.
 fn process_eq(eq: &mut StereoEq, spec: AudioSpec, samples: &[f32]) -> Vec<f32> {
-    let channels = usize::from(spec.channels);
+    let channels = usize::from(spec.channels());
     let mut left: Vec<f32> = samples.iter().step_by(channels).copied().collect();
     let mut right: Vec<f32> = samples
         .iter()

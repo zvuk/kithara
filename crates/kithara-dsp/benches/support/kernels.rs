@@ -1,3 +1,4 @@
+use kithara_signal::ChannelLayout;
 #[derive(Clone, Copy)]
 enum LastLoudImplementation {
     Native,
@@ -341,7 +342,7 @@ struct LayoutPrepared {
 }
 
 fn prepare_planar(samples: &[f32], channels: NonZeroUsize, frames: usize) -> PlanarBuffer {
-    let spec = AudioSpec::new(u16::try_from(channels.get()).expect("bench channel count"), NonZeroU32::MIN);
+    let spec = AudioSpec::new(ChannelLayout::unspecified(u16::try_from(channels.get()).expect("bench channel count")), NonZeroU32::MIN);
     let mut buffer = PlanarBuffer::new(&pools(), spec, FrameCount::new(frames)).expect("prepared storage fits");
     buffer.as_samples_mut().copy_from_slice(samples);
     buffer

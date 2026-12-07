@@ -422,7 +422,7 @@ fn acquire_head(decoder: &mut dyn Decoder, control: &ReaderControl) -> DecodeRes
                         .spec
                         .frame_at(consts::ENCODER_DELAY_HEAD_DURATION)?,
                 )?;
-                let channels = usize::from(chunk.meta.spec.channels);
+                let channels = usize::from(chunk.meta.spec.channels());
                 if channels == 0 {
                     return Err(DecodeError::InvalidData {
                         detail: "head PCM has no channels",
@@ -434,7 +434,7 @@ fn acquire_head(decoder: &mut dyn Decoder, control: &ReaderControl) -> DecodeRes
                     .take(frames.saturating_sub(head.samples.len()))
                 {
                     head.samples
-                        .push(frame.iter().sum::<f32>() / f32::from(chunk.meta.spec.channels));
+                        .push(frame.iter().sum::<f32>() / f32::from(chunk.meta.spec.channels()));
                 }
                 if head.samples.len() >= frames {
                     return Ok(head);

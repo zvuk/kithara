@@ -111,8 +111,7 @@ fn frame_throughput(frames: usize) -> Throughput {
 }
 
 fn make_chunk(pools: &Pools, pcm: &[f32]) -> AudioChunk {
-    let spec = AudioSpec::new(
-        u16::try_from(consts::CHANNELS).unwrap_or_else(|_| panic!("bench channels")),
+    let spec = AudioSpec::stereo(
         NonZeroU32::new(consts::SAMPLE_RATE).unwrap_or_else(|| panic!("bench sample rate")),
     );
     let mut samples = pools
@@ -567,8 +566,7 @@ fn render_windows(
 fn bench_stretch_process(c: &mut Criterion) {
     let pcm = make_pcm(consts::STRETCH_FRAMES);
     let pools = pools();
-    let spec = AudioSpec::new(
-        u16::try_from(consts::CHANNELS).unwrap_or_else(|_| panic!("bench channels")),
+    let spec = AudioSpec::stereo(
         NonZeroU32::new(consts::SAMPLE_RATE).unwrap_or_else(|| panic!("bench sample rate")),
     );
 
@@ -944,10 +942,7 @@ fn sampler_fixture(
     terminal: bool,
 ) -> (WarpRenderer<TestPools>, Option<AudioChunk>) {
     let pools = pools();
-    let spec = AudioSpec::new(
-        2,
-        NonZeroU32::new(consts::SAMPLE_RATE).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SAMPLE_RATE).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .speed(speed)

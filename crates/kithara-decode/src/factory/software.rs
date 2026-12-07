@@ -227,7 +227,7 @@ mod tests {
         .expect("the AAC M4A fixture opens through the shared file demuxer");
 
         let rate = NonZeroU32::new(44_100).expect("non-zero rate");
-        let priming = AudioSpec::new(2, rate)
+        let priming = AudioSpec::stereo(rate)
             .duration_for(1024)
             .expect("AAC priming duration");
         assert_eq!(demuxer.media_origin(), Some(priming));

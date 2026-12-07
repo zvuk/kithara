@@ -219,7 +219,7 @@ pub(crate) fn execute(work: Workload, path: &Path, capture: Option<&Path>) -> Re
                 DecoderChunkOutcome::Chunk(chunk) => output.add(
                     &chunk.samples,
                     chunk.spec().sample_rate.get(),
-                    u32::from(chunk.spec().channels),
+                    u32::from(chunk.spec().channels()),
                     start,
                 )?,
                 DecoderChunkOutcome::Eof => break,

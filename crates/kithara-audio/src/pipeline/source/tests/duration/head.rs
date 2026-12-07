@@ -304,7 +304,7 @@ async fn actual_origin_survives_a_host_rate_recreation() {
         assert_eq!(native.frame_offset, 1);
         assert_eq!(
             native.timestamp,
-            AudioSpec::new(2, new_rate)
+            AudioSpec::stereo(new_rate)
                 .duration_for(1)
                 .expect("native frame one")
         );
@@ -320,7 +320,7 @@ async fn actual_origin_survives_a_host_rate_recreation() {
         );
         assert_eq!(
             resumed.meta.timestamp,
-            AudioSpec::new(2, old_rate)
+            AudioSpec::stereo(old_rate)
                 .duration_for(1)
                 .expect("retained old frame one")
         );

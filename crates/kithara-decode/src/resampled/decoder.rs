@@ -78,7 +78,7 @@ where
         pools: &PoolRegion<S>,
     ) -> DecodeResult<Self> {
         let source_spec = decoder.spec();
-        let target_spec = AudioSpec::new(source_spec.channels, config.target_sample_rate);
+        let target_spec = source_spec.with_sample_rate(config.target_sample_rate);
         let initial_pcm_origin = decoder.initial_pcm_origin();
         let resampler = build_resampler(
             config.backend.clone(),
@@ -231,7 +231,7 @@ where
     }
 
     fn channels(&self) -> usize {
-        usize::from(self.source_spec.channels)
+        usize::from(self.source_spec.channels())
     }
 }
 
@@ -482,7 +482,7 @@ where
     }
 
     fn rebuild_for_source_spec(&mut self, source_spec: AudioSpec) -> DecodeResult<()> {
-        let target_spec = AudioSpec::new(source_spec.channels, self.config.target_sample_rate);
+        let target_spec = source_spec.with_sample_rate(self.config.target_sample_rate);
         let resampler = build_resampler(
             self.config.backend.clone(),
             source_spec,
@@ -711,7 +711,7 @@ where
     S: HasPool<f32>,
 {
     let channels =
-        NonZeroUsize::new(usize::from(source_spec.channels)).ok_or(DecodeError::InvalidData {
+        NonZeroUsize::new(usize::from(source_spec.channels())).ok_or(DecodeError::InvalidData {
             detail: "decoder resampler requires at least one channel",
         })?;
     let settings = ResamplerSettings::builder()
@@ -860,7 +860,7 @@ mod origin_tests {
     impl OffsetDecoder {
         fn new(rate: u32, origin: u64, length: u64, pools: &Pools) -> Self {
             let rate = NonZeroU32::new(rate).expect("fixture rate");
-            let spec = AudioSpec::new(1, rate);
+            let spec = AudioSpec::mono(rate);
             let start = spec.duration_for(origin).expect("fixture origin");
             Self {
                 rate,
@@ -921,7 +921,7 @@ mod origin_tests {
             self.media_origin
         }
         fn spec(&self) -> AudioSpec {
-            AudioSpec::new(1, self.rate)
+            AudioSpec::mono(self.rate)
         }
         fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
             let end = self.origin + self.length;
@@ -1068,7 +1068,7 @@ mod origin_tests {
             let native_rate = NonZeroU32::new(native_rate).expect("native rate");
             let output_rate = NonZeroU32::new(output_rate).expect("output rate");
             let raw_origin = Duration::from_nanos(42_250_000);
-            let native_spec = AudioSpec::new(1, native_rate);
+            let native_spec = AudioSpec::mono(native_rate);
             let source = OffsetDecoder {
                 media_origin: Some(raw_origin),
                 phase: raw_origin
@@ -1338,7 +1338,7 @@ mod origin_tests {
         assert!(chunk.meta.timestamp >= Duration::from_millis(900));
         assert_eq!(decoder.initial_pcm_origin(), Some(before));
         let native_rate = NonZeroU32::new(44_100).expect("native rate");
-        let native = AudioSpec::new(1, native_rate);
+        let native = AudioSpec::mono(native_rate);
         let origin = native.duration_for(1).expect("nonzero native origin");
         let length = native.duration_for(44_105).expect("native length");
         for declared in [
@@ -1659,7 +1659,7 @@ mod tests {
     }
 
     fn source_spec() -> AudioSpec {
-        AudioSpec::new(1, NonZeroU32::new(44_100).expect("source rate"))
+        AudioSpec::mono(NonZeroU32::new(44_100).expect("source rate"))
     }
 
     fn chunk(

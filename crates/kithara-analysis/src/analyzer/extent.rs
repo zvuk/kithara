@@ -1,7 +1,7 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use kithara_platform::time::Duration;
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 
 #[derive(Default)]
 pub(crate) struct Extent {
@@ -41,7 +41,7 @@ impl Extent {
 }
 
 fn frame_at(raw_end: Option<Duration>, rate: NonZeroU32) -> Option<u64> {
-    AudioSpec::new(1, rate)
+    AudioSpec::new(ChannelLayout::unspecified(1), rate)
         .frame_at(raw_end?)
         .ok()
         .filter(|frames| *frames > 0)
@@ -156,7 +156,7 @@ mod tests {
     #[kithara::test]
     fn an_absolute_raw_endpoint_round_trips_a_subsecond_source_frame() {
         let mut extent = Extent::default();
-        let endpoint = kithara_signal::AudioSpec::new(1, rate())
+        let endpoint = kithara_signal::AudioSpec::mono(rate())
             .duration_for(1105)
             .expect("the raw endpoint is representable");
         extent.claim(Some(endpoint), rate());

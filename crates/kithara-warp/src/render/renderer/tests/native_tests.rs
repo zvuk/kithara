@@ -18,10 +18,7 @@ const CAPTURE_FRAMES: usize = 2_000;
 #[case::single_frame(1)]
 #[case::block(128)]
 fn native_keylock_preserves_the_physical_source_frequency(#[case] quantum: usize) {
-    let spec = AudioSpec::new(
-        consts::CH,
-        NonZeroU32::new(SAMPLE_RATE).expect("sample rate"),
-    );
+    let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
         .speed(0.8)
