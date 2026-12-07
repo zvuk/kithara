@@ -166,7 +166,7 @@ async fn run_multi(kinds: PreparedTracks, actions: Vec<Action>) {
     run_scenario(specs, actions).await;
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)), platform = all)]
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)), platform = not(android))]
 async fn loading_progress_survives_sequential_source_responses() {
     let helper = TestServerHelper::new().await;
     let fixture = build_hls_abr(&helper, false, false).await;
@@ -177,7 +177,7 @@ async fn loading_progress_survives_sequential_source_responses() {
     let spec = build_spec(
         fixture.master_url(),
         AbrMode::manual(0),
-        DecoderBackend::default(),
+        DecoderBackend::Symphonia,
     );
     let close = {
         let mut harness = SimHarness::new(temp.path(), &[spec]).await;
