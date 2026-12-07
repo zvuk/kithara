@@ -23,6 +23,7 @@ mod hls_seek_near_end_stress;
 mod hls_variant_playlists_concurrent;
 mod html_error_body;
 mod html_error_cleanup;
+mod live_radio_cache;
 mod playlist_integration;
 mod prefetch_403_fails_open;
 mod probe_not_ready_at_creation;

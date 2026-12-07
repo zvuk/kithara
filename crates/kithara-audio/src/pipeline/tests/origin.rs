@@ -13,6 +13,7 @@ use kithara_test_utils::kithara;
 use super::{
     DecoderGeneration,
     core::ActiveDecode,
+    resume::ResumeCursor,
     transition::{PreparedPromotion, PromotionJoin, incoming_origin},
 };
 use crate::test_pools::{Pools, pools, sample_buffer};
@@ -250,7 +251,7 @@ async fn observed_incoming_origin_keeps_the_shared_gap_after_promotion() {
         VariantIndex::new(0),
         VariantIndex::new(1),
     );
-    drop(decode.commit_prepared_promotion(PreparedPromotion {
+    drop(decode.commit_prepared_promotion(&ResumeCursor::default(), PreparedPromotion {
         preparation:
             crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(
             ),

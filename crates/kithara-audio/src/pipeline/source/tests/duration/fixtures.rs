@@ -36,6 +36,7 @@ pub(super) struct PcmExtent {
     /// `None` keeps the codec's own default.
     pub(super) priming: Option<u64>,
     pub(super) reports_origin: bool,
+    pub(super) subframe_phase: Duration,
 }
 
 pub(super) struct PhysicalDecoder {
@@ -123,8 +124,9 @@ impl Decoder for PhysicalDecoder {
                 spec: self.spec,
                 frames: u32::try_from(frames).expect("bounded physical fixture"),
                 frame_offset: start,
-                timestamp: self.spec.duration_for(start)?,
-                end_timestamp: self.spec.duration_for(self.next_frame)?,
+                timestamp: self.spec.duration_for(start)? + self.extent.subframe_phase,
+                end_timestamp: self.spec.duration_for(self.next_frame)?
+                    + self.extent.subframe_phase,
                 ..AudioChunkInfo::default()
             },
             sample_buffer(&self.pools, &samples),
@@ -266,6 +268,7 @@ pub(super) async fn drain(
                         meta.spec
                             .duration_for(meta.frame_offset)
                             .expect("raw timestamp")
+                            + extent.subframe_phase
                     );
                 }
                 metadata.push(meta);
@@ -289,6 +292,7 @@ pub(super) fn extent(declared: Option<Duration>, origin: u64, reports_origin: bo
         gapless: Some(GaplessInfo::new(17, 31)),
         priming: None,
         reports_origin,
+        subframe_phase: Duration::ZERO,
     }
 }
 

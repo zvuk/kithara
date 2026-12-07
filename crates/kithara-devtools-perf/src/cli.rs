@@ -22,6 +22,8 @@ pub struct PerfArgs {
 enum PerfCommand {
     /// Build, select or dispatch workspace Criterion benchmarks.
     Bench(super::bench::BenchArgs),
+    /// Callback-tail USDT/DTrace collector and verdict controls.
+    CallbackTail(super::callback_tail::CallbackTailArgs),
     /// Run the full suite across feature lanes, saving `JUnit` + metadata.
     Matrix(MatrixCli),
     /// Profile every slow-list test in isolation under samply.
@@ -124,6 +126,7 @@ struct TraceCli {
 pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
     match &args.command {
         PerfCommand::Bench(args) => super::bench::run(args, ctx),
+        PerfCommand::CallbackTail(args) => super::callback_tail::run(args),
         PerfCommand::Matrix(cli) => {
             let run_id = match &cli.run_id {
                 Some(id) => id.clone(),

@@ -42,6 +42,12 @@ impl ResumeCursor {
             native_end,
         });
     }
+    pub(crate) fn decoded_source(&self, source_revision: u64) -> Option<AudioChunkInfo> {
+        self.decoded
+            .filter(|boundary| boundary.source.source_revision == source_revision)
+            .map(|boundary| boundary.source)
+    }
+
     pub(crate) fn decoded_end(&self, source_revision: u64) -> Option<Duration> {
         self.decoded
             .filter(|boundary| boundary.source.source_revision == source_revision)

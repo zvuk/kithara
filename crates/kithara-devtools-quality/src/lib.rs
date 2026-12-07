@@ -6,4 +6,4 @@ pub mod lab;
 pub mod quality;
 
 pub use ci_report::{CiReportArgs, run as ci_report};
-pub use quality::{QualityCommand, run};
+pub use quality::{QualityCommand, run, run_with_callback_tail};

@@ -875,3 +875,28 @@ fn system_only_policy_evidence_cannot_qualify_the_candidate_arm() {
         "{error:#}"
     );
 }
+
+#[test]
+fn passing_callback_tail_does_not_bypass_host_policy_or_inconclusive_verdict() {
+    let fixture = run(8);
+    let mixed_pairs: Vec<_> = (1..=8)
+        .map(|i| pair(i, 1000.0, if i % 2 == 0 { 800.0 } else { 1150.0 }))
+        .collect();
+    assert_eq!(
+        decide_pairs(&declaration(8, 0), &mixed_pairs).cases[0].verdict,
+        Verdict::Inconclusive
+    );
+
+    let path = fixture.root.join("pair-001/candidate/observations.jsonl");
+    let mut obs: Value = serde_json::from_slice(&fs::read(&path).expect("read obs")).expect("json");
+    obs["observation"]["host"]["power_source"] = json!("battery");
+    obs["observation"]["callback_tail"] = crate::callback_tail::sample_observation_json();
+    fs::write(&path, format!("{obs}\n")).expect("write obs");
+    let meta = fixture.root.join("pair-001/candidate/meta.json");
+    let mut value: Value =
+        serde_json::from_slice(&fs::read(&meta).expect("read meta")).expect("json");
+    value["observations_sha256"] = json!(sha256(&fs::read(&path).expect("read obs bytes")));
+    evidence::write_json(&meta, &value).expect("write meta");
+    refresh_receipt(&fixture.root);
+    assert!(read_run(&fixture.root).is_err());
+}

@@ -510,6 +510,48 @@ mod tests {
         );
     }
 
+    #[kithara::test(tokio, native)]
+    async fn peer_publishes_committed_cache_even_without_dispatch_capacity() {
+        let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES * 4);
+        let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("fixture peer"));
+        let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
+        peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
+        let Some(commands) =
+            poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 4)).await
+        else {
+            panic!("expected all four segment fetches");
+        };
+        assert_eq!(commands.len(), 4);
+        let playhead = fixture.source.playhead_read();
+        assert_eq!(playhead.cached(), PlatformDuration::ZERO);
+
+        let mut cx = Context::from_waker(Waker::noop());
+        for (index, mut command) in commands.into_iter().enumerate() {
+            command.take_writer().expect("streaming writer")(&[7; 100]).expect("segment bytes");
+            command.take_on_complete().expect("segment completion")(100, None, None);
+            assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
+            assert_eq!(
+                playhead.cached(),
+                PlatformDuration::from_secs((index as u64 + 1) * 2)
+            );
+        }
+
+        fixture
+            .source
+            .coord
+            .seek_time_anchor(PlatformDuration::from_secs(6))
+            .expect("forward seek");
+        assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
+        assert_eq!(playhead.cached(), PlatformDuration::from_secs(8));
+        fixture
+            .source
+            .coord
+            .seek_time_anchor(PlatformDuration::ZERO)
+            .expect("backward seek");
+        assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
+        assert_eq!(playhead.cached(), PlatformDuration::from_secs(8));
+    }
+
     #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
     async fn peer_activation_needs_no_background_executor() {
         let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);

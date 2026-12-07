@@ -4,6 +4,7 @@ use kithara_bufpool::HasPool;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{MediaInfo, StreamResult};
 
+use super::offsets::Frame;
 use crate::{
     segment::{MediaSegment, Segment},
     variant::HlsVariant,
@@ -13,6 +14,59 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Contiguous cached timeline span available without more network, measured
+    /// from the start of the active variant. Takes the maximum of the cached
+    /// prefix from the window start and any contiguous cached run starting at
+    /// the reader's current segment, gated on the `#EXT-X-MAP` init segment
+    /// when present.
+    pub(crate) fn cached_duration(&self, byte_offset: u64) -> Duration {
+        let init_cached = self
+            .resources
+            .init
+            .as_ref()
+            .is_none_or(|init| self.segment_is_cached(init));
+        if !init_cached {
+            return Duration::ZERO;
+        }
+        let catalogue = self.segments();
+        let from_start = self.contiguous_cached_end(&catalogue);
+        let first = catalogue.first_segment() as usize;
+        let from_reader = self
+            .cached_reader_segment(&catalogue, byte_offset)
+            .filter(|&seg| seg > first)
+            .and_then(|seg| catalogue.segment_tail(seg))
+            .map_or(Duration::ZERO, |tail| self.contiguous_cached_end(tail));
+        from_start.max(from_reader)
+    }
+
+    fn cached_reader_segment(&self, catalogue: &Frame, byte_offset: u64) -> Option<usize> {
+        self.demand_segment_at_offset(byte_offset)
+            .map(|idx| idx as usize)
+            .or_else(|| {
+                let total = self.total_bytes();
+                (total > 0 && byte_offset >= total && !catalogue.is_empty())
+                    .then(|| (catalogue.segment_end() as usize).checked_sub(1))
+                    .flatten()
+            })
+    }
+
+    fn contiguous_cached_end(&self, segments: &[Arc<Segment>]) -> Duration {
+        let mut end = Duration::ZERO;
+        for seg in segments {
+            if !self.segment_is_cached(seg) {
+                break;
+            }
+            if let Some(media) = seg.as_media() {
+                end = media.decode_time().saturating_add(media.duration());
+            }
+        }
+        end
+    }
+
+    fn segment_is_cached(&self, seg: &Segment) -> bool {
+        seg.state().is_loaded() || seg.committed_len(&self.resources.scope).is_some()
+    }
+
     /// Committed on-disk length for media segment `seg_idx` when its resource
     /// is `Committed` with a known `final_len` — the skip-fetch guard's size
     /// source. `None` when the index is out of range.

@@ -1,3 +1,7 @@
+use std::{path::Path, time::Duration};
+
+use kithara_devtools_context::lock::FileLock;
+
 #[cfg(feature = "lint")]
 use super::audit;
 #[cfg(feature = "lint")]
@@ -94,7 +98,9 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         CoreCommand::PerfCompare(args) => perf_compare::run(args),
         CoreCommand::Powerset(args) => powerset::run(args, ctx),
         CoreCommand::Perf(args) => perf::run(args, ctx),
-        CoreCommand::Quality { command } => quality::run(command, ctx),
+        CoreCommand::Quality { command } => {
+            quality::run_with_callback_tail(command, ctx, &run_callback_tail_profile)
+        }
         CoreCommand::Scope(args) => scope::run(args),
         CoreCommand::Semver(args) => semver::run(args, ctx),
         CoreCommand::Test(args) => {
@@ -107,4 +113,44 @@ pub fn run(cmd: &CoreCommand, ctx: &Ctx) -> anyhow::Result<()> {
         #[cfg(feature = "viz")]
         CoreCommand::Viz(args) => viz::run(args, ctx),
     }
+}
+
+fn run_callback_tail_profile(
+    root: &Path,
+    out: &Path,
+    rev: &str,
+    timeout: Duration,
+) -> anyhow::Result<(quality::lab::LabProfileOutcome, FileLock)> {
+    let (outcome, publish_lock) = perf::callback_tail::run_lab_profile(root, out, rev, timeout)?;
+    let mapped = match outcome {
+        perf::callback_tail::LabProfileOutcome::Pass {
+            attempt_id,
+            duration_ms,
+            note,
+        } => quality::lab::LabProfileOutcome::Pass {
+            attempt_id,
+            duration_ms,
+            note,
+        },
+        perf::callback_tail::LabProfileOutcome::Fail {
+            attempt_id,
+            duration_ms,
+            note,
+        } => quality::lab::LabProfileOutcome::Fail {
+            attempt_id,
+            duration_ms,
+            note,
+        },
+        perf::callback_tail::LabProfileOutcome::Unavailable {
+            attempt_id,
+            duration_ms,
+            note,
+        } => quality::lab::LabProfileOutcome::Unavailable {
+            attempt_id,
+            duration_ms,
+            note,
+        },
+        _ => anyhow::bail!("unexpected callback-tail outcome"),
+    };
+    Ok((mapped, publish_lock))
 }

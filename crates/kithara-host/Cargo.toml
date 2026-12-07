@@ -43,7 +43,7 @@ stretch-signalsmith = ["kithara-play/stretch-signalsmith"]
 stretch-bungee = ["kithara-play/stretch-bungee"]
 stretch-glide = ["kithara-play/stretch-glide"]
 stretch-identity = ["kithara-play/stretch-identity"]
-usdt = ["kithara-effects/usdt", "kithara-play/usdt"]
+usdt = ["kithara-effects/usdt", "kithara-play/usdt", "kithara-test-utils/usdt"]
 
 [dependencies]
 kithara-bufpool = { workspace = true }

@@ -127,21 +127,23 @@ impl Router {
     /// "available without more network", which is the cached span, while the
     /// frontier stays a floor so the reported window never falls behind the
     /// playhead and pushes the host into a buffering deadlock.
-    fn emit_loaded_ranges(&self, available: Option<f64>, last: &mut Option<f64>) {
+    fn emit_loaded_ranges(&self, available: Option<f64>, last: &mut Option<(TrackId, f64)>) {
         let Some(available) = available else {
             *last = None;
             return;
         };
-        if last.is_some_and(|prev| (prev - available).abs() <= Self::TIME_UPDATE_THRESHOLD) {
-            return;
-        }
         let Some(track_id) = *self.current.lock() else {
             return;
         };
+        if last.is_some_and(|(prev_id, prev)| {
+            prev_id == track_id && (prev - available).abs() <= Self::TIME_UPDATE_THRESHOLD
+        }) {
+            return;
+        }
         let Some(item) = self.items.lock().get(&track_id).cloned() else {
             return;
         };
-        *last = Some(available);
+        *last = Some((track_id, available));
         item.deliver(FfiItemEvent::LoadedRangesChanged {
             ranges: Self::loaded_ranges(available),
         });
@@ -266,7 +268,7 @@ impl EventBridge {
             let interval = Duration::from_millis(Self::TIME_POLL_INTERVAL_MS);
             let mut last_time: Option<f64> = None;
             let mut last_duration: Option<f64> = None;
-            let mut last_buffered: Option<f64> = None;
+            let mut last_buffered: Option<(TrackId, f64)> = None;
             let mut last_tempo: Option<f64> = None;
 
             while !cancel.is_cancelled() {
@@ -887,6 +889,39 @@ mod tests {
     #[kithara::test]
     fn loaded_ranges_empty_when_nothing_is_available() {
         assert!(Router::loaded_ranges(0.0).is_empty());
+    }
+
+    #[kithara::test]
+    fn loaded_ranges_reemit_after_current_item_changes_even_at_matching_value() {
+        let items = Arc::new(Mutex::new(ItemRegistry::default()));
+        let (first, first_observer) = register_observed_item(&items);
+        let (second, second_observer) = register_observed_item(&items);
+        let router = routed_to(&items, Some(first.track_id()));
+        let mut last = None;
+
+        router.emit_loaded_ranges(Some(120.0), &mut last);
+        assert!(matches!(
+            first_observer.take_events().as_slice(),
+            [FfiItemEvent::LoadedRangesChanged { ranges }]
+                if ranges.len() == 1 && (ranges[0].duration_seconds - 120.0).abs() < f64::EPSILON
+        ));
+        assert!(second_observer.take_events().is_empty());
+
+        router.emit_loaded_ranges(Some(120.0), &mut last);
+        assert!(
+            first_observer.take_events().is_empty(),
+            "unchanged buffered span on the same item must stay suppressed"
+        );
+
+        router.dispatch(&QueueBusEvent::Player(PlayerEvent::CurrentItemChanged {
+            item: Some(second.track_id()),
+        }));
+        router.emit_loaded_ranges(Some(120.0), &mut last);
+        assert!(matches!(
+            second_observer.take_events().as_slice(),
+            [FfiItemEvent::LoadedRangesChanged { ranges }]
+                if ranges.len() == 1 && (ranges[0].duration_seconds - 120.0).abs() < f64::EPSILON
+        ));
     }
 
     #[kithara::test]

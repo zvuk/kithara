@@ -1,5 +1,5 @@
 use kithara_platform::sync::Arc;
-use kithara_stream::{PlayheadState, PlayheadWrite};
+use kithara_stream::{CachedSpan, PlayheadState, PlayheadWrite};
 use kithara_warp::WarpControlsChange;
 
 use super::*;
@@ -161,7 +161,10 @@ async fn lane_retirement_survives_a_full_dispatcher(#[case] drive: RetirementDri
     let mut opened = opened_fixture(&mut rig, "retiring").await;
     let old_source = Arc::new(PlayheadState::new());
     old_source.set_duration(Some(Duration::from_secs(187)));
-    old_source.set_cached(4, 4);
+    old_source.set_cached(CachedSpan::BytePrefix {
+        cached: 4,
+        total: 4,
+    });
     opened.opened.playhead = old_source.clone();
     let resident = opened.lane;
     let receipt = rig.open(Ok(opened)).expect("opened source");
@@ -260,7 +263,10 @@ async fn lane_retirement_survives_a_full_dispatcher(#[case] drive: RetirementDri
     old_source.set_duration(Some(Duration::from_secs(999)));
     assert_eq!(track.snapshot().cached, Duration::ZERO);
     fresh_source.set_duration(Some(Duration::from_secs(3)));
-    fresh_source.set_cached(1, 1);
+    fresh_source.set_cached(CachedSpan::BytePrefix {
+        cached: 1,
+        total: 1,
+    });
     assert_eq!(track.snapshot().cached, Duration::from_secs(3));
     let mut replies = rig.block(frame(0), 0.0);
     settle(&mut track, &mut rig, &mut replies);
@@ -442,13 +448,22 @@ fn cached_source_progress_does_not_need_a_render_turn() {
     assert_eq!(track.status(), TrackStatus::Loaded);
     assert!(!packets.playing());
     assert_eq!(track.snapshot().cached, Duration::ZERO);
-    source.set_cached(1, 4);
+    source.set_cached(CachedSpan::BytePrefix {
+        cached: 1,
+        total: 4,
+    });
     assert_eq!(track.snapshot().cached, Duration::ZERO);
     source.set_duration(Some(Duration::from_secs(187)));
     assert_eq!(track.snapshot().cached, Duration::from_millis(46_750));
-    source.set_cached(4, 4);
+    source.set_cached(CachedSpan::BytePrefix {
+        cached: 4,
+        total: 4,
+    });
     assert_eq!(track.snapshot().cached, Duration::from_secs(187));
-    source.set_cached(3, 0);
+    source.set_cached(CachedSpan::BytePrefix {
+        cached: 3,
+        total: 0,
+    });
     assert_eq!(track.snapshot().cached, Duration::from_secs(187));
     assert_eq!(track.snapshot().position, Position::from_secs(10));
     assert!(!packets.playing());

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 pub const BASELINE_SCHEMA_VERSION: u32 = 1;
+pub const CALLBACK_TAIL_PUBLISH_LOCK: &str = ".publish.lock";
 pub const DEPTH: &str = "2";
 pub const FLASH_TOGGLE: &str = "flash";
 pub const LOAD_TOGGLE: &str = "load";

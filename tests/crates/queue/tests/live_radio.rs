@@ -1,18 +1,27 @@
-#![cfg(any(target_os = "macos", target_os = "ios"))]
+#![cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 
 use ::kithara::{
-    decode::DecoderBackend,
-    platform::time::{self, Duration, Instant},
+    assets::{AssetSource, AssetStore, StorageBackend},
+    audio::AudioDecoderConfig,
+    decode::{DecoderBackend, GaplessMode},
+    download::{Downloader, DownloaderConfig},
+    hls::Hls,
+    net::{HttpClient, NetOptions},
+    platform::{
+        CancelToken,
+        time::{self, Duration, Instant},
+    },
+    play::{ResourceConfig, ResourceSrc},
     queue::{QueueControl, TrackSource, Transition},
-    stream::ContainerFormat,
+    stream::{AudioCodec, ContainerFormat},
 };
 use kithara_integration_tests::{
-    bufpool_ext::pools,
-    hls_fixture::live::LiveRadio,
+    bufpool_ext::{TestPools, pools},
+    hls_fixture::{assets::cached_files, live::LiveRadio},
     offline::{OfflinePlayer, OfflinePlayerOptions},
 };
 use kithara_test_fixtures::signal::rms;
-use kithara_test_utils::kithara;
+use kithara_test_utils::{TestTempDir, kithara};
 use num_traits::ToPrimitive;
 
 const FRAMES: usize = 1024;
@@ -28,12 +37,50 @@ async fn block(player: &OfflinePlayer) -> Vec<f32> {
     pcm
 }
 
-#[kithara::test(platform = apple, tokio, multi_thread, timeout(Duration::from_secs(30)))]
-#[case::advancing_sequence(false)]
-#[case::fixed_sequence(true)]
-async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequence: bool) {
-    let radio = LiveRadio::new(fixed_sequence, ContainerFormat::Adts).await;
-    let config = radio.resource_config(DecoderBackend::Apple, pools());
+#[kithara::test(tokio, multi_thread)]
+#[case::adts_symphonia(platform = not(android), false, AudioCodec::AacLc, ContainerFormat::Adts, DecoderBackend::Symphonia)]
+#[case::adts_apple(platform = apple, false, AudioCodec::AacLc, ContainerFormat::Adts, DecoderBackend::Apple)]
+#[case::ts_lc_symphonia(platform = not(android), false, AudioCodec::AacLc, ContainerFormat::MpegTs, DecoderBackend::Symphonia)]
+#[case::ts_lc_apple(platform = apple, false, AudioCodec::AacLc, ContainerFormat::MpegTs, DecoderBackend::Apple)]
+#[case::ts_he_symphonia(platform = not(android), true, AudioCodec::AacHe, ContainerFormat::MpegTs, DecoderBackend::Symphonia)]
+#[case::ts_he_apple(platform = apple, true, AudioCodec::AacHe, ContainerFormat::MpegTs, DecoderBackend::Apple)]
+#[case::ts_hev2_symphonia(platform = not(android), true, AudioCodec::AacHeV2, ContainerFormat::MpegTs, DecoderBackend::Symphonia)]
+#[case::ts_hev2_apple(platform = apple, true, AudioCodec::AacHeV2, ContainerFormat::MpegTs, DecoderBackend::Apple)]
+async fn live_radio_pause_survives_refresh_and_station_switch(
+    #[case] fixed_sequence: bool,
+    #[case] codec: AudioCodec,
+    #[case] container: ContainerFormat,
+    #[case] backend: DecoderBackend,
+) {
+    let radio = LiveRadio::with_codec(fixed_sequence, codec, container).await;
+    let pools = pools();
+    let downloader = Downloader::new(
+        DownloaderConfig::for_client(HttpClient::new(
+            NetOptions::default(),
+            pools.clone(),
+            CancelToken::never(),
+        ))
+        .runtime(::kithara::platform::tokio::runtime::Handle::current())
+        .build(),
+    );
+    let directory = TestTempDir::new();
+    let store = AssetStore::builder(pools)
+        .backend(StorageBackend::Disk {
+            root: directory.path().into(),
+        })
+        .build();
+    let station = |url: url::Url| -> ResourceConfig<TestPools> {
+        ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).expect("radio URL"))
+            .store(store.clone())
+            .downloader(downloader.clone())
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(backend)
+                    .gapless_mode(GaplessMode::Disabled)
+                    .build(),
+            )
+            .build()
+    };
     let player = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
@@ -41,7 +88,7 @@ async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequ
         44_100,
     )
     .await;
-    let id = player.load_config(config).await;
+    let id = player.load_config(station(radio.url())).await;
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut sounding_past_window = false;
     while player.position() < 4.0 {
@@ -82,16 +129,12 @@ async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequ
     assert!(rms(&block(&player).await) > 0.01);
     assert_eq!(player.player().rate(), 1.0);
 
+    let next_radio = LiveRadio::with_codec(false, codec, container).await;
+    let next_config = station(next_radio.url());
     let next = player
         .with_queue(|queue| {
             queue
-                .append(TrackSource::from(
-                    kithara_test_fixtures::assets::marked_sine_wav_a440_6s()
-                        .path()
-                        .expect("fixture file")
-                        .to_string_lossy()
-                        .into_owned(),
-                ))
+                .append(TrackSource::from(next_config))
                 .expect("append next station")
         })
         .await;
@@ -110,5 +153,24 @@ async fn live_radio_pause_survives_refresh_and_station_switch(#[case] fixed_sequ
     }
     assert!(peak > 0.01);
     assert_eq!(player.player().current().map(|track| track.id), Some(next));
+    assert_eq!(next_radio.master_requests(), 1);
+    assert!(
+        next_radio.segment_requests() > 0,
+        "the selected station supplies encoded audio"
+    );
     player.close().await;
+    store.checkpoint().expect("disk checkpoint");
+    for url in [radio.url(), next_radio.url()] {
+        let scope = store
+            .scope::<Hls<TestPools>>(&AssetSource::Remote {
+                url,
+                discriminator: None,
+            })
+            .expect("station scope");
+        let files = cached_files(&scope, directory.path()).expect("station cache inventory");
+        assert!(
+            files.is_empty(),
+            "live station left disk resources: {files:?}"
+        );
+    }
 }

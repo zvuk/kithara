@@ -165,7 +165,9 @@ impl<T: StreamType> StreamAudioSource<T> {
             VariantPromotion::Promoted => {
                 let previous_revision = self.decode.discontinuity().revision();
                 let incoming_resume = prepared.resume_head();
-                let outgoing = self.decode.commit_prepared_promotion(prepared);
+                let outgoing = self
+                    .decode
+                    .commit_prepared_promotion(&self.resume, prepared);
                 if self.decode.discontinuity().revision() != previous_revision {
                     self.resume.clear();
                     self.resume.rebase(incoming_resume);

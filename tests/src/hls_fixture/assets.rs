@@ -1,4 +1,10 @@
 #[cfg(not(target_arch = "wasm32"))]
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+#[cfg(not(target_arch = "wasm32"))]
 use kithara::assets::StorageBackend;
 use kithara::{
     assets::{
@@ -195,4 +201,35 @@ pub fn assets_fixture() -> TestAssets {
 #[kithara::fixture]
 pub fn net_fixture() -> HttpClient {
     create_test_net()
+}
+
+/// Files persisted below one HLS asset root.
+///
+/// # Errors
+/// Returns an error when the cache directory cannot be inspected.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cached_files(scope: &AssetScope<TestPools>, root: &Path) -> io::Result<Vec<PathBuf>> {
+    let root = root.join(scope.asset_root());
+    let mut files = Vec::new();
+    collect_cached_files(&root, &mut files)?;
+    Ok(files)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn collect_cached_files(root: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    let entries = match root.read_dir() {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            collect_cached_files(&path, files)?;
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(())
 }

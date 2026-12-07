@@ -1,7 +1,7 @@
 use kithara::{decode::DecoderBackend, platform::time::Duration};
 use kithara_integration_tests::{TestServerHelper, mixed_encrypted, mixed_plain, served_mp3};
 use kithara_test_utils::{TestTempDir, temp_dir};
-use packaged::create_packaged_abr_fixture;
+use packaged::{create_manual_packaged_abr_fixture, create_packaged_abr_fixture};
 use url::Url;
 
 use super::abr_playback::{packaged, seek};
@@ -34,6 +34,27 @@ async fn packaged_abr_switch_keeps_player_continuity(
 ) {
     packaged::packaged_abr_switch_keeps_player_continuity(temp_dir, create_packaged_abr_fixture)
         .await;
+}
+
+#[kithara::test(
+    tokio,
+    native,
+    serial,
+    timeout(Duration::from_secs(30)),
+    hang_timeout_secs(5),
+    tracing(
+        "kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_render=debug,kithara_stream=debug"
+    )
+)]
+async fn resampled_abr_switch_after_pause_resume_completes_without_render_failure(
+    temp_dir: TestTempDir,
+    #[future(awt)] create_manual_packaged_abr_fixture: (TestServerHelper, Url),
+) {
+    packaged::resampled_abr_switch_after_pause_resume_completes_without_render_failure(
+        temp_dir,
+        create_manual_packaged_abr_fixture,
+    )
+    .await;
 }
 
 #[kithara::test(

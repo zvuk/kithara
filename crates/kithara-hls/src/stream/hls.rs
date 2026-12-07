@@ -3,11 +3,14 @@
 use std::{marker::PhantomData, sync::OnceLock};
 
 use kithara_abr::VariantInfo;
-use kithara_assets::{AssetSource, ResourceKey};
+use kithara_assets::{AssetSource, AssetStore, ResourceKey, StorageBackend};
 use kithara_bufpool::HasPool;
+use kithara_config::ConfigOwner;
 use kithara_download::Peer;
 use kithara_events::{DeferredBus, EventBus};
-use kithara_platform::{CancelScope, sync::Arc, tokio::sync::mpsc, traits::FromWithParams};
+use kithara_platform::{
+    CancelScope, CancelToken, sync::Arc, tokio::sync::mpsc, traits::FromWithParams,
+};
 use kithara_stream::{ActivityWriter, PlayheadState, PlayheadWrite, SourceError, StreamType};
 
 use super::{
@@ -56,8 +59,7 @@ where
 
     /// Builds a single readiness-gate handle shared by the off-RT `wait_range(_, None)` park and
     /// the late-bound audio-worker wake.
-    async fn create(config: Self::Config) -> Result<Self::Source, SourceError> {
-        let config = Arc::new(config);
+    async fn create(mut config: Self::Config) -> Result<Self::Source, SourceError> {
         let stream_scope = CancelScope::new(config.cancel.clone());
         let cancel = stream_scope.token();
 
@@ -78,7 +80,6 @@ where
         let scope = store
             .scope::<Self>(&source)
             .map_err(crate::HlsError::from)?;
-        let invalidation_guard = store.subscribe_eviction(Arc::from(scope.asset_root()), evict_tx);
 
         let playhead = Arc::new(PlayheadState::new());
         let activity_writer = ActivityWriter::new();
@@ -97,9 +98,24 @@ where
         let (master, media_playlists, loaders) =
             load_playlists(&stream_peer, &bus, &config).await?;
 
+        if media_playlists
+            .iter()
+            .any(|playlist| !playlist.has_end_list)
+        {
+            config.store = live_memory_store(&config, cancel.clone(), bus.clone());
+        }
+        let scope = config
+            .store
+            .scope::<Self>(&source)
+            .map_err(crate::HlsError::from)?;
+        let invalidation_guard = config
+            .store
+            .subscribe_eviction(Arc::from(scope.asset_root()), evict_tx);
+        let config = Arc::new(config);
+
         let key_store = KeyStore::with_options(
             stream_peer.peer_handle(),
-            stream_peer.scope(),
+            scope.clone(),
             bus.clone(),
             config.headers.clone(),
             config.keys.clone(),
@@ -134,7 +150,7 @@ where
             config: Arc::clone(&config),
             look_ahead_segments,
             bus: bus.clone(),
-            scope: stream_peer.scope(),
+            scope: scope.clone(),
             signal: signal.clone(),
         };
 
@@ -160,7 +176,7 @@ where
                 lane,
                 signal,
                 cancel: cancel.clone(),
-                scope: stream_peer.scope(),
+                scope,
                 config,
                 look_ahead_segments,
                 emit: Arc::clone(&emit),
@@ -239,7 +255,29 @@ where
         SourceError::from(err)
     })?;
 
+    playlist_cache
+        .persist_master(&master_key, &config.url)
+        .await
+        .map_err(SourceError::from)?;
     Ok((master, media_playlists, loaders))
+}
+
+fn live_memory_store<S>(config: &HlsConfig<S>, cancel: CancelToken, bus: EventBus) -> AssetStore<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let options = config.store.config();
+    AssetStore::builder(config.pools.clone())
+        .backend(StorageBackend::Memory)
+        .cancel(cancel)
+        .event_bus(bus)
+        .maybe_layouts(options.layouts.clone())
+        .maybe_cache_capacity(options.cache_capacity)
+        .maybe_max_bytes(options.max_bytes)
+        .maybe_mem_resource_capacity(options.mem_resource_capacity)
+        .maybe_processing_chunk_size(options.processing_chunk_size)
+        .maybe_processing_gate_poll_interval(options.processing_gate_poll_interval)
+        .build()
 }
 
 fn publish_playlist_error(bus: &EventBus, err: &crate::HlsError) {
@@ -254,18 +292,19 @@ fn publish_playlist_error(bus: &EventBus, err: &crate::HlsError) {
 mod tests {
     use std::num::NonZeroUsize;
 
-    use kithara_assets::{AssetStore, StorageBackend};
+    use kithara_assets::{
+        AcquisitionResult, AssetResource, AssetSource, AssetStore, ReadSide, ResourceKey,
+        StorageBackend, WriteSide,
+    };
+    use kithara_platform::time::Duration;
     use kithara_test_utils::kithara;
     use url::Url;
 
     use super::*;
 
-    fn config_with_capacity(capacity: usize) -> HlsConfig<crate::test_pools::TestPools> {
-        let capacity = NonZeroUsize::new(capacity).expect("test capacity must be non-zero");
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Memory)
-            .cache_capacity(capacity)
-            .build();
+    fn config_with_store(
+        store: AssetStore<crate::test_pools::TestPools>,
+    ) -> HlsConfig<crate::test_pools::TestPools> {
         let url = Url::parse("https://example.com/master.m3u8").expect("valid test URL");
         HlsConfig::for_url(url)
             .downloader(kithara_download::Downloader::new({
@@ -273,7 +312,7 @@ mod tests {
                     kithara_download::DownloaderConfig::for_client(kithara_net::HttpClient::new(
                         kithara_net::NetOptions::default(),
                         crate::test_pools::pools(),
-                        kithara_platform::CancelToken::never(),
+                        CancelToken::never(),
                     ));
                 #[cfg(not(target_arch = "wasm32"))]
                 let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
@@ -282,6 +321,102 @@ mod tests {
             .store(store)
             .pools(crate::test_pools::pools())
             .build()
+    }
+
+    fn config_with_capacity(capacity: usize) -> HlsConfig<crate::test_pools::TestPools> {
+        let capacity = NonZeroUsize::new(capacity).expect("test capacity must be non-zero");
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Memory)
+            .cache_capacity(capacity)
+            .build();
+        config_with_store(store)
+    }
+
+    fn assert_live_memory_store_preserves_max_bytes(
+        source_store: AssetStore<crate::test_pools::TestPools>,
+    ) {
+        let config = config_with_store(source_store);
+        let capacity = NonZeroUsize::new(128).expect("test capacity must be non-zero");
+        let live_store = live_memory_store(&config, CancelToken::never(), EventBus::new(16));
+        let options = live_store.config();
+
+        assert_eq!(options.cache_capacity, Some(capacity));
+        assert_eq!(options.max_bytes, Some(8));
+        assert_eq!(options.mem_resource_capacity, Some(16));
+        assert_eq!(options.processing_chunk_size, Some(4096));
+        assert_eq!(
+            options.processing_gate_poll_interval,
+            Some(Duration::from_millis(25)),
+        );
+
+        let source = AssetSource::Remote {
+            url: Url::parse("https://example.com/live-max-bytes.m3u8").expect("valid test URL"),
+            discriminator: None,
+        };
+        let scope = live_store
+            .scope::<Hls<crate::test_pools::TestPools>>(&source)
+            .expect("live scope");
+        let keys: Vec<ResourceKey> = (0..3)
+            .map(|idx| {
+                let url = Url::parse(&format!("https://example.com/track_{idx}.mp3"))
+                    .expect("valid track URL");
+                scope
+                    .key(&AssetResource::Url(url))
+                    .expect("valid resource key")
+            })
+            .collect();
+        for key in &keys {
+            let AcquisitionResult::Pending(writer) = live_store
+                .acquire_resource(key, None)
+                .expect("acquire memory resource")
+            else {
+                panic!("expected Pending writer");
+            };
+            writer.write_at(0, b"12345678").expect("write resource");
+            writer.commit(Some(8)).expect("commit resource");
+        }
+
+        assert!(live_store.open_resource(&keys[0], None).is_err());
+        assert!(live_store.open_resource(&keys[1], None).is_err());
+        assert_eq!(
+            live_store
+                .open_resource(&keys[2], None)
+                .expect("latest resource retained")
+                .len(),
+            Some(8),
+        );
+    }
+
+    #[kithara::test(tokio)]
+    async fn live_memory_store_preserves_and_enforces_max_bytes_from_memory() {
+        let capacity = NonZeroUsize::new(128).expect("test capacity must be non-zero");
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Memory)
+            .cache_capacity(capacity)
+            .max_bytes(8)
+            .mem_resource_capacity(16)
+            .processing_chunk_size(4096)
+            .processing_gate_poll_interval(Duration::from_millis(25))
+            .build();
+        assert_live_memory_store_preserves_max_bytes(store);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(tokio)]
+    async fn live_memory_store_preserves_and_enforces_max_bytes_from_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let capacity = NonZeroUsize::new(128).expect("test capacity must be non-zero");
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Disk {
+                root: dir.path().into(),
+            })
+            .cache_capacity(capacity)
+            .max_bytes(8)
+            .mem_resource_capacity(16)
+            .processing_chunk_size(4096)
+            .processing_gate_poll_interval(Duration::from_millis(25))
+            .build();
+        assert_live_memory_store_preserves_max_bytes(store);
     }
 
     #[kithara::test(tokio)]

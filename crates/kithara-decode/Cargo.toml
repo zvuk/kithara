@@ -42,7 +42,13 @@ android = [
 ]
 # Enables the software (Symphonia) decoder path. When disabled, the
 # factory only uses the compiled hardware backend — no fallback.
-symphonia = ["dep:symphonia", "dep:symphonia-core", "dep:symphonia-codec-aac", "dep:kithara-mpa"]
+symphonia = [
+    "dep:symphonia",
+    "dep:symphonia-core",
+    "dep:symphonia-codec-aac",
+    "dep:mpeg2ts-reader",
+    "dep:kithara-mpa",
+]
 opus = ["symphonia", "dep:opus"]
 ape = ["dep:ape-decoder"]
 # Override Symphonia's LC-only AAC decoder with libfdk-aac (HE-AAC

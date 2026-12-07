@@ -243,9 +243,7 @@ where
         })
     }
 
-    /// Whether the peer has to park on a fetch that is already running, having first
-    /// cancelled that fetch if the reader cursor sits inside its span past the bytes it
-    /// has landed. Stored bytes decide, not a write offset the fetch publishes.
+    /// Cancel a running fetch when uncached demand leaves its immediate forward path.
     fn park_on_running_fetch(&self, inner: &Arc<FileInner<S>>) -> bool {
         let Some((cancel, end_exclusive, start)) = self
             .inflight
@@ -256,9 +254,15 @@ where
             return false;
         };
         let frontier = landed_frontier(&inner.asset.reader, start, end_exclusive);
-        let overtaken = steering_cursor(&inner.source.coord)
-            .filter(|cursor| end_exclusive.is_none_or(|end| *cursor < end))
-            .is_some_and(|cursor| cursor > frontier);
+        let overtaken = steering_cursor(&inner.source.coord).is_some_and(|cursor| {
+            !inner
+                .asset
+                .reader
+                .contains_range(cursor..cursor.saturating_add(1))
+                && (cursor < start
+                    || cursor > frontier
+                    || end_exclusive.is_some_and(|end| cursor >= end))
+        });
         if overtaken {
             cancel.cancel();
         }
@@ -643,6 +647,48 @@ mod tests {
     mod completion {
         use super::*;
 
+        struct CommitWake {
+            reader: AssetReader<crate::test_pools::TestPools>,
+            active: AtomicBool,
+        }
+
+        impl WorkerWake for CommitWake {
+            fn defer(&self) {
+                self.wake();
+            }
+
+            fn wake(&self) {
+                if matches!(self.reader.status(), ResourceStatus::Active) {
+                    self.active.store(true, Ordering::Release);
+                }
+            }
+        }
+
+        #[kithara::test]
+        fn a_complete_body_commits_before_waking_the_reader() {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4));
+            let wake = Arc::new(CommitWake {
+                reader: inner.asset.reader.clone(),
+                active: AtomicBool::new(false),
+            });
+            inner.set_worker_wake(wake.clone());
+            inner.arm_reader_waker();
+            let fetch = FetchWriter {
+                cancel: inner.source.cancel.child(),
+                epoch: writer.epoch(),
+                inner: Arc::downgrade(&inner),
+                invalid_response: Arc::new(AtomicBool::new(false)),
+                offset: Arc::new(AtomicU64::new(0)),
+            };
+            fetch.write(b"done").expect("complete body");
+            assert!(!wake.active.load(Ordering::Acquire));
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Committed { final_len: Some(4) }
+            ));
+        }
+
         #[kithara::test]
         fn cancelled_full_invalid_response_relinquishes_without_file_error() {
             let (store, key, inner, writer) = fresh_session(None);
@@ -650,7 +696,7 @@ mod tests {
             let mut events = inner.source.bus.subscribe::<FileEvent>();
             inner.source.coord.set_total_bytes(Some(4));
             assert!(matches!(
-                epoch.write_at(0, b"done"),
+                epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -697,7 +743,7 @@ mod tests {
             let epoch = writer.epoch();
             inner.source.coord.set_total_bytes(Some(4));
             assert!(matches!(
-                epoch.write_at(0, b"done"),
+                epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -720,7 +766,7 @@ mod tests {
             let epoch = writer.epoch();
             inner.source.coord.set_total_bytes(Some(4));
             assert!(matches!(
-                epoch.write_at(0, b"done"),
+                epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -735,7 +781,7 @@ mod tests {
             let epoch = writer.epoch();
             inner.source.coord.set_total_bytes(Some(4));
             assert!(matches!(
-                epoch.write_at(0, b"not"),
+                epoch.write_at(0, b"not", None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -756,11 +802,11 @@ mod tests {
             let (store, key, inner, writer) = fresh_session(None);
             let epoch = writer.epoch();
             assert!(matches!(
-                epoch.write_at(0, b"old"),
+                epoch.write_at(0, b"old", None),
                 WriterOutcome::Current(Ok(()))
             ));
             assert!(matches!(
-                epoch.write_at(3, b"new"),
+                epoch.write_at(3, b"new", None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -812,7 +858,7 @@ mod tests {
             let (_store, _key, inner, writer) = fresh_session(Some(watermark));
             inner.source.coord.set_total_bytes(total);
             assert!(matches!(
-                writer.epoch().write_at(0, b"data"),
+                writer.epoch().write_at(0, b"data", None),
                 WriterOutcome::Current(Ok(()))
             ));
             let peer = make_peer(&inner, Some(writer));
@@ -864,7 +910,7 @@ mod tests {
             let release = Arc::new(Barrier::new(2));
             let epoch = writer.epoch();
             assert!(matches!(
-                epoch.write_at(0, b"done"),
+                epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
             inner.set_worker_wake(Arc::new(BlockingWake {
@@ -901,7 +947,7 @@ mod tests {
             inner.set_worker_wake(Arc::clone(&wake) as Arc<dyn WorkerWake>);
             let epoch = writer.epoch();
             assert!(matches!(
-                epoch.write_at(0, b"done"),
+                epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
             assert!(matches!(
@@ -926,7 +972,7 @@ mod tests {
             headers.insert("content-length", "12");
             assert!(first.capture_content_metadata(&headers, 0, None, &writer.epoch()));
             assert!(matches!(
-                writer.epoch().write_at(0, b"head"),
+                writer.epoch().write_at(0, b"head", None),
                 WriterOutcome::Current(Ok(()))
             ));
             let coord = make_coord();
@@ -1025,7 +1071,7 @@ mod tests {
             assert_eq!(inner.source.coord.total_bytes(), Some(6));
             let epoch = writer.epoch();
             assert!(matches!(
-                epoch.write_at(0, b"all!!!"),
+                epoch.write_at(0, b"all!!!", None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -1071,11 +1117,23 @@ mod tests {
         }
 
         #[kithara::test]
-        fn content_range_without_content_length_is_invalid() {
+        fn content_range_without_content_length_is_valid() {
             let mut headers = Headers::default();
             headers.insert("content-range", "bytes 0-15/60");
 
-            assert!(response_contract(&headers, 0, Some(16)).invalid);
+            let contract = response_contract(&headers, 0, Some(16));
+            assert!(!contract.invalid);
+            assert_eq!(contract.total, Some(60));
+        }
+
+        #[kithara::test]
+        fn content_range_with_malformed_content_length_is_invalid() {
+            let mut headers = Headers::default();
+            headers.insert("content-range", "bytes 0-15/60");
+            headers.insert("content-length", "invalid");
+            let contract = response_contract(&headers, 0, Some(16));
+            assert!(contract.invalid);
+            assert_eq!(contract.total, None);
         }
 
         #[kithara::test]
@@ -1127,7 +1185,7 @@ mod tests {
             first.source.coord.set_total_bytes(Some(total));
             let first_epoch = first_writer.epoch();
             assert!(matches!(
-                first_epoch.write_at(0, b"done"),
+                first_epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -1197,7 +1255,7 @@ mod tests {
                     &tail.epoch,
                 ));
                 assert!(matches!(
-                    tail.epoch.write_at(tail.start, b"tail"),
+                    tail.epoch.write_at(tail.start, b"tail", None),
                     WriterOutcome::Current(Ok(()))
                 ));
                 successor.complete_fetch(
@@ -1260,7 +1318,7 @@ mod tests {
             );
             let first_writer = first_writer.expect("first consumer is writer");
             assert!(matches!(
-                first_writer.epoch().write_at(0, b"data"),
+                first_writer.epoch().write_at(0, b"data", None),
                 WriterOutcome::Current(Ok(()))
             ));
             let peer = make_peer(&inner, Some(first_writer));
@@ -1300,7 +1358,7 @@ mod tests {
             let inner = make_inner(first_reader, first_lease, first_coord, EventBus::new(16));
             let first_writer = first_writer.expect("first consumer is writer");
             assert!(matches!(
-                first_writer.epoch().write_at(0, b"data"),
+                first_writer.epoch().write_at(0, b"data", None),
                 WriterOutcome::Current(Ok(()))
             ));
             let peer = make_peer(&inner, Some(first_writer));
@@ -1379,7 +1437,7 @@ mod tests {
             let first_writer = first_writer.expect("first writer");
             let first_epoch = first_writer.epoch();
             assert!(matches!(
-                first_epoch.write_at(0, b"old"),
+                first_epoch.write_at(0, b"old", None),
                 WriterOutcome::Current(Ok(()))
             ));
             let _first_inner =
@@ -1404,11 +1462,11 @@ mod tests {
                 .expect("follower promotion");
             let promoted_epoch = promoted.epoch();
             assert!(matches!(
-                first_epoch.write_at(0, b"bad"),
+                first_epoch.write_at(0, b"bad", None),
                 WriterOutcome::Stale
             ));
             assert!(matches!(
-                promoted_epoch.write_at(3, b"new"),
+                promoted_epoch.write_at(3, b"new", None),
                 WriterOutcome::Current(Ok(()))
             ));
             follower_coord.set_total_bytes(Some(6));
@@ -1431,7 +1489,7 @@ mod tests {
             let first_writer = first_writer.expect("first writer");
             let first_epoch = first_writer.epoch();
             assert!(matches!(
-                first_epoch.write_at(0, b"old"),
+                first_epoch.write_at(0, b"old", None),
                 WriterOutcome::Current(Ok(()))
             ));
             let first_bus = EventBus::new(16);
@@ -1469,7 +1527,7 @@ mod tests {
             );
             assert!(first_events.try_recv().is_err());
             assert!(matches!(
-                successor_epoch.write_at(3, b"new"),
+                successor_epoch.write_at(3, b"new", None),
                 WriterOutcome::Current(Ok(()))
             ));
             successor_coord.set_total_bytes(Some(6));
@@ -1515,6 +1573,210 @@ mod tests {
     mod seek {
         use super::*;
 
+        #[kithara::test]
+        fn prefix_backfill_preserves_cached_playback_coverage() {
+            use kithara_stream::Source;
+
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            inner
+                .source
+                .coord
+                .playhead_write()
+                .set_duration(Some(Duration::from_secs(4096)));
+            let source =
+                FileSource::with_inner(Arc::clone(&inner), Arc::clone(&inner.source.coord));
+            source.set_position(3072);
+            let fetch = FetchWriter {
+                cancel: inner.source.cancel.child(),
+                epoch: writer.epoch(),
+                inner: Arc::downgrade(&inner),
+                invalid_response: Arc::new(AtomicBool::new(false)),
+                offset: Arc::new(AtomicU64::new(3072)),
+            };
+            fetch.write(&[0; 1024]).expect("tail lands");
+            assert_eq!(source.playhead_read().cached(), Duration::from_secs(4096));
+            fetch.offset.store(0, Ordering::Release);
+            fetch.write(&[0; 128]).expect("prefix backfill lands");
+            assert_eq!(source.playhead_read().cached(), Duration::from_secs(4096));
+            source.set_position(1024);
+            assert_eq!(source.playhead_read().cached(), Duration::from_secs(1024));
+        }
+
+        #[kithara::test(native, timeout(Duration::from_secs(2)))]
+        fn concurrent_seek_and_download_refresh_do_not_publish_stale_coverage() {
+            use kithara_stream::Source;
+
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            inner
+                .source
+                .coord
+                .playhead_write()
+                .set_duration(Some(Duration::from_secs(4096)));
+            let fetch = FetchWriter {
+                cancel: inner.source.cancel.child(),
+                epoch: writer.epoch(),
+                inner: Arc::downgrade(&inner),
+                invalid_response: Arc::new(AtomicBool::new(false)),
+                offset: Arc::new(AtomicU64::new(0)),
+            };
+            fetch.write(&[0; 1024]).expect("prefix lands");
+            fetch.offset.store(3072, Ordering::Release);
+            fetch.write(&[0; 1024]).expect("tail lands");
+
+            let source =
+                FileSource::with_inner(Arc::clone(&inner), Arc::clone(&inner.source.coord));
+            source.set_position(3072);
+            assert_eq!(source.playhead_read().cached(), Duration::from_secs(4096));
+
+            let captured = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let publisher = thread::spawn({
+                let inner = Arc::clone(&inner);
+                let captured = Arc::clone(&captured);
+                let release = Arc::clone(&release);
+                let mut pass = 0_u8;
+                move || {
+                    inner.source.coord.publish_cached(|cursor, total| {
+                        let end = inner
+                            .asset
+                            .reader
+                            .next_gap(cursor, total)
+                            .map_or(total, |gap| gap.start);
+                        if pass == 0 {
+                            pass += 1;
+                            assert_eq!(cursor, 3072);
+                            assert_eq!(end, 4096);
+                            captured.wait();
+                            release.wait();
+                        }
+                        end
+                    });
+                }
+            });
+
+            captured.wait();
+            source.set_position(0);
+            release.wait();
+            publisher.join().expect("publisher must finish cleanly");
+
+            assert_eq!(
+                source.playhead_read().cached(),
+                Duration::from_secs(1024),
+                "stale 3072..4096 sample must not overwrite the 0..1024 backward-seek span"
+            );
+        }
+
+        #[kithara::test(native, timeout(Duration::from_secs(2)))]
+        fn concurrent_download_write_during_seek_refresh_is_not_lost() {
+            use kithara_stream::Source;
+
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            inner
+                .source
+                .coord
+                .playhead_write()
+                .set_duration(Some(Duration::from_secs(4096)));
+            let fetch = FetchWriter {
+                cancel: inner.source.cancel.child(),
+                epoch: writer.epoch(),
+                inner: Arc::downgrade(&inner),
+                invalid_response: Arc::new(AtomicBool::new(false)),
+                offset: Arc::new(AtomicU64::new(0)),
+            };
+            fetch.write(&[0; 1024]).expect("prefix lands");
+            fetch.offset.store(3072, Ordering::Release);
+            fetch.write(&[0; 1024]).expect("tail lands");
+
+            let source =
+                FileSource::with_inner(Arc::clone(&inner), Arc::clone(&inner.source.coord));
+            source.set_position(0);
+            assert_eq!(source.playhead_read().cached(), Duration::from_secs(1024));
+
+            let captured = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let publisher = thread::spawn({
+                let inner = Arc::clone(&inner);
+                let captured = Arc::clone(&captured);
+                let release = Arc::clone(&release);
+                let mut pass = 0_u8;
+                move || {
+                    inner.source.coord.publish_cached(|cursor, total| {
+                        let end = inner
+                            .asset
+                            .reader
+                            .next_gap(cursor, total)
+                            .map_or(total, |gap| gap.start);
+                        if pass == 0 {
+                            pass += 1;
+                            assert_eq!(cursor, 0);
+                            assert_eq!(end, 1024);
+                            captured.wait();
+                            release.wait();
+                        }
+                        end
+                    });
+                }
+            });
+
+            captured.wait();
+            fetch.offset.store(1024, Ordering::Release);
+            fetch.write(&[0; 2048]).expect("middle gap lands");
+            release.wait();
+            publisher.join().expect("publisher must finish cleanly");
+
+            assert_eq!(
+                source.playhead_read().cached(),
+                Duration::from_secs(4096),
+                "stale 0..1024 sample must not hide newly landed 1024..3072 bytes"
+            );
+        }
+
+        #[kithara::test]
+        #[case::backward(3072, 1024)]
+        #[case::past_bounded_span(0, 3072)]
+        fn an_uncached_seek_outside_the_fetch_cancels_it(#[case] start: u64, #[case] target: u64) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            let peer = FilePeer::new(&inner, Some(writer));
+            let cancel = inner.source.cancel.child();
+            *peer.inflight.lock() = Some(Inflight {
+                cancel: cancel.clone(),
+                start,
+                end_exclusive: Some(start + 512),
+            });
+            inner.source.coord.set_position(target);
+            assert!(peer.park_on_running_fetch(&inner));
+            assert!(cancel.is_cancelled());
+        }
+
+        #[kithara::test]
+        #[case::backward(1024)]
+        #[case::same_cursor(3072)]
+        fn uncached_read_demand_wakes_the_peer_without_a_new_watermark(#[case] target: u64) {
+            use kithara_stream::Source;
+
+            let (_store, _key, inner, _writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            inner.source.coord.set_read_pos(3072);
+            let lease = inner.resource_lease.as_ref().expect("lease");
+            lease.request_until(4096);
+            let wake = Arc::new(CountingWake::default());
+            lease.register_peer_waker(&Waker::from(Arc::clone(&wake)));
+            let mut source =
+                FileSource::with_inner(Arc::clone(&inner), Arc::clone(&inner.source.coord));
+            source.set_position(target);
+            assert!(
+                source
+                    .wait_range(target..target + 16, Some(Duration::ZERO), None)
+                    .is_err()
+            );
+            assert!(wake.count() > 0);
+            assert_eq!(inner.source.coord.read_pos(), target);
+        }
+
         /// A forward seek moves the reader cursor past everything already stored. The
         /// next fetch has to start there. That is what a range request buys: the
         /// listener waits for the bytes under the cursor, not for the span they
@@ -1524,7 +1786,7 @@ mod tests {
             let (_store, _key, inner, writer) = fresh_session(None);
             inner.source.coord.set_total_bytes(Some(4096));
             assert!(matches!(
-                writer.epoch().write_at(0, &[0u8; 512]),
+                writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -1547,7 +1809,7 @@ mod tests {
             let (_store, _key, inner, writer) = fresh_session(None);
             inner.source.coord.set_total_bytes(Some(4096));
             assert!(matches!(
-                writer.epoch().write_at(3072, &[0u8; 1024]),
+                writer.epoch().write_at(3072, &[0u8; 1024], None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -1637,7 +1899,7 @@ mod tests {
                 .clone();
 
             assert!(matches!(
-                epoch.write_at(0, &[0u8; 512]),
+                epoch.write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
             ));
             inner.source.coord.set_position(256);
@@ -1655,7 +1917,7 @@ mod tests {
             let (store, key, inner, writer) = fresh_session(None);
             inner.source.coord.set_total_bytes(Some(4));
             assert!(matches!(
-                writer.epoch().write_at(0, b"done"),
+                writer.epoch().write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -1674,7 +1936,7 @@ mod tests {
             let (store, key, inner, writer) = fresh_session(Some(512));
             inner.source.coord.set_total_bytes(Some(4096));
             assert!(matches!(
-                writer.epoch().write_at(0, &[0u8; 512]),
+                writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -1699,7 +1961,7 @@ mod tests {
             let (_store, _key, inner, writer) = fresh_session(None);
             inner.source.coord.set_total_bytes(Some(4096));
             assert!(matches!(
-                writer.epoch().write_at(3072, &[0u8; 1024]),
+                writer.epoch().write_at(3072, &[0u8; 1024], None),
                 WriterOutcome::Current(Ok(()))
             ));
             inner.source.coord.set_position(3072);
@@ -1729,7 +1991,7 @@ mod tests {
         fn a_cursor_does_not_steer_before_the_extent_is_known() {
             let (_store, _key, inner, writer) = fresh_session(None);
             assert!(matches!(
-                writer.epoch().write_at(0, &[0u8; 512]),
+                writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
             ));
 
@@ -1752,7 +2014,7 @@ mod tests {
             let (_store, _key, inner, writer) = fresh_session(None);
             inner.source.coord.set_total_bytes(Some(4096));
             assert!(matches!(
-                writer.epoch().write_at(0, &[0u8; 512]),
+                writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
             ));
 

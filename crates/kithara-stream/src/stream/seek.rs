@@ -161,7 +161,12 @@ impl<T: StreamType> Stream<T> {
 
         self.source.set_position(new_pos);
 
-        self.prime_seek_range(new_pos..new_pos.saturating_add(1), cancel)?;
+        let prime_end = if self.source.len() == Some(new_pos) {
+            new_pos
+        } else {
+            new_pos.saturating_add(1)
+        };
+        self.prime_seek_range(new_pos..prime_end, cancel)?;
 
         if let Some(len) = self.source.len()
             && new_pos > len

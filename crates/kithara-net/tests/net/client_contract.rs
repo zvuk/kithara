@@ -58,12 +58,12 @@ fn stall_options_with_retries(max_retries: u32) -> NetOptions {
 }
 
 #[kithara::test(tokio, timeout(Long))]
-#[case::no_content_range(None, Some("4"), "content-range")]
-#[case::no_content_length(Some("bytes 0-3/8"), None, "content-length")]
-async fn a_partial_range_answer_without_its_range_fields_fails(
+#[case::no_content_range(None, Some("4"), Some("content-range"))]
+#[case::no_content_length(Some("bytes 0-3/8"), None, None)]
+async fn partial_range_answers_require_content_range_but_not_content_length(
     #[case] content_range: Option<&'static str>,
     #[case] content_length: Option<&'static str>,
-    #[case] fragment: &str,
+    #[case] fragment: Option<&str>,
 ) {
     let app = Router::new().route(
         "/range",
@@ -77,24 +77,26 @@ async fn a_partial_range_answer_without_its_range_fields_fails(
             }
             response
                 .body(Body::from_stream(stream::iter([Ok::<_, std::io::Error>(
-                    Bytes::from_static(if content_length.is_some() {
-                        b"part"
-                    } else {
-                        b"abcdefgh"
-                    }),
+                    Bytes::from_static(b"part"),
                 )])))
                 .expect("partial response")
         }),
     );
     let server = TestHttpServer::new(app).await;
     let client = HttpClient::new(NetOptions::default(), pools(), cancel_token());
-    let Err(error) = client
+    let response = client
         .get_range(server.url("/range"), RangeSpec::new(0, Some(3)), None)
-        .await
-    else {
-        panic!("a partial answer missing {fragment} must fail before body delivery");
-    };
-    assert!(matches!(error, NetError::Decode(detail) if detail.contains(fragment)));
+        .await;
+    if let Some(fragment) = fragment {
+        assert!(matches!(response, Err(NetError::Decode(detail)) if detail.contains(fragment)));
+    } else {
+        let mut body = response.expect("Content-Range identifies a chunked body");
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.next().await {
+            bytes.extend_from_slice(&chunk.expect("range completes without a resume"));
+        }
+        assert_eq!(bytes, b"part");
+    }
 }
 
 #[kithara::test(tokio, timeout(Long))]

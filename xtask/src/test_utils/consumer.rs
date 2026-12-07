@@ -93,6 +93,10 @@ impl Consumer<'_> {
                     artifact.target.name != "kithara_test_args",
                     "test argument compiler reached production instrumentation"
                 );
+                ensure!(
+                    features == "instrumented" || artifact.target.name != "usdt",
+                    "USDT-off build pulled in usdt/DTrace"
+                );
                 if artifact.target.name == "instrumentation" {
                     ensure!(
                         artifact.target.kind == [TargetKind::Example] && !artifact.profile.test,
@@ -471,7 +475,8 @@ default = []
 defaults = ["kithara-test-utils/default"]
 facade = ["dep:kithara"]
 facade-test = ["facade", "kithara/test"]
-instrumented = ["kithara-test-utils/flash", "kithara-test-utils/hang", "kithara-test-utils/no-block", "kithara-test-utils/usdt"]
+instrumented = ["kithara-test-utils/flash", "kithara-test-utils/hang", "kithara-test-utils/no-block", "usdt"]
+usdt = ["kithara-test-utils/usdt"]
 http-server = ["kithara-test-utils/http-server"]
 mock = ["dep:unimock", "kithara-test-utils/mock"]
 temp-dir = ["kithara-test-utils/temp-dir"]

@@ -152,14 +152,12 @@ where
     }
 
     fn update_read_demand(&self, range: &Range<u64>, requested_end: u64) {
-        if range.start > self.coord.read_pos() {
+        if self.coord.read_pos() != range.start {
             self.coord.set_read_pos(range.start);
-            if let Some(lease) = self.inner.resource_lease.as_ref() {
-                lease.note_progress();
-            }
         }
         if let Some(lease) = self.inner.resource_lease.as_ref() {
             lease.request_until(requested_end);
+            lease.note_progress();
         }
     }
 
@@ -204,6 +202,20 @@ impl<S> FileInner<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(super) fn refresh_cached(&self) {
+        self.source.coord.publish_cached(|cursor, total| {
+            self.asset
+                .reader
+                .next_gap(cursor, total)
+                .map_or(total, |gap| gap.start)
+        });
+    }
+
+    fn set_position(&self, pos: u64) {
+        self.source.coord.set_position(pos);
+        self.refresh_cached();
+    }
+
     pub(crate) fn known_len(&self) -> Option<u64> {
         self.source
             .coord
@@ -227,9 +239,9 @@ where
         }
         let Some(readable) = self.readable_part(range) else {
             return match self.terminal_state() {
-                FileTerminalState::Committed => SourcePhase::Eof,
+                FileTerminalState::Active | FileTerminalState::Committed => SourcePhase::Eof,
                 FileTerminalState::Cancelled => SourcePhase::Cancelled,
-                FileTerminalState::Active | FileTerminalState::Failed => SourcePhase::Waiting,
+                FileTerminalState::Failed => SourcePhase::Waiting,
             };
         };
         let contains = readable.is_empty() || self.asset.reader.contains_range(readable);
@@ -244,7 +256,7 @@ where
         let Some(total) = self.known_len() else {
             return Some(range);
         };
-        if total > 0 && range.start >= total {
+        if range.start >= total {
             return None;
         }
         Some(range.start..range.end.min(total))
@@ -286,12 +298,12 @@ where
         to self.inner {
             fn phase(&self) -> SourcePhase;
             fn phase_at(&self, range: Range<u64>) -> SourcePhase;
+            fn set_position(&self, pos: u64);
             #[call(known_len)]
             fn len(&self) -> Option<u64>;
         }
         to self.inner.source.coord {
             fn position(&self) -> u64;
-            fn set_position(&self, pos: u64);
         }
     }
 }
@@ -367,6 +379,10 @@ where
             _ => {}
         }
 
+        let Some(range) = self.inner.readable_part(range) else {
+            return Ok(WaitOutcome::Eof);
+        };
+
         self.update_read_demand(&range, range.end);
 
         if timeout.is_some() {
@@ -402,13 +418,13 @@ where
             fn playhead_read(&self) -> Arc<dyn PlayheadRead>;
             fn playhead_write(&self) -> Arc<dyn PlayheadWrite>;
             fn position(&self) -> u64;
-            fn set_position(&self, pos: u64);
         }
         to self.inner {
             #[call(known_len)]
             fn len(&self) -> Option<u64>;
             fn phase(&self) -> SourcePhase;
             fn phase_at(&self, range: Range<u64>) -> SourcePhase;
+            fn set_position(&self, pos: u64);
         }
     }
 }

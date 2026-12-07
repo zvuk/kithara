@@ -69,6 +69,10 @@ preroll. A reader that falls behind that
 bound fails instead of jumping to a new live position. A new source refreshes masters whose cached media playlists
 are incomplete or absent, so live session references are not reused. Masters
 backed by complete cached media playlists retain persistent VOD reuse.
+Live masters and media playlists stay in memory, including the final `EXT-X-ENDLIST` snapshot of a source opened as live. Once any rendition is live,
+segments and keys use a source-local bounded memory store even when the caller
+configured disk storage. A master is persisted only after every referenced
+media playlist is confirmed complete.
 
 ## Key Types
 

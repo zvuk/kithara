@@ -80,7 +80,7 @@ where
         }
     }
 
-    async fn download(
+    pub(crate) async fn download(
         &self,
         key: &ResourceKey,
         url: &Url,

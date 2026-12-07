@@ -258,7 +258,7 @@ mod tests {
             let writer = writer.expect("initial attachment owns the writer");
             writer
                 .epoch()
-                .write_at(0, b"live")
+                .write_at(0, b"live", None)
                 .current()
                 .expect("writer epoch remains current")
                 .expect("writer write");
@@ -627,7 +627,7 @@ mod tests {
 
             let epoch = writer.epoch();
             epoch
-                .write_at(0, b"shared")
+                .write_at(0, b"shared", None)
                 .current()
                 .expect("writer epoch remains current")
                 .expect("writer write");
@@ -663,7 +663,7 @@ mod tests {
             let writer = writer.expect("first consumer owns the writer epoch");
             let epoch = writer.epoch();
             epoch
-                .write_at(0, b"ready")
+                .write_at(0, b"ready", None)
                 .current()
                 .expect("writer epoch remains current")
                 .expect("writer write");
@@ -718,7 +718,7 @@ mod tests {
             assert!(!follower_reader.contains_range(0..6));
 
             first_epoch
-                .write_at(0, b"old")
+                .write_at(0, b"old", None)
                 .current()
                 .expect("first epoch is current")
                 .expect("first write");
@@ -733,7 +733,7 @@ mod tests {
             assert_eq!(next_epoch.declare_len(8).current(), Some(false));
             assert_eq!(follower_lease.declared_len(), Some(6));
             assert!(
-                first_epoch.write_at(3, b"stale").current().is_none(),
+                first_epoch.write_at(3, b"stale", None).current().is_none(),
                 "old epoch write must be stale after handoff"
             );
             assert!(
@@ -752,7 +752,7 @@ mod tests {
                 "old epoch fail must be stale after handoff"
             );
             next_epoch
-                .write_at(3, b"new")
+                .write_at(3, b"new", None)
                 .current()
                 .expect("new epoch is current")
                 .expect("handoff write");
@@ -856,7 +856,7 @@ mod tests {
             follower_lease.register_peer_waker(&follower_peer_waker);
 
             epoch
-                .write_at(0, b"wake")
+                .write_at(0, b"wake", None)
                 .current()
                 .expect("current write")
                 .expect("write succeeds");
@@ -866,7 +866,7 @@ mod tests {
             assert_eq!(follower_peer_count.0.load(Ordering::SeqCst), 0);
 
             epoch
-                .write_at(0, b"wake")
+                .write_at(0, b"wake", None)
                 .current()
                 .expect("current repeat write")
                 .expect("repeat write succeeds");
@@ -986,7 +986,7 @@ mod tests {
 
             assert!(dropped.load(Ordering::SeqCst));
             epoch
-                .write_at(0, b"wake")
+                .write_at(0, b"wake", None)
                 .current()
                 .expect("current write")
                 .expect("write succeeds");
