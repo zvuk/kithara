@@ -191,7 +191,6 @@ pub(super) mod tests {
     use kithara_abr::{
         Abr, AbrController, AbrMode, AbrReason, AbrSettings, AbrState, VariantIndex,
     };
-    use kithara_events::DeferredBus;
     use kithara_platform::{
         sync::Arc,
         tokio::{sync::mpsc, task::yield_now},
@@ -204,6 +203,7 @@ pub(super) mod tests {
 
     use super::*;
     use crate::{
+        event::HlsEvents,
         peer::{HlsPeer, track::HlsTrackState},
         stream::HlsCoordEnv,
         test_pools::TestPools,
@@ -251,7 +251,7 @@ pub(super) mod tests {
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
                 lane: ctx.lane.clone(),
-                emit: Arc::new(DeferredBus::new(ctx.bus.clone(), 8)),
+                emit: Arc::new(HlsEvents::new(ctx.bus.clone(), 8)),
                 scope: ctx.scope.clone(),
                 cancel,
                 config: ctx.config.clone(),

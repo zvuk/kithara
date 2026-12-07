@@ -7,7 +7,7 @@ use kithara_assets::{AssetSource, AssetStore, ResourceKey, StorageBackend};
 use kithara_bufpool::HasPool;
 use kithara_config::ConfigOwner;
 use kithara_download::Peer;
-use kithara_events::{DeferredBus, EventBus};
+use kithara_events::EventBus;
 use kithara_platform::{
     CancelScope, CancelToken, sync::Arc, time::Duration, tokio::sync::mpsc, traits::FromWithParams,
 };
@@ -22,6 +22,7 @@ use super::{
 use crate::{
     HlsEvent, HlsFailure,
     config::HlsConfig,
+    event::HlsEvents,
     handle::StreamPeer,
     peer::{HlsPeer, LiveRefresh},
     playlist::{
@@ -234,7 +235,7 @@ where
             Arc::new(kithara_platform::sync::CondvarGate::default()),
             Arc::new(OnceLock::new()),
         );
-        let emit = Arc::new(DeferredBus::new(bus.clone(), 256));
+        let emit = Arc::new(HlsEvents::new(bus.clone(), 256));
 
         let lane = kithara_platform::SerialLane::default();
         let plan_ctx = PlanCtx {

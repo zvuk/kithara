@@ -4814,3 +4814,39 @@ async fn byte_map_distinguishes_publication_from_absence() {
     );
     assert!(variant.segment_at_byte(64).is_some());
 }
+
+#[kithara::test(tokio)]
+async fn landed_reader_seek_keeps_metadata_across_publication() {
+    use kithara_stream::{PrerollHint, ReaderEventSink, ReaderSeekSignal};
+
+    use crate::event::HlsEvents;
+
+    let ctx = test_ctx(2);
+    let variant = make_var(0, 64, &[32], &ctx);
+    variant.set_seek_alias(953_288, 0);
+    let session = Arc::new(active_session(&variant, &ctx, 0));
+    let mut events = ctx.bus.subscribe();
+    let mut sink = crate::reader::HlsReaderEventSink::for_session(
+        Arc::new(HlsEvents::new(ctx.bus.clone(), 8)),
+        session,
+    );
+    assert!(variant.segment_at_byte(953_289).is_some());
+    variant.layout.with_metadata_update(|| {
+        assert!(variant.poll_segment_at_byte(953_289).is_pending());
+        sink.on_seek(ReaderSeekSignal::Landed {
+            landed_byte: Some(953_289),
+            preroll: PrerollHint::NotNeeded,
+        });
+    });
+    sink.flush();
+    assert_matches!(
+        events.try_recv().expect("landed seek").event,
+        HlsEvent::ReaderSeek {
+            variant: Some(0),
+            segment_index: Some(0),
+            byte_in_segment: Some(1),
+            from_offset: 0,
+            to_offset: 953_289,
+        }
+    );
+}
