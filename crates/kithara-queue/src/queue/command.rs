@@ -726,7 +726,8 @@ where
     pub(super) fn holds_position(track: &F::Track, to: Position) -> bool {
         let snapshot = track.snapshot();
         let snapshot = snapshot.as_ref();
-        snapshot.position == to
+        !snapshot.pending_lane
+            && snapshot.position == to
             && matches!(
                 snapshot.status,
                 PlayingStatus::Loading | PlayingStatus::Loaded | PlayingStatus::Paused { .. }

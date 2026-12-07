@@ -718,10 +718,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
             withExtendedLifetime(retired) {}
         }
         // Accepted mutations retain their empty transition even when a later insertion precedes delivery.
-        let snapshot = currentItemSnapshot()
-        _currentItemDelivery.async { [weak self] in
-            self?._currentItemPublication.publish(snapshot)
-        }
+        _currentItemPublication.captureAndEnqueue(on: _currentItemDelivery) { currentItemSnapshot() }
     }
 
     private func register(_ item: KitharaPlayerItem, representation: AnyObject?, adding: () throws -> Void) throws {

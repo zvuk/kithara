@@ -36,6 +36,12 @@ impl From<&crate::playlist::MediaPlaylist> for PlaylistTail {
     }
 }
 
+#[derive(Clone)]
+struct PendingPublication {
+    playlist: Arc<crate::playlist::MediaPlaylist>,
+    media: std::ops::Range<u32>,
+}
+
 /// One coherent coordinate frame: the cross-variant byte-address-space
 /// geometry. Published as an immutable [`ArcSwap`] snapshot so every reader
 /// observes the shift, served range, init seed and offset table from the SAME
@@ -54,6 +60,8 @@ pub(in crate::variant) struct Frame {
     /// Retired media bytes, excluding the init prefix.
     retired_media_bytes: u64,
     tail: PlaylistTail,
+    /// An announcement whose new segments are waiting for catalogue capacity.
+    pending_publication: Option<PendingPublication>,
     segments: Arc<[Arc<Segment>]>,
     /// Cumulative natural byte offsets for media segments, seeded with the
     /// init prefix length.
@@ -103,6 +111,21 @@ impl Frame {
             PlaylistTail::Open(playlist) => Some(playlist),
             PlaylistTail::Complete | PlaylistTail::Failed => None,
         }
+    }
+
+    pub(in crate::variant) fn announces_live_media(&self, segment: usize) -> bool {
+        let Some(playlist) = self.live_playlist() else {
+            return false;
+        };
+        let media = match &self.pending_publication {
+            Some(pending) if pending.playlist.has_end_list => return false,
+            Some(pending) => pending.media.start as usize..pending.media.end as usize,
+            None => {
+                let end = self.segment_end as usize;
+                end.saturating_sub(playlist.segments.len())..end
+            }
+        };
+        media.contains(&segment)
     }
 
     pub(in crate::variant) fn segment(&self, index: usize) -> Option<&Arc<Segment>> {
@@ -326,6 +349,7 @@ impl Layout {
         self.mutate_frame(init_size, |frame, _| {
             if matches!(frame.tail, PlaylistTail::Open(_)) {
                 frame.tail = PlaylistTail::Failed;
+                frame.pending_publication = None;
             }
         });
     }
@@ -342,8 +366,18 @@ impl Layout {
         limit: usize,
         forward_alias: Option<&AtomicSeekAlias>,
         init_size: impl FnOnce() -> u64,
-    ) -> crate::HlsResult<Option<std::ops::Range<u32>>> {
+    ) -> crate::HlsResult<(Option<std::ops::Range<u32>>, bool)> {
         self.try_mutate_frame(init_size, |frame, init_size| {
+            let previous = frame.pending_publication.as_ref().map_or_else(
+                || frame.live_playlist(),
+                |pending| Some(pending.playlist.as_ref()),
+            );
+            let publication_changed = previous != Some(playlist);
+            let added = u32::try_from(entries.len())
+                .map_err(|_| crate::HlsError::PlaylistParse("too many live segments".into()))?;
+            let end = frame.segment_end.checked_add(added).ok_or_else(|| {
+                crate::HlsError::PlaylistParse("live segment index overflow".into())
+            })?;
             let reader_offset = reader.saturating_sub(frame.first_segment) as usize;
             let remove = reader_offset
                 .saturating_sub(1)
@@ -360,13 +394,18 @@ impl Layout {
                     limit,
                     "live catalogue admission waits for the reader"
                 );
-                return Ok(ControlFlow::Break(None));
+                if publication_changed {
+                    let count = u32::try_from(playlist.segments.len()).map_err(|_| {
+                        crate::HlsError::PlaylistParse("too many advertised segments".into())
+                    })?;
+                    frame.pending_publication = Some(PendingPublication {
+                        playlist: Arc::new(playlist.clone()),
+                        media: end.saturating_sub(count)..end,
+                    });
+                    return Ok(ControlFlow::Continue((None, true)));
+                }
+                return Ok(ControlFlow::Break((None, false)));
             }
-            let added = u32::try_from(entries.len())
-                .map_err(|_| crate::HlsError::PlaylistParse("too many live segments".into()))?;
-            let end = frame.segment_end.checked_add(added).ok_or_else(|| {
-                crate::HlsError::PlaylistParse("live segment index overflow".into())
-            })?;
             let first = frame.first_segment
                 + u32::try_from(remove).map_err(|_| {
                     crate::HlsError::PlaylistParse("too many retired live segments".into())
@@ -405,8 +444,12 @@ impl Layout {
             frame.served_from = frame.served_from.max(first);
             frame.served_until = end;
             frame.tail = PlaylistTail::from(playlist);
+            frame.pending_publication = None;
             frame.recompute(init_size);
-            Ok(ControlFlow::Continue(Some(first..end)))
+            Ok(ControlFlow::Continue((
+                Some(first..end),
+                publication_changed,
+            )))
         })
     }
 
@@ -421,6 +464,7 @@ impl Layout {
             segment_end: num,
             retired_media_bytes: 0,
             tail,
+            pending_publication: None,
             segments,
             byte_shift: 0,
             served_from: 0,

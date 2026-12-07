@@ -195,6 +195,7 @@ async fn hls_create_publishes_playlists_loaded_before_key_prefetch_completes() {
         if let HlsEvent::PlaylistsLoaded {
             duration,
             has_protected_content,
+            ..
         } = envelope.event
         {
             loaded_event = Some((duration, has_protected_content));

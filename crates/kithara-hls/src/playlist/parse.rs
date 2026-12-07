@@ -137,7 +137,7 @@ pub enum EncryptionMethod {
 }
 
 /// A parsed `#EXT-X-KEY` (playlist-level metadata).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyInfo {
     /// The encryption method to be used.
     pub method: EncryptionMethod,
@@ -148,7 +148,7 @@ pub struct KeyInfo {
 }
 
 /// The effective encryption key for a specific segment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentKey {
     /// The encryption method that applies to this segment.
     pub method: EncryptionMethod,
@@ -179,7 +179,7 @@ pub struct VariantStream {
 }
 
 /// Parsed init segment information (for fMP4 streams).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitSegment {
     /// Optional encryption information effective for this init segment.
     pub key: Option<SegmentKey>,
@@ -188,7 +188,7 @@ pub struct InitSegment {
 }
 
 /// Parsed media playlist.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaPlaylist {
     /// Whether ENDLIST closes the media timeline.
     pub has_end_list: bool,
@@ -205,7 +205,7 @@ pub struct MediaPlaylist {
 }
 
 /// One media segment entry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaSegment {
     /// Absolute first-sample timestamp advertised by the producer.
     pub program_date_time: Option<OffsetDateTime>,

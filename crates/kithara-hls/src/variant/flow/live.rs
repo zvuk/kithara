@@ -120,15 +120,14 @@ where
     }
 
     pub(crate) fn announces_live_media(&self, segment: u32) -> bool {
-        let catalogue = self.segments();
-        catalogue.live_playlist().is_some_and(|playlist| {
-            let end = catalogue.segment_end() as usize;
-            (end.saturating_sub(playlist.segments.len())..end).contains(&(segment as usize))
-        })
+        self.segments().announces_live_media(segment as usize)
     }
 
     pub(crate) fn fail_live(&self, ctx: &PlanCtx<S>) {
         self.layout.fail_live(|| self.init_route_size());
+        for (_, segment) in self.segments().entries() {
+            segment.state().apply_publication(false);
+        }
         ctx.signal.fire();
     }
 
@@ -205,21 +204,23 @@ where
             .max(2);
         let forward_alias = (!needs_exact_byte_sizes(self.profile.codec, self.profile.container))
             .then_some(&self.seek.alias);
-        if let Some(window) =
+        let (window, publication_changed) =
             self.layout
                 .append_live(entries, playlist, reader, limit, forward_alias, || {
                     self.init_route_size()
-                })?
-        {
+                })?;
+        if let Some(window) = window {
             self.flow.queue.advance_window(window);
         }
-        let advertised = advertised_first as usize..self.segments().segment_end() as usize;
+        let catalogue = self.segments();
         let mut rearmed = false;
-        for (index, segment) in self.segments().entries() {
-            rearmed |= segment
-                .state()
-                .apply_publication(!playlist.has_end_list && advertised.contains(&index));
+        for (index, segment) in catalogue.entries() {
+            let announced = catalogue.announces_live_media(index);
+            if publication_changed || !announced {
+                rearmed |= segment.state().apply_publication(announced);
+            }
         }
+        drop(catalogue);
         if rearmed {
             self.rebuild(ctx, reader);
         }

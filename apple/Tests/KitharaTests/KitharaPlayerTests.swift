@@ -102,6 +102,50 @@ struct KitharaPlayerTests {
         try setHostOutput(.null)
     }
 
+    @Test("Concurrent mutation snapshots retain capture order through delivery")
+    func concurrentMutationSnapshotsRetainCaptureOrder() {
+        let old = KitharaPlayerItem(url: "https://example.invalid/old.mp3")
+        let next = KitharaPlayerItem(url: "https://example.invalid/next.mp3")
+        let oldEntry = ItemRegistry.Entry(item: old, representation: nil, version: 1)
+        let nextEntry = ItemRegistry.Entry(item: next, representation: nil, version: 2)
+        let publication = CurrentItemPublication()
+        let delivery = DispatchQueue(label: "test.current-item-delivery")
+        let observed = LockedValue<[UInt64?]>([])
+        publication.publish(oldEntry)
+        let subscription = publication.items.sink { item in
+            observed.withLock { $0.append(item?.ffiTrackId) }
+        }
+        defer { subscription.cancel() }
+        let captured = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let secondCaptured = DispatchSemaphore(value: 0)
+        let completed = DispatchGroup()
+        completed.enter()
+        DispatchQueue.global().async {
+            publication.captureAndEnqueue(on: delivery) {
+                captured.signal()
+                release.wait()
+                return nil
+            }
+            completed.leave()
+        }
+        #expect(captured.wait(timeout: .now() + 2) == .success)
+        completed.enter()
+        DispatchQueue.global().async {
+            publication.captureAndEnqueue(on: delivery) {
+                secondCaptured.signal()
+                return nextEntry
+            }
+            completed.leave()
+        }
+        #expect(secondCaptured.wait(timeout: .now() + 0.1) == .timedOut,
+                "a later capture must wait for the earlier submission")
+        release.signal()
+        #expect(completed.wait(timeout: .now() + 2) == .success)
+        delivery.sync {}
+        #expect(observed.withLock { $0 } == [old.ffiTrackId, nil, next.ffiTrackId])
+    }
+
     @Test("setHostOutput rejects mode change after host starts")
     func setHostOutputRejectsModeChangeAfterHostStarts() throws {
         let player = KitharaPlayer()

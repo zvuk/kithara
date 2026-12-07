@@ -23,12 +23,21 @@ use crate::{
     item::AudioPlayerItem,
     meter::FfiOutputMeter,
     native::session::{FfiRealtimeOutput, set_host_output},
+    observer::ItemLoadCallback,
     player::AudioPlayer,
     types::{
         FfiItemConfig, FfiItemLoadResult, FfiItemStatus, FfiOutputLevels, FfiPlayerEvent,
         FfiTrackStatus,
     },
 };
+
+struct LoadMetadata(mpsc::Sender<FfiItemLoadResult>);
+
+impl ItemLoadCallback for LoadMetadata {
+    fn on_complete(&self, result: FfiItemLoadResult) {
+        let _ = self.0.send(result);
+    }
+}
 
 fn seconds() -> u64 {
     let seconds = env::var("KITHARA_RADIO_TEST_SECONDS").map_or(6, |value| {
@@ -80,6 +89,7 @@ async fn live_radio_endurance(
     assert_eq!(DecoderBackend::default(), DecoderBackend::Apple);
     let seconds = seconds();
     let external = external_urls();
+    let declared_live = external.is_some() || container == ContainerFormat::MpegAudio;
     let radio = if external.is_none() {
         Some(LiveRadio::encoded(container, codec, fixed_sequence, seconds).await)
     } else {
@@ -109,6 +119,7 @@ async fn live_radio_endurance(
             meter,
             radio,
             urls,
+            declared_live,
             started: WallInstant::now(),
             offset: Duration::ZERO,
             evidence: Evidence::new(container, codec),
@@ -140,6 +151,7 @@ struct Run {
     meter: Arc<FfiOutputMeter>,
     radio: Option<LiveRadio>,
     urls: [String; 2],
+    declared_live: bool,
     started: WallInstant,
     offset: Duration,
     evidence: Evidence,
@@ -165,16 +177,21 @@ impl Run {
 
     fn start(&mut self, right: bool) -> Arc<AudioPlayerItem> {
         self.advance();
-        let item = AudioPlayerItem::new(FfiItemConfig::for_test(&self.urls[usize::from(right)]));
-        item.prepare_metadata(
-            FfiItemLoadResult {
-                has_protected_content: false,
-                is_playable: true,
-            },
-            None,
-            true,
-        )
-        .expect("prepare indefinite source metadata before insertion");
+        let item = AudioPlayerItem::new(FfiItemConfig {
+            is_live_stream: self.declared_live,
+            ..FfiItemConfig::for_test(&self.urls[usize::from(right)])
+        });
+        let (sender, received) = mpsc::channel();
+        self.player
+            .load_item(Arc::clone(&item), Arc::new(LoadMetadata(sender)));
+        let mut metadata = None;
+        wait_until_blocking(Duration::from_secs(3), "live source metadata", || {
+            self.advance();
+            metadata = received.try_recv().ok();
+            metadata.is_some()
+        })
+        .expect("canonical source metadata resolves before insertion");
+        assert!(metadata.expect("load result").is_playable);
         assert!(item.is_live_stream());
         assert!(
             item.is_playable(0.0, Vec::new()),

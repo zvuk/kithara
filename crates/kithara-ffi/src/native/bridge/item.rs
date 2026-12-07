@@ -56,6 +56,7 @@ impl ItemTracker {
         if let ItemBusEvent::Hls(HlsEvent::PlaylistsLoaded {
             duration,
             has_protected_content,
+            is_live,
         }) = event
         {
             let duration_seconds = duration.map(|d| d.as_secs_f64());
@@ -64,6 +65,7 @@ impl ItemTracker {
                 self.observer.as_ref(),
                 duration_seconds,
                 *has_protected_content,
+                *is_live,
             );
             if let Some(seconds) = duration_seconds {
                 self.duration_seconds = Some(seconds);
@@ -662,6 +664,7 @@ mod tests {
             HlsEvent::PlaylistsLoaded {
                 duration: Some(Duration::from_secs(90)),
                 has_protected_content: true,
+                is_live: false,
             },
         ));
 

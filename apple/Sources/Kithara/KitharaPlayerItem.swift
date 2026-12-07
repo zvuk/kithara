@@ -1,4 +1,3 @@
-import AVFoundation
 import Combine
 import Foundation
 import KitharaFFI
@@ -309,62 +308,17 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         return url
     }
 
-    private static func metadataAsset(for config: FfiItemConfig) -> AVURLAsset? {
-        guard let source = sourceURL(config.url) else { return nil }
-        var options: [String: Any] = [:]
-        options["AVURLAssetHTTPHeaderFieldsKey"] = config.headers
-        if source.isFileURL && source.pathExtension.lowercased() == "flac" {
-            options[AVURLAssetPreferPreciseDurationAndTimingKey] = true
-        }
-        return AVURLAsset(url: source, options: options)
-    }
-
     // MARK: - Load / playability
 
-    /// Prepare source metadata before insertion, including duration. Playback
-    /// readiness remains queue-owned. Failures publish an item error and
-    /// return a non-playable result.
+    /// Resolve metadata or queue readiness using the item configuration.
+    /// A failed detached probe returns a non-playable result without failing the item.
     public func load() async -> ItemLoadResult {
-        guard let asset = Self.metadataAsset(for: _inner.sourceConfig()) else {
-            _eventSubject.send(.error(error: "Unsupported asset source"))
-            return ItemLoadResult(ffi: FfiItemLoadResult(
-                hasProtectedContent: false, isPlayable: false
-            ))
-        }
-        return await withTaskCancellationHandler {
-            do {
-                try Task.checkCancellation()
-                let (playable, duration, protected) = try await asset.load(
-                    .isPlayable, .duration, .hasProtectedContent
-                )
-                try Task.checkCancellation()
-                return try prepareMetadata(
-                    playable: playable, duration: duration, protected: protected
-                )
-            } catch {
-                if !Task.isCancelled {
-                    let failure = error as NSError
-                    _eventSubject.send(.error(
-                        error: "Asset metadata preparation failed (\(failure.domain), \(failure.code))"
-                    ))
-                }
-                return ItemLoadResult(ffi: FfiItemLoadResult(
-                    hasProtectedContent: false, isPlayable: false
-                ))
+        await withCheckedContinuation { continuation in
+            let bridge = ItemLoadCallbackBridge { result in
+                continuation.resume(returning: result)
             }
-        } onCancel: {
-            asset.cancelLoading()
+            _inner.load(callback: bridge)
         }
-    }
-
-    func prepareMetadata(playable: Bool, duration: CMTime, protected: Bool) throws -> ItemLoadResult {
-        let seconds: TimeInterval? = duration.isNumeric
-            && duration.seconds.isFinite && duration.seconds >= 0 ? duration.seconds : nil
-        return try ItemLoadResult(ffi: _inner.prepareMetadata(
-            result: FfiItemLoadResult(hasProtectedContent: protected, isPlayable: playable),
-            durationSeconds: seconds,
-            isLiveStream: duration.isIndefinite
-        ))
     }
 
     /// Whether the item is playable at `progress` (seconds) given the

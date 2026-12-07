@@ -1,4 +1,3 @@
-import AVFoundation
 import Combine
 import Foundation
 import KitharaFFI
@@ -114,8 +113,8 @@ struct KitharaPlayerItemTests {
         ))
     }
 
-    @Test("load prepares valid metadata before insertion without announcing queue readiness")
-    func loadPreparesMetadataBeforeInsertion() async throws {
+    @Test("load resolves metadata before insertion without announcing queue readiness")
+    func loadResolvesMetadataBeforeInsertion() async throws {
         let source = try makeSilentWav()
         defer { try? FileManager.default.removeItem(at: source) }
         let item = KitharaPlayerItem(url: source.absoluteString)
@@ -129,18 +128,6 @@ struct KitharaPlayerItemTests {
         #expect(!result.hasProtectedContent)
         #expect(abs(item.durationSec - 2) < 0.001)
         #expect(ready.withLock { $0 } == 0)
-    }
-
-    @Test("playable metadata accepts unknown CMTime durations", arguments: [
-        CMTime.invalid, CMTime.positiveInfinity, CMTime.negativeInfinity,
-        CMTime.indefinite, CMTime(seconds: -1, preferredTimescale: 1)
-    ])
-    func playableMetadataAcceptsUnknownDuration(duration: CMTime) throws {
-        let item = KitharaPlayerItem(url: "https://example.com/song.mp3")
-        let result = try item.prepareMetadata(playable: true, duration: duration, protected: false)
-        #expect(result.isPlayable)
-        #expect(item.durationSec == 0)
-        #expect(item.isLiveStream == duration.isIndefinite)
     }
 
     @Test("wrapping an item cannot overwrite an observed failure with a stale snapshot")
@@ -170,7 +157,14 @@ struct KitharaPlayerItemTests {
         let result = await item.load()
 
         #expect(!result.isPlayable)
-        #expect(errors.withLock { $0 } == 1)
+        #expect(errors.withLock { $0 } == 0)
+        #expect(item._inner.state().status == .unknown)
+        #expect(item._inner.state().error == nil)
+        let player = KitharaPlayer()
+        let retried = await player.load(item)
+        #expect(!retried.isPlayable)
+        #expect(item._inner.state().status == .unknown)
+        #expect(item._inner.state().error == nil)
     }
 
     @Test("pending item replays empty loadedRanges and stays silent on readyToPlay")
