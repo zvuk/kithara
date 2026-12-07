@@ -84,15 +84,35 @@ pub(crate) struct WebCodecsCodec<S> {
     generation: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiveMode {
+    Drain,
+    Poll,
+}
+
 impl<S> WebCodecsCodec<S>
 where
     S: HasPool<u8>,
 {
-    fn drain_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<u32> {
-        let deadline = Instant::now() + consts::DRAIN_TIMEOUT;
-        loop {
-            let output = match self.out.recv_timeout(deadline) {
-                Ok(output) => output,
+    fn recv_next(
+        &self,
+        mode: ReceiveMode,
+        deadline: Instant,
+        first: bool,
+    ) -> DecodeResult<Option<HostOut>> {
+        match (mode, first) {
+            (ReceiveMode::Poll, false) => match self.out.try_recv() {
+                Ok(output) => Ok(Some(output)),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(_) => Err(channel_disconnected("output")),
+            },
+            (ReceiveMode::Poll, true) => match self.out.recv_timeout(deadline) {
+                Ok(output) => Ok(Some(output)),
+                Err(RecvTimeoutError::Timeout) => Ok(None),
+                Err(_) => Err(channel_disconnected("output")),
+            },
+            (ReceiveMode::Drain, _) => match self.out.recv_timeout(deadline) {
+                Ok(output) => Ok(Some(output)),
                 Err(RecvTimeoutError::Timeout) => {
                     tracing::warn!(
                         codec = self.config.codec_string,
@@ -100,15 +120,28 @@ where
                         generation = self.generation,
                         "timed out draining WebCodecs flush"
                     );
-                    return Err(DecodeError::backend(WebCodecsError::FlushTimeout {
+                    Err(DecodeError::backend(WebCodecsError::FlushTimeout {
                         generation: self.generation,
-                    }));
+                    }))
                 }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(channel_disconnected("output"));
-                }
-                Err(_) => return Err(channel_disconnected("output")),
+                Err(_) => Err(channel_disconnected("output")),
+            },
+        }
+    }
+
+    fn receive_output(&mut self, out: &mut SampleBuffer, mode: ReceiveMode) -> DecodeResult<u32> {
+        let timeout = match mode {
+            ReceiveMode::Drain => consts::DRAIN_TIMEOUT,
+            ReceiveMode::Poll => consts::OUTPUT_TIMEOUT,
+        };
+        let deadline = Instant::now() + timeout;
+        let mut first = true;
+        loop {
+            let Some(output) = self.recv_next(mode, deadline, first)? else {
+                out.clear();
+                return Ok(0);
             };
+            first = false;
 
             match output {
                 HostOut::Pcm {
@@ -129,14 +162,6 @@ where
                     };
                     return self.write_pcm(out, pcm);
                 }
-                HostOut::Flushed { generation } if generation == self.generation => {
-                    self.eof_flushed = true;
-                    out.clear();
-                    return Ok(0);
-                }
-                HostOut::Error { detail, generation } if generation == self.generation => {
-                    return Err(DecodeError::backend(WebCodecsError::Backend { detail }));
-                }
                 HostOut::Configured {
                     sample_rate,
                     channels,
@@ -147,6 +172,26 @@ where
                         sample_rate,
                         "webcodecs.output.sample_rate",
                     )?)?;
+                    if mode == ReceiveMode::Poll {
+                        out.clear();
+                        return Ok(0);
+                    }
+                }
+                HostOut::Flushed { generation } if generation == self.generation => match mode {
+                    ReceiveMode::Drain => {
+                        self.eof_flushed = true;
+                        out.clear();
+                        return Ok(0);
+                    }
+                    ReceiveMode::Poll => {
+                        tracing::debug!(
+                            generation,
+                            "dropping completed WebCodecs flush outside EOF drain"
+                        );
+                    }
+                },
+                HostOut::Error { detail, generation } if generation == self.generation => {
+                    return Err(DecodeError::backend(WebCodecsError::Backend { detail }));
                 }
                 HostOut::Pcm { generation, .. }
                 | HostOut::Configured { generation, .. }
@@ -212,94 +257,6 @@ where
             "configured WebCodecs codec"
         );
         Ok(codec)
-    }
-
-    fn poll_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<u32> {
-        let first = match self
-            .out
-            .recv_timeout(Instant::now() + consts::OUTPUT_TIMEOUT)
-        {
-            Ok(output) => output,
-            Err(RecvTimeoutError::Timeout) => {
-                out.clear();
-                return Ok(0);
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(channel_disconnected("output"));
-            }
-            Err(_) => return Err(channel_disconnected("output")),
-        };
-
-        let mut output = Some(first);
-        loop {
-            let current = match output.take() {
-                Some(current) => current,
-                None => match self.out.try_recv() {
-                    Ok(current) => current,
-                    Err(TryRecvError::Empty) => {
-                        out.clear();
-                        return Ok(0);
-                    }
-                    Err(TryRecvError::Disconnected) => {
-                        return Err(channel_disconnected("output"));
-                    }
-                    Err(_) => return Err(channel_disconnected("output")),
-                },
-            };
-
-            match current {
-                HostOut::Pcm {
-                    interleaved,
-                    frames,
-                    sample_rate,
-                    channels,
-                    pts,
-                    generation,
-                } if generation == self.generation => {
-                    let pcm = PcmOut {
-                        interleaved,
-                        channels,
-                        frames,
-                        sample_rate,
-                        generation,
-                        pts,
-                    };
-                    return self.write_pcm(out, pcm);
-                }
-                HostOut::Configured {
-                    sample_rate,
-                    channels,
-                    generation,
-                } if generation == self.generation => {
-                    self.apply_output_spec(checked_audio_spec(
-                        channels,
-                        sample_rate,
-                        "webcodecs.output.sample_rate",
-                    )?)?;
-                    out.clear();
-                    return Ok(0);
-                }
-                HostOut::Error { detail, generation } if generation == self.generation => {
-                    return Err(DecodeError::backend(WebCodecsError::Backend { detail }));
-                }
-                HostOut::Flushed { generation } if generation == self.generation => {
-                    tracing::debug!(
-                        generation,
-                        "dropping completed WebCodecs flush outside EOF drain"
-                    );
-                }
-                HostOut::Pcm { generation, .. }
-                | HostOut::Configured { generation, .. }
-                | HostOut::Flushed { generation }
-                | HostOut::Error { generation, .. } => {
-                    tracing::debug!(
-                        output_generation = generation,
-                        generation = self.generation,
-                        "dropping stale WebCodecs output"
-                    );
-                }
-            }
-        }
     }
 
     fn apply_output_spec(&mut self, spec: AudioSpec) -> DecodeResult<()> {
@@ -374,7 +331,7 @@ where
                 self.eof_draining = true;
             }
             return self
-                .drain_output(out)
+                .receive_output(out, ReceiveMode::Drain)
                 .map(|frames| crate::codec::DecodedPacket::new(frames, metadata));
         }
 
@@ -389,7 +346,7 @@ where
             key: true,
             generation: self.generation,
         })?;
-        self.poll_output(out)
+        self.receive_output(out, ReceiveMode::Poll)
             .map(|frames| crate::codec::DecodedPacket::new(frames, metadata))
     }
 

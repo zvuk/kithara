@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use kithara_assets::{AssetLayoutRegistry, AssetResource, AssetSource, AssetStore, StorageBackend};
+use kithara_assets::{
+    AssetLayout, AssetLayoutRegistry, AssetResource, AssetSource, AssetStore, StorageBackend,
+};
 use kithara_file::File;
 use kithara_hls::Hls;
 use kithara_play::policy::{QueryIdentityLayout, QueryIdentityRule};
@@ -241,4 +243,21 @@ fn matched_signature_only_urls_share_a_path_while_unmatched_urls_delegate() {
 
     assert_eq!(matched_signed.rel_path(), matched_plain.rel_path());
     assert_ne!(unmatched_first.rel_path(), unmatched_second.rel_path());
+}
+
+#[kithara::test]
+fn query_identity_layout_root_matches_known_on_disk_digest() {
+    let layout =
+        QueryIdentityLayout::new([QueryIdentityRule::new(["cdn.example.com"], ["id", "fmt"])]);
+    let plain = layout.root(&source(
+        "https://cdn.example.com/track.m3u8?id=42&fmt=flac&token=sig",
+        None,
+    ));
+    let with_discriminator = layout.root(&source(
+        "https://cdn.example.com/track.m3u8?id=42&fmt=flac&token=sig",
+        Some("v2"),
+    ));
+
+    assert_eq!(plain, "1c2cc9b17742dc9d36792fe2920d91be");
+    assert_eq!(with_discriminator, "1ba2efd3867da6af3799d54f2f4d955f");
 }

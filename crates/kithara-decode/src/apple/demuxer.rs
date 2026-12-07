@@ -490,7 +490,61 @@ impl Demuxer for AppleAudioFileDemuxer {
     }
 }
 
+struct PacketChunk {
+    bytes: u32,
+    frames: u64,
+    packets: u64,
+    has_desc: bool,
+}
+
 impl AppleAudioFileDemuxer {
+    fn read_next_packets(&mut self, start_packet: u64) -> DecodeResult<Option<PacketChunk>> {
+        if let Some(batch_packets) = self.cbr_batch_packets {
+            let want = self
+                .total_packets
+                .map_or(Ok(batch_packets), |total_packets| {
+                    let remaining = total_packets.saturating_sub(start_packet);
+                    if remaining >= u64::from(batch_packets) {
+                        Ok(batch_packets)
+                    } else {
+                        u32::try_from(remaining).map_err(DecodeError::backend)
+                    }
+                })?;
+            let (bytes, packets_read) =
+                self.file
+                    .read_packets_cbr(start_packet, want, &mut self.read_buf)?;
+            if packets_read == 0 {
+                return Ok(None);
+            }
+            return Ok(Some(PacketChunk {
+                bytes,
+                frames: u64::from(packets_read).saturating_mul(u64::from(self.frames_per_packet)),
+                packets: u64::from(packets_read),
+                has_desc: false,
+            }));
+        }
+
+        let Some((bytes, desc)) = self.file.read_packet(start_packet, &mut self.read_buf)? else {
+            return Ok(None);
+        };
+        if !pod_write_to_slice(&desc, &mut self.last_packet_desc_blob) {
+            return Err(DecodeError::InvalidData {
+                detail: "packet descriptor buffer has invalid Apple ABI size",
+            });
+        }
+        let frames = if desc.variable_frames_in_packet > 0 {
+            u64::from(desc.variable_frames_in_packet)
+        } else {
+            u64::from(self.frames_per_packet)
+        };
+        Ok(Some(PacketChunk {
+            bytes,
+            frames,
+            packets: 1,
+            has_desc: true,
+        }))
+    }
+
     /// Data not ready surfaces as `Pending`, never `Err`, since an `Err` is classified as
     /// `Interrupted` upstream and retried hot instead of parking the worker; the packet cursor is
     /// left unadvanced.
@@ -509,50 +563,9 @@ impl AppleAudioFileDemuxer {
             .duration_for(frame_idx)
             .unwrap_or(Duration::from_nanos(u64::MAX));
 
-        if let Some(batch_packets) = self.cbr_batch_packets {
-            let want = if let Some(total_packets) = self.total_packets {
-                let remaining = total_packets.saturating_sub(start_packet);
-                if remaining >= u64::from(batch_packets) {
-                    batch_packets
-                } else {
-                    u32::try_from(remaining).map_err(DecodeError::backend)?
-                }
-            } else {
-                batch_packets
-            };
-            let (bytes, packets_read) =
-                match self
-                    .file
-                    .read_packets_cbr(start_packet, want, &mut self.read_buf)
-                {
-                    Ok(read) => read,
-                    Err(e) => {
-                        if let Some(reason) = e.pending_reason() {
-                            return Ok(DemuxOutcome::Pending(reason));
-                        }
-                        return Err(e);
-                    }
-                };
-            if packets_read == 0 {
-                return Ok(DemuxOutcome::Eof);
-            }
-            self.last_read_len = usize::try_from(bytes).map_err(DecodeError::backend)?;
-            let total_frames =
-                u64::from(packets_read).saturating_mul(u64::from(self.frames_per_packet));
-            let dur = spec
-                .duration_for(total_frames)
-                .unwrap_or(Duration::from_nanos(u64::MAX));
-            self.next_packet = start_packet.saturating_add(u64::from(packets_read));
-            return Ok(DemuxOutcome::Frame(Frame {
-                pts,
-                data: &self.read_buf[..self.last_read_len],
-                duration: dur,
-                packet_desc: &[],
-            }));
-        }
-
-        let read = match self.file.read_packet(start_packet, &mut self.read_buf) {
-            Ok(read) => read,
+        let chunk = match self.read_next_packets(start_packet) {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return Ok(DemuxOutcome::Eof),
             Err(e) => {
                 if let Some(reason) = e.pending_reason() {
                     return Ok(DemuxOutcome::Pending(reason));
@@ -560,35 +573,23 @@ impl AppleAudioFileDemuxer {
                 return Err(e);
             }
         };
-        let Some((bytes, desc)) = read else {
-            return Ok(DemuxOutcome::Eof);
-        };
 
-        self.last_read_len = usize::try_from(bytes).map_err(DecodeError::backend)?;
-        if !pod_write_to_slice(&desc, &mut self.last_packet_desc_blob) {
-            return Err(DecodeError::InvalidData {
-                detail: "packet descriptor buffer has invalid Apple ABI size",
-            });
-        }
-
-        let frames = if desc.variable_frames_in_packet > 0 {
-            u64::from(desc.variable_frames_in_packet)
-        } else {
-            u64::from(self.frames_per_packet)
-        };
+        self.last_read_len = usize::try_from(chunk.bytes).map_err(DecodeError::backend)?;
         let dur = spec
-            .duration_for(frames)
+            .duration_for(chunk.frames)
             .unwrap_or(Duration::from_nanos(u64::MAX));
-
-        let frame = Frame {
+        self.next_packet = start_packet.saturating_add(chunk.packets);
+        let packet_desc = if chunk.has_desc {
+            self.last_packet_desc_blob.as_slice()
+        } else {
+            &[]
+        };
+        Ok(DemuxOutcome::Frame(Frame {
             pts,
             data: &self.read_buf[..self.last_read_len],
             duration: dur,
-            packet_desc: &self.last_packet_desc_blob,
-        };
-
-        self.next_packet = start_packet.saturating_add(1);
-        Ok(DemuxOutcome::Frame(frame))
+            packet_desc,
+        }))
     }
 }
 

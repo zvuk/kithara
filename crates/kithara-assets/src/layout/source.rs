@@ -29,46 +29,85 @@ pub enum AssetSource {
     },
 }
 
+/// Incremental length-prefixed SHA-256 hasher producing truncated layout digests.
+#[derive(Clone, Debug)]
+pub struct LayoutHasher {
+    hasher: Sha256,
+}
+
+impl LayoutHasher {
+    /// Start a digest seeded with a domain prefix.
+    #[must_use]
+    pub fn new(domain: &[u8]) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(domain);
+        Self { hasher }
+    }
+
+    /// Feed raw domain or discriminator bytes without a length prefix.
+    pub fn update_bytes(&mut self, bytes: &[u8]) {
+        self.hasher.update(bytes);
+    }
+
+    /// Feed a count or byte length encoded as big-endian `u64`.
+    pub fn update_len(&mut self, value: usize) {
+        self.hasher
+            .update(u64::try_from(value).unwrap_or(u64::MAX).to_be_bytes());
+    }
+
+    /// Feed a length-prefixed byte field.
+    pub fn update_field(&mut self, value: &[u8]) {
+        self.update_len(value.len());
+        self.hasher.update(value);
+    }
+
+    /// Finalize the digest and encode the truncated layout hex key.
+    #[must_use]
+    pub fn finish(self) -> String {
+        let hash = self.hasher.finalize();
+        hex::encode(&hash[..consts::HASH_BYTES])
+    }
+}
+
 pub(crate) fn remote_root(url: &Url, discriminator: Option<&str>) -> String {
     let canonical = canonical_remote(url);
-    let mut hasher = Sha256::new();
-    if let Some(discriminator) = discriminator {
-        hasher.update(consts::REMOTE_DOMAIN);
-        hash_field(&mut hasher, canonical.as_bytes());
-        hash_field(&mut hasher, discriminator.as_bytes());
-    } else {
-        hasher.update(canonical.as_bytes());
-    }
-    finish_hash(hasher)
+    discriminator.map_or_else(
+        || LayoutHasher::new(canonical.as_bytes()).finish(),
+        |discriminator| {
+            let mut hasher = LayoutHasher::new(consts::REMOTE_DOMAIN);
+            hasher.update_field(canonical.as_bytes());
+            hasher.update_field(discriminator.as_bytes());
+            hasher.finish()
+        },
+    )
 }
 
 pub(crate) fn local_root(path: &Path) -> String {
-    let mut hasher = Sha256::new();
-
     #[cfg(unix)]
     {
-        hasher.update(consts::LOCAL_UNIX_DOMAIN);
-        hash_field(&mut hasher, path.as_os_str().as_bytes());
+        let mut hasher = LayoutHasher::new(consts::LOCAL_UNIX_DOMAIN);
+        hasher.update_field(path.as_os_str().as_bytes());
+        hasher.finish()
     }
 
     #[cfg(windows)]
     {
         let byte_len = path.as_os_str().encode_wide().count().saturating_mul(2);
-        hasher.update(consts::LOCAL_WINDOWS_DOMAIN);
-        hasher.update(u64::try_from(byte_len).unwrap_or(u64::MAX).to_be_bytes());
+        let mut hasher = LayoutHasher::new(consts::LOCAL_WINDOWS_DOMAIN);
+        hasher.update_len(byte_len);
         for unit in path.as_os_str().encode_wide() {
-            hasher.update(unit.to_le_bytes());
+            hasher.update_bytes(&unit.to_le_bytes());
         }
+        hasher.finish()
     }
 
     #[cfg(not(any(unix, windows)))]
     {
         let path = path.to_string_lossy();
-        hasher.update(consts::LOCAL_UNIX_DOMAIN);
-        hash_field(&mut hasher, path.as_bytes());
+        let mut hasher = LayoutHasher::new(consts::LOCAL_UNIX_DOMAIN);
+        hasher.update_field(path.as_bytes());
+        hasher.finish()
     }
-
-    finish_hash(hasher)
 }
 
 fn canonical_remote(url: &Url) -> String {
@@ -76,14 +115,4 @@ fn canonical_remote(url: &Url) -> String {
     canonical.set_query(None);
     canonical.set_fragment(None);
     canonical.to_string()
-}
-
-fn hash_field(hasher: &mut Sha256, value: &[u8]) {
-    hasher.update(u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
-    hasher.update(value);
-}
-
-fn finish_hash(hasher: Sha256) -> String {
-    let hash = hasher.finalize();
-    hex::encode(&hash[..consts::HASH_BYTES])
 }

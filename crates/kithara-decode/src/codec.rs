@@ -49,6 +49,29 @@ pub(crate) const fn seek_warmup_access_units(codec: AudioCodec) -> u32 {
     }
 }
 
+/// Seek warm-up duration derived from codec priming or default access-unit count.
+pub(crate) fn seek_preroll(
+    codec: AudioCodec,
+    sample_rate: u32,
+    priming: &CodecPriming,
+) -> Option<Duration> {
+    let au = u64::from(access_unit_frames(codec));
+    let frames = if priming.packets > 0 {
+        u64::from(priming.packets).saturating_mul(au)
+    } else if priming.frames > 0 {
+        priming.frames
+    } else {
+        u64::from(seek_warmup_access_units(codec)).saturating_mul(au)
+    };
+    if frames == 0 {
+        return None;
+    }
+    let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+    Some(Duration::from_secs_f64(
+        f64::from(frames) / f64::from(sample_rate.max(1)),
+    ))
+}
+
 #[cfg(any(
     test,
     android_backend,
