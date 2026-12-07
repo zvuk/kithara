@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use kithara_command::{Batch, ChannelConfig, channel};
 use kithara_decode::DecodeError;
 use kithara_events::EventReceiver;
-use kithara_play::{LoadRefusal, Settled, Track, TrackSettingsChange};
+use kithara_play::{LoadRefusal, Position, Settled, Track, TrackSettingsChange};
 use kithara_render::{Dispatched, DispatcherCommand, Loaded, ServiceClass};
 
 use super::*;
@@ -26,7 +26,7 @@ fn append(
                 Player::apply(
                     queue,
                     QueueCommand::Append {
-                        position: kithara_play::Position::ZERO,
+                        position: Position::ZERO,
                         id,
                         source: TrackSource::Uri(fixture_uri(dir.path(), "entry.wav")),
                     },
@@ -180,7 +180,7 @@ async fn spawn_load_bad_url_emits_failed_status(#[by_ref] worker_owner: &WorkerO
         Player::apply(
             queue,
             QueueCommand::Append {
-                position: kithara_play::Position::ZERO,
+                position: Position::ZERO,
                 id,
                 source: TrackSource::Uri("not-a-url".into()),
             },
@@ -965,7 +965,7 @@ async fn released_tracks_wait_for_source_retirement_through_the_queue(
     queue.insert_entry(
         waiting,
         TrackSource::Uri(fixture_uri(dir.path(), "entry.wav")),
-        kithara_play::Position::ZERO,
+        Position::ZERO,
         crate::queue::types::Placement::Append,
     );
     let output = mock::output(None).get();
@@ -1049,7 +1049,7 @@ async fn early_seek_during_paused_initial_load_preserves_target_position_until_p
         queue_with_load_settings(&worker_owner.0, NonZeroUsize::new(3).expect("cap"), false);
     let id = append(&mut queue, &mut rig, &dir, 1)[0];
     let target_seconds = 0.01;
-    let target = kithara_play::Position::try_from_secs_f64(target_seconds).expect("valid seek");
+    let target = Position::try_from_secs_f64(target_seconds).expect("valid seek");
 
     with_outbox(&mut queue, &mut rig, |queue, out| {
         Player::apply(queue, QueueCommand::Seek { to: target }, out)
@@ -1112,6 +1112,104 @@ async fn early_seek_during_paused_initial_load_preserves_target_position_until_p
         "starting playback after an early seek does not reset to 0"
     );
 
+    drop((queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[case::free_slot(2)]
+#[case::replacement(1)]
+async fn seating_a_held_background_position_keeps_its_prepared_lane(
+    #[case] slots: usize,
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
+    queue.active = Slots::new(slots);
+    let ids = append(&mut queue, &mut rig, &dir, 2);
+    let seq = load_seq(&queue, ids[1]);
+    hold_loads(&mut queue, &mut rig);
+    let loaded = loaded_fixture(
+        queue.worker().expect("fixture worker"),
+        &mut rig,
+        &dir,
+        seq,
+        FixtureSource::Synthetic,
+    )
+    .await;
+    answer(&mut queue, &mut rig, seq, loaded);
+    let parked = queue
+        .active
+        .parked_iter()
+        .find(|parked| parked.item == ids[1])
+        .expect("loaded background track");
+    assert_eq!(parked.track.snapshot().status, PlayingStatus::Loaded);
+    assert!(!parked.track.snapshot().pending_lane);
+    queue.held_position = Some(SeekPosition::Held(Position::ZERO));
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        let output = *out.pass().expect("pass").output;
+        queue.load_track(ids[1], Role::Preloaded, Some(&output), out)
+    })
+    .expect("seat the unchanged held position");
+    let track = queue
+        .active
+        .tracks()
+        .find(|track| track.snapshot().item == ids[1])
+        .expect("taken background track");
+    assert!(
+        !track.snapshot().pending_lane,
+        "seating an unchanged position must retain its prepared segment"
+    );
+    assert!(queue.held_position.is_none());
+    drop((queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[case::free_slot(2)]
+#[case::replacement(1)]
+async fn a_zero_seek_supersedes_a_background_held_seek_before_settlement(
+    #[case] slots: usize,
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
+    queue.active = Slots::new(slots);
+    let ids = append(&mut queue, &mut rig, &dir, 2);
+    let seq = load_seq(&queue, ids[1]);
+    hold_loads(&mut queue, &mut rig);
+    let loaded = crate::mock::loaded_request(&queue, &mut rig, seq, FixtureSource::Synthetic).await;
+    answer(&mut queue, &mut rig, seq, loaded);
+    queue.held_position = Some(SeekPosition::Held(
+        Position::try_from_secs_f64(0.01).expect("nonzero held position"),
+    ));
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        let output = *out.pass().expect("pass").output;
+        queue.load_track(ids[1], Role::Preloaded, Some(&output), out)
+    })
+    .expect("seat held background seek");
+    if let Some(index) = queue.active_current_index() {
+        queue.active.get_mut(index).expect("old current").role = Role::Preloaded;
+    }
+    let index = queue
+        .active
+        .position(|entry| entry.item == ids[1])
+        .expect("seated track");
+    queue.active.get_mut(index).expect("new current").role = Role::Current;
+    queue.current = Some(ids[1]);
+    let snapshot = queue.active.get(index).expect("track").track.snapshot();
+    assert_eq!(snapshot.position, Position::ZERO);
+    assert!(snapshot.pending_lane, "the held seek has not settled");
+    assert!(queue.held_position.is_none());
+    let sent = with_outbox(&mut queue, &mut rig, |queue, out| {
+        queue.seek_to(Position::ZERO, out)
+    })
+    .expect("seek back to zero");
+    assert!(
+        sent.is_some(),
+        "zero must supersede the pending nonzero seek"
+    );
+    assert!(
+        matches!(queue.held_position, Some(SeekPosition::Pending { to, .. }) if to == Position::ZERO)
+    );
     drop((queue, rig));
     dir.finish().await;
 }

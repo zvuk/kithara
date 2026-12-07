@@ -17,7 +17,8 @@ use crate::{
 bitflags! {
     /// Lock-free slot flags packed into one `AtomicU8`. The cache state is
     /// mutually exclusive — at most one of [`DOWNLOADING`](SlotFlags::DOWNLOADING),
-    /// [`LOADED`](SlotFlags::LOADED), [`FAILED`](SlotFlags::FAILED) is set
+    /// [`LOADED`](SlotFlags::LOADED), [`FAILED`](SlotFlags::FAILED),
+    /// [`UNPUBLISHED`](SlotFlags::UNPUBLISHED) is set
     /// (none = `Missing`) because every transition `store`s a single state
     /// value. [`SLOW`](SlotFlags::SLOW) is an orthogonal flag OR-ed on top
     /// while the in-flight fetch outlasts the downloader's `soft_timeout`, and
@@ -31,11 +32,13 @@ bitflags! {
         const FAILED      = 1 << 2;
         const SLOW        = 1 << 3;
         const EVICTED     = 1 << 4;
+        const UNPUBLISHED = 1 << 5;
     }
 }
 
 /// Lock-free segment/init state; claiming `Missing -> Downloading` deduplicates fetches.
-/// Only the claim settles to Loaded, Missing (recoverable/cancelled) or terminal Failed.
+/// A claim settles to Loaded, Missing, Unpublished or terminal Failed.
+/// Only a newer playlist rearms Unpublished media or expires it as Failed.
 /// Eviction cannot steal a Downloading claim; if it races first, that claim settles to Missing.
 /// Failed is never claimable. Typed phase transitions own mutation; ABR scans remain atomic reads.
 #[derive(Debug)]
@@ -76,6 +79,28 @@ impl SegmentSlotState {
         self.settle(SlotFlags::FAILED);
     }
 
+    pub(crate) fn mark_unpublished(&self) {
+        self.settle(SlotFlags::UNPUBLISHED);
+    }
+
+    /// A newer live window either keeps the resource available for publication or expires it.
+    pub(crate) fn apply_publication(&self, advertised: bool) -> bool {
+        let next = if advertised {
+            SlotFlags::empty()
+        } else {
+            SlotFlags::FAILED
+        };
+        self.flags
+            .compare_exchange(
+                SlotFlags::UNPUBLISHED.bits(),
+                next.bits(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+            && advertised
+    }
+
     /// Settle `Loaded`, unless an eviction reached the slot while its fetch
     /// was in flight: those bytes are gone, so the slot lands `Missing`.
     /// Returns whether it landed `Loaded`.
@@ -104,6 +129,8 @@ impl SegmentSlotState {
                 let flags = SlotFlags::from_bits_truncate(bits);
                 let next = if flags.contains(SlotFlags::DOWNLOADING) {
                     flags | SlotFlags::EVICTED
+                } else if flags.contains(SlotFlags::UNPUBLISHED) {
+                    flags
                 } else {
                     SlotFlags::empty()
                 };
@@ -193,6 +220,9 @@ impl SegmentSlotState {
             #[expr($.contains(SlotFlags::LOADED))]
             #[call(flags)]
             pub(crate) fn is_loaded(&self) -> bool;
+            #[expr($.contains(SlotFlags::UNPUBLISHED))]
+            #[call(flags)]
+            pub(crate) fn is_unpublished(&self) -> bool;
             /// True while the current in-flight fetch has crossed `soft_timeout`
             /// without settling. Meaningful only together with [`Self::is_downloading`].
             #[expr($.contains(SlotFlags::SLOW))]
@@ -251,6 +281,16 @@ pub(crate) struct Loaded;
     bound = S: HasPool<u8> + Send + Sync + 'static
 )]
 pub(crate) struct Missing;
+/// Announced live media whose body is not published yet; a newer playlist owns rearming it.
+#[derive(kithara_derive::Phase)]
+#[phase(
+    trait = SegmentPhase,
+    sealed = sealed::Sealed,
+    data = (),
+    generic = S,
+    bound = S: HasPool<u8> + Send + Sync + 'static
+)]
+pub(crate) struct Unpublished;
 /// Terminal: the downloader exhausted its retry budget on this slot. Never
 /// re-dispatched (`try_claim` only CAS's from `Missing`) and surfaced to
 /// readers as a terminal error via [`SegmentSlotState::is_failed`].

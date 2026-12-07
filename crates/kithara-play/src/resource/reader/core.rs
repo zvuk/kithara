@@ -32,6 +32,8 @@ use crate::{PlayError, PlayWorker};
 pub struct ResourceMetadata {
     pub duration: Option<Duration>,
     pub has_protected_content: bool,
+    /// Explicit source liveness, independent of an unknown duration.
+    pub is_live: bool,
 }
 
 struct ProbeWake;
@@ -108,6 +110,7 @@ impl Resource {
                 Ok(ResourceMetadata {
                     duration: metadata.duration,
                     has_protected_content: metadata.has_protected_content,
+                    is_live: metadata.is_live,
                 })
             }
             SourceType::RemoteFile(_) | SourceType::LocalFile(_) => {
@@ -117,6 +120,7 @@ impl Resource {
                 Ok(ResourceMetadata {
                     duration: audio.duration(),
                     has_protected_content: false,
+                    is_live: false,
                 })
             }
         }

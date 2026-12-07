@@ -1849,9 +1849,7 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
     func durationSec()  -> Double
 
     /**
-     * Whether this item represents a live HLS feed. The flag is set
-     * from [`FfiItemConfig::is_live_stream`] at construction; in the
-     * future this getter will also surface auto-detected live streams.
+     * Whether configuration or resolved source metadata identifies a live stream.
      */
     func isLiveStream()  -> Bool
 
@@ -2024,9 +2022,7 @@ open func durationSec() -> Double  {
 }
 
     /**
-     * Whether this item represents a live HLS feed. The flag is set
-     * from [`FfiItemConfig::is_live_stream`] at construction; in the
-     * future this getter will also surface auto-detected live streams.
+     * Whether configuration or resolved source metadata identifies a live stream.
      */
 open func isLiveStream() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -10470,7 +10466,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_duration_sec() != 43850) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_live_stream() != 3373) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_live_stream() != 23611) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_playable() != 38758) {

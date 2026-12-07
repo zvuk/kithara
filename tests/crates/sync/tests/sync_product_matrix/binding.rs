@@ -4490,6 +4490,7 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
             ring_depth: kithara::signal::FrameCount::new(0),
             lane_room: 1,
             pending_lane: false,
+            pending_playing: None,
             attached: true,
             declick: kithara::signal::FrameCount::new(0),
         },
@@ -4632,6 +4633,7 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
         ring_depth: kithara::signal::FrameCount::new(0),
         lane_room: 2,
         pending_lane: false,
+        pending_playing: None,
         attached: true,
         declick: kithara::signal::FrameCount::new(0),
     };

@@ -18,7 +18,9 @@ use tracing::{debug, error, warn};
 
 use crate::{
     DrmEvent, HlsEvent, HlsFailure,
-    segment::state::{Downloading, Failed, Loaded, Missing, SegmentPhase, SegmentSlotState},
+    segment::state::{
+        Downloading, Failed, Loaded, Missing, SegmentPhase, SegmentSlotState, Unpublished,
+    },
     signal::SizeSignal,
     variant::{HlsVariant, PlanRevision},
 };
@@ -152,6 +154,22 @@ where
     /// before commit). The slot returns to the dispatch pool.
     pub(crate) fn into_missing(mut self) -> FetchClaim<Missing, S> {
         self.data.slot.mark_missing();
+        self.data.settled = true;
+        FetchClaim {
+            data: (),
+            _schema: PhantomData,
+        }
+    }
+
+    pub(crate) fn into_unpublished(mut self) -> FetchClaim<Unpublished, S> {
+        self.data.slot.mark_unpublished();
+        // A closing playlist can publish between the 404 check and this flag.
+        if let PlannedFetch::Segment(segment) = self.data.planned
+            && let Some(variant) = self.variant()
+            && !variant.announces_live_media(segment)
+        {
+            self.data.slot.apply_publication(false);
+        }
         self.data.settled = true;
         FetchClaim {
             data: (),
@@ -358,6 +376,17 @@ where
             ..
         } = self;
         debug!(target: "kithara_hls::settle", err = %e, "fail-path");
+        if let PlannedFetch::Segment(segment) = handle.planned()
+            && matches!(e, NetError::Status { status, .. } if status.get() == 404)
+            && handle
+                .variant()
+                .is_some_and(|variant| variant.announces_live_media(segment))
+        {
+            debug!(target: "kithara_hls::settle", planned = ?handle.planned(), "live media waits for publication");
+            writer.abandon();
+            handle.into_unpublished();
+            return;
+        }
         writer.fail(e.to_string());
         if is_terminal_fetch_error(e) {
             error!(

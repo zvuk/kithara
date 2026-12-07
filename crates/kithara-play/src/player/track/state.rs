@@ -128,6 +128,8 @@ pub struct TrackSnapshot {
     /// None while a background load holds the track off the deck.
     pub slot: Option<Slot>,
     pub status: TrackStatus,
+    /// Unconfirmed transport intent; `None` leaves the applied status authoritative.
+    pub pending_playing: Option<bool>,
     /// The speed at the last consumed frame.
     pub speed: f32,
     /// Renderer controls confirmed by the lane's receipts.
@@ -157,6 +159,7 @@ impl std::fmt::Debug for TrackSnapshot {
             .field("item", &self.item)
             .field("slot", &self.slot)
             .field("status", &self.status)
+            .field("pending_playing", &self.pending_playing)
             .field("speed", &self.speed)
             .field("controls", &self.controls)
             .field("position", &self.position)

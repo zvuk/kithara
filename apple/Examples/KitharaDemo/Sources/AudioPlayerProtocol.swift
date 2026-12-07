@@ -32,6 +32,7 @@ protocol AudioPlayerProtocol: AnyObject {
     func removeAllItems()
     func play()
     func pause()
+    /// Pause and clear the playback queue without changing playingRate.
     func stop()
     func seek(to: Double, tolerance: Double?, completionHandler: @escaping (Bool) -> Void)
     func updatePeakBitrate(wifi: Double, cellular: Double)

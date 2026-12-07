@@ -79,10 +79,9 @@ impl<T: StreamType> Stream<T> {
         self.try_read_with(buf, WaitMode::Probe, None)
     }
 
-    /// Awaits only the unit holding the read cursor, never a wider range, since segmented readiness
-    /// is all-or-nothing and a slow tail would otherwise block a read the resident head could
-    /// already satisfy. If the resource is evicted between `wait_range` and `read_at`, it
-    /// re-acquires immediately without parking.
+    /// Requests the read window, bounded by the current segment when present.
+    /// The source owns readiness granularity and may return an available prefix.
+    /// If eviction races the read, re-acquire without parking.
     #[kithara::hang_watchdog]
     pub(super) fn try_read_with(
         &mut self,
@@ -103,14 +102,16 @@ impl<T: StreamType> Stream<T> {
             let Poll::Ready(unit_end) = wait.unit_end(map.as_deref(), pos) else {
                 return Ok(StreamReadOutcome::Pending(PendingReason::Retry));
             };
-            let range = pos..unit_end.map_or(requested_end, |end| end.min(requested_end));
-            let read_len = usize::try_from(range.end.saturating_sub(pos))
+            let read_end = unit_end.map_or(requested_end, |end| end.min(requested_end));
+            let read_len = usize::try_from(read_end.saturating_sub(pos))
                 .map_or(buf.len(), |len| len.min(buf.len()));
             let buf = &mut buf[..read_len];
 
-            let wait_result =
-                self.source
-                    .wait_range(range, wait.timeout(Self::WAIT_RANGE_TIMEOUT), cancel);
+            let wait_result = self.source.wait_range(
+                pos..read_end,
+                wait.timeout(Self::WAIT_RANGE_TIMEOUT),
+                cancel,
+            );
             let wait_outcome = match wait_result {
                 Ok(outcome) => outcome,
                 Err(StreamError::Source(SourceError::WaitBudgetExceeded)) => {

@@ -42,7 +42,7 @@ fn a_wait_inside_a_segment_ends_at_its_read_boundary() {
     assert_eq!(window.end, INIT_BYTES + SEGMENT_BYTES);
 }
 #[kithara::test(native)]
-fn a_wait_on_a_source_with_no_segments_spans_the_read_ahead_window() {
+fn a_progressive_source_demands_the_requested_forward_window() {
     let pos = INIT_BYTES;
     let window = waited(pos, false);
     assert_eq!(window, pos..pos + READ_AHEAD_BYTES as u64);

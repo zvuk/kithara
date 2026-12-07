@@ -278,6 +278,7 @@ impl ItemView {
         &mut self,
         duration_sec: Option<f64>,
         has_protected_content: bool,
+        is_live: bool,
     ) -> bool {
         if matches!(self.loading, LoadingState::Failed) {
             return false;
@@ -285,6 +286,7 @@ impl ItemView {
         if has_protected_content {
             self.has_protected_content = true;
         }
+        self.is_live_stream |= is_live;
         match self.loading {
             LoadingState::Pending => {
                 self.loading = LoadingState::MetadataReady { duration_sec };
@@ -382,9 +384,10 @@ pub(crate) fn settle_metadata(
     observer: &dyn ItemObserver,
     duration_seconds: Option<f64>,
     has_protected_content: bool,
+    is_live: bool,
 ) {
     let previous = view.duration();
-    if !view.resolve_metadata(duration_seconds, has_protected_content) {
+    if !view.resolve_metadata(duration_seconds, has_protected_content, is_live) {
         return;
     }
     let emit_duration = duration_seconds.filter(|seconds| {
@@ -543,9 +546,7 @@ impl AudioPlayerItem {
         self.state.lock().duration_sec()
     }
 
-    /// Whether this item represents a live HLS feed. The flag is set
-    /// from [`FfiItemConfig::is_live_stream`] at construction; in the
-    /// future this getter will also surface auto-detected live streams.
+    /// Whether configuration or resolved source metadata identifies a live stream.
     pub fn is_live_stream(&self) -> bool {
         self.state.lock().is_live_stream
     }
@@ -807,6 +808,7 @@ impl AudioPlayerItem {
                     self.observers.as_ref(),
                     metadata.duration.map(|d| d.as_secs_f64()),
                     metadata.has_protected_content,
+                    metadata.is_live,
                 );
             }
             Err(error) => {
@@ -1443,7 +1445,13 @@ mod tests {
         let observer = Arc::new(CountingObserver::default());
         item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
 
-        settle_metadata(item.state.lock(), item.observers.as_ref(), Some(42.5), true);
+        settle_metadata(
+            item.state.lock(),
+            item.observers.as_ref(),
+            Some(42.5),
+            true,
+            false,
+        );
         assert_eq!(item.state().status, FfiItemStatus::Unknown);
         assert!((item.duration_sec() - 42.5).abs() < f64::EPSILON);
         assert_eq!(
@@ -1475,7 +1483,13 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn load_on_metadata_ready_resolves_synchronously_with_protection() {
         let item = item_for("https://example.com/a.mp3");
-        settle_metadata(item.state.lock(), item.observers.as_ref(), Some(15.0), true);
+        settle_metadata(
+            item.state.lock(),
+            item.observers.as_ref(),
+            Some(15.0),
+            true,
+            false,
+        );
 
         let callback = Arc::new(CaptureLoadCallback::new());
         item.load(Arc::clone(&callback) as Arc<dyn ItemLoadCallback>);
@@ -1485,6 +1499,35 @@ mod tests {
             .expect("MetadataReady item resolves load() synchronously");
         assert!(result.is_playable);
         assert!(result.has_protected_content);
+    }
+
+    #[kithara::test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[case::unknown_duration(false)]
+    #[case::live_timeline(true)]
+    fn metadata_live_status_is_explicit_and_does_not_announce_queue_readiness(
+        #[case] is_live: bool,
+    ) {
+        let item = item_for("https://example.com/radio.m3u8");
+        settle_metadata(
+            item.state.lock(),
+            item.observers.as_ref(),
+            None,
+            false,
+            is_live,
+        );
+        assert_eq!(item.is_live_stream(), is_live);
+        assert_eq!(item.is_playable(0.0, Vec::new()), is_live);
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert!(item.state().duration_seconds.is_none());
+        let callback = Arc::new(CaptureLoadCallback::new());
+        item.load(Arc::clone(&callback) as Arc<dyn ItemLoadCallback>);
+        assert!(
+            callback
+                .take()
+                .expect("resolved metadata completes load")
+                .is_playable
+        );
     }
 
     #[kithara::test]
@@ -1583,5 +1626,41 @@ mod tests {
         assert!(!*item.inserted.lock());
         assert!(!item.state.lock().is_queue_loading());
         assert!(item.event_bridge.lock().bus.is_none());
+    }
+    #[kithara::test]
+    fn duration_before_loaded_still_announces_ready_to_play_once() {
+        let item = item_for("https://example.com/a.mp3");
+        let observer = Arc::new(CountingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+
+        item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+        assert_eq!(item.duration_sec(), 42.0);
+        assert_eq!(
+            observer.seen(),
+            vec![
+                format!("{:?}", FfiItemEvent::DurationChanged { seconds: 42.0 }),
+                format!(
+                    "{:?}",
+                    FfiItemEvent::StatusChanged {
+                        status: FfiItemStatus::ReadyToPlay,
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[kithara::test]
+    fn item_view_resolves_duration_before_queue_readiness() {
+        let mut view = ItemView::new(false);
+        view.resolve_duration(42.0);
+        assert_eq!(view.status(), FfiItemStatus::Unknown);
+        assert_eq!(view.duration_sec(), 42.0);
+        assert!(view.mark_ready());
+        assert_eq!(view.status(), FfiItemStatus::ReadyToPlay);
     }
 }
