@@ -338,6 +338,7 @@ mod tests {
             fs::write(directory.join("Cargo.toml"), manifest).expect("package manifest");
         }
         let metadata = MetadataCommand::new()
+            .current_dir(workspace.path())
             .manifest_path(workspace.path().join("Cargo.toml"))
             .no_deps()
             .exec()
@@ -667,6 +668,7 @@ mod tests {
             .expect("unbranded README");
         }
         let metadata = MetadataCommand::new()
+            .current_dir(directory.path())
             .manifest_path(directory.path().join("Cargo.toml"))
             .no_deps()
             .exec()

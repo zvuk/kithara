@@ -70,6 +70,7 @@ pub(crate) fn workspace() -> (tempfile::TempDir, cargo_metadata::Metadata) {
         std::fs::write(member.join("Cargo.toml"), manifest).expect("member manifest");
     }
     let metadata = cargo_metadata::MetadataCommand::new()
+        .current_dir(directory.path())
         .manifest_path(directory.path().join("Cargo.toml"))
         .other_options(vec!["--offline".into()])
         .exec()

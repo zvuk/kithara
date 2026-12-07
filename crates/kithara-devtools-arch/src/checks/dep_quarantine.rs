@@ -108,6 +108,7 @@ mod tests {
         )
         .expect("target dependency");
         let metadata = cargo_metadata::MetadataCommand::new()
+            .current_dir(directory.path())
             .manifest_path(directory.path().join("Cargo.toml"))
             .no_deps()
             .exec()

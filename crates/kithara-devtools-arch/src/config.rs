@@ -1039,6 +1039,26 @@ pub(crate) struct ModuleLayer {
     pub(crate) index: u32,
 }
 
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DepBoundariesThreshold {
+    pub(crate) rules: Vec<DependencyBoundary>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DependencyBoundary {
+    pub(crate) crates: Vec<String>,
+    pub(crate) forbidden: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct BuildScriptHygieneThreshold {
+    pub(crate) forbidden_inputs: Vec<String>,
+    pub(crate) require_rerun_directive: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1176,24 +1196,4 @@ excluded_subtrees = ["demo/"]
             .is_err()
         );
     }
-}
-
-#[derive(Debug, Default, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct DepBoundariesThreshold {
-    pub(crate) rules: Vec<DependencyBoundary>,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DependencyBoundary {
-    pub(crate) crates: Vec<String>,
-    pub(crate) forbidden: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct BuildScriptHygieneThreshold {
-    pub(crate) forbidden_inputs: Vec<String>,
-    pub(crate) require_rerun_directive: bool,
 }
