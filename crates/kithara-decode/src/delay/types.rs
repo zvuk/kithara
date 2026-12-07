@@ -153,19 +153,16 @@ impl EncoderDelays {
         }
     }
 
-    /// Apply a settled delay or settle a prepared profile, returning whether it was applied.
+    /// Apply a settled delay or settle a prepared profile.
+    ///
+    /// Reports whether the record or the decoder's gapless presentation changed.
     ///
     /// # Errors
     /// Returns presentation errors without replacing a pending decode failure.
     pub fn settle_prepared(&self, decoder: &mut dyn Decoder, variant: usize) -> DecodeResult<bool> {
         let state = self.variants.lock().get(&variant).copied();
-        let delay = match state {
-            Some(Resolution::Settled(saved)) => {
-                if decoder.encoder_delay() == Some(saved) {
-                    return Ok(false);
-                }
-                saved
-            }
+        let (delay, newly_settled) = match state {
+            Some(Resolution::Settled(saved)) => (saved, false),
             Some(Resolution::PendingProfile(reason)) => {
                 let Some(mut delay) = decoder.prepared_encoder_delay() else {
                     return Ok(false);
@@ -173,11 +170,22 @@ impl EncoderDelays {
                 if !matches!(delay.level, DelayLevel::Declared | DelayLevel::Lossless) {
                     delay.level = DelayLevel::Profile { reason };
                 }
-                self.settle(variant, delay)
+                (self.settle(variant, delay), true)
             }
             None => return Ok(false),
         };
+        let previous = (
+            decoder.encoder_delay(),
+            decoder.gapless_profile(None),
+            decoder.media_origin(),
+        );
         decoder.set_encoder_delay(delay)?;
-        Ok(true)
+        Ok(newly_settled
+            || previous
+                != (
+                    decoder.encoder_delay(),
+                    decoder.gapless_profile(None),
+                    decoder.media_origin(),
+                ))
     }
 }

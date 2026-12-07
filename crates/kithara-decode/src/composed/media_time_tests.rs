@@ -174,6 +174,85 @@ fn media_zero_uses_native_translation_and_codec_rebase_without_observing_pcm(
 }
 
 #[kithara::test]
+#[case::cold(false)]
+#[case::prepared(true)]
+fn settled_profile_projects_an_equal_provisional_delay(
+    zero_packet: &'static [u8],
+    #[case] prepared: bool,
+) {
+    let spec = test_spec(48_000);
+    let make_decoder = || {
+        let mut track = track_with_rate(48_000);
+        track.codec = AudioCodec::AacLc;
+        let demuxer = NativeClock {
+            inner: BoundaryFrameDemuxer {
+                track,
+                frames: vec![BoundaryFrame {
+                    pts: Duration::ZERO,
+                    duration: spec.duration_for(4_096).expect("packet span"),
+                }],
+                held: zero_packet.to_vec(),
+                idx: 0,
+            },
+            media_origin: Some(Duration::ZERO),
+            duration: crate::DecoderDuration::RawLength(Duration::from_secs(1)),
+        };
+        ComposedDecoder::new(
+            demuxer,
+            CountingCodec::new(vec![0.25; 4_096], spec, 4_096),
+            DecoderRuntime::for_test(),
+        )
+    };
+    let delays = crate::delay::EncoderDelays::default();
+    let mut original = make_decoder();
+    original.prepare_next_chunk();
+    delays
+        .resolve(
+            &mut original,
+            0,
+            None,
+            &kithara_stream::ReaderControl::new(None),
+            |_, _| panic!("a single variant needs no comparison reader"),
+        )
+        .expect("settled native profile");
+    let saved = delays.get(0).expect("saved decision");
+    assert_eq!(
+        saved.level,
+        crate::delay::DelayLevel::Profile {
+            reason: crate::delay::DelayReason::NoAnchor
+        }
+    );
+    assert_eq!(saved.frames, 2_112);
+    let mut decoder = make_decoder();
+    if prepared {
+        decoder.prepare_next_chunk();
+    }
+    assert_eq!(decoder.encoder_delay(), Some(saved));
+    assert_eq!(decoder.track_info().gapless, None);
+    assert_eq!(decoder.media_origin(), Some(Duration::ZERO));
+    assert!(
+        delays
+            .settle_prepared(&mut decoder, 0)
+            .expect("project saved profile")
+    );
+    let origin = spec.duration_for(saved.frames).expect("saved origin");
+    assert_eq!(
+        decoder.track_info().gapless,
+        Some(crate::GaplessInfo::new(2_112, 0))
+    );
+    assert_eq!(decoder.media_origin(), Some(origin));
+    assert!(
+        !delays
+            .settle_prepared(&mut decoder, 0)
+            .expect("stable projection")
+    );
+    let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("retained PCM") else {
+        panic!("PCM chunk");
+    };
+    assert_eq!(chunk.meta.media_origin, Some(origin));
+}
+
+#[kithara::test]
 #[case::unrebased(0)]
 #[case::rebased_mp3(529)]
 fn declared_tail_survives_a_zero_resolved_leading_trim(#[case] removed: u64) {
