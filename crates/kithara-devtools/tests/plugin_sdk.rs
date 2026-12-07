@@ -8,15 +8,17 @@ use std::{
     },
 };
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use kithara_devtools::{
     CoreCommand, Ctx, PluginRegistry,
+    arch::ArchArgs,
     lint::{LintArgs, LintCommand},
     run_with_plugins,
     style::StyleArgs,
 };
 use kithara_devtools_ratchet::{
-    Check, CheckContext, Namespace, ScanPolicy, thresholds::Thresholds, violation::Violation,
+    Check, CheckContext, Namespace, ScanPolicy, fix::FixOutcome, thresholds::Thresholds,
+    violation::Violation,
 };
 use serde::Deserialize;
 
@@ -64,19 +66,24 @@ impl Check for WorkspaceCheck {
     }
 }
 
-#[test]
-fn plugins_share_baselines_and_warm_verdicts_and_validate_before_execution() -> Result<()> {
+fn workspace() -> Result<(tempfile::TempDir, Ctx)> {
     let dir = tempfile::tempdir()?;
     fs::create_dir(dir.path().join("src"))?;
     fs::create_dir_all(dir.path().join(".config/style"))?;
     fs::write(
         dir.path().join("Cargo.toml"),
-        "[package]\nname = 'sdk-fixture'\nversion = '0.0.0'\nedition = '2024'\n[workspace]\n",
+        "[package]\nname = 'sdk-fixture'\nversion = '0.0.0'\nedition = '2024'\nautotests = false\n[workspace]\n",
     )?;
     fs::write(dir.path().join("src/lib.rs"), "pub struct Fixture;\n")?;
+    let ctx = Ctx::load_from_manifest(&dir.path().join("Cargo.toml"))?;
+    Ok((dir, ctx))
+}
+
+#[test]
+fn plugins_share_baselines_and_warm_verdicts_and_validate_before_execution() -> Result<()> {
+    let (dir, ctx) = workspace()?;
     let config = dir.path().join(".config/style/thresholds.toml");
     fs::write(&config, "[workspace_policy]\nenabled = true\n")?;
-    let ctx = Ctx::load_from_manifest(&dir.path().join("Cargo.toml"))?;
     let calls = Arc::new(AtomicUsize::new(0));
     let mut plugins = PluginRegistry::default();
     plugins.add_check(Namespace::Style, WorkspaceCheck(Arc::clone(&calls)));
@@ -110,5 +117,84 @@ fn plugins_share_baselines_and_warm_verdicts_and_validate_before_execution() -> 
     fs::write(&config, "[unregistered]\n")?;
     assert!(run_with_plugins(&command(false), &ctx, &plugins).is_err());
     assert_eq!(calls.load(Ordering::SeqCst), cold);
+    Ok(())
+}
+
+struct FixScope;
+
+impl Check for FixScope {
+    fn id(&self) -> &'static str {
+        "fix_scope"
+    }
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::WorkspaceSources
+    }
+    fn is_fixable(&self) -> bool {
+        true
+    }
+    fn run(&self, _ctx: &CheckContext<'_>) -> Result<Vec<Violation>> {
+        Ok(Vec::new())
+    }
+    fn fix(&self, ctx: &CheckContext<'_>, apply: bool) -> Result<FixOutcome> {
+        let path = ctx.workspace_root.join("tests/policy.rs");
+        ensure!(
+            apply && ctx.scan.rs_files(ctx.scope)?.contains(&path),
+            "fix must see workspace sources"
+        );
+        ctx.scan.write(&path, "fn fixed() {}\n".into())?;
+        Ok(FixOutcome {
+            writes: 1,
+            ..FixOutcome::default()
+        })
+    }
+}
+
+#[test]
+fn arch_and_style_fixes_use_the_registered_scan_policy() -> Result<()> {
+    let (dir, ctx) = workspace()?;
+    fs::create_dir(dir.path().join("tests"))?;
+    let path = dir.path().join("tests/policy.rs");
+    for (namespace, command) in [
+        (
+            Namespace::Arch,
+            LintCommand::Arch(ArchArgs {
+                config_dir: ".config/arch".into(),
+                check: vec!["fix_scope".into()],
+                fix: true,
+                apply: true,
+                ..ArchArgs::default()
+            }),
+        ),
+        (
+            Namespace::Style,
+            LintCommand::Style(StyleArgs {
+                config_dir: ".config/style".into(),
+                check: vec!["fix_scope".into()],
+                fix: true,
+                allow_dirty: true,
+                ..StyleArgs::default()
+            }),
+        ),
+    ] {
+        fs::write(&path, "fn original() {}\n")?;
+        let mut plugins = PluginRegistry::default();
+        plugins.add_check(namespace, FixScope);
+        run_with_plugins(
+            &CoreCommand::Lint(LintArgs {
+                command: Some(command),
+                crates: Vec::new(),
+                paths: Vec::new(),
+                allow_dirty: true,
+                fix: false,
+            }),
+            &ctx,
+            &plugins,
+        )?;
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            "fn fixed() {}\n",
+            "{namespace:?}"
+        );
+    }
     Ok(())
 }

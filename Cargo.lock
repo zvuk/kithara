@@ -5468,6 +5468,7 @@ dependencies = [
  "kithara-devtools-ratchet",
  "proc-macro2",
  "quote",
+ "rayon",
  "regex",
  "serde",
  "serde_json",

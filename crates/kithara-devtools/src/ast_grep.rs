@@ -267,8 +267,8 @@ fn restrict_autofix_scope(
 }
 
 /// Runs a second pass for hard-correctness rules that must also see tests: the main scan applies
-/// `[lint_exclude].paths` (production-only), so each `scan_all` rule is re-run standalone with no
-/// exclude globs, replacing its prod-only group.
+/// `[lint_exclude].paths` (production-only), so scan-all rules run together
+/// without exclude globs, replacing their production-only findings.
 fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
     let rules = Rules::load(ctx)?;
     let paths = filter_file_paths(ctx, &source_paths(ctx, &args.paths)?, true)?;
@@ -302,11 +302,8 @@ fn run_grouped(args: &AstGrepArgs, ctx: &Ctx) -> Result<()> {
         exclude_test_hits(&mut by_rule, ctx)?;
     }
 
-    for rule_id in rules.scan_all() {
-        if paths.is_empty() {
-            break;
-        }
-        let selected = rules.rule(rule_id)?;
+    if !paths.is_empty() && !rules.scan_all().is_empty() {
+        let selected = rules.scan_all();
         let filter = selected
             .iter()
             .map(|id| regex::escape(id))
@@ -782,6 +779,18 @@ mod tests {
             .lint_exclude
             .scan_all_rules
             .push("context".to_owned());
+        assert!(run_grouped(&args, &ctx).is_err());
+        ctx.config.lint_exclude.scan_all_rules.clear();
+        let rule = root.path().join(".config/ast-grep/context.yml");
+        let source = fs::read_to_string(&rule).expect("rule");
+        fs::write(&rule, format!("{source}metadata:\n  scan_all: true\n---\nid: ordinary\nlanguage: Rust\nmetadata:\n  category: context\nmessage: domain value\nseverity: error\nrule:\n  kind: integer_literal\n  regex: '^43$'\n")).expect("colliding category");
+        let fixture = root.path().join("crates/example/src/fixture.rs");
+        fs::write(&fixture, "fn fixture() -> u32 { 43 }").expect("ordinary test finding");
+        assert!(
+            run_grouped(&args, &ctx).is_ok(),
+            "a resolved rule ID must not expand as a category"
+        );
+        fs::write(&fixture, "fn fixture() -> u32 { 42 }").expect("scan-all test finding");
         assert!(run_grouped(&args, &ctx).is_err());
     }
 

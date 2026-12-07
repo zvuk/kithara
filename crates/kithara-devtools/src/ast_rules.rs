@@ -23,7 +23,6 @@ use crate::{
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, deref = false)]
 pub(crate) struct Rules {
-    catalog: BTreeMap<String, BTreeSet<String>>,
     #[field(get, vis = "pub(crate)")]
     scan_all: BTreeSet<String>,
     #[field(get(deref = Path), vis = "pub(crate)")]
@@ -66,17 +65,7 @@ impl Rules {
             );
             scan_all.extend(catalog[id].iter().cloned());
         }
-        Ok(Self {
-            catalog,
-            scan_all,
-            config,
-        })
-    }
-
-    pub(crate) fn rule(&self, id: &str) -> Result<&BTreeSet<String>> {
-        self.catalog
-            .get(id)
-            .with_context(|| format!("unknown ast-grep rule `{id}`"))
+        Ok(Self { scan_all, config })
     }
 }
 

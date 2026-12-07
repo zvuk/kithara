@@ -82,7 +82,12 @@ impl Scan {
     /// what lets its verdict be kept per file.
     #[must_use]
     pub fn for_file(&self, path: &Path) -> Self {
-        let sources = HashMap::from([(path.to_path_buf(), self.generation(path))]);
+        let alias = self.workspace_root.join(path);
+        let generation = self.generation(path);
+        let mut sources = HashMap::from([(alias.clone(), Arc::clone(&generation))]);
+        if let Ok(canonical) = std::fs::canonicalize(&alias) {
+            sources.insert(canonical, generation);
+        }
         Self {
             write_lock: Mutex::new(()),
             only: Some(Arc::new(vec![path.to_path_buf()])),
@@ -199,23 +204,31 @@ impl Scan {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be written.
+    /// Returns an error if the file cannot be written or resolved.
     pub fn write(&self, path: &Path, contents: String) -> Result<()> {
         let _guard = self
             .write_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let previous = self.generation(path);
-        std::fs::write(self.workspace_root.join(path), &contents)
-            .with_context(|| format!("write {}", path.display()))?;
+        let alias = self.workspace_root.join(path);
+        std::fs::write(&alias, &contents).with_context(|| format!("write {}", path.display()))?;
+        let canonical = std::fs::canonicalize(&alias)
+            .with_context(|| format!("resolve written source {}", alias.display()))?;
         let generation = Arc::new(SourceGeneration::from_text(Some(Arc::new(contents))));
         if let Ok(mut map) = self.sources.write() {
+            let canonical_previous = map.get(&canonical).cloned();
             for current in map.values_mut() {
-                if Arc::ptr_eq(current, &previous) {
+                if Arc::ptr_eq(current, &previous)
+                    || canonical_previous
+                        .as_ref()
+                        .is_some_and(|known| Arc::ptr_eq(current, known))
+                {
                     *current = Arc::clone(&generation);
                 }
             }
-            map.insert(self.workspace_root.join(path), generation);
+            map.insert(alias, Arc::clone(&generation));
+            map.insert(canonical, generation);
         }
         Ok(())
     }
@@ -361,24 +374,29 @@ mod tests {
         let before_digest: [u8; 32] = Sha256::digest(before.as_bytes()).into();
         let after_digest: [u8; 32] = Sha256::digest(after.as_bytes()).into();
 
-        let view = scan.for_file(&lib);
+        let relative = Path::new("crates/one/src/lib.rs");
+        let view = scan.for_file(relative);
         scan.write(&lib, after.to_string()).expect("parent write");
 
-        assert_eq!(view.source(&lib).expect("view source").as_str(), before);
-        assert_eq!(view.digest(&lib), Some(before_digest));
+        assert_eq!(view.source(relative).expect("view source").as_str(), before);
+        assert_eq!(view.digest(relative), Some(before_digest));
+        assert_eq!(
+            view.source(&lib).expect("absolute view source").as_str(),
+            before
+        );
         assert_eq!(scan.source(&lib).expect("parent source").as_str(), after);
         assert_eq!(scan.digest(&lib), Some(after_digest));
 
         let other_scope = Scope::new(vec!["unrelated".into()], vec![]);
         assert_eq!(
             view.rs_files(&other_scope).expect("rs_files").as_slice(),
-            std::slice::from_ref(&lib)
+            std::slice::from_ref(&relative.to_path_buf())
         );
         assert_eq!(
             view.text_files(&other_scope)
                 .expect("text_files")
                 .as_slice(),
-            std::slice::from_ref(&lib)
+            std::slice::from_ref(&relative.to_path_buf())
         );
     }
 
@@ -494,5 +512,27 @@ mod tests {
             scan.source(&alias).expect("retained snapshot").as_str(),
             "struct After;"
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn creating_a_file_under_a_symlinked_root_unifies_captured_absence() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let alias = dir.path().join("workspace");
+        std::os::unix::fs::symlink(dir.path(), &alias).expect("workspace alias");
+        let canonical = dir
+            .path()
+            .canonicalize()
+            .expect("workspace identity")
+            .join("new.rs");
+        let scan = Scan::new(&alias);
+        assert!(scan.source(&canonical).is_none());
+        assert!(scan.source(Path::new("new.rs")).is_none());
+        scan.write(Path::new("new.rs"), "struct Created;".into())
+            .expect("create source");
+        let relative = scan.source(Path::new("new.rs")).expect("relative source");
+        let absolute = scan.source(&canonical).expect("canonical source");
+        assert_eq!(absolute.as_str(), "struct Created;");
+        assert!(Arc::ptr_eq(&relative, &absolute));
+        assert_eq!(scan.digest(Path::new("new.rs")), scan.digest(&canonical));
     }
 }

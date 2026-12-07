@@ -300,7 +300,14 @@ fn run_fix(
             ));
             continue;
         }
-        let outcome = check.fix(ctx, true)?;
+        let effective = check.policy().scope(ctx.scope);
+        let outcome = check.fix(
+            &Context {
+                scope: &effective,
+                ..*ctx
+            },
+            true,
+        )?;
         if outcome.writes > 0 {
             println!("style/{}: patched {} file(s)", check.id(), outcome.writes);
             total_writes += outcome.writes;

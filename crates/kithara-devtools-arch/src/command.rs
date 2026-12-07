@@ -7,14 +7,20 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use cargo_metadata::Metadata;
 use clap::Args;
-use kithara_devtools_context::{Ctx, common::scope::Scope};
+use kithara_devtools_context::{
+    Ctx,
+    common::{project::ProjectConfig, scope::Scope},
+};
 use kithara_devtools_ratchet::{
+    Namespace,
     baseline::Baseline,
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     report,
     thresholds::{Thresholds, register_plugins},
+    verdict_cache::VerdictCache,
     violation::Report,
 };
+use rayon::prelude::*;
 
 use super::{
     checks::{
@@ -151,50 +157,20 @@ pub fn run_with_checks(
         return run_fix(&registry, &filter, &ctx, args.apply);
     }
 
-    let cache = kithara_devtools_ratchet::verdict_cache::VerdictCache::open(
+    let cache = VerdictCache::open(
         metadata.target_directory.as_std_path(),
         "arch",
         &std::env::current_exe().context("locate the running linter")?,
         &workspace_root,
         &format!("{config:?}{thresholds:?}"),
     )?;
-    let mut report = Report::default();
-    let mut ran: Vec<&'static str> = Vec::new();
-    for check in &registry {
-        if let Some(filter) = &filter
-            && !filter.contains(check.id())
-        {
-            continue;
-        }
-        ran.push(check.id());
-        let effective = check.policy().scope(&scope);
-        let check_ctx = Context {
-            scope: &effective,
-            ..ctx
-        };
-        let mut findings = Report::default();
-        findings.extend(kithara_devtools_ratchet::run_check(
-            check.as_ref(),
-            &check_ctx,
-            &cache,
-        )?);
-        if !check.policy().keeps_source_findings() {
-            apply_lint_excludes(
-                &mut findings,
-                &workspace.config.lint_exclude.runtime_paths(),
-                &workspace.config.lint_exclude.modules,
-                &cfg_test_module_globs(&workspace_root),
-                &workspace_root,
-            );
-        }
-        let violations = findings.violations;
-        report.extend_with_autofix(
-            violations,
-            check
-                .autofix_hint(kithara_devtools_ratchet::Namespace::Arch)
-                .as_deref(),
-        );
-    }
+    let selected: Vec<&dyn Check<ArchConfig>> = registry
+        .iter()
+        .map(Box::as_ref)
+        .filter(|check| filter.as_ref().is_none_or(|ids| ids.contains(check.id())))
+        .collect();
+    let ran: Vec<_> = selected.iter().map(|check| check.id()).collect();
+    let report = run_checks(&selected, &ctx, &workspace.config, &cache)?;
 
     if args.update_baseline {
         let new_baseline = Baseline::from_report(&report);
@@ -243,6 +219,45 @@ pub fn run_with_checks(
     Ok(())
 }
 
+fn run_checks(
+    selected: &[&dyn Check<ArchConfig>],
+    ctx: &Context<'_>,
+    project: &ProjectConfig,
+    cache: &VerdictCache,
+) -> Result<Report> {
+    let test_module_paths = cfg_test_module_globs(ctx.workspace_root);
+    let runtime_paths = project.lint_exclude.runtime_paths();
+    let findings: Result<Vec<_>> = selected
+        .par_iter()
+        .map(|check| {
+            let effective = check.policy().scope(ctx.scope);
+            let check_ctx = Context {
+                scope: &effective,
+                ..*ctx
+            };
+            let mut findings = Report::default();
+            findings.extend(kithara_devtools_ratchet::run_check(
+                *check, &check_ctx, cache,
+            )?);
+            if !check.policy().keeps_source_findings() {
+                apply_lint_excludes(
+                    &mut findings,
+                    &runtime_paths,
+                    &project.lint_exclude.modules,
+                    &test_module_paths,
+                    ctx.workspace_root,
+                );
+            }
+            Ok(findings.violations)
+        })
+        .collect();
+    let mut report = Report::default();
+    for (check, violations) in selected.iter().zip(findings?) {
+        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Arch).as_deref());
+    }
+    Ok(report)
+}
+
 fn run_fix(
     registry: &[Box<dyn Check<ArchConfig> + '_>],
     filter: &Option<HashSet<&str>>,
@@ -259,7 +274,14 @@ fn run_fix(
         if !check.is_fixable() {
             continue;
         }
-        let o = check.fix(ctx, apply)?;
+        let effective = check.policy().scope(ctx.scope);
+        let o = check.fix(
+            &Context {
+                scope: &effective,
+                ..*ctx
+            },
+            apply,
+        )?;
         outcome.writes += o.writes;
         outcome.skipped.extend(o.skipped);
         outcome.changes.extend(o.changes);

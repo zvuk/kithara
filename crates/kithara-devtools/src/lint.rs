@@ -63,48 +63,38 @@ pub(crate) fn run_with_plugins(
             &scan,
             &indexes,
         ),
-        None => run_all(
-            &args.crates,
-            &args.paths,
-            args.fix,
-            args.allow_dirty,
-            ctx,
-            plugins,
-        ),
+        None => run_all(args, ctx, plugins, &scan, &indexes),
     }
 }
 
 fn run_all(
-    crates: &[String],
-    paths: &[PathBuf],
-    fix: bool,
-    allow_dirty: bool,
+    args: &LintArgs,
     ctx: &Ctx,
     plugins: &crate::PluginRegistry,
+    scan: &Scan,
+    indexes: &SharedIndexes,
 ) -> Result<()> {
-    let scan = Scan::new(&ctx.root);
-    let indexes = SharedIndexes::default();
     let mut failures = Vec::new();
     let arch_args = ArchArgs {
         config_dir: ".config/arch".into(),
-        crates: crates.to_vec(),
-        paths: paths.to_vec(),
+        crates: args.crates.clone(),
+        paths: args.paths.clone(),
         ..ArchArgs::default()
     };
     let style_args = StyleArgs {
         config_dir: ".config/style".into(),
-        crates: crates.to_vec(),
-        paths: paths.to_vec(),
-        fix,
-        allow_dirty,
+        crates: args.crates.clone(),
+        paths: args.paths.clone(),
+        fix: args.fix,
+        allow_dirty: args.allow_dirty,
         ..StyleArgs::default()
     };
     let idioms_args = IdiomsArgs {
         config_dir: ".config/idioms".into(),
-        crates: crates.to_vec(),
-        paths: paths.to_vec(),
-        fix,
-        allow_dirty,
+        crates: args.crates.clone(),
+        paths: args.paths.clone(),
+        fix: args.fix,
+        allow_dirty: args.allow_dirty,
         ..IdiomsArgs::default()
     };
 
@@ -113,8 +103,8 @@ fn run_all(
         &arch_args,
         ctx,
         &plugins.checks(Namespace::Arch),
-        &scan,
-        &indexes,
+        scan,
+        indexes,
     ) {
         failures.push(format!("arch: {error:#}"));
     }
@@ -123,8 +113,8 @@ fn run_all(
         &style_args,
         ctx,
         &plugins.checks(Namespace::Style),
-        &scan,
-        &indexes,
+        scan,
+        indexes,
     ) {
         failures.push(format!("style: {error:#}"));
     }
@@ -134,8 +124,8 @@ fn run_all(
         ctx,
         arch::redundant_accessor_keys,
         &plugins.checks(Namespace::Idioms),
-        &scan,
-        &indexes,
+        scan,
+        indexes,
     ) {
         failures.push(format!("idioms: {error:#}"));
     }
