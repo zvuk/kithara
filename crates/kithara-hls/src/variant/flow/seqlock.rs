@@ -274,6 +274,17 @@ impl AtomicOptU64 {
     /// Reserved `None` marker (see the struct doc above).
     const NONE_VALUE: u64 = u64::MAX;
 
+    pub(in crate::variant) fn clear_if(&self, expected: u64) -> bool {
+        self.value
+            .compare_exchange(
+                expected,
+                Self::NONE_VALUE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
     pub(in crate::variant) fn load(&self) -> Option<u64> {
         match self.value.load(Ordering::Acquire) {
             Self::NONE_VALUE => None,

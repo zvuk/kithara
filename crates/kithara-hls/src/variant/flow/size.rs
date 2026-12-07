@@ -1,3 +1,5 @@
+use std::task::Poll;
+
 use kithara_bufpool::HasPool;
 use kithara_stream::{SourcePhase, needs_exact_byte_sizes};
 use tracing::trace;
@@ -7,6 +9,12 @@ use crate::{
     segment::{PlannedFetch, SegmentContent},
     variant::HlsVariant,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExactByteDemand {
+    Init,
+    PrefixBefore(u32),
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::variant) struct ExactSeekDemand {
@@ -18,23 +26,6 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Media-and-init completeness. [`Self::sizes_complete`] is a MEDIA-only
-    /// proxy (it ignores the `EXT-X-MAP` init); the exact-byte offset table
-    /// seeds from the init size, so a non-exact init shifts every segment
-    /// offset once it commits. Exact-byte seek short-circuits must fold the
-    /// init in or a seek before the init resolves can skip the
-    /// `SizeDemand::Init` request and land on stale bytes once the init
-    /// commit shifts offsets.
-    fn all_sizes_complete(&self) -> bool {
-        self.layout
-            .try_published(|| Some(self.metadata_complete()))
-            .unwrap_or(false)
-    }
-
-    fn metadata_complete(&self) -> bool {
-        self.sizes_complete() && self.exact_init_complete()
-    }
-
     /// RT-reachable: a lock-free, alloc-free store of the none sentinel.
     pub(in crate::variant) fn clear_exact_byte_seek(&self) {
         self.seek.exact_byte_seek.store(None);
@@ -76,38 +67,52 @@ where
         }
     }
 
-    pub(in crate::variant) fn exact_byte_metadata_phase(&self) -> Option<SourcePhase> {
-        let byte = self.seek.exact_byte_seek.load()?;
-        if self.exact_byte_position_ready(byte) {
-            self.clear_exact_byte_seek();
+    fn exact_byte_demand_published(&self, byte: u64) -> Option<ExactByteDemand> {
+        if self.range_has_failed(&(byte..byte.saturating_add(1))) {
             return None;
         }
-        self.request_exact_prefix_for_byte(byte);
-        Some(SourcePhase::WaitingDemand)
+        if self.init_descriptor_at(byte).is_some() {
+            return (!self.exact_init_complete()).then_some(ExactByteDemand::Init);
+        }
+        if self.metadata_complete() {
+            return None;
+        }
+        if let Some((segment, seg_start, _)) = self
+            .seek_alias_at(byte)
+            .or_else(|| self.layout.find_at_offset(byte))
+        {
+            let local = byte.saturating_sub(seg_start);
+            let in_segment_proven =
+                byte == seg_start || self.plain_segment_contains_byte(segment, local);
+            return if in_segment_proven {
+                (!self.exact_prefix_before_complete_now(segment))
+                    .then_some(ExactByteDemand::PrefixBefore(segment))
+            } else {
+                let through = segment.saturating_add(1);
+                (!self.exact_prefix_before_complete_now(through))
+                    .then_some(ExactByteDemand::PrefixBefore(through))
+            };
+        }
+        let catalogue = self.segments();
+        if catalogue.is_empty() {
+            return (!self.exact_init_complete()).then_some(ExactByteDemand::Init);
+        }
+        Some(ExactByteDemand::PrefixBefore(catalogue.segment_end()))
     }
 
-    fn exact_byte_position_ready(&self, byte: u64) -> bool {
-        self.layout
-            .try_published(|| {
-                let ready = if self.range_has_failed(&(byte..byte.saturating_add(1))) {
-                    true
-                } else if self.init_descriptor_at(byte).is_some() {
-                    self.exact_init_complete()
-                } else if self.sizes_complete() && self.exact_init_complete() {
-                    true
-                } else {
-                    self.find_at_offset(byte)
-                        .is_some_and(|(segment, seg_start, _)| {
-                            if byte == seg_start {
-                                self.exact_prefix_before_complete_now(segment)
-                            } else {
-                                self.exact_prefix_complete_now(segment)
-                            }
-                        })
-                };
-                Some(ready)
-            })
-            .unwrap_or(false)
+    pub(in crate::variant) fn exact_byte_metadata_phase(&self) -> Option<SourcePhase> {
+        let byte = self.seek.exact_byte_seek.load()?;
+        match self.poll_exact_byte_demand(byte) {
+            Poll::Ready(None) => {
+                let _ = self.seek.exact_byte_seek.clear_if(byte);
+                None
+            }
+            Poll::Ready(Some(demand)) => {
+                self.request_exact_prefix(demand);
+                Some(SourcePhase::WaitingDemand)
+            }
+            Poll::Pending => Some(SourcePhase::WaitingDemand),
+        }
     }
 
     fn exact_init_complete(&self) -> bool {
@@ -164,6 +169,64 @@ where
             .unwrap_or(false)
     }
 
+    /// Media-and-init completeness. [`Self::sizes_complete`] is a MEDIA-only
+    /// proxy (it ignores the `EXT-X-MAP` init); the exact-byte offset table
+    /// seeds from the init size, so a non-exact init shifts every segment
+    /// offset once it commits. Exact-byte seek short-circuits must fold the
+    /// init in or a seek before the init resolves can skip the
+    /// `SizeDemand::Init` request and land on stale bytes once the init
+    /// commit shifts offsets.
+    fn metadata_complete(&self) -> bool {
+        self.sizes_complete() && self.exact_init_complete()
+    }
+
+    fn plain_segment_contains_byte(&self, segment: u32, local: u64) -> bool {
+        let Some(next) = local.checked_add(1) else {
+            return false;
+        };
+        self.segments()
+            .segment(segment as usize)
+            .is_some_and(|entry| {
+                matches!(entry.content(), SegmentContent::Plain)
+                    && entry.contains(&self.resources.scope, local..next)
+            })
+    }
+
+    fn poll_exact_byte_demand(&self, byte: u64) -> Poll<Option<ExactByteDemand>> {
+        self.layout
+            .poll_published(|| self.exact_byte_demand_published(byte))
+    }
+
+    pub(in crate::variant) fn refresh_exact_byte_demand_published(&self) {
+        let Some(byte) = self.seek.exact_byte_seek.load() else {
+            return;
+        };
+        let demand = self
+            .layout
+            .published(|| self.exact_byte_demand_published(byte));
+        match demand {
+            None => {
+                let _ = self.seek.exact_byte_seek.clear_if(byte);
+            }
+            Some(demand) => {
+                if self.seek.exact_byte_seek.load() == Some(byte) {
+                    self.request_exact_prefix(demand);
+                }
+            }
+        }
+    }
+
+    fn request_exact_prefix(&self, demand: ExactByteDemand) {
+        match demand {
+            ExactByteDemand::Init => {
+                if !self.exact_init_complete() {
+                    self.request_exact_size(SizeDemand::Init);
+                }
+            }
+            ExactByteDemand::PrefixBefore(segment) => self.request_exact_prefix_before(segment),
+        }
+    }
+
     fn request_exact_prefix_before(&self, segment: u32) {
         if !self.exact_init_complete() {
             self.request_exact_size(SizeDemand::Init);
@@ -176,27 +239,6 @@ where
                 .is_some_and(|segment| !segment.size().is_exact())
         }) {
             self.request_exact_size(SizeDemand::Segment(idx));
-        }
-    }
-
-    fn request_exact_prefix_for_byte(&self, byte: u64) {
-        if self.init_descriptor_at(byte).is_some() {
-            if !self.exact_init_complete() {
-                self.request_exact_size(SizeDemand::Init);
-            }
-            return;
-        }
-        if let Some((segment, seg_start, _)) = self.find_at_offset(byte) {
-            if byte == seg_start {
-                self.request_exact_prefix_before(segment);
-            } else {
-                self.request_exact_prefix_through(segment);
-            }
-            return;
-        }
-        let last = self.segment_end().saturating_sub(1);
-        if last > 0 || !self.segments().is_empty() {
-            self.request_exact_prefix_through(last);
         }
     }
 
@@ -228,18 +270,30 @@ where
     }
 
     pub(in crate::variant) fn set_exact_byte_seek_demand(&self, byte: u64) {
-        if !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
-            || self.all_sizes_complete()
-        {
+        if !needs_exact_byte_sizes(self.profile.codec, self.profile.container) {
             self.clear_exact_byte_seek();
             return;
         }
-        trace!(
-            variant = self.variant,
-            byte, "register exact byte seek demand"
-        );
-        self.seek.exact_byte_seek.store(Some(byte));
-        self.request_exact_prefix_for_byte(byte);
+        match self.poll_exact_byte_demand(byte) {
+            Poll::Ready(None) => {
+                self.clear_exact_byte_seek();
+            }
+            Poll::Ready(Some(demand)) => {
+                trace!(
+                    variant = self.variant,
+                    byte, "register exact byte seek demand"
+                );
+                self.seek.exact_byte_seek.store(Some(byte));
+                self.request_exact_prefix(demand);
+            }
+            Poll::Pending => {
+                trace!(
+                    variant = self.variant,
+                    byte, "defer exact byte seek demand during layout publication"
+                );
+                self.seek.exact_byte_seek.store(Some(byte));
+            }
+        }
     }
 
     /// Skips registering an exact-size demand when the container resolves ranges by segment index,
