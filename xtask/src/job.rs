@@ -42,7 +42,7 @@ pub(crate) fn is_gitlab() -> bool {
     gitlab_in(&|name| env::var(name).ok())
 }
 
-fn gitlab_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
+pub(crate) fn gitlab_in(var: &dyn Fn(&str) -> Option<String>) -> bool {
     var("GITLAB_CI").is_some_and(|value| !value.is_empty())
 }
 

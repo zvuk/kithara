@@ -56,6 +56,7 @@ dispatch:merge-request:
   interruptible: true
   variables:
     KITHARA_CACHE_TRUST: review
+    KITHARA_MERGE_REQUEST_BASE_SHA: $CI_MERGE_REQUEST_DIFF_BASE_SHA
     KITHARA_PIPELINE_KIND: merge-request
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

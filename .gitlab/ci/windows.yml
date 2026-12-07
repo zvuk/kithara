@@ -42,3 +42,21 @@ windows:x64-build:
   extends: .windows-lane
   script:
     - just ci run windows-x64-build
+
+windows:unavailable:
+  extends: .linux-pool-job
+  stage: windows
+  needs: []
+  timeout: 5 minutes
+  interruptible: true
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
+    - if: $KITHARA_PLATFORMS =~ /(^|,)\s*windows\s*(,|$)/
+      when: never
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
+  script:
+    - 'echo "GitLab Windows runner pool (kithara-windows) is offline/disabled; enable kithara-windows and pass KITHARA_PLATFORMS=windows or run Windows on GitHub Actions" >&2; exit 1'

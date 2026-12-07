@@ -462,7 +462,7 @@ impl CiProjectConfig {
                 }
             }
             if let Some(artifact) = &lane.artifact {
-                validate_artifact(name, lane, artifact)?;
+                validate_artifact(name, artifact)?;
             }
             if !lane.left_behind.is_empty() && lane.left_behind_by.is_empty() {
                 bail!("ext.ci.lanes.{name} must name the job its left_behind paths come from");
@@ -487,11 +487,19 @@ impl CiProjectConfig {
                     }
                 }
             }
-            if let Some(kind) = consts::REVIEW_KINDS.iter().find(|kind| {
-                lane.kinds_gitlab.iter().any(|listed| listed == *kind)
-                    && lane.kinds_github.iter().any(|listed| listed == *kind)
-            }) {
-                bail!("ext.ci.lanes.{name} runs review kind `{kind}` on both providers");
+            if let Some((github_kind, gitlab_kind)) =
+                consts::PAIRED_REVIEW_KINDS.iter().find(|(gh, gl)| {
+                    lane.kinds_github.iter().any(|listed| listed == *gh)
+                        && lane.kinds_gitlab.iter().any(|listed| listed == *gl)
+                })
+            {
+                if github_kind == gitlab_kind {
+                    bail!("ext.ci.lanes.{name} runs review kind `{github_kind}` on both providers");
+                }
+                bail!(
+                    "ext.ci.lanes.{name} runs paired review kinds `{github_kind}` (GitHub) and \
+                     `{gitlab_kind}` (GitLab)"
+                );
             }
             if lane.ready_only {
                 let has_merge_request = lane
@@ -611,16 +619,12 @@ fn validate_path_globs(owner: &str, patterns: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// An artifact comes from one place. Only a GitHub job hands a captured
-/// report to a later step; a GitLab pipeline would run the lane and lose it.
-fn validate_artifact(name: &str, lane: &CiLaneConfig, artifact: &CiLaneArtifact) -> Result<()> {
+/// An artifact comes from one place, either a static checkout path or a
+/// captured run report staged for upload by its provider executor.
+fn validate_artifact(name: &str, artifact: &CiLaneArtifact) -> Result<()> {
     match (&artifact.path, artifact.report) {
         (Some(path), None) if !path.is_empty() => Ok(()),
-        (None, Some(_)) if lane.kinds_gitlab.is_empty() => Ok(()),
-        (None, Some(_)) => bail!(
-            "ext.ci.lanes.{name}.artifact.report reaches a later step only in a GitHub job, and \
-             GitLab does not run one; the lane must leave `kinds_gitlab` empty"
-        ),
+        (None, Some(_)) => Ok(()),
         _ => bail!("ext.ci.lanes.{name}.artifact must name either a non-empty path or a report"),
     }
 }
@@ -1209,6 +1213,10 @@ timeout_minutes = 30
 
         validate(r#"artifact = { name = "driver", report = "chromium", when = "failure" }"#)
             .expect("a GitHub-only lane captures a report");
+        validate(
+            "kinds_gitlab = [\"merge-request\"]\nartifact = { name = \"driver\", report = \"chromium\", when = \"failure\" }",
+        )
+        .expect("a GitLab MR lane also stages a Chromium report");
         validate(r#"artifact = { name = "log", path = "target/log" }"#)
             .expect("a checkout path is an artifact");
         for (keys, refusal) in [
@@ -1223,10 +1231,6 @@ timeout_minutes = 30
             (
                 r#"artifact = { name = "driver", path = "" }"#,
                 "either a non-empty path or a report",
-            ),
-            (
-                "kinds_gitlab = [\"main\"]\nartifact = { name = \"driver\", report = \"chromium\" }",
-                "GitLab does not run",
             ),
         ] {
             let error = validate(keys).expect_err(keys);
@@ -1882,8 +1886,9 @@ timeout_minutes = 30
 
     #[test]
     fn a_review_kind_belongs_to_one_provider() {
-        let ctx = ctx_from_config(
-            r#"
+        let validate = |kinds_gitlab: &str, kinds_github: &str| {
+            let toml = format!(
+                r#"
 [ext.ci]
 pins = "ci-pins.toml"
 
@@ -1892,22 +1897,43 @@ cache_group = "linux"
 label = "Linux"
 os = "linux"
 program = "just"
-steps = [{ args = ["test"], label = "suite" }]
+steps = [{{ args = ["test"], label = "suite" }}]
 role = "gate"
-kinds_gitlab = ["quarantine", "main"]
-kinds_github = ["main", "quarantine"]
+kinds_gitlab = {kinds_gitlab}
+kinds_github = {kinds_github}
 timeout_minutes = 30
-"#,
-        );
-        let error = KitharaExt::from_ctx(&ctx)
-            .expect("parse kithara extension")
-            .ci
-            .validate()
-            .expect_err("one review kind on both providers verifies a change twice");
-        assert_eq!(
-            error.to_string(),
-            "ext.ci.lanes.suite runs review kind `quarantine` on both providers"
-        );
+"#
+            );
+            KitharaExt::from_ctx(&ctx_from_config(&toml))
+                .expect("parse kithara extension")
+                .ci
+                .validate()
+        };
+
+        for (gl, gh, expected) in [
+            (
+                r#"["quarantine", "main"]"#,
+                r#"["main", "quarantine"]"#,
+                "ext.ci.lanes.suite runs review kind `quarantine` on both providers",
+            ),
+            (
+                r#"["branch", "main"]"#,
+                r#"["branch"]"#,
+                "ext.ci.lanes.suite runs review kind `branch` on both providers",
+            ),
+            (
+                r#"["quarantine"]"#,
+                r#"["merge-request"]"#,
+                "ext.ci.lanes.suite runs paired review kinds `merge-request` (GitHub) and `quarantine` (GitLab)",
+            ),
+        ] {
+            let error = validate(gl, gh)
+                .expect_err("paired review kinds on both providers verify a change twice");
+            assert_eq!(error.to_string(), expected);
+        }
+
+        validate(r#"["merge-request"]"#, r#"["merge-request"]"#)
+            .expect("standalone GitLab MRs run without a GitHub PR run");
     }
 
     #[test]

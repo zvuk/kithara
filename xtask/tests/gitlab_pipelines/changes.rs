@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_yaml_ng::Value;
 
-use super::{GitlabConfig, workspace_root};
+use super::{EffectiveRuleDecision, GitlabConfig, effective_rule_decision, workspace_root};
 
 /// GitLab matches `changes:paths` with Ruby's `File.fnmatch?` under
 /// `FNM_PATHNAME | FNM_DOTMATCH`: `*` and `?` stop at `/`, and only `**/`
 /// spans directories. A trailing `/**` therefore reaches one level only.
-fn gitlab_glob(pattern: &[u8], path: &[u8]) -> bool {
+pub(super) fn gitlab_glob(pattern: &[u8], path: &[u8]) -> bool {
     if let Some(rest) = pattern.strip_prefix(b"**/") {
         return gitlab_glob(rest, path)
             || path
@@ -29,90 +29,14 @@ fn gitlab_glob(pattern: &[u8], path: &[u8]) -> bool {
     }
 }
 
-/// The job's rules with every `!reference [owner, rules]` spliced in place.
-fn rules(config: &GitlabConfig, owner: &str) -> Vec<Value> {
-    let mut flat = Vec::new();
-    for rule in config.definition(owner)["rules"]
-        .as_sequence()
-        .unwrap_or_else(|| panic!("`{owner}` has a rule sequence"))
-    {
-        match rule {
-            Value::Tagged(reference) => {
-                let target = reference.value.as_sequence().expect("a rule reference");
-                assert_eq!(target[1].as_str(), Some("rules"), "{owner}: {reference:?}");
-                flat.extend(rules(config, target[0].as_str().expect("a rule owner")));
-            }
-            rule => flat.push(rule.clone()),
-        }
-    }
-    flat
-}
-
-/// Evaluates the condition forms these rules use and refuses any other, so a
-/// new form fails here instead of being read as true or false by accident.
-fn holds(condition: &str, variables: &BTreeMap<&str, &str>) -> bool {
-    if let Some((variable, _)) = condition.split_once(" && ") {
-        // `$NAME && …` holds only while NAME is set, and no case here sets it.
-        let variable = variable.trim().trim_start_matches('$');
-        assert!(
-            !variable.contains(' ') && !variables.contains_key(variable),
-            "unsupported condition `{condition}`"
-        );
-        return false;
-    }
-    let (variable, value) = condition
-        .split_once(" == ")
-        .unwrap_or_else(|| panic!("unsupported condition `{condition}`"));
-    let actual = variables
-        .get(variable.trim().trim_start_matches('$'))
-        .copied();
-    match value.trim() {
-        "null" => actual.is_none(),
-        quoted => actual == Some(quoted.trim_matches('"')),
-    }
-}
-
-/// Whether GitLab creates `job` in a pipeline started with `variables` whose
-/// commit differs from `compare_to` in `changed`.
 fn creates(
     config: &GitlabConfig,
     job: &str,
     variables: &BTreeMap<&str, &str>,
     changed: &[&str],
 ) -> bool {
-    for rule in rules(config, job) {
-        let rule = rule.as_mapping().expect("a rule is a mapping");
-        if let Some(condition) = rule.get("if").and_then(Value::as_str)
-            && !holds(condition, variables)
-        {
-            continue;
-        }
-        if let Some(changes) = rule.get("changes") {
-            let base = changes["compare_to"]
-                .as_str()
-                .and_then(|base| base.strip_prefix('$'))
-                .unwrap_or_else(|| panic!("`{job}` compares with a commit the run names"));
-            assert!(
-                variables.contains_key(base),
-                "`{job}` compares with {base}, which this run does not set"
-            );
-            let reached = changes["paths"]
-                .as_sequence()
-                .expect("changed paths are a sequence")
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|glob| {
-                    changed
-                        .iter()
-                        .any(|path| gitlab_glob(glob.as_bytes(), path.as_bytes()))
-                });
-            if !reached {
-                continue;
-            }
-        }
-        return rule.get("when").and_then(Value::as_str) != Some("never");
-    }
-    false
+    effective_rule_decision(config, job, variables, Some(changed))
+        .is_some_and(|decision| decision.when.as_deref() != Some("manual"))
 }
 
 #[test]
@@ -166,27 +90,38 @@ fn a_review_runs_safari_exactly_when_it_changes_what_drives_the_browser() {
         ("KITHARA_QUARANTINE_SHA", "head"),
         ("KITHARA_QUARANTINE_BASE_SHA", "base"),
     ]);
-    for driver in [
-        "tests/wasm-runner/src/driver.rs",
-        "tests/wasm-runner/src/page/browser.js",
-        "tests/wasm-runner-fixture/src/lib.rs",
-        "xtask/src/wasm/command.rs",
-        ".cargo/config.toml",
-    ] {
-        assert!(
-            creates(&config, "apple:safari", &quarantine, &[driver]),
-            "a review that changes {driver} runs Safari"
+    let merge_request = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "merge-request"),
+        ("KITHARA_MERGE_REQUEST_BASE_SHA", "base"),
+    ]);
+    for env in [&quarantine, &merge_request] {
+        for driver in [
+            "tests/wasm-runner/src/driver.rs",
+            "tests/wasm-runner/src/page/browser.js",
+            "tests/wasm-runner-fixture/src/lib.rs",
+            "xtask/src/wasm/command.rs",
+            ".cargo/config.toml",
+        ] {
+            assert!(
+                creates(&config, "apple:safari", env, &[driver]),
+                "a review that changes {driver} runs Safari"
+            );
+        }
+        assert_eq!(
+            effective_rule_decision(
+                &config,
+                "apple:safari",
+                env,
+                Some(&["crates/kithara-audio/src/lib.rs"]),
+            ),
+            Some(EffectiveRuleDecision {
+                when: Some("manual".to_owned()),
+                allow_failure: Some(true),
+                interruptible: Some(true),
+            }),
+            "an untouched review keeps Safari visible as an optional manual job"
         );
     }
-    assert!(
-        !creates(
-            &config,
-            "apple:safari",
-            &quarantine,
-            &["crates/kithara-audio/src/lib.rs"]
-        ),
-        "a review that leaves the browser driver alone does not run Safari"
-    );
 }
 
 fn main_merge() -> BTreeMap<&'static str, &'static str> {

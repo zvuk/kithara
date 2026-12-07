@@ -168,10 +168,16 @@ impl DownstreamJobs {
     /// Every job of a stopped run that did not pass: failed, stopped or never
     /// started. A judged lane that failed is among them, since the verdict that
     /// would have weighed it runs again and expects only the lanes named to it.
+    /// Optional unclicked manual offers (`status == "manual"` with
+    /// `allow_failure: true`) stay excluded so cancelled-run retries repeat
+    /// only unpassed required work.
     pub(in crate::ci::bridge) fn unpassed(&self) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for job in &self.0 {
-            if job["status"].as_str() == Some("success") {
+            let status = job["status"].as_str();
+            if status == Some("success")
+                || (status == Some("manual") && job["allow_failure"].as_bool() == Some(true))
+            {
                 continue;
             }
             names.push(
@@ -261,12 +267,14 @@ mod tests {
         let jobs = [
             job("apple:lint", "success", false),
             job("apple:test", "failed", true),
+            job("linux:arch", "manual", true),
+            job("manual-blocking", "manual", false),
             job("linux:lint", "canceled", false),
             job("verdict", "created", false),
         ];
         assert_eq!(
             DownstreamJobs(jobs.to_vec()).unpassed().unwrap(),
-            ["apple:test", "linux:lint", "verdict"]
+            ["apple:test", "linux:lint", "manual-blocking", "verdict"]
         );
     }
 }

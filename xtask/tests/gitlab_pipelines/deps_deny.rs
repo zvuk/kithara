@@ -10,7 +10,7 @@ fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
     let rules = config.definition("deps:advisories")["rules"]
         .as_sequence()
         .expect("advisory scheduling rules are a sequence");
-    assert_eq!(rules.len(), 8);
+    assert_eq!(rules.len(), 9);
     for (rule, owner) in [
         (&rules[0], ".linux-pool"),
         (&rules[1], ".reused-from-draft"),
@@ -32,21 +32,15 @@ fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
         assert!(!rule.contains_key("changes"), "{kind} audits every run");
     }
 
-    let unverified = rules[5].as_mapping().expect("the base guard is a mapping");
-    assert_eq!(
-        unverified.get("if").and_then(Value::as_str),
-        Some("$KITHARA_QUARANTINE_BASE_SHA == null")
-    );
-    assert_eq!(
-        unverified.get("when").and_then(Value::as_str),
-        Some("never")
-    );
-
-    for (rule, kind) in [(&rules[6], "quarantine"), (&rules[7], "branch")] {
+    for (rule, kind, base_var) in [
+        (&rules[5], "merge-request", "KITHARA_MERGE_REQUEST_BASE_SHA"),
+        (&rules[6], "quarantine", "KITHARA_QUARANTINE_BASE_SHA"),
+        (&rules[7], "branch", "KITHARA_QUARANTINE_BASE_SHA"),
+    ] {
         let rule = rule.as_mapping().expect("a review rule is a mapping");
         assert_eq!(
             rule.get("if").and_then(Value::as_str),
-            Some(format!("$KITHARA_PIPELINE_KIND == \"{kind}\"").as_str())
+            Some(format!("$KITHARA_PIPELINE_KIND == \"{kind}\" && ${base_var}").as_str())
         );
         let changes = mapping(
             rule.get("changes")
@@ -55,7 +49,7 @@ fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
         );
         assert_eq!(
             changes.get("compare_to").and_then(Value::as_str),
-            Some("$KITHARA_QUARANTINE_BASE_SHA")
+            Some(format!("${base_var}").as_str())
         );
         let paths = changes
             .get("paths")
@@ -74,6 +68,23 @@ fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
             ])
         );
     }
+
+    let fallback = rules[8]
+        .as_mapping()
+        .expect("the manual fallback is a mapping");
+    assert_eq!(
+        fallback.get("if").and_then(Value::as_str),
+        Some("$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/")
+    );
+    assert_eq!(fallback.get("when").and_then(Value::as_str), Some("manual"));
+    assert_eq!(
+        fallback.get("allow_failure").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        fallback.get("interruptible").and_then(Value::as_bool),
+        Some(true)
+    );
 
     let static_rules = config.definition(".deps-review-job")["rules"]
         .as_sequence()

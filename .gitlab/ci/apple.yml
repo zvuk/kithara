@@ -152,12 +152,18 @@ apple:lint:
 # The oldest toolchain the workspace claims to build on. Portable crates are
 # checked on Linux (`linux-msrv`); Mac checks only the Apple package lane.
 apple:msrv:
-  extends:
-    - .macos-job
-    - .rules-integration
+  extends: .macos-job
   stage: apple
   timeout: 60 minutes
+  interruptible: false
   needs: []
+  rules:
+    - !reference [.repeated-jobs, rules]
+    - !reference [.rules-integration, rules]
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
   script:
     - just ci run apple-msrv
 
@@ -223,19 +229,25 @@ apple:safari:
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_PIPELINE_KIND == "nightly"
       interruptible: false
-    - if: $KITHARA_QUARANTINE_BASE_SHA == null
-      when: never
-    - if: $KITHARA_PIPELINE_KIND == "quarantine"
-      changes: &safari-inputs
-        paths:
+    - if: $KITHARA_PIPELINE_KIND == "merge-request" && $KITHARA_MERGE_REQUEST_BASE_SHA
+      changes:
+        paths: &safari-paths
           - tests/crates/ffi-web-analysis/**/*
           - tests/wasm-runner/**/*
           - tests/wasm-runner-fixture/**/*
           - xtask/src/wasm/**/*
           - .cargo/config.toml
+        compare_to: $KITHARA_MERGE_REQUEST_BASE_SHA
+    - if: $KITHARA_PIPELINE_KIND == "quarantine" && $KITHARA_QUARANTINE_BASE_SHA
+      changes: &safari-inputs
+        paths: *safari-paths
         compare_to: $KITHARA_QUARANTINE_BASE_SHA
-    - if: $KITHARA_PIPELINE_KIND == "branch"
+    - if: $KITHARA_PIPELINE_KIND == "branch" && $KITHARA_QUARANTINE_BASE_SHA
       changes: *safari-inputs
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
   needs: []
   script:
     - just ci run apple-safari
