@@ -332,27 +332,11 @@ fn admit(
         ("candidate", &case.candidate),
     ] {
         let binary = &built[&arm.source];
-        let entry = binary
-            .inventory
-            .as_array()
-            .context("native inventory")?
-            .iter()
-            .find(|e| e["id"].as_str() == Some(&arm.id))
-            .context("declared workload missing from native inventory")?;
-        if entry["status"] == "unavailable" {
+        if !admission::arm_available(&binary.inventory, arm)? {
             return Ok(Verdict::Unavailable);
         }
-        ensure!(
-            entry["precision"].as_str() == Some(&arm.precision),
-            "native inventory precision mismatch"
-        );
         if let Some(sdk) = &arm.sdk {
             sdk.read()?;
-        } else {
-            ensure!(
-                !arm.id.contains("yuby"),
-                "available Yuby requires SDK identity"
-            );
         }
         let truth = arm.truth.artifact.read()?;
         let capture = directory.join(format!("{name}.pcm"));
@@ -385,7 +369,7 @@ fn admit(
     Ok(Verdict::Control)
 }
 
-fn guards(case: &Case, declaration: &Declaration) -> Result<Verdict> {
+pub(super) fn guards(case: &Case, declaration: &Declaration) -> Result<Verdict> {
     let mut kinds = vec![
         "first_ready",
         "held_input",
@@ -520,25 +504,59 @@ fn invoke(
     let output = log.attempt(&mut observer, true)?;
     fs::write(directory.join("stdout.txt"), &output.stdout)?;
     fs::write(directory.join("stderr.txt"), &output.stderr)?;
-    let stderr = std::str::from_utf8(&output.stderr)?;
-    let metrics: Vec<_> = stderr
-        .lines()
-        .filter_map(|l| l.strip_prefix("KITHARA_NATIVE_TIMING "))
-        .collect();
     evidence::write_json(
         &directory.join("attempt.json"),
         &json!({"started_unix_ms":started,"finished_unix_ms":evidence::unix_ms()?,"monotonic_elapsed_seconds":clock.elapsed().as_secs_f64(),"exit_code":output.status.code(),"exit_status":output.status.to_string(),"stdout_sha256":sha256(&output.stdout),"stderr_sha256":sha256(&output.stderr),"executable_sha256":binary.identity.executable_sha256}),
     )?;
-    if !output.status.success()
+    read_invocation(
+        directory,
+        arm,
+        case,
+        capture.is_some(),
+        &binary.identity.executable_sha256,
+    )
+}
+
+pub(super) fn read_invocation(
+    directory: &Path,
+    arm: &Arm,
+    case: &Case,
+    capture: bool,
+    digest: &str,
+) -> Result<Option<(Record, Value)>> {
+    let stdout = fs::read(directory.join("stdout.txt"))?;
+    let stderr_bytes = fs::read(directory.join("stderr.txt"))?;
+    let meta: Value = serde_json::from_slice(&fs::read(directory.join("attempt.json"))?)?;
+    ensure!(
+        meta["stdout_sha256"] == sha256(&stdout)
+            && meta["stderr_sha256"] == sha256(&stderr_bytes)
+            && meta["executable_sha256"] == digest,
+        "native invocation digest/identity mismatch"
+    );
+    let start: Value = serde_json::from_slice(&fs::read(directory.join("attempt-start.json"))?)?;
+    ensure!(
+        start["id"] == arm.id
+            && start["input_sha256"] == case.input.sha256
+            && start["executable_sha256"] == digest
+            && start["capture"] == capture
+            && start["started_unix_ms"] == meta["started_unix_ms"],
+        "native invocation start identity mismatch"
+    );
+    let stderr = std::str::from_utf8(&stderr_bytes)?;
+    let metrics: Vec<_> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("KITHARA_NATIVE_TIMING "))
+        .collect();
+    if meta["exit_code"] != 0
         || metrics.len() != 1
         || stderr.contains("KITHARA_NATIVE_OBSERVATION_INCOMPLETE")
     {
         return Ok(None);
     }
-    let record: Record = serde_json::from_slice(&output.stdout)?;
+    let record: Record = serde_json::from_slice(&stdout)?;
     record.validate(case, &arm.id, &arm.precision)?;
     ensure!(
-        record.capture == capture.is_some() && (capture.is_some() || record.pcm_sha256.is_none()),
+        record.capture == capture && (capture || record.pcm_sha256.is_none()),
         "timed native work must not capture/hash PCM"
     );
     let process: Value = serde_json::from_str(metrics[0])?;

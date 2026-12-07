@@ -46,6 +46,18 @@ enum BenchCommand {
     Ci(Request),
     /// Run the frozen paired System/candidate allocator qualification.
     Qualify,
+    /// Seal a native run and its declared evidence without running decoders.
+    NativeSeal {
+        directory: std::path::PathBuf,
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
+    /// Verify a sealed native run and reproduce its unrounded verdict offline.
+    NativeReport {
+        directory: std::path::PathBuf,
+        #[arg(long)]
+        receipt_sha256: String,
+    },
     /// Start the existing Linux or Mac CI benchmark job.
     Dispatch(dispatch::DispatchArgs),
 }
@@ -429,6 +441,11 @@ pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
         }
         BenchCommand::Dispatch(args) => return dispatch::run(args, ctx),
         BenchCommand::Qualify => return qualification::run(ctx),
+        BenchCommand::NativeSeal { directory, output } => return native::seal(directory, output),
+        BenchCommand::NativeReport {
+            directory,
+            receipt_sha256,
+        } => return native::report(directory, receipt_sha256),
         BenchCommand::Build(request) => (request, false),
         BenchCommand::Run(request) => (request, true),
         BenchCommand::Ci(request) => (
