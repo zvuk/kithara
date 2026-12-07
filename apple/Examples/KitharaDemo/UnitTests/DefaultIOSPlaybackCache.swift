@@ -85,6 +85,23 @@ extension IntegrationRegressionsIOS {
         )
     }
 
+    @Test("Cache scans ignore temporary files and entries removed after listing")
+    func committedCacheScanToleratesRenamedEntries() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let committed = root.appendingPathComponent("track.mp3")
+        let temporary = root.appendingPathComponent("track.mp3.tmp")
+        let vanished = root.appendingPathComponent("removed.mp3")
+        try Data([1]).write(to: temporary)
+        try Data([2]).write(to: vanished)
+        let entries = [temporary, vanished, committed]
+        try FileManager.default.moveItem(at: temporary, to: committed)
+        try FileManager.default.removeItem(at: vanished)
+        let files = try defaultCommittedCacheFiles(in: entries, excluding: [])
+        #expect(files == [committed])
+    }
+
     private func defaultPlayWithDefaultCache(
         fixtureURL: URL,
         expectedSize: Int,
@@ -104,34 +121,39 @@ extension IntegrationRegressionsIOS {
             player.currentTime > 0.1
         }
         try await defaultWaitForCacheFact("the exact-size MP3 to commit into the default cache") {
-            try defaultCommittedCacheFiles(under: cacheURL, excluding: baselinePaths)
+            try defaultCommittedCacheFiles(in: defaultCacheEntries(under: cacheURL), excluding: baselinePaths)
                 .contains { file in
                     try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == expectedSize
                 }
         }
-        return try defaultCommittedCacheFiles(under: cacheURL, excluding: baselinePaths)
+        return try defaultCommittedCacheFiles(in: defaultCacheEntries(under: cacheURL), excluding: baselinePaths)
     }
 
     private func defaultCommittedCacheFiles(
-        under root: URL,
+        in entries: [URL],
         excluding baselinePaths: Set<String>
     ) throws -> [URL] {
         var committed: [URL] = []
-        for file in try defaultCacheEntries(under: root) {
+        for file in entries {
             let path = file.standardizedFileURL.path
-            guard !baselinePaths.contains(path), !file.pathComponents.contains("_index") else {
-                continue
-            }
-            let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
             guard
-                values.isRegularFile == true,
-                let size = values.fileSize,
-                size > 0,
+                !baselinePaths.contains(path),
+                !file.pathComponents.contains("_index"),
                 !file.lastPathComponent.hasSuffix(".tmp")
             else {
                 continue
             }
-            committed.append(file)
+            do {
+                let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard values.isRegularFile == true, let size = values.fileSize, size > 0 else {
+                    continue
+                }
+                committed.append(file)
+            } catch CocoaError.fileReadNoSuchFile {
+                continue
+            } catch CocoaError.fileNoSuchFile {
+                continue
+            }
         }
         return committed
     }

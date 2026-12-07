@@ -49,11 +49,11 @@ extension IntegrationRegressionsIOS {
 }
 
 @MainActor
-func contractFact(_ predicate: () -> Bool) async -> Bool {
+func contractFact(_ predicate: () async throws -> Bool) async rethrows -> Bool {
     let deadline = ContinuousClock.now.advanced(by: .seconds(20))
     while ContinuousClock.now < deadline {
-        if predicate() { return true }
+        if try await predicate() { return true }
         try? await Task.sleep(for: .milliseconds(20))
     }
-    return predicate()
+    return try await predicate()
 }
