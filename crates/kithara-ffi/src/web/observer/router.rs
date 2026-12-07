@@ -127,9 +127,12 @@ impl Routes {
             return;
         };
         let members: HashSet<_> = queue.tracks().into_iter().map(|track| track.id).collect();
-        let (prime, answers) = self.items.lock().complete(seq, &members);
+        let (prime, removed, answers) = self.items.lock().complete(seq, &members);
         for item in prime {
             item.restart_bridge();
+        }
+        for item in removed {
+            item.cancel_load_waiters();
         }
         for sender in answers {
             if sender.send(()).is_err() {
@@ -152,9 +155,12 @@ impl Routes {
             return;
         };
         let members: HashSet<_> = queue.tracks().into_iter().map(|track| track.id).collect();
-        let prime = self.items.lock().reconcile(&members);
+        let (prime, removed) = self.items.lock().reconcile(&members);
         for item in prime {
             item.restart_bridge();
+        }
+        for item in removed {
+            item.cancel_load_waiters();
         }
     }
 

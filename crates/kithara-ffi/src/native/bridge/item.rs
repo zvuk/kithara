@@ -6,12 +6,14 @@ use kithara::{
         sync::{Arc, Mutex},
     },
 };
-use kithara_audio::AudioEvent;
+use kithara_audio::{AudioEvent, DecoderEvent};
+use kithara_hls::{DrmEvent, HlsEvent};
 
 use super::pump::spawn_event_pump;
 use crate::{
+    consts,
     core::event_set::ItemBusEvent,
-    item::{ItemView, deliver_item_event, settle_failed},
+    item::{ItemView, deliver_event, settle_failed, settle_metadata},
     observer::ItemObserver,
     types::{FfiError, FfiItemEvent, FfiVariant},
 };
@@ -35,9 +37,6 @@ impl ItemTracker {
     /// Bit shift width for extracting the high 32 bits of a u64.
     const U64_HIGH_SHIFT: u32 = 32;
 
-    /// Threshold for suppressing redundant duration/buffered updates (seconds).
-    const UPDATE_THRESHOLD: f64 = 0.01;
-
     pub(crate) fn new(observer: Arc<dyn ItemObserver>, state: Arc<Mutex<ItemView>>) -> Self {
         Self {
             duration_seconds: None,
@@ -50,14 +49,36 @@ impl ItemTracker {
     /// Same contract as `AudioPlayerItem::deliver`: state settles before
     /// observers see the event.
     fn deliver(&self, event: FfiItemEvent) {
-        deliver_item_event(&self.state, self.observer.as_ref(), event);
+        deliver_event(&self.state, self.observer.as_ref(), event);
     }
 
     fn dispatch(&mut self, event: &ItemBusEvent) {
+        if let ItemBusEvent::Hls(HlsEvent::PlaylistsLoaded {
+            duration,
+            has_protected_content,
+        }) = event
+        {
+            let duration_seconds = duration.map(|d| d.as_secs_f64());
+            settle_metadata(
+                self.state.lock(),
+                self.observer.as_ref(),
+                duration_seconds,
+                *has_protected_content,
+            );
+            if let Some(seconds) = duration_seconds {
+                self.duration_seconds = Some(seconds);
+            }
+            return;
+        }
+
+        if matches!(event, ItemBusEvent::Drm(DrmEvent::KeyAcquired { .. })) {
+            self.state.lock().mark_protected_content();
+        }
+
         if let Some(duration) = Self::duration_from_event(event)
-            && self
-                .duration_seconds
-                .is_none_or(|current| (current - duration).abs() > Self::UPDATE_THRESHOLD)
+            && self.duration_seconds.is_none_or(|current| {
+                (current - duration).abs() > consts::DURATION_UPDATE_THRESHOLD
+            })
         {
             self.duration_seconds = Some(duration);
             self.deliver(FfiItemEvent::DurationChanged { seconds: duration });
@@ -166,6 +187,10 @@ impl ItemTracker {
                 total_ms: Some(total_ms),
                 ..
             }) => Some(Self::u64_to_f64(*total_ms)? / Self::MS_PER_SECOND),
+            ItemBusEvent::Decoder(DecoderEvent::DecoderChanged {
+                duration: Some(duration),
+                ..
+            }) => Some(duration.as_secs_f64()),
             _ => None,
         }
     }
@@ -209,9 +234,12 @@ mod tests {
         platform::{
             CancelToken,
             sync::{Arc, Mutex},
+            time::Duration,
         },
     };
+    use kithara_audio::{DecoderBackend, DecoderChangeCause, DecoderEvent};
     use kithara_file::{FileError, FileEvent};
+    use kithara_hls::{DrmEvent, HlsEvent, KeySource};
 
     use super::{ItemEventBridge, ItemTracker};
     use crate::{
@@ -596,5 +624,113 @@ mod tests {
         log.wait_for_release();
         assert!(log.take_events().is_empty());
         drop(bridge);
+    }
+
+    struct CaptureLoadCallback {
+        result: Mutex<Option<crate::types::FfiItemLoadResult>>,
+    }
+
+    impl CaptureLoadCallback {
+        fn new() -> Self {
+            Self {
+                result: Mutex::new(None),
+            }
+        }
+
+        fn take(&self) -> Option<crate::types::FfiItemLoadResult> {
+            self.result.lock().take()
+        }
+    }
+
+    impl crate::observer::ItemLoadCallback for CaptureLoadCallback {
+        fn on_complete(&self, result: crate::types::FfiItemLoadResult) {
+            *self.result.lock() = Some(result);
+        }
+    }
+
+    #[kithara::test]
+    fn playlists_loaded_settles_duration_protected_content_and_wakes_waiters() {
+        let observer_impl = Arc::new(CollectingItemObserver::default());
+        let observer: Arc<dyn ItemObserver> = observer_impl.clone();
+        let state = item_state();
+        let waiter = Arc::new(CaptureLoadCallback::new());
+        state
+            .lock()
+            .push_waiter(Arc::clone(&waiter) as Arc<dyn crate::observer::ItemLoadCallback>);
+
+        ItemTracker::new(Arc::clone(&observer), Arc::clone(&state)).dispatch(&ItemBusEvent::Hls(
+            HlsEvent::PlaylistsLoaded {
+                duration: Some(Duration::from_secs(90)),
+                has_protected_content: true,
+            },
+        ));
+
+        assert_eq!(state.lock().duration(), Some(90.0));
+        assert!(matches!(
+            observer_impl.take_events().as_slice(),
+            [FfiItemEvent::DurationChanged { seconds }] if (*seconds - 90.0).abs() < f64::EPSILON
+        ));
+        let result = waiter.take().expect("PlaylistsLoaded wakes load() waiters");
+        assert!(result.is_playable);
+        assert!(result.has_protected_content);
+    }
+
+    #[kithara::test]
+    fn decoder_changed_updates_duration_and_wakes_waiters() {
+        let observer_impl = Arc::new(CollectingItemObserver::default());
+        let observer: Arc<dyn ItemObserver> = observer_impl.clone();
+        let state = item_state();
+        let waiter = Arc::new(CaptureLoadCallback::new());
+        state
+            .lock()
+            .push_waiter(Arc::clone(&waiter) as Arc<dyn crate::observer::ItemLoadCallback>);
+
+        ItemTracker::new(Arc::clone(&observer), Arc::clone(&state)).dispatch(
+            &ItemBusEvent::Decoder(DecoderEvent::DecoderChanged {
+                backend: DecoderBackend::Symphonia,
+                codec: None,
+                container: None,
+                sample_rate: 44_100,
+                channels: 2,
+                bit_depth: None,
+                bitrate: None,
+                cause: DecoderChangeCause::Initial,
+                variant: None,
+                base_offset: 0,
+                duration: Some(Duration::from_secs(12)),
+                gapless: None,
+            }),
+        );
+
+        assert_eq!(state.lock().duration(), Some(12.0));
+        assert!(
+            observer_impl
+                .take_events()
+                .iter()
+                .any(|e| matches!(e, FfiItemEvent::DurationChanged { seconds } if (*seconds - 12.0).abs() < f64::EPSILON))
+        );
+        let result = waiter
+            .take()
+            .expect("DecoderChanged with duration wakes load() waiters");
+        assert!(result.is_playable);
+    }
+
+    #[kithara::test]
+    fn drm_key_acquired_marks_protected_content() {
+        let observer_impl = Arc::new(CollectingItemObserver::default());
+        let observer: Arc<dyn ItemObserver> = observer_impl.clone();
+        let state = item_state();
+
+        ItemTracker::new(Arc::clone(&observer), Arc::clone(&state)).dispatch(&ItemBusEvent::Drm(
+            DrmEvent::KeyAcquired {
+                key_host: Some("keys.example.com".to_owned()),
+                source: KeySource::Network,
+                bytes: 16,
+                latency_ms: Some(4),
+            },
+        ));
+
+        let result = state.lock().load_result();
+        assert!(result.has_protected_content);
     }
 }

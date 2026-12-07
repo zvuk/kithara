@@ -750,6 +750,11 @@ public protocol AudioPlayerProtocol: AnyObject, Sendable {
     func items()  -> [AudioPlayerItem]
 
     /**
+     * Resolve item metadata using this player's resource configuration.
+     */
+    func loadItem(item: AudioPlayerItem, callback: ItemLoadCallback)
+
+    /**
      * Opens a reader of this player's output peaks after its volume and mute.
      *
      * # Errors
@@ -1294,6 +1299,18 @@ open func items() -> [AudioPlayerItem]  {
             self.uniffiCloneHandle(),$0
     )
 })
+}
+
+    /**
+     * Resolve item metadata using this player's resource configuration.
+     */
+open func loadItem(item: AudioPlayerItem, callback: ItemLoadCallback)  {try! rustCall() {
+    uniffi_kithara_ffi_fn_method_audioplayer_load_item(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAudioPlayerItem_lower(item),
+        FfiConverterTypeItemLoadCallback_lower(callback),$0
+    )
+}
 }
 
     /**
@@ -1846,16 +1863,8 @@ public protocol AudioPlayerItemProtocol: AnyObject, Sendable {
     func isPlayable(progress: Double, ranges: [FfiTimeRange])  -> Bool
 
     /**
-     * Resolve `callback` with the item's current load status. If the
-     * item has not yet been inserted into a queue (or has been
-     * removed), the callback fires with
-     * `FfiItemLoadResult { has_protected_content: false, is_playable: false }`.
-     *
-     * `load` does not trigger an additional fetch — `AudioPlayer::insert`
-     * already kicks off background loading. This method is the FFI
-     * answer to the iOS protocol's `func load() -> Observable<…>`:
-     * it surfaces the cached state once the metadata layer has caught
-     * up.
+     * Resolve `callback` with the item's load readiness, loading metadata on
+     * demand when the item has not yet been inserted into a player queue.
      */
     func load(callback: ItemLoadCallback)
 
@@ -2043,16 +2052,8 @@ open func isPlayable(progress: Double, ranges: [FfiTimeRange]) -> Bool  {
 }
 
     /**
-     * Resolve `callback` with the item's current load status. If the
-     * item has not yet been inserted into a queue (or has been
-     * removed), the callback fires with
-     * `FfiItemLoadResult { has_protected_content: false, is_playable: false }`.
-     *
-     * `load` does not trigger an additional fetch — `AudioPlayer::insert`
-     * already kicks off background loading. This method is the FFI
-     * answer to the iOS protocol's `func load() -> Observable<…>`:
-     * it surfaces the cached state once the metadata layer has caught
-     * up.
+     * Resolve `callback` with the item's load readiness, loading metadata on
+     * demand when the item has not yet been inserted into a player queue.
      */
 open func load(callback: ItemLoadCallback)  {try! rustCall() {
     uniffi_kithara_ffi_fn_method_audioplayeritem_load(
@@ -10475,7 +10476,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_is_playable() != 38758) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_load() != 14409) {
+    if (uniffi_kithara_ffi_checksum_method_audioplayeritem_load() != 34769) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayeritem_preferred_peak_bitrate() != 21837) {
@@ -10590,6 +10591,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_items() != 23485) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_kithara_ffi_checksum_method_audioplayer_load_item() != 50171) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_kithara_ffi_checksum_method_audioplayer_open_output_meter() != 4798) {

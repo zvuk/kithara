@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use kithara_events::Event;
+use kithara_platform::time::Duration;
 
 /// Errors specific to the HLS stream layer (non-network, non-downloader).
 #[derive(Debug, Clone, derive_more::Display, PartialEq, Eq)]
@@ -26,6 +27,11 @@ pub enum HlsFailure {
 /// subscribe to `DownloaderEvent` on the same bus scope.
 #[derive(Clone, Debug, Event)]
 pub enum HlsEvent {
+    /// Master and variant media playlists finished loading and parsing.
+    PlaylistsLoaded {
+        duration: Option<Duration>,
+        has_protected_content: bool,
+    },
     /// Reader entered a new segment (or first segment after open / seek).
     SegmentReadStart {
         variant: usize,

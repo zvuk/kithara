@@ -18,6 +18,6 @@ pub use prepare::{ResourcePrep, ResourcePrepPatch};
 pub(crate) use reader::LaneGeometry;
 #[cfg(feature = "mock")]
 pub(crate) use reader::mock as source_mock;
-pub use reader::{OpenedTrack, Resource, ResourceLoad};
+pub use reader::{OpenedTrack, Resource, ResourceLoad, ResourceMetadata};
 pub use resampler::PlaybackResamplerBackend;
 pub use source::{ResourceSrc, SourceType};

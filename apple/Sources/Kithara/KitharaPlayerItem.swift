@@ -283,9 +283,12 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
 
     // MARK: - Load / playability
 
-    /// Resolve a ``ItemLoadResult`` describing the item's current load
-    /// status. The result reflects cached state — `KitharaPlayer.insert`
-    /// already kicks off background loading.
+    /// Resolve an ``ItemLoadResult`` describing the item's readiness and
+    /// DRM status once metadata or queue playback readiness settles.
+    ///
+    /// When the item is already actively loading in a ``KitharaPlayer`` queue,
+    /// this awaits queue readiness; otherwise it probes source metadata on
+    /// demand using the item's own configuration.
     public func load() async -> ItemLoadResult {
         await withCheckedContinuation { continuation in
             let bridge = ItemLoadCallbackBridge { result in
@@ -443,7 +446,7 @@ private final class ItemObserverBridge: KitharaFFI.ItemObserver, @unchecked Send
 
 // MARK: - ItemLoadCallback bridge
 
-private final class ItemLoadCallbackBridge: KitharaFFI.ItemLoadCallback, @unchecked Sendable {
+final class ItemLoadCallbackBridge: KitharaFFI.ItemLoadCallback, @unchecked Sendable {
     private let handler: (ItemLoadResult) -> Void
 
     init(handler: @escaping (ItemLoadResult) -> Void) {

@@ -9,9 +9,11 @@ use kithara_config::ConfigOwner;
 use kithara_download::Peer;
 use kithara_events::{DeferredBus, EventBus};
 use kithara_platform::{
-    CancelScope, CancelToken, sync::Arc, tokio::sync::mpsc, traits::FromWithParams,
+    CancelScope, CancelToken, sync::Arc, time::Duration, tokio::sync::mpsc, traits::FromWithParams,
 };
-use kithara_stream::{ActivityWriter, PlayheadState, PlayheadWrite, SourceError, StreamType};
+use kithara_stream::{
+    Activity, ActivityWriter, PlayheadState, PlayheadWrite, SourceError, StreamType,
+};
 
 use super::{
     coord::{HlsCoord, HlsCoordEnv},
@@ -32,6 +34,114 @@ use crate::{
 
 /// Marker type for HLS streaming.
 pub struct Hls<S>(PhantomData<fn() -> S>);
+
+/// Playlist-level metadata resolved without downloading keys or segments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HlsMetadata {
+    pub duration: Option<Duration>,
+    pub has_protected_content: bool,
+}
+
+impl<S> Hls<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    /// Fetch and parse the master and variant playlists to resolve duration
+    /// and encryption status without prefetching keys or media segments.
+    ///
+    /// # Errors
+    /// Returns a source error when playlist loading or parsing fails.
+    pub async fn probe_metadata(config: HlsConfig<S>) -> Result<HlsMetadata, SourceError> {
+        let stream_scope = CancelScope::new(config.cancel.clone());
+        let cancel = stream_scope.token();
+        let activity_writer = ActivityWriter::new();
+        let result = kithara_platform::tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(SourceError::Cancelled),
+            res = async {
+                let peer = register_stream_peer(&config, activity_writer.reader(), &cancel)?;
+                let (master, media_playlists, _) =
+                    load_playlists(&peer.stream_peer, &peer.bus, &config).await?;
+                let playlist_state =
+                    PlaylistState::build(&master.variants[..], &media_playlists[..]);
+                let metadata = HlsMetadata {
+                    duration: playlist_state.track_duration(),
+                    has_protected_content: has_protected_content(&media_playlists),
+                };
+                peer.bus.publish(HlsEvent::PlaylistsLoaded {
+                    duration: metadata.duration,
+                    has_protected_content: metadata.has_protected_content,
+                });
+                Ok(metadata)
+            } => res,
+        };
+        stream_scope.cancel();
+        result
+    }
+}
+
+fn has_protected_content(media_playlists: &[MediaPlaylist]) -> bool {
+    media_playlists.iter().any(|playlist| {
+        playlist
+            .init_segment
+            .as_ref()
+            .is_some_and(|init| init.key.is_some())
+            || playlist
+                .segments
+                .iter()
+                .any(|segment| segment.key.is_some())
+    })
+}
+
+struct RegisteredPeer<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    bus: EventBus,
+    hls_peer: Arc<HlsPeer<S>>,
+    source: AssetSource,
+    stream_peer: StreamPeer<S>,
+}
+
+fn register_stream_peer<S>(
+    config: &HlsConfig<S>,
+    activity: Activity,
+    cancel: &CancelToken,
+) -> Result<RegisteredPeer<S>, SourceError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let bus = config
+        .bus
+        .clone()
+        .unwrap_or_else(|| EventBus::new(config.event_channel_capacity));
+    let source = AssetSource::Remote {
+        url: config.url.clone(),
+        discriminator: config.discriminator.clone(),
+    };
+    let scope = config
+        .store
+        .scope::<Hls<S>>(&source)
+        .map_err(crate::HlsError::from)?;
+    let hls_peer = Arc::new(HlsPeer::new(
+        activity,
+        config.initial_abr_mode,
+        cancel.clone(),
+    ));
+    let stream_peer = StreamPeer::register(
+        &config.downloader,
+        Arc::clone(&hls_peer) as Arc<dyn Peer>,
+        bus.clone(),
+        scope,
+    );
+    Ok(RegisteredPeer {
+        bus,
+        hls_peer,
+        source,
+        stream_peer,
+    })
+}
 
 fn effective_look_ahead_segments<S>(config: &HlsConfig<S>) -> Option<usize>
 where
@@ -62,38 +172,15 @@ where
     async fn create(mut config: Self::Config) -> Result<Self::Source, SourceError> {
         let stream_scope = CancelScope::new(config.cancel.clone());
         let cancel = stream_scope.token();
-
-        let bus = config
-            .bus
-            .clone()
-            .unwrap_or_else(|| EventBus::new(config.event_channel_capacity));
-
-        let downloader = config.downloader.clone();
-
-        let (evict_tx, evict_rx) = mpsc::unbounded_channel::<ResourceKey>();
-
-        let store = config.store.clone();
-        let source = AssetSource::Remote {
-            url: config.url.clone(),
-            discriminator: config.discriminator.clone(),
-        };
-        let scope = store
-            .scope::<Self>(&source)
-            .map_err(crate::HlsError::from)?;
-
         let playhead = Arc::new(PlayheadState::new());
         let activity_writer = ActivityWriter::new();
-        let hls_peer = Arc::new(HlsPeer::new(
-            activity_writer.reader(),
-            config.initial_abr_mode,
-            cancel.clone(),
-        ));
-        let stream_peer = StreamPeer::register(
-            &downloader,
-            Arc::clone(&hls_peer) as Arc<dyn Peer>,
-            bus.clone(),
-            scope,
-        );
+        let RegisteredPeer {
+            bus,
+            hls_peer,
+            source,
+            stream_peer,
+        } = register_stream_peer(&config, activity_writer.reader(), &cancel)?;
+        let (evict_tx, evict_rx) = mpsc::unbounded_channel::<ResourceKey>();
 
         let (master, media_playlists, loaders) =
             load_playlists(&stream_peer, &bus, &config).await?;
@@ -126,6 +213,13 @@ where
             &master.variants[..],
             &media_playlists[..],
         ));
+        let duration = playlist_state.track_duration();
+        let protected = has_protected_content(&media_playlists);
+        playhead.set_duration(duration);
+        bus.publish(HlsEvent::PlaylistsLoaded {
+            duration,
+            has_protected_content: protected,
+        });
 
         let abr_variants: Vec<VariantInfo> = FromWithParams::build(&master, &media_playlists[..]);
         hls_peer.set_abr_variants(abr_variants);
@@ -135,8 +229,6 @@ where
             .await
             .map_err(SourceError::from)?;
         let look_ahead_segments = effective_look_ahead_segments(&config);
-
-        playhead.set_duration(playlist_state.track_duration());
 
         let signal = SizeSignal::new(
             Arc::new(kithara_platform::sync::CondvarGate::default()),

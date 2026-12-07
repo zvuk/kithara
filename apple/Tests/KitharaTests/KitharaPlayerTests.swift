@@ -389,4 +389,101 @@ struct KitharaPlayerTests {
         #expect(reason == "cache rejected")
         #expect(itemId == item.audioId)
     }
+
+    @Test("item.load() resolves local WAV metadata before queue insertion")
+    func itemLoadResolvesMetadataBeforeInsert() async throws {
+        let wavURL = try Self.makeTemporaryWavFile(durationSeconds: 1.0)
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        let item = KitharaPlayerItem(url: wavURL.path)
+        let result = await item.load()
+
+        #expect(result.isPlayable)
+        #expect(!result.hasProtectedContent)
+        #expect(item.durationSec > 0.5)
+    }
+
+    @Test("player.load(_:) populates duration and playability before insert")
+    func playerLoadPopulatesDurationAndPlayabilityBeforeInsert() async throws {
+        let wavURL = try Self.makeTemporaryWavFile(durationSeconds: 1.0)
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let item = KitharaPlayerItem(url: wavURL.path)
+        let result = await player.load(item)
+
+        #expect(result.isPlayable)
+        #expect(!result.hasProtectedContent)
+        #expect(item.durationSec > 0.5)
+
+        try player.insert(item)
+        #expect(player.currentAudioItem?.id == item.id)
+    }
+
+    @Test("early seek during insert preserves target position")
+    func earlySeekDuringLoadPreservesTargetPosition() async throws {
+        let wavURL = try Self.makeTemporaryWavFile(durationSeconds: 1.0)
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let item = KitharaPlayerItem(url: wavURL.path)
+        try player.insert(item)
+
+        var immediateTime = 0.0
+        let seekSettled: Bool = await withCheckedContinuation { continuation in
+            player.seek(to: 0.4, tolerance: nil) { finished in
+                continuation.resume(returning: finished)
+            }
+            immediateTime = player.currentTime
+        }
+
+        _ = await item.load()
+        #expect(abs(immediateTime - 0.4) < 0.1)
+        #expect(seekSettled)
+        #expect(abs(player.currentTime - 0.4) < 0.1)
+    }
+
+    private static func makeTemporaryWavFile(durationSeconds: Double) throws -> URL {
+        let sampleRate: UInt32 = 44_100
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let frameCount = UInt32(Double(sampleRate) * durationSeconds)
+        let dataByteCount = frameCount * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let riffChunkSize = UInt32(36) + dataByteCount
+        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign = channels * (bitsPerSample / 8)
+
+        var data = Data(capacity: Int(44 + dataByteCount))
+        data.append(contentsOf: "RIFF".utf8)
+        data.appendLittleEndian(riffChunkSize)
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8)
+        data.appendLittleEndian(UInt32(16))
+        data.appendLittleEndian(UInt16(1))
+        data.appendLittleEndian(channels)
+        data.appendLittleEndian(sampleRate)
+        data.appendLittleEndian(byteRate)
+        data.appendLittleEndian(blockAlign)
+        data.appendLittleEndian(bitsPerSample)
+        data.append(contentsOf: "data".utf8)
+        data.appendLittleEndian(dataByteCount)
+        data.append(Data(count: Int(dataByteCount)))
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kithara-test-\(UUID().uuidString)")
+            .appendingPathExtension("wav")
+        try data.write(to: url)
+        return url
+    }
+}
+
+private extension Data {
+    mutating func appendLittleEndian<T: FixedWidthInteger>(_ value: T) {
+        var little = value.littleEndian
+        Swift.withUnsafeBytes(of: &little) { bytes in
+            append(contentsOf: bytes)
+        }
+    }
 }

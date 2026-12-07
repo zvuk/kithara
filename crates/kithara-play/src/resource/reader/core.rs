@@ -26,6 +26,22 @@ use tracing::warn;
 use super::super::{ResourceConfig, ResourceLane, SourceType};
 use crate::{PlayError, PlayWorker};
 
+/// Playlist or container metadata resolved before playback starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResourceMetadata {
+    pub duration: Option<Duration>,
+    pub has_protected_content: bool,
+}
+
+struct ProbeWake;
+
+impl kithara_stream::WorkerWake for ProbeWake {
+    fn defer(&self) {}
+
+    fn wake(&self) {}
+}
+
 /// A directly owned decoded reader used outside the deck's packet-ring path.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -65,6 +81,45 @@ impl Resource {
                 Some(src),
             ),
         })
+    }
+
+    /// Resolves duration and encryption metadata without attaching a lane or
+    /// starting playback.
+    ///
+    /// # Errors
+    /// Returns source detection, configuration, playlist, or decoder setup failures.
+    pub async fn probe_metadata<S, B>(
+        config: ResourceConfig<S, B>,
+        pools: PoolRegion<S>,
+    ) -> Result<ResourceMetadata, DecodeError>
+    where
+        B: Default + ResamplerBackend,
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    {
+        match SourceType::detect(&config.src)? {
+            SourceType::HlsStream(_) => {
+                let hls_config = config.build_hls_stream_config(pools)?;
+                let metadata =
+                    kithara_hls::Hls::probe_metadata(hls_config)
+                        .await
+                        .map_err(|error| DecodeError::Io {
+                            source: std::io::Error::other(error),
+                        })?;
+                Ok(ResourceMetadata {
+                    duration: metadata.duration,
+                    has_protected_content: metadata.has_protected_content,
+                })
+            }
+            SourceType::RemoteFile(_) | SourceType::LocalFile(_) => {
+                let audio =
+                    Audio::prepare(config.build_file_config(None), Arc::new(ProbeWake), pools)
+                        .await?;
+                Ok(ResourceMetadata {
+                    duration: audio.duration(),
+                    has_protected_content: false,
+                })
+            }
+        }
     }
 
     /// Wraps a directly owned reader and prepares its first input off-RT.

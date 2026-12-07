@@ -1,3 +1,7 @@
+use std::fmt;
+
+#[cfg(not(target_arch = "wasm32"))]
+use kithara::platform::sync::MutexGuard;
 use kithara::{
     events::TrackId,
     platform::sync::{Arc, Mutex},
@@ -6,6 +10,8 @@ use uuid::Uuid;
 
 #[cfg(not(target_arch = "wasm32"))]
 use self::native::{CancelToken, EventBus, ItemEventBridge, ItemTracker};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::consts;
 use crate::{
     core::observer_set::ObserverSet,
     observer::{ItemLoadCallback, ItemObserver},
@@ -19,10 +25,14 @@ use crate::{
 mod native {
     use std::collections::HashMap;
 
-    pub(super) use kithara::{events::EventBus, platform::CancelToken};
+    pub(super) use kithara::{
+        events::EventBus,
+        platform::{CancelScope, CancelToken},
+        play::ResourceMetadata,
+    };
 
     use super::AudioPlayerItem;
-    pub(super) use crate::native::{ItemEventBridge, ItemTracker};
+    pub(super) use crate::native::{ItemEventBridge, ItemTracker, probe_detached_item};
     use crate::types::FfiAbrMode;
 
     impl AudioPlayerItem {
@@ -36,32 +46,66 @@ mod native {
     }
 }
 
-/// Loading lifecycle of an item. A sum type so the contradictory
-/// boolean combinations the old packed struct allowed
-/// (`ready && failed`, `failed && duration`) are unrepresentable: a
-/// duration only exists inside `Ready`, and `Ready` / `Failed` are
-/// mutually exclusive.
+/// Loading lifecycle of an item. A sum type so contradictory boolean
+/// combinations are unrepresentable: `MetadataReady` carries resolved metadata
+/// before the queue enters `ReadyToPlay`, and `Ready` / `Failed` are mutually
+/// exclusive.
 #[derive(Debug, Clone, Copy)]
 enum LoadingState {
-    /// Inserted but not playable yet (and not failed).
+    /// Not playable yet and not failed.
     Pending,
-    /// Playable; `duration_sec` is known once the metadata layer answers.
+    /// Metadata resolved (via `load()` or early stream open); awaiting queue `Loaded`.
+    MetadataReady { duration_sec: Option<f64> },
+    /// Playable in queue; `duration_sec` is known once metadata answers.
     Ready { duration_sec: Option<f64> },
     /// Terminal failure — sticky, carries no duration.
     Failed,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveProbe {
+    pub(crate) id: u64,
+    pub(crate) cancel: CancelToken,
+    pub(crate) detached: bool,
+}
+
 /// Cached subset of item state surfaced through synchronous getters
 /// (`duration_sec`, `is_live_stream`, …) and the `load()` resolver.
-/// Updated by [`ItemEventBridge`] through the typed transition methods
-/// as the underlying resource emits metadata events.
-#[derive(Debug)]
+/// Updated by [`ItemEventBridge`] and metadata probes through the typed
+/// transition methods.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct ItemView {
     loading: LoadingState,
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        field(get(name = is_queue_loading, copy, vis = "pub(crate)"))
+    )]
+    queue_loading: bool,
     error: Option<String>,
     loaded_ranges: Vec<FfiTimeRange>,
     has_protected_content: bool,
     is_live_stream: bool,
+    load_waiters: Vec<Arc<dyn ItemLoadCallback>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    active_probe: Option<ActiveProbe>,
+    #[cfg(not(target_arch = "wasm32"))]
+    next_probe_id: u64,
+}
+
+impl fmt::Debug for ItemView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ItemView")
+            .field("loading", &self.loading)
+            .field("queue_loading", &self.queue_loading)
+            .field("error", &self.error)
+            .field("loaded_ranges", &self.loaded_ranges)
+            .field("has_protected_content", &self.has_protected_content)
+            .field("is_live_stream", &self.is_live_stream)
+            .field("load_waiters", &self.load_waiters.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ItemView {
@@ -69,43 +113,105 @@ impl ItemView {
         Self {
             is_live_stream,
             loading: LoadingState::Pending,
+            queue_loading: false,
             has_protected_content: false,
             error: None,
             loaded_ranges: Vec::new(),
+            load_waiters: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            active_probe: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            next_probe_id: 1,
         }
     }
 
     /// Folds the state an event carries into the view before observers
     /// see the event.
-    pub(crate) fn absorb(&mut self, event: &FfiItemEvent) -> bool {
-        let pending = matches!(self.loading, LoadingState::Pending);
+    pub(crate) fn absorb(&mut self, event: &FfiItemEvent) {
         match event {
-            FfiItemEvent::DurationChanged { seconds } => self.resolve_duration(*seconds),
+            FfiItemEvent::DurationChanged { seconds }
+            | FfiItemEvent::DecoderChanged {
+                duration_seconds: Some(seconds),
+                ..
+            } => self.resolve_duration(*seconds),
             FfiItemEvent::LoadedRangesChanged { ranges } => self.loaded_ranges.clone_from(ranges),
             _ => {}
         }
-        pending && self.is_ready()
+    }
+
+    delegate::delegate! {
+        to self.active_probe {
+            #[cfg(not(target_arch = "wasm32"))]
+            #[call(as_ref)]
+            pub(crate) fn active_probe(&self) -> Option<&ActiveProbe>;
+            #[cfg(not(target_arch = "wasm32"))]
+            #[call(replace)]
+            pub(crate) fn set_active_probe(&mut self, probe: ActiveProbe) -> Option<ActiveProbe>;
+            #[cfg(not(target_arch = "wasm32"))]
+            #[call(take)]
+            pub(crate) fn take_active_probe(&mut self) -> Option<ActiveProbe>;
+        }
+        to self {
+            /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
+            #[expr($.unwrap_or(0.0))]
+            #[call(duration)]
+            fn duration_sec(&self) -> f64;
+            #[expr($ || matches!(self.loading, LoadingState::Failed))]
+            #[call(is_ready)]
+            pub(crate) const fn is_settled(&self) -> bool;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const fn alloc_probe_id(&mut self) -> u64 {
+        let id = self.next_probe_id;
+        self.next_probe_id = self.next_probe_id.saturating_add(1);
+        id
+    }
+
+    pub(crate) const fn has_active_probe(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.active_probe.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn begin_queue_loading(&mut self) -> Option<ActiveProbe> {
+        if !self.is_settled() {
+            self.queue_loading = true;
+        }
+        self.active_probe.take()
     }
 
     /// Resolved duration in seconds; `None` while pending, failed, or
     /// playable without metadata.
-    const fn duration(&self) -> Option<f64> {
+    pub(crate) const fn duration(&self) -> Option<f64> {
         match self.loading {
-            LoadingState::Ready { duration_sec } => duration_sec,
+            LoadingState::MetadataReady { duration_sec } | LoadingState::Ready { duration_sec } => {
+                duration_sec
+            }
             LoadingState::Pending | LoadingState::Failed => None,
         }
     }
 
-    /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
-    fn duration_sec(&self) -> f64 {
-        self.duration().unwrap_or(0.0)
+    /// Whether metadata or playback readiness has settled.
+    pub(crate) const fn is_ready(&self) -> bool {
+        matches!(
+            self.loading,
+            LoadingState::MetadataReady { .. } | LoadingState::Ready { .. }
+        )
     }
 
-    /// Whether the item resolved metadata and is playable. False while
-    /// pending or after a failure — `Ready` and `Failed` are exclusive,
-    /// so this is the typed replacement for `is_ready_to_play && !is_failed`.
-    const fn is_ready(&self) -> bool {
-        matches!(self.loading, LoadingState::Ready { .. })
+    pub(crate) const fn load_result(&self) -> FfiItemLoadResult {
+        FfiItemLoadResult {
+            has_protected_content: self.has_protected_content,
+            is_playable: self.is_ready(),
+        }
     }
 
     /// Terminal failure transition from any state. Reports whether this call
@@ -121,52 +227,176 @@ impl ItemView {
         true
     }
 
-    /// Playable without a resolved duration yet: the queue reports a track
-    /// loaded before the metadata layer answers. Reports whether this call
-    /// changed the state, so a repeated or post-failure `Loaded` stays
-    /// silent.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const fn mark_protected_content(&mut self) {
+        self.has_protected_content = true;
+    }
+
+    /// Playable transition when the queue reports a track loaded. Preserves any
+    /// already-resolved duration and reports `true` even if metadata had
+    /// previously entered `MetadataReady`, so `StatusChanged(ReadyToPlay)` is
+    /// never suppressed.
     #[must_use]
     pub(crate) const fn mark_ready(&mut self) -> bool {
-        if matches!(self.loading, LoadingState::Pending) {
-            self.loading = LoadingState::Ready { duration_sec: None };
-            return true;
+        match self.loading {
+            LoadingState::Pending => {
+                self.loading = LoadingState::Ready { duration_sec: None };
+                true
+            }
+            LoadingState::MetadataReady { duration_sec } => {
+                self.loading = LoadingState::Ready { duration_sec };
+                true
+            }
+            LoadingState::Ready { .. } | LoadingState::Failed => false,
         }
-        false
+    }
+
+    pub(crate) fn push_waiter(&mut self, callback: Arc<dyn ItemLoadCallback>) {
+        self.load_waiters.push(callback);
     }
 
     /// Metadata resolved with `duration_sec`. A no-op once `Failed`
-    /// (failure is sticky), mirroring the old `is_failed` flag never
-    /// being cleared.
+    /// (failure is sticky).
     const fn resolve_duration(&mut self, duration_sec: f64) {
-        if !matches!(self.loading, LoadingState::Failed) {
-            self.loading = LoadingState::Ready {
-                duration_sec: Some(duration_sec),
-            };
+        match self.loading {
+            LoadingState::Pending | LoadingState::MetadataReady { .. } => {
+                self.loading = LoadingState::MetadataReady {
+                    duration_sec: Some(duration_sec),
+                };
+            }
+            LoadingState::Ready { .. } => {
+                self.loading = LoadingState::Ready {
+                    duration_sec: Some(duration_sec),
+                };
+            }
+            LoadingState::Failed => {}
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const fn resolve_metadata(
+        &mut self,
+        duration_sec: Option<f64>,
+        has_protected_content: bool,
+    ) -> bool {
+        if matches!(self.loading, LoadingState::Failed) {
+            return false;
+        }
+        if has_protected_content {
+            self.has_protected_content = true;
+        }
+        match self.loading {
+            LoadingState::Pending => {
+                self.loading = LoadingState::MetadataReady { duration_sec };
+            }
+            LoadingState::MetadataReady {
+                duration_sec: existing,
+            } => {
+                self.loading = LoadingState::MetadataReady {
+                    duration_sec: match duration_sec {
+                        Some(seconds) => Some(seconds),
+                        None => existing,
+                    },
+                };
+            }
+            LoadingState::Ready {
+                duration_sec: existing,
+            } => {
+                self.loading = LoadingState::Ready {
+                    duration_sec: match duration_sec {
+                        Some(seconds) => Some(seconds),
+                        None => existing,
+                    },
+                };
+            }
+            LoadingState::Failed => return false,
+        }
+        true
+    }
+
+    pub(crate) const fn set_queue_loading(&mut self, loading: bool) {
+        self.queue_loading = loading;
     }
 
     pub(crate) const fn status(&self) -> FfiItemStatus {
         match self.loading {
-            LoadingState::Pending => FfiItemStatus::Unknown,
+            LoadingState::Pending | LoadingState::MetadataReady { .. } => FfiItemStatus::Unknown,
             LoadingState::Ready { .. } => FfiItemStatus::ReadyToPlay,
             LoadingState::Failed => FfiItemStatus::Failed,
         }
     }
+
+    pub(crate) fn take_load_waiters(&mut self) -> Vec<Arc<dyn ItemLoadCallback>> {
+        std::mem::take(&mut self.load_waiters)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_matching_probe(&mut self, probe_id: u64) -> Option<ActiveProbe> {
+        let matches = self
+            .active_probe
+            .as_ref()
+            .is_some_and(|probe| probe.id == probe_id);
+        if matches {
+            self.active_probe.take()
+        } else {
+            None
+        }
+    }
 }
 
-/// Settles an item event before publishing its readiness transition and payload.
-pub(crate) fn deliver_item_event(
+pub(crate) fn notify_load_waiters(
+    waiters: Vec<Arc<dyn ItemLoadCallback>>,
+    result: FfiItemLoadResult,
+) {
+    for callback in waiters {
+        callback.on_complete(result);
+    }
+}
+
+/// Absorb `event` into `state`, emit it to `observer`, and wake any `load()`
+/// waiters once metadata or readiness settles.
+pub(crate) fn deliver_event(
     state: &Mutex<ItemView>,
     observer: &dyn ItemObserver,
     event: FfiItemEvent,
 ) {
-    let became_ready = state.lock().absorb(&event);
-    if became_ready {
-        observer.on_event(FfiItemEvent::StatusChanged {
-            status: FfiItemStatus::ReadyToPlay,
-        });
-    }
+    let (waiters, result) = {
+        let mut view = state.lock();
+        view.absorb(&event);
+        let waiters = if view.is_ready() {
+            view.take_load_waiters()
+        } else {
+            Vec::new()
+        };
+        (waiters, view.load_result())
+    };
     observer.on_event(event);
+    notify_load_waiters(waiters, result);
+}
+
+/// Record resolved metadata into the view, emit `DurationChanged` when duration
+/// changed, and wake any pending `load()` waiters.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn settle_metadata(
+    mut view: MutexGuard<'_, ItemView>,
+    observer: &dyn ItemObserver,
+    duration_seconds: Option<f64>,
+    has_protected_content: bool,
+) {
+    let previous = view.duration();
+    if !view.resolve_metadata(duration_seconds, has_protected_content) {
+        return;
+    }
+    let emit_duration = duration_seconds.filter(|seconds| {
+        previous.is_none_or(|prev| (prev - *seconds).abs() > consts::DURATION_UPDATE_THRESHOLD)
+    });
+    let waiters = view.take_load_waiters();
+    let result = view.load_result();
+    drop(view);
+    if let Some(seconds) = emit_duration {
+        observer.on_event(FfiItemEvent::DurationChanged { seconds });
+    }
+    notify_load_waiters(waiters, result);
 }
 
 /// Terminal failure delivered once: whichever source settles the item
@@ -176,15 +406,35 @@ pub(crate) fn deliver_item_event(
 /// arrives first; a queue failure with no protocol event behind it (a
 /// decode, DRM, or storage refusal) still lands here.
 pub(crate) fn settle_failed(state: &Mutex<ItemView>, observer: &dyn ItemObserver, reason: &str) {
-    if !state.lock().mark_failed(reason) {
-        return;
-    }
+    let waiters = {
+        let mut view = state.lock();
+        if !view.mark_failed(reason) {
+            return;
+        }
+        view.take_load_waiters()
+    };
     observer.on_event(FfiItemEvent::StatusChanged {
         status: FfiItemStatus::Failed,
     });
     observer.on_event(FfiItemEvent::Error {
         error: reason.to_owned(),
     });
+    notify_load_waiters(
+        waiters,
+        FfiItemLoadResult {
+            has_protected_content: false,
+            is_playable: false,
+        },
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) struct QueueWiring {
+    next_generation: u64,
+    active_generation: Option<u64>,
+    bridge: Option<ItemEventBridge>,
+    pub(crate) bus: Option<EventBus>,
 }
 
 /// FFI-facing audio player item.
@@ -204,23 +454,16 @@ pub(crate) fn settle_failed(state: &Mutex<ItemView>, observer: &dyn ItemObserver
 #[fieldwork(opt_in, get)]
 pub struct AudioPlayerItem {
     pub(crate) state: Arc<Mutex<ItemView>>,
-    /// Scoped event bus — set by `AudioPlayer::insert` so per-resource
-    /// events (Hls/File/Audio) published during `Resource::new` are
-    /// captured even when [`Self::add_observer`] is called later. Native-only:
-    /// the wasm worker owns the queue and its event bus.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) bus: Mutex<Option<EventBus>>,
     /// Inserted-into-queue flag — flipped by `AudioPlayer::insert` so
     /// [`Self::load`] can tell "still detached" from "loaded enough to
     /// answer playable". Pre-insert / post-remove value is `false`.
     pub(crate) inserted: Mutex<bool>,
     config: FfiItemConfig,
     beat_grid: Result<Option<kithara::play::BeatGridSource>, crate::core::grid::GridSourceError>,
-    /// Per-item event bridge translating resource events into
-    /// [`ItemObserver`] callbacks. Native-only: the wasm worker routes
-    /// item events through the main-thread event router instead (Wave 5).
+    /// Per-item queue wiring (scoped bus, event bridge, and admission
+    /// generation) owned by native queue admission/retirement.
     #[cfg(not(target_arch = "wasm32"))]
-    event_bridge: Mutex<Option<ItemEventBridge>>,
+    pub(crate) event_bridge: Mutex<QueueWiring>,
     observers: Arc<ObserverSet>,
     /// Process-wide monotonic id allocated at construction and consumed
     /// by the core queue. Not exposed by the high-level Swift API: it is
@@ -274,8 +517,6 @@ impl AudioPlayerItem {
             #[cfg(not(target_arch = "wasm32"))]
             event_bridge: Mutex::default(),
             observers: Arc::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            bus: Mutex::default(),
             inserted: Mutex::default(),
             state: Arc::new(Mutex::new(ItemView::new(live))),
         })
@@ -328,38 +569,48 @@ impl AudioPlayerItem {
             .any(|r| progress >= r.start_seconds && progress < r.start_seconds + r.duration_seconds)
     }
 
-    /// Resolve `callback` with the item's current load status. If the
-    /// item has not yet been inserted into a queue (or has been
-    /// removed), the callback fires with
-    /// `FfiItemLoadResult { has_protected_content: false, is_playable: false }`.
-    ///
-    /// `load` does not trigger an additional fetch — `AudioPlayer::insert`
-    /// already kicks off background loading. This method is the FFI
-    /// answer to the iOS protocol's `func load() -> Observable<…>`:
-    /// it surfaces the cached state once the metadata layer has caught
-    /// up.
-    #[cfg_attr(
-        all(),
-        expect(
-            clippy::needless_pass_by_value,
-            reason = "UniFFI Lift trait requires owned Arc — FFI ABI contract"
-        )
-    )]
-    pub fn load(&self, callback: Arc<dyn ItemLoadCallback>) {
-        let inserted = *self.inserted.lock();
-        let result = if inserted {
-            let view = self.state.lock();
-            FfiItemLoadResult {
-                has_protected_content: view.has_protected_content,
-                is_playable: view.is_ready(),
-            }
-        } else {
-            FfiItemLoadResult {
+    /// Resolve `callback` with the item's load readiness, loading metadata on
+    /// demand when the item has not yet been inserted into a player queue.
+    pub fn load(self: &Arc<Self>, callback: Arc<dyn ItemLoadCallback>) {
+        let inserted_guard = self.inserted.lock();
+        let mut view = self.state.lock();
+        if view.is_settled() {
+            let result = view.load_result();
+            drop(view);
+            drop(inserted_guard);
+            callback.on_complete(result);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if !*inserted_guard {
+            drop(view);
+            drop(inserted_guard);
+            callback.on_complete(FfiItemLoadResult {
                 has_protected_content: false,
                 is_playable: false,
-            }
+            });
+            return;
+        }
+        view.push_waiter(callback);
+        #[cfg(not(target_arch = "wasm32"))]
+        let probe = if !view.is_queue_loading() && view.active_probe().is_none() {
+            let scope = native::CancelScope::new(None);
+            let probe_id = view.alloc_probe_id();
+            view.set_active_probe(ActiveProbe {
+                id: probe_id,
+                cancel: scope.token(),
+                detached: true,
+            });
+            Some((probe_id, scope))
+        } else {
+            None
         };
-        callback.on_complete(result);
+        drop(view);
+        drop(inserted_guard);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((probe_id, scope)) = probe {
+            native::probe_detached_item(Arc::clone(self), probe_id, scope);
+        }
     }
 
     pub const fn preferred_peak_bitrate(&self) -> f64 {
@@ -424,22 +675,148 @@ impl AudioPlayerItem {
     /// item observers, on every platform.
     pub(crate) fn apply_track_status(&self, status: &FfiTrackStatus) {
         match status {
+            FfiTrackStatus::Loading => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let cancelled = self.state.lock().begin_queue_loading();
+                    if let Some(probe) = cancelled {
+                        probe.cancel.cancel();
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                self.state.lock().set_queue_loading(true);
+            }
             FfiTrackStatus::Loaded => {
-                if self.state.lock().mark_ready() {
+                let (changed, waiters, result) = {
+                    let mut view = self.state.lock();
+                    view.set_queue_loading(false);
+                    let changed = view.mark_ready();
+                    let waiters = view.take_load_waiters();
+                    (changed, waiters, view.load_result())
+                };
+                if changed {
                     self.observers.on_event(FfiItemEvent::StatusChanged {
                         status: FfiItemStatus::ReadyToPlay,
                     });
                 }
+                notify_load_waiters(waiters, result);
             }
-            FfiTrackStatus::Failed { reason } => self.settle_failed(reason),
-            _ => {}
+            FfiTrackStatus::Failed { reason } => {
+                self.state.lock().set_queue_loading(false);
+                self.settle_failed(reason);
+            }
+            FfiTrackStatus::Pending | FfiTrackStatus::Consumed => {
+                self.state.lock().set_queue_loading(false);
+            }
+            FfiTrackStatus::Cancelled => {
+                let (waiters, result) = {
+                    let mut view = self.state.lock();
+                    view.set_queue_loading(false);
+                    let waiters = if view.has_active_probe() {
+                        Vec::new()
+                    } else {
+                        view.take_load_waiters()
+                    };
+                    (waiters, view.load_result())
+                };
+                notify_load_waiters(waiters, result);
+            }
+            FfiTrackStatus::Slow => {}
+        }
+    }
+
+    pub(crate) fn cancel_load_waiters(&self) {
+        let (waiters, result) = {
+            let mut view = self.state.lock();
+            let waiters = view.take_load_waiters();
+            (waiters, view.load_result())
+        };
+        notify_load_waiters(waiters, result);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cancel_probe(&self) {
+        let cancelled = self.state.lock().active_probe.take();
+        if let Some(probe) = cancelled {
+            probe.cancel.cancel();
         }
     }
 
     /// The one entry for item events on every platform: folds `event`
     /// into item state, then delivers it to every registered observer.
     pub(crate) fn deliver(&self, event: FfiItemEvent) {
-        deliver_item_event(&self.state, self.observers.as_ref(), event);
+        deliver_event(&self.state, self.observers.as_ref(), event);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn deliver_duration_if_unset(&self, seconds: f64) {
+        let should_emit = {
+            let mut view = self.state.lock();
+            if view.duration().is_some() {
+                false
+            } else {
+                view.resolve_duration(seconds);
+                !matches!(view.loading, LoadingState::Failed)
+            }
+        };
+        if should_emit {
+            self.observers
+                .on_event(FfiItemEvent::DurationChanged { seconds });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn detach_from_queue(&self, generation: u64) {
+        let mut wiring = self.event_bridge.lock();
+        if wiring.active_generation != Some(generation) {
+            return;
+        }
+        wiring.active_generation = None;
+        let retired = (wiring.bridge.take(), wiring.bus.take());
+        let mut inserted = self.inserted.lock();
+        let mut view = self.state.lock();
+        *inserted = false;
+        drop(inserted);
+        view.set_queue_loading(false);
+        let cancelled = view.take_active_probe();
+        let waiters = view.take_load_waiters();
+        let result = view.load_result();
+        drop(view);
+        drop(wiring);
+        drop(retired);
+        if let Some(probe) = cancelled {
+            probe.cancel.cancel();
+        }
+        notify_load_waiters(waiters, result);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_probe(
+        &self,
+        probe_id: u64,
+        result: Result<native::ResourceMetadata, String>,
+    ) {
+        let mut view = self.state.lock();
+        if view.take_matching_probe(probe_id).is_none() {
+            return;
+        }
+        match result {
+            Ok(metadata) => {
+                settle_metadata(
+                    view,
+                    self.observers.as_ref(),
+                    metadata.duration.map(|d| d.as_secs_f64()),
+                    metadata.has_protected_content,
+                );
+            }
+            Err(error) => {
+                tracing::debug!(audio_id = ?self.audio_id, %error, "item metadata probe did not complete");
+                let waiters = view.take_load_waiters();
+                let load_result = view.load_result();
+                drop(view);
+                notify_load_waiters(waiters, load_result);
+            }
+        }
     }
 
     /// The observer set as one trait object, for bridges that own their
@@ -461,28 +838,47 @@ impl AudioPlayerItem {
         }
     }
 
-    /// Orders subscription, admission, and wiring per item; retires wiring outside the guard.
+    /// Orders subscription, admission, and generation wiring per item; retires
+    /// old wiring and cancels superseded detached probes outside the guard.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn admit_bridge(
         &self,
         bus: EventBus,
+        initial_load: bool,
         admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
-    ) -> Result<(), crate::types::FfiError> {
-        let mut active = self.event_bridge.lock();
+    ) -> Result<u64, crate::types::FfiError> {
+        let mut wiring = self.event_bridge.lock();
         let bridge = ItemEventBridge::spawn(
             bus.subscribe(),
             ItemTracker::new(self.observer(), Arc::clone(&self.state)),
             CancelToken::never(),
         );
-        let result = admit();
-        let retired = if result.is_ok() {
-            (self.bus.lock().replace(bus), active.replace(bridge))
-        } else {
-            (Some(bus), Some(bridge))
+        let (outcome, retired, cancelled_probe) = match admit() {
+            Ok(()) => {
+                wiring.next_generation = wiring.next_generation.saturating_add(1);
+                let generation = wiring.next_generation;
+                wiring.active_generation = Some(generation);
+                let retired = (wiring.bus.replace(bus), wiring.bridge.replace(bridge));
+                let mut inserted = self.inserted.lock();
+                let mut view = self.state.lock();
+                *inserted = true;
+                drop(inserted);
+                let cancelled = if initial_load {
+                    view.begin_queue_loading()
+                } else {
+                    None
+                };
+                drop(view);
+                (Ok(generation), retired, cancelled)
+            }
+            Err(error) => (Err(error), (Some(bus), Some(bridge)), None),
         };
-        drop(active);
+        drop(wiring);
         drop(retired);
-        result
+        if let Some(probe) = cancelled_probe {
+            probe.cancel.cancel();
+        }
+        outcome
     }
 
     /// Wasm has no long-lived per-item bus bridge — the worker owns the
@@ -502,6 +898,14 @@ impl AudioPlayerItem {
     }
 }
 
+impl Drop for AudioPlayerItem {
+    fn drop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.cancel_probe();
+        self.cancel_load_waiters();
+    }
+}
+
 fn derived_uuid_i64(url: &str, queue_id: TrackId) -> i64 {
     let key = format!("{}:{}", url, queue_id.as_u64());
     let uuid = Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes());
@@ -513,7 +917,7 @@ fn derived_uuid_i64(url: &str, queue_id: TrackId) -> i64 {
 #[cfg(test)]
 mod tests {
     #[cfg(not(target_arch = "wasm32"))]
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     #[cfg(not(target_arch = "wasm32"))]
     use kithara::{
@@ -541,6 +945,7 @@ mod tests {
         core::event_set::ItemBusEvent,
         native::pools::{self as native_pools, FfiQueue},
         pools::{FfiResourceConfig, FfiTrackSource, FfiWorker},
+        registry::ItemRegistry,
     };
 
     fn item_for(url: &str) -> Arc<AudioPlayerItem> {
@@ -616,7 +1021,7 @@ mod tests {
         let first_control = control.clone();
         let first_source = source(&first_bus);
         let first = thread::spawn(move || {
-            first_item.admit_bridge(first_bus, || {
+            first_item.admit_bridge(first_bus, false, || {
                 first_control
                     .append_with_id(first_item.track_id(), first_source)
                     .expect("first admission");
@@ -636,7 +1041,7 @@ mod tests {
         let next_bus = current_bus.clone();
         let next = thread::spawn(move || {
             started.send(()).expect("reinsert gate");
-            next_item.admit_bridge(next_bus, || {
+            next_item.admit_bridge(next_bus, false, || {
                 control
                     .append_with_id(next_item.track_id(), next_source)
                     .expect("reinsert admission");
@@ -721,13 +1126,13 @@ mod tests {
         item.add_observer(Arc::clone(&second) as Arc<dyn ItemObserver>);
 
         item.deliver(FfiItemEvent::DurationChanged { seconds: 1.0 });
-        assert_eq!(first.seen().len(), 2);
-        assert_eq!(second.seen().len(), 2);
+        assert_eq!(first.seen().len(), 1);
+        assert_eq!(second.seen().len(), 1);
 
         item.remove_observer(first_id);
         item.deliver(FfiItemEvent::DurationChanged { seconds: 2.0 });
-        assert_eq!(first.seen().len(), 2);
-        assert_eq!(second.seen().len(), 3);
+        assert_eq!(first.seen().len(), 1);
+        assert_eq!(second.seen().len(), 2);
     }
 
     #[kithara::test]
@@ -1004,5 +1409,179 @@ mod tests {
         assert!(item.is_playable(15.0, ranges.clone()));
         assert!(!item.is_playable(30.0, ranges.clone()));
         assert!(!item.is_playable(45.0, ranges));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct CaptureLoadCallback {
+        result: Mutex<Option<FfiItemLoadResult>>,
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl CaptureLoadCallback {
+        fn new() -> Self {
+            Self {
+                result: Mutex::new(None),
+            }
+        }
+
+        fn take(&self) -> Option<FfiItemLoadResult> {
+            self.result.lock().take()
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl ItemLoadCallback for CaptureLoadCallback {
+        fn on_complete(&self, result: FfiItemLoadResult) {
+            *self.result.lock() = Some(result);
+        }
+    }
+
+    #[kithara::test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn metadata_ready_transitions_to_ready_with_duration_preserved_and_single_status_event() {
+        let item = item_for("https://example.com/a.mp3");
+        let observer = Arc::new(CountingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+
+        settle_metadata(item.state.lock(), item.observers.as_ref(), Some(42.5), true);
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert!((item.duration_sec() - 42.5).abs() < f64::EPSILON);
+        assert_eq!(
+            observer.seen(),
+            vec![format!(
+                "{:?}",
+                FfiItemEvent::DurationChanged { seconds: 42.5 }
+            )]
+        );
+
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+        assert!((item.duration_sec() - 42.5).abs() < f64::EPSILON);
+        assert_eq!(
+            observer.seen(),
+            vec![
+                format!("{:?}", FfiItemEvent::DurationChanged { seconds: 42.5 }),
+                format!(
+                    "{:?}",
+                    FfiItemEvent::StatusChanged {
+                        status: FfiItemStatus::ReadyToPlay
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[kithara::test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_on_metadata_ready_resolves_synchronously_with_protection() {
+        let item = item_for("https://example.com/a.mp3");
+        settle_metadata(item.state.lock(), item.observers.as_ref(), Some(15.0), true);
+
+        let callback = Arc::new(CaptureLoadCallback::new());
+        item.load(Arc::clone(&callback) as Arc<dyn ItemLoadCallback>);
+
+        let result = callback
+            .take()
+            .expect("MetadataReady item resolves load() synchronously");
+        assert!(result.is_playable);
+        assert!(result.has_protected_content);
+    }
+
+    #[kithara::test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cancelled_track_status_completes_load_waiters_without_failing_item() {
+        let item = item_for("https://example.com/a.mp3");
+        item.apply_track_status(&FfiTrackStatus::Loading);
+        let callback = Arc::new(CaptureLoadCallback::new());
+        item.load(Arc::clone(&callback) as Arc<dyn ItemLoadCallback>);
+        assert!(callback.take().is_none());
+
+        item.apply_track_status(&FfiTrackStatus::Cancelled);
+
+        let result = callback
+            .take()
+            .expect("cancelling queued load must resolve waiting load()");
+        assert!(!result.is_playable);
+        assert!(!result.has_protected_content);
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert!(item.state().error.is_none());
+
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+
+        let probed = item_for("https://example.com/b.mp3");
+        let probe_scope = native::CancelScope::new(None);
+        probed.state.lock().set_active_probe(ActiveProbe {
+            id: 1,
+            cancel: probe_scope.token(),
+            detached: false,
+        });
+        let probe_cb = Arc::new(CaptureLoadCallback::new());
+        probed.load(Arc::clone(&probe_cb) as Arc<dyn ItemLoadCallback>);
+        probed.apply_track_status(&FfiTrackStatus::Cancelled);
+        assert!(
+            probe_cb.take().is_none(),
+            "queue cancellation must not drain waiters owned by an active probe"
+        );
+    }
+
+    #[kithara::test(native)]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2))]
+    fn delayed_retirement_does_not_detach_reinserted_generation() {
+        let item = item_for("https://example.com/a.mp3");
+        let observer = Arc::new(RecordingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+        let first_bus = EventBus::new(16);
+        let second_bus = EventBus::new(16);
+        let mut registry = ItemRegistry::default();
+        registry.insert(item.track_id(), Arc::clone(&item));
+        let gen1 = item
+            .admit_bridge(first_bus, false, || Ok(()))
+            .expect("gen1 admission");
+        registry.record_generation(item.track_id(), gen1);
+
+        let retired = registry.take_retired(&HashSet::new());
+        assert_eq!(retired.len(), 1);
+        let (retired_item, retired_gen) = retired.into_iter().next().expect("retired item");
+        assert_eq!(retired_gen, Some(gen1));
+
+        let gen2 = item
+            .admit_bridge(second_bus.clone(), true, || Ok(()))
+            .expect("gen2 reinsert before delayed retirement");
+        assert_ne!(gen2, gen1);
+        let cb = Arc::new(CaptureLoadCallback::new());
+        item.load(Arc::clone(&cb) as Arc<dyn ItemLoadCallback>);
+        assert!(cb.take().is_none());
+
+        retired_item.detach_from_queue(gen1);
+
+        assert!(*item.inserted.lock());
+        assert!(item.state.lock().is_queue_loading());
+        assert!(item.event_bridge.lock().bus.is_some());
+        assert!(
+            cb.result.lock().is_none(),
+            "delayed retirement of gen1 must not drain gen2 load waiters"
+        );
+
+        second_bus.publish(ItemBusEvent::Audio(AudioEvent::PlaybackProgress {
+            position_ms: 0,
+            total_ms: Some(42_000),
+            buffered_ms: None,
+        }));
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "gen2 duration event and load waiter", || {
+                cb.result.lock().is_some()
+                    && observer.0.lock().iter().any(|event| {
+                        matches!(event, FfiItemEvent::DurationChanged { seconds: 42.0 })
+                    })
+            })
+            .expect("gen2 wiring stays active across delayed gen1 retirement");
+        });
+        assert!(cb.take().is_some_and(|res| res.is_playable));
+
+        item.detach_from_queue(gen2);
+        assert!(!*item.inserted.lock());
+        assert!(!item.state.lock().is_queue_loading());
+        assert!(item.event_bridge.lock().bus.is_none());
     }
 }
