@@ -3086,7 +3086,7 @@ pub(super) mod tests {
                 scope: ctx.scope.clone(),
                 config: Arc::clone(&ctx.config),
                 look_ahead_segments: ctx.look_ahead_segments,
-                emit: Arc::new(DeferredBus::new(bus, 8)),
+                emit: Arc::new(HlsEvents::new(bus, 8)),
             },
             Arc::new(PlayheadState::new()),
             ActivityWriter::new(),
