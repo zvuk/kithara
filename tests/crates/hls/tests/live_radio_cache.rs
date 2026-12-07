@@ -1,6 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::io::Read;
+use std::{
+    io::{Read, Seek, SeekFrom},
+    num::NonZeroUsize,
+};
 
 use ::kithara::{
     assets::{AssetSource, AssetStore, StorageBackend},
@@ -143,4 +146,89 @@ async fn radio_disk_policy(
         "VOD persists; live leaves no playlist or segment files: {:?}",
         cached_files(&scope, dir.path()).expect("cache file inventory")
     );
+}
+
+#[kithara::test(tokio, multi_thread)]
+#[case::disk(false)]
+#[case::memory(true)]
+async fn radio_live_store_enforces_max_bytes(#[case] memory_backend: bool) {
+    let radio = LiveRadio::with_codec(false, AudioCodec::AacLc, ContainerFormat::Adts).await;
+    let expected = radio.segment_bytes().to_vec();
+    let seg_len = u64::try_from(expected.len()).expect("segment length fits u64");
+    let dir = TestTempDir::new();
+    let pools = pools();
+    let backend = if memory_backend {
+        StorageBackend::Memory
+    } else {
+        StorageBackend::Disk {
+            root: dir.path().into(),
+        }
+    };
+    let store = AssetStore::builder(pools.clone())
+        .backend(backend)
+        .cache_capacity(NonZeroUsize::new(128).expect("non-zero capacity"))
+        .max_bytes(seg_len * 2)
+        .build();
+    let scope = store
+        .scope::<Hls<TestPools>>(&AssetSource::Remote {
+            url: radio.url(),
+            discriminator: None,
+        })
+        .expect("hls scope");
+    let downloader = Downloader::new(
+        DownloaderConfig::for_client(HttpClient::new(
+            NetOptions::default(),
+            pools.clone(),
+            CancelToken::never(),
+        ))
+        .runtime(Handle::current())
+        .build(),
+    );
+    let config = HlsConfig::for_url(radio.url())
+        .store(store.clone())
+        .downloader(downloader)
+        .pools(pools)
+        .build();
+    let mut stream = Stream::<Hls<TestPools>>::new(config)
+        .await
+        .expect("live session");
+
+    let window_len = expected.len();
+    stream = spawn_sync(move || {
+        for segment in 0..3 {
+            let mut actual = vec![0; window_len];
+            stream
+                .read_exact(&mut actual)
+                .unwrap_or_else(|error| panic!("live segment {segment}: {error}"));
+            assert_eq!(actual, expected);
+        }
+        stream
+            .seek(SeekFrom::Start(0))
+            .expect("seek back to segment 0");
+        let mut reread = vec![0; window_len];
+        stream
+            .read_exact(&mut reread)
+            .expect("re-read evicted segment 0");
+        assert_eq!(reread, expected);
+        stream
+    })
+    .await
+    .expect("read worker");
+
+    assert!(
+        radio.segment_requests() >= 4,
+        "max_bytes eviction must force segment 0 refetch after reading 3 segments: got {} segment requests",
+        radio.segment_requests(),
+    );
+    drop(stream);
+    if !memory_backend {
+        store.checkpoint().expect("checkpoint");
+        assert!(
+            cached_files(&scope, dir.path())
+                .expect("cache file inventory")
+                .is_empty(),
+            "live session left disk files: {:?}",
+            cached_files(&scope, dir.path()).expect("cache file inventory"),
+        );
+    }
 }
