@@ -13,4 +13,4 @@ mod config;
 mod testing;
 
 pub use checks::RedundantAccessorsLookup;
-pub use command::{IdiomsArgs, run};
+pub use command::{IdiomsArgs, run, run_with_checks};

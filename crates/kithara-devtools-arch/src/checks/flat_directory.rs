@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use anyhow::Result;
 use kithara_devtools_ratchet::{
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to, workspace_rs_files_scoped},
+    walker::{compile_globs, matches_any, relative_to},
 };
 
 use super::{Check, Context};
@@ -14,7 +14,7 @@ pub(crate) mod consts {
 
 pub(crate) struct FlatDirectory;
 
-impl Check for FlatDirectory {
+impl Check<crate::config::ArchConfig> for FlatDirectory {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -24,8 +24,8 @@ impl Check for FlatDirectory {
         let ignore = compile_globs(&cfg.ignore_globs);
 
         let mut by_dir: BTreeMap<PathBuf, usize> = BTreeMap::new();
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let rel = relative_to(ctx.workspace_root, &path);
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let rel = relative_to(ctx.workspace_root, path);
             if matches_any(&ignore, rel) {
                 continue;
             }

@@ -21,7 +21,7 @@ pub(crate) mod consts {
 
 pub(crate) struct NoPassthroughBuilder;
 
-impl Check for NoPassthroughBuilder {
+impl Check<crate::config::IdiomsConfig> for NoPassthroughBuilder {
     fn id(&self) -> &'static str {
         consts::ID
     }

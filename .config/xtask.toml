@@ -1176,6 +1176,7 @@ cargo.profile = "test-release"
 # and the generators that write the CI pipelines. None of it ships.
 [test.lanes.tooling]
 default_backend = "none"
+default_features = ["kithara-test-args/discovery"]
 cargo.packages = [
   "kithara-devtools",
   "kithara-devtools-arch",
@@ -1190,6 +1191,7 @@ cargo.packages = [
   "kithara-devtools-test",
   "kithara-devtools-trace-format",
   "kithara-devtools-viz",
+  "kithara-test-args",
   "xtask",
 ]
 cargo.profile = "test-release"
@@ -5370,6 +5372,13 @@ steps = [
     "fetch",
     "--locked",
   ], label = "prepare tooling dependency graphs" },
+  { program = "cargo", args = [
+    "check",
+    "--locked",
+    "-p",
+    "kithara-devtools",
+    "--no-default-features",
+  ], label = "Check facade without lint and visualization" },
   { args = [
     "test",
     "run",

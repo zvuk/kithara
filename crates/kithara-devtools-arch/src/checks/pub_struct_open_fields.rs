@@ -1,11 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::is_strict_pub,
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
-};
+use kithara_devtools_ratchet::{parse::is_strict_pub, violation::Violation, walker::relative_to};
 use syn::{Fields, Item, ItemStruct};
 
 use super::{Check, Context};
@@ -16,7 +12,11 @@ pub(crate) mod consts {
 
 pub(crate) struct PubStructOpenFields;
 
-impl Check for PubStructOpenFields {
+impl Check<crate::config::ArchConfig> for PubStructOpenFields {
+    fn caches_by_file(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -25,11 +25,12 @@ impl Check for PubStructOpenFields {
         let cfg = &ctx.config.thresholds.pub_struct_open_fields;
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let Some(file) = ctx.parsed_file(&path)? else {
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some(parsed) = ctx.parsed_file(path) else {
                 continue;
             };
-            let rel = relative_to(ctx.workspace_root, &path)
+            let file = &parsed;
+            let rel = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
 

@@ -14,7 +14,7 @@ pub(crate) mod consts {
 
 pub(crate) struct RedundantReexport;
 
-impl Check for RedundantReexport {
+impl Check<crate::config::ArchConfig> for RedundantReexport {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -365,7 +365,11 @@ mod tests {
             .expect("fixture cargo metadata");
         let config = ArchConfig::default();
         let scope = Scope::default();
-        let ctx = Context::new(&config, &metadata, dir.path(), &scope);
+        let scan = kithara_devtools_ratchet::scan::Scan::new(dir.path());
+
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+        let ctx = Context::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
 
         let violations = RedundantReexport
             .run(&ctx)

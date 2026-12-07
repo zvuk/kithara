@@ -1,11 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::self_ty_name,
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
-};
+use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation, walker::relative_to};
 use syn::{Item, ItemImpl};
 
 use super::{Check, Context};
@@ -16,7 +12,7 @@ pub(crate) mod consts {
 
 pub(crate) struct TraitImplCount;
 
-impl Check for TraitImplCount {
+impl Check<crate::config::ArchConfig> for TraitImplCount {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -25,11 +21,12 @@ impl Check for TraitImplCount {
         let cfg = &ctx.config.thresholds.trait_impl_count;
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let Some(file) = ctx.parsed_file(&path)? else {
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some(parsed) = ctx.parsed_file(path) else {
                 continue;
             };
-            let rel = relative_to(ctx.workspace_root, &path)
+            let file = &parsed;
+            let rel = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
 

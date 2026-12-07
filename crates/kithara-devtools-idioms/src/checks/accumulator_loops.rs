@@ -19,7 +19,7 @@ pub(crate) mod consts {
 
 pub(crate) struct AccumulatorLoops;
 
-impl Check for AccumulatorLoops {
+impl Check<crate::config::IdiomsConfig> for AccumulatorLoops {
     fn id(&self) -> &'static str {
         consts::ID
     }

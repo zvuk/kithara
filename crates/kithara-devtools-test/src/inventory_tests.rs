@@ -1,9 +1,9 @@
 #[cfg(unix)]
 use std::{collections::BTreeMap, fs};
 
-#[cfg(unix)]
-use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::common::project::TestCommandConfig;
+#[cfg(unix)]
+use kithara_test_args::discovery::test_targets_for_platform;
 #[cfg(unix)]
 use serde_json::json;
 #[cfg(unix)]

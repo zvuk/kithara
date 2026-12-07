@@ -5444,6 +5444,7 @@ dependencies = [
  "kithara-devtools-style",
  "kithara-devtools-test",
  "kithara-devtools-viz",
+ "kithara-test-args",
  "regex",
  "serde",
  "serde_json",
@@ -5462,13 +5463,12 @@ dependencies = [
  "anyhow",
  "cargo_metadata 0.23.1",
  "clap",
- "delegate",
  "glob",
  "kithara-devtools-context",
  "kithara-devtools-ratchet",
- "kithara-test-args",
  "proc-macro2",
  "quote",
+ "rayon",
  "regex",
  "serde",
  "serde_json",
@@ -5568,6 +5568,7 @@ name = "kithara-devtools-ratchet"
 version = "0.0.1-alpha5"
 dependencies = [
  "anyhow",
+ "cargo_metadata 0.23.1",
  "delegate",
  "derive_more",
  "fieldwork",
@@ -5575,6 +5576,7 @@ dependencies = [
  "hex",
  "kithara-devtools-context",
  "proc-macro2",
+ "quote",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5653,8 +5655,8 @@ dependencies = [
  "delegate",
  "guppy",
  "hex",
- "kithara-devtools-arch",
  "kithara-devtools-context",
+ "kithara-test-args",
  "nextest-filtering",
  "serde",
  "serde_json",
@@ -7003,11 +7005,13 @@ dependencies = [
 name = "kithara-test-args"
 version = "0.0.1-alpha5"
 dependencies = [
+ "anyhow",
  "bitflags 2.13.2",
  "fieldwork",
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+ "tempfile",
 ]
 
 [[package]]

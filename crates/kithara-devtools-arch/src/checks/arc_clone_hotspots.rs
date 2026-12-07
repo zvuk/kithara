@@ -2,7 +2,7 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{
     parse::{qualified, self_ty_name},
     violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
+    walker::relative_to,
 };
 use syn::{
     Expr, ImplItem, Item, ItemImpl,
@@ -17,7 +17,7 @@ pub(crate) mod consts {
 
 pub(crate) struct ArcCloneHotspots;
 
-impl Check for ArcCloneHotspots {
+impl Check<crate::config::ArchConfig> for ArcCloneHotspots {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -26,11 +26,12 @@ impl Check for ArcCloneHotspots {
         let cfg = &ctx.config.thresholds.arc_clone_hotspots;
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let Some(file) = ctx.parsed_file(&path)? else {
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some(parsed) = ctx.parsed_file(path) else {
                 continue;
             };
-            let rel = relative_to(ctx.workspace_root, &path)
+            let file = &parsed;
+            let rel = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
 

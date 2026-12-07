@@ -5,7 +5,7 @@ use kithara_devtools_ratchet::{
     parse::self_ty_name,
     suppress::Suppressions,
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to, workspace_rs_files_scoped},
+    walker::{compile_globs, matches_any, relative_to},
 };
 use syn::{GenericArgument, ImplItem, Item, ItemImpl, PathArguments, ReturnType, Type};
 
@@ -18,7 +18,7 @@ pub(crate) mod consts {
 
 pub(crate) struct MultiConstructor;
 
-impl Check for MultiConstructor {
+impl Check<crate::config::ArchConfig> for MultiConstructor {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -27,14 +27,16 @@ impl Check for MultiConstructor {
         let cfg = &ctx.config.thresholds.multi_constructor;
         let exempt = compile_globs(&cfg.exempt_files);
         let mut violations = Vec::new();
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let rel = relative_to(ctx.workspace_root, &path);
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let rel = relative_to(ctx.workspace_root, path);
             if matches_any(&exempt, rel) {
                 continue;
             }
-            let Some((src, file)) = ctx.parsed_source(&path)? else {
+            let Some((src, file)) = ctx.parsed_source(path) else {
                 continue;
             };
+            let src = src.as_str();
+            let file = &file;
             let suppress = Suppressions::parse(src);
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             analyze_file(&rel_str, &file.items, cfg, &suppress, &mut violations);

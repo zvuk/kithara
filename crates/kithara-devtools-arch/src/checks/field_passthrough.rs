@@ -4,7 +4,7 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{
     suppress::Suppressions,
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to, workspace_rs_files_scoped},
+    walker::{compile_globs, matches_any, relative_to},
 };
 use quote::ToTokens;
 use syn::{Field, Fields, GenericArgument, Item, ItemStruct, PathArguments, Type, TypePath};
@@ -39,7 +39,7 @@ struct StructDecl {
     line: usize,
 }
 
-impl Check for FieldPassthrough {
+impl Check<crate::config::ArchConfig> for FieldPassthrough {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -49,14 +49,16 @@ impl Check for FieldPassthrough {
         let exempt = compile_globs(&cfg.exempt_files);
         let mut all: Vec<StructDecl> = Vec::new();
         let mut suppressions: HashMap<String, Suppressions> = HashMap::new();
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let rel = relative_to(ctx.workspace_root, &path);
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let rel = relative_to(ctx.workspace_root, path);
             if matches_any(&exempt, rel) {
                 continue;
             }
-            let Some((src, file)) = ctx.parsed_source(&path)? else {
+            let Some((src, file)) = ctx.parsed_source(path) else {
                 continue;
             };
+            let src = src.as_str();
+            let file = &file;
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             suppressions.insert(rel_str.clone(), Suppressions::parse(src));
             collect_structs(&rel_str, &file.items, &mut all, cfg);

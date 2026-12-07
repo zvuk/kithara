@@ -1,9 +1,4 @@
-use std::path::Path;
-
-use anyhow::Result;
-use cargo_metadata::Metadata;
-use kithara_devtools_context::common::scope::Scope;
-use kithara_devtools_ratchet::{fix::FixOutcome, report, scan::Scan, violation::Violation};
+pub(crate) use kithara_devtools_ratchet::Check;
 
 use super::{
     super::config::StyleConfig, comment_hygiene, const_locality, dead_doc_refs,
@@ -11,35 +6,10 @@ use super::{
     qualified_path_depth, readme_shape, split_module, struct_field_order, struct_init_order,
     thin_module_dir, trait_item_order,
 };
+pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, StyleConfig>;
+pub(crate) type Fixer = kithara_devtools_ratchet::Fixer<StyleConfig>;
 
-pub(crate) struct Context<'a> {
-    pub(crate) workspace_root: &'a Path,
-    pub(crate) metadata: &'a Metadata,
-    pub(crate) scan: &'a Scan,
-    pub(crate) scope: &'a Scope,
-    pub(crate) config: &'a StyleConfig,
-}
-
-pub(crate) type Fixer = fn(&Context<'_>) -> Result<FixOutcome>;
-
-pub(crate) trait Check: Sync {
-    fn autofix_hint(&self) -> Option<String> {
-        self.fixer()
-            .map(|_| report::autofix_command("style", self.id(), &["--fix"]))
-    }
-    /// The executable rewrite, also used to determine repair guidance.
-    fn fixer(&self) -> Option<Fixer> {
-        None
-    }
-    fn id(&self) -> &'static str;
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>>;
-
-    fn uses_global_lint_excludes(&self) -> bool {
-        true
-    }
-}
-
-pub(crate) fn registry() -> Vec<Box<dyn Check>> {
+pub(crate) fn registry<'a>() -> Vec<Box<dyn Check<StyleConfig> + 'a>> {
     vec![
         Box::new(comment_hygiene::CommentHygiene),
         Box::new(const_locality::ConstLocality),
@@ -70,7 +40,7 @@ mod autofix_tests {
         let mut fixable = 0;
         let mut readonly = 0;
         for check in registry() {
-            let can_fix = check.fixer().is_some();
+            let can_fix = check.is_fixable();
             if can_fix {
                 fixable += 1;
             } else {
@@ -82,7 +52,9 @@ mod autofix_tests {
                     Violation::warn(check.id(), "warning.rs", "warning"),
                     Violation::deny(check.id(), "error.rs", "error"),
                 ],
-                check.autofix_hint().as_deref(),
+                check
+                    .autofix_hint(kithara_devtools_ratchet::Namespace::Style)
+                    .as_deref(),
             );
             assert!(
                 report

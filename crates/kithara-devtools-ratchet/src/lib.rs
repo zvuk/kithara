@@ -1,3 +1,15 @@
+mod check;
+pub mod declaration_index;
+pub mod indexes;
+pub mod struct_index;
+pub mod thresholds;
+
+pub use check::{
+    Check, CheckConfig, CheckContext, Fixer, Namespace, RedundantAccessorsLookup, ScanPolicy,
+    run_check,
+};
+pub use indexes::SharedIndexes;
+
 pub mod baseline;
 pub mod exclude;
 pub mod fix;

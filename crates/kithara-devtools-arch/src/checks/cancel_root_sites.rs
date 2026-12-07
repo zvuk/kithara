@@ -1,11 +1,11 @@
-use std::{collections::BTreeSet, fs};
+use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use kithara_devtools_context::common::scope::package_for_path;
 use kithara_devtools_ratchet::{
     exclude::{attrs_are_test_only, attrs_have_test_marker, cfg_test_byte_ranges},
     violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
+    walker::relative_to,
 };
 use syn::Attribute;
 
@@ -49,7 +49,7 @@ pub(super) struct Source {
     pub(super) content: String,
 }
 
-impl Check for CancelRootSites {
+impl Check<crate::config::ArchConfig> for CancelRootSites {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -108,19 +108,24 @@ pub(super) fn production_sources(
     let allowed: BTreeSet<&str> = allowed_files.iter().map(String::as_str).collect();
     let mut sources = Vec::new();
 
-    for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-        let rel = relative_to(ctx.workspace_root, &path);
+    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+        let rel = relative_to(ctx.workspace_root, path);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         if is_test_or_bench_path(&rel_str)
             || rel.file_name().and_then(|file| file.to_str()) == Some("tests.rs")
-            || package_for_path(ctx.metadata, &path)
+            || package_for_path(ctx.metadata, path)
                 .is_some_and(|package| exempt.contains(package.name.as_str()))
             || allowed.contains(rel_str.as_str())
         {
             continue;
         }
         sources.push(Source {
-            content: fs::read_to_string(&path)?,
+            content: ctx
+                .scan
+                .source(path)
+                .with_context(|| format!("read {}", path.display()))?
+                .as_ref()
+                .clone(),
             path: rel_str,
         });
     }
@@ -250,7 +255,18 @@ mod tests {
         for exempt in ["app-main", "domain-model"] {
             config.thresholds.cancel_root_sites.exempt_crates = vec![exempt.into()];
             config.thresholds.smoothing_primitive_sites.exempt_crates = vec![exempt.into()];
-            let context = Context::new(&config, &metadata, workspace.path(), &scope);
+            let scan = kithara_devtools_ratchet::scan::Scan::new(workspace.path());
+
+            let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+            let context = Context::new(
+                &config,
+                &metadata,
+                workspace.path(),
+                &scope,
+                &scan,
+                &indexes,
+            );
             let expected = if exempt == "app-main" {
                 "packages/renamed-directory/src/lib.rs"
             } else {

@@ -320,6 +320,8 @@ fn cargo_target_root_is_eligible_but_scoped_external_module_has_unresolved_linea
     let root_scan = Scan::new(fixture.path());
     let root_scope = Scope::new(Vec::new(), vec!["engine.rs".into()]);
     let root_context = Context {
+        indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+        redundant_accessors: None,
         workspace_root: fixture.path(),
         metadata: &metadata,
         scan: &root_scan,
@@ -333,8 +335,8 @@ fn cargo_target_root_is_eligible_but_scoped_external_module_has_unresolved_linea
             .len(),
         1
     );
-    let root_outcome =
-        StructFieldOrder.fixer().expect("field-order fixer")(&root_context).expect("root fix");
+    let root_outcome = StructFieldOrder.fixer().expect("field-order fixer")(&root_context, true)
+        .expect("root fix");
     assert_eq!(root_outcome.writes, 1);
     assert!(
         root_outcome.skipped.is_empty(),
@@ -362,8 +364,8 @@ fn cargo_target_root_is_eligible_but_scoped_external_module_has_unresolved_linea
     assert_eq!(child_diagnostics.len(), 1);
     assert!(child_diagnostics[0].message.contains("autofix refused"));
     assert!(child_diagnostics[0].message.contains("lineage"));
-    let child_outcome =
-        StructFieldOrder.fixer().expect("field-order fixer")(&child_context).expect("child fix");
+    let child_outcome = StructFieldOrder.fixer().expect("field-order fixer")(&child_context, true)
+        .expect("child fix");
     assert_eq!(child_outcome.writes, 0);
     assert!(
         child_outcome
@@ -423,6 +425,8 @@ fn multiple_cargo_contexts_cannot_rewrite_a_shared_source() {
         );
         let scan = Scan::new(fixture.path());
         let context = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            redundant_accessors: None,
             workspace_root: fixture.path(),
             metadata: &metadata,
             scan: &scan,
@@ -438,7 +442,7 @@ fn multiple_cargo_contexts_cannot_rewrite_a_shared_source() {
             "shared-source candidate must remain visible"
         );
         assert!(diagnostics[0].message.contains("autofix refused"));
-        let outcome = StructFieldOrder.fixer().expect("field-order fixer")(&context)
+        let outcome = StructFieldOrder.fixer().expect("field-order fixer")(&context, true)
             .expect("shared source fix");
         assert_eq!(outcome.writes, 0);
         assert!(!outcome.skipped.is_empty());
@@ -484,6 +488,8 @@ fn public_context_refuses_external_modules_and_expression_macros() {
         let scan = Scan::new(fixture.path());
         let scope = Scope::new(Vec::new(), vec!["engine.rs".into()]);
         let context = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            redundant_accessors: None,
             workspace_root: fixture.path(),
             metadata: &metadata,
             scan: &scan,
@@ -499,7 +505,7 @@ fn public_context_refuses_external_modules_and_expression_macros() {
         assert!(diagnostics[0].message.contains("autofix refused"));
         assert!(diagnostics[0].message.contains("lineage"));
         let outcome =
-            StructFieldOrder.fixer().expect("field-order fixer")(&context).expect("root fix");
+            StructFieldOrder.fixer().expect("field-order fixer")(&context, true).expect("root fix");
         assert_eq!(outcome.writes, 0);
         assert!(
             outcome

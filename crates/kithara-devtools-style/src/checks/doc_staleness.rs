@@ -23,7 +23,7 @@ pub(crate) mod consts {
 
 pub(crate) struct DocStaleness;
 
-impl Check for DocStaleness {
+impl Check<crate::config::StyleConfig> for DocStaleness {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -47,8 +47,8 @@ impl Check for DocStaleness {
         Ok(violations)
     }
 
-    fn uses_global_lint_excludes(&self) -> bool {
-        false
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

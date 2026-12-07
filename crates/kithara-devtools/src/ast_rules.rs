@@ -23,7 +23,8 @@ use crate::{
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, deref = false)]
 pub(crate) struct Rules {
-    catalog: BTreeMap<String, BTreeSet<String>>,
+    #[field(get, vis = "pub(crate)")]
+    scan_all: BTreeSet<String>,
     #[field(get(deref = Path), vis = "pub(crate)")]
     config: PathBuf,
 }
@@ -32,6 +33,7 @@ impl Rules {
     pub(crate) fn load(ctx: &Ctx) -> Result<Self> {
         let mut catalog = BTreeMap::new();
         let mut identities = BTreeSet::new();
+        let mut scan_all = BTreeSet::new();
         let config = ctx
             .root
             .join("sgconfig.yml")
@@ -49,21 +51,21 @@ impl Rules {
             let relative = entry
                 .as_str()
                 .context("ast-grep ruleDirs must contain paths")?;
-            index_directory(&ctx.root.join(relative), &mut catalog, &mut identities)?;
+            index_directory(
+                &ctx.root.join(relative),
+                &mut catalog,
+                &mut identities,
+                &mut scan_all,
+            )?;
         }
         for id in &ctx.config.lint_exclude.scan_all_rules {
             ensure!(
                 catalog.contains_key(id),
                 "unknown scan-all ast-grep rule `{id}`"
             );
+            scan_all.extend(catalog[id].iter().cloned());
         }
-        Ok(Self { catalog, config })
-    }
-
-    pub(crate) fn rule(&self, id: &str) -> Result<&BTreeSet<String>> {
-        self.catalog
-            .get(id)
-            .with_context(|| format!("unknown ast-grep rule `{id}`"))
+        Ok(Self { scan_all, config })
     }
 }
 
@@ -71,6 +73,7 @@ fn index_directory(
     directory: &Path,
     catalog: &mut BTreeMap<String, BTreeSet<String>>,
     identities: &mut BTreeSet<String>,
+    scan_all: &mut BTreeSet<String>,
 ) -> Result<()> {
     let mut entries = fs::read_dir(directory)?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -82,12 +85,12 @@ fn index_directory(
             continue;
         }
         if file_type.is_dir() {
-            index_directory(&path, catalog, identities)?;
+            index_directory(&path, catalog, identities, scan_all)?;
         } else if path
             .extension()
             .is_some_and(|extension| extension == "yml" || extension == "yaml")
         {
-            index_file(&path, catalog, identities)?;
+            index_file(&path, catalog, identities, scan_all)?;
         }
     }
     Ok(())
@@ -97,6 +100,7 @@ fn index_file(
     path: &Path,
     catalog: &mut BTreeMap<String, BTreeSet<String>>,
     identities: &mut BTreeSet<String>,
+    scan_all: &mut BTreeSet<String>,
 ) -> Result<()> {
     let text = fs::read_to_string(path)?;
     for document in Deserializer::from_str(&text) {
@@ -110,6 +114,17 @@ fn index_file(
             identities.insert(id.to_owned()),
             "duplicate ast-grep rule `{id}`"
         );
+        if let Some(value) = rule
+            .get("metadata")
+            .and_then(|metadata| metadata.get("scan_all"))
+        {
+            let enabled = value
+                .as_bool()
+                .with_context(|| format!("metadata.scan_all for `{id}` must be a boolean"))?;
+            if enabled {
+                scan_all.insert(id.to_owned());
+            }
+        }
         catalog
             .entry(id.to_owned())
             .or_default()
@@ -195,4 +210,33 @@ pub(crate) fn filter_file_paths(
         })
         .cloned()
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_all_unions_metadata_and_configured_categories() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::create_dir(dir.path().join("rules"))?;
+        fs::write(dir.path().join("sgconfig.yml"), "ruleDirs: [rules]\n")?;
+        fs::write(
+            dir.path().join("rules/check.yml"),
+            "id: local\nlanguage: Rust\nmetadata:\n  category: policy\n  scan_all: true\nrule:\n  kind: function_item\n",
+        )?;
+        let mut ctx = Ctx::new(
+            dir.path().to_path_buf(),
+            crate::common::project::ProjectConfig::default(),
+        );
+        ctx.config.lint_exclude.scan_all_rules = vec!["policy".into()];
+        let rules = Rules::load(&ctx)?;
+        assert_eq!(rules.scan_all(), &BTreeSet::from(["local".into()]));
+        ctx.config.lint_exclude.scan_all_rules.clear();
+        assert_eq!(
+            Rules::load(&ctx)?.scan_all(),
+            &BTreeSet::from(["local".into()])
+        );
+        Ok(())
+    }
 }

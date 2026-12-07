@@ -6,7 +6,7 @@ use super::{Check, Context, Fixer, derivable_support, derivable_support::Kind};
 pub(crate) struct DerivableDisplay;
 
 impl DerivableDisplay {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         derivable_support::fix(
             ctx,
             Kind::Display,
@@ -15,7 +15,7 @@ impl DerivableDisplay {
     }
 }
 
-impl Check for DerivableDisplay {
+impl Check<crate::config::IdiomsConfig> for DerivableDisplay {
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }

@@ -4,7 +4,8 @@ use syn::{BinOp, Expr, ExprAssign, ExprBinary, Member, visit, visit::Visit};
 
 use super::index::WorkspaceStructIndex;
 
-pub(crate) fn crate_name_from_rel(rel: &str) -> Option<&str> {
+#[must_use]
+pub fn crate_name_from_rel(rel: &str) -> Option<&str> {
     let mut components = rel.split('/');
     if components.next() == Some("crates") {
         components.next()

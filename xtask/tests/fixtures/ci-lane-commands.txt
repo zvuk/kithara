@@ -3682,6 +3682,8 @@
   <require tools> cargo just sccache kache
   cargo fetch --locked
     RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -3690,6 +3692,8 @@
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=tooling
     CARGO_BUILD_JOBS=2
@@ -3700,6 +3704,8 @@
   <require tools> cargo just sccache kache
   cargo fetch --locked
     RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -3708,6 +3714,8 @@
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
@@ -3718,6 +3726,8 @@
   <require tools> cargo just sccache kache
   cargo fetch --locked
     RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -3726,6 +3736,8 @@
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
@@ -3736,6 +3748,8 @@
   <require tools> cargo just sccache kache
   cargo fetch --locked
     RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -3745,6 +3759,8 @@
   <require tools> cargo just sccache kache
   cargo fetch --locked
     RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
+    RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2
     KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/hang
@@ -3753,6 +3769,8 @@
   <require os> macos linux
   <require tools> cargo just sccache kache
   cargo fetch --locked
+    RUSTUP_TOOLCHAIN=1.100.0
+  cargo check --locked -p kithara-devtools --no-default-features
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=tooling
     CARGO_BUILD_JOBS=2

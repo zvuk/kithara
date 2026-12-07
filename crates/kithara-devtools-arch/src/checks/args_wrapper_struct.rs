@@ -14,7 +14,7 @@ pub(crate) mod consts {
 
 pub(crate) struct ArgsWrapperStruct;
 
-impl Check for ArgsWrapperStruct {
+impl Check<crate::config::ArchConfig> for ArgsWrapperStruct {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -91,7 +91,7 @@ mod tests {
     use kithara_devtools_context::common::scope::Scope;
 
     use super::*;
-    use crate::checks::struct_index::build_index_from_source;
+    use crate::testing::build_index_from_source;
 
     fn count(src: &str) -> usize {
         let idx = build_index_from_source(src);

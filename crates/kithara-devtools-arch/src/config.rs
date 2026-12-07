@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use anyhow::Result;
 use kithara_devtools_context::common::project::load_optional_config;
+use kithara_devtools_ratchet::thresholds::Thresholds;
 use serde::Deserialize;
 
 #[derive(Debug, Default, Clone)]
@@ -12,19 +13,25 @@ pub(crate) struct ArchConfig {
     pub(crate) thresholds: ThresholdsConfig,
 }
 
+impl kithara_devtools_ratchet::CheckConfig for ArchConfig {}
+
 impl ArchConfig {
-    pub(crate) fn load(dir: &Path) -> Result<Self> {
+    pub(crate) fn load_with_thresholds(
+        dir: &Path,
+        thresholds: &Thresholds,
+        built_ins: &[&str],
+    ) -> Result<Self> {
         Ok(Self {
             direction: load_optional_config(&dir.join("direction.toml"), "config")?,
             canonical_types: load_optional_config(&dir.join("canonical-types.toml"), "config")?,
-            thresholds: load_optional_config(&dir.join("thresholds.toml"), "config")?,
+            thresholds: thresholds.built_ins(built_ins)?,
             module_layers: load_optional_config(&dir.join("module-layers.toml"), "config")?,
         })
     }
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct DirectionConfig {
     #[serde(default)]
     pub(crate) exemptions: BTreeMap<String, String>,
@@ -43,7 +50,7 @@ pub(crate) struct Layer {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct CanonicalTypesConfig {
     #[serde(default, rename = "canonical")]
     pub(crate) entries: Vec<CanonicalType>,
@@ -58,7 +65,7 @@ pub(crate) struct CanonicalType {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) arc_clone_hotspots: WarnThreshold,
@@ -135,7 +142,7 @@ pub(crate) struct ThresholdsConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct MultiConstructorThreshold {
     /// Names that are always considered the canonical constructor.
     #[serde(default = "default_canonical_ctor_names")]
@@ -161,7 +168,7 @@ impl Default for MultiConstructorThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FieldPassthroughThreshold {
     #[serde(default)]
     pub(crate) exempt_files: Vec<String>,
@@ -195,7 +202,7 @@ impl Default for FieldPassthroughThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ArgsWrapperStructThreshold {
     #[serde(default)]
     pub(crate) exempt_files: Vec<String>,
@@ -224,7 +231,7 @@ const fn default_args_wrapper_min_call_sites() -> usize {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FieldCallSitesThreshold {
     #[serde(default)]
     pub(crate) exempt_files: Vec<String>,
@@ -246,7 +253,7 @@ const fn default_field_always_min_call_sites() -> usize {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct RedundantReexportThreshold {
     /// Sub-checks to run: `explicit_duplicate` (R1) and `associated_type_leak` (R2).
     #[serde(default = "default_redundant_reexport_detect")]
@@ -273,7 +280,7 @@ fn default_redundant_reexport_detect() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct CfgDensityThreshold {
     #[serde(default)]
     pub(crate) exclude_globs: Vec<String>,
@@ -295,7 +302,7 @@ impl Default for CfgDensityThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FileSizeThreshold {
     #[serde(default)]
     pub(crate) exclude_globs: Vec<String>,
@@ -314,7 +321,7 @@ impl Default for FileSizeThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FileDensityThreshold {
     pub(crate) deny_fns_per_type: f64,
     pub(crate) warn_fns_per_type: f64,
@@ -332,7 +339,7 @@ impl Default for FileDensityThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct SharedStateThreshold {
     #[serde(default = "default_shared_state_patterns")]
     pub(crate) patterns: Vec<String>,
@@ -351,7 +358,7 @@ impl Default for SharedStateThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct WarnThreshold {
     pub(crate) warn: usize,
 }
@@ -363,7 +370,7 @@ impl Default for WarnThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct GodModuleThreshold {
     /// Per-crate override map: crate-name → custom warn threshold. Lets
     /// app/test/macro crates relax the default without baselining each file.
@@ -384,7 +391,7 @@ impl Default for GodModuleThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct GodStructThreshold {
     /// Trait names whose impl methods are standard conformance (idiomatic
     /// plumbing), not accreted responsibility — `Drop`, `Default`, `From`,
@@ -482,7 +489,7 @@ fn default_std_traits() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct GodTraitThreshold {
     /// Number of method (`fn`) items in a single trait definition.
     pub(crate) warn: usize,
@@ -495,7 +502,7 @@ impl Default for GodTraitThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FnArgCountThreshold {
     /// Functions with this many arguments (excluding `self`) trigger a warn.
     /// Tighter than clippy's `too_many_arguments` default (7) — used as a
@@ -510,7 +517,7 @@ impl Default for FnArgCountThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FnCyclomaticThreshold {
     /// Cyclomatic complexity a function may reach; each point above it is one
     /// ratchet unit for that function.
@@ -524,7 +531,7 @@ impl Default for FnCyclomaticThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ModuleFanOutThreshold {
     /// Per-crate override map: crate-name → custom warn threshold.
     #[serde(default)]
@@ -545,7 +552,7 @@ impl Default for ModuleFanOutThreshold {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct NoLibStaticsThreshold {
     /// Crate names exempt from the rule. App / FFI / wasm / xtask / test
     /// support crates legitimately own singletons; lib crates do not.
@@ -555,7 +562,7 @@ pub(crate) struct NoLibStaticsThreshold {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct DspKernelRoutesThreshold {
     /// Directory containing Criterion benchmarks for routed DSP kernels.
     #[serde(default)]
@@ -578,7 +585,7 @@ pub(crate) struct DspKernelRoutesThreshold {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct PlatformLayerHygieneThreshold {
     /// Enables the consumer's explicitly configured platform ownership policy.
     #[serde(default)]
@@ -603,7 +610,7 @@ pub(crate) struct PlatformLayerHygieneThreshold {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct CancelRootSitesThreshold {
     /// Relative file paths where minting a fresh cancel root
     /// (`CancelToken::root` / `CancelToken::never`) is sanctioned: consumer-crate
@@ -626,7 +633,7 @@ pub(crate) struct CancelRootSitesThreshold {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct SmoothingPrimitiveSitesThreshold {
     #[serde(default)]
     pub(crate) allowed_files: Vec<String>,
@@ -639,7 +646,7 @@ pub(crate) struct SmoothingPrimitiveSitesThreshold {
 /// Files allowed to name firewheel's DSP helpers directly, and the helper
 /// modules the facade owns.
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FirewheelDspFacadeThreshold {
     #[serde(default)]
     pub(crate) allowed_files: Vec<String>,
@@ -648,7 +655,7 @@ pub(crate) struct FirewheelDspFacadeThreshold {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FacadePoolOwnerThreshold {
     /// Crates whose dual pool ownership is never flagged: the facade owns the
     /// pool crate it re-exports, so it names both by design.
@@ -657,7 +664,7 @@ pub(crate) struct FacadePoolOwnerThreshold {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct TokioDepQuarantineThreshold {
     /// Crates whose *production* tokio coupling is not yet migrated to the
     /// platform re-exports (W6 quarantine debt). Entries here are tracked work
@@ -678,7 +685,7 @@ pub(crate) struct TokioDepQuarantineThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct DeadExportsThreshold {
     /// Symbol names that are never flagged (e.g. FFI entry points the scanner
     /// cannot see called from non-Rust callers).
@@ -735,7 +742,7 @@ fn default_dead_exports_kinds() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct GenericParamCountThreshold {
     /// Items with this many generic params (type+lifetime+const) trigger a warn.
     pub(crate) warn_params: usize,
@@ -753,7 +760,7 @@ impl Default for GenericParamCountThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct TraitImplCountThreshold {
     /// Number of `impl Trait for X` blocks targeting one local type
     /// (per file, since the AST view is per-file). High count → god-type
@@ -779,7 +786,7 @@ fn default_shared_state_patterns() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FlatDirectoryThreshold {
     #[serde(default)]
     pub(crate) ignore_globs: Vec<String>,
@@ -798,7 +805,7 @@ impl Default for FlatDirectoryThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct MaxNestingThreshold {
     #[serde(default)]
     pub(crate) exempt_crates: Vec<String>,
@@ -815,7 +822,7 @@ impl Default for MaxNestingThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ReadmePresenceThreshold {
     #[serde(default)]
     pub(crate) exempt: Vec<String>,
@@ -840,7 +847,7 @@ pub(crate) enum AccessorSeverity {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct SingleImplSizeThreshold {
     /// Hard threshold: deny at this many lines.
     pub(crate) deny_lines: usize,
@@ -859,7 +866,7 @@ impl Default for SingleImplSizeThreshold {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct SingleWordFilenamesThreshold {
     /// `warn` (track via baseline) or `deny` (fail on new offenders) or `off`.
     pub(crate) severity: AccessorSeverity,
@@ -894,7 +901,7 @@ fn default_single_word_exempt_filenames() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct RedundantAccessorsThreshold {
     pub(crate) p1_severity: AccessorSeverity,
     pub(crate) p2_severity: AccessorSeverity,
@@ -1014,7 +1021,7 @@ fn default_writer_methods() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct MixedEntitiesThreshold {
     /// Files with this many sizable types → deny.
     pub(crate) deny: usize,
@@ -1041,7 +1048,7 @@ impl Default for MixedEntitiesThreshold {
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ModuleLayersConfig {
     #[serde(default, rename = "crate")]
     pub(crate) crates: Vec<CrateLayers>,

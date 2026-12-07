@@ -15,20 +15,20 @@ ignored = ["proc-macro2"]
 kithara-devtools-context = { workspace = true }
 
 anyhow = { workspace = true }
+cargo_metadata = { workspace = true }
 delegate = { workspace = true }
 derive_more = { workspace = true }
 fieldwork = { workspace = true }
 glob = { workspace = true }
 hex = { workspace = true }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
+quote = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 syn = { workspace = true, features = ["full", "extra-traits", "visit"] }
-toml = { workspace = true }
-
-[dev-dependencies]
 tempfile = { workspace = true }
+toml = { workspace = true }
 
 [lints]
 workspace = true

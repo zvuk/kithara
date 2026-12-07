@@ -25,7 +25,7 @@ pub(crate) mod consts {
 pub(crate) struct CommentHygiene;
 
 impl CommentHygiene {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.comment_hygiene;
         let reported = reported_category_lines(ctx)?;
         let unreported = HashSet::new();
@@ -69,7 +69,11 @@ impl CommentHygiene {
     }
 }
 
-impl Check for CommentHygiene {
+impl Check<crate::config::StyleConfig> for CommentHygiene {
+    fn caches_by_file(&self) -> bool {
+        true
+    }
+
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }

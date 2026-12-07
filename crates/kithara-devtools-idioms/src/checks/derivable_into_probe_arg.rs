@@ -13,7 +13,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivableIntoProbeArg;
 
-impl Check for DerivableIntoProbeArg {
+impl Check<crate::config::IdiomsConfig> for DerivableIntoProbeArg {
     fn id(&self) -> &'static str {
         "derivable_into_probe_arg"
     }

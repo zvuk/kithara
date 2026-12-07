@@ -15,7 +15,7 @@ pub(crate) mod consts {
 
 pub(crate) struct NestedIfLetPyramid;
 
-impl Check for NestedIfLetPyramid {
+impl Check<crate::config::IdiomsConfig> for NestedIfLetPyramid {
     fn id(&self) -> &'static str {
         consts::ID
     }

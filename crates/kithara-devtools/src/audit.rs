@@ -34,9 +34,9 @@ enum Status {
     Skip,
 }
 
-pub(crate) fn run(args: &AuditArgs, ctx: &Ctx) -> Result<()> {
+pub(crate) fn run(args: &AuditArgs, ctx: &Ctx, plugins: &crate::PluginRegistry) -> Result<()> {
     if args.autofix {
-        run_autofix(ctx);
+        run_autofix(ctx, plugins);
     }
 
     let scope = match Scope::resolve(
@@ -61,7 +61,7 @@ pub(crate) fn run(args: &AuditArgs, ctx: &Ctx) -> Result<()> {
             println!("orphans: skipped (non-crate scope)");
             Status::Skip
         } else {
-            match run_stage(command.program, &command.args, ctx) {
+            match run_stage(command.program, &command.args, ctx, plugins) {
                 Ok(()) => Status::Ok,
                 Err(error) => {
                     if command.program == "xtask" {
@@ -87,14 +87,19 @@ pub(crate) fn run(args: &AuditArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn run_stage(program: &str, args: &[String], ctx: &Ctx) -> Result<()> {
+fn run_stage(
+    program: &str,
+    args: &[String],
+    ctx: &Ctx,
+    plugins: &crate::PluginRegistry,
+) -> Result<()> {
     if program == "xtask" {
         let command = CoreCommand::augment_subcommands(clap::Command::new("xtask"));
         let matches = command.try_get_matches_from(
             std::iter::once("xtask").chain(args.iter().map(String::as_str)),
         )?;
         let command = CoreCommand::from_arg_matches(&matches)?;
-        return crate::run(&command, ctx);
+        return crate::run_with_plugins(&command, ctx, plugins);
     }
     let status = Command::new(program).args(args).status()?;
     if status.success() {
@@ -104,7 +109,7 @@ fn run_stage(program: &str, args: &[String], ctx: &Ctx) -> Result<()> {
     }
 }
 
-fn run_autofix(ctx: &Ctx) {
+fn run_autofix(ctx: &Ctx, plugins: &crate::PluginRegistry) {
     section("autofix: fmt");
     report_autofix(run_external("cargo", &["+nightly", "fmt", "--all"]));
     section("autofix: clippy (1/2)");
@@ -142,7 +147,7 @@ fn run_autofix(ctx: &Ctx) {
         ctx,
     ));
     section("autofix: xtask lint");
-    report_autofix(lint::run(
+    report_autofix(lint::run_with_plugins(
         &lint::LintArgs {
             command: None,
             crates: Vec::new(),
@@ -151,6 +156,7 @@ fn run_autofix(ctx: &Ctx) {
             fix: true,
         },
         ctx,
+        plugins,
     ));
     section("autofix: clippy (2/2)");
     report_autofix(run_external(

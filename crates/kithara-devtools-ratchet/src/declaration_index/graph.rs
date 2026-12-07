@@ -5,18 +5,16 @@ use std::{
 };
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
+use syn::Item;
+
+use super::modules::{Source, conditional_path, known_attrs, module_file};
+use crate::{
+    CheckContext,
     exclude::item_attrs,
     imports::{Import, use_tree},
 };
-use syn::Item;
 
-use super::{
-    super::Context,
-    modules::{Source, conditional_path, known_attrs, module_file},
-};
-
-pub(crate) type DeclarationKey = (PathBuf, Vec<String>);
+pub type DeclarationKey = (PathBuf, Vec<String>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -32,7 +30,7 @@ pub(super) struct Module {
 }
 
 #[derive(Default)]
-pub(crate) struct DeclarationIndex {
+pub struct DeclarationIndex {
     pub(super) locations: BTreeMap<(String, Vec<String>), BTreeSet<DeclarationKey>>,
     pub(super) declarations: BTreeMap<DeclarationKey, Option<Kind>>,
     pub(super) modules: BTreeMap<DeclarationKey, Module>,
@@ -40,7 +38,9 @@ pub(crate) struct DeclarationIndex {
 }
 
 impl DeclarationIndex {
-    pub(crate) fn build(ctx: &Context<'_>) -> Result<Self> {
+    /// # Errors
+    /// Returns an error when the workspace root cannot be resolved.
+    pub fn build<C>(ctx: &CheckContext<'_, C>) -> Result<Self> {
         let mut index = Self::default();
         let workspace = fs::canonicalize(ctx.workspace_root)?;
         let mut roots = BTreeMap::<PathBuf, usize>::new();
@@ -102,12 +102,12 @@ struct Graph<'a, F> {
     active: BTreeSet<PathBuf>,
 }
 
-impl<'ast, F> Graph<'_, F>
+impl<F> Graph<'_, F>
 where
-    F: Fn(&Path) -> Result<Option<&'ast syn::File>>,
+    F: Fn(&Path) -> Option<syn::File>,
 {
     fn file(&mut self, source: &Source) -> Result<()> {
-        let Some(file) = (self.load)(&source.file)? else {
+        let Some(file) = (self.load)(&source.file) else {
             self.index
                 .modules
                 .entry(source.module.clone())
@@ -249,8 +249,8 @@ fn declaration(item: &Item) -> Option<(String, Option<Kind>)> {
     Some((ident.to_string(), kind))
 }
 
-fn external_roots(
-    ctx: &Context<'_>,
+fn external_roots<C>(
+    ctx: &CheckContext<'_, C>,
     package: &cargo_metadata::Package,
 ) -> BTreeMap<String, Option<PathBuf>> {
     let mut out: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();

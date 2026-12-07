@@ -9,7 +9,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivableMirror;
 
-impl Check for DerivableMirror {
+impl Check<crate::config::IdiomsConfig> for DerivableMirror {
     fn id(&self) -> &'static str {
         "derivable_mirror"
     }

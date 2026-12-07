@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
-use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::Ctx;
+use kithara_test_args::discovery::test_targets_for_platform;
 
 use super::{
     command::{NextestAction, requested_lane, run_draft},

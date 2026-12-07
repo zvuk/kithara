@@ -6,8 +6,8 @@ use std::{
 };
 
 use cargo_metadata::{Metadata, MetadataCommand};
-use kithara_devtools_arch::test_targets_for_platform;
 use kithara_devtools_context::common::project::{ProjectConfig, TestCargoOptions, TestRunner};
+use kithara_test_args::discovery::test_targets_for_platform;
 use tempfile::TempDir;
 
 use super::{

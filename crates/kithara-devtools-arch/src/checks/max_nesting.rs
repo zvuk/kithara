@@ -1,10 +1,7 @@
 use std::path::{Component, Path};
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
-};
+use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
 
 use super::{Check, Context};
 
@@ -14,7 +11,11 @@ pub(crate) mod consts {
 
 pub(crate) struct MaxNesting;
 
-impl Check for MaxNesting {
+impl Check<crate::config::ArchConfig> for MaxNesting {
+    fn caches_by_file(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -23,8 +24,8 @@ impl Check for MaxNesting {
         let cfg = &ctx.config.thresholds.max_nesting;
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let rel = relative_to(ctx.workspace_root, &path);
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let rel = relative_to(ctx.workspace_root, path);
             let Some(crate_name) = crate_name_from(rel) else {
                 continue;
             };

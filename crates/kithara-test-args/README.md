@@ -27,4 +27,7 @@ assert!(args.flags().contains(TestFlags::TOKIO | TestFlags::SERIAL));
 assert_eq!(args.flash(), Some(false));
 ```
 
+The optional `discovery` feature exposes source-based platform target selection
+and Apple cfg discovery for tooling using this attribute syntax.
+
 See the [crate contracts](https://github.com/zvuk/kithara/wiki/Crates).

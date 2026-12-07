@@ -30,7 +30,7 @@ pub(crate) mod consts {
 pub(crate) struct ConstLocality;
 
 impl ConstLocality {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let mut outcome = FixOutcome::default();
         for file in analyze(ctx)? {
             let Some(src) = ctx.scan.source(&file.path) else {
@@ -59,7 +59,7 @@ impl ConstLocality {
     }
 }
 
-impl Check for ConstLocality {
+impl Check<crate::config::StyleConfig> for ConstLocality {
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }

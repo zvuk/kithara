@@ -1,9 +1,5 @@
 use anyhow::{Context as _, Result};
-use kithara_devtools_ratchet::{
-    parse::count_items,
-    violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
-};
+use kithara_devtools_ratchet::{parse::count_items, violation::Violation, walker::relative_to};
 
 use super::{Check, Context};
 
@@ -13,7 +9,11 @@ pub(crate) mod consts {
 
 pub(crate) struct FileDensity;
 
-impl Check for FileDensity {
+impl Check<crate::config::ArchConfig> for FileDensity {
+    fn caches_by_file(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -22,10 +22,11 @@ impl Check for FileDensity {
         let cfg = &ctx.config.thresholds.file_density;
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let Some(file) = ctx.parsed_file(&path)? else {
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some(parsed) = ctx.parsed_file(path) else {
                 continue;
             };
+            let file = &parsed;
             let stats = count_items(file);
             if stats.fns < cfg.min_fns_to_evaluate {
                 continue;
@@ -35,7 +36,7 @@ impl Check for FileDensity {
             let numer =
                 u32::try_from(stats.fns).context("file_density: fns count overflows u32")?;
             let ratio = f64::from(numer) / f64::from(denom);
-            let key = relative_to(ctx.workspace_root, &path)
+            let key = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
             let msg = format!(
@@ -110,7 +111,11 @@ mod fixtures {
         config.thresholds.file_density.warn_fns_per_type = 2.0;
         config.thresholds.fn_arg_count.warn = 2;
         let scope = Scope::default();
-        let ctx = Context::new(&config, &metadata, dir.path(), &scope);
+        let scan = kithara_devtools_ratchet::scan::Scan::new(dir.path());
+
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+        let ctx = Context::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
 
         assert!(FileDensity.run(&ctx).expect("density findings").is_empty());
         assert!(FnArgCount.run(&ctx).expect("argument findings").is_empty());

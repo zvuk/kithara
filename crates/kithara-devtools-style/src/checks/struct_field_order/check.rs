@@ -25,7 +25,7 @@ pub(crate) mod consts {
 pub(crate) struct StructFieldOrder;
 
 impl StructFieldOrder {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.struct_field_order;
         let closed_root = safety::closed_workspace_root(ctx);
         let mut outcome = FixOutcome::default();
@@ -59,7 +59,7 @@ impl StructFieldOrder {
     }
 }
 
-impl Check for StructFieldOrder {
+impl Check<crate::config::StyleConfig> for StructFieldOrder {
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }

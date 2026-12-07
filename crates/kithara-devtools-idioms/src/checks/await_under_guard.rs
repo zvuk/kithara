@@ -55,7 +55,7 @@ deadlocks are silent.";
 
 pub(crate) struct AwaitUnderGuard;
 
-impl Check for AwaitUnderGuard {
+impl Check<crate::config::IdiomsConfig> for AwaitUnderGuard {
     fn id(&self) -> &'static str {
         consts::ID
     }
