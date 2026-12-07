@@ -332,6 +332,7 @@ mod tests {
         platform::{
             CancelScope,
             sync::{Arc, Mutex},
+            thread::paced_backoff,
             tokio::{self, sync::broadcast, task::spawn_blocking},
         },
         play::{
@@ -1156,11 +1157,14 @@ mod tests {
         result
     }
 
+    /// A counted pool waiter yields its clock credit while the named worker exits.
     #[hang_watchdog(timeout = Duration::from_secs(1))]
     #[kithara::flash(io)]
     fn joined(thread: JoinHandle<()>) -> std::thread::Result<()> {
         while !thread.is_finished() {
-            hang_park!(|remaining: Duration| sleep(remaining.min(Duration::from_millis(10))));
+            hang_park!(|remaining: Duration| paced_backoff(
+                remaining.min(Duration::from_millis(10))
+            ));
         }
         hang_reset!();
         thread.join()
