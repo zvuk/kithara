@@ -28,6 +28,29 @@ just lint style --fix
 
 Prints deny/warn/regression counts across style checks (`doc_examples`, `doc_staleness`, `doc_size`, formatting) against `.config/style/baseline.toml`.
 
+### README policy
+
+`readme_shape` is disabled until `include_globs` selects documents in
+`.config/style/thresholds.toml`. Selected tracked READMEs must belong to one Cargo package,
+use its name as their title, and state their role before the first section.
+Branding and badge rules are opt-in:
+
+```toml
+[readme_shape]
+include_globs = ["packages/*/README.md"]
+sections = ["Usage", "Features"]
+header_marker = "project-logo.svg"
+registry_badges = true
+license_badge = true
+portable_header = true
+```
+
+An empty `sections` list leaves section names and ordering unrestricted.
+`header_marker` requires a literal preamble fragment. Registry badges follow the
+package's publish setting; license badges match its manifest license.
+`portable_header` rejects parent-directory links in the preamble. Omit these
+options to leave external projects free of repository branding requirements.
+
 ## Key Types
 
 - `StyleArgs`: CLI arguments for `lint style`.

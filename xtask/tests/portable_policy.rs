@@ -383,3 +383,18 @@ fn target_gate_config_scan_preserves_one_category_and_its_severity() {
         );
     }
 }
+
+#[test]
+fn kithara_readme_policy_is_explicit() {
+    let style = config("style");
+    let readme = &style["readme_shape"];
+    assert_eq!(readme["header_marker"].as_str(), Some("logo.svg"));
+    for key in ["registry_badges", "license_badge", "portable_header"] {
+        assert_eq!(readme[key].as_bool(), Some(true), "{key}");
+    }
+    assert_eq!(strings(&readme["include_globs"]), ["crates/*/README.md"]);
+    assert_eq!(
+        strings(&readme["sections"]),
+        ["Usage", "Key Types", "Features", "Integration"]
+    );
+}

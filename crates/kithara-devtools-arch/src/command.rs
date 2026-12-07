@@ -24,7 +24,8 @@ use rayon::prelude::*;
 
 use super::{
     checks::{
-        Check, Context, direction::Direction, redundant_accessors::RedundantAccessors, registry,
+        Check, Context, dep_boundaries::DepBoundaries, direction::Direction,
+        redundant_accessors::RedundantAccessors, registry,
     },
     config::ArchConfig,
 };
@@ -128,9 +129,11 @@ pub fn run_with_checks(
     let config = ArchConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
     let mut registry = builtins;
     register_plugins(&mut registry, &thresholds, plugins)?;
-    let resolved = if !config.direction.layers.is_empty()
-        && (args.check.is_empty() || args.check.iter().any(|id| id == Direction.id()))
-    {
+    let direction_selected = !config.direction.layers.is_empty()
+        && (args.check.is_empty() || args.check.iter().any(|id| id == Direction.id()));
+    let boundaries_selected = !config.thresholds.dep_boundaries.rules.is_empty()
+        && (args.check.is_empty() || args.check.iter().any(|id| id == DepBoundaries.id()));
+    let resolved = if direction_selected || boundaries_selected {
         Some(workspace.resolved_metadata()?)
     } else {
         None
