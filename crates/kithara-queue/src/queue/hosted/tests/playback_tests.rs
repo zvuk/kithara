@@ -1,5 +1,6 @@
 use kithara_platform::time::Duration;
 use kithara_play::{DeckEvent, Slot};
+use kithara_signal::ChannelLayout;
 
 use super::*;
 use crate::{Transition, mock::fixture_uri, queue::state::tests::wait_for_queue_event};
@@ -329,7 +330,7 @@ async fn play_retries_the_current_track_after_its_prefetch_failed(
     assert_eq!(loaded.opened.src.as_ref(), source);
     assert_eq!(
         loaded.opened.pcm.spec(),
-        AudioSpec::stereo(mock::SAMPLE_RATE)
+        AudioSpec::new(ChannelLayout::unspecified(2), mock::SAMPLE_RATE)
     );
     assert!(
         loaded
