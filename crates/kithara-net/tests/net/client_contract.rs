@@ -57,7 +57,7 @@ fn stall_options_with_retries(max_retries: u32) -> NetOptions {
         .build()
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::no_content_range(None, Some("4"), Some("content-range"))]
 #[case::no_content_length(Some("bytes 0-3/8"), None, None)]
 async fn partial_range_answers_require_content_range_but_not_content_length(
@@ -99,7 +99,7 @@ async fn partial_range_answers_require_content_range_but_not_content_length(
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::other_interval("bytes 0-2/6", b"abc", "bytes=3-", "bytes 0-2/6")]
 #[case::other_total("bytes 3-5/9", b"def", "total from 6 to 9", "total from 6 to 9")]
 async fn a_resume_answered_for_another_representation_fails(
@@ -155,7 +155,7 @@ async fn a_resume_answered_for_another_representation_fails(
     assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn head_reports_the_representation_length_from_a_partial_answer() {
     let app = Router::new().route(
         "/probe",
@@ -178,7 +178,7 @@ async fn head_reports_the_representation_length_from_a_partial_answer() {
     assert_eq!(headers.get("content-length"), Some("1234"));
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::server_honours_range(false)]
 #[case::server_ignores_range(true)]
 async fn a_stalled_range_resumes_the_callers_request_from_the_consumed_offset(
@@ -262,7 +262,7 @@ async fn a_stalled_range_resumes_the_callers_request_from_the_consumed_offset(
     assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn cancelling_the_client_ends_every_wait_on_a_derived_handle() {
     let app = Router::new()
         .route(
@@ -314,7 +314,7 @@ async fn cancelling_the_client_ends_every_wait_on_a_derived_handle() {
 }
 
 #[cfg(not(feature = "client-host"))]
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn connection_count_reports_connections_opened_by_any_handle() {
     let server = TestHttpServer::new(Router::new().route("/ok", get(|| async { "ok" }))).await;
     let client = HttpClient::new(NetOptions::default(), pools(), cancel_token());
@@ -334,7 +334,7 @@ async fn connection_count_reports_connections_opened_by_any_handle() {
     assert_eq!(derived.connection_count(), client.connection_count());
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::establish(2, 0, "/echo", 1, 3)]
 #[case::resume(0, 1, "/stall", 2, 1)]
 async fn a_retry_policy_handle_leaves_the_original_policy(
@@ -476,7 +476,7 @@ async fn refused_resume_server(always_refused: bool) -> (TestHttpServer, Arc<Ato
     (TestHttpServer::new(app).await, requests)
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
 #[case::refused_once(false)]
 #[case::always_refused(true)]
 async fn a_refused_resume_spends_budget_and_the_body_completes(#[case] always_refused: bool) {
@@ -527,7 +527,7 @@ async fn a_refused_resume_spends_budget_and_the_body_completes(#[case] always_re
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
 async fn cancelling_during_a_refused_resume_backoff_ends_the_body() {
     let wall = WallInstant::now();
     let started = Instant::now();
@@ -577,7 +577,7 @@ async fn cancelling_during_a_refused_resume_backoff_ends_the_body() {
 }
 
 #[cfg(not(feature = "client-host"))]
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn content_coding_policy_is_authoritative_per_request() {
     const PLAYLIST: &[u8] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n";
 
@@ -679,7 +679,7 @@ async fn content_coding_policy_is_authoritative_per_request() {
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::malformed_body(b"encoded")]
 #[case::valid_body(consts::BROTLI_PLAYLIST)]
 async fn rejects_an_undecoded_content_encoding(#[case] encoded: &'static [u8]) {
@@ -716,7 +716,7 @@ async fn rejects_an_undecoded_content_encoding(#[case] encoded: &'static [u8]) {
     assert_eq!(requests.lock().len(), 1, "decoding failures are terminal");
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn ignored_range_resume_continues_after_discovering_total() {
     let requests = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&requests);

@@ -1,8 +1,8 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::declaration::{Case, Truth};
+use super::declaration::{Arm, Case, Truth};
 use crate::bench::command::sha256;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -152,4 +152,25 @@ pub(super) fn inventory(raw: &[u8]) -> Result<Value> {
     }
     ensure!(!entries.is_empty(), "native inventory is empty");
     Ok(value)
+}
+
+pub(super) fn arm_available(inventory: &Value, arm: &Arm) -> Result<bool> {
+    let entry = inventory
+        .as_array()
+        .context("native inventory")?
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some(&arm.id))
+        .context("declared workload missing from native inventory")?;
+    if entry["status"] == "unavailable" {
+        return Ok(false);
+    }
+    ensure!(
+        entry["status"] == "available" && entry["precision"].as_str() == Some(&arm.precision),
+        "native inventory precision/status mismatch"
+    );
+    ensure!(
+        arm.sdk.is_some() || !arm.id.contains("yuby"),
+        "available Yuby requires SDK identity"
+    );
+    Ok(true)
 }

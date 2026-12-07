@@ -48,7 +48,10 @@ impl NativeInner {
         let _ = tolerance;
         match self.queue.seek(to_seconds) {
             Ok(_outcome) => callback.on_complete(true),
-            Err(_) => callback.on_complete(false),
+            Err(error) => {
+                tracing::warn!(%error, to_seconds, "seek was not accepted");
+                callback.on_complete(false);
+            }
         }
     }
 

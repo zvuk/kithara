@@ -24,7 +24,7 @@ final class PlayerOutputMeterUITests: XCTestCase {
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
 
         let row = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", url)).firstMatch
-        for _ in 0..<8 where !row.isHittable { app.swipeUp() }
+        for _ in 0..<48 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.isHittable)
         row.tap()
 

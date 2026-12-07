@@ -5,9 +5,11 @@ use kithara_signal::SessionFrame;
 use crate::{SessionAnchor, SessionBeat, Tempo, TrajectoryError};
 
 /// Host tempo over session time, retaining the executed approach at every target.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub struct TempoTrajectory {
     steps: Vec<SessionAnchor>,
+    #[field(get, vis = "pub(crate)", copy)]
     beats_per_bar: NonZeroU16,
 }
 
@@ -166,10 +168,6 @@ impl TempoTrajectory {
     pub fn reaxis_observed(&mut self, anchor: SessionAnchor) {
         self.steps.clear();
         self.steps.push(anchor);
-    }
-
-    pub(crate) fn beats_per_bar(&self) -> f64 {
-        f64::from(self.beats_per_bar.get())
     }
 
     /// The output sample rate used for beat and frame conversion.

@@ -6,19 +6,22 @@ use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_play::{
-    Bound, DeckEvent, DeckPart, Outbox, PlayError, PlaybackFault, Player, PlayerConfig, Settled,
-    Slot, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings, TrackSettingsChange,
-    TrackSnapshot, TrackStatus as PlayerTrackStatus, WarpControls,
+    Bound, DeckEvent, DeckPart, Outbox, PlayError, PlaybackFault, Player, PlayerConfig, SeekBatch,
+    Settled, Slot, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings,
+    TrackSettingsChange, TrackSnapshot, TrackStatus as PlayerTrackStatus, WarpControls,
 };
-use kithara_render::LaneFrame;
-use kithara_signal::{AudioSpec, FrameCount, SessionFrame};
+use kithara_render::{LaneFrame, bridge::SlotMark};
+use kithara_signal::{AudioSpec, FrameCount, SegmentId, SessionFrame};
 use kithara_test_utils::kithara;
 
 use super::*;
 use crate::{
     CrossfadeSettings, ItemEvent, PlaybackOrder, QueueConfig, QueueSettings, TrackSource,
     Transition,
-    queue::{slots::Active, types::TargetBound},
+    queue::{
+        slots::Active,
+        types::{SeekPosition, TargetBound},
+    },
     test_pools::TestPools,
     track::TrackRecord,
 };
@@ -258,7 +261,7 @@ fn every_queue_turn_drains_active_and_parked_lane_feedback() {
             track.3.push_back(Settled::Applied {
                 seq,
                 at: LaneFrame {
-                    segment: kithara_signal::SegmentId::FIRST,
+                    segment: SegmentId::FIRST,
                     frame: turn,
                 },
             });
@@ -599,6 +602,38 @@ fn selected_second() -> (TestQueue, TrackId, TrackId) {
     queue.current = Some(second);
     queue.publish();
     (queue, first, second)
+}
+
+#[kithara::test]
+#[case::older(SegmentId::FIRST, false)]
+#[case::matching(SegmentId::FIRST.next(), true)]
+#[case::newer(SegmentId::FIRST.next().next(), true)]
+fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
+    #[case] observed: SegmentId,
+    #[case] released: bool,
+) {
+    let (mut queue, _, current) = selected_second();
+    queue.held_position = Some(SeekPosition::Pending {
+        item: current,
+        sent: SeekBatch::Deck(fixture_seq()),
+        to: Duration::from_secs(2),
+        segment: Some(SegmentId::FIRST.next()),
+    });
+    let index = queue.active_current_index().expect("current track");
+    let track = &mut queue.active.get_mut(index).expect("current slot").track.0;
+    track.position = Duration::from_millis(2_250);
+    track.mark = Some(SlotMark {
+        session: SessionFrame::new(0),
+        lane: LaneFrame {
+            segment: observed,
+            frame: 0,
+        },
+        position: track.position,
+    });
+    queue.publish();
+    let expected = Some(if released { 2.25 } else { 2.0 });
+    assert_eq!(queue.control().position_seconds(), expected);
+    assert_eq!(queue.control().playback_view().position, expected);
 }
 
 fn report(queue: &mut TestQueue, event: DeckEvent) {
