@@ -199,7 +199,7 @@ fn conflicting_transport_cancels_the_unpublished_candidate(
         },
         Conflict::Fade => TrackCommand::Fade {
             at: When::Next,
-            settings: CrossfadeSettings::default(),
+            envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
             dir: FadeDir::Out,
         },
         Conflict::PlayAfter => TrackCommand::PlayAfter { track: B },
@@ -740,7 +740,7 @@ fn stopping_transport_refuses_to_interrupt_a_published_speed(#[case] chain: bool
     } else {
         TrackCommand::Fade {
             at: When::Next,
-            settings: CrossfadeSettings::default(),
+            envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
             dir: FadeDir::Out,
         }
     };
