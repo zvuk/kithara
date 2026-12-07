@@ -356,6 +356,7 @@ pub(super) struct PlaybackOperation {
     pub(super) segment: SegmentId,
     pub(super) basis: Vec<(Slot, Option<Seq>)>,
     pub(super) action: Option<PlaybackAction>,
+    pub(super) fade: Option<FadeDir>,
     /// A later applied transport already determines this operation's status.
     pub(super) obsolete: bool,
     /// The newest applied envelope descendant of this pending transport.

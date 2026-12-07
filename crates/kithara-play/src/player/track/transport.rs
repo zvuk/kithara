@@ -7,7 +7,8 @@ use kithara_audio::TrackFailureKind;
 use kithara_command::{Batch, Outcome, Publication, PublicationState, Rejection, Seq, When};
 use kithara_config::{ConfigOwner, LiveConfig};
 use kithara_render::{
-    LaneApplied, LaneCommand, LaneFrame, LaneProtocol, LaneTarget, bridge::PlaybackFault,
+    LaneApplied, LaneCommand, LaneFrame, LaneProtocol, LaneTarget,
+    bridge::{FadeDir, PlaybackFault},
 };
 use kithara_signal::SessionFrame;
 use kithara_sync::SpeedCurve;
@@ -225,10 +226,7 @@ impl PlayerImpl {
     ) -> Result<Seq, PlayError> {
         if self.adoptions.cancelling()
             || self.lane_commands.admission.is_some()
-            || self
-                .playback_commands
-                .iter()
-                .any(|operation| operation.action == Some(PlaybackAction::Stop))
+            || stopping_or_fading_out(self)
         {
             return Err(PlayError::NotReady);
         }
@@ -278,6 +276,7 @@ impl PlayerImpl {
             || candidate.epoch != out.pass().and_then(|pass| pass.deck.epoch)
             || !matches!(self.status, TrackStatus::Playing { .. })
             || self.preparation_closed()
+            || stopping_or_fading_out(self)
         {
             drop(candidate);
             notify_lane(self);
@@ -543,6 +542,16 @@ fn notify_lane(track: &PlayerImpl) {
     if let Some(sender) = track.lane.sender() {
         sender.notify();
     }
+}
+
+fn stopping_or_fading_out(track: &PlayerImpl) -> bool {
+    track.fading_out
+        || track.playback_commands.iter().any(|operation| {
+            matches!(
+                operation.action,
+                Some(PlaybackAction::Stop | PlaybackAction::Detach)
+            ) || operation.fade == Some(FadeDir::Out)
+        })
 }
 
 fn finish_speed(track: &mut PlayerImpl, seq: Seq) {

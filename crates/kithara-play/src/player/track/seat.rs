@@ -146,6 +146,7 @@ impl PlayerImpl {
             if self.play.is_none() {
                 self.play = attaching.and_then(|attach| attach.play);
             }
+            self.fading_out = false;
             self.playback_commands.clear();
             self.adoptions.clear();
             self.mark = None;

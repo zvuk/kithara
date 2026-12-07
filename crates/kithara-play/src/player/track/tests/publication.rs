@@ -66,6 +66,21 @@ fn tick(track: &mut Track, rig: &mut Rig) {
     in_pass(rig, frame(0), |out| track.tick(frame(0), out));
 }
 
+fn settle_deck(track: &mut Track, rig: &mut Rig, receipt: Receipt<DeckProtocol>) -> Settled {
+    let seq = receipt.seq();
+    let (outcome, mut batch) = receipt.into();
+    in_pass(rig, frame(0), |out| {
+        track.settle(
+            TrackReceipt::Deck {
+                seq,
+                outcome: &outcome,
+                batch: &mut batch,
+            },
+            out,
+        )
+    })
+}
+
 #[kithara::test]
 fn a_ready_candidate_changes_projection_only_when_the_owner_publishes() {
     let (mut track, mut inbox) = sounding();
@@ -813,4 +828,256 @@ fn terminal_deck_events_cancel_preparation_before_another_owner_tick(#[case] end
         matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, reason: Rejection::Aborted }) if actual == seq)
     );
     assert!(track.lane_receipt().is_none());
+}
+
+#[kithara::test]
+#[case::queued(false)]
+#[case::active_envelope(true)]
+fn a_queued_or_active_fade_out_refuses_speed_admission_and_never_strands_faded_controls(
+    #[case] active_envelope: bool,
+) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let credits = track.lane.available();
+    command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::Fade {
+            at: When::Next,
+            envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
+            dir: FadeDir::Out,
+        },
+    );
+    if active_envelope {
+        let receipt = answer_next(&mut rig, Ok(()));
+        settle_deck(&mut track, &mut rig, receipt);
+        assert!(track.playback_commands.is_empty());
+        assert!(matches!(track.status, TrackStatus::Playing { .. }));
+    }
+    let result = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::AdmitSpeed {
+                speed: SpeedCurve::Constant(2.0),
+                at: frame(TARGET),
+            },
+            out,
+        )
+    });
+    assert!(matches!(result, Err(PlayError::NotReady)));
+    assert!(track.lane_commands.admission.is_none());
+    assert!(!track.speed_unanswered());
+    assert!(!inbox.has_proposals());
+    assert_eq!(track.lane.available(), credits);
+
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 1.0);
+    assert!(!track.speed_unanswered());
+
+    if !active_envelope {
+        let receipt = answer_next(&mut rig, Ok(()));
+        settle_deck(&mut track, &mut rig, receipt);
+        let while_running = in_pass(&mut rig, frame(0), |out| {
+            track.apply(
+                TrackCommand::AdmitSpeed {
+                    speed: SpeedCurve::Constant(2.0),
+                    at: frame(TARGET),
+                },
+                out,
+            )
+        });
+        assert!(matches!(while_running, Err(PlayError::NotReady)));
+        assert!(track.lane_commands.admission.is_none());
+    }
+
+    in_pass(&mut rig, frame(0), |out| {
+        track.settle(
+            TrackReceipt::Event(DeckEvent::Faded {
+                slot: A,
+                at: frame(128),
+            }),
+            out,
+        )
+    });
+    assert_eq!(track.status, TrackStatus::Faded { at: frame(128) });
+    assert!(!track.speed_unanswered());
+
+    let controls =
+        TrackSettingsChange::Controls(kithara_warp::WarpControlsChange::Pitch(Pitch::HELD));
+    in_pass(&mut rig, frame(0), |out| {
+        assert_eq!(
+            track
+                .admit(controls, When::Next, out)
+                .expect("controls admitted after Faded"),
+            Some(0)
+        );
+        assert!(
+            track
+                .apply(TrackCommand::Configure(controls, When::Next), out)
+                .expect("controls apply after Faded")
+                .is_some()
+        );
+        assert!(
+            track
+                .apply(TrackCommand::Play { at: When::Next }, out)
+                .expect("play after Faded")
+                .is_some()
+        );
+        assert!(
+            track
+                .apply(
+                    TrackCommand::Seek {
+                        to: Position::from_secs(3),
+                    },
+                    out
+                )
+                .expect("seek after Faded")
+                .is_some()
+        );
+    });
+}
+
+#[kithara::test]
+#[case::fade_in_reverses_active_fade_out(true)]
+#[case::rejected_queued_fade_out(false)]
+fn reversing_or_rejecting_a_fade_out_reopens_speed_admission(#[case] reverse: bool) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::Fade {
+            at: When::Next,
+            envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
+            dir: FadeDir::Out,
+        },
+    );
+    let while_queued = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::AdmitSpeed {
+                speed: SpeedCurve::Constant(2.0),
+                at: frame(TARGET),
+            },
+            out,
+        )
+    });
+    assert!(matches!(while_queued, Err(PlayError::NotReady)));
+
+    if reverse {
+        let receipt = answer_next(&mut rig, Ok(()));
+        settle_deck(&mut track, &mut rig, receipt);
+        let while_active = in_pass(&mut rig, frame(0), |out| {
+            track.apply(
+                TrackCommand::AdmitSpeed {
+                    speed: SpeedCurve::Constant(2.0),
+                    at: frame(TARGET),
+                },
+                out,
+            )
+        });
+        assert!(matches!(while_active, Err(PlayError::NotReady)));
+
+        command_at_zero(
+            &mut track,
+            &mut rig,
+            TrackCommand::Fade {
+                at: When::Next,
+                envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
+                dir: FadeDir::In,
+            },
+        );
+        let before_fade_in_receipt = in_pass(&mut rig, frame(0), |out| {
+            track.apply(
+                TrackCommand::AdmitSpeed {
+                    speed: SpeedCurve::Constant(2.0),
+                    at: frame(TARGET),
+                },
+                out,
+            )
+        });
+        assert!(matches!(before_fade_in_receipt, Err(PlayError::NotReady)));
+
+        let receipt = answer_next(&mut rig, Ok(()));
+        settle_deck(&mut track, &mut rig, receipt);
+    } else {
+        let receipt = answer_next(&mut rig, Err(DeckRefusal::Deferral));
+        settle_deck(&mut track, &mut rig, receipt);
+    }
+
+    let seq = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 2.0);
+    let at = LaneFrame {
+        segment: track.segment.id,
+        frame: u64::try_from(TARGET).expect("positive target"),
+    };
+    inbox
+        .next_due(at, 1)
+        .expect("reopened speed candidate")
+        .apply(LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+    );
+    assert!(track.lane_receipt().is_none());
+}
+
+#[kithara::test]
+fn a_fade_receipt_after_faded_does_not_rearm_fade_exclusion() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::Fade {
+            at: When::Next,
+            envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
+            dir: FadeDir::Out,
+        },
+    );
+    in_pass(&mut rig, frame(0), |out| {
+        track.settle(
+            TrackReceipt::Event(DeckEvent::Faded {
+                slot: A,
+                at: frame(128),
+            }),
+            out,
+        )
+    });
+    assert_eq!(track.status, TrackStatus::Faded { at: frame(128) });
+    let receipt = answer_next(&mut rig, Ok(()));
+    settle_deck(&mut track, &mut rig, receipt);
+    assert!(track.playback_commands.is_empty());
+    assert!(!track.fading_out);
+
+    command_at_zero(&mut track, &mut rig, TrackCommand::Play { at: When::Next });
+    let receipt = answer_next(&mut rig, Ok(()));
+    settle_deck(&mut track, &mut rig, receipt);
+    assert!(matches!(track.status, TrackStatus::Playing { .. }));
+
+    let seq = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 2.0);
+    let at = LaneFrame {
+        segment: track.segment.id,
+        frame: u64::try_from(TARGET).expect("positive target"),
+    };
+    inbox
+        .next_due(at, 1)
+        .expect("speed candidate after Faded and Start")
+        .apply(LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+    );
 }

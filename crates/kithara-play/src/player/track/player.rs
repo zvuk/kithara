@@ -468,10 +468,13 @@ impl PlayerImpl {
                     && at.frames_since(since).is_some()
                 {
                     self.status = TrackStatus::Failed { at, fault };
+                    self.fading_out = false;
+                    self.cancel_speed();
                 }
             }
             DeckEvent::Ended { slot, at } if Some(slot) == self.seat.slot() && !self.repeat => {
                 self.status = TrackStatus::Ended { at };
+                self.fading_out = false;
                 self.cancel_speed();
             }
             DeckEvent::Faded { slot, at }
@@ -484,6 +487,7 @@ impl PlayerImpl {
                         if at.frames_since(since).is_none()) =>
             {
                 self.status = TrackStatus::Faded { at };
+                self.fading_out = false;
                 self.cancel_speed();
             }
             DeckEvent::UnderrunStarted { slot, item, .. }
@@ -517,6 +521,7 @@ impl PlayerImpl {
             self.withdraw_play();
             self.adoptions.newest_epoch = None;
             self.repeat = false;
+            self.fading_out = false;
             if let Some(attaching) = self.seat.attaching_mut() {
                 attaching.obsolete = true;
             }

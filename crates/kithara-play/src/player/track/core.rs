@@ -39,6 +39,7 @@ pub struct PlayerImpl {
     pub(super) playback_commands: Vec<PlaybackOperation>,
     pub(super) play: Option<When<SessionFrame>>,
     pub(super) repeat: bool,
+    pub(super) fading_out: bool,
     /// The clock the track keeps through a dropout.
     pub(super) clock: TrackClock,
     /// The clock its seated RT track was last sent.
@@ -78,6 +79,7 @@ impl PlayerImpl {
             playback_commands: Vec::new(),
             play: None,
             repeat: false,
+            fading_out: false,
             clock: TrackClock::Media,
             seated_clock: TrackClock::Media,
             resume: None,
