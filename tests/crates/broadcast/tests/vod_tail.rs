@@ -9,7 +9,7 @@ use kithara::{
     hls::{Hls, HlsConfig},
     net::{HttpClient, NetOptions},
     platform::{
-        CancelToken,
+        CancelToken, thread,
         time::Duration,
         tokio::{runtime::Handle, task::spawn_blocking},
     },
@@ -18,7 +18,8 @@ use kithara::{
 };
 use kithara_integration_tests::{
     bufpool_ext::{TestPools, pools},
-    mock::LaneAudio,
+    mock::{LaneAudio, with_blocking_reads},
+    reads::blocking_audio,
 };
 use kithara_test_fixtures::integration_fixtures::origin_tone;
 use url::Url;
@@ -32,6 +33,38 @@ const READ_BUF_SAMPLES: usize = 4_096;
 
 #[kithara::test(tokio, flash(false), timeout(Duration::from_secs(60)))]
 async fn the_production_client_plays_the_stopped_broadcast(origin_tone: Vec<f32>) {
+    assert_plays_stopped_broadcast(origin_tone, |client| {
+        Downloader::new(
+            DownloaderConfig::for_client(client)
+                .runtime(Handle::current())
+                .build(),
+        )
+    })
+    .await;
+}
+
+/// Keep the current-thread Tokio downloader runtime free while synchronous
+/// reads drain segments past segment 0 on the blocking pool.
+#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(60)))]
+async fn the_production_client_plays_the_stopped_broadcast_while_tail_segments_fetch(
+    origin_tone: Vec<f32>,
+) {
+    assert_plays_stopped_broadcast(origin_tone, |client| {
+        Downloader::new(
+            DownloaderConfig::for_client(client)
+                .runtime(Handle::current())
+                .max_concurrent(1)
+                .demand_throttle(Duration::from_millis(25))
+                .build(),
+        )
+    })
+    .await;
+}
+
+async fn assert_plays_stopped_broadcast(
+    origin_tone: Vec<f32>,
+    build_downloader: impl FnOnce(HttpClient) -> Downloader,
+) {
     let origin = Origin::start(origin_tone);
     origin.advance_to(SEGMENTS).await;
     let origin = spawn_blocking(move || {
@@ -48,11 +81,7 @@ async fn the_production_client_plays_the_stopped_broadcast(origin_tone: Vec<f32>
         .build();
     let master = Url::parse(origin.handle.url()).expect("the handle reports a URL");
     let client = HttpClient::new(NetOptions::default(), pools.clone(), CancelToken::never());
-    let downloader = Downloader::new(
-        DownloaderConfig::for_client(client)
-            .runtime(Handle::current())
-            .build(),
-    );
+    let downloader = build_downloader(client);
     let hls_config = HlsConfig::for_url(master)
         .downloader(downloader)
         .store(store)
@@ -68,16 +97,19 @@ async fn the_production_client_plays_the_stopped_broadcast(origin_tone: Vec<f32>
         .build();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
 
-    let mut audio = kithara_integration_tests::mock::load_audio(
+    let audio = kithara_integration_tests::mock::load_audio(
         &worker,
         (audio_config, TrackConfig::default()),
     )
     .await
     .expect("open the stopped broadcast as HLS");
-    audio.preload().expect("preload the VOD tail");
 
     let channels = usize::from(audio.spec().channels());
-    let left = read_left_channel(&mut audio, (PRIMING_SKIP_FRAMES + READ_FRAMES) * channels);
+    let (_audio, left) = blocking_audio(with_blocking_reads(audio), move |audio| {
+        audio.preload().expect("preload the VOD tail");
+        read_left_channel(audio, (PRIMING_SKIP_FRAMES + READ_FRAMES) * channels)
+    })
+    .await;
 
     assert!(
         left.len() >= PRIMING_SKIP_FRAMES + READ_FRAMES,
@@ -101,7 +133,7 @@ fn read_left_channel(
     let mut left = Vec::new();
     while left.len() * channels < samples {
         match audio.read(&mut buf).expect("the client decodes the tail") {
-            ReadOutcome::Pending { .. } => continue,
+            ReadOutcome::Pending { .. } => thread::yield_now(),
             ReadOutcome::Frames { count, .. } => {
                 left.extend(buf[..count.get()].iter().step_by(channels));
             }
