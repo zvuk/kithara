@@ -399,7 +399,7 @@ mod tests {
     use std::{
         collections::BTreeSet,
         ffi::OsString,
-        io::{BufRead as _, BufReader, Read as _},
+        io::{BufRead as _, BufReader, ErrorKind, Read as _},
         process::Stdio,
     };
 
@@ -417,16 +417,24 @@ mod tests {
         }
     }
 
-    fn top_level_json(dir: &Path) -> BTreeSet<OsString> {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return BTreeSet::new();
-        };
-        entries
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .map(|e| e.file_name())
-            .collect()
+    fn top_level_json(dir: &Path) -> std::io::Result<BTreeSet<OsString>> {
+        let mut out = BTreeSet::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let is_json = entry.path().extension().is_some_and(|x| x == "json");
+            if entry.file_type()?.is_file() && is_json {
+                out.insert(entry.file_name());
+            }
+        }
+        Ok(out)
+    }
+
+    fn before_top_level_json(dir: &Path) -> BTreeSet<OsString> {
+        match top_level_json(dir) {
+            Ok(set) => set,
+            Err(e) if e.kind() == ErrorKind::NotFound => BTreeSet::new(),
+            Err(e) => panic!("reading {}: {e}", dir.display()),
+        }
     }
 
     fn replay(
@@ -556,16 +564,24 @@ mod tests {
         let inv = Inventory::load(&crate::testing::workspace::root()).expect("inv");
         let tgt = inv.target("encoded_media_decode").expect("target");
         let artifacts = artifacts_dir(&real, &tgt.name);
+        assert_eq!(
+            top_level_json(&artifacts).expect_err("absent").kind(),
+            ErrorKind::NotFound
+        );
+        assert!(before_top_level_json(&artifacts).is_empty());
         fs::create_dir_all(&artifacts).expect("artifacts");
         let legacy = artifacts.join("legacy-receipt.json");
         fs::write(&legacy, br#"{"legacy":true}"#).expect("legacy");
-        let before = top_level_json(&artifacts);
+        let not_dir = top_level_json(&legacy).expect_err("file is not a dir");
+        assert_ne!(not_dir.kind(), ErrorKind::NotFound);
+        let before = top_level_json(&artifacts).expect("before");
         let rdir = receipts_dir(&real, &tgt.name);
         let rec = test_record(&inv, &tgt.name, tgt.policy.clone(), InvocationMode::Replay);
         let seal = rec.seal(&rdir.join("invocation-1.json")).expect("seal");
         let out_p = rdir.join("outcome-1.json");
         record::write_pretty(&out_p, &serde_json::json!({ "ok": true })).expect("outcome");
-        assert!(top_level_json(&artifacts).is_subset(&before) && legacy.exists());
+        let after = top_level_json(&artifacts).expect("after");
+        assert!(after.is_subset(&before) && legacy.exists());
         let only_fake_root = real.join("only_in_fake_root.json");
         fs::write(&only_fake_root, b"{}").expect("fake root");
         let rel_probe = Path::new("only_in_fake_root.json");
@@ -604,7 +620,7 @@ mod tests {
         let tgt = inv.target("invocation_control").expect("control");
         let dir = tempdir().expect("dir");
         let artifacts = artifacts_dir(&root, &tgt.name);
-        let before_json = top_level_json(&artifacts);
+        let before_json = before_top_level_json(&artifacts);
         let receipts = receipts_dir(&root, &tgt.name);
         let write_run = |name: &str, bytes: &[u8]| {
             let p = dir.path().join(name);
@@ -638,7 +654,7 @@ mod tests {
         assert!(!text.contains(&tag), "receipt leaked");
         let rdir = Some(receipts.as_path());
         assert!(out.sealed.path.parent() == rdir && out.outcome_path.parent() == rdir);
-        let after = top_level_json(&artifacts);
+        let after = top_level_json(&artifacts).expect("after");
         assert!(after.is_subset(&before_json), "top-level receipt JSON");
         let sealed = record::read(&out.sealed.path).expect("seal");
         let timeout_opt = format!("-timeout={}", tgt.policy.timeout_secs);
