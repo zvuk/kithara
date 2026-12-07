@@ -115,6 +115,19 @@ fn count_rs_files_in(dir: &Path) -> Result<usize> {
 ///
 /// Returns an error if workspace inspection or the selected subcommand fails.
 pub fn run(cmd: &QualityCommand, ctx: &Ctx) -> Result<()> {
+    run_with_callback_tail(cmd, ctx, &lab::unwired_callback_tail)
+}
+
+/// Dispatch quality subcommands with an injected `audio-callback-tails` runner.
+///
+/// # Errors
+///
+/// Returns an error if workspace inspection or the selected subcommand fails.
+pub fn run_with_callback_tail(
+    cmd: &QualityCommand,
+    ctx: &Ctx,
+    callback_tail: lab::CallbackTailRunner<'_>,
+) -> Result<()> {
     match cmd {
         QualityCommand::Assess(args) => assessment::run(args, ctx),
         QualityCommand::Summary(args) => assessment::run_summary(args, ctx),
@@ -135,7 +148,7 @@ pub fn run(cmd: &QualityCommand, ctx: &Ctx) -> Result<()> {
         QualityCommand::TraitMockAudit => run_trait_mock_audit(),
         QualityCommand::TraitMockExceptions => run_trait_mock_exceptions(),
         QualityCommand::UnimockCheck => run_unimock_check(),
-        QualityCommand::Lab { command } => lab::run(command, ctx),
+        QualityCommand::Lab { command } => lab::run_with_callback_tail(command, ctx, callback_tail),
     }
 }
 

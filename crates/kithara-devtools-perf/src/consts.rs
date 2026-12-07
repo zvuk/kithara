@@ -1,0 +1,58 @@
+pub(crate) const fn operation_id(name: &str) -> u64 {
+    let bytes = name.as_bytes();
+    let (mut hash, mut i) = (0xcbf2_9ce4_8422_2325_u64, 0);
+    while i < bytes.len() {
+        hash = (hash ^ u64::from_le_bytes([bytes[i], 0, 0, 0, 0, 0, 0, 0]))
+            .wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    hash
+}
+
+pub(crate) const OP_OUTPUT_CALLBACK_BEGIN: u64 =
+    operation_id("kithara_host::session::native_engine::cpal::output_callback_begin");
+pub(crate) const OP_OUTPUT_CALLBACK_END: u64 =
+    operation_id("kithara_host::session::native_engine::cpal::output_callback_end");
+pub(crate) const OP_OUTPUT_STREAM_ERROR: u64 =
+    operation_id("kithara_host::session::native_engine::cpal::output_stream_error");
+pub(crate) const CALLBACK_GEOMETRY_CHANNELS_SHIFT: u32 = 16;
+pub(crate) const CALLBACK_GEOMETRY_FORMAT_MASK: u64 = 0xffff;
+pub(crate) const CALLBACK_END_SUBCHUNKS_SHIFT: u32 = 32;
+pub(crate) const CALLBACK_FLAG_INFERRED_UNDERFLOW: u64 = 1;
+pub(crate) const NANOS_PER_SECOND: f64 = 1_000_000_000.0;
+pub(crate) const NANOS_PER_SECOND_U128: u128 = 1_000_000_000;
+pub(crate) const TWO_POW_32: f64 = 4_294_967_296.0;
+pub(crate) const DEFAULT_MAX_INTERVALS: usize = 65_536;
+pub(crate) const DEFAULT_MAX_OPEN_STREAMS: usize = 16;
+pub(crate) const DEFAULT_MAX_P99_COST_RATIO: f64 = 0.5;
+pub(crate) const DEFAULT_MAX_HARD_MISSES: u64 = 0;
+pub(crate) const DEFAULT_MIN_OBSERVATIONS: u64 = 32;
+pub(crate) const PROBE_BIN_NAME: &str = "callback_tail_probe";
+pub(crate) const PROBE_EXIT_PCM_FAILED: i32 = 1;
+pub(crate) const PROBE_EXIT_UNAVAILABLE: i32 = 2;
+pub(crate) const PERCENTILE_P50: (usize, usize) = (50, 100);
+pub(crate) const PERCENTILE_P95: (usize, usize) = (95, 100);
+pub(crate) const PERCENTILE_P99: (usize, usize) = (99, 100);
+pub(crate) const REPORT_SCHEMA_VERSION: u32 = 1;
+pub(crate) const DTRACE_PREFIX: &str = "KTH_CB";
+pub(crate) const DTRACE_FIELD_COUNT: usize = 7;
+pub(crate) const PROBE_PAYLOAD_ARGS: usize = 5;
+pub(crate) const CONTROL_RATE: u64 = 48_000;
+pub(crate) const CONTROL_FRAMES: u64 = 512;
+pub(crate) const CONTROL_VAR_FRAMES: u64 = 256;
+pub(crate) const CONTROL_SMALL_FRAMES: u64 = 128;
+pub(crate) const CONTROL_CHANNELS: u64 = 2;
+pub(crate) const CONTROL_STEP_NS: u64 = 15_000_000;
+pub(crate) const CONTROL_FAST_NS: u64 = 500_000;
+pub(crate) const CONTROL_LATE_NS: u64 = 7_500_000;
+pub(crate) const CONTROL_MISS_NS: u64 = 12_000_000;
+pub(crate) const CONTROL_SUBCHUNKS: u64 = 4;
+pub(crate) const CONTROL_RECORDER_DROPS: u64 = 2;
+pub(crate) const CONTROL_FORMAT_CODE: u64 = 3;
+pub(crate) const CONTROL_SMALL_STRIDE: u64 = 3;
+pub(crate) const CONTROL_VAR_STRIDE: u64 = 2;
+pub(crate) const CONTROL_VERDICT_COUNT: usize = 6;
+pub(crate) const CONTROL_COMMIT: &str = "0000000000000000000000000000000000000000";
+pub(crate) const FORMAT_NAMES: [&str; 11] = [
+    "unknown", "f32", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f64",
+];

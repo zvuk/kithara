@@ -1,8 +1,32 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::ValueEnum;
+use kithara_devtools_context::lock::FileLock;
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum LabProfileOutcome {
+    Pass {
+        attempt_id: String,
+        duration_ms: u64,
+        note: Option<String>,
+    },
+    Fail {
+        attempt_id: String,
+        duration_ms: u64,
+        note: String,
+    },
+    Unavailable {
+        attempt_id: String,
+        duration_ms: u64,
+        note: String,
+    },
+}
+
+pub type CallbackTailRunner<'a> =
+    &'a dyn Fn(&Path, &Path, &str, Duration) -> Result<(LabProfileOutcome, FileLock)>;
 
 #[derive(
     Clone,
@@ -25,6 +49,8 @@ pub(super) enum Profile {
     Scheduled,
     #[display("manual")]
     Manual,
+    #[display("audio-callback-tails")]
+    AudioCallbackTails,
 }
 
 #[derive(
@@ -83,6 +109,8 @@ pub(super) enum Status {
     Findings,
     #[display("skipped")]
     Skipped,
+    #[display("unavailable")]
+    Unavailable,
     #[display("tool_error")]
     ToolError,
 }

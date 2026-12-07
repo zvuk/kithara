@@ -1,0 +1,424 @@
+pub(crate) fn sample_observation_json() -> serde_json::Value {
+    serde_json::to_value(super::collector::run_control_batch(
+        crate::consts::CONTROL_FAST_NS,
+        false,
+        0,
+        false,
+    ))
+    .expect("sample")
+}
+
+mod callback_tail_verdict_controls {
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
+
+    use tempfile::tempdir;
+
+    use crate::{
+        callback_tail::{
+            collector::{
+                CallbackTailCollector, dtrace_script, evaluate_verdict, parse_dtrace_drops,
+                parse_dtrace_line, run_control_batch, run_verdict_controls,
+            },
+            model::{
+                CallbackTailReport, CollectionLoss, CollectionMethod as M, CollectionProvenance,
+                ExecutionScope as S, PcmCheckStatus, RawProbeEvent, StreamErrorCode,
+                TailDistribution, VerdictReason as R, VerdictStatus,
+            },
+            profile::{
+                CollectorStatus, ProbeReceipt, SupervisedRunner, apply_collector_outcome,
+                parse_probe_executable, persist_report, remaining_budget,
+            },
+        },
+        consts,
+    };
+
+    fn geom(ch: u64, fmt: u16) -> u64 {
+        (ch << consts::CALLBACK_GEOMETRY_CHANNELS_SHIFT) | u64::from(fmt)
+    }
+    fn ev(ts: u64, op: u64, args: [u64; 5]) -> RawProbeEvent {
+        RawProbeEvent { ts, op, args }
+    }
+
+    #[test]
+    fn headroom_integrity_scheduling_and_gate_controls() {
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+        let s0 = &ok.distribution.strata[0];
+        assert_eq!(ok.verdict.status, VerdictStatus::Pass);
+        assert_eq!(
+            (
+                ok.distribution.strata.len(),
+                s0.format.as_str(),
+                s0.max_subchunks
+            ),
+            (3, "i16", 4)
+        );
+        let late = run_control_batch(consts::CONTROL_LATE_NS, false, 0, false);
+        assert_eq!(late.verdict.reason, R::P99HeadroomExceeded);
+        let miss = run_control_batch(200_000, true, 0, false);
+        assert_eq!(miss.verdict.reason, R::HardDeadlineMiss);
+        assert_eq!(
+            miss.distribution.metrics.as_ref().expect("m").hard_misses,
+            1
+        );
+        assert_eq!(run_verdict_controls().expect("CLI controls pass"), 6);
+
+        let (d, empty) = (&ok.distribution, TailDistribution::default());
+        let check = |p: &CollectionProvenance, dist: &TailDistribution, exp: R| {
+            let v = evaluate_verdict(p, dist, &ok.device_errors, &CollectionLoss::default());
+            assert_eq!((v.status, v.reason), (exp.status(), exp));
+        };
+        let mut p = CollectionProvenance::control();
+        p.collection_method = M::TracingFallback;
+        check(&p, d, R::TracingFallbackForbidden);
+        for sc in [S::Offline, S::PacedNull] {
+            let mut o = CollectionProvenance::control();
+            o.execution_scope = sc;
+            check(&o, d, R::OfflineScopeCannotQualifyHardware);
+        }
+        for (m, exp) in [
+            (M::UnsupportedPlatform, R::UnsupportedPlatform),
+            (M::Disabled, R::NativeCollectionUnavailable),
+        ] {
+            let mut u = CollectionProvenance::control();
+            u.collection_method = m;
+            check(&u, &empty, exp);
+        }
+        p = CollectionProvenance::control();
+        p.device_available = false;
+        check(&p, &empty, R::HardwareDeviceUnavailable);
+        check(
+            &CollectionProvenance::control(),
+            &empty,
+            R::NoEnabledCallbackRecords,
+        );
+        p = CollectionProvenance::control();
+        p.pcm_check = PcmCheckStatus::Failed;
+        check(&p, d, R::PcmCheckFailed);
+
+        let mut c = CallbackTailCollector::new(2, 1);
+        let (b, e, err) = (
+            consts::OP_OUTPUT_CALLBACK_BEGIN,
+            consts::OP_OUTPUT_CALLBACK_END,
+            consts::OP_OUTPUT_STREAM_ERROR,
+        );
+        let (sub, g) = (1_u64 << consts::CALLBACK_END_SUBCHUNKS_SHIFT, geom(2, 1));
+        for &(ts, op, args) in &[
+            (1_000_000, b, [1, 1, 512, 48_000, g]),
+            (1_100_000, e, [1, 1, 512, sub, 0]),
+            (25_000_000, b, [1, 3, 512, 48_000, g]),
+            (25_100_000, e, [1, 3, 512, sub | 1, 9]),
+            (35_000_000, b, [1, 4, 512, 48_000, g]),
+            (35_100_000, e, [1, 4, 512, sub, 0]),
+            (20_000_000, b, [1, 5, 512, 48_000, g]),
+            (41_000_000, b, [2, 1, 512, 48_000, g]),
+            (42_000_000, e, [99, 1, 512, 0, 0]),
+            (43_000_000, b, [1, 6, 0, 48_000, g]),
+            (44_000_000, err, [1, StreamErrorCode::Xrun as u64, 0, 0, 0]),
+        ] {
+            c.push(ev(ts, op, args));
+        }
+        let cp = CollectionProvenance::control();
+        let s = c.into_observation(3, &cp);
+        let (l, sc) = (&s.loss, &s.inferred_scheduling);
+        assert_eq!((l.total(), l.recorder_drops, sc.late_arrivals), (9, 3, 1));
+        assert_eq!(
+            (sc.inferred_underflow_count, sc.inferred_dropped_frames),
+            (1, 9)
+        );
+        assert_eq!(
+            (l.sequence_gaps, l.capacity_dropped, l.clock_regressions),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            (
+                l.stream_table_overflows,
+                l.unmatched_ends,
+                l.geometry_mismatches
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(s.device_errors.xrun_notifications, 1);
+        let dev = evaluate_verdict(
+            &cp,
+            &s.distribution,
+            &s.device_errors,
+            &CollectionLoss::default(),
+        );
+        assert_eq!(
+            (s.verdict.reason, dev.reason),
+            (R::ObservationIntegrityLoss, R::DeviceReportedErrors)
+        );
+        assert_eq!(
+            serde_json::to_value(&s.device_xrun_counter).expect("json")["state"],
+            "unavailable"
+        );
+
+        let mut open = CallbackTailCollector::new(8, 2);
+        open.push(ev(1_000, b, [1, 1, 512, 48_000, g]));
+        assert_eq!(open.into_observation(0, &cp).loss.unmatched_begins, 1);
+
+        assert!(dtrace_script().contains("kithara$target:::probe_5"));
+        let line = format!("{} 1000 {b} 1 2 512 48000 131073", consts::DTRACE_PREFIX);
+        assert_eq!(
+            parse_dtrace_line(&line).expect("ok").expect("ev").args[2],
+            512
+        );
+        assert!(
+            parse_dtrace_line("ignore").expect("ok").is_none()
+                && parse_dtrace_line("KTH_CB 1").is_err()
+        );
+        assert_eq!(
+            parse_dtrace_drops("dtrace: 4 drops on CPU 0\ndtrace: 2 dynamic drops\n"),
+            6
+        );
+
+        let dir = tempdir().expect("tempdir");
+        for idx in 1..=2 {
+            let r = CallbackTailReport {
+                attempt_id: format!("attempt-{idx}"),
+                started_unix_ms: idx,
+                finished_unix_ms: idx + 1,
+                provenance: cp.clone(),
+                collector_diagnostics: vec![],
+                observation: ok.clone(),
+            };
+            persist_report(dir.path(), &dir.path().join(format!("attempt-{idx}")), &r).expect("ok");
+        }
+        assert!(
+            dir.path().join("attempt-1/report.json").is_file()
+                && dir.path().join("attempt-2/report.md").is_file()
+        );
+        let ledger = fs::read_to_string(dir.path().join("attempts.jsonl")).expect("l");
+        assert_eq!(ledger.lines().count(), 2);
+    }
+
+    #[test]
+    fn collector_timeout_and_unexpected_exit_fail_even_with_valid_samples() {
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+        let ok_receipt = Some(ProbeReceipt {
+            device_available: true,
+            pcm_ok: true,
+        });
+
+        for status in [CollectorStatus::TimedOut, CollectorStatus::NonZero(Some(1))] {
+            let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+            apply_collector_outcome(status, ok_receipt, &mut prov, &mut diags);
+            assert!(prov.collector_error.is_some());
+            assert!(!diags.is_empty());
+            let v = evaluate_verdict(
+                &prov,
+                &ok.distribution,
+                &ok.device_errors,
+                &CollectionLoss::default(),
+            );
+            assert_eq!(
+                (v.status, v.reason),
+                (VerdictStatus::Fail, R::CollectorExecutionFailed)
+            );
+        }
+
+        let (mut unavail_p, mut diags) = (CollectionProvenance::control(), Vec::new());
+        unavail_p.device_available = false;
+        unavail_p.pcm_check = PcmCheckStatus::NotRun;
+        apply_collector_outcome(
+            CollectorStatus::NonZero(Some(consts::PROBE_EXIT_UNAVAILABLE)),
+            Some(ProbeReceipt {
+                device_available: false,
+                pcm_ok: false,
+            }),
+            &mut unavail_p,
+            &mut diags,
+        );
+        assert!(unavail_p.collector_error.is_none());
+        let uv = evaluate_verdict(
+            &unavail_p,
+            &TailDistribution::default(),
+            &ok.device_errors,
+            &CollectionLoss::default(),
+        );
+        assert_eq!(
+            (uv.status, uv.reason),
+            (VerdictStatus::Unavailable, R::HardwareDeviceUnavailable)
+        );
+
+        let (mut clean_p, mut clean_diags) = (CollectionProvenance::control(), Vec::new());
+        apply_collector_outcome(
+            CollectorStatus::Clean,
+            ok_receipt,
+            &mut clean_p,
+            &mut clean_diags,
+        );
+        assert!(clean_p.collector_error.is_none());
+        assert_eq!(
+            evaluate_verdict(
+                &clean_p,
+                &ok.distribution,
+                &ok.device_errors,
+                &CollectionLoss::default(),
+            )
+            .reason,
+            R::Passed
+        );
+    }
+
+    #[test]
+    fn parse_probe_executable_reads_custom_target_artifact_and_rejects_invalid() {
+        let artifact = |name: &str, kind: &str, test: bool, exe: Option<&str>| {
+            serde_json::json!({
+                "reason": "compiler-artifact",
+                "package_id": "path+file:///repo/tests#kithara-integration-tests@0.1.0",
+                "manifest_path": "/repo/tests/Cargo.toml",
+                "features": ["all", "usdt"],
+                "fresh": true,
+                "filenames": [],
+                "executable": exe,
+                "target": {
+                    "kind": [kind],
+                    "crate_types": ["bin"],
+                    "name": name,
+                    "src_path": "/repo/tests/bin/callback_tail_probe.rs",
+                    "edition": "2024",
+                    "doc": false,
+                    "doctest": false,
+                    "test": test
+                },
+                "profile": {
+                    "opt_level": "3",
+                    "debuginfo": 0,
+                    "debug_assertions": false,
+                    "overflow_checks": false,
+                    "test": test
+                }
+            })
+        };
+        let lib = artifact("kithara_host", "lib", false, None);
+        let test_bin = artifact(
+            consts::PROBE_BIN_NAME,
+            "bin",
+            true,
+            Some("/target/debug/test_probe"),
+        );
+        let custom_exe = "/custom/target/aarch64-apple-darwin/release/callback_tail_probe";
+        let release_bin = artifact(consts::PROBE_BIN_NAME, "bin", false, Some(custom_exe));
+        let jsonl = format!("{lib}\n{test_bin}\n{release_bin}\n");
+        let parsed = parse_probe_executable(jsonl.as_bytes()).expect("probe executable");
+        assert_eq!(parsed.to_string_lossy(), custom_exe);
+
+        assert!(parse_probe_executable(format!("{lib}\n{test_bin}\n").as_bytes()).is_err());
+        assert!(
+            parse_probe_executable(format!("{release_bin}\n{release_bin}\n").as_bytes()).is_err()
+        );
+    }
+
+    #[test]
+    fn supervised_runner_enforces_remaining_deadline() {
+        assert!(remaining_budget(Instant::now(), "step").is_err());
+
+        #[cfg(unix)]
+        {
+            let dir = tempdir().expect("tempdir");
+            let runner = SupervisedRunner {
+                root: dir.path(),
+                log_dir: dir.path(),
+                deadline: Instant::now() + Duration::from_millis(40),
+            };
+            let started = Instant::now();
+            let err = runner
+                .run_checked("sleep", "sh", &["-c", "sleep 5"])
+                .expect_err("sleeping subprocess must time out");
+            assert!(err.to_string().contains("timed out"), "{err:#}");
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn persist_report_serializes_concurrent_writes_and_rejects_symlinks() {
+        let dir = tempdir().expect("tempdir");
+        let out = dir.path().join("out");
+        fs::create_dir(&out).expect("create out");
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+        let cp = CollectionProvenance::control();
+
+        let handles: Vec<_> = (1_u64..=6)
+            .map(|idx| {
+                let out = out.clone();
+                let ok = ok.clone();
+                let cp = cp.clone();
+                thread::spawn(move || {
+                    let id = format!("attempt-{idx}");
+                    let attempt_dir = out.join(&id);
+                    fs::create_dir_all(&attempt_dir).expect("attempt dir");
+                    let report = CallbackTailReport {
+                        attempt_id: id,
+                        started_unix_ms: idx,
+                        finished_unix_ms: idx + 1,
+                        provenance: cp,
+                        collector_diagnostics: vec![],
+                        observation: ok,
+                    };
+                    persist_report(&out, &attempt_dir, &report).expect("persist");
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("join");
+        }
+
+        let ledger = fs::read_to_string(out.join("attempts.jsonl")).expect("ledger");
+        let mut ids: Vec<String> = ledger
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("valid json line")["attempt_id"]
+                    .as_str()
+                    .expect("attempt_id str")
+                    .to_owned()
+            })
+            .collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec![
+                "attempt-1",
+                "attempt-2",
+                "attempt-3",
+                "attempt-4",
+                "attempt-5",
+                "attempt-6",
+            ]
+        );
+        let latest_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("report.json")).expect("json"))
+                .expect("parse latest");
+        let latest_id = latest_json["attempt_id"].as_str().expect("latest id");
+        let latest_md = fs::read_to_string(out.join("report.md")).expect("md");
+        assert!(latest_md.contains(latest_id));
+        for entry in fs::read_dir(&out).expect("read_dir") {
+            let name = entry.expect("entry").file_name();
+            assert!(!name.to_string_lossy().starts_with(".tmp"));
+        }
+
+        #[cfg(unix)]
+        {
+            let victim = dir.path().join("victim.json");
+            fs::write(&victim, "keep").expect("victim");
+            let sym_out = dir.path().join("sym-out");
+            fs::create_dir(&sym_out).expect("sym_out");
+            let attempt = sym_out.join("attempt-1");
+            fs::create_dir(&attempt).expect("attempt");
+            std::os::unix::fs::symlink(&victim, sym_out.join("report.json")).expect("symlink");
+            let r = CallbackTailReport {
+                attempt_id: "attempt-1".into(),
+                started_unix_ms: 1,
+                finished_unix_ms: 2,
+                provenance: cp,
+                collector_diagnostics: vec![],
+                observation: ok,
+            };
+            assert!(persist_report(&sym_out, &attempt, &r).is_err());
+            assert_eq!(fs::read_to_string(&victim).expect("victim read"), "keep");
+        }
+    }
+}

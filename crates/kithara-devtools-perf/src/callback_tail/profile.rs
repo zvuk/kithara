@@ -1,0 +1,513 @@
+use std::{
+    env,
+    fs::{self},
+    io::{BufReader, ErrorKind},
+    path::{Path, PathBuf},
+    process::ExitStatus,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use cargo_metadata::{Message, TargetKind};
+use clap::{Args, Subcommand};
+use kithara_devtools_context::{
+    common::process::{ProcessError, ProcessRequest, run_process},
+    consts as context_consts, io,
+    lock::FileLock,
+};
+use serde::Deserialize;
+use tempfile::TempDir;
+
+use super::{
+    collector::{
+        CallbackTailCollector, dtrace_script, parse_dtrace_drops, parse_dtrace_line,
+        render_markdown, run_verdict_controls,
+    },
+    model::{
+        CallbackTailObservation, CallbackTailReport, CollectionMethod, CollectionProvenance,
+        LabProfileOutcome, PcmCheckStatus, VerdictStatus,
+    },
+};
+use crate::{consts, evidence};
+
+#[derive(Debug, Args)]
+pub struct CallbackTailArgs {
+    #[command(subcommand)]
+    command: CallbackTailCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum CallbackTailCommand {
+    /// Run deterministic verdict and failure controls.
+    Controls,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+pub(super) struct ProbeReceipt {
+    pub(super) device_available: bool,
+    #[serde(default)]
+    pub(super) pcm_ok: bool,
+}
+
+#[derive(Deserialize)]
+struct RawProbeReceipt {
+    device_available: bool,
+    device_name: Option<String>,
+    pcm_ok: bool,
+    error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CollectorStatus {
+    Clean,
+    NonZero(Option<i32>),
+    TimedOut,
+}
+
+enum RunOutcome {
+    Missing(String),
+    TimedOut,
+    Exited(ExitStatus),
+}
+
+enum PrepareOutcome {
+    Ready(PathBuf),
+    Unavailable(String),
+    Failed(String),
+}
+
+pub(super) struct SupervisedRunner<'a> {
+    pub(super) root: &'a Path,
+    pub(super) log_dir: &'a Path,
+    pub(super) deadline: Instant,
+}
+
+impl SupervisedRunner<'_> {
+    pub(super) fn run_checked(&self, tag: &str, program: &str, args: &[&str]) -> Result<Vec<u8>> {
+        let stdout_path = self.log_dir.join(format!("{tag}.stdout.log"));
+        let stderr_path = self.log_dir.join(format!("{tag}.stderr.log"));
+        match self.run_captured(tag, program, args, &stdout_path, &stderr_path)? {
+            RunOutcome::Missing(msg) => bail!("{tag}: {msg}"),
+            RunOutcome::TimedOut => bail!("{tag}: {program} timed out"),
+            RunOutcome::Exited(status) if !status.success() => {
+                let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+                bail!("{tag}: {program} ({:?}): {}", status.code(), stderr.trim());
+            }
+            RunOutcome::Exited(_) => fs::read(&stdout_path)
+                .with_context(|| format!("read {tag} stdout {}", stdout_path.display())),
+        }
+    }
+
+    fn run_captured(
+        &self,
+        tag: &str,
+        program: &str,
+        args: &[&str],
+        stdout_path: &Path,
+        stderr_path: &Path,
+    ) -> Result<RunOutcome> {
+        let timeout = remaining_budget(self.deadline, tag)?;
+        let arg_strings: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        match run_process(&ProcessRequest {
+            program,
+            args: &arg_strings,
+            cwd: self.root,
+            stdout_path,
+            stderr_path,
+            timeout,
+        }) {
+            Ok(outcome) if outcome.timed_out => Ok(RunOutcome::TimedOut),
+            Ok(outcome) => Ok(RunOutcome::Exited(outcome.status)),
+            Err(ProcessError::MissingExecutable(msg)) => Ok(RunOutcome::Missing(msg)),
+            Err(ProcessError::Io(err)) => Err(err).with_context(|| format!("run {program}")),
+        }
+    }
+}
+
+pub(super) fn remaining_budget(deadline: Instant, step: &str) -> Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        bail!("budget expired before {step}");
+    }
+    Ok(remaining)
+}
+
+/// Dispatch CLI callback-tail commands.
+///
+/// # Errors
+///
+/// Returns an error if controls fail.
+pub fn run(args: &CallbackTailArgs) -> Result<()> {
+    match &args.command {
+        CallbackTailCommand::Controls => {
+            println!(
+                "callback-tail verdict controls passed: {}",
+                run_verdict_controls()?
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Execute the `audio-callback-tails` measurement profile and persist attempt artifacts.
+///
+/// # Errors
+///
+/// Returns an error when output paths or attempt ledgers cannot be written.
+pub fn run_lab_profile(
+    workspace_root: &Path,
+    output_dir: &Path,
+    revision: &str,
+    timeout: Duration,
+) -> Result<(LabProfileOutcome, FileLock)> {
+    let (started, started_ms) = (Instant::now(), evidence::unix_ms()?);
+    io::ensure_real_dir_within(workspace_root, output_dir, "callback-tail output")?;
+    let (attempt_id, attempt_dir) = allocate_attempt_dir(output_dir, started_ms)?;
+    let deadline = started + timeout;
+    let scratch = TempDir::new_in(&attempt_dir).context("create scratch log dir")?;
+    let runner = SupervisedRunner {
+        root: workspace_root,
+        log_dir: scratch.path(),
+        deadline,
+    };
+    let dirty = runner
+        .run_checked("git-status", "git", &["status", "--porcelain"])
+        .is_ok_and(|bytes| !String::from_utf8_lossy(&bytes).trim().is_empty());
+    let host = runner.run_checked("hostname", "hostname", &[]).map_or_else(
+        |_| "unknown".into(),
+        |bytes| String::from_utf8_lossy(&bytes).trim().to_owned(),
+    );
+    drop(scratch);
+
+    let mut prov = CollectionProvenance::native(
+        revision,
+        dirty,
+        format!("{}/{}/{host}", env::consts::OS, env::consts::ARCH),
+    );
+    let mut diags = Vec::new();
+    let obs = collect_native(
+        workspace_root,
+        &attempt_dir,
+        deadline,
+        &mut prov,
+        &mut diags,
+    )?;
+    let report = CallbackTailReport {
+        attempt_id,
+        started_unix_ms: started_ms,
+        finished_unix_ms: evidence::unix_ms()?,
+        provenance: prov,
+        collector_diagnostics: diags,
+        observation: obs,
+    };
+    let publish_lock = persist_report(output_dir, &attempt_dir, &report)?;
+    let attempt_id = report.attempt_id;
+    let note = report.observation.verdict.detail;
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let outcome = match report.observation.verdict.status {
+        VerdictStatus::Pass => LabProfileOutcome::Pass {
+            attempt_id,
+            duration_ms: ms,
+            note: Some(note),
+        },
+        VerdictStatus::Fail => LabProfileOutcome::Fail {
+            attempt_id,
+            duration_ms: ms,
+            note,
+        },
+        VerdictStatus::Unavailable => LabProfileOutcome::Unavailable {
+            attempt_id,
+            duration_ms: ms,
+            note,
+        },
+    };
+    Ok((outcome, publish_lock))
+}
+
+fn collect_native(
+    root: &Path,
+    dir: &Path,
+    deadline: Instant,
+    prov: &mut CollectionProvenance,
+    diags: &mut Vec<String>,
+) -> Result<CallbackTailObservation> {
+    let mut collector = CallbackTailCollector::new(
+        consts::DEFAULT_MAX_INTERVALS,
+        consts::DEFAULT_MAX_OPEN_STREAMS,
+    );
+    if !cfg!(target_os = "macos") || cfg!(miri) {
+        prov.collection_method = CollectionMethod::UnsupportedPlatform;
+        prov.producer_enabled = false;
+        diags.push("unsupported platform for native macOS USDT/DTrace".into());
+        return Ok(collector.into_observation(0, prov));
+    }
+    let scratch = TempDir::new_in(dir).context("create prepare scratch dir")?;
+    let runner = SupervisedRunner {
+        root,
+        log_dir: scratch.path(),
+        deadline,
+    };
+    let bin = match prepare_native(&runner) {
+        PrepareOutcome::Ready(path) => path,
+        PrepareOutcome::Unavailable(detail) => {
+            prov.collection_method = CollectionMethod::Disabled;
+            prov.producer_enabled = false;
+            diags.push(detail);
+            return Ok(collector.into_observation(0, prov));
+        }
+        PrepareOutcome::Failed(detail) => {
+            diags.push(detail.clone());
+            prov.collector_error = Some(detail);
+            return Ok(collector.into_observation(0, prov));
+        }
+    };
+    drop(scratch);
+
+    let (ev_log, out_log, err_log) = (
+        dir.join("dtrace.events.log"),
+        dir.join("probe.stdout.json"),
+        dir.join("dtrace.stderr.log"),
+    );
+    let script = dtrace_script();
+    let dtrace_args = [
+        "-q",
+        "-o",
+        &ev_log.to_string_lossy(),
+        "-n",
+        &script,
+        "-c",
+        &bin.to_string_lossy(),
+    ];
+    let runner = SupervisedRunner {
+        root,
+        log_dir: dir,
+        deadline,
+    };
+    let status =
+        match runner.run_captured("dtrace-collect", "dtrace", &dtrace_args, &out_log, &err_log) {
+            Ok(RunOutcome::Exited(st)) if st.success() => CollectorStatus::Clean,
+            Ok(RunOutcome::Exited(st)) => CollectorStatus::NonZero(st.code()),
+            Ok(RunOutcome::TimedOut) => CollectorStatus::TimedOut,
+            Ok(RunOutcome::Missing(msg)) => {
+                prov.collection_method = CollectionMethod::Disabled;
+                prov.producer_enabled = false;
+                diags.push(msg);
+                return Ok(collector.into_observation(0, prov));
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                diags.push(msg.clone());
+                prov.collector_error = Some(msg);
+                return Ok(collector.into_observation(0, prov));
+            }
+        };
+
+    let receipt = parse_probe_receipt(&out_log, prov, diags);
+    apply_collector_outcome(status, receipt, prov, diags);
+    feed_dtrace_events(&ev_log, &mut collector, prov, diags);
+    Ok(collector.into_observation(
+        parse_dtrace_drops(&fs::read_to_string(&err_log).unwrap_or_default()),
+        prov,
+    ))
+}
+
+fn feed_dtrace_events(
+    ev_log: &Path,
+    collector: &mut CallbackTailCollector,
+    prov: &mut CollectionProvenance,
+    diags: &mut Vec<String>,
+) {
+    for line in fs::read_to_string(ev_log).unwrap_or_default().lines() {
+        match parse_dtrace_line(line) {
+            Ok(Some(ev)) => collector.push(ev),
+            Ok(None) => {}
+            Err(err) => {
+                let msg = format!("dtrace event parse failed: {err}");
+                diags.push(msg.clone());
+                prov.collector_error.get_or_insert(msg);
+                break;
+            }
+        }
+    }
+}
+
+fn parse_probe_receipt(
+    out_log: &Path,
+    prov: &mut CollectionProvenance,
+    diags: &mut Vec<String>,
+) -> Option<ProbeReceipt> {
+    let raw = fs::read_to_string(out_log).ok()?;
+    let receipt = raw
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<RawProbeReceipt>(line).ok())
+        .next()?;
+    (prov.device, prov.device_available) = (receipt.device_name, receipt.device_available);
+    prov.pcm_check = match (receipt.device_available, receipt.pcm_ok) {
+        (false, _) => PcmCheckStatus::NotRun,
+        (true, true) => PcmCheckStatus::Passed,
+        (true, false) => PcmCheckStatus::Failed,
+    };
+    if let Some(detail) = receipt.error {
+        diags.push(format!("probe receipt: {detail}"));
+    }
+    Some(ProbeReceipt {
+        device_available: receipt.device_available,
+        pcm_ok: receipt.pcm_ok,
+    })
+}
+
+pub(super) fn apply_collector_outcome(
+    status: CollectorStatus,
+    receipt: Option<ProbeReceipt>,
+    prov: &mut CollectionProvenance,
+    diags: &mut Vec<String>,
+) {
+    let err = match status {
+        CollectorStatus::Clean => None,
+        CollectorStatus::TimedOut => Some("dtrace timed out".to_owned()),
+        CollectorStatus::NonZero(code) => {
+            let expected = receipt.is_some_and(|r| {
+                (!r.device_available && code == Some(consts::PROBE_EXIT_UNAVAILABLE))
+                    || (r.device_available
+                        && !r.pcm_ok
+                        && code == Some(consts::PROBE_EXIT_PCM_FAILED))
+            });
+            (!expected).then(|| format!("dtrace exited with {code:?}"))
+        }
+    };
+    if let Some(msg) = err {
+        diags.push(msg.clone());
+        prov.collector_error.get_or_insert(msg);
+    }
+}
+
+pub(super) fn persist_report(
+    out: &Path,
+    attempt_dir: &Path,
+    report: &CallbackTailReport,
+) -> Result<FileLock> {
+    io::ensure_real_dir_within(out, attempt_dir, "callback-tail attempt output")?;
+    let lock = io::lock_publication(
+        out,
+        context_consts::CALLBACK_TAIL_PUBLISH_LOCK,
+        "callback-tail publication",
+    )?;
+    let json = serde_json::to_vec_pretty(report).context("serialize callback-tail report")?;
+    let md = render_markdown(report);
+    let line = serde_json::to_string(report).context("serialize callback-tail ledger entry")?;
+    for dir in [attempt_dir, out] {
+        io::atomic_write(&dir.join("report.json"), &json)?;
+        io::atomic_write(&dir.join("report.md"), md.as_bytes())?;
+    }
+    io::append_line_synced(&out.join("attempts.jsonl"), &line)?;
+    Ok(lock)
+}
+
+fn allocate_attempt_dir(out: &Path, unix_ms: u64) -> Result<(String, PathBuf)> {
+    for seq in 0_u32.. {
+        let id = format!("attempt-{unix_ms}-{seq}");
+        let path = out.join(&id);
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok((id, path)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).context("create attempt dir"),
+        }
+    }
+    unreachable!()
+}
+
+fn prepare_native(runner: &SupervisedRunner<'_>) -> PrepareOutcome {
+    match preflight_dtrace(runner) {
+        Ok(None) => {}
+        Ok(Some(unavailable)) => return PrepareOutcome::Unavailable(unavailable),
+        Err(err) => return PrepareOutcome::Failed(err.to_string()),
+    }
+    let build_args = [
+        "build",
+        "--release",
+        "-p",
+        "kithara-integration-tests",
+        "--bin",
+        consts::PROBE_BIN_NAME,
+        "--features",
+        "all,usdt",
+        "--message-format=json",
+        "--quiet",
+    ];
+    let build_out = match runner.run_checked("cargo-build", "cargo", &build_args) {
+        Ok(bytes) => bytes,
+        Err(err) => return PrepareOutcome::Failed(err.to_string()),
+    };
+    let bin = match parse_probe_executable(&build_out) {
+        Ok(path) if path.is_file() => path,
+        Ok(path) => {
+            return PrepareOutcome::Failed(format!("missing built probe {}", path.display()));
+        }
+        Err(err) => return PrepareOutcome::Failed(err.to_string()),
+    };
+    let bin_arg = bin.to_string_lossy().into_owned();
+    let otool_out = match runner.run_checked("otool", "otool", &["-l", &bin_arg]) {
+        Ok(bytes) => bytes,
+        Err(err) => return PrepareOutcome::Failed(err.to_string()),
+    };
+    let has_dof = String::from_utf8_lossy(&otool_out)
+        .lines()
+        .any(|line| line.split_whitespace().any(|tok| tok == "__dof_kithara"));
+    if !has_dof {
+        return PrepareOutcome::Failed("missing __dof_kithara section".into());
+    }
+    PrepareOutcome::Ready(bin)
+}
+
+fn preflight_dtrace(runner: &SupervisedRunner<'_>) -> Result<Option<String>> {
+    let stdout_path = runner.log_dir.join("dtrace-preflight.stdout.log");
+    let stderr_path = runner.log_dir.join("dtrace-preflight.stderr.log");
+    match runner.run_captured(
+        "dtrace-preflight",
+        "dtrace",
+        &["-q", "-n", "BEGIN { exit(0); }"],
+        &stdout_path,
+        &stderr_path,
+    )? {
+        RunOutcome::Missing(msg) => Ok(Some(msg)),
+        RunOutcome::TimedOut => bail!("dtrace preflight timed out"),
+        RunOutcome::Exited(status) if status.success() => Ok(None),
+        RunOutcome::Exited(status) => {
+            let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+            Ok(Some(format!(
+                "dtrace ({:?}): {}",
+                status.code(),
+                stderr.trim()
+            )))
+        }
+    }
+}
+
+pub(super) fn parse_probe_executable(cargo_json: &[u8]) -> Result<PathBuf> {
+    let mut found = None;
+    for message in Message::parse_stream(BufReader::new(cargo_json)) {
+        let Message::CompilerArtifact(artifact) = message.context("parse cargo JSON message")?
+        else {
+            continue;
+        };
+        if !artifact.profile.test
+            && artifact.target.kind == [TargetKind::Bin]
+            && artifact.target.name == consts::PROBE_BIN_NAME
+            && let Some(path) = artifact.executable
+        {
+            ensure!(
+                found.is_none(),
+                "cargo reported multiple `{}` executables",
+                consts::PROBE_BIN_NAME
+            );
+            found = Some(PathBuf::from(path));
+        }
+    }
+    found.with_context(|| {
+        format!(
+            "cargo did not report a `{}` binary executable",
+            consts::PROBE_BIN_NAME
+        )
+    })
+}
