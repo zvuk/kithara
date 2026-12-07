@@ -16,21 +16,17 @@ impl Drop for Mutation<'_> {
         };
         let Some(revision) = revision else { return };
         let live: HashSet<_> = self.0.queue.tracks().iter().map(|track| track.id).collect();
-        let retired: Vec<Arc<AudioPlayerItem>> = {
+        let retired = {
             let mut items = self.0.items.lock();
             if items.pending != 0 || items.revision != revision {
                 return;
             }
-            for (id, item) in items.iter() {
-                *item.inserted.lock() = live.contains(id);
-            }
-            items
-                .extract_if(|id, _| !live.contains(id))
-                .map(|(_, item)| item)
-                .collect()
+            items.take_retired(&live)
         };
-        for item in &retired {
-            item.detach_from_queue();
+        for (item, generation) in &retired {
+            if let Some(generation) = *generation {
+                item.detach_from_queue(generation);
+            }
         }
         drop(retired);
     }
@@ -69,8 +65,10 @@ impl NativeInner {
         let source = self.resources.source(item, &bus)?;
         let initial_load = self.queue.is_empty();
         let _mutation = self.mutation(Some(item));
-        item.admit_bridge(bus, || add(source))?;
-        item.finish_insert(initial_load);
+        let generation = item.admit_bridge(bus, initial_load, || add(source))?;
+        self.items
+            .lock()
+            .record_generation(item.track_id(), generation);
         Ok(())
     }
 
@@ -209,7 +207,12 @@ mod tests {
         let observed = Arc::new(Durations::default());
         item.add_observer(Arc::clone(&observed) as Arc<dyn ItemObserver>);
         inner.append(&item).expect("accepted item");
-        let accepted = item.bus.lock().clone().expect("accepted resource bus");
+        let accepted = item
+            .event_bridge
+            .lock()
+            .bus
+            .clone()
+            .expect("accepted resource bus");
         let publish = |seconds: u64| {
             accepted.publish(ItemBusEvent::Audio(AudioEvent::PlaybackProgress {
                 position_ms: 0,
@@ -240,5 +243,32 @@ mod tests {
             .expect("refusal preserves the accepted event wiring");
         });
         hang_reset!();
+    }
+
+    #[kithara::test]
+    fn refused_insert_does_not_cancel_detached_load_waiter() {
+        struct CaptureWaiter(Arc<Mutex<Option<crate::types::FfiItemLoadResult>>>);
+
+        impl crate::observer::ItemLoadCallback for CaptureWaiter {
+            fn on_complete(&self, result: crate::types::FfiItemLoadResult) {
+                *self.0.lock() = Some(result);
+            }
+        }
+
+        crate::mock::offline();
+        let inner = NativeInner::new(FfiPlayerConfig::for_test()).expect("player");
+        let detached =
+            AudioPlayerItem::new(FfiItemConfig::for_test("https://example.test/detached.wav"));
+        let missing_after =
+            AudioPlayerItem::new(FfiItemConfig::for_test("https://example.test/missing.wav"));
+        let completion = Arc::new(Mutex::new(None));
+        let callback = Arc::new(CaptureWaiter(Arc::clone(&completion)));
+        detached.state.lock().push_waiter(callback);
+
+        let refused = inner.insert(&detached, Some(&missing_after));
+        assert!(refused.is_err());
+        assert!(!*detached.inserted.lock());
+        assert!(completion.lock().is_none());
+        assert_eq!(detached.state.lock().take_load_waiters().len(), 1);
     }
 }

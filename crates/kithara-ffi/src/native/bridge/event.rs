@@ -539,7 +539,7 @@ mod tests {
         let item_observer_impl = Arc::new(CollectingItemObserver::default());
         let item_observer: Arc<dyn ItemObserver> = item_observer_impl.clone();
         item.add_observer(item_observer);
-        item.admit_bridge(scoped.clone(), || Ok(()))
+        item.admit_bridge(scoped.clone(), false, || Ok(()))
             .expect("accepted resource wiring");
 
         let items = Arc::new(Mutex::new(ItemRegistry::default()));

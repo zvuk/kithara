@@ -614,7 +614,7 @@ mod item_load_and_early_seek_tests {
     use kithara_platform::{
         CancelScope,
         sync::{Arc, Mutex, mpsc},
-        time::{Duration, Instant, timeout},
+        time::{Duration, Instant},
         tokio::sync::oneshot,
     };
     use kithara_test_fixtures::assets;
@@ -626,7 +626,10 @@ mod item_load_and_early_seek_tests {
         item::AudioPlayerItem,
         observer::{ItemLoadCallback, PlayerObserver, SeekCallback},
         player::AudioPlayer,
-        types::{FfiItemConfig, FfiItemLoadResult, FfiItemStatus, FfiPlayerEvent, FfiTrackStatus},
+        types::{
+            FfiItemConfig, FfiItemLoadResult, FfiItemStatus, FfiPlayerEvent, FfiTrackStatus,
+            FfiTransition,
+        },
     };
 
     #[derive(Default)]
@@ -752,7 +755,7 @@ mod item_load_and_early_seek_tests {
         let gate = state.gate.lock().take();
         if let Some(gate) = gate {
             let _ = gate.seen.send(());
-            let _ = timeout(Duration::from_secs(5), gate.release).await;
+            let _ = gate.release.await;
         }
         state.master_requests.fetch_add(1, Ordering::SeqCst);
         bytes_response(
@@ -1083,5 +1086,91 @@ mod item_load_and_early_seek_tests {
         let finished = recv_within(&seek_rx, Duration::from_secs(3)).expect("early seek completes");
         assert!(finished);
         assert!((player.current_time() - target_seconds).abs() < 1.0 / 44_100.0);
+    }
+
+    #[kithara::test]
+    fn selecting_another_item_unblocks_waiting_load_without_failing_cancelled_item() {
+        crate::mock::offline();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)));
+        let wav_path = assets::sine_wav_a440_100_frames()
+            .path()
+            .expect("local WAV fixture");
+        let item_a = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
+        let item_b = AudioPlayerItem::new(FfiItemConfig::for_test(
+            wav_path.to_str().expect("UTF-8 fixture path"),
+        ));
+        let (_cache_dir, player) = isolated_player();
+        let (loaded_tx, loaded_rx) = mpsc::channel();
+        player.set_observer(Arc::new(CollectPlayerEvents {
+            events: Mutex::new(Vec::new()),
+            loaded_tx: Some(loaded_tx),
+        }));
+        player
+            .insert(Arc::clone(&item_a), None)
+            .expect("insert gated item A");
+        player
+            .append(Arc::clone(&item_b))
+            .expect("append fallback item B");
+
+        recv_within(&seen_rx, Duration::from_secs(5))
+            .expect("initial queue load opens item A /master.m3u8");
+
+        let (cb, rx) = load_pair();
+        item_a.load(cb);
+        assert!(
+            recv_within(&rx, Duration::from_millis(40)).is_err(),
+            "waiting item A load stays pending before selection cancels it"
+        );
+
+        player
+            .select(&item_b, FfiTransition::Cut)
+            .expect("select item B");
+        let cancelled_result = recv_within(&rx, Duration::from_secs(3))
+            .expect("cancelling item A's queued load completes waiting item.load()");
+        assert!(!cancelled_result.is_playable);
+        assert_eq!(item_a.state().status, FfiItemStatus::Unknown);
+        assert!(item_a.state().error.is_none());
+
+        super::wait_for_player_signal(&loaded_rx);
+        assert_eq!(item_b.state().status, FfiItemStatus::ReadyToPlay);
+
+        let (cb2, rx2) = load_pair();
+        player.load_item(Arc::clone(&item_a), cb2);
+        let reloaded = recv_within(&rx2, Duration::from_secs(5))
+            .expect("cancelled item A can still probe cleanly afterward");
+        assert!(reloaded.is_playable);
+        assert!((item_a.duration_sec() - 3.5).abs() < 0.01);
+
+        let _ = release_tx.send(());
+    }
+
+    #[kithara::test]
+    fn insert_cancels_held_player_probe_without_blocking_on_shared_store() {
+        crate::mock::offline();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let server = HlsHttpFixture::start(false, None, Some((seen_tx, release_rx)));
+        let (_cache_dir, player) = isolated_player();
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(&server.url("/master.m3u8")));
+
+        let (cb, rx) = load_pair();
+        player.load_item(Arc::clone(&item), cb);
+        recv_within(&seen_rx, Duration::from_secs(5))
+            .expect("player.load_item opens gated /master.m3u8");
+
+        player
+            .insert(Arc::clone(&item), None)
+            .expect("insert cancels held probe and starts queue load on shared store");
+
+        let result = recv_within(&rx, Duration::from_secs(5))
+            .expect("inserted item resolves without waiting for cancelled probe's held request");
+        assert!(result.is_playable);
+        assert!((item.duration_sec() - 3.5).abs() < 0.01);
+        assert_eq!(server.master_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(server.media_requests.load(Ordering::SeqCst), 1);
+
+        let _ = release_tx.send(());
     }
 }

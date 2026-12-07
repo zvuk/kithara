@@ -1,18 +1,18 @@
 use std::{
     num::NonZeroUsize,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use axum::{Router, routing::get};
 use kithara_assets::{AssetStore, StorageBackend};
 use kithara_events::EventBus;
 use kithara_platform::{
-    CancelToken,
+    CancelScope, CancelToken,
     sync::{Arc, Notify},
     time::Duration,
     tokio::task::spawn,
 };
-use kithara_stream::StreamType;
+use kithara_stream::{SourceError, StreamType};
 use kithara_test_utils::{TestHttpServer, kithara};
 use url::Url;
 
@@ -212,5 +212,100 @@ async fn hls_create_publishes_playlists_loaded_before_key_prefetch_completes() {
         .await
         .expect("create task joins")
         .expect("Hls::create succeeds once key prefetch releases");
+    drop(source);
+}
+
+#[kithara::test(tokio)]
+async fn cancelled_probe_promptly_releases_peer_and_store_transaction() {
+    let gate_first = Arc::new(AtomicBool::new(true));
+    let first_seen = Arc::new(Notify::default());
+    let first_release = Arc::new(Notify::default());
+    let master_requests = Arc::new(AtomicUsize::new(0));
+    let media_requests = Arc::new(AtomicUsize::new(0));
+
+    let gate_flag = Arc::clone(&gate_first);
+    let seen = Arc::clone(&first_seen);
+    let release = Arc::clone(&first_release);
+    let c_master = Arc::clone(&master_requests);
+    let c_media = Arc::clone(&media_requests);
+    let app = Router::new()
+        .route(
+            "/master.m3u8",
+            get(move || {
+                let gate_flag = Arc::clone(&gate_flag);
+                let seen = Arc::clone(&seen);
+                let release = Arc::clone(&release);
+                let c_master = Arc::clone(&c_master);
+                async move {
+                    if gate_flag.swap(false, Ordering::SeqCst) {
+                        seen.notify_one();
+                        release.notified().await;
+                    }
+                    c_master.fetch_add(1, Ordering::SeqCst);
+                    "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n"
+                }
+            }),
+        )
+        .route(
+            "/media.m3u8",
+            get(move || {
+                let c_media = Arc::clone(&c_media);
+                async move {
+                    c_media.fetch_add(1, Ordering::SeqCst);
+                    "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.ts\n#EXT-X-ENDLIST\n"
+                }
+            }),
+        )
+        .route("/seg0.ts", get(|| async { vec![0_u8; 188] }));
+    let server = TestHttpServer::new(app).await;
+
+    let downloader = kithara_download::Downloader::new(
+        kithara_download::DownloaderConfig::for_client(kithara_net::HttpClient::new(
+            kithara_net::NetOptions::default(),
+            crate::test_pools::pools(),
+            CancelToken::never(),
+        ))
+        .runtime(kithara_platform::tokio::runtime::Handle::current())
+        .build(),
+    );
+    let capacity = NonZeroUsize::new(128).expect("test capacity must be non-zero");
+    let store = AssetStore::builder(crate::test_pools::pools())
+        .backend(StorageBackend::Memory)
+        .cache_capacity(capacity)
+        .build();
+
+    let probe_scope = CancelScope::new(None);
+    let probe_config = HlsConfig::for_url(server.url("/master.m3u8"))
+        .downloader(downloader.clone())
+        .store(store.clone())
+        .cancel(probe_scope.token())
+        .pools(crate::test_pools::pools())
+        .build();
+    let probe_task =
+        spawn(
+            async move { Hls::<crate::test_pools::TestPools>::probe_metadata(probe_config).await },
+        );
+
+    first_seen.notified().await;
+    probe_scope.cancel();
+
+    let probe_err = probe_task
+        .await
+        .expect("probe task joins")
+        .expect_err("cancelled probe returns SourceError::Cancelled");
+    assert!(matches!(probe_err, SourceError::Cancelled));
+
+    let create_config = HlsConfig::for_url(server.url("/master.m3u8"))
+        .downloader(downloader)
+        .store(store)
+        .pools(crate::test_pools::pools())
+        .build();
+    let source = Hls::<crate::test_pools::TestPools>::create(create_config)
+        .await
+        .expect("subsequent Hls::create must not wait for the held cancelled probe request");
+    assert_eq!(master_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(media_requests.load(Ordering::SeqCst), 1);
+
+    first_release.notify_one();
     drop(source);
 }

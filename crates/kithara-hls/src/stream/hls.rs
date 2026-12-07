@@ -56,22 +56,26 @@ where
         let stream_scope = CancelScope::new(config.cancel.clone());
         let cancel = stream_scope.token();
         let activity_writer = ActivityWriter::new();
-        let result = async {
-            let peer = register_stream_peer(&config, activity_writer.reader(), &cancel)?;
-            let (master, media_playlists, _) =
-                load_playlists(&peer.stream_peer, &peer.bus, &config).await?;
-            let playlist_state = PlaylistState::build(&master.variants[..], &media_playlists[..]);
-            let metadata = HlsMetadata {
-                duration: playlist_state.track_duration(),
-                has_protected_content: has_protected_content(&media_playlists),
-            };
-            peer.bus.publish(HlsEvent::PlaylistsLoaded {
-                duration: metadata.duration,
-                has_protected_content: metadata.has_protected_content,
-            });
-            Ok(metadata)
-        }
-        .await;
+        let result = kithara_platform::tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(SourceError::Cancelled),
+            res = async {
+                let peer = register_stream_peer(&config, activity_writer.reader(), &cancel)?;
+                let (master, media_playlists, _) =
+                    load_playlists(&peer.stream_peer, &peer.bus, &config).await?;
+                let playlist_state =
+                    PlaylistState::build(&master.variants[..], &media_playlists[..]);
+                let metadata = HlsMetadata {
+                    duration: playlist_state.track_duration(),
+                    has_protected_content: has_protected_content(&media_playlists),
+                };
+                peer.bus.publish(HlsEvent::PlaylistsLoaded {
+                    duration: metadata.duration,
+                    has_protected_content: metadata.has_protected_content,
+                });
+                Ok(metadata)
+            } => res,
+        };
         stream_scope.cancel();
         result
     }

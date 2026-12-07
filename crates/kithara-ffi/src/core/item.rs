@@ -169,6 +169,17 @@ impl ItemView {
         id
     }
 
+    pub(crate) const fn has_active_probe(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.active_probe.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn begin_queue_loading(&mut self) -> Option<ActiveProbe> {
         if !self.is_settled() {
@@ -417,6 +428,15 @@ pub(crate) fn settle_failed(state: &Mutex<ItemView>, observer: &dyn ItemObserver
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) struct QueueWiring {
+    next_generation: u64,
+    active_generation: Option<u64>,
+    bridge: Option<ItemEventBridge>,
+    pub(crate) bus: Option<EventBus>,
+}
+
 /// FFI-facing audio player item.
 ///
 /// Carries two identifiers, per iOS `AudioPlayerItemProtocol`:
@@ -434,23 +454,16 @@ pub(crate) fn settle_failed(state: &Mutex<ItemView>, observer: &dyn ItemObserver
 #[fieldwork(opt_in, get)]
 pub struct AudioPlayerItem {
     pub(crate) state: Arc<Mutex<ItemView>>,
-    /// Scoped event bus — set by `AudioPlayer::insert` so per-resource
-    /// events (Hls/File/Audio) published during `Resource::new` are
-    /// captured even when [`Self::add_observer`] is called later. Native-only:
-    /// the wasm worker owns the queue and its event bus.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) bus: Mutex<Option<EventBus>>,
     /// Inserted-into-queue flag — flipped by `AudioPlayer::insert` so
     /// [`Self::load`] can tell "still detached" from "loaded enough to
     /// answer playable". Pre-insert / post-remove value is `false`.
     pub(crate) inserted: Mutex<bool>,
     config: FfiItemConfig,
     beat_grid: Result<Option<kithara::play::BeatGridSource>, crate::core::grid::GridSourceError>,
-    /// Per-item event bridge translating resource events into
-    /// [`ItemObserver`] callbacks. Native-only: the wasm worker routes
-    /// item events through the main-thread event router instead (Wave 5).
+    /// Per-item queue wiring (scoped bus, event bridge, and admission
+    /// generation) owned by native queue admission/retirement.
     #[cfg(not(target_arch = "wasm32"))]
-    event_bridge: Mutex<Option<ItemEventBridge>>,
+    pub(crate) event_bridge: Mutex<QueueWiring>,
     observers: Arc<ObserverSet>,
     /// Process-wide monotonic id allocated at construction and consumed
     /// by the core queue. Not exposed by the high-level Swift API: it is
@@ -504,8 +517,6 @@ impl AudioPlayerItem {
             #[cfg(not(target_arch = "wasm32"))]
             event_bridge: Mutex::default(),
             observers: Arc::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            bus: Mutex::default(),
             inserted: Mutex::default(),
             state: Arc::new(Mutex::new(ItemView::new(live))),
         })
@@ -694,27 +705,23 @@ impl AudioPlayerItem {
                 self.state.lock().set_queue_loading(false);
                 self.settle_failed(reason);
             }
-            FfiTrackStatus::Pending | FfiTrackStatus::Consumed | FfiTrackStatus::Cancelled => {
+            FfiTrackStatus::Pending | FfiTrackStatus::Consumed => {
                 self.state.lock().set_queue_loading(false);
             }
+            FfiTrackStatus::Cancelled => {
+                let (waiters, result) = {
+                    let mut view = self.state.lock();
+                    view.set_queue_loading(false);
+                    let waiters = if view.has_active_probe() {
+                        Vec::new()
+                    } else {
+                        view.take_load_waiters()
+                    };
+                    (waiters, view.load_result())
+                };
+                notify_load_waiters(waiters, result);
+            }
             FfiTrackStatus::Slow => {}
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn finish_insert(&self, initial_load: bool) {
-        let mut inserted = self.inserted.lock();
-        let mut view = self.state.lock();
-        *inserted = true;
-        drop(inserted);
-        let cancelled = if initial_load {
-            view.begin_queue_loading()
-        } else {
-            None
-        };
-        drop(view);
-        if let Some(probe) = cancelled {
-            probe.cancel.cancel();
         }
     }
 
@@ -759,8 +766,13 @@ impl AudioPlayerItem {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn detach_from_queue(&self) {
-        let retired = (self.event_bridge.lock().take(), self.bus.lock().take());
+    pub(crate) fn detach_from_queue(&self, generation: u64) {
+        let mut wiring = self.event_bridge.lock();
+        if wiring.active_generation != Some(generation) {
+            return;
+        }
+        wiring.active_generation = None;
+        let retired = (wiring.bridge.take(), wiring.bus.take());
         let mut inserted = self.inserted.lock();
         let mut view = self.state.lock();
         *inserted = false;
@@ -770,6 +782,7 @@ impl AudioPlayerItem {
         let waiters = view.take_load_waiters();
         let result = view.load_result();
         drop(view);
+        drop(wiring);
         drop(retired);
         if let Some(probe) = cancelled {
             probe.cancel.cancel();
@@ -825,28 +838,47 @@ impl AudioPlayerItem {
         }
     }
 
-    /// Orders subscription, admission, and wiring per item; retires wiring outside the guard.
+    /// Orders subscription, admission, and generation wiring per item; retires
+    /// old wiring and cancels superseded detached probes outside the guard.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn admit_bridge(
         &self,
         bus: EventBus,
+        initial_load: bool,
         admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
-    ) -> Result<(), crate::types::FfiError> {
-        let mut active = self.event_bridge.lock();
+    ) -> Result<u64, crate::types::FfiError> {
+        let mut wiring = self.event_bridge.lock();
         let bridge = ItemEventBridge::spawn(
             bus.subscribe(),
             ItemTracker::new(self.observer(), Arc::clone(&self.state)),
             CancelToken::never(),
         );
-        let result = admit();
-        let retired = if result.is_ok() {
-            (self.bus.lock().replace(bus), active.replace(bridge))
-        } else {
-            (Some(bus), Some(bridge))
+        let (outcome, retired, cancelled_probe) = match admit() {
+            Ok(()) => {
+                wiring.next_generation = wiring.next_generation.saturating_add(1);
+                let generation = wiring.next_generation;
+                wiring.active_generation = Some(generation);
+                let retired = (wiring.bus.replace(bus), wiring.bridge.replace(bridge));
+                let mut inserted = self.inserted.lock();
+                let mut view = self.state.lock();
+                *inserted = true;
+                drop(inserted);
+                let cancelled = if initial_load {
+                    view.begin_queue_loading()
+                } else {
+                    None
+                };
+                drop(view);
+                (Ok(generation), retired, cancelled)
+            }
+            Err(error) => (Err(error), (Some(bus), Some(bridge)), None),
         };
-        drop(active);
+        drop(wiring);
         drop(retired);
-        result
+        if let Some(probe) = cancelled_probe {
+            probe.cancel.cancel();
+        }
+        outcome
     }
 
     /// Wasm has no long-lived per-item bus bridge — the worker owns the
@@ -885,7 +917,7 @@ fn derived_uuid_i64(url: &str, queue_id: TrackId) -> i64 {
 #[cfg(test)]
 mod tests {
     #[cfg(not(target_arch = "wasm32"))]
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     #[cfg(not(target_arch = "wasm32"))]
     use kithara::{
@@ -913,6 +945,7 @@ mod tests {
         core::event_set::ItemBusEvent,
         native::pools::{self as native_pools, FfiQueue},
         pools::{FfiResourceConfig, FfiTrackSource, FfiWorker},
+        registry::ItemRegistry,
     };
 
     fn item_for(url: &str) -> Arc<AudioPlayerItem> {
@@ -988,7 +1021,7 @@ mod tests {
         let first_control = control.clone();
         let first_source = source(&first_bus);
         let first = thread::spawn(move || {
-            first_item.admit_bridge(first_bus, || {
+            first_item.admit_bridge(first_bus, false, || {
                 first_control
                     .append_with_id(first_item.track_id(), first_source)
                     .expect("first admission");
@@ -1008,7 +1041,7 @@ mod tests {
         let next_bus = current_bus.clone();
         let next = thread::spawn(move || {
             started.send(()).expect("reinsert gate");
-            next_item.admit_bridge(next_bus, || {
+            next_item.admit_bridge(next_bus, false, || {
                 control
                     .append_with_id(next_item.track_id(), next_source)
                     .expect("reinsert admission");
@@ -1452,5 +1485,103 @@ mod tests {
             .expect("MetadataReady item resolves load() synchronously");
         assert!(result.is_playable);
         assert!(result.has_protected_content);
+    }
+
+    #[kithara::test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cancelled_track_status_completes_load_waiters_without_failing_item() {
+        let item = item_for("https://example.com/a.mp3");
+        item.apply_track_status(&FfiTrackStatus::Loading);
+        let callback = Arc::new(CaptureLoadCallback::new());
+        item.load(Arc::clone(&callback) as Arc<dyn ItemLoadCallback>);
+        assert!(callback.take().is_none());
+
+        item.apply_track_status(&FfiTrackStatus::Cancelled);
+
+        let result = callback
+            .take()
+            .expect("cancelling queued load must resolve waiting load()");
+        assert!(!result.is_playable);
+        assert!(!result.has_protected_content);
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert!(item.state().error.is_none());
+
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+
+        let probed = item_for("https://example.com/b.mp3");
+        let probe_scope = native::CancelScope::new(None);
+        probed.state.lock().set_active_probe(ActiveProbe {
+            id: 1,
+            cancel: probe_scope.token(),
+            detached: false,
+        });
+        let probe_cb = Arc::new(CaptureLoadCallback::new());
+        probed.load(Arc::clone(&probe_cb) as Arc<dyn ItemLoadCallback>);
+        probed.apply_track_status(&FfiTrackStatus::Cancelled);
+        assert!(
+            probe_cb.take().is_none(),
+            "queue cancellation must not drain waiters owned by an active probe"
+        );
+    }
+
+    #[kithara::test(native)]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2))]
+    fn delayed_retirement_does_not_detach_reinserted_generation() {
+        let item = item_for("https://example.com/a.mp3");
+        let observer = Arc::new(RecordingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+        let first_bus = EventBus::new(16);
+        let second_bus = EventBus::new(16);
+        let mut registry = ItemRegistry::default();
+        registry.insert(item.track_id(), Arc::clone(&item));
+        let gen1 = item
+            .admit_bridge(first_bus, false, || Ok(()))
+            .expect("gen1 admission");
+        registry.record_generation(item.track_id(), gen1);
+
+        let retired = registry.take_retired(&HashSet::new());
+        assert_eq!(retired.len(), 1);
+        let (retired_item, retired_gen) = retired.into_iter().next().expect("retired item");
+        assert_eq!(retired_gen, Some(gen1));
+
+        let gen2 = item
+            .admit_bridge(second_bus.clone(), true, || Ok(()))
+            .expect("gen2 reinsert before delayed retirement");
+        assert_ne!(gen2, gen1);
+        let cb = Arc::new(CaptureLoadCallback::new());
+        item.load(Arc::clone(&cb) as Arc<dyn ItemLoadCallback>);
+        assert!(cb.take().is_none());
+
+        retired_item.detach_from_queue(gen1);
+
+        assert!(*item.inserted.lock());
+        assert!(item.state.lock().is_queue_loading());
+        assert!(item.event_bridge.lock().bus.is_some());
+        assert!(
+            cb.result.lock().is_none(),
+            "delayed retirement of gen1 must not drain gen2 load waiters"
+        );
+
+        second_bus.publish(ItemBusEvent::Audio(AudioEvent::PlaybackProgress {
+            position_ms: 0,
+            total_ms: Some(42_000),
+            buffered_ms: None,
+        }));
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "gen2 duration event and load waiter", || {
+                cb.result.lock().is_some()
+                    && observer.0.lock().iter().any(|event| {
+                        matches!(event, FfiItemEvent::DurationChanged { seconds: 42.0 })
+                    })
+            })
+            .expect("gen2 wiring stays active across delayed gen1 retirement");
+        });
+        assert!(cb.take().is_some_and(|res| res.is_playable));
+
+        item.detach_from_queue(gen2);
+        assert!(!*item.inserted.lock());
+        assert!(!item.state.lock().is_queue_loading());
+        assert!(item.event_bridge.lock().bus.is_none());
     }
 }

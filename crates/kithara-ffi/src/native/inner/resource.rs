@@ -12,7 +12,7 @@ use kithara::{
     platform::{
         CancelScope, CancelToken,
         sync::{Arc, Mutex},
-        tokio::task::spawn_on,
+        tokio::{self, task::spawn_on},
     },
     play::{
         Resource, ResourceSrc,
@@ -253,10 +253,17 @@ fn spawn_probe(
     prepared: Result<(FfiResourceConfig, Pools), FfiError>,
 ) {
     spawn_on(&crate::FFI_RUNTIME, async move {
+        let cancel = scope.token();
         let result = match prepared {
-            Ok((config, pools)) => Resource::probe_metadata(config, pools)
-                .await
-                .map_err(|error| error.to_string()),
+            Ok((config, pools)) => {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Err("probe cancelled".to_owned()),
+                    res = Resource::probe_metadata(config, pools) => {
+                        res.map_err(|error| error.to_string())
+                    }
+                }
+            }
             Err(error) => Err(error.to_string()),
         };
         scope.cancel();

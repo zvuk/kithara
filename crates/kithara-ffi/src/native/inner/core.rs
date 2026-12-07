@@ -189,9 +189,11 @@ impl Drop for NativeInner {
     /// hands that blocking teardown to the runtime's blocking pool instead of
     /// stalling the async task that delivered the event.
     fn drop(&mut self) {
-        let drained: Vec<_> = self.items.lock().drain().map(|(_, item)| item).collect();
-        for item in drained {
-            item.detach_from_queue();
+        let drained = self.items.lock().drain_with_generations();
+        for (item, generation) in drained {
+            if let Some(generation) = generation {
+                item.detach_from_queue(generation);
+            }
         }
         let owner = self.queue_owner.take();
         let bridge = self.event_bridge.lock().take();
