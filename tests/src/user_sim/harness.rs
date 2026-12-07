@@ -9,7 +9,8 @@ use ::kithara::{
     audio::{AudioEvent, SeekLifecycleStage},
     bufpool::HasPool,
     decode::DecoderBackend,
-    events::{BusEvent, EventReceiver, EventSet, TrackId},
+    download::DownloaderEvent,
+    events::{BusEvent, Envelope, EventReceiver, EventSet, TrackId},
     file::FileReaderEvent,
     hls::DrmEvent,
     host::Tap,
@@ -1036,19 +1037,21 @@ impl SimHarness {
 }
 
 /// Drain `recv()` once, mapping the broadcast lag/closed errors to a
-/// flow-control signal. `Ok(Some(ev))` is a delivered event,
+/// flow-control signal. `Ok(Some(ev))` retains the delivered envelope,
 /// `Ok(None)` is a recoverable lag (caller should keep waiting), and
 /// `Err` is a closed bus (terminal). `recv()` itself parks on the
 /// virtual clock — awaiting it is what lets the engine advance time
 /// (run the tick driver + decode worker) until real state changes.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-async fn recv_event(rx: &mut EventReceiver<TestEvent>) -> Result<Option<TestEvent>, String> {
+async fn recv_event(
+    rx: &mut EventReceiver<TestEvent>,
+) -> Result<Option<Envelope<TestEvent>>, String> {
     hang_tick!("user simulation awaits a player event".to_owned());
     let answer = timeout(__hang_detector.remaining(), rx.recv()).await;
     hang_tick!("user simulation awaits a player event".to_owned());
     hang_reset!();
     match answer.map_err(|_| "player event wait stopped progressing".to_owned())? {
-        Ok(env) => Ok(Some(env.event)),
+        Ok(env) => Ok(Some(env)),
         Err(RecvError::Lagged(_)) => Ok(None),
         Err(RecvError::Closed) => Err("event bus closed".to_string()),
     }
@@ -1102,7 +1105,7 @@ where
             let Some(ev) = recv_event(rx).await? else {
                 continue;
             };
-            if let Some(position) = progress_secs(&ev) {
+            if let Some(position) = progress_secs(&ev.event) {
                 if previous != Some(position) {
                     previous = Some(position);
                     hang_reset!();
@@ -1167,7 +1170,18 @@ where
             let Some(ev) = recv_event(&mut rx).await? else {
                 continue;
             };
-            if let TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status }) = &ev
+            if ev.meta.track == Some(id)
+                && matches!(
+                    &ev.event,
+                    TestEvent::Downloader(DownloaderEvent::RequestCompleted {
+                        bytes_transferred: 1..,
+                        ..
+                    })
+                )
+            {
+                hang_reset!();
+            }
+            if let TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status }) = &ev.event
                 && *tid == id
             {
                 match status {

@@ -19,7 +19,7 @@ use kithara::{
     stream::AudioCodec,
 };
 use kithara_integration_tests::{
-    HlsFixtureBuilder, TestServerHelper,
+    CreatedHls, HlsFixtureBuilder, TestServerHelper,
     event::TestEvent,
     hls_server::aes128_encryption,
     kithara,
@@ -92,9 +92,9 @@ async fn track_url(helper: &TestServerHelper, kind: TrackKind) -> Url {
     match kind {
         TrackKind::Mp3File => helper.signal(SignalAsset::MP3_SINE880_48K_162S),
         TrackKind::Mp3StreamHq => helper.streamhq(SignalAsset::MP3_SINE880_48K_162S),
-        TrackKind::HlsAacLcAbr4 => build_hls_abr(helper, false, false).await,
-        TrackKind::HlsMixedCodecAbr4 => build_hls_abr(helper, false, true).await,
-        TrackKind::HlsAacLcDrmAbr4 => build_hls_abr(helper, true, false).await,
+        TrackKind::HlsAacLcAbr4 => build_hls_abr(helper, false, false).await.master_url(),
+        TrackKind::HlsMixedCodecAbr4 => build_hls_abr(helper, false, true).await.master_url(),
+        TrackKind::HlsAacLcDrmAbr4 => build_hls_abr(helper, true, false).await.master_url(),
     }
 }
 
@@ -105,7 +105,7 @@ fn build_spec(url: Url, abr: AbrMode, backend: DecoderBackend) -> TrackSpec {
 }
 
 /// Production-shaped 4-variant AAC-LC ladder with optional DRM or FLAC tail.
-async fn build_hls_abr(helper: &TestServerHelper, drm: bool, mixed_codec: bool) -> Url {
+async fn build_hls_abr(helper: &TestServerHelper, drm: bool, mixed_codec: bool) -> CreatedHls {
     let mut builder = HlsFixtureBuilder::new()
         .variant_count(4)
         .segments_per_variant(16)
@@ -122,7 +122,6 @@ async fn build_hls_abr(helper: &TestServerHelper, drm: bool, mixed_codec: bool) 
         .create_hls(builder)
         .await
         .expect("create 4-variant HLS fixture")
-        .master_url()
 }
 
 async fn run_scenario(specs: Vec<TrackSpec>, actions: Vec<Action>) {
@@ -165,6 +164,63 @@ async fn run_multi(kinds: PreparedTracks, actions: Vec<Action>) {
         .map(|url| build_spec(url, AbrMode::Auto(None), DecoderBackend::default()))
         .collect();
     run_scenario(specs, actions).await;
+}
+
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)), platform = all)]
+async fn loading_progress_survives_sequential_source_responses() {
+    let helper = TestServerHelper::new().await;
+    let fixture = build_hls_abr(&helper, false, false).await;
+    let playlist = helper.register_media_playlist_gate(fixture.token(), 0);
+    let init = helper.register_init_gate(fixture.token(), 0);
+    let segment = helper.register_segment_gate(fixture.token(), 0, 0);
+    let temp = temp_dir();
+    let spec = build_spec(
+        fixture.master_url(),
+        AbrMode::manual(0),
+        DecoderBackend::default(),
+    );
+    let close = {
+        let mut harness = SimHarness::new(temp.path(), &[spec]).await;
+        let id = harness.track_id(0);
+        let loaded = super::harness::wait_for_loaded(harness.queue(), id, Duration::from_secs(5));
+        let release = async {
+            kithara_test_utils::wait_until(Duration::from_secs(2), "playlist request", || {
+                playlist.requested() > 0
+            })
+            .await
+            .expect("playlist response is withheld");
+            assert_eq!(
+                harness.queue().track(id).expect("track").status,
+                TrackStatus::Loading
+            );
+            // Each completed source response advances loading within the one-second idle budget.
+            sleep(Duration::from_millis(400)).await;
+            playlist.release();
+            kithara_test_utils::wait_until(Duration::from_secs(2), "init request", || {
+                init.requested() > 0
+            })
+            .await
+            .expect("init response is withheld");
+            sleep(Duration::from_millis(400)).await;
+            init.release();
+            kithara_test_utils::wait_until(Duration::from_secs(2), "segment request", || {
+                segment.requested() > 0
+            })
+            .await
+            .expect("first media response is withheld");
+            assert_eq!(
+                harness.queue().track(id).expect("track").status,
+                TrackStatus::Loading
+            );
+            sleep(Duration::from_millis(400)).await;
+            segment.release();
+        };
+        let (loaded, ()) = kithara::platform::tokio::join!(loaded, release);
+        loaded.expect("loading follows the completed source responses");
+        harness.enter_track(0, WARMUP).await;
+        harness.close()
+    };
+    close.await;
 }
 
 // ─── Repro pins for bugs #5 / #6 / #7 ────────────────────────────────────────
