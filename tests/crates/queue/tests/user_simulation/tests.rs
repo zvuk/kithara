@@ -3,9 +3,9 @@
 
 use kithara::{
     abr::AbrMode,
-    audio::{AudioEvent, SeekLifecycleStage},
+    audio::{AudioDecoderConfig, AudioEvent, SeekLifecycleStage},
     decode::DecoderBackend,
-    download::{Downloader, DownloaderConfig},
+    download::{Downloader, DownloaderConfig, DownloaderEvent},
     events::{EventReceiver, TrackId, TryRecvError},
     host::HostConfig,
     net::NetOptions,
@@ -14,7 +14,7 @@ use kithara::{
         sync::{Arc, Mutex},
         time::{Duration, sleep, timeout},
     },
-    play::{PlayWorker, PlayWorkerConfig, Settled},
+    play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc, Settled},
     queue::{Queue, QueueConfig, QueueEvent, TrackSource, TrackStatus, Transition},
     stream::AudioCodec,
 };
@@ -24,7 +24,7 @@ use kithara_integration_tests::{
     hls_server::aes128_encryption,
     kithara,
     offline::{
-        OfflineResident, QueueTicker, RENDER_PACE,
+        DiskQueue, OfflineResident, QueueTicker, RENDER_PACE, RenderPacing,
         linked::{LinkObservation, LinkReceiptOrigin, ObservedFactory},
     },
 };
@@ -174,28 +174,62 @@ async fn loading_progress_survives_sequential_source_responses() {
     let init = helper.register_init_gate(fixture.token(), 0);
     let segment = helper.register_segment_gate(fixture.token(), 0, 0);
     let temp = temp_dir();
-    let spec = build_spec(
-        fixture.master_url(),
-        AbrMode::manual(0),
-        DecoderBackend::Symphonia,
-    );
-    let close = {
-        let mut harness = SimHarness::new(temp.path(), &[spec]).await;
-        let id = harness.track_id(0);
-        let loaded = super::harness::wait_for_loaded(harness.queue(), id, Duration::from_secs(5));
+    let mut rig = DiskQueue::builder(temp.path())
+        .pacing(RenderPacing::Unpaced)
+        .block_on_underrun(true)
+        .open()
+        .await;
+    let queue = rig.queue.control();
+    let mut events = queue.subscribe::<DownloaderEvent>();
+    let cfg = ResourceConfig::for_src(
+        ResourceSrc::parse(fixture.master_url().as_str()).expect("valid HLS URL"),
+    )
+    .downloader(rig.downloader.clone())
+    .store(rig.store.clone())
+    .decoder(
+        AudioDecoderConfig::builder()
+            .backend(DecoderBackend::Symphonia)
+            .build(),
+    )
+    .initial_abr_mode(AbrMode::manual(0))
+    .build();
+    let control = queue.clone();
+    let id = rig
+        .queue
+        .host()
+        .run(move || control.append(TrackSource::Config(Box::new(cfg))))
+        .await
+        .expect("append gated track");
+    {
+        let loaded = super::harness::wait_for_loaded(&queue, id, Duration::from_secs(5));
         let release = async {
             kithara_test_utils::wait_until(Duration::from_secs(2), "playlist request", || {
                 playlist.requested() > 0
             })
             .await
             .expect("playlist response is withheld");
-            assert_eq!(
-                harness.queue().track(id).expect("track").status,
-                TrackStatus::Loading
-            );
+            assert_eq!(queue.track(id).expect("track").status, TrackStatus::Loading);
             // Each completed source response advances loading within the one-second idle budget.
             sleep(Duration::from_millis(400)).await;
             playlist.release();
+            let mut playlist_request = None;
+            loop {
+                let envelope = events.recv().await.expect("playlist lifecycle event");
+                if envelope.meta.track != Some(id) {
+                    continue;
+                }
+                match envelope.event {
+                    DownloaderEvent::RequestEnqueued {
+                        request_id, url, ..
+                    } if url == fixture.media_url(0) => playlist_request = Some(request_id),
+                    DownloaderEvent::RequestCompleted {
+                        request_id,
+                        bytes_transferred: 1..,
+                        ..
+                    } if Some(request_id) == playlist_request => break,
+                    _ => {}
+                }
+            }
             kithara_test_utils::wait_until(Duration::from_secs(2), "init request", || {
                 init.requested() > 0
             })
@@ -208,19 +242,16 @@ async fn loading_progress_survives_sequential_source_responses() {
             })
             .await
             .expect("first media response is withheld");
-            assert_eq!(
-                harness.queue().track(id).expect("track").status,
-                TrackStatus::Loading
-            );
+            assert_eq!(queue.track(id).expect("track").status, TrackStatus::Loading);
             sleep(Duration::from_millis(400)).await;
             segment.release();
         };
         let (loaded, ()) = kithara::platform::tokio::join!(loaded, release);
         loaded.expect("loading follows the completed source responses");
-        harness.enter_track(0, WARMUP).await;
-        harness.close()
-    };
-    close.await;
+    }
+    rig.ticker.stop().await;
+    drop(queue);
+    rig.queue.close().await;
 }
 
 // ─── Repro pins for bugs #5 / #6 / #7 ────────────────────────────────────────
@@ -424,18 +455,17 @@ async fn user_sim_seek_immediately_after_loaded(#[case] kind: PreparedTrack, #[c
     );
     let store = kithara_integration_tests::disk_asset_store(temp.path());
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
-    let cfg = kithara::play::ResourceConfig::for_src(
-        kithara::play::ResourceSrc::parse(spec.url.as_str()).expect("valid track URL"),
-    )
-    .downloader(downloader.clone())
-    .store(store)
-    .decoder(
-        kithara::audio::AudioDecoderConfig::builder()
-            .backend(DecoderBackend::default())
-            .build(),
-    )
-    .initial_abr_mode(AbrMode::Auto(None))
-    .build();
+    let cfg =
+        ResourceConfig::for_src(ResourceSrc::parse(spec.url.as_str()).expect("valid track URL"))
+            .downloader(downloader.clone())
+            .store(store)
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(DecoderBackend::default())
+                    .build(),
+            )
+            .initial_abr_mode(AbrMode::Auto(None))
+            .build();
     let session_config = HostConfig::offline(pools).build();
     let player = kithara::play::ResourcePrep::builder()
         .worker(worker)

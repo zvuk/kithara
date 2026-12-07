@@ -1170,15 +1170,7 @@ where
             let Some(ev) = recv_event(&mut rx).await? else {
                 continue;
             };
-            if ev.meta.track == Some(id)
-                && matches!(
-                    &ev.event,
-                    TestEvent::Downloader(DownloaderEvent::RequestCompleted {
-                        bytes_transferred: 1..,
-                        ..
-                    })
-                )
-            {
+            if is_track_source_progress(&ev, id) {
                 hang_reset!();
             }
             if let TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status }) = &ev.event
@@ -1204,6 +1196,17 @@ where
     }
 }
 
+fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> bool {
+    event.meta.track == Some(id)
+        && matches!(
+            &event.event,
+            TestEvent::Downloader(DownloaderEvent::RequestCompleted {
+                bytes_transferred: 1..,
+                ..
+            })
+        )
+}
+
 pub async fn wait_for_position_at_least<S>(
     queue: &QueueControl<S>,
     min_secs: f64,
@@ -1226,10 +1229,86 @@ where
 
 #[cfg(test)]
 mod capture_tests {
-    use ::kithara::{events::EventBus, hls::KeySource};
+    use std::num::NonZeroU64;
+
+    use ::kithara::{
+        download::{CancelReason, RequestId},
+        events::{EventBus, ScopeLabel},
+        hls::KeySource,
+        net::NetError,
+    };
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test(native)]
+    fn source_progress_requires_nonempty_completion_for_awaited_track() {
+        let id = TrackId(7);
+        for (track, bytes_transferred, expected) in [
+            (Some(id), 1, true),
+            (Some(id), 0, false),
+            (Some(TrackId(8)), 1, false),
+            (None, 1, false),
+        ] {
+            let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
+                track,
+                ..ScopeLabel::default()
+            });
+            let mut receiver = bus.subscribe::<TestEvent>();
+            bus.publish(DownloaderEvent::RequestCompleted {
+                request_id: RequestId::new(NonZeroU64::MIN),
+                bytes_transferred,
+                duration: Duration::ZERO,
+                bandwidth_bps: 0,
+            });
+            let envelope = receiver.try_recv().expect("completion envelope");
+            assert_eq!(
+                is_track_source_progress(&envelope, id),
+                expected,
+                "track={track:?}, bytes={bytes_transferred}"
+            );
+        }
+    }
+
+    #[kithara::test(native)]
+    fn source_progress_rejects_noncompletion_events() {
+        let id = TrackId(7);
+        let request_id = RequestId::new(NonZeroU64::MIN);
+        let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
+            track: Some(id),
+            ..ScopeLabel::default()
+        });
+        let mut receiver = bus.subscribe::<TestEvent>();
+        for event in [
+            DownloaderEvent::RequestRetrying {
+                request_id,
+                attempt: 1,
+                max_retries: 2,
+                error: NetError::Timeout,
+                backoff: Duration::ZERO,
+            },
+            DownloaderEvent::RequestFailed {
+                request_id,
+                error: NetError::Timeout,
+                retryable: false,
+            },
+            DownloaderEvent::RequestCancelled {
+                request_id,
+                reason: CancelReason::PeerCancel,
+                bytes_transferred: 1,
+            },
+            DownloaderEvent::FirstByte {
+                request_id,
+                ttfb: Duration::ZERO,
+                status: 200,
+                partial: false,
+            },
+        ] {
+            bus.publish(event);
+            let envelope = receiver.try_recv().expect("source envelope");
+            assert!(!is_track_source_progress(&envelope, id), "{envelope:?}");
+        }
+    }
 
     #[kithara::test(native)]
     fn source_capture_subscribes_to_drm_and_reader_topics_with_envelopes() {

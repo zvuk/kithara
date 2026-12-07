@@ -92,7 +92,7 @@ pub(crate) struct DeliveryContext<'a> {
 ///
 /// Collects the body on the downloader's possibly-separate worker so only `Send` bytes cross back
 /// to the caller; the raw HTTP body stream is `!Send` on wasm.
-/// Returns the streaming completion for the caller to run after the network deadline is disarmed.
+/// Returns completion work for the caller to run after the network deadline is disarmed.
 #[kithara::probe(request_id)]
 pub(crate) async fn deliver(
     request_id: RequestId,
@@ -102,7 +102,7 @@ pub(crate) async fn deliver(
         target,
         result,
         writer,
-        on_complete_cb,
+        mut on_complete_cb,
         on_response_cb,
         abr,
         peer_id,
@@ -119,8 +119,22 @@ pub(crate) async fn deliver(
                 }
                 Err(e) => Err(e),
             };
+            let elapsed = started.elapsed();
+            let terminal = bus.as_ref().map(|_| match &collected {
+                Ok((_, bytes)) => {
+                    let total = bytes.len() as u64;
+                    DownloaderEvent::RequestCompleted {
+                        request_id,
+                        bytes_transferred: total,
+                        duration: elapsed,
+                        bandwidth_bps: bandwidth_bps(total, elapsed),
+                    }
+                }
+                Err(error) => failure_or_cancel_event(request_id, error, cancellation),
+            });
             tx.send(collected).ok();
-            return None;
+            on_complete_cb = None;
+            (0, None, None, terminal)
         }
         ResponseTarget::Streaming => match (result, writer) {
             (Ok(resp), Some(mut writer)) => {
@@ -172,7 +186,7 @@ pub(crate) async fn deliver(
     })
 }
 
-/// Capture the terminal event before handing streaming settlement off.
+/// Capture the terminal event before handing completion work off.
 fn failure_or_cancel_event(
     request_id: RequestId,
     err: &NetError,

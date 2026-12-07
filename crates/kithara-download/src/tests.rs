@@ -801,7 +801,7 @@ async fn a_downloader_settles_one_streaming_completion_at_a_time() {
     );
 }
 
-async fn streamed_request_lifecycle(events: &mut EventReceiver<TestEvent>) -> Vec<DownloaderEvent> {
+async fn request_lifecycle(events: &mut EventReceiver<TestEvent>) -> Vec<DownloaderEvent> {
     let mut lifecycle = Vec::new();
     loop {
         let envelope = events.recv().await.expect("request lifecycle event");
@@ -825,6 +825,122 @@ async fn streamed_request_lifecycle(events: &mut EventReceiver<TestEvent>) -> Ve
             }
         }
     }
+}
+
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+async fn channel_request_publishes_completion() {
+    let server = TestHttpServer::new(Router::new().route("/data", get(|| async { "body" }))).await;
+    let bus = EventBus::new(16);
+    let mut events = bus.subscribe();
+    let downloader = Downloader::new(test_config());
+    let handle = downloader.register(Arc::new(MockPeer::new()), Some(bus));
+    let response = handle
+        .execute(
+            FetchCmd::get(server.url("/data"))
+                .on_complete(Box::new(|_, _, _| {
+                    panic!("channel has no streaming settlement")
+                }))
+                .build(),
+        )
+        .await
+        .expect("channel response");
+    assert_eq!(
+        response.body.collect().await.expect("body").as_ref(),
+        b"body"
+    );
+
+    let lifecycle = request_lifecycle(&mut events).await;
+    let [
+        DownloaderEvent::RequestEnqueued {
+            request_id: enqueued,
+            ..
+        },
+        DownloaderEvent::RequestStarted {
+            request_id: started,
+            ..
+        },
+        DownloaderEvent::RequestCompleted {
+            request_id: completed,
+            bytes_transferred,
+            bandwidth_bps,
+            ..
+        },
+    ] = lifecycle.as_slice()
+    else {
+        panic!("channel request must complete its lifecycle: {lifecycle:?}");
+    };
+    assert_eq!(enqueued, started);
+    assert_eq!(started, completed);
+    assert_eq!(*bytes_transferred, 4);
+    assert!(*bandwidth_bps > 0);
+}
+
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+async fn channel_request_publishes_failure() {
+    let server = TestHttpServer::new(
+        Router::new().route("/missing", get(|| async { StatusCode::NOT_FOUND })),
+    )
+    .await;
+    let bus = EventBus::new(16);
+    let mut events = bus.subscribe();
+    let downloader = Downloader::new(test_config());
+    let handle = downloader.register(Arc::new(MockPeer::new()), Some(bus));
+    let error = handle
+        .execute(FetchCmd::get(server.url("/missing")).build())
+        .await
+        .expect_err("HTTP failure");
+    let FetchError::Status { status, .. } = error else {
+        panic!("expected HTTP status failure: {error:?}");
+    };
+    assert_eq!(status.get(), 404);
+
+    let lifecycle = request_lifecycle(&mut events).await;
+    assert!(
+        matches!(lifecycle.as_slice(), [
+        DownloaderEvent::RequestEnqueued { request_id: enqueued, .. },
+        DownloaderEvent::RequestStarted { request_id: started, .. },
+        DownloaderEvent::RequestFailed { request_id: failed, retryable: false, error: FetchError::Status { status: actual, .. } },
+    ] if enqueued == started && started == failed && *actual == status),
+        "channel failure must complete its lifecycle: {lifecycle:?}"
+    );
+}
+
+#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+async fn channel_request_publishes_cancellation() {
+    let entered = Arc::new(Notify::default());
+    let handler_entered = Arc::clone(&entered);
+    let server = TestHttpServer::new(Router::new().route(
+        "/held",
+        get(move || {
+            let entered = Arc::clone(&handler_entered);
+            async move {
+                entered.notify_one();
+                std::future::pending::<&'static str>().await
+            }
+        }),
+    ))
+    .await;
+    let bus = EventBus::new(16);
+    let mut events = bus.subscribe();
+    let downloader = Downloader::new(test_config());
+    let handle = downloader.register(Arc::new(MockPeer::new()), Some(bus));
+    let request = handle.execute(FetchCmd::get(server.url("/held")).build());
+    let cancel = async {
+        entered.notified().await;
+        handle.cancel().cancel();
+    };
+    let (result, ()) = kithara_platform::tokio::join!(request, cancel);
+    assert!(matches!(result, Err(FetchError::Cancelled)));
+
+    let lifecycle = request_lifecycle(&mut events).await;
+    assert!(
+        matches!(lifecycle.as_slice(), [
+        DownloaderEvent::RequestEnqueued { request_id: enqueued, .. },
+        DownloaderEvent::RequestStarted { request_id: started, .. },
+        DownloaderEvent::RequestCancelled { request_id: cancelled, reason: crate::CancelReason::PeerCancel, bytes_transferred: 0 },
+    ] if enqueued == started && started == cancelled),
+        "channel cancellation must complete its lifecycle: {lifecycle:?}"
+    );
 }
 
 #[kithara::test(tokio, timeout(Long))]
@@ -867,7 +983,7 @@ async fn server_delay_is_part_of_streamed_request_duration() {
         .expect("request completion callback");
     assert_eq!(transferred, 20_000);
     assert!(error.is_none(), "streaming request failed: {error:?}");
-    let lifecycle = streamed_request_lifecycle(&mut events).await;
+    let lifecycle = request_lifecycle(&mut events).await;
     let [
         DownloaderEvent::RequestEnqueued {
             request_id: enqueued,
@@ -924,7 +1040,7 @@ async fn streamed_request_duration_uses_wall_time() {
     let handle = dl.register(peer, Some(bus));
 
     gate.wait().await;
-    let (bytes, duration) = streamed_request_lifecycle(&mut events)
+    let (bytes, duration) = request_lifecycle(&mut events)
         .await
         .into_iter()
         .find_map(|event| match event {
@@ -991,7 +1107,7 @@ async fn completed_request_duration_excludes_real_time_spent_before_it() {
 
     gate.wait().await;
 
-    let duration = streamed_request_lifecycle(&mut events)
+    let duration = request_lifecycle(&mut events)
         .await
         .into_iter()
         .find_map(|event| match event {
