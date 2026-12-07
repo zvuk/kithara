@@ -409,6 +409,24 @@ mod tests {
         assert!(recipe.contains("/usr/local/bin/skillspector --version"));
     }
 
+    #[test]
+    fn the_toolchain_image_installs_backports_mesa_vulkan_drivers() {
+        let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
+        for required in [
+            "/etc/apt/sources.list.d/bookworm-backports.sources",
+            "mesa-vulkan-drivers/bookworm-backports",
+            "libdrm2/bookworm-backports",
+            "libdrm-amdgpu1/bookworm-backports",
+            "libdrm-common/bookworm-backports",
+            "\"$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)\" ge \"25.0\"",
+        ] {
+            assert!(
+                recipe.contains(required),
+                "docker/ci.Dockerfile missing backports Mesa requirement `{required}`"
+            );
+        }
+    }
+
     // The Android lane boots the AVD its pin names on every host, so the Linux
     // image has to create that AVD rather than the workspace's demo default.
     #[test]

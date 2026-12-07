@@ -20,12 +20,13 @@ use iced_wgpu::{
         TextureFormat,
     },
 };
+use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
     app::{App, Config, Ui},
     builtin,
     capture::Offscreen,
-    compile::compile,
+    compile::{CompiledUi, compile},
     ids::SourceUri,
     module::{ChromeStyle, ControlNode, WaveStyle, parse_module},
     registry::{EndpointCategory, EndpointDesc, ValueKind},
@@ -132,6 +133,152 @@ fn renderer() -> iced::Renderer {
     ))
 }
 
+enum RetinaTarget<'a> {
+    Iced {
+        app: ScrollApp,
+        compiled: Box<CompiledUi>,
+        renderer: Box<iced::Renderer>,
+        cache: Cache,
+    },
+    Vello {
+        retained: Box<Ui<'a, ScrollApp>>,
+        offscreen: Box<Offscreen>,
+    },
+}
+
+impl<'a> RetinaTarget<'a> {
+    fn new(
+        backend: HostBackend,
+        fixture: &'a ScrollFixture,
+        app: ScrollApp,
+        scale: u32,
+        height: u32,
+    ) -> Self {
+        match backend {
+            HostBackend::Iced => {
+                let compiled = compile(
+                    "layout.ron",
+                    &fixture.resolver,
+                    &fixture.endpoints,
+                    app.skin().document(),
+                    builtin::text_doc(),
+                    &UiConfig::default(),
+                    &view::EMPTY,
+                )
+                .expect("hero compiles");
+                Self::Iced {
+                    app,
+                    compiled: Box::new(compiled),
+                    renderer: Box::new(renderer()),
+                    cache: Cache::default(),
+                }
+            }
+            HostBackend::Vello => {
+                let retained = Ui::new(
+                    app,
+                    Config::builder()
+                        .endpoints(&fixture.endpoints)
+                        .resolver(&fixture.resolver)
+                        .text(builtin::text_doc())
+                        .build(),
+                    (WIDTH * scale, height * scale),
+                    f64::from(scale),
+                )
+                .expect("retained UI mounts");
+                let offscreen =
+                    Offscreen::new(WIDTH * scale, height * scale).expect("Vello target");
+                Self::Vello {
+                    retained: Box::new(retained),
+                    offscreen: Box::new(offscreen),
+                }
+            }
+        }
+    }
+
+    fn render_frame(
+        &mut self,
+        frame: u32,
+        position: f64,
+        scale: u32,
+        height: u32,
+        pixels: &mut Vec<u8>,
+    ) {
+        match self {
+            Self::Iced {
+                app,
+                compiled,
+                renderer,
+                cache,
+            } => {
+                app.position.set(position);
+                let element = tree::render(
+                    &compiled.root,
+                    compiled,
+                    app,
+                    &view::EMPTY,
+                    app.skin(),
+                    Clock::default(),
+                    None,
+                );
+                let mut ui = UserInterface::build(
+                    element,
+                    Size::new(WIDTH.as_(), height.as_()),
+                    std::mem::take(cache),
+                    renderer.as_mut(),
+                );
+                let events = if frame == 2 || frame == 6 {
+                    vec![iced::Event::Window(iced::window::Event::Rescaled(
+                        scale.as_(),
+                    ))]
+                } else if frame == 5 {
+                    vec![iced::Event::Window(iced::window::Event::Rescaled(1.0))]
+                } else {
+                    Vec::new()
+                };
+                drop(ui.update(
+                    &events,
+                    Cursor::Unavailable,
+                    renderer.as_mut(),
+                    &mut clipboard::Null,
+                    &mut Vec::new(),
+                ));
+                let base = Theme::Dark.base();
+                ui.draw(
+                    renderer.as_mut(),
+                    &Theme::Dark,
+                    &Style {
+                        text_color: base.text_color,
+                    },
+                    Cursor::Unavailable,
+                );
+                *cache = ui.into_cache();
+                let FallbackRenderer::Primary(gpu) = renderer.as_mut() else {
+                    panic!("real wgpu required");
+                };
+                *pixels = gpu.screenshot(
+                    &Viewport::with_physical_size(
+                        Size::new(WIDTH * scale, height * scale),
+                        scale.as_(),
+                    ),
+                    base.background_color,
+                );
+            }
+            Self::Vello {
+                retained,
+                offscreen,
+            } => {
+                retained.app().position.set(position);
+                retained.frame(Duration::from_millis(16));
+                let scene = retained.render().expect("retained frame");
+                retained.complete_frame();
+                offscreen
+                    .rasterise(&scene, f64::from(scale), BLACK, pixels)
+                    .expect("Vello pixels");
+            }
+        }
+    }
+}
+
 #[kithara::test]
 #[case::iced_engine_2x(HostBackend::Iced, true, 2, 320)]
 #[case::iced_engine_3x(HostBackend::Iced, true, 3, 320)]
@@ -160,99 +307,11 @@ fn retina_scrolling_keeps_bars_on_every_frame(
     assert_eq!(app.skin().wave.bar_width, 3.0);
     assert_eq!(app.skin().wave.bar_gap, 1.0);
     assert!(height - 24 >= 253);
-    let compiled = compile(
-        "layout.ron",
-        &fixture.resolver,
-        &fixture.endpoints,
-        app.skin().document(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .expect("hero compiles");
-    let mut retained = Ui::new(
-        app,
-        Config::builder()
-            .endpoints(&fixture.endpoints)
-            .resolver(&fixture.resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (WIDTH * scale, height * scale),
-        f64::from(scale),
-    )
-    .expect("retained UI mounts");
-    let mut renderer = renderer();
-    let mut cache = Cache::default();
-    let mut offscreen = Offscreen::new(WIDTH * scale, height * scale).expect("Vello target");
+    let mut target = RetinaTarget::new(backend, &fixture, app, scale, height);
     let mut pixels = Vec::new();
     for frame in 0..8 {
-        retained
-            .app()
-            .position
-            .set(0.48 + f64::from(frame) * 0.0001);
-        match backend {
-            HostBackend::Iced => {
-                let element = tree::render(
-                    &compiled.root,
-                    &compiled,
-                    retained.app(),
-                    &view::EMPTY,
-                    retained.app().skin(),
-                    Clock::default(),
-                    None,
-                );
-                let mut ui = UserInterface::build(
-                    element,
-                    Size::new(WIDTH.as_(), height.as_()),
-                    std::mem::take(&mut cache),
-                    &mut renderer,
-                );
-                let events = if frame == 2 || frame == 6 {
-                    vec![iced::Event::Window(iced::window::Event::Rescaled(
-                        scale.as_(),
-                    ))]
-                } else if frame == 5 {
-                    vec![iced::Event::Window(iced::window::Event::Rescaled(1.0))]
-                } else {
-                    Vec::new()
-                };
-                drop(ui.update(
-                    &events,
-                    Cursor::Unavailable,
-                    &mut renderer,
-                    &mut clipboard::Null,
-                    &mut Vec::new(),
-                ));
-                let base = Theme::Dark.base();
-                ui.draw(
-                    &mut renderer,
-                    &Theme::Dark,
-                    &Style {
-                        text_color: base.text_color,
-                    },
-                    Cursor::Unavailable,
-                );
-                cache = ui.into_cache();
-                let FallbackRenderer::Primary(gpu) = &mut renderer else {
-                    panic!("real wgpu required");
-                };
-                pixels = gpu.screenshot(
-                    &Viewport::with_physical_size(
-                        Size::new(WIDTH * scale, height * scale),
-                        scale.as_(),
-                    ),
-                    base.background_color,
-                );
-            }
-            HostBackend::Vello => {
-                retained.frame(kithara_platform::time::Duration::from_millis(16));
-                let scene = retained.render().expect("retained frame");
-                retained.complete_frame();
-                offscreen
-                    .rasterise(&scene, f64::from(scale), BLACK, &mut pixels)
-                    .expect("Vello pixels");
-            }
-        }
+        let position = 0.48 + f64::from(frame) * 0.0001;
+        target.render_frame(frame, position, scale, height, &mut pixels);
         let stride = usize::try_from(WIDTH * scale).unwrap();
         for row_y in [height / 4, height / 2 + 8, height - 24] {
             let y = usize::try_from(row_y * scale).unwrap();
@@ -398,7 +457,7 @@ fn retina_source_switch_with_equal_revision_renders_new_waveform(#[case] engine:
     let mut renderer = renderer();
     let mut cache = Cache::default();
     let stride = usize::try_from(WIDTH * scale).unwrap();
-    let mut render = |compiled: &kithara_ui::compile::CompiledUi, rescale: bool| {
+    let mut render = |compiled: &CompiledUi, rescale: bool| {
         let element = tree::render(
             &compiled.root,
             compiled,
@@ -583,7 +642,7 @@ fn fractional_object_translation_has_no_tile_seam(#[case] backend: HostBackend) 
             let mut offscreen =
                 Offscreen::new(WIDTH * scale, height * scale).expect("Vello target");
             let mut out = Vec::new();
-            retained.frame(kithara_platform::time::Duration::from_millis(16));
+            retained.frame(Duration::from_millis(16));
             let scene = retained.render().expect("retained frame");
             retained.complete_frame();
             offscreen
