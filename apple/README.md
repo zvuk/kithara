@@ -113,6 +113,12 @@ let player = KitharaPlayer(
 player.updatePeakBitrate(wifi: 2_000_000, cellular: 500_000)
 ```
 
+Before inserting an authenticated item, use `await player.load(item)` to
+populate `item.durationSec` with the player's network and key configuration.
+`await item.load()` uses only the item's own configuration when it is detached.
+For HLS, metadata loading reads playlists without fetching keys or segments;
+playback readiness is reported separately through item status events.
+
 ### Events
 
 ```swift

@@ -255,8 +255,8 @@ fn graph_options(lane: &ResolvedLane, args: &[String]) -> Result<Vec<String>> {
 mod tests {
     use std::{collections::BTreeMap, ffi::OsStr, fs, path::Path};
 
-    use kithara_devtools_arch::test_targets_for_platform;
     use kithara_devtools_context::common::project::TestCargoOptions;
+    use kithara_test_args::discovery::test_targets_for_platform;
 
     use super::*;
     use crate::pinned_cargo;

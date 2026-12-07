@@ -4,7 +4,7 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{
     exclude::{attrs_are_test_only, item_is_test_only},
     violation::Violation,
-    walker::{relative_to, workspace_rs_files_scoped},
+    walker::relative_to,
 };
 use syn::{Item, ItemMacro, Type};
 
@@ -16,7 +16,11 @@ pub(crate) mod consts {
 
 pub(crate) struct NoLibStatics;
 
-impl Check for NoLibStatics {
+impl Check<crate::config::ArchConfig> for NoLibStatics {
+    fn caches_by_file(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -26,15 +30,16 @@ impl Check for NoLibStatics {
         let exempt: BTreeSet<&str> = cfg.exempt_crates.iter().map(String::as_str).collect();
         let mut violations = Vec::new();
 
-        for path in workspace_rs_files_scoped(ctx.workspace_root, ctx.scope)? {
-            let rel = relative_to(ctx.workspace_root, &path);
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let rel = relative_to(ctx.workspace_root, path);
             let key = rel.to_string_lossy().replace('\\', "/");
             if is_main_or_bin(rel) || crate_is_exempt(rel, &exempt) {
                 continue;
             }
-            let Some(file) = ctx.parsed_file(&path)? else {
+            let Some(parsed) = ctx.parsed_file(path) else {
                 continue;
             };
+            let file = &parsed;
             if attrs_are_test_only(&file.attrs) {
                 continue;
             }

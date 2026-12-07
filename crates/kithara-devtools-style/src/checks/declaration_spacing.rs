@@ -21,7 +21,7 @@ pub(crate) mod consts {
 pub(crate) struct DeclarationSpacing;
 
 impl DeclarationSpacing {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let mut outcome = FixOutcome::default();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
             let (Some(src), Ok(file)) = (ctx.scan.source(path), ctx.scan.parse_file(path)) else {
@@ -38,7 +38,11 @@ impl DeclarationSpacing {
     }
 }
 
-impl Check for DeclarationSpacing {
+impl Check<crate::config::StyleConfig> for DeclarationSpacing {
+    fn caches_by_file(&self) -> bool {
+        true
+    }
+
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }
@@ -74,8 +78,8 @@ impl Check for DeclarationSpacing {
     }
 
     /// Blank lines in a test read the same as anywhere else.
-    fn uses_global_lint_excludes(&self) -> bool {
-        false
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

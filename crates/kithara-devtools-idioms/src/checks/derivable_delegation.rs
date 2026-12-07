@@ -34,7 +34,7 @@ pub(crate) mod consts {
 pub(crate) struct DerivableDelegation;
 
 impl DerivableDelegation {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.derivable_delegation;
         if !cfg.enabled {
             return Ok(FixOutcome::default());
@@ -110,7 +110,7 @@ impl DerivableDelegation {
     }
 }
 
-impl Check for DerivableDelegation {
+impl Check<crate::config::IdiomsConfig> for DerivableDelegation {
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }

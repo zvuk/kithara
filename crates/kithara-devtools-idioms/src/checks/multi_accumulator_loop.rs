@@ -21,7 +21,7 @@ pub(crate) mod consts {
 
 pub(crate) struct MultiAccumulatorLoop;
 
-impl Check for MultiAccumulatorLoop {
+impl Check<crate::config::IdiomsConfig> for MultiAccumulatorLoop {
     fn id(&self) -> &'static str {
         consts::ID
     }

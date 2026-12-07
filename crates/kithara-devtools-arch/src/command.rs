@@ -7,13 +7,20 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use cargo_metadata::Metadata;
 use clap::Args;
-use kithara_devtools_context::{Ctx, common::scope::Scope};
+use kithara_devtools_context::{
+    Ctx,
+    common::{project::ProjectConfig, scope::Scope},
+};
 use kithara_devtools_ratchet::{
+    Namespace,
     baseline::Baseline,
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     report,
+    thresholds::{Thresholds, register_plugins},
+    verdict_cache::VerdictCache,
     violation::Report,
 };
+use rayon::prelude::*;
 
 use super::{
     checks::{
@@ -31,8 +38,19 @@ pub fn redundant_accessor_keys(
     workspace_root: &Path,
     scope: &Scope,
 ) -> Result<BTreeSet<String>> {
-    let config = ArchConfig::load(&workspace_root.join(".config/arch"))?;
-    let ctx = Context::new(&config, metadata, workspace_root, scope);
+    let table: toml::Table = kithara_devtools_context::common::project::load_optional_config(
+        &workspace_root.join(".config/arch/thresholds.toml"),
+        "architecture thresholds",
+    )?;
+    let mut config = ArchConfig::default();
+    if let Some(value) = table.get("redundant_accessors") {
+        config.thresholds.redundant_accessors = value.clone().try_into()?;
+    }
+    let scan = kithara_devtools_ratchet::scan::Scan::new(workspace_root);
+
+    let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+    let ctx = Context::new(&config, metadata, workspace_root, scope, &scan, &indexes);
     let violations = Check::run(&RedundantAccessors, &ctx)?;
     Ok(violations
         .into_iter()
@@ -77,12 +95,39 @@ pub struct ArchArgs {
 /// # Errors
 /// Returns an error if configuration loading, checking, fixing, or reporting fails.
 pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
+    let scan = kithara_devtools_ratchet::scan::Scan::new(&workspace.root);
+    let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    run_with_checks(args, workspace, &[], &scan, &indexes)
+}
+
+/// Run built-ins and registered workspace checks in one namespace.
+///
+/// # Errors
+/// Returns configuration, check, fix or report errors.
+pub fn run_with_checks(
+    args: &ArchArgs,
+    workspace: &Ctx,
+    plugins: &[&dyn Check],
+    scan: &kithara_devtools_ratchet::scan::Scan,
+    indexes: &kithara_devtools_ratchet::SharedIndexes,
+) -> Result<()> {
     validate(args)?;
 
     let metadata = workspace.metadata()?;
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
-    let config = ArchConfig::load(&config_dir)?;
+    let builtins = registry();
+    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
+    let thresholds = Thresholds::load(
+        &config_dir.join("thresholds.toml"),
+        built_in_ids
+            .iter()
+            .copied()
+            .chain(plugins.iter().map(|check| check.id())),
+    )?;
+    let config = ArchConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
+    let mut registry = builtins;
+    register_plugins(&mut registry, &thresholds, plugins)?;
     let resolved = if !config.direction.layers.is_empty()
         && (args.check.is_empty() || args.check.iter().any(|id| id == Direction.id()))
     {
@@ -93,9 +138,8 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
     let metadata = resolved.as_ref().unwrap_or(metadata);
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
-    let ctx = Context::new(&config, metadata, &workspace_root, &scope);
+    let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
 
-    let registry = registry();
     let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
 
     let filter: Option<HashSet<&str>> = if args.check.is_empty() {
@@ -110,57 +154,23 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
     };
 
     if args.fix {
-        let mut outcome = kithara_devtools_ratchet::fix::FixOutcome::default();
-        for check in &registry {
-            if let Some(filter) = &filter
-                && !filter.contains(check.id())
-            {
-                continue;
-            }
-            let Some(fix) = check.fixer() else {
-                continue;
-            };
-            let o = fix(&ctx, args.apply)?;
-            outcome.writes += o.writes;
-            outcome.skipped.extend(o.skipped);
-            outcome.changes.extend(o.changes);
-        }
-        outcome.changes.sort();
-        for c in &outcome.changes {
-            println!("  - {c}");
-        }
-        let verb = if args.apply { "wrote" } else { "would change" };
-        println!("{verb} {} file(s)", outcome.writes);
-        for s in &outcome.skipped {
-            println!("  skipped: {s}");
-        }
-        if !args.apply {
-            println!("(dry run — pass --apply to write)");
-        }
-        return Ok(());
+        return run_fix(&registry, &filter, &ctx, args.apply);
     }
 
-    let mut report = Report::default();
-    let mut ran: Vec<&'static str> = Vec::new();
-    for check in &registry {
-        if let Some(filter) = &filter
-            && !filter.contains(check.id())
-        {
-            continue;
-        }
-        ran.push(check.id());
-        let violations = check.run(&ctx)?;
-        report.extend_with_autofix(violations, check.autofix_hint().as_deref());
-    }
-
-    let project = &workspace.config;
-    apply_lint_excludes(
-        &mut report,
-        &project.lint_exclude.runtime_paths(),
-        &project.lint_exclude.modules,
-        &cfg_test_module_globs(&workspace_root),
+    let cache = VerdictCache::open(
+        metadata.target_directory.as_std_path(),
+        "arch",
+        &std::env::current_exe().context("locate the running linter")?,
         &workspace_root,
-    );
+        &format!("{config:?}{thresholds:?}"),
+    )?;
+    let selected: Vec<&dyn Check<ArchConfig>> = registry
+        .iter()
+        .map(Box::as_ref)
+        .filter(|check| filter.as_ref().is_none_or(|ids| ids.contains(check.id())))
+        .collect();
+    let ran: Vec<_> = selected.iter().map(|check| check.id()).collect();
+    let report = run_checks(&selected, &ctx, &workspace.config, &cache)?;
 
     if args.update_baseline {
         let new_baseline = Baseline::from_report(&report);
@@ -205,6 +215,88 @@ pub fn run(args: &ArchArgs, workspace: &Ctx) -> Result<()> {
             diff.regressions.len(),
             diff.new_violations.len(),
         );
+    }
+    Ok(())
+}
+
+fn run_checks(
+    selected: &[&dyn Check<ArchConfig>],
+    ctx: &Context<'_>,
+    project: &ProjectConfig,
+    cache: &VerdictCache,
+) -> Result<Report> {
+    let test_module_paths = cfg_test_module_globs(ctx.workspace_root);
+    let runtime_paths = project.lint_exclude.runtime_paths();
+    let findings: Result<Vec<_>> = selected
+        .par_iter()
+        .map(|check| {
+            let effective = check.policy().scope(ctx.scope);
+            let check_ctx = Context {
+                scope: &effective,
+                ..*ctx
+            };
+            let mut findings = Report::default();
+            findings.extend(kithara_devtools_ratchet::run_check(
+                *check, &check_ctx, cache,
+            )?);
+            if !check.policy().keeps_source_findings() {
+                apply_lint_excludes(
+                    &mut findings,
+                    &runtime_paths,
+                    &project.lint_exclude.modules,
+                    &test_module_paths,
+                    ctx.workspace_root,
+                );
+            }
+            Ok(findings.violations)
+        })
+        .collect();
+    let mut report = Report::default();
+    for (check, violations) in selected.iter().zip(findings?) {
+        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Arch).as_deref());
+    }
+    Ok(report)
+}
+
+fn run_fix(
+    registry: &[Box<dyn Check<ArchConfig> + '_>],
+    filter: &Option<HashSet<&str>>,
+    ctx: &Context<'_>,
+    apply: bool,
+) -> Result<()> {
+    let mut outcome = kithara_devtools_ratchet::fix::FixOutcome::default();
+    for check in registry {
+        if let Some(filter) = filter
+            && !filter.contains(check.id())
+        {
+            continue;
+        }
+        if !check.is_fixable() {
+            continue;
+        }
+        let effective = check.policy().scope(ctx.scope);
+        let o = check.fix(
+            &Context {
+                scope: &effective,
+                ..*ctx
+            },
+            apply,
+        )?;
+        outcome.writes += o.writes;
+        outcome.skipped.extend(o.skipped);
+        outcome.changes.extend(o.changes);
+    }
+    outcome.changes.sort();
+    for c in &outcome.changes {
+        println!("  - {c}");
+    }
+    let verb = if apply { "wrote" } else { "would change" };
+    println!("{verb} {} file(s)", outcome.writes);
+    for s in &outcome.skipped {
+        println!("  skipped: {s}");
+    }
+    if !apply {
+        println!("(dry run — pass --apply to write)");
     }
     Ok(())
 }

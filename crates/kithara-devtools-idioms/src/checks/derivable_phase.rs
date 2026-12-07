@@ -9,7 +9,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivablePhase;
 
-impl Check for DerivablePhase {
+impl Check<crate::config::IdiomsConfig> for DerivablePhase {
     fn id(&self) -> &'static str {
         "derivable_phase"
     }

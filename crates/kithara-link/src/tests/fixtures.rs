@@ -630,7 +630,7 @@ pub(super) struct Rig {
     /// The accepted tempo map a pass lends the deck.
     pub planned: TempoTrajectory,
     output: OutputSnapshot,
-    observation: DeckSnapshot,
+    pub(super) observation: DeckSnapshot,
 }
 
 impl Rig {

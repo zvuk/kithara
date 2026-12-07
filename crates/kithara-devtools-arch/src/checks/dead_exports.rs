@@ -37,7 +37,7 @@ impl DeadExports {
     }
 }
 
-impl Check for DeadExports {
+impl Check<crate::config::ArchConfig> for DeadExports {
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }

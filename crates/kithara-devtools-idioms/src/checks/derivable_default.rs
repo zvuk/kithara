@@ -9,7 +9,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivableDefault;
 
-impl Check for DerivableDefault {
+impl Check<crate::config::IdiomsConfig> for DerivableDefault {
     fn id(&self) -> &'static str {
         "derivable_default"
     }

@@ -37,7 +37,7 @@ not a standing exemption.";
 
 pub(crate) struct TokioDepQuarantine;
 
-impl Check for TokioDepQuarantine {
+impl Check<crate::config::ArchConfig> for TokioDepQuarantine {
     fn id(&self) -> &'static str {
         consts::ID
     }

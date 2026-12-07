@@ -8,7 +8,7 @@ use kithara::{
         tokio::{runtime::Handle, task::spawn_blocking_on},
     },
     play::{DeckMixerConfig, ResourcePrep, TrackSettings, WarpControls},
-    queue::{QueueConfig, QueueSettings},
+    queue::{QueueConfig, QueueSettings, TrackStatus},
     warp::{Pitch, WarpConfig},
 };
 
@@ -16,12 +16,13 @@ use super::resource::ResourceFactory;
 use crate::{
     EventBridge, Router,
     config::FfiPlayerConfig,
+    item::AudioPlayerItem,
     native::{
         linked::PreparedQueue,
         pools::{FfiQueue, factory},
         session,
     },
-    observer::{FfiKeyProcessor, PlayerObserver},
+    observer::{FfiKeyProcessor, ItemLoadCallback, PlayerObserver},
     pools::FfiQueueControl,
     registry::ItemRegistry,
     types::{FfiError, FfiKeyRule},
@@ -39,7 +40,7 @@ fn player_warp() -> WarpConfig {
 /// Build the default `NetOptions`. The `dev` feature enables the
 /// `insecure` flag for local test servers; release builds always
 /// validate TLS.
-fn default_net_options() -> NetOptions {
+pub(crate) fn default_net_options() -> NetOptions {
     const INSECURE: bool = cfg!(feature = "dev");
     NetOptions::builder().is_insecure(INSECURE).build()
 }
@@ -138,12 +139,26 @@ impl NativeInner {
         Ok(inner)
     }
 
+    pub(crate) fn load_item(
+        &self,
+        item: Arc<AudioPlayerItem>,
+        callback: Arc<dyn ItemLoadCallback>,
+    ) {
+        let queue_loading = self
+            .queue
+            .track(item.track_id())
+            .is_some_and(|entry| matches!(entry.status, TrackStatus::Loading));
+        self.resources
+            .load_item(item, callback, &self.shutdown, queue_loading);
+    }
+
     pub(crate) fn set_observer(&self, observer: Arc<dyn PlayerObserver>) {
         let rx = self.queue.subscribe();
 
         let bridge = EventBridge::spawn(
             rx,
-            Router::new(Arc::clone(&observer), Arc::clone(&self.items)),
+            Router::new(Arc::clone(&observer), Arc::clone(&self.items))
+                .with_queue(self.queue.clone()),
             self.queue.clone(),
             self.shutdown.child(),
         );
@@ -174,6 +189,12 @@ impl Drop for NativeInner {
     /// hands that blocking teardown to the runtime's blocking pool instead of
     /// stalling the async task that delivered the event.
     fn drop(&mut self) {
+        let drained = self.items.lock().drain_with_generations();
+        for (item, generation) in drained {
+            if let Some(generation) = generation {
+                item.detach_from_queue(generation);
+            }
+        }
         let owner = self.queue_owner.take();
         let bridge = self.event_bridge.lock().take();
         let shutdown = self.shutdown.clone();

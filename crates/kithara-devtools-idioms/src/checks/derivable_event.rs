@@ -19,7 +19,7 @@ pub(crate) mod consts {
 
 pub(crate) struct DerivableEvent;
 
-impl Check for DerivableEvent {
+impl Check<crate::config::IdiomsConfig> for DerivableEvent {
     fn id(&self) -> &'static str {
         consts::ID
     }

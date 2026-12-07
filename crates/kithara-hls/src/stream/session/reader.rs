@@ -4,7 +4,6 @@ use std::{
 };
 
 use kithara_bufpool::HasPool;
-use kithara_events::DeferredBus;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_storage::WaitOutcome;
 use kithara_stream::{
@@ -17,7 +16,7 @@ use super::{
     HlsSession,
     hls::{SessionPosition, pending},
 };
-use crate::{HlsEvent, reader::HlsReaderEventSink};
+use crate::{event::HlsEvents, reader::HlsReaderEventSink};
 
 pub(in crate::stream) struct HlsSessionReader<S>
 where
@@ -37,7 +36,7 @@ where
         session: Arc<HlsSession<S>>,
         control: ReaderControl,
         construction_gate: Option<ConstructionGate>,
-        emit: Arc<DeferredBus<HlsEvent>>,
+        emit: Arc<HlsEvents>,
     ) -> OpenedReader {
         let reader = Self {
             session: Arc::clone(&session),

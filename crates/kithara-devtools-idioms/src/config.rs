@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use kithara_devtools_context::common::project::load_optional_config;
+use kithara_devtools_ratchet::thresholds::Thresholds;
 use serde::Deserialize;
 
 #[derive(Debug, Default, Clone)]
@@ -9,16 +9,40 @@ pub(crate) struct IdiomsConfig {
     pub(crate) thresholds: ThresholdsConfig,
 }
 
+impl kithara_devtools_ratchet::CheckConfig for IdiomsConfig {
+    const CACHES_BY_FILE: bool = true;
+
+    fn policy(id: &str) -> kithara_devtools_ratchet::ScanPolicy {
+        if id.starts_with("derivable_") {
+            kithara_devtools_ratchet::ScanPolicy::WorkspaceSources
+        } else {
+            kithara_devtools_ratchet::ScanPolicy::Default
+        }
+    }
+}
+
 impl IdiomsConfig {
+    #[cfg(test)]
     pub(crate) fn load(dir: &Path) -> Result<Self> {
+        let registry = crate::checks::registry();
+        let ids: Vec<_> = registry.iter().map(|check| check.id()).collect();
+        let thresholds = Thresholds::load(&dir.join("thresholds.toml"), ids.iter().copied())?;
+        Self::load_with_thresholds(dir, &thresholds, &ids)
+    }
+
+    pub(crate) fn load_with_thresholds(
+        _dir: &Path,
+        thresholds: &Thresholds,
+        built_ins: &[&str],
+    ) -> Result<Self> {
         Ok(Self {
-            thresholds: load_optional_config(&dir.join("thresholds.toml"), "idioms config")?,
+            thresholds: thresholds.built_ins(built_ins)?,
         })
     }
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) accumulator_loops: AccumulatorLoopsConfig,
@@ -105,7 +129,7 @@ pub(crate) struct ThresholdsConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct DerivableConfig {
     #[serde(default = "default_true")]
     pub(crate) enabled: bool,
@@ -166,7 +190,7 @@ impl Default for ProductDeriveConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct DerivableGetterConfig {
     #[serde(default)]
     pub(crate) severity: DerivableSeverity,
@@ -204,7 +228,7 @@ impl Default for DerivableGetterConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct DerivableDelegationConfig {
     #[serde(default)]
     pub(crate) severity: DerivableSeverity,
@@ -258,7 +282,7 @@ impl Default for DerivableDelegationConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ExemptFilesConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -273,7 +297,7 @@ impl Default for ExemptFilesConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FatLoopBodyConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -313,7 +337,7 @@ impl Default for FatLoopBodyConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ConstGroupEnumShapeConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -341,7 +365,7 @@ impl Default for ConstGroupEnumShapeConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct NestedIfLetPyramidConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -363,7 +387,7 @@ impl Default for NestedIfLetPyramidConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct BranchChainsConfig {
     /// Glob patterns relative to the workspace root that exempt a file from
     /// the check.
@@ -415,7 +439,7 @@ fn default_exempt_files() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct GuardCascadeConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -458,7 +482,7 @@ fn default_terminator_macros() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FunctionBranchDensityConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -487,7 +511,7 @@ const fn default_density_warn_own() -> usize {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct AccumulatorLoopsConfig {
     /// Patterns to detect: `push`, `extend`, `sum` (numeric `+=`/`-=`),
     /// `count` (conditional `+= 1` inside an `if`).
@@ -519,7 +543,7 @@ fn default_accumulator_patterns() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct NoPassthroughBuilderConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -545,7 +569,7 @@ const fn default_min_passthrough_fields() -> usize {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ThinWrapperEconomyConfig {
     #[serde(default = "default_min_net_saved_lines")]
     pub(crate) min_net_saved_lines: usize,
@@ -568,7 +592,7 @@ const fn default_true() -> bool {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct MultiAccumulatorLoopConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -587,7 +611,7 @@ impl Default for MultiAccumulatorLoopConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct RetryFallbackConfig {
     #[serde(default)]
     pub(crate) allowed_idents: Vec<String>,

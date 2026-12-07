@@ -3,12 +3,12 @@
 #[cfg(test)]
 use kithara_abr::{AbrMode, VariantIndex};
 use kithara_bufpool::HasPool;
-use kithara_events::DeferredBus;
 use kithara_platform::sync::Arc;
-use kithara_stream::{PrerollHint, ReaderChunkSignal, ReaderEventSink, ReaderSeekSignal};
+use kithara_stream::{ByteMap, PrerollHint, ReaderChunkSignal, ReaderEventSink, ReaderSeekSignal};
 
 use crate::{
     HlsEvent,
+    event::HlsEvents,
     stream::{HlsCoord, HlsSession},
 };
 
@@ -29,6 +29,13 @@ where
             |coord| coord.find_at_offset(cursor),
             |session| session.find_at_offset(cursor),
         )
+    }
+
+    fn byte_map(&self) -> Arc<dyn ByteMap> {
+        match self {
+            Self::Active(coord) => coord.active_session(),
+            Self::Session(session) => Arc::clone(session) as Arc<dyn ByteMap>,
+        }
     }
 
     fn len(&self) -> Option<u64> {
@@ -64,7 +71,7 @@ pub(crate) struct HlsReaderEventSink<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    bus: Arc<DeferredBus<HlsEvent>>,
+    bus: Arc<HlsEvents>,
     route: HlsReaderRoute<S>,
     /// `(variant_index, segment_index)` of the last segment the
     /// reader was observed in. A change between `on_chunk` calls
@@ -82,14 +89,11 @@ impl<S> HlsReaderEventSink<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) fn new(bus: Arc<DeferredBus<HlsEvent>>, coord: Arc<HlsCoord<S>>) -> Self {
+    pub(crate) fn new(bus: Arc<HlsEvents>, coord: Arc<HlsCoord<S>>) -> Self {
         Self::with_route(bus, HlsReaderRoute::Active(coord))
     }
 
-    pub(crate) fn for_session(
-        bus: Arc<DeferredBus<HlsEvent>>,
-        session: Arc<HlsSession<S>>,
-    ) -> Self {
+    pub(crate) fn for_session(bus: Arc<HlsEvents>, session: Arc<HlsSession<S>>) -> Self {
         Self::with_route(bus, HlsReaderRoute::Session(session))
     }
 
@@ -151,25 +155,7 @@ where
         });
     }
 
-    fn publish_seek(&self, from: u64, to: u64) {
-        let (variant, segment_index, byte_in_segment) = match self.route.find_at_offset(to) {
-            Some((seg, seg_start, _size)) => (
-                Some(self.route.variant_index()),
-                Some(seg as usize),
-                Some(to.saturating_sub(seg_start)),
-            ),
-            None => (None, None, None),
-        };
-        self.bus.enqueue(HlsEvent::ReaderSeek {
-            variant,
-            segment_index,
-            byte_in_segment,
-            from_offset: from,
-            to_offset: to,
-        });
-    }
-
-    fn with_route(bus: Arc<DeferredBus<HlsEvent>>, route: HlsReaderRoute<S>) -> Self {
+    fn with_route(bus: Arc<HlsEvents>, route: HlsReaderRoute<S>) -> Self {
         let last_cursor = route.position();
         Self {
             bus,
@@ -220,7 +206,7 @@ where
         let from = self.last_cursor;
         self.last_cursor = to;
         self.last_segment = None;
-        self.publish_seek(from, to);
+        self.bus.reader_seek(self.route.byte_map(), from, to);
     }
 }
 #[cfg(test)]
@@ -376,7 +362,7 @@ mod tests {
                 scope: ctx.scope.clone(),
                 config: Arc::clone(&ctx.config),
                 look_ahead_segments: ctx.look_ahead_segments,
-                emit: Arc::new(DeferredBus::new(bus.clone(), 8)),
+                emit: Arc::new(HlsEvents::new(bus.clone(), 8)),
                 signal: ctx.signal,
             },
             Arc::new(PlayheadState::new()),
@@ -393,7 +379,7 @@ mod tests {
         let mut events = bus.subscribe();
         let coord = coord(&bus);
         coord.set_position(250);
-        let mut sink = HlsReaderEventSink::new(Arc::new(DeferredBus::new(bus, 8)), coord.clone());
+        let mut sink = HlsReaderEventSink::new(Arc::new(HlsEvents::new(bus, 8)), coord.clone());
         coord.set_position(300);
         sink.on_chunk(ReaderChunkSignal::Chunk);
         sink.flush();
@@ -413,7 +399,7 @@ mod tests {
         let mut events = bus.subscribe();
         let coord = coord(&bus);
         coord.set_position(60);
-        let mut sink = HlsReaderEventSink::new(Arc::new(DeferredBus::new(bus, 8)), coord.clone());
+        let mut sink = HlsReaderEventSink::new(Arc::new(HlsEvents::new(bus, 8)), coord.clone());
 
         sink.on_chunk(ReaderChunkSignal::Chunk);
         coord.set_position(100);

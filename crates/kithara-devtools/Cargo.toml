@@ -10,12 +10,12 @@ repository = "https://github.com/zvuk/kithara"
 [features]
 default = ["lint", "viz"]
 # Enables the arch/style/idioms lint command family.
-lint = ["dep:kithara-devtools-idioms", "dep:kithara-devtools-style"]
+lint = ["dep:kithara-devtools-arch", "dep:kithara-devtools-idioms", "dep:kithara-devtools-style"]
 # Enables architecture visualization commands.
 viz = ["dep:kithara-devtools-viz"]
 
 [dependencies]
-kithara-devtools-arch = { workspace = true }
+kithara-devtools-arch = { workspace = true, optional = true }
 kithara-devtools-context = { workspace = true }
 kithara-devtools-idioms = { workspace = true, optional = true }
 kithara-devtools-perf = { workspace = true }
@@ -42,6 +42,7 @@ toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+kithara-test-args = { workspace = true, features = ["discovery"] }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 

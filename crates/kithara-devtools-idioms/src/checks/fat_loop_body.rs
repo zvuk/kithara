@@ -15,7 +15,7 @@ pub(crate) mod consts {
 
 pub(crate) struct FatLoopBody;
 
-impl Check for FatLoopBody {
+impl Check<crate::config::IdiomsConfig> for FatLoopBody {
     fn id(&self) -> &'static str {
         consts::ID
     }

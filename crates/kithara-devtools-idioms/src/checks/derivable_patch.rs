@@ -10,7 +10,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivablePatch;
 
-impl Check for DerivablePatch {
+impl Check<crate::config::IdiomsConfig> for DerivablePatch {
     fn id(&self) -> &'static str {
         "derivable_patch"
     }

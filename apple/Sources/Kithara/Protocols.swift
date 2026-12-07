@@ -139,6 +139,10 @@ public protocol KitharaPlayerProtocol: AnyObject, Sendable {
     /// The current playback queue. iOS-style `func`, not a property.
     func items() -> [Item]
 
+    /// Resolve item metadata using the player's store, auth headers, and key
+    /// configuration before or after queue insertion.
+    func load(_ item: Item) async -> ItemLoadResult
+
     /// Insert an item into the queue. If `afterItem` is `nil`, the
     /// item is placed at the head (iOS contract — *not* AVQueuePlayer
     /// append). Use ``KitharaPlayer/insert(_:after:)``'s overload that

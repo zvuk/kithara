@@ -191,6 +191,10 @@ impl<P: Track> Linked<P> {
         let start = at - self.inner.snapshot().as_ref().declick;
         let (position, _) = self.planned(start)?;
         let (speed, coverage) = self.curve(source, position, start, Some((target, at)))?;
+        let snapshot = self.inner.snapshot();
+        tracing::debug!(landing = ?at, ?start, ring_depth = ?snapshot.as_ref().ring_depth,
+            engine_latency = ?snapshot.as_ref().engine_latency, declick = ?snapshot.as_ref().declick,
+            "admitting a synchronized seek");
         let sent = self.inner.apply(
             TrackCommand::Align {
                 to: target,

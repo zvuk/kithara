@@ -2342,6 +2342,129 @@ async fn exact_byte_seek_to_segment_start_with_unknown_prefix_probes_only_preced
     );
 }
 
+#[kithara::test(tokio)]
+async fn exact_byte_seek_to_segment_start_during_layout_publication_probes_nothing() {
+    let ctx = test_ctx(10);
+    let variant = wav_placeholder_variant(&ctx);
+
+    let stored = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let publisher = publish_exact_size_while_paused(
+        Arc::clone(&variant),
+        SizeDemand::Segment(0),
+        Arc::clone(&stored),
+        Arc::clone(&resume),
+    );
+    stored.wait();
+
+    variant.register_session_seek(0, true);
+    let phase_during_publication = variant.exact_byte_metadata_phase();
+
+    resume.wait();
+    assert!(publisher.join().expect("size publisher"));
+
+    assert_eq!(phase_during_publication, Some(SourcePhase::WaitingDemand));
+    assert_eq!(variant.exact_byte_metadata_phase(), None);
+
+    let session = active_session(&variant, &ctx, 0);
+    let probed: Vec<Url> = session
+        .dispatch(&ctx, 10)
+        .iter()
+        .map(|command| command.url().clone())
+        .collect();
+    assert!(
+        probed.is_empty(),
+        "segment 0 start during publication must probe nothing: {probed:?}"
+    );
+}
+
+#[kithara::test(tokio)]
+async fn exact_byte_seek_mid_segment_during_layout_publication_probes_only_target_prefix_after_publish()
+ {
+    let ctx = test_ctx(10);
+    let variant = VariantParts {
+        init: None,
+        segments: (0..4)
+            .map(|index| make_placeholder_seg(index, 256, &ctx.scope))
+            .collect(),
+        codec: Some(AudioCodec::Pcm),
+        container: Some(ContainerFormat::Wav),
+    }
+    .into_variant(0, &ctx, PlaylistTail::Complete);
+
+    let stored = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let publisher = publish_exact_size_while_paused(
+        Arc::clone(&variant),
+        SizeDemand::Segment(0),
+        Arc::clone(&stored),
+        Arc::clone(&resume),
+    );
+    stored.wait();
+
+    variant.register_session_seek(150, true);
+
+    resume.wait();
+    assert!(publisher.join().expect("size publisher"));
+
+    let session = active_session(&variant, &ctx, 150);
+    let probed: Vec<Url> = session
+        .dispatch(&ctx, 10)
+        .iter()
+        .map(|command| command.url().clone())
+        .collect();
+    assert_eq!(probed, vec![segment_url(1)]);
+}
+
+#[kithara::test(tokio)]
+async fn exact_byte_seek_into_present_plain_prefix_probes_nothing() {
+    let ctx = test_ctx(10);
+    let variant = wav_placeholder_variant(&ctx);
+
+    let AcquisitionResult::Pending(writer) = variant
+        .segments()
+        .segment(0)
+        .expect("segment 0")
+        .resource(&ctx.scope)
+        .acquire(&SegmentContent::Plain)
+        .expect("acquire segment 0")
+    else {
+        panic!("fresh segment must acquire as Pending");
+    };
+    writer
+        .write_at(0, &[0u8; 64])
+        .expect("write streaming prefix");
+
+    variant.register_session_seek(36, true);
+    assert_eq!(variant.exact_byte_metadata_phase(), None);
+
+    let session = active_session(&variant, &ctx, 36);
+    let probed: Vec<Url> = session
+        .dispatch(&ctx, 10)
+        .iter()
+        .map(|command| command.url().clone())
+        .collect();
+    assert!(
+        probed.is_empty(),
+        "present plain prefix needs no size probe: {probed:?}"
+    );
+
+    variant.register_session_seek(100, true);
+    assert_eq!(
+        variant.exact_byte_metadata_phase(),
+        Some(SourcePhase::WaitingDemand)
+    );
+    let session = active_session(&variant, &ctx, 100);
+    let probed: Vec<Url> = session
+        .dispatch(&ctx, 10)
+        .iter()
+        .map(|command| command.url().clone())
+        .collect();
+    assert_eq!(probed, vec![segment_url(0)]);
+
+    writer.abandon();
+}
+
 fn exact_seek_session() -> (Arc<HlsVariant>, HlsSession, u64) {
     let ctx = test_ctx(3);
     let segments: Vec<Segment> = (0..3)
@@ -4690,4 +4813,40 @@ async fn byte_map_distinguishes_publication_from_absence() {
         std::task::Poll::Ready(None)
     );
     assert!(variant.segment_at_byte(64).is_some());
+}
+
+#[kithara::test(tokio)]
+async fn landed_reader_seek_keeps_metadata_across_publication() {
+    use kithara_stream::{PrerollHint, ReaderEventSink, ReaderSeekSignal};
+
+    use crate::event::HlsEvents;
+
+    let ctx = test_ctx(2);
+    let variant = make_var(0, 64, &[32], &ctx);
+    variant.set_seek_alias(953_288, 0);
+    let session = Arc::new(active_session(&variant, &ctx, 0));
+    let mut events = ctx.bus.subscribe();
+    let mut sink = crate::reader::HlsReaderEventSink::for_session(
+        Arc::new(HlsEvents::new(ctx.bus.clone(), 8)),
+        session,
+    );
+    assert!(variant.segment_at_byte(953_289).is_some());
+    variant.layout.with_metadata_update(|| {
+        assert!(variant.poll_segment_at_byte(953_289).is_pending());
+        sink.on_seek(ReaderSeekSignal::Landed {
+            landed_byte: Some(953_289),
+            preroll: PrerollHint::NotNeeded,
+        });
+    });
+    sink.flush();
+    assert_matches!(
+        events.try_recv().expect("landed seek").event,
+        HlsEvent::ReaderSeek {
+            variant: Some(0),
+            segment_index: Some(0),
+            byte_in_segment: Some(1),
+            from_offset: 0,
+            to_offset: 953_289,
+        }
+    );
 }

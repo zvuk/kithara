@@ -18,7 +18,7 @@ pub(crate) mod consts {
 
 pub(crate) struct DeadDocRefs;
 
-impl Check for DeadDocRefs {
+impl Check<crate::config::StyleConfig> for DeadDocRefs {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -50,8 +50,8 @@ impl Check for DeadDocRefs {
         Ok(violations)
     }
 
-    fn uses_global_lint_excludes(&self) -> bool {
-        false
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

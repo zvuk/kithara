@@ -49,7 +49,7 @@ without guilt.";
 
 pub(crate) struct BoxConcreteType;
 
-impl Check for BoxConcreteType {
+impl Check<crate::config::IdiomsConfig> for BoxConcreteType {
     fn id(&self) -> &'static str {
         consts::ID
     }

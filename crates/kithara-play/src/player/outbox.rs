@@ -300,6 +300,8 @@ impl<'a> Outbox<'a> {
         if let When::At(frame) = at {
             let pass = self.pass.ok_or(PlayError::Untimed)?;
             if frame < pass.deck.at {
+                tracing::debug!(requested = ?frame, pass_now = ?pass.now, published = ?pass.deck.at,
+                    delivery = ?pass.delivery, "timed deck change precedes the published frontier");
                 return Err(PlayError::Late);
             }
         }

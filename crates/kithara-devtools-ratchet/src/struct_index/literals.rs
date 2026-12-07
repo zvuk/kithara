@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kithara_devtools_ratchet::imports::use_tree;
 use quote::ToTokens;
 use syn::{
     Expr, ExprCall, ExprMethodCall, ExprStruct, GenericParam, Generics, Item, Member, Signature,
@@ -8,7 +7,7 @@ use syn::{
 };
 
 use super::index::{LiteralSite, SourceScope, WorkspaceStructIndex};
-use crate::checks::declaration_index::DeclarationKey;
+use crate::{declaration_index::DeclarationKey, imports::use_tree};
 
 pub(super) struct LiteralVisitor<'a> {
     scope: SourceScope<'a>,
@@ -213,11 +212,13 @@ fn render_expr(expr: &Expr) -> String {
         .join(" ")
 }
 
-pub(crate) fn full_literal_sites(sites: &[LiteralSite]) -> Vec<&LiteralSite> {
+#[must_use]
+pub fn full_literal_sites(sites: &[LiteralSite]) -> Vec<&LiteralSite> {
     sites.iter().filter(|site| !site.has_rest).collect()
 }
 
-pub(crate) fn unique_consumer(sites: &[LiteralSite]) -> Option<&DeclarationKey> {
+#[must_use]
+pub fn unique_consumer(sites: &[LiteralSite]) -> Option<&DeclarationKey> {
     let mut single = None;
     for site in sites {
         let parent = site.parent_fn.as_ref()?;

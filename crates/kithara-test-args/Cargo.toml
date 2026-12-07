@@ -6,12 +6,19 @@ authors.workspace = true
 license.workspace = true
 description = "Shared argument parser for Kithara test attributes and tooling."
 
+[features]
+discovery = ["dep:anyhow", "syn/full", "syn/visit"]
+
 [dependencies]
+anyhow = { workspace = true, optional = true }
 bitflags = { workspace = true }
 fieldwork = { workspace = true }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 syn = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

@@ -18,7 +18,7 @@ pub(crate) mod consts {
 
 pub(crate) struct ModuleLayers;
 
-impl Check for ModuleLayers {
+impl Check<crate::config::ArchConfig> for ModuleLayers {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -245,7 +245,11 @@ mod tests {
             ],
         });
         let scope = Scope::default();
-        let ctx = Context::new(&config, &metadata, dir.path(), &scope);
+        let scan = kithara_devtools_ratchet::scan::Scan::new(dir.path());
+
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+        let ctx = Context::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
 
         let violations = ModuleLayers.run(&ctx).expect("run module-layer check");
 

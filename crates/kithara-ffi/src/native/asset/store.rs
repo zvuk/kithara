@@ -3,7 +3,7 @@ use std::{fmt, num::NonZeroUsize, path::PathBuf};
 use kithara::{
     assets::{AssetLayoutRegistry, StorageBackend},
     bufpool::PoolError,
-    platform::{CancelScope, sync::Arc},
+    platform::{CancelScope, CancelToken, sync::Arc},
 };
 
 use super::FfiAssetLayoutRegistry;
@@ -57,7 +57,7 @@ impl FfiAssetStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn cancel_token(&self) -> kithara::platform::CancelToken {
+    pub(crate) fn cancel_token(&self) -> CancelToken {
         self.shutdown.token()
     }
 
@@ -65,6 +65,14 @@ impl FfiAssetStore {
     pub(crate) fn for_test() -> Self {
         Self::build(None, AssetLayoutRegistry::default())
             .unwrap_or_else(|error| panic!("test FFI asset store initialization failed: {error}"))
+    }
+
+    pub(crate) fn memory_store(pools: Pools, cancel: CancelToken) -> FfiStore {
+        FfiStore::builder(pools)
+            .backend(StorageBackend::Memory)
+            .cache_capacity(consts::ASSET_CACHE_CAPACITY)
+            .cancel(cancel)
+            .build()
     }
 }
 

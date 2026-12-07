@@ -70,7 +70,7 @@ impl<P: Track> Linked<P> {
     /// the deck delivery of a silent start.
     pub(super) fn earliest(&self, out: &Outbox<'_>) -> Result<SessionFrame, PlayError> {
         let pass = out.pass().ok_or(PlayError::Untimed)?;
-        Ok(pass.now + self.lead(pass.delivery).unwrap_or(pass.deck_delivery))
+        Ok(pass.admission_frame() + self.lead(pass.delivery).unwrap_or(pass.deck_delivery))
     }
 
     pub(super) fn planned(&self, at: SessionFrame) -> Result<(Position, f64), PlayError> {

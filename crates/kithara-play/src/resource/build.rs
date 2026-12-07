@@ -73,6 +73,24 @@ where
         pools: PoolRegion<S>,
         observer: Option<Box<dyn AudioObserver>>,
     ) -> Result<AudioConfig<kithara_hls::Hls<S>, B>, DecodeError> {
+        let hls_config = self.build_hls_stream_config(pools)?;
+        let mut audio_config = AudioConfig::<kithara_hls::Hls<S>, B>::for_stream(hls_config)
+            .maybe_cancel(self.cancel)
+            .maybe_hint(self.hint)
+            .maybe_observer(observer)
+            .maybe_host_sample_rate(self.host_sample_rate)
+            .decoder(self.decoder)
+            .build();
+        audio_config.apply(self.audio);
+        Ok(audio_config)
+    }
+
+    /// Build an `HlsConfig<S>` from this resource configuration without
+    /// consuming decoder or audio settings.
+    pub(crate) fn build_hls_stream_config(
+        &self,
+        pools: PoolRegion<S>,
+    ) -> Result<HlsConfig<S>, DecodeError> {
         let url = match self.src {
             ResourceSrc::Url(ref url) => url.clone(),
             ResourceSrc::Path(_) => {
@@ -81,31 +99,23 @@ where
                 });
             }
         };
-        let downloader = self.downloader.ok_or(DecodeError::InvalidData {
+        let downloader = self.downloader.clone().ok_or(DecodeError::InvalidData {
             detail: "a remote ResourceConfig requires a Downloader",
         })?;
         let mut hls_config = HlsConfig::for_url(url)
             .store(self.store.clone())
-            .keys(self.keys)
+            .keys(self.keys.clone())
             .downloader(downloader)
             .initial_abr_mode(self.initial_abr_mode)
-            .maybe_headers(self.headers)
-            .maybe_discriminator(self.discriminator)
-            .maybe_base_url(self.hls_base_url)
+            .maybe_headers(self.headers.clone())
+            .maybe_discriminator(self.discriminator.clone())
+            .maybe_base_url(self.hls_base_url.clone())
             .pools(pools)
             .maybe_events(self.bus.clone())
             .maybe_cancel(self.cancel.clone())
             .build();
         hls_config.apply(self.hls.clone());
-        let mut audio_config = AudioConfig::<kithara_hls::Hls<S>, B>::for_stream(hls_config)
-            .maybe_cancel(self.cancel.clone())
-            .maybe_hint(self.hint)
-            .maybe_observer(observer)
-            .maybe_host_sample_rate(self.host_sample_rate)
-            .decoder(self.decoder)
-            .build();
-        audio_config.apply(self.audio.clone());
-        Ok(audio_config)
+        Ok(hls_config)
     }
 }
 

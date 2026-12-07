@@ -15,6 +15,7 @@ mod measure_child;
 mod miri;
 mod mutants;
 mod parity;
+mod platform_targets;
 mod publish;
 mod release;
 mod self_cache;
@@ -176,7 +177,9 @@ fn work() -> anyhow::Result<()> {
         }) => args.run_with_build_admission(&ctx, &|build| {
             ci::admit_linux_build(build, &|name| std::env::var_os(name))
         }),
-        Command::Core(cmd) => kithara_devtools::run(&cmd, &ctx),
+        Command::Core(cmd) => {
+            kithara_devtools::run_with_plugins(&cmd, &ctx, &platform_targets::registry())
+        }
     }
 }
 

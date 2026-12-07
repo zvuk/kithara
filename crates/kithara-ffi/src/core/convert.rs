@@ -226,7 +226,8 @@ impl TryFrom<&HlsEvent> for FfiItemEvent {
             HlsEvent::CacheComplete { total_bytes } => Ok(Self::HlsCacheComplete {
                 total_bytes: *total_bytes,
             }),
-            HlsEvent::SegmentReadStart { .. }
+            HlsEvent::PlaylistsLoaded { .. }
+            | HlsEvent::SegmentReadStart { .. }
             | HlsEvent::SegmentReadComplete { .. }
             | HlsEvent::ReadProgress { .. }
             | HlsEvent::ReaderSeek { .. }

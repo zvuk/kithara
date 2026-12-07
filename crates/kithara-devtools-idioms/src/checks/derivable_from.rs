@@ -6,7 +6,7 @@ use super::{Check, Context, Fixer, derivable_support, derivable_support::Kind};
 pub(crate) struct DerivableFrom;
 
 impl DerivableFrom {
-    fn apply_fix(ctx: &Context<'_>) -> Result<FixOutcome> {
+    fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         derivable_support::fix(
             ctx,
             Kind::From,
@@ -15,7 +15,7 @@ impl DerivableFrom {
     }
 }
 
-impl Check for DerivableFrom {
+impl Check<crate::config::IdiomsConfig> for DerivableFrom {
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }

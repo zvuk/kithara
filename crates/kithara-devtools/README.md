@@ -73,6 +73,24 @@ Quality Lab intentionally keeps a separate, **required**
 path. The ownership rules, the schema's strictness, and what each section is
 allowed to declare are in [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-devtools).
 
+### Workspace plugins
+
+`run_with_plugins(&command, &ctx, &registry)` accepts explicit project policy.
+`PluginRegistry::add_check(namespace, check)` registers a
+`kithara_devtools_ratchet::Check`; `run` supplies an empty registry. Plugins
+join the selected namespace's check filter, strict thresholds, baselines,
+autofix dispatch and verdict cache. Plugin schemas validate before checks run.
+A plugin with settings implements `validate_config` using `Thresholds::parse`
+and a `#[serde(default, deny_unknown_fields)]` schema. The default schema accepts
+no fields. IDs are unique within each namespace.
+
+`set_platform_targets` installs a `PlatformTargetResolver` for the caller's
+test-attribute and Apple cfg syntax. Platform-specific selection without a
+resolver returns a configuration error. Ordinary test commands need none.
+Kithara registers its resolver in `xtask`; its syntax discovery lives with
+`kithara-test-args` behind the `discovery` feature. Disabling `lint` excludes
+`kithara-devtools-arch`; other analysis commands still depend on `syn`.
+
 ### Test selection
 
 Draft scope admits configured Cargo/libtest suites as whole commands, retaining
@@ -90,7 +108,8 @@ The default source scope follows Cargo targets and their modules; a standalone
 `Ctx::new` scans its root without Cargo metadata. Explicit paths override that
 scope. `[ast-grep].default_roots` owns the caller's AST domain independently of
 Rust-only scan roots. `[lint_exclude]` owns test/tooling exclusions, while
-`scan_all_rules` resolves identities and report categories from the same native
+`scan_all_rules` and rule-local `metadata.scan_all: true` select the union of
+unfiltered rules. `scan_all_rules` resolves identities and report categories from the same native
 configuration. Unknown or duplicate identities fail explicitly. Strict mode
 promotes warning diagnostics; execution errors and existing fix safeguards stay
 in force.

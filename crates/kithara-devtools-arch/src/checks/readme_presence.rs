@@ -19,7 +19,7 @@ pub(crate) mod consts {
 
 pub(crate) struct ReadmePresence;
 
-impl Check for ReadmePresence {
+impl Check<crate::config::ArchConfig> for ReadmePresence {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -249,7 +249,11 @@ Run this package with `just test run -p demo-tests` to verify the full subject c
             .exec()
             .expect("load fixture metadata");
         let scope = Scope::default();
-        let ctx = Context::new(config, &metadata, root, &scope);
+        let scan = kithara_devtools_ratchet::scan::Scan::new(root);
+
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+
+        let ctx = Context::new(config, &metadata, root, &scope, &scan, &indexes);
         ReadmePresence.run(&ctx).expect("run readme_presence")
     }
 

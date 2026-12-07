@@ -12,7 +12,7 @@ pub(crate) mod consts {
 
 pub(crate) struct DuplicateErrorEnums;
 
-impl Check for DuplicateErrorEnums {
+impl Check<crate::config::ArchConfig> for DuplicateErrorEnums {
     fn id(&self) -> &'static str {
         consts::ID
     }

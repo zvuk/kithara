@@ -190,11 +190,13 @@ fn write_store(path: &Path, store: &Store) -> Result<()> {
     let parent = path.parent().context("a verdict store has no directory")?;
     fs::create_dir_all(parent)
         .with_context(|| format!("create the verdict cache {}", parent.display()))?;
-    let staged = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&staged, serde_json::to_vec(store)?)
-        .with_context(|| format!("write the verdict store {}", staged.display()))?;
-    fs::rename(&staged, path)
-        .with_context(|| format!("publish the verdict store {}", path.display()))
+    let mut staged = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("stage verdict store in {}", parent.display()))?;
+    serde_json::to_writer(&mut staged, store)?;
+    staged
+        .persist(path)
+        .with_context(|| format!("publish the verdict store {}", path.display()))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -401,5 +403,31 @@ mod tests {
         let (_, judged) = fixture.run(&fixture.cache("linter", "config"), &["missing.rs"]);
 
         assert_eq!(judged, 1);
+    }
+    #[test]
+    fn concurrent_publications_of_the_same_check_keep_a_complete_store() {
+        let fixture = Fixture::new(&[("lib.rs", "fn main() {}")]);
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let fixture = &fixture;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let scan = Scan::new(fixture.dir.path());
+                    fixture
+                        .cache("linter", "config")
+                        .verdicts("probe", &scan, &[fixture.file("lib.rs")], |_| {
+                            barrier.wait();
+                            Ok(vec![Violation::warn("probe", "lib.rs", "seen")])
+                        })
+                        .expect("concurrent publication");
+                });
+            }
+        });
+        for _ in 0..3 {
+            let (keys, judged) = fixture.run(&fixture.cache("linter", "config"), &["lib.rs"]);
+            assert_eq!(keys, ["lib.rs"]);
+            assert_eq!(judged, 0);
+        }
     }
 }

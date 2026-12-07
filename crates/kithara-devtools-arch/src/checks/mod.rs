@@ -10,7 +10,7 @@ pub(crate) mod canonical_types;
 pub(crate) mod cfg_density;
 mod context;
 pub(crate) mod dead_exports;
-mod declaration_index;
+pub(crate) use kithara_devtools_ratchet::declaration_index;
 pub(crate) mod direction;
 pub(crate) mod dsp_kernel_routes;
 pub(crate) mod duplicate_error_enums;
@@ -44,7 +44,7 @@ pub(crate) mod single_impl_size;
 pub(crate) mod single_word_filenames;
 pub(crate) mod smoothing_primitive_sites;
 pub(crate) mod stray_rs_files;
-pub(crate) mod struct_index;
+pub(crate) use kithara_devtools_ratchet::struct_index;
 pub(crate) mod tokio_dep_quarantine;
 pub(crate) mod trait_impl_count;
 

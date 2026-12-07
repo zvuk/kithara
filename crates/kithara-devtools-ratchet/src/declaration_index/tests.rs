@@ -4,7 +4,7 @@ use cargo_metadata::MetadataCommand;
 use kithara_devtools_context::common::scope::Scope;
 
 use super::DeclarationIndex;
-use crate::{checks::Context, config::ArchConfig};
+use crate::{CheckContext as Context, SharedIndexes, scan::Scan};
 
 const ROOT: &str = "crates/fixture/src/lib.rs";
 
@@ -25,8 +25,10 @@ fn fixture(files: &[(&str, &str)], scope: &Scope) -> (tempfile::TempDir, Declara
         .no_deps()
         .exec()
         .expect("fixture metadata");
-    let config = ArchConfig::default();
-    let context = Context::new(&config, &metadata, dir.path(), scope);
+    let config = crate::thresholds::Thresholds::default();
+    let scan = Scan::new(dir.path());
+    let indexes = SharedIndexes::default();
+    let context = Context::new(&config, &metadata, dir.path(), scope, &scan, &indexes);
     let index = DeclarationIndex::build(&context).expect("declaration graph");
     (dir, index)
 }
@@ -417,10 +419,20 @@ fn builtin_root_and_function_attributes_preserve_identity_and_literal_sites() {
         .no_deps()
         .exec()
         .expect("fixture metadata");
-    let config = ArchConfig::default();
+    let config = crate::thresholds::Thresholds::default();
     let scope = Scope::default();
-    let context = Context::new(&config, &metadata, dir.path(), &scope);
-    let facts = crate::checks::struct_index::build_index(&context, &[]).expect("struct index");
+    let scan = Scan::new(dir.path());
+    let indexes = SharedIndexes::default();
+    let context = Context::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
+    let facts = crate::struct_index::build_index(&context, &[]).expect("struct index");
+    let again = crate::struct_index::build_index(&context, &[]).expect("shared struct index");
+    assert!(std::sync::Arc::ptr_eq(&facts, &again));
+    let first = context.declaration_index().expect("shared declarations");
+    let second = context
+        .indexes
+        .declarations(&context)
+        .expect("same declarations");
+    assert!(std::ptr::eq(first, second));
     assert_eq!(
         facts
             .literals
@@ -429,12 +441,6 @@ fn builtin_root_and_function_attributes_preserve_identity_and_literal_sites() {
             .len(),
         3
     );
-    let findings = crate::checks::Check::run(
-        &crate::checks::field_always_constant::FieldAlwaysConstant,
-        &context,
-    )
-    .expect("real field checker");
-    assert_eq!(findings.len(), 1, "{findings:?}");
 }
 
 #[test]

@@ -139,6 +139,7 @@ where
         remaining: &mut usize,
         cancel: &CancelToken,
     ) {
+        self.refresh_exact_byte_demand_published();
         while *remaining > 0 {
             hang_tick!();
             let Some(demand) = self.dispatchable_size_demand() else {

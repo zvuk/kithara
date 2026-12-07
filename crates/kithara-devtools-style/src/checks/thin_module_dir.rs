@@ -20,7 +20,7 @@ pub(crate) mod consts {
 /// would be a test target of its own.
 pub(crate) struct ThinModuleDir;
 
-impl Check for ThinModuleDir {
+impl Check<crate::config::StyleConfig> for ThinModuleDir {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -45,8 +45,8 @@ impl Check for ThinModuleDir {
         )
     }
 
-    fn uses_global_lint_excludes(&self) -> bool {
-        false
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

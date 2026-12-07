@@ -250,6 +250,37 @@ fn aligned_seek_preserves_playback_until_its_receipt() {
 }
 
 #[kithara::test]
+#[case::clock_current(96_000, 96_480, 480)]
+#[case::mixer_advanced(97_024, 97_504, 1_504)]
+fn an_untimed_seek_keeps_delivery_lead_after_the_mixer_advances(
+    #[case] published: i64,
+    #[case] landing: i64,
+    #[case] media: u32,
+) {
+    let (mut deck, control, mut rig, _) = sounding();
+    rig.now = SessionFrame::new(96_000);
+    rig.observation.at = SessionFrame::new(published);
+    control.edit(|script| {
+        script.snapshot.ring_depth = FrameCount::new(256);
+        script.snapshot.engine_latency = FrameCount::new(64);
+        script.snapshot.declick = FrameCount::new(32);
+    });
+    let seq = rig
+        .run(|out| deck.apply(TrackCommand::Seek { to: position(0) }, out))
+        .expect("an untimed user seek has no expired deadline")
+        .expect("pending seek");
+    assert_eq!(
+        control.commands(),
+        unity_alignment(seq, position(media), SessionFrame::new(landing))
+    );
+    assert_eq!(
+        rig.now,
+        SessionFrame::new(96_000),
+        "the pass clock remains immutable"
+    );
+}
+
+#[kithara::test]
 fn aligned_seek_respects_lane_lead_and_refusal_keeps_the_pending_jump() {
     let (mut deck, control, mut rig, _) = sounding();
     rig.now = SessionFrame::new(96_000);

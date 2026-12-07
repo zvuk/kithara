@@ -754,6 +754,16 @@ pub(crate) fn lock_beside(entry: &Path) -> PathBuf {
     PathBuf::from(lock)
 }
 
+/// Sibling Xcode `DerivedData` directory paired with a Cargo build slot.
+pub(crate) fn apple_derived_data_beside(entry: &Path) -> Option<PathBuf> {
+    let parent = entry.parent()?;
+    let name = entry.file_name()?;
+    let mut sibling = name.to_os_string();
+    sibling.push(".");
+    sibling.push(consts::APPLE_DERIVED_DATA_DIR);
+    Some(parent.join(sibling))
+}
+
 /// `entry` and every directory below it down to `depth` levels, nearest
 /// first. A directory gone before it is read was a build's temporary one.
 fn levels(entry: &Path, depth: usize) -> Result<Vec<PathBuf>> {
@@ -2089,5 +2099,20 @@ mod tests {
             .unwrap();
         let error = collection_directory(root).unwrap_err();
         assert!(error.to_string().contains("filesystem root"), "{error:#}");
+    }
+
+    #[test]
+    fn apple_derived_data_beside_names_slot_sibling_and_skips_roots() {
+        assert_eq!(
+            apple_derived_data_beside(Path::new("/cache/.kithara.target/apple-ios-0")),
+            Some(PathBuf::from(
+                "/cache/.kithara.target/apple-ios-0.apple-derived-data"
+            ))
+        );
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .last()
+            .unwrap();
+        assert!(apple_derived_data_beside(root).is_none());
     }
 }

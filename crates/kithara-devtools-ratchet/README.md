@@ -45,6 +45,13 @@ fn main() -> Result<()> {
 }
 ```
 
+`Check<C>` and `CheckContext<C>` retain typed built-in configurations; plugins
+use the default `Thresholds` configuration. `SharedIndexes` lazily resolves
+owned declaration and struct facts from the same `Scan`. Struct queries include
+the scope and exemption globs, so unrelated policies cannot reuse each other's
+facts. Syntax trees remain on the asking thread. Per-file caching is opt-in for
+plugins and must not be used by checks that correlate neighbouring files.
+
 ## Key Types
 
 - `baseline::Baseline` and `baseline::RatchetDiff`: Persistent violation baselines and delta evaluation.

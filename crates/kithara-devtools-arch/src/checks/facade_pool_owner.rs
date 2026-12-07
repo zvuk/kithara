@@ -36,7 +36,7 @@ it re-exports.";
 /// A crate that names one pool owner twice over.
 pub(crate) struct FacadePoolOwner;
 
-impl Check for FacadePoolOwner {
+impl Check<crate::config::ArchConfig> for FacadePoolOwner {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -330,7 +330,14 @@ mod tests {
         config.thresholds.facade_pool_owner.exempt_crates = vec!["kithara".into()];
         let scope = Scope::default();
         let violations = FacadePoolOwner
-            .run(&Context::new(&config, &metadata, dir.path(), &scope))
+            .run(&Context::new(
+                &config,
+                &metadata,
+                dir.path(),
+                &scope,
+                &kithara_devtools_ratchet::scan::Scan::new(dir.path()),
+                &kithara_devtools_ratchet::SharedIndexes::default(),
+            ))
             .expect("check pool owners");
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].check, consts::ID);
@@ -339,7 +346,14 @@ mod tests {
 
         config.thresholds.facade_pool_owner.exempt_crates.clear();
         let unexempted = FacadePoolOwner
-            .run(&Context::new(&config, &metadata, dir.path(), &scope))
+            .run(&Context::new(
+                &config,
+                &metadata,
+                dir.path(),
+                &scope,
+                &kithara_devtools_ratchet::scan::Scan::new(dir.path()),
+                &kithara_devtools_ratchet::SharedIndexes::default(),
+            ))
             .expect("check without the facade exemption");
         let mut keys: Vec<&str> = unexempted.iter().map(|v| v.key.as_str()).collect();
         keys.sort_unstable();

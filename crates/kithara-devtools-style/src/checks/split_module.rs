@@ -22,7 +22,7 @@ pub(crate) mod consts {
 /// as `tests/foo.rs` moves to `tests/foo/main.rs`.
 pub(crate) struct SplitModule;
 
-impl Check for SplitModule {
+impl Check<crate::config::StyleConfig> for SplitModule {
     fn id(&self) -> &'static str {
         consts::ID
     }
@@ -43,8 +43,8 @@ impl Check for SplitModule {
         )
     }
 
-    fn uses_global_lint_excludes(&self) -> bool {
-        false
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

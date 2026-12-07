@@ -32,7 +32,7 @@ chunk is signal processing, not parameter smoothing.";
 
 pub(crate) struct SmoothingPrimitiveSites;
 
-impl Check for SmoothingPrimitiveSites {
+impl Check<crate::config::ArchConfig> for SmoothingPrimitiveSites {
     fn id(&self) -> &'static str {
         consts::ID
     }

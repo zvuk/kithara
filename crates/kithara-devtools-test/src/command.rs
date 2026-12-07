@@ -383,10 +383,10 @@ pub fn resolve_lane_for_workspace(
 
 #[cfg(test)]
 mod selection_tests {
-    use kithara_devtools_arch::test_targets_for_platform;
     use kithara_devtools_context::common::project::{
         TestCargoOptions, TestCargoRunner, TestLaneConfig, TestNetBackendConfig, TestRequiredConfig,
     };
+    use kithara_test_args::discovery::test_targets_for_platform;
 
     use super::*;
 

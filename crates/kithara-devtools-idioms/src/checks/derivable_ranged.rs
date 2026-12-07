@@ -17,7 +17,7 @@ use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivableRanged;
 
-impl Check for DerivableRanged {
+impl Check<crate::config::IdiomsConfig> for DerivableRanged {
     fn id(&self) -> &'static str {
         "derivable_ranged"
     }

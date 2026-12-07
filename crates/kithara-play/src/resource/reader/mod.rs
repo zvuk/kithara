@@ -4,4 +4,4 @@ mod core;
 pub(crate) mod mock;
 
 pub(crate) use core::LaneGeometry;
-pub use core::{OpenedTrack, Resource, ResourceLoad};
+pub use core::{OpenedTrack, Resource, ResourceLoad, ResourceMetadata};

@@ -19,7 +19,7 @@ pub(crate) mod consts {
 
 pub(crate) struct FunctionBranchDensity;
 
-impl Check for FunctionBranchDensity {
+impl Check<crate::config::IdiomsConfig> for FunctionBranchDensity {
     fn id(&self) -> &'static str {
         consts::ID
     }

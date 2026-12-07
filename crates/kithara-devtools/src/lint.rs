@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
+use kithara_devtools_ratchet::{Namespace, SharedIndexes, scan::Scan};
 
 use crate::{
     Ctx, arch, arch::ArchArgs, common::style::bold_cyan, idioms, idioms::IdiomsArgs, style,
@@ -40,56 +41,92 @@ pub enum LintCommand {
     Idioms(IdiomsArgs),
 }
 
-pub(crate) fn run(args: &LintArgs, ctx: &Ctx) -> Result<()> {
+pub(crate) fn run_with_plugins(
+    args: &LintArgs,
+    ctx: &Ctx,
+    plugins: &crate::PluginRegistry,
+) -> Result<()> {
+    let scan = Scan::new(&ctx.root);
+    let indexes = SharedIndexes::default();
     match &args.command {
-        Some(LintCommand::Arch(a)) => arch::run(a, ctx),
-        Some(LintCommand::Style(a)) => style::run(a, ctx),
-        Some(LintCommand::Idioms(a)) => idioms::run(a, ctx, arch::redundant_accessor_keys),
-        None => run_all(&args.crates, &args.paths, args.fix, args.allow_dirty, ctx),
+        Some(LintCommand::Arch(a)) => {
+            arch::run_with_checks(a, ctx, &plugins.checks(Namespace::Arch), &scan, &indexes)
+        }
+        Some(LintCommand::Style(a)) => {
+            style::run_with_checks(a, ctx, &plugins.checks(Namespace::Style), &scan, &indexes)
+        }
+        Some(LintCommand::Idioms(a)) => idioms::run_with_checks(
+            a,
+            ctx,
+            arch::redundant_accessor_keys,
+            &plugins.checks(Namespace::Idioms),
+            &scan,
+            &indexes,
+        ),
+        None => run_all(args, ctx, plugins, &scan, &indexes),
     }
 }
 
 fn run_all(
-    crates: &[String],
-    paths: &[PathBuf],
-    fix: bool,
-    allow_dirty: bool,
+    args: &LintArgs,
     ctx: &Ctx,
+    plugins: &crate::PluginRegistry,
+    scan: &Scan,
+    indexes: &SharedIndexes,
 ) -> Result<()> {
     let mut failures = Vec::new();
     let arch_args = ArchArgs {
         config_dir: ".config/arch".into(),
-        crates: crates.to_vec(),
-        paths: paths.to_vec(),
+        crates: args.crates.clone(),
+        paths: args.paths.clone(),
         ..ArchArgs::default()
     };
     let style_args = StyleArgs {
         config_dir: ".config/style".into(),
-        crates: crates.to_vec(),
-        paths: paths.to_vec(),
-        fix,
-        allow_dirty,
+        crates: args.crates.clone(),
+        paths: args.paths.clone(),
+        fix: args.fix,
+        allow_dirty: args.allow_dirty,
         ..StyleArgs::default()
     };
     let idioms_args = IdiomsArgs {
         config_dir: ".config/idioms".into(),
-        crates: crates.to_vec(),
-        paths: paths.to_vec(),
-        fix,
-        allow_dirty,
+        crates: args.crates.clone(),
+        paths: args.paths.clone(),
+        fix: args.fix,
+        allow_dirty: args.allow_dirty,
         ..IdiomsArgs::default()
     };
 
     println!("{}", bold_cyan("══ arch ══"));
-    if let Err(error) = arch::run(&arch_args, ctx) {
+    if let Err(error) = arch::run_with_checks(
+        &arch_args,
+        ctx,
+        &plugins.checks(Namespace::Arch),
+        scan,
+        indexes,
+    ) {
         failures.push(format!("arch: {error:#}"));
     }
     println!("\n{}", bold_cyan("══ style ══"));
-    if let Err(error) = style::run(&style_args, ctx) {
+    if let Err(error) = style::run_with_checks(
+        &style_args,
+        ctx,
+        &plugins.checks(Namespace::Style),
+        scan,
+        indexes,
+    ) {
         failures.push(format!("style: {error:#}"));
     }
     println!("\n{}", bold_cyan("══ idioms ══"));
-    if let Err(error) = idioms::run(&idioms_args, ctx, arch::redundant_accessor_keys) {
+    if let Err(error) = idioms::run_with_checks(
+        &idioms_args,
+        ctx,
+        arch::redundant_accessor_keys,
+        &plugins.checks(Namespace::Idioms),
+        scan,
+        indexes,
+    ) {
         failures.push(format!("idioms: {error:#}"));
     }
 

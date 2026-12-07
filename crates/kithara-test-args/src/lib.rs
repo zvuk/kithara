@@ -1,3 +1,6 @@
+#[cfg(feature = "discovery")]
+pub mod discovery;
+
 mod args;
 mod case;
 mod platform;
