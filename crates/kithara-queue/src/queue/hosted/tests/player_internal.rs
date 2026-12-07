@@ -108,6 +108,66 @@ async fn rate_events_follow_applied_playback_without_duplicates(
 }
 
 #[kithara::test(tokio)]
+async fn default_rate_reflects_accepted_speed_before_rt_settles_while_playing(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, _, _, mut rig, dir) = pending_selection(&worker_owner.0);
+    let control = queue.control();
+    answer_load(&mut queue, &mut rig, FixtureSource::Decoded).await;
+    finish(&mut queue, &mut rig);
+    assert_eq!(control.rate(), 1.0);
+    assert_eq!(control.default_rate(), 1.0);
+
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.5), When::Next),
+    )
+    .expect("1.5x accepted");
+    queue.publish();
+    assert_eq!(
+        control.default_rate(),
+        1.5,
+        "playingRate must immediately expose the accepted speed while playing"
+    );
+    assert_eq!(
+        control.rate(),
+        1.0,
+        "effective rate stays at 1.0 until the RT receipt confirms 1.5x"
+    );
+
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(0.75), When::Next),
+    )
+    .expect("0.75x accepted");
+    queue.publish();
+    assert_eq!(control.default_rate(), 0.75);
+
+    let refused = apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(f32::NAN), When::Next),
+    );
+    assert!(refused.is_err());
+    queue.publish();
+    assert_eq!(control.default_rate(), 0.75);
+
+    kithara_test_utils::wait_until(Duration::from_secs(1), "settled 0.75x rate", || {
+        tick_fixture(&mut queue, &mut rig);
+        crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(384));
+        tick_fixture(&mut queue, &mut rig);
+        control.rate() == 0.75
+    })
+    .await
+    .expect("RT receipt settles rate to 0.75x");
+    assert_eq!(control.default_rate(), 0.75);
+    drop((queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
 #[case(false)]
 #[case(true)]
 async fn player_remove_all_resets_state(
