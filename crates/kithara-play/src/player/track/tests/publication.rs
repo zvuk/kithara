@@ -7,6 +7,7 @@ use std::{
 
 use kithara_audio::TrackFailureKind;
 use kithara_render::LaneApplied;
+use kithara_signal::ExponentialApproach;
 #[cfg(not(target_arch = "wasm32"))]
 use kithara_signal::SessionEpoch;
 
@@ -43,9 +44,9 @@ fn propose(track: &mut Track, rig: &mut Rig) -> Seq {
     command_at_zero(
         track,
         rig,
-        TrackCommand::SetSpeed {
+        TrackCommand::AdmitSpeed {
             speed: SpeedCurve::Constant(2.0),
-            at: When::At(frame(TARGET)),
+            at: frame(TARGET),
         },
     )
     .expect("one candidate sequence")
@@ -344,9 +345,9 @@ fn readiness_wakes_the_owner_and_epoch_change_refuses_publication(#[case] restar
         if command {
             track
                 .apply(
-                    TrackCommand::SetSpeed {
+                    TrackCommand::AdmitSpeed {
                         speed: SpeedCurve::Constant(2.0),
-                        at: When::At(frame(TARGET)),
+                        at: frame(TARGET),
                     },
                     &mut out,
                 )
@@ -490,5 +491,80 @@ fn an_immediate_speed_replaces_preparation_for_every_curve(
     });
     tick(&mut track, &mut rig);
     assert!(matches!(track.lane_receipt(), Some(Settled::Applied { seq, .. }) if seq == new));
+    assert!(track.lane_receipt().is_none());
+}
+
+#[kithara::test]
+fn ordinary_timed_speeds_publish_the_native_plan_before_the_next_edit() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let first = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::SetSpeed {
+            speed: SpeedCurve::Constant(1.5),
+            at: When::At(frame(TARGET)),
+        },
+    )
+    .expect("first native programme");
+    assert!(track.lane_commands.admission.is_none());
+    assert_eq!(track.projected().speed(), 1.5);
+    assert_eq!(
+        track
+            .planned_law(frame(TARGET))
+            .expect("accepted native law"),
+        SpeedCurve::Constant(1.5)
+    );
+    let second = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::SetSpeed {
+            speed: SpeedCurve::Constant(1.25),
+            at: When::At(frame(TARGET + 128)),
+        },
+    )
+    .expect("next programme builds on accepted history");
+    assert_eq!(track.projected().speed(), 1.25);
+    let level = |speed| ExponentialApproach::new(speed, speed, 0.0).expect("constant physical law");
+    assert_eq!(
+        track
+            .planned_law(frame(TARGET))
+            .expect("complete accepted suffix"),
+        SpeedCurve::ApproachSteps(vec![(0, level(1.5)), (128, level(1.25))].into())
+    );
+    assert_eq!(
+        track
+            .planned_law(frame(TARGET + 128))
+            .expect("next native law"),
+        SpeedCurve::Constant(1.25)
+    );
+    assert!(!inbox.has_proposals());
+    inbox.prepare_timed(
+        LaneFrame {
+            segment: track.segment.id,
+            frame: 0,
+        },
+        |_| panic!("ordinary lane batches do not enter shared admission"),
+    );
+    for (seq, frame) in [(first, TARGET), (second, TARGET + 128)] {
+        let at = LaneFrame {
+            segment: track.segment.id,
+            frame: u64::try_from(frame).expect("positive target"),
+        };
+        let due = inbox.next_due(at, 1).expect("exact native application");
+        assert_eq!(due.seq(), seq);
+        assert_eq!(due.at(), at);
+        due.apply(LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+    }
+    track.settle_lane();
+    for seq in [first, second] {
+        assert!(
+            matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+        );
+    }
     assert!(track.lane_receipt().is_none());
 }

@@ -50,12 +50,17 @@ pub enum TrackCommand {
         at: SessionFrame,
     },
     Configure(TrackSettingsChange, When<SessionFrame>),
-    /// Requests a speed programme, preserving the old one until timed admission.
-    /// Conflicting transport cancels unaccepted edits; a published lane obligation
-    /// refuses further conflicts until its native receipt.
+    /// Replaces the speed programme as one atomic lane batch.
     SetSpeed {
         speed: SpeedCurve,
         at: When<SessionFrame>,
+    },
+    /// Admits an exact speed edit before publishing its future projection.
+    /// Successful conflicting transport cancels preparation; after publication
+    /// conflicts are refused until the native receipt.
+    AdmitSpeed {
+        speed: SpeedCurve,
+        at: SessionFrame,
     },
     /// Opens a new segment at the output route's rate.
     SetHostRate {

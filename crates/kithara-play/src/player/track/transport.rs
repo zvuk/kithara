@@ -74,6 +74,21 @@ impl PlayerImpl {
         self.execute_speed(speed, final_speed, when, out)
     }
 
+    pub(super) fn admit_speed(
+        &mut self,
+        mut speed: SpeedCurve,
+        at: SessionFrame,
+        out: &Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let target = check_curve(&mut speed)?;
+        let when = When::At(at);
+        speed_admission(self, when, out)?;
+        let When::At(at) = self.lane_when(when, out)? else {
+            unreachable!("an exact admission has an exact lane frame");
+        };
+        self.propose_speed(speed, target, at, out).map(Some)
+    }
+
     pub(super) fn settle_lane(&mut self) {
         let accepting = self.lane.sender().is_some();
         while let Some(receipt) = self.lane.receipt() {
@@ -130,7 +145,7 @@ impl PlayerImpl {
         at: When<SessionFrame>,
         out: &Outbox<'_>,
     ) -> Result<(Configuring, Option<usize>), PlayError> {
-        if configuration_blocked(self, change, at) {
+        if configuration_blocked(self, change) {
             return Err(PlayError::NotReady);
         }
         if self.lane.sender().is_none() {
@@ -208,7 +223,7 @@ impl PlayerImpl {
         at: LaneFrame,
         out: &Outbox<'_>,
     ) -> Result<Seq, PlayError> {
-        if self.lane_commands.admission.is_some() {
+        if self.adoptions.cancelling() || self.lane_commands.admission.is_some() {
             return Err(PlayError::NotReady);
         }
         let lane = self.lane.sender_mut().ok_or(PlayError::NotReady)?;
@@ -423,15 +438,9 @@ fn apply_lane(track: &mut PlayerImpl, seq: Seq, at: LaneFrame, data: &LaneApplie
     accept_ready(track, seq, data);
 }
 
-fn configuration_blocked(
-    track: &PlayerImpl,
-    change: TrackSettingsChange,
-    at: When<SessionFrame>,
-) -> bool {
+fn configuration_blocked(track: &PlayerImpl, change: TrackSettingsChange) -> bool {
     track.adoptions.cancelling()
-        || (matches!(change, TrackSettingsChange::Speed(_))
-            && (track.speed_unanswered()
-                || (at != When::Next && track.lane_commands.admission.is_some())))
+        || (matches!(change, TrackSettingsChange::Speed(_)) && track.speed_unanswered())
 }
 
 fn unchanged(track: &PlayerImpl, change: TrackSettingsChange, when: When<LaneFrame>) -> bool {

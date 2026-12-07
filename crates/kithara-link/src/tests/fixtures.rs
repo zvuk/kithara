@@ -304,6 +304,7 @@ impl Player for ScriptedTrack {
                 });
             }
             TrackCommand::Supersede
+            | TrackCommand::AdmitSpeed { .. }
             | TrackCommand::GainProgram(_)
             | TrackCommand::PlayAfter { .. }
             | TrackCommand::Seat { .. } => {

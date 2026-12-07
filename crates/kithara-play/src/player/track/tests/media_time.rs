@@ -460,7 +460,7 @@ fn unknown_media_translation_refuses_commands_without_changing_the_snapshot(#[ca
 }
 
 #[kithara::test]
-fn an_alignment_cancels_an_unaccepted_speed_without_cancelling_keylock() {
+fn an_alignment_replaces_older_future_speeds_without_cancelling_keylock() {
     let (mut track, mut inbox) = prepared_track();
     let segment = track.segment.id;
     track.status = TrackStatus::Playing { since: frame(0) };
@@ -520,6 +520,17 @@ fn an_alignment_cancels_an_unaccepted_speed_without_cancelling_keylock() {
     .expect("new-source alignment")
     .expect("alignment sequence");
     assert_eq!(track.projected().speed(), 1.25);
+    let fresh = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::SetSpeed {
+                speed: SpeedCurve::Constant(1.3),
+                at: When::At(frame(22_000)),
+            },
+            out,
+        )
+    })
+    .expect("fresh speed uses the aligned source")
+    .expect("fresh speed sequence");
     assert_eq!(
         track
             .planned(frame(21_000), NonZeroU32::new(48_000).expect("rate"))
@@ -528,7 +539,7 @@ fn an_alignment_cancels_an_unaccepted_speed_without_cancelling_keylock() {
         1.25,
         "pending old-source plans no longer participate in projection"
     );
-    inbox.prepare_timed(LaneFrame { segment, frame: 0 }, |_| Ok(()));
+    inbox.drain();
     let due = inbox
         .next_due(LaneFrame { segment, frame: 0 }, 8_001)
         .expect("earlier alignment");
@@ -540,7 +551,7 @@ fn an_alignment_cancels_an_unaccepted_speed_without_cancelling_keylock() {
     });
     track.settle_lane();
     let answers: Vec<_> = std::iter::from_fn(|| track.lane_receipt()).collect();
-    assert!(answers.iter().any(|answer| matches!(answer, Settled::Rejected { seq, reason: Rejection::Aborted } if *seq == obsolete)), "{answers:?}");
+    assert!(answers.iter().any(|answer| matches!(answer, Settled::Rejected { seq, reason: Rejection::Stale } if *seq == obsolete)), "{answers:?}");
     let due = inbox
         .next_due(
             LaneFrame {
@@ -573,25 +584,7 @@ fn an_alignment_cancels_an_unaccepted_speed_without_cancelling_keylock() {
     track.settle_lane();
     assert_eq!(track.settings.config().speed(), 1.25);
     assert_eq!(track.settings.config().controls().pitch(), Pitch::default());
-    let fresh = in_pass(&mut rig, frame(0), |out| {
-        track.apply(
-            TrackCommand::SetSpeed {
-                speed: SpeedCurve::Constant(1.3),
-                at: When::At(frame(22_000)),
-            },
-            out,
-        )
-    })
-    .expect("fresh speed uses the aligned source")
-    .expect("fresh speed sequence");
-    inbox.prepare_timed(
-        LaneFrame {
-            segment,
-            frame: 20_001,
-        },
-        |_| Ok(()),
-    );
-    in_pass(&mut rig, frame(0), |out| track.tick(frame(0), out));
+    inbox.drain();
     let due = inbox
         .next_due(
             LaneFrame {
@@ -690,8 +683,7 @@ fn a_pending_next_speed_still_blocks_projection_after_an_applied_timed_speed() {
         )
     })
     .expect("initial speed");
-    inbox.prepare_timed(LaneFrame { segment, frame: 0 }, |_| Ok(()));
-    in_pass(&mut rig, frame(0), |out| track.tick(frame(0), out));
+    inbox.drain();
     inbox
         .next_due(
             LaneFrame {
