@@ -12,7 +12,7 @@ use crate::{
     ByteStream, HttpBody,
     error::{NetError, Retryability},
     observe::Observer,
-    range_response::representation_total,
+    range_response::{representation_total, response_body_len},
     types::RetryPolicy,
 };
 
@@ -225,8 +225,8 @@ pub(crate) fn resumable_body(
     cancel: CancelToken,
     observer: Option<Observer>,
 ) -> HttpBody {
-    let expected_len = content_length(&first);
     let partial = first.is_partial();
+    let expected_len = response_body_len(partial, &first.headers);
     let response_total = representation_total(partial, &first.headers);
     let state = State {
         refetch,
@@ -270,13 +270,6 @@ pub(crate) fn exhausted(max_retries: u32, source: NetError) -> NetError {
         max_retries,
         source: Box::new(source),
     }
-}
-
-fn content_length(stream: &ByteStream) -> Option<u64> {
-    stream
-        .headers
-        .get("content-length")
-        .and_then(|value| value.parse().ok())
 }
 
 #[cfg(test)]

@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use kithara_platform::sync::{Arc, Mutex, Notify};
-use kithara_stream::{Activity, ActivityWriter, PlayheadRead, PlayheadState, PlayheadWrite};
+use kithara_stream::{
+    Activity, ActivityWriter, CachedSpan, PlayheadRead, PlayheadState, PlayheadWrite,
+};
 use kithara_test_utils::kithara;
 
 #[derive(fieldwork::Fieldwork)]
@@ -22,10 +24,13 @@ pub(crate) struct FileCoord {
     read_pos: Arc<AtomicU64>,
     activity_writer: Mutex<Option<ActivityWriter>>,
     total_bytes: Arc<AtomicU64>,
+    cached_publish: AtomicU8,
     reader_advanced: Notify,
 }
 
 impl FileCoord {
+    const CACHED_DIRTY: u8 = 1 << 1;
+    const CACHED_PUBLISHING: u8 = 1 << 0;
     /// Sentinel for "total length unknown" stored in `total_bytes`
     /// (atomic). `set_total_bytes` replaces it once the HEAD/Range
     /// response settles; `total_bytes()` filters it back to `None`.
@@ -43,6 +48,7 @@ impl FileCoord {
             read_pos: Arc::new(AtomicU64::new(0)),
             reader_advanced: Notify::default(),
             total_bytes: Arc::new(AtomicU64::new(Self::NO_TOTAL_BYTES)),
+            cached_publish: AtomicU8::new(0),
         }
     }
 
@@ -84,17 +90,51 @@ impl FileCoord {
         Arc::clone(&self.read_pos)
     }
 
-    /// Report the current download byte position: the contiguous prefix the
-    /// peer has landed in the asset store. Doubles as a USDT probe point
-    /// (`#[kithara::probe]`) for download-progress observability.
-    ///
-    /// This is the write cursor of the running fetch, which after a seek
-    /// re-anchors on the new reader position — the playhead turns it into the
-    /// timeline span a host progress bar reads.
+    /// Recompute and publish contiguous cached coverage on one serializer.
+    pub(crate) fn publish_cached<F>(&self, mut compute_end: F)
+    where
+        F: FnMut(u64, u64) -> u64,
+    {
+        let prev = self.cached_publish.fetch_or(
+            Self::CACHED_PUBLISHING | Self::CACHED_DIRTY,
+            Ordering::AcqRel,
+        );
+        if prev & Self::CACHED_PUBLISHING != 0 {
+            return;
+        }
+        loop {
+            self.cached_publish
+                .swap(Self::CACHED_PUBLISHING, Ordering::AcqRel);
+            if let Some(total) = self.total_bytes() {
+                let cursor = self.position().min(total);
+                let end = compute_end(cursor, total);
+                if self.cached_publish.load(Ordering::Acquire) == Self::CACHED_PUBLISHING {
+                    self.set_download_pos(end);
+                }
+            }
+            if self
+                .cached_publish
+                .compare_exchange(
+                    Self::CACHED_PUBLISHING,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+
+    /// Publish the end of contiguous cached coverage from the active reader cursor.
     #[kithara::probe(value)]
     pub(crate) fn set_download_pos(&self, value: u64) {
         if let Some(total) = self.total_bytes() {
-            self.playhead.set_cached(value, total);
+            self.playhead.set_cached(CachedSpan::BytePrefix {
+                cached: value,
+                total,
+            });
         }
     }
 

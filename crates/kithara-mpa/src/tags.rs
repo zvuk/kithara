@@ -25,8 +25,11 @@ pub(crate) struct LameTag {
 
 /// Timing information from a Xing/Info tag in an MP3 file.
 pub(crate) struct XingInfoTag {
+    pub(crate) is_cbr: bool,
     pub(crate) lame: Option<LameTag>,
     pub(crate) num_frames: Option<u32>,
+    pub(crate) num_bytes: Option<u32>,
+    pub(crate) toc: Option<[u8; consts::XING_LAYOUT_TOC_LEN]>,
 }
 
 struct LameExtension {
@@ -60,7 +63,7 @@ fn try_read_info_tag_inner(buf: &[u8], header: &FrameHeader) -> Result<Option<Xi
         return Ok(None);
     }
 
-    let num_frames = read_xing_fields(&mut reader)?;
+    let mut tag = read_xing_fields(&mut reader, id == consts::TAG_IDS_INFO)?;
 
     let lame = if reader.inner().bytes_available() >= consts::LAME_LAYOUT_MIN_EXT_LEN {
         let extension = read_lame_extension(&mut reader)?;
@@ -79,10 +82,11 @@ fn try_read_info_tag_inner(buf: &[u8], header: &FrameHeader) -> Result<Option<Xi
         None
     };
 
-    Ok(Some(XingInfoTag { lame, num_frames }))
+    tag.lame = lame;
+    Ok(Some(tag))
 }
 
-fn read_xing_fields<B: ReadBytes>(reader: &mut B) -> Result<Option<u32>> {
+fn read_xing_fields<B: ReadBytes>(reader: &mut B, is_cbr: bool) -> Result<XingInfoTag> {
     let flags = reader.read_be_u32()?;
 
     let num_frames = if flags & 0x1 != 0 {
@@ -91,20 +95,31 @@ fn read_xing_fields<B: ReadBytes>(reader: &mut B) -> Result<Option<u32>> {
         None
     };
 
-    if flags & consts::XING_LAYOUT_BYTES_FLAG != 0 {
-        let _num_bytes = reader.read_be_u32()?;
-    }
+    let num_bytes = if flags & consts::XING_LAYOUT_BYTES_FLAG != 0 {
+        Some(reader.read_be_u32()?)
+    } else {
+        None
+    };
 
-    if flags & consts::XING_LAYOUT_TOC_FLAG != 0 {
+    let toc = if flags & consts::XING_LAYOUT_TOC_FLAG != 0 {
         let mut toc = [0; consts::XING_LAYOUT_TOC_LEN];
         reader.read_buf_exact(&mut toc)?;
-    }
+        Some(toc)
+    } else {
+        None
+    };
 
     if flags & consts::XING_LAYOUT_QUALITY_FLAG != 0 {
         let _quality = reader.read_be_u32()?;
     }
 
-    Ok(num_frames)
+    Ok(XingInfoTag {
+        is_cbr,
+        lame: None,
+        num_frames,
+        num_bytes,
+        toc,
+    })
 }
 
 fn read_lame_extension<B: ReadBytes>(reader: &mut B) -> Result<LameExtension> {

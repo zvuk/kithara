@@ -34,6 +34,17 @@ pub(crate) fn representation_total(partial: bool, headers: &Headers) -> Option<u
         .and_then(|length| length.parse().ok())
 }
 
+pub(crate) fn response_body_len(partial: bool, headers: &Headers) -> Option<u64> {
+    match headers.get("content-length") {
+        Some(length) => length.parse().ok(),
+        None if partial => {
+            let range = parse_content_range(headers.get("content-range")?)?;
+            range.end.checked_sub(range.start)?.checked_add(1)
+        }
+        None => None,
+    }
+}
+
 pub(crate) fn validate_range_response(
     status: u16,
     requested: Option<&RangeSpec>,
@@ -91,11 +102,9 @@ fn validate_partial_response(requested: &RangeSpec, headers: &Headers, url: &Url
                 "partial response for range {requested} at {url} had overflowing content-range {raw}"
             ))
         })?;
-    let length = headers.get("content-length").ok_or_else(|| {
-        NetError::Decode(format!(
-            "partial response for range {requested} at {url} omitted content-length for span {span}"
-        ))
-    })?;
+    let Some(length) = headers.get("content-length") else {
+        return Ok(());
+    };
     let length = length.parse::<u64>().map_err(|_| {
         NetError::Decode(format!(
             "partial response for range {requested} at {url} had invalid content-length: {length}"
@@ -161,15 +170,12 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn partial_range_requires_content_length() {
+    fn partial_range_accepts_content_range_without_content_length() {
         let mut headers = Headers::default();
         headers.insert("content-range", "bytes 0-3/8");
         let range = RangeSpec::new(0, Some(3));
 
-        assert!(matches!(
-            validate_range_response(206, Some(&range), &headers, &test_url()),
-            Err(NetError::Decode(_))
-        ));
+        assert!(validate_range_response(206, Some(&range), &headers, &test_url()).is_ok());
     }
 
     #[kithara::test(native)]

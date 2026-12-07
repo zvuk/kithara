@@ -13,7 +13,7 @@ use symphonia_core::codecs::audio::AudioCodecParameters;
 use symphonia_core::{
     codecs::CodecParameters,
     errors::Error as SymphoniaError,
-    formats::{FormatReader, SeekMode, SeekTo, TrackType},
+    formats::{FormatId, FormatReader, SeekMode, SeekTo, TrackType, well_known::FORMAT_ID_MP3},
     units::{Duration as SymphoniaDuration, Time, TimeBase, Timestamp},
 };
 
@@ -35,6 +35,8 @@ pub(crate) struct SymphoniaDemuxer {
     #[cfg(any(feature = "symphonia", feature = "android"))]
     pub(crate) native_params: AudioCodecParameters,
     format_reader: Packets,
+    format: FormatId,
+    byte_len_handle: Option<Arc<AtomicU64>>,
     prepared: Option<PreparedPacket>,
     byte_map: Option<Arc<dyn kithara_stream::ByteMap>>,
     /// Live byte cursor of the underlying media source. Populated by
@@ -232,6 +234,86 @@ mod raw_clock_tests {
             demuxer.seek(Duration::from_secs(7), CodecPriming::default()),
             Err(DecodeError::SeekOutOfRange { .. })
         ));
+    }
+
+    #[kithara::test]
+    #[case::xing_with_bytes(true)]
+    #[case::xing_frames_only(false)]
+    fn mp3_seek_with_xing_duration_and_unknown_byte_len_succeeds(#[case] xing_with_bytes: bool) {
+        use std::sync::atomic::AtomicU64;
+
+        let bytes = if xing_with_bytes {
+            signal_profile_mp3_libmp3lame_44100_1ch().bytes().to_vec()
+        } else {
+            let mut frame = vec![0_u8; 417];
+            frame[..3].copy_from_slice(&[0xff, 0xfb, 0x90]);
+            let mut xing = frame.clone();
+            let frames = 200_u32;
+            xing[36..40].copy_from_slice(b"Xing");
+            xing[40..44].copy_from_slice(&1_u32.to_be_bytes());
+            xing[44..48].copy_from_slice(&frames.to_be_bytes());
+            let mut out = xing;
+            for _ in 0..frames {
+                out.extend_from_slice(&frame);
+            }
+            out
+        };
+        let total_len = u64::try_from(bytes.len()).expect("fixture length fits u64");
+        let media = kithara_stream::MediaInfo::builder()
+            .codec(kithara_stream::AudioCodec::Mp3)
+            .container(kithara_stream::ContainerFormat::MpegAudio)
+            .build();
+        let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, _>::builder()
+            .backend(DecoderBackend::Symphonia)
+            .byte_len_handle(super::Arc::new(AtomicU64::new(0)))
+            .gapless(false)
+            .pools(pools())
+            .build();
+        let mut decoder =
+            DecoderFactory::create_from_media_info(Cursor::new(bytes), &media, config)
+                .expect("MP3 decoder opens with unknown byte length");
+        assert!(decoder.duration().is_some());
+
+        let mut decoded = Duration::ZERO;
+        while decoded < Duration::from_secs(1) {
+            match decoder.next_chunk().expect("initial MP3 chunk") {
+                DecoderChunkOutcome::Chunk(chunk) => decoded = chunk.meta.end_timestamp,
+                other => panic!("complete fixture must decode cleanly: {other:?}"),
+            }
+        }
+
+        let back = decoder
+            .seek(Duration::from_millis(500))
+            .expect("backward seek succeeds while byte_len is unknown");
+        assert!(matches!(back, DecoderSeekOutcome::Landed { .. }));
+        let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("post-back-seek read")
+        else {
+            panic!("backward seek must decode a PCM chunk");
+        };
+        assert!(chunk.frames() > 0);
+        assert!(chunk.samples.iter().all(|s| s.is_finite()));
+
+        let fwd = decoder
+            .seek(Duration::from_secs(2))
+            .expect("forward seek succeeds while byte_len is unknown");
+        assert!(matches!(fwd, DecoderSeekOutcome::Landed { .. }));
+        let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("post-fwd-seek read")
+        else {
+            panic!("forward seek must decode a PCM chunk");
+        };
+        assert!(chunk.frames() > 0);
+
+        decoder.update_byte_len(total_len);
+        let settled = decoder
+            .seek(Duration::from_millis(750))
+            .expect("seek continues to succeed after byte_len is populated");
+        assert!(matches!(settled, DecoderSeekOutcome::Landed { .. }));
+        let DecoderChunkOutcome::Chunk(chunk) =
+            decoder.next_chunk().expect("post-known-len seek read")
+        else {
+            panic!("known-len seek must decode a PCM chunk");
+        };
+        assert!(chunk.frames() > 0);
     }
 
     fn implicit_sbr_decoder() -> Box<dyn Decoder> {
@@ -781,6 +863,8 @@ impl SymphoniaDemuxer {
             byte_pos_handle,
             byte_map,
             format_reader,
+            format,
+            byte_len_handle: None,
             pending_seek: None,
             prepared: None,
         })
@@ -921,9 +1005,10 @@ impl Demuxer for SymphoniaDemuxer {
             track_id: self.track_id,
         };
         self.pending_seek = Some(priming);
+        let seek_mode = self.seek_mode();
         match self
             .format_reader
-            .seek(SeekMode::Accurate, seek_to, wait)
+            .seek(seek_mode, seek_to, wait)
             .map_err(|e| classify_seek_err(&e))?
         {
             Some(seeked) => {
@@ -1025,6 +1110,22 @@ impl SymphoniaDemuxer {
                 packet_desc: &[],
             }));
         }
+    }
+
+    fn seek_mode(&self) -> SeekMode {
+        let known_byte_len = self
+            .byte_len_handle
+            .as_ref()
+            .is_some_and(|handle| handle.load(Ordering::Acquire) > 0);
+        if self.format == FORMAT_ID_MP3 && self.track_info.duration.is_some() && known_byte_len {
+            SeekMode::Coarse
+        } else {
+            SeekMode::Accurate
+        }
+    }
+
+    pub(crate) fn set_byte_len_handle(&mut self, handle: Option<Arc<AtomicU64>>) {
+        self.byte_len_handle = handle;
     }
 
     /// Set encoder trim obtained from container metadata.

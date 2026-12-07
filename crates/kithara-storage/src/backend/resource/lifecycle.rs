@@ -117,21 +117,23 @@ impl<D: DriverIo> ResourceCore<D> {
     }
 
     pub(super) fn next_gap_inner(&self, from: u64, limit: u64) -> Option<Range<u64>> {
-        let state = self.inner.gate.lock();
-        let total = state.final_len.unwrap_or(limit);
-        let upper = limit.min(total);
+        let upper = if self.inner.committed.load(Ordering::Acquire) {
+            self.inner
+                .driver
+                .committed_len()
+                .map_or(limit, |len| limit.min(len))
+        } else {
+            limit
+        };
         if from >= upper {
             return None;
         }
-        let gap = self
-            .inner
+        self.inner
             .available
             .load()
             .gaps(&(from..upper))
             .next()
-            .map(|gap| gap.start..gap.end.min(upper));
-        drop(state);
-        gap
+            .map(|gap| gap.start..gap.end.min(upper))
     }
 
     /// A new write generation starts armed: `abandon` only waives the anti-hang stamp for the

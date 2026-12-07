@@ -497,12 +497,12 @@ pub(crate) fn panic_message(payload: Box<dyn Any + Send>) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::num::{NonZeroU32, NonZeroU128};
 
     use kithara_abr::{AbrMode, AbrReason, AbrState, VariantIndex};
     use kithara_decode::DecoderSeekOutcome;
     use kithara_platform::time::Duration;
-    use kithara_signal::{AudioChunkInfo, AudioSpec};
+    use kithara_signal::{AudioChunkInfo, AudioSpec, SourceSpan};
     use kithara_stream::{
         AudioCodec, ContainerFormat, PendingReason, PrerollHint, ReaderInput, VariantTransition,
         VariantTransitionId,
@@ -516,7 +516,9 @@ mod tests {
     use super::*;
     use crate::{
         pipeline::{
-            decode::transition::{IncomingPrime, OutgoingFrontier, PromotionJoin},
+            decode::transition::{
+                IncomingPrime, OutgoingFrontier, PreparedPromotion, PromotionJoin,
+            },
             seek::ResumeTarget,
         },
         test_pools::{Pools, pools, sample_buffer},
@@ -1026,7 +1028,7 @@ mod tests {
             assert_eq!(first.meta.frame_offset, incoming_cut);
             let trimmed = usize::try_from(incoming_cut - first_frame).expect("trim count");
             assert_eq!(first.samples.as_ref(), &incoming_samples[trimmed..]);
-            let _retired = decode.commit_prepared_promotion(prepared);
+            let _retired = decode.commit_prepared_promotion(&ResumeCursor::default(), prepared);
             let output = decode
                 .next_output_unheld(&mut ResumeCursor::default(), None)
                 .expect("committed native join remains valid")
@@ -1130,7 +1132,7 @@ mod tests {
         let prepared = decode
             .prepare_promotion()
             .expect("the exact join is covered");
-        let _retired = decode.commit_prepared_promotion(prepared);
+        let _retired = decode.commit_prepared_promotion(&ResumeCursor::default(), prepared);
         let mut cursor = ResumeCursor::default();
         let output = decode
             .next_output_unheld(&mut cursor, None)
@@ -1457,7 +1459,7 @@ mod tests {
         let prepared = decode
             .prepare_promotion()
             .expect("the follow-up transition can promote after the prior join");
-        let _retired = decode.commit_prepared_promotion(prepared);
+        let _retired = decode.commit_prepared_promotion(&cursor, prepared);
         let promoted = decode
             .next_output(&mut cursor, None)
             .expect("promoted PCM remains valid")
@@ -1494,7 +1496,7 @@ mod tests {
                     frame_offset: 44_100,
                     frames: 147,
                     timestamp: Duration::from_secs(2),
-                    source_span: kithara_signal::SourceSpan::new(
+                    source_span: SourceSpan::new(
                         96_000,
                         96_160,
                         NonZeroU32::new(48_000).expect("source rate"),
@@ -1512,7 +1514,7 @@ mod tests {
             decode.active().comparison_origin(GaplessMode::MediaOnly),
             incoming.comparison_origin(GaplessMode::MediaOnly),
         );
-        drop(decode.commit_prepared_promotion(PreparedPromotion {
+        drop(decode.commit_prepared_promotion(&ResumeCursor::default(), PreparedPromotion {
             preparation:
                 crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
             generation: incoming,
@@ -1531,7 +1533,7 @@ mod tests {
 
         let mut incoming = generation(spec);
         incoming.align_timeline_gap(1_024);
-        drop(decode.commit_prepared_promotion(PreparedPromotion {
+        drop(decode.commit_prepared_promotion(&ResumeCursor::default(), PreparedPromotion {
             preparation:
                 crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
             generation: incoming,
@@ -1542,7 +1544,7 @@ mod tests {
         assert_ne!(decode.discontinuity().revision(), initial);
         let shifted = decode.discontinuity().revision();
         let incoming_spec = AudioSpec::new(1, NonZeroU32::new(48_000).expect("incoming rate"));
-        drop(decode.commit_prepared_promotion(PreparedPromotion {
+        drop(decode.commit_prepared_promotion(&ResumeCursor::default(), PreparedPromotion {
             preparation:
                 crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
             generation: generation(incoming_spec),
@@ -1552,6 +1554,156 @@ mod tests {
         }));
         assert_eq!(decode.discontinuity().spec(), &incoming_spec);
         assert_ne!(decode.discontinuity().revision(), shifted);
+    }
+
+    #[derive(Clone, Copy)]
+    enum PromotionClockCase {
+        MatchingClock,
+        SubframePhaseShift,
+        ResampledMappingPhaseShift,
+        DifferentSourceRate,
+        NonContiguousFrameOffset,
+    }
+
+    #[kithara::test(tokio)]
+    #[case::matching_clock_stays_continuous(PromotionClockCase::MatchingClock, true)]
+    #[case::subframe_phase_shift(PromotionClockCase::SubframePhaseShift, false)]
+    #[case::resampled_mapping_phase_shift(PromotionClockCase::ResampledMappingPhaseShift, false)]
+    #[case::different_source_rate(PromotionClockCase::DifferentSourceRate, false)]
+    #[case::non_contiguous_frame_offset(PromotionClockCase::NonContiguousFrameOffset, false)]
+    async fn promotion_advances_discontinuity_when_incoming_source_mapping_does_not_join(
+        #[case] case: PromotionClockCase,
+        #[case] expect_continuous: bool,
+    ) {
+        const FRAMES: u32 = 1_115;
+
+        let pools = pools();
+        let spec = AudioSpec::new(2, NonZeroU32::new(48_000).expect("test rate"));
+        let r441 = NonZeroU32::new(44_100).expect("44.1 kHz");
+        let r24 = NonZeroU32::new(24_000).expect("24 kHz");
+        let den48 = NonZeroU128::from(spec.sample_rate);
+        let samples = usize::try_from(FRAMES)
+            .expect("frame count fits usize")
+            .saturating_mul(usize::from(spec.channels));
+
+        let abr = AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0))));
+        abr.request_target(VariantIndex::new(1), AbrReason::ManualOverride);
+        let claim = abr
+            .claim_pending_decision(VariantIndex::new(0))
+            .expect("transition claim");
+        let transition = VariantTransition::new(
+            VariantTransitionId::new(claim.ticket()),
+            VariantIndex::new(0),
+            VariantIndex::new(1),
+        );
+
+        let (outgoing_span, incoming_offset, incoming_ts, incoming_span) = match case {
+            PromotionClockCase::MatchingClock => (
+                None,
+                u64::from(FRAMES),
+                spec.duration_for(u64::from(FRAMES)).expect("boundary"),
+                None,
+            ),
+            PromotionClockCase::SubframePhaseShift => (
+                None,
+                u64::from(FRAMES),
+                spec.duration_for(u64::from(FRAMES)).expect("boundary")
+                    + Duration::from_nanos(6_519),
+                None,
+            ),
+            PromotionClockCase::ResampledMappingPhaseShift => {
+                let out_span = SourceSpan::try_from((0, 44_100, den48, r441, u64::from(FRAMES)))
+                    .expect("outgoing 44.1 kHz span");
+                let in_span = SourceSpan::try_from((
+                    u128::from(FRAMES) * 44_100 + 19_200,
+                    44_100,
+                    den48,
+                    r441,
+                    u64::from(FRAMES),
+                ))
+                .expect("shifted incoming 44.1 kHz span");
+                let ts = in_span.position_at(0).expect("incoming span timestamp");
+                (Some(out_span), u64::from(FRAMES), ts, Some(in_span))
+            }
+            PromotionClockCase::DifferentSourceRate => {
+                let out_span = SourceSpan::try_from((0, 24_000, den48, r24, u64::from(FRAMES)))
+                    .expect("outgoing 24 kHz span");
+                let in_span = SourceSpan::try_from((
+                    u128::from(FRAMES) * 44_100,
+                    44_100,
+                    den48,
+                    r441,
+                    u64::from(FRAMES),
+                ))
+                .expect("incoming 44.1 kHz span");
+                let ts = in_span.position_at(0).expect("incoming span timestamp");
+                (Some(out_span), u64::from(FRAMES), ts, Some(in_span))
+            }
+            PromotionClockCase::NonContiguousFrameOffset => (
+                None,
+                2_000,
+                spec.duration_for(2_000).expect("jumped boundary"),
+                None,
+            ),
+        };
+
+        let mut outgoing = generation(spec);
+        outgoing
+            .stage(AudioChunk::new(
+                AudioChunkInfo {
+                    spec,
+                    frame_offset: 0,
+                    frames: FRAMES,
+                    timestamp: Duration::ZERO,
+                    source_span: outgoing_span,
+                    ..Default::default()
+                },
+                sample_buffer(&pools, &vec![0.25; samples]),
+            ))
+            .expect("outgoing PCM");
+        let mut decode = active_decode(&pools, outgoing, GaplessMode::Disabled);
+        let mut cursor = ResumeCursor::default();
+        let emitted = decode
+            .next_output(&mut cursor, None)
+            .expect("outgoing output succeeds")
+            .expect("outgoing chunk emitted");
+        let initial = decode.discontinuity().revision();
+        assert_eq!(emitted.meta.source_revision, initial);
+
+        let mut incoming = generation(spec);
+        incoming
+            .stage(AudioChunk::new(
+                AudioChunkInfo {
+                    spec,
+                    frame_offset: incoming_offset,
+                    frames: FRAMES,
+                    timestamp: incoming_ts,
+                    source_span: incoming_span,
+                    ..Default::default()
+                },
+                sample_buffer(&pools, &vec![0.5; samples]),
+            ))
+            .expect("incoming PCM");
+
+        drop(decode.commit_prepared_promotion(&cursor, PreparedPromotion {
+            preparation:
+                crate::pipeline::decode::transition_promotion::preparation::fixtures::preparation_owner(),
+            generation: incoming,
+            transition,
+            join: PromotionJoin::HardCut,
+            resume_head: crate::SourceEnd::new(incoming_offset, spec.sample_rate),
+        }));
+
+        if expect_continuous {
+            assert_eq!(decode.discontinuity().revision(), initial);
+        } else {
+            assert_ne!(decode.discontinuity().revision(), initial);
+        }
+        let next = decode
+            .next_output(&mut cursor, None)
+            .expect("incoming output succeeds")
+            .expect("incoming chunk emitted");
+        assert_eq!(next.meta.source_revision, decode.discontinuity().revision());
     }
 
     #[kithara::test]

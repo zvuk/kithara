@@ -229,9 +229,7 @@ where
         };
         let total_bytes = final_len.map_or_else(|| self.asset.reader.len(), Some);
         self.source.coord.set_total_bytes(total_bytes);
-        if let Some(total_bytes) = total_bytes {
-            self.source.coord.set_download_pos(total_bytes);
-        }
+        self.refresh_cached();
         if self.content_type_info.get().is_none()
             && let Some(info) = sniff_media_info(&self.asset.reader)
         {

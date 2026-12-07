@@ -18,10 +18,10 @@ use kithara_platform::{
 };
 use kithara_storage::WaitOutcome;
 use kithara_stream::{
-    Activity, ActivityWriter, ByteMap, DeferredWake, MediaInfo, OpenedReader, PlayheadRead,
-    PlayheadState, PlayheadWrite, ReadOutcome, ReaderProfile, SegmentDescriptor, SourcePhase,
-    SourceProbe, SourceSeekAnchor, StreamError, StreamResult, VariantControl, VariantPromotion,
-    VariantReaderPlan, VariantReaderTake, VariantTransition,
+    Activity, ActivityWriter, ByteMap, CachedSpan, DeferredWake, MediaInfo, OpenedReader,
+    PlayheadRead, PlayheadState, PlayheadWrite, ReadOutcome, ReaderProfile, SegmentDescriptor,
+    SourcePhase, SourceProbe, SourceSeekAnchor, StreamError, StreamResult, VariantControl,
+    VariantPromotion, VariantReaderPlan, VariantReaderTake, VariantTransition,
 };
 use kithara_test_utils::kithara;
 
@@ -281,6 +281,14 @@ where
         }
     }
 
+    /// Recompute and publish the active variant's contiguous cached timeline span
+    /// to the playhead. The peer serializes publication off the audio thread.
+    pub(crate) fn refresh_cached(&self) {
+        let session = self.active_session();
+        let cached = session.variant().cached_duration(session.position());
+        self.playhead.set_cached(CachedSpan::Duration(cached));
+    }
+
     /// Install the peer's `reader_advanced` wake so the `on_slow` hook can
     /// re-poll the peer when an in-flight fetch stalls past `soft_timeout`.
     /// Called once by `HlsPeer::activate`.
@@ -511,7 +519,9 @@ pub(super) mod tests {
     use kithara_abr::{
         Abr, AbrController, AbrMock, AbrMode, AbrReason, AbrSettings, AbrState, VariantIndex,
     };
-    use kithara_assets::{AssetResource, AssetSource, AssetStore, StorageBackend};
+    use kithara_assets::{
+        AcquisitionResult, AssetResource, AssetSource, AssetStore, StorageBackend, WriteSide,
+    };
     use kithara_download::RequestPriority;
     use kithara_events::EventBus;
     use kithara_platform::{
@@ -531,7 +541,9 @@ pub(super) mod tests {
     use crate::{
         config::HlsConfig,
         playlist::{PlaylistState, SegmentState, VariantState},
-        segment::{MediaSegment, Segment, SegmentContent, SegmentSize, SegmentSlotState},
+        segment::{
+            InitSegment, MediaSegment, Segment, SegmentContent, SegmentSize, SegmentSlotState,
+        },
         stream::source::HlsSource,
         variant::{PlanCtx, VariantParts},
     };
@@ -2598,6 +2610,7 @@ pub(super) mod tests {
             writer(&[7; 100]).expect("segment body");
             cmd.take_on_complete().expect("completion handler")(100, None, None);
         }
+        coord.refresh_cached();
     }
 
     fn v0_segment_key(ctx: &TestPlanCtx, idx: u32) -> ResourceKey {
@@ -2947,5 +2960,306 @@ pub(super) mod tests {
             Some((1, 64, 100)),
             "the reset must land the parked size in the byte space"
         );
+    }
+
+    fn settle_command(mut cmd: kithara_download::FetchCmd) {
+        let mut writer = cmd.take_writer().expect("streaming writer");
+        writer(&[7; 100]).expect("segment body");
+        cmd.take_on_complete().expect("completion handler")(100, None, None);
+    }
+
+    fn commit_store_bytes(ctx: &TestPlanCtx, key: &ResourceKey) {
+        let AcquisitionResult::Pending(writer) = ctx
+            .scope
+            .store()
+            .acquire_resource(key, None)
+            .expect("acquire resource")
+        else {
+            panic!("expected pending resource");
+        };
+        writer.write_at(0, &[9; 100]).expect("write segment bytes");
+        drop(writer.commit(Some(100)).expect("commit segment"));
+    }
+
+    fn single_variant_coord(
+        v0_segments: u32,
+        init_url: Option<url::Url>,
+        precommit_segments: &[u32],
+    ) -> (Arc<TestHlsCoord>, TestPlanCtx) {
+        let bus = EventBus::new(8);
+        let cancel = CancelToken::never();
+        let store = Arc::new(
+            AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Memory)
+                .cancel(cancel.clone())
+                .build(),
+        );
+        let signal = SizeSignal::new(
+            Arc::new(kithara_platform::sync::CondvarGate::default()),
+            Arc::new(OnceLock::new()),
+        );
+        let ctx = PlanCtx {
+            lane: SerialLane::default(),
+            bus: bus.clone(),
+            scope: store
+                .scope::<crate::Hls<crate::test_pools::TestPools>>(&AssetSource::Remote {
+                    url: "https://example.com/master.m3u8"
+                        .parse()
+                        .expect("master url"),
+                    discriminator: Some("cached-span-test".to_owned()),
+                })
+                .expect("coord asset scope"),
+            look_ahead_segments: None,
+            signal: signal.clone(),
+            config: Arc::new(
+                HlsConfig::for_url("https://example.com/master.m3u8".parse().expect("url"))
+                    .downloader(kithara_download::Downloader::new({
+                        let config = kithara_download::DownloaderConfig::for_client(
+                            kithara_net::HttpClient::new(
+                                kithara_net::NetOptions::default(),
+                                crate::test_pools::pools(),
+                                CancelToken::never(),
+                            ),
+                        );
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let config = config.runtime(Handle::current());
+                        config.build()
+                    }))
+                    .store((*store).clone())
+                    .pools(crate::test_pools::pools())
+                    .download_batch_size(8)
+                    .build(),
+            ),
+        };
+        let urls = segment_urls(0, v0_segments);
+        for &idx in precommit_segments {
+            let key = ctx
+                .scope
+                .key(&AssetResource::Url(urls[idx as usize].clone()))
+                .expect("precommit key");
+            commit_store_bytes(&ctx, &key);
+        }
+        let init = init_url.map(|url| {
+            let resource_id = ctx
+                .scope
+                .key(&AssetResource::Url(url.clone()))
+                .expect("init key");
+            Segment::Init(InitSegment {
+                url,
+                resource_id,
+                state: SegmentSlotState::missing(),
+                size: SegmentSize::seed(100),
+                content: SegmentContent::Plain,
+            })
+        });
+        let slots = missing_slots(v0_segments);
+        let variant = VariantParts {
+            init,
+            segments: media_segments(&ctx, &urls, &slots),
+            codec: Some(AudioCodec::AacLc),
+            container: Some(ContainerFormat::Fmp4),
+        }
+        .into_variant(0, &ctx, crate::variant::PlaylistTail::Complete);
+        let abr_state = Arc::new(AbrState::new(AbrMode::Auto(Some(VariantIndex::new(0)))));
+        let peer: Arc<dyn Abr> = Arc::new(Unimock::new((
+            AbrMock::cancel
+                .each_call(matching!())
+                .returns(cancel.clone()),
+            AbrMock::state
+                .each_call(matching!())
+                .returns(Some(Arc::clone(&abr_state))),
+        )));
+        let controller = AbrController::new(AbrSettings::builder().cancel(cancel.clone()).build());
+        let handle = controller.register(&peer);
+        let coord = Arc::new(HlsCoord::new(
+            HlsCoordEnv {
+                lane: ctx.lane.clone(),
+                cancel,
+                signal,
+                scope: ctx.scope.clone(),
+                config: Arc::clone(&ctx.config),
+                look_ahead_segments: ctx.look_ahead_segments,
+                emit: Arc::new(DeferredBus::new(bus, 8)),
+            },
+            Arc::new(PlayheadState::new()),
+            ActivityWriter::new(),
+            handle,
+            abr_state,
+            Arc::from(vec![variant]),
+        ));
+        coord.refresh_cached();
+        (coord, ctx)
+    }
+
+    #[kithara::test(tokio)]
+    async fn playhead_cached_advances_monotonically_as_contiguous_segments_commit() {
+        let (coord, _bus, ctx, _abr) = switch_coord_sized(AbrReason::ManualOverride, 6);
+        let playhead = coord.playhead_read();
+        assert_eq!(playhead.cached(), Duration::ZERO);
+
+        coord.variants[0].rebuild(&ctx, 0);
+        deliver_active(&coord, &ctx, 1);
+        assert_eq!(playhead.cached(), Duration::from_secs(2));
+
+        deliver_active(&coord, &ctx, 2);
+        coord.refresh_cached();
+        assert_eq!(playhead.cached(), Duration::from_secs(6));
+
+        deliver_active(&coord, &ctx, 3);
+        assert_eq!(playhead.cached(), Duration::from_secs(12));
+    }
+
+    #[kithara::test(tokio)]
+    async fn playhead_cached_tracks_forward_seek_and_preserves_prefix_on_backward_seek() {
+        let (coord, _bus, ctx, _abr) = switch_coord_sized(AbrReason::ManualOverride, 6);
+        let playhead = coord.playhead_read();
+
+        coord.variants[0].rebuild(&ctx, 0);
+        deliver_active(&coord, &ctx, 2);
+        assert_eq!(playhead.cached(), Duration::from_secs(4));
+
+        let _ = coord
+            .seek_time_anchor(Duration::from_secs(8))
+            .expect("seek forward");
+        coord.refresh_cached();
+        assert_eq!(playhead.cached(), Duration::from_secs(4));
+
+        coord.variants[0].rebuild(&ctx, 4);
+        deliver_active(&coord, &ctx, 2);
+        assert_eq!(playhead.cached(), Duration::from_secs(12));
+
+        let _ = coord
+            .seek_time_anchor(Duration::ZERO)
+            .expect("seek backward with partial prefix");
+        coord.refresh_cached();
+        assert_eq!(playhead.cached(), Duration::from_secs(4));
+
+        coord.variants[0].rebuild(&ctx, 2);
+        deliver_active(&coord, &ctx, 2);
+        assert_eq!(playhead.cached(), Duration::from_secs(12));
+
+        let _ = coord
+            .seek_time_anchor(Duration::from_secs(8))
+            .expect("seek forward on fully cached track");
+        coord.refresh_cached();
+        assert_eq!(playhead.cached(), Duration::from_secs(12));
+
+        let _ = coord
+            .seek_time_anchor(Duration::ZERO)
+            .expect("seek backward on fully cached track");
+        coord.refresh_cached();
+        assert_eq!(playhead.cached(), Duration::from_secs(12));
+    }
+
+    #[kithara::test(tokio)]
+    async fn playhead_cached_reflects_eviction_and_re_commit() {
+        let (coord, _bus, ctx, _abr) = switch_coord_sized(AbrReason::ManualOverride, 4);
+        let playhead = coord.playhead_read();
+
+        coord.variants[0].rebuild(&ctx, 0);
+        deliver_active(&coord, &ctx, 4);
+        assert_eq!(playhead.cached(), Duration::from_secs(8));
+
+        let key = v0_segment_key(&ctx, 1);
+        ctx.scope
+            .store()
+            .remove_resource(&key)
+            .expect("evict segment 1");
+        coord.broadcast_eviction(&ctx, &key, 0);
+        coord.refresh_cached();
+        assert_eq!(playhead.cached(), Duration::from_secs(2));
+
+        deliver_active(&coord, &ctx, 4);
+        assert_eq!(playhead.cached(), Duration::from_secs(8));
+    }
+
+    #[kithara::test(tokio)]
+    async fn playhead_cached_tracks_active_variant_across_abr_promotion() {
+        let (coord, _bus, ctx, _abr) = switch_coord_variants(AbrReason::ManualOverride, 4, 4);
+        let playhead = coord.playhead_read();
+
+        coord.variants[0].rebuild(&ctx, 0);
+        deliver_active(&coord, &ctx, 2);
+        assert_eq!(playhead.cached(), Duration::from_secs(4));
+
+        coord.playhead_write().set_position(Duration::from_secs(4));
+        let transition = prepare_incoming(&coord, incremental_profile(32))
+            .expect("prepare incoming")
+            .expect("pending switch");
+        let VariantReaderTake::Ready(opened) = coord
+            .take_prepared_variant_reader(transition)
+            .expect("take ready reader")
+        else {
+            panic!("expected ready incoming reader");
+        };
+        let (plan, reader) = opened.split();
+        let _ = reader
+            .byte_map()
+            .expect("incoming byte map")
+            .anchor_at_time(plan.landing_time())
+            .expect("prime incoming session");
+        let incoming_cmds = coord.dispatch_incoming(&ctx, 2);
+        assert_eq!(
+            incoming_cmds.len(),
+            2,
+            "expected incoming fetches covering tail and landing segment"
+        );
+        for cmd in incoming_cmds {
+            settle_command(cmd);
+        }
+        assert_eq!(
+            playhead.cached(),
+            Duration::from_secs(4),
+            "incoming variant commits must not move active playhead cached span before promotion"
+        );
+
+        assert_eq!(
+            coord.promote_planned_variant(transition),
+            VariantPromotion::Promoted
+        );
+        coord.refresh_cached();
+        assert_eq!(playhead.cached(), Duration::from_secs(6));
+
+        deliver_active(&coord, &ctx, 1);
+        assert_eq!(playhead.cached(), Duration::from_secs(8));
+
+        coord.set_position(coord.len().expect("active variant length"));
+        coord.refresh_cached();
+        assert_eq!(
+            playhead.cached(),
+            Duration::from_secs(8),
+            "reaching EOF on an ABR-switched variant without prefix 0 must not collapse cached span"
+        );
+    }
+
+    #[kithara::test(tokio)]
+    async fn cached_projection_includes_preexisting_store_resources() {
+        let (coord, _ctx) = single_variant_coord(4, None, &[0, 1]);
+        assert_eq!(coord.playhead_read().cached(), Duration::from_secs(4));
+    }
+
+    #[kithara::test(tokio)]
+    async fn playhead_cached_gates_prefix_on_init_segment_when_present() {
+        let init_url = "https://example.com/v0-init.mp4".parse().expect("init url");
+        let (coord, ctx) = single_variant_coord(3, Some(init_url), &[]);
+        let playhead = coord.playhead_read();
+        assert_eq!(playhead.cached(), Duration::ZERO);
+
+        coord.variants[0].rebuild(&ctx, 0);
+        let mut cmds = coord.dispatch_active(&ctx, 3);
+        assert_eq!(cmds.len(), 3, "expected init plus two media fetches");
+        let init_cmd = cmds.remove(0);
+        for media_cmd in cmds {
+            settle_command(media_cmd);
+        }
+        assert_eq!(
+            playhead.cached(),
+            Duration::ZERO,
+            "media segments without init must not publish cached prefix"
+        );
+
+        settle_command(init_cmd);
+        coord.refresh_cached();
+        assert_eq!(playhead.cached(), Duration::from_secs(4));
     }
 }

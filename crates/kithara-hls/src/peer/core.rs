@@ -235,7 +235,10 @@ where
             if plan_changed {
                 state.coord.dispatch_inputs_changed();
             }
-            state.dispatch.poll(cx, &outcome.coord, outcome.ctx, budget)
+            let poll = state.dispatch.poll(cx, &outcome.coord, outcome.ctx, budget);
+            // Serialize snapshots so concurrent commits cannot publish a stale frontier last.
+            state.coord.refresh_cached();
+            poll
         } else {
             Poll::Ready(None)
         }

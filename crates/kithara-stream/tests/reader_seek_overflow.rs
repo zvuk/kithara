@@ -26,6 +26,8 @@ struct MockSource {
     /// Reported length (may differ from actual data size).
     /// Simulates `expected_total_length` in HLS which is metadata-derived.
     reported_len: u64,
+    reject_eof_wait: bool,
+    fail_eof_wait: bool,
 }
 
 impl MockSource {
@@ -38,6 +40,8 @@ impl MockSource {
             position: Arc::new(AtomicU64::new(0)),
             reported_len: u64::try_from(len).unwrap_or(u64::MAX),
             data: vec![0xaa; len],
+            reject_eof_wait: false,
+            fail_eof_wait: false,
         }
     }
 }
@@ -73,11 +77,20 @@ impl Source for MockSource {
 
     fn wait_range(
         &mut self,
-        _range: Range<u64>,
+        range: Range<u64>,
         timeout: Option<Duration>,
         _cancel: Option<&kithara_stream::ReaderControl>,
     ) -> StreamResult<WaitOutcome> {
         let _ = timeout;
+        assert!(
+            !self.reject_eof_wait || range.is_empty() || range.start < self.reported_len,
+            "exact EOF must not wait on unavailable bytes"
+        );
+        if self.fail_eof_wait && range.start >= self.reported_len {
+            return Err(kithara_stream::StreamError::Source(
+                kithara_stream::SourceError::other(IoError::other("terminal source failure")),
+            ));
+        }
         Ok(WaitOutcome::Ready)
     }
 
@@ -97,7 +110,10 @@ impl Source for MockSource {
         Ok(ReadOutcome::Bytes(count))
     }
 
-    fn phase_at(&self, _range: Range<u64>) -> SourcePhase {
+    fn phase_at(&self, range: Range<u64>) -> SourcePhase {
+        if self.reject_eof_wait && range.start >= self.reported_len {
+            return SourcePhase::Waiting;
+        }
         SourcePhase::Ready
     }
 
@@ -175,6 +191,27 @@ fn mock_stream(source: MockSource) -> Stream<MockStream> {
         .expect("runtime creation should succeed")
         .block_on(Stream::new(config))
         .expect("stream creation should succeed")
+}
+
+#[kithara::test]
+fn seek_to_exact_known_end_does_not_prime_a_past_eof_range() {
+    let mut source = MockSource::new(1000);
+    source.reject_eof_wait = true;
+    let mut stream = mock_stream(source);
+    assert_eq!(stream.seek(SeekFrom::End(0)).expect("EOF seek"), 1000);
+    assert_eq!(stream.position(), 1000);
+}
+
+#[kithara::test]
+fn seek_to_exact_known_end_preserves_terminal_source_errors() {
+    let mut source = MockSource::new(1000);
+    source.reject_eof_wait = true;
+    source.fail_eof_wait = true;
+    let mut stream = mock_stream(source);
+    let error = stream
+        .seek(SeekFrom::End(0))
+        .expect_err("terminal source failure must survive EOF seek");
+    assert!(error.to_string().contains("terminal source failure"));
 }
 
 /// Corrupted seek deltas from production are rejected gracefully.

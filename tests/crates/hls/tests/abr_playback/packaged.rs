@@ -1,9 +1,12 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
     abr::{AbrEvent, AbrReason},
     assets::{AssetStore, StorageBackend},
-    audio::{AudioConfig, AudioControl, AudioRead, AudioSession, NoResamplerBackend, ReadOutcome},
+    audio::{
+        AudioConfig, AudioControl, AudioEvent, AudioRead, AudioSession, NoResamplerBackend,
+        ReadOutcome,
+    },
     download::{Downloader, DownloaderConfig},
     events::{EventBus, EventReceiver},
     hls::{AbrMode, Hls, HlsConfig},
@@ -16,8 +19,13 @@ use kithara::{
         time::{Duration, Instant, WallInstant},
         tokio::task::spawn_blocking,
     },
-    play::{PlayWorker, PlayWorkerConfig, TrackConfig},
+    play::{
+        PlayWorker, PlayWorkerConfig, PlayerEvent, ResourceConfig, ResourceSrc, TrackConfig,
+        TrackSettingsChange,
+    },
+    queue::{QueueControl, QueueEvent, TrackSource},
     stream::{AudioCodec, Stream},
+    warp::{Pitch, WarpConfig, WarpControls},
 };
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper, abr_fast, auto,
@@ -26,7 +34,7 @@ use kithara_integration_tests::{
     fixture_protocol::{DelayRule, PcmPattern},
     hls_fixture::create_test_downloader,
     mock::{LaneAudio, LaneLoader},
-    offline::OfflinePlayer,
+    offline::{OfflinePlayer, OfflinePlayerOptions},
     output_continuity::{
         CONTINUITY_BLOCK_FRAMES, CONTINUITY_SAMPLE_RATE, PlaybackProgressProbe,
         render_offline_window, render_until_audible,
@@ -74,6 +82,27 @@ pub(crate) async fn create_packaged_abr_fixture() -> (TestServerHelper, Url) {
         .create_hls(packaged_identical_content_abr_builder(AudioCodec::AacLc))
         .await
         .unwrap_or_else(|error| panic!("create packaged ABR fixture: {error}"));
+    (server, created.master_url())
+}
+
+#[kithara::fixture]
+pub(crate) async fn create_manual_packaged_abr_fixture() -> (TestServerHelper, Url) {
+    let server = TestServerHelper::new().await;
+    let created = server
+        .create_hls(
+            HlsFixtureBuilder::new()
+                .variant_count(2)
+                .segments_per_variant(4)
+                .segment_duration_secs(1.0)
+                .variant_bandwidths(vec![10_000, 50_000])
+                .packaged_audio_per_variant_pcm_aac_lc(
+                    CONTINUITY_SAMPLE_RATE,
+                    2,
+                    vec![PcmPattern::Ascending, PcmPattern::Ascending],
+                ),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("create manual packaged ABR fixture: {error}"));
     (server, created.master_url())
 }
 
@@ -458,29 +487,17 @@ pub(crate) async fn packaged_abr_switch_keeps_player_continuity(
     )
     .await;
     let cancel = kithara_test_utils::cancel_token();
-    let downloader = Downloader::new(
-        DownloaderConfig::for_client(TestServerHelper::shared_client(
-            NetOptions::default(),
-            cancel.child(),
-        ))
-        .runtime(kithara::platform::tokio::runtime::Handle::current())
-        .abr_settings(abr_fast())
-        .cancel(cancel.child())
-        .build(),
-    );
+    let downloader = packaged_abr_downloader(&cancel);
     let mut hls = kithara::hls::HlsConfigPatch::default();
     hls.download_batch_size = Some(1);
-    let resource =
-        kithara::play::ResourceConfig::for_src(kithara::play::ResourceSrc::Url(url.clone()))
-            .store(store)
-            .downloader(downloader)
-            .cancel(cancel)
-            .initial_abr_mode(packaged_switch_abr_mode())
-            .hls(hls)
-            .build();
-    player
-        .load_and_fadein(kithara::queue::TrackSource::from(resource))
-        .await;
+    let resource = ResourceConfig::for_src(ResourceSrc::Url(url.clone()))
+        .store(store)
+        .downloader(downloader)
+        .cancel(cancel)
+        .initial_abr_mode(packaged_switch_abr_mode())
+        .hls(hls)
+        .build();
+    player.load_and_fadein(TrackSource::from(resource)).await;
     render_until_audible(
         &mut player,
         "packaged abr warmup",
@@ -500,6 +517,178 @@ pub(crate) async fn packaged_abr_switch_keeps_player_continuity(
         seam.max_silence_run, 0,
         "packaged ABR switch produced {} silent blocks ({seam})",
         seam.max_silence_run
+    );
+    player.close().await;
+}
+
+fn packaged_abr_downloader(cancel: &CancelToken) -> Downloader {
+    Downloader::new(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
+            NetOptions::default(),
+            cancel.child(),
+        ))
+        .runtime(kithara::platform::tokio::runtime::Handle::current())
+        .abr_settings(abr_fast())
+        .cancel(cancel.child())
+        .build(),
+    )
+}
+
+fn has_variant_applied(events: &[TestEvent], target: usize) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            TestEvent::Abr(AbrEvent::VariantApplied { to, .. }) if to.get() == target
+        )
+    })
+}
+
+fn assert_no_playback_failures(events: &[TestEvent]) {
+    for event in events {
+        match event {
+            TestEvent::Audio(AudioEvent::TrackFailed { failure }) => {
+                panic!("unexpected AudioEvent::TrackFailed: {failure:?}");
+            }
+            TestEvent::Player(PlayerEvent::ItemDidFail { item, fault }) => {
+                panic!("unexpected PlayerEvent::ItemDidFail for {item:?}: {fault:?}");
+            }
+            TestEvent::Queue(QueueEvent::TrackLoadFailed { id, reason, .. }) => {
+                panic!("unexpected QueueEvent::TrackLoadFailed for {id:?}: {reason}");
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) async fn resampled_abr_switch_after_pause_resume_completes_without_render_failure(
+    temp_dir: TestTempDir,
+    create_manual_packaged_abr_fixture: (TestServerHelper, Url),
+) {
+    const HOST_SAMPLE_RATE: u32 = 48_000;
+    const RENDER_QUANTUM_FRAMES: usize = 1_024;
+
+    let (_server, url) = create_manual_packaged_abr_fixture;
+    let pools = pools();
+    let store = AssetStore::builder(pools.clone())
+        .backend(StorageBackend::Disk {
+            root: temp_dir.path().to_path_buf(),
+        })
+        .build();
+
+    let block_frames_u32 = u32::try_from(RENDER_QUANTUM_FRAMES).expect("quantum fits u32");
+    let warp = WarpConfig::builder()
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .render_quantum_frames(NonZeroUsize::new(RENDER_QUANTUM_FRAMES).expect("non-zero quantum"))
+        .build();
+    let mut player = OfflinePlayer::with_sample_rate(
+        OfflinePlayerOptions::builder()
+            .warp(warp)
+            .block_on_underrun(true)
+            .output_block_frames(NonZeroU32::new(block_frames_u32).expect("non-zero block"))
+            .build(),
+        HOST_SAMPLE_RATE,
+    )
+    .await;
+
+    let cancel = kithara_test_utils::cancel_token();
+    let downloader = packaged_abr_downloader(&cancel);
+    let mut hls = kithara::hls::HlsConfigPatch::default();
+    hls.download_batch_size = Some(1);
+    let resource = ResourceConfig::for_src(ResourceSrc::Url(url))
+        .store(store)
+        .downloader(downloader)
+        .cancel(cancel)
+        .initial_abr_mode(AbrMode::manual(0))
+        .hls(hls)
+        .build();
+    player.load_and_fadein(TrackSource::from(resource)).await;
+    render_until_audible(
+        &mut player,
+        "resampled pause/resume warmup",
+        RENDER_QUANTUM_FRAMES,
+        HOST_SAMPLE_RATE,
+    )
+    .await;
+    let _ = render_offline_window(
+        &mut player,
+        24,
+        "resampled pre-pause playback",
+        RENDER_QUANTUM_FRAMES,
+        HOST_SAMPLE_RATE,
+    )
+    .await;
+
+    player.with_queue(QueueControl::pause).await;
+    let _ = render_offline_window(
+        &mut player,
+        4,
+        "resampled paused settle",
+        RENDER_QUANTUM_FRAMES,
+        HOST_SAMPLE_RATE,
+    )
+    .await;
+
+    let abr = player
+        .with_queue(QueueControl::current_abr_handle)
+        .await
+        .expect("paused HLS track must expose AbrHandle");
+    abr.set_mode(AbrMode::manual(1))
+        .expect("Manual(1) target must be valid");
+    let _ = render_offline_window(
+        &mut player,
+        4,
+        "resampled paused abr prepare",
+        RENDER_QUANTUM_FRAMES,
+        HOST_SAMPLE_RATE,
+    )
+    .await;
+
+    player.with_queue(QueueControl::play).await;
+    let mut events = player.drain_events();
+    assert_no_playback_failures(&events);
+    let mut switched = has_variant_applied(&events, 1);
+    for _ in 0..24 {
+        let _ = render_offline_window(
+            &mut player,
+            8,
+            "resampled resume abr switch",
+            RENDER_QUANTUM_FRAMES,
+            HOST_SAMPLE_RATE,
+        )
+        .await;
+        events.extend(player.drain_events());
+        assert_no_playback_failures(&events);
+        if has_variant_applied(&events, 1) {
+            switched = true;
+            break;
+        }
+    }
+    assert!(
+        switched,
+        "ABR must apply switch to variant 1 after pause/resume"
+    );
+
+    let post_switch = render_offline_window(
+        &mut player,
+        32,
+        "resampled post-switch playback",
+        RENDER_QUANTUM_FRAMES,
+        HOST_SAMPLE_RATE,
+    )
+    .await;
+    events.extend(player.drain_events());
+    assert_no_playback_failures(&events);
+    assert_eq!(
+        post_switch.max_silence_run, 0,
+        "post-switch playback produced {} silent blocks ({post_switch})",
+        post_switch.max_silence_run
+    );
+    let rate_result = player
+        .with_queue(|control| control.configure_track(TrackSettingsChange::Speed(1.0)))
+        .await;
+    assert!(
+        rate_result.is_ok(),
+        "post-switch rate command must not fail with PlayError::Lane(Render): {rate_result:?}"
     );
     player.close().await;
 }

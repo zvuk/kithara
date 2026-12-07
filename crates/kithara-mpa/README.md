@@ -25,7 +25,10 @@ Only the demuxer is forked: to add rollback on a transient read, and to
 publish no duration for a headerless stream whose leading frames differ in
 bitrate instead of extrapolating one. Layer III streams without encoder delay
 metadata retain the decoder's intrinsic 529-frame priming in their timestamps
-and trim. Everything else tracks upstream verbatim so the delta stays reviewable.
+and trim. Coarse seeks use the Xing byte table for VBR and the audio-byte extent
+for CBR, then resynchronize and scan to the target frame. The Info header frame
+is excluded from the CBR byte/time mapping.
+Everything else tracks upstream verbatim so the delta stays reviewable.
 
 ## Usage
 
