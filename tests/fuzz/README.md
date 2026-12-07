@@ -4,7 +4,7 @@
 
 ## Run
 
-Requires nightly toolchain (`cargo-fuzz` uses libFuzzer, nightly-only). `tests/fuzz/Cargo.toml` owns every target's explicit policy (`timeout-secs`, `rss-limit-mb`, `max-len`, and optional corpus/backend/target bounds); `just test fuzz` resolves that policy through `xtask`, refuses unsupported libFuzzer options or unmapped targets, and seals one versioned invocation record under `tests/fuzz/artifacts/<target>/receipts/invocation-<stamp>.json` before starting the process. Outcomes are written separately to `receipts/outcome-<stamp>.json` referencing the invocation checksum.
+Requires nightly toolchain (`cargo-fuzz` uses libFuzzer, nightly-only). `tests/fuzz/Cargo.toml` owns every target's explicit policy (`timeout-secs`, `rss-limit-mb`, `max-len`, and optional corpus/backend/target bounds); `just test fuzz` resolves that policy through `xtask` (relative `--input` and `--record` paths resolve from the current working directory, which is the repository root under `just test fuzz`), refuses unsupported libFuzzer options or unmapped targets, and seals one versioned invocation record under `tests/fuzz/artifacts/<target>/receipts/invocation-<stamp>.json` before starting the process. Outcomes are written separately to `receipts/outcome-<stamp>.json` referencing the invocation checksum.
 
 ```sh
 just test fuzz [SECONDS] [TARGETS...]

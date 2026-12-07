@@ -249,6 +249,13 @@ pub(crate) fn test_record(
     } else {
         "-runs=1"
     };
+    let (t, r, m) = (policy.timeout_secs, policy.rss_limit_mb, policy.max_len);
+    let opts = vec![
+        format!("-timeout={t}"),
+        format!("-rss_limit_mb={r}"),
+        format!("-max_len={m}"),
+        tail.to_owned(),
+    ];
     InvocationRecord {
         kind: consts::RECORD_KIND.to_owned(),
         record_version: inv.record_version,
@@ -274,12 +281,7 @@ pub(crate) fn test_record(
         architecture: "host".to_owned(),
         instrumentation: consts::SANITIZER.to_owned(),
         policy_checksum: policy.checksum().expect("policy checksum"),
-        process_options: vec![
-            format!("-timeout={}", policy.timeout_secs),
-            format!("-rss_limit_mb={}", policy.rss_limit_mb),
-            format!("-max_len={}", policy.max_len),
-            tail.to_owned(),
-        ],
+        process_options: opts,
         policy,
         corpus: None,
         input: None,

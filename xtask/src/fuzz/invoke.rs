@@ -49,7 +49,7 @@ pub(crate) fn run(
     target: &Target,
     scope: &Scope<'_>,
 ) -> Result<Outcome> {
-    let root = absolutize(root);
+    let root = resolve_path(root)?;
     let target_dir = root.join(consts::FUZZ_DIR).join("target");
     let build = fuzz_cmd(&root, &target_dir, "build", &target.name).status()?;
     ensure!(
@@ -76,20 +76,16 @@ pub(crate) fn run(
     let artifacts = artifacts_dir(&root, &target.name);
     let receipts = receipts_dir(&root, &target.name);
     let (mode, corpus, input, replay_input) = match scope {
-        Scope::Campaign { .. } => (
-            InvocationMode::Campaign,
-            prepare_corpus(
-                &root,
-                &target.policy,
-                &artifacts.join(format!("corpus-{stamp}")),
-            )?,
-            None,
-            None,
-        ),
+        Scope::Campaign { .. } => {
+            let cdir = artifacts.join(format!("corpus-{stamp}"));
+            let c = prepare_corpus(&root, &target.policy, &cdir)?;
+            (InvocationMode::Campaign, c, None, None)
+        }
         Scope::Replay { input } => {
-            let resolved = resolve_path(&root, input);
-            let canon = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+            let resolved = resolve_path(input)?;
             let identity = input_identity(&root, &resolved)?;
+            let canon = fs::canonicalize(&resolved)
+                .with_context(|| format!("canonicalizing {}", resolved.display()))?;
             (InvocationMode::Replay, None, Some(identity), Some(canon))
         }
     };
@@ -166,22 +162,14 @@ fn receipts_dir(root: &Path, target: &str) -> PathBuf {
     artifacts_dir(root, target).join(consts::RECEIPTS_DIR)
 }
 
-fn absolutize(path: &Path) -> PathBuf {
+pub(crate) fn resolve_path(path: &Path) -> Result<PathBuf> {
     if path.is_absolute() {
-        path.to_path_buf()
+        Ok(path.to_path_buf())
     } else {
-        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+        Ok(std::env::current_dir()
+            .context("resolving current working directory")?
+            .join(path))
     }
-}
-
-pub(crate) fn resolve_path(root: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_path_buf();
-    }
-    if path.exists() {
-        return absolutize(path);
-    }
-    absolutize(root).join(path)
 }
 
 fn cmd_trimmed(root: &Path, prog: &str, args: &[&str]) -> Result<String> {
@@ -408,10 +396,38 @@ fn stamp() -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::BTreeSet,
+        ffi::OsString,
+        io::{BufRead as _, BufReader, Read as _},
+        process::Stdio,
+    };
+
     use tempfile::tempdir;
 
     use super::*;
     use crate::fuzz::record::test_record;
+
+    struct RemoveOnDrop(Vec<PathBuf>);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
+    fn top_level_json(dir: &Path) -> BTreeSet<OsString> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return BTreeSet::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .map(|e| e.file_name())
+            .collect()
+    }
 
     fn replay(
         root: &Path,
@@ -420,58 +436,94 @@ mod tests {
         input: &Path,
     ) -> (Outcome, OutcomeRecord) {
         let out = run(root, inv, tgt, &Scope::Replay { input }).expect("replay");
-        let rec =
-            serde_json::from_slice(&fs::read(&out.outcome_path).expect("outcome")).expect("json");
+        let rec = serde_json::from_slice(&fs::read(&out.outcome_path).expect("out")).expect("json");
         (out, rec)
     }
 
     fn wav(sample_rate: u32, channels: u16, frames: u32) -> Vec<u8> {
         let align = channels * 2;
         let data = frames * u32::from(align);
-        let (riff, fmt, rate) = (36 + data, 16_u32, sample_rate * u32::from(align));
-        let chunks: [&[u8]; 12] = [
-            b"RIFF",
-            &riff.to_le_bytes(),
-            b"WAVEfmt ",
-            &fmt.to_le_bytes(),
-            &1_u16.to_le_bytes(),
-            &channels.to_le_bytes(),
-            &sample_rate.to_le_bytes(),
-            &rate.to_le_bytes(),
-            &align.to_le_bytes(),
-            &16_u16.to_le_bytes(),
-            b"data",
-            &data.to_le_bytes(),
-        ];
-        let mut out: Vec<u8> = chunks.into_iter().flatten().copied().collect();
-        out.resize(out.len() + usize::try_from(data).expect("data"), 0x10);
+        let rate = sample_rate * u32::from(align);
+        let mut out =
+            b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\x10\0data\0\0\0\0"
+                .to_vec();
+        out[4..8].copy_from_slice(&(36 + data).to_le_bytes());
+        out[22..24].copy_from_slice(&channels.to_le_bytes());
+        out[24..28].copy_from_slice(&sample_rate.to_le_bytes());
+        out[28..32].copy_from_slice(&rate.to_le_bytes());
+        out[32..34].copy_from_slice(&align.to_le_bytes());
+        out[40..44].copy_from_slice(&data.to_le_bytes());
+        out.resize(44 + usize::try_from(data).expect("data"), 0x10);
         out
     }
 
     fn run_raw(binary: &Path, input: &Path, sealed: Option<(&Path, &str)>) -> std::process::Output {
+        let mut cmd = Command::new(binary);
+        cmd.arg(input).arg("-runs=1");
+        if let Some((p, s)) = sealed {
+            cmd.env(consts::INVOCATION_RECORD_ENV, p)
+                .env(consts::INVOCATION_CHECKSUM_ENV, s);
+        } else {
+            cmd.env_remove(consts::INVOCATION_RECORD_ENV)
+                .env_remove(consts::INVOCATION_CHECKSUM_ENV);
+        }
+        cmd.output().expect("exec fuzz bin")
+    }
+
+    fn execute_writing_probe_on_start(
+        root: &Path,
+        target: &str,
+        input: &Path,
+        options: &[String],
+        sealed: &SealedRecord,
+    ) -> (String, bool, String) {
+        let target_dir = root.join(consts::FUZZ_DIR).join("target");
+        let receipts = receipts_dir(root, target);
+        let tag = format!("concurrent-probe-{}", stamp());
+        let inv_probe = receipts.join(format!("invocation-{tag}.json"));
+        let out_probe = receipts.join(format!("outcome-{tag}.json"));
+        let _guard = RemoveOnDrop(vec![inv_probe.clone(), out_probe.clone()]);
         let (rec, sum) = (
             consts::INVOCATION_RECORD_ENV,
             consts::INVOCATION_CHECKSUM_ENV,
         );
-        let mut cmd = Command::new(binary);
-        cmd.arg(input).arg("-runs=1");
-        match sealed {
-            Some((p, s)) => cmd.env(rec, p).env(sum, s),
-            None => cmd.env_remove(rec).env_remove(sum),
-        };
-        cmd.output().expect("exec fuzz bin")
-    }
-
-    fn spawn_probe(receipts: &Path) -> (std::thread::JoinHandle<()>, PathBuf, PathBuf) {
-        let inv = receipts.join("invocation-concurrent-probe.json");
-        let out = receipts.join("outcome-concurrent-probe.json");
-        let (p1, p2) = (inv.clone(), out.clone());
-        let h = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            let _ = fs::write(p1, br#"{"concurrent":true}"#);
-            let _ = fs::write(p2, br#"{"concurrent":true}"#);
+        let mut child = fuzz_cmd(root, &target_dir, "run", target)
+            .arg(input)
+            .arg("--")
+            .args(options)
+            .env(rec, &sealed.path)
+            .env(sum, &sealed.checksum)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn fuzz");
+        let mut stdout = child.stdout.take().expect("stdout");
+        let out_handle = std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = stdout.read_to_string(&mut buf);
+            buf
         });
-        (h, inv, out)
+        let mut reader = BufReader::new(child.stderr.take().expect("stderr"));
+        let (mut raw, mut stderr, mut wrote) = (Vec::new(), String::new(), false);
+        while reader.read_until(b'\n', &mut raw).expect("read stderr") > 0 {
+            let line = String::from_utf8_lossy(&raw).into_owned();
+            raw.clear();
+            eprint!("{line}");
+            if !wrote && line.trim_start().starts_with("Running: ") {
+                let payload = br#"{"concurrent":true}"#;
+                fs::create_dir_all(&receipts).expect("receipts dir");
+                fs::write(&inv_probe, payload).expect("write inv probe");
+                fs::write(&out_probe, payload).expect("write out probe");
+                wrote = true;
+            }
+            stderr.push_str(&line);
+        }
+        let status = child.wait().expect("wait fuzz");
+        let mut text = out_handle.join().expect("join stdout");
+        text.push_str(&stderr);
+        assert!(wrote, "libFuzzer never emitted `Running:` before exit");
+        assert!(inv_probe.exists() && out_probe.exists(), "probe missing");
+        (text, status.success(), tag)
     }
 
     #[test]
@@ -503,23 +555,33 @@ mod tests {
         let real = dir.path().join("real");
         let inv = Inventory::load(&crate::testing::workspace::root()).expect("inv");
         let tgt = inv.target("encoded_media_decode").expect("target");
+        let artifacts = artifacts_dir(&real, &tgt.name);
+        fs::create_dir_all(&artifacts).expect("artifacts");
+        let legacy = artifacts.join("legacy-receipt.json");
+        fs::write(&legacy, br#"{"legacy":true}"#).expect("legacy");
+        let before = top_level_json(&artifacts);
         let rdir = receipts_dir(&real, &tgt.name);
-        let seal = test_record(&inv, &tgt.name, tgt.policy.clone(), InvocationMode::Replay)
-            .seal(&rdir.join("invocation-1.json"))
-            .expect("seal");
+        let rec = test_record(&inv, &tgt.name, tgt.policy.clone(), InvocationMode::Replay);
+        let seal = rec.seal(&rdir.join("invocation-1.json")).expect("seal");
         let out_p = rdir.join("outcome-1.json");
         record::write_pretty(&out_p, &serde_json::json!({ "ok": true })).expect("outcome");
-        let has_top = fs::read_dir(artifacts_dir(&real, &tgt.name))
-            .expect("artifacts")
-            .filter_map(Result::ok)
-            .any(|e| e.file_type().is_ok_and(|t| t.is_file()));
-        assert!(!has_top, "artifact dir must hold no receipts");
+        assert!(top_level_json(&artifacts).is_subset(&before) && legacy.exists());
+        let only_fake_root = real.join("only_in_fake_root.json");
+        fs::write(&only_fake_root, b"{}").expect("fake root");
+        let rel_probe = Path::new("only_in_fake_root.json");
+        let cwd_got = resolve_path(rel_probe).expect("cwd resolve");
+        assert_eq!(
+            cwd_got,
+            std::env::current_dir().expect("cwd").join(rel_probe)
+        );
+        assert_ne!(cwd_got, only_fake_root);
         let sub = real.join("sub");
         fs::create_dir_all(&sub).expect("sub");
         let raw = real.join("seed.bin");
         fs::write(&raw, b"seed").expect("write");
         let id = input_identity(&real, &sub.join("../seed.bin")).expect("id");
         assert_eq!(id.path, "seed.bin");
+        assert_eq!(resolve_path(&raw).expect("abs"), raw);
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
@@ -530,8 +592,6 @@ mod tests {
             symlink(&seal.path, &sj).expect("sj");
             assert_eq!(rel(&sr, &raw), "seed.bin");
             assert_eq!(rel(&real, &si), "seed.bin");
-            let resolved = resolve_path(&sr, Path::new("sub/../seed.bin"));
-            assert_eq!(resolved, sr.join("sub/../seed.bin"));
             assert_eq!(record::read(&sj).expect("read").checksum, seal.checksum);
         }
     }
@@ -543,6 +603,8 @@ mod tests {
         let inv = Inventory::load(&root).expect("inv");
         let tgt = inv.target("invocation_control").expect("control");
         let dir = tempdir().expect("dir");
+        let artifacts = artifacts_dir(&root, &tgt.name);
+        let before_json = top_level_json(&artifacts);
         let receipts = receipts_dir(&root, &tgt.name);
         let write_run = |name: &str, bytes: &[u8]| {
             let p = dir.path().join(name);
@@ -554,69 +616,34 @@ mod tests {
         oversized.resize(usize::try_from(max_len).expect("usize") * 2, b'x');
         let (out, json) = write_run("oversized", &oversized);
         let max_note = format!("input-bytes={max_len}");
-        assert_eq!(out.classification, Classification::Completed);
-        assert!(json.notes.contains(&max_note));
+        let done = Classification::Completed;
+        assert!(out.classification == done && json.notes.contains(&max_note));
         #[cfg(unix)]
         {
             let link = dir.path().join("oversized_link");
             std::os::unix::fs::symlink(dir.path().join("oversized"), &link).expect("symlink");
             let (sym_out, sym_json) = replay(&root, &inv, tgt, &link);
-            assert_eq!(sym_out.classification, Classification::Completed);
-            assert!(sym_json.notes.contains(&max_note));
+            assert!(sym_out.classification == done && sym_json.notes.contains(&max_note));
         }
-        assert_eq!(
-            write_run("resident", b"kithara-fuzz-resident-growth")
-                .0
-                .classification,
-            Classification::OutOfMemory
-        );
+        let res = write_run("resident", b"kithara-fuzz-resident-growth").0;
+        assert_eq!(res.classification, Classification::OutOfMemory);
         let stalled = dir.path().join("stalled");
         fs::write(&stalled, b"kithara-fuzz-stalled-open").expect("write");
         let (out, rec) = replay(&root, &inv, tgt, &stalled);
-        let tdir = root.join(consts::FUZZ_DIR).join("target");
         let opts = process_options(&tgt.policy, &Scope::Replay { input: &stalled });
-        for name in [
-            "invocation-concurrent-probe.json",
-            "outcome-concurrent-probe.json",
-        ] {
-            let _ = fs::remove_file(receipts.join(name));
-        }
-        let (w, inv_probe, out_probe) = spawn_probe(&receipts);
-        let (text, ok, _) =
-            execute(&root, &tdir, &tgt.name, Some(&stalled), &opts, &out.sealed).expect("exec");
-        w.join().expect("join");
-        let probed = inv_probe.exists() && out_probe.exists();
-        let _ = (fs::remove_file(inv_probe), fs::remove_file(out_probe));
-        assert!(probed, "concurrent probe files must exist before cleanup");
-        assert_eq!(
-            (out.classification, classify(&text, ok)),
-            (Classification::Timeout, Classification::Timeout)
-        );
-        assert!(!text.contains("concurrent-probe.json"), "receipt leaked");
+        let (text, ok, tag) =
+            execute_writing_probe_on_start(&root, &tgt.name, &stalled, &opts, &out.sealed);
+        let to = Classification::Timeout;
+        assert_eq!((out.classification, classify(&text, ok)), (to, to));
+        assert!(!text.contains(&tag), "receipt leaked");
         let rdir = Some(receipts.as_path());
         assert!(out.sealed.path.parent() == rdir && out.outcome_path.parent() == rdir);
-        let top_json = fs::read_dir(artifacts_dir(&root, &tgt.name))
-            .expect("artifacts")
-            .filter_map(Result::ok)
-            .any(|e| {
-                e.file_type().is_ok_and(|t| t.is_file())
-                    && e.path().extension().is_some_and(|x| x == "json")
-            });
-        assert!(
-            !top_json,
-            "artifacts dir must not contain top-level receipt JSON"
-        );
+        let after = top_level_json(&artifacts);
+        assert!(after.is_subset(&before_json), "top-level receipt JSON");
         let sealed = record::read(&out.sealed.path).expect("seal");
-        assert!(
-            sealed
-                .record
-                .process_options
-                .contains(&format!("-timeout={}", tgt.policy.timeout_secs))
-        );
-        assert_eq!(
-            (rec.invocation_checksum, rec.classification),
-            (sealed.checksum, Classification::Timeout)
-        );
+        let timeout_opt = format!("-timeout={}", tgt.policy.timeout_secs);
+        assert!(sealed.record.process_options.contains(&timeout_opt));
+        assert!(rec.invocation_checksum == sealed.checksum && rec.classification == to);
     }
 
     #[test]
@@ -642,40 +669,27 @@ mod tests {
             sealed_path.get_or_insert(out.sealed.path);
         }
         let back = record::read(&sealed_path.expect("seal")).expect("read");
-        assert_eq!(
-            record::admit_replay(&inv, &back.record)
-                .expect("admit")
-                .name,
-            tgt.name
-        );
+        let admitted = record::admit_replay(&inv, &back.record).expect("admit");
+        assert_eq!(admitted.name, tgt.name);
         let broken_seeds = "wav_zero_channels_fmt.wav wav_enormous_data_size.wav adts_truncated_frame.aac mpa_corrupt_frame_header.mp3 flac_truncated_streaminfo.flac mp4_enormous_chunk_offset.m4a";
         for broken in broken_seeds.split_whitespace() {
             let (out, json) = replay(&root, &inv, tgt, &seeds.join(broken));
-            assert_eq!(
-                (out.classification, json.notes.is_empty()),
-                (Classification::Completed, false),
-                "{broken}"
-            );
+            let res = (out.classification, json.notes.is_empty());
+            assert_eq!(res, (Classification::Completed, false), "{broken}");
         }
         let dir = tempdir().expect("dir");
         let hi = dir.path().join("high_rate.wav");
         fs::write(&hi, wav(960_000, 1, 64)).expect("wav");
         let (go, gj) = replay(&root, &inv, tgt, &hi);
-        assert_eq!(go.classification, Classification::Completed);
-        assert!(
-            gj.notes
-                .contains(&"budget_rejected reason=geometry".to_owned())
-        );
+        let gnote = "budget_rejected reason=geometry".to_owned();
+        assert!(go.classification == Classification::Completed && gj.notes.contains(&gnote));
         let vv = cmd_trimmed(&root, "rustc", &["+nightly", "-vV"]).expect("vV");
         let host = vv
             .lines()
             .find_map(|l| l.strip_prefix("host: "))
             .expect("host");
-        let bin = root
-            .join(consts::FUZZ_DIR)
-            .join("target")
-            .join(host)
-            .join("release/encoded_media_decode");
+        let d = consts::FUZZ_DIR;
+        let bin = root.join(format!("{d}/target/{host}/release/encoded_media_decode"));
         let wav_seed = seeds.join("wav_pcm16_valid.wav");
         let seal_bin = |tag: &str, name: &str, f: PolicyMut| {
             let mut pol = tgt.policy.clone();
@@ -692,12 +706,8 @@ mod tests {
             let out = run_raw(&bin, &wav_seed, Some((&seal.path, &seal.checksum)));
             assert!(out.status.success(), "{tag}");
             let exp = format!("{} budget_rejected reason={reason}", consts::TARGET_NOTE);
-            assert!(
-                String::from_utf8_lossy(&out.stderr)
-                    .lines()
-                    .any(|l| l.trim() == exp),
-                "{tag}"
-            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.lines().any(|l| l.trim() == exp), "{tag}");
         }
         assert!(!run_ok(None), "missing env");
         let noop: PolicyMut = |_| {};

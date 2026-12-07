@@ -1,6 +1,6 @@
 //! CLI planning and execution for `just test fuzz`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 use clap::Args;
@@ -19,10 +19,10 @@ pub(crate) struct FuzzArgs {
     /// Campaign seconds passed to libFuzzer as `-max_total_time`.
     #[arg(long)]
     seconds: Option<u64>,
-    /// Replay this input once through the selected target instead of a campaign.
+    /// Replay this input once through the selected target instead of a campaign; relative paths resolve from CWD.
     #[arg(long, value_name = "FILE")]
     input: Option<PathBuf>,
-    /// Sealed invocation record binding a replay to its canonical target and limits.
+    /// Sealed invocation record binding a replay to its canonical target and limits; relative paths resolve from CWD.
     #[arg(long, value_name = "FILE", requires = "input")]
     record: Option<PathBuf>,
     /// Optional leading campaign seconds and/or target names.
@@ -41,7 +41,7 @@ struct InvocationPlan<'a> {
 
 pub(crate) fn run(args: &FuzzArgs, ctx: &Ctx) -> Result<()> {
     let inventory = Inventory::load(&ctx.root)?;
-    let plan = plan_invocation(&ctx.root, args, &inventory)?;
+    let plan = plan_invocation(args, &inventory)?;
     for target in plan.targets {
         let scope = match &plan.scope {
             PlanScope::Campaign { seconds } => Scope::Campaign { seconds: *seconds },
@@ -67,18 +67,14 @@ pub(crate) fn run(args: &FuzzArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn plan_invocation<'a>(
-    root: &Path,
-    args: &FuzzArgs,
-    inventory: &'a Inventory,
-) -> Result<InvocationPlan<'a>> {
+fn plan_invocation<'a>(args: &FuzzArgs, inventory: &'a Inventory) -> Result<InvocationPlan<'a>> {
     if let Some(input) = &args.input {
         ensure!(
             args.seconds.is_none(),
             "--seconds cannot combine with --input"
         );
         let target = if let Some(record_path) = &args.record {
-            let resolved = invoke::resolve_path(root, record_path);
+            let resolved = invoke::resolve_path(record_path)?;
             let target = record::admit_replay(inventory, &record::read(&resolved)?.record)?;
             ensure!(
                 args.args.is_empty() || (args.args.len() == 1 && args.args[0] == target.name),
@@ -90,11 +86,12 @@ fn plan_invocation<'a>(
             ensure!(args.args.len() == 1, "an input replay names one target");
             inventory.target(&args.args[0])?
         };
+        let scope = PlanScope::Replay {
+            input: input.clone(),
+        };
         return Ok(InvocationPlan {
             targets: vec![target],
-            scope: PlanScope::Replay {
-                input: input.clone(),
-            },
+            scope,
         });
     }
     let (seconds, names) = resolve_campaign_args(args)?;
@@ -108,10 +105,8 @@ fn plan_invocation<'a>(
             .collect::<Result<Vec<_>>>()?
     };
     ensure!(!targets.is_empty(), "no fuzz target is selected");
-    Ok(InvocationPlan {
-        targets,
-        scope: PlanScope::Campaign { seconds },
-    })
+    let scope = PlanScope::Campaign { seconds };
+    Ok(InvocationPlan { targets, scope })
 }
 
 fn resolve_campaign_args(args: &FuzzArgs) -> Result<(u64, &[String])> {
@@ -148,7 +143,7 @@ mod tests {
     fn campaign_replay_and_record_planning() {
         let root = crate::testing::workspace::root();
         let inv = Inventory::load(&root).expect("inventory");
-        let plan = |a| plan_invocation(&root, &a, &inv);
+        let plan = |a| plan_invocation(&a, &inv);
         let def = plan(mk(None, None, None, &[])).expect("default");
         let secs = consts::DEFAULT_CAMPAIGN_SECONDS;
         assert!(matches!(def.scope, PlanScope::Campaign { seconds } if seconds == secs));
@@ -169,16 +164,14 @@ mod tests {
         }
         let target = inv.target("encoded_media_decode").expect("target");
         let dir = tempdir().expect("tempdir");
-        let rec_path = dir.path().join("receipts/inv.json");
-        test_record(
-            &inv,
-            &target.name,
-            target.policy.clone(),
-            InvocationMode::Replay,
-        )
-        .seal(&rec_path)
-        .expect("seal");
-        let via_parent = dir.path().join("receipts/../receipts/inv.json");
+        let rel_p = "receipts/only_in_temp_inv.json";
+        let rec_path = dir.path().join(rel_p);
+        let pol = target.policy.clone();
+        test_record(&inv, &target.name, pol, InvocationMode::Replay)
+            .seal(&rec_path)
+            .expect("seal");
+        assert!(plan(mk(None, Some("seed"), Some(PathBuf::from(rel_p)), &[])).is_err());
+        let via_parent = dir.path().join(format!("receipts/../{rel_p}"));
         let guided = plan(mk(None, Some("seed"), Some(via_parent), &[])).expect("guided");
         assert_eq!(guided.targets[0].name, "encoded_media_decode");
         assert!(plan(mk(None, Some("seed"), Some(rec_path), &["aes_decrypt"])).is_err());

@@ -302,35 +302,26 @@ second = { policy = \"encoded\", campaign = false }\n\
             inv.target("first").expect("1st"),
             inv.target("second").expect("2nd"),
         );
+        let (pa, pb) = (&a.policy, &b.policy);
         assert_eq!(
-            (
-                a.policy.timeout_secs,
-                a.policy.rss_limit_mb,
-                a.policy.max_len
-            ),
+            (pa.timeout_secs, pa.rss_limit_mb, pa.max_len),
             (10, 2048, 4096)
         );
-        assert!(a.policy.limits.is_none() && a.campaign);
+        assert!(pa.limits.is_none() && a.campaign);
         assert_eq!(a.source_path, "tests/fuzz/fuzz_targets/first.rs");
-        assert_eq!(b.policy.backend.as_deref(), Some("symphonia"));
-        assert!(b.policy.limits.is_some() && !b.campaign && inv.campaign().len() == 1);
-        assert_ne!(
-            a.policy.checksum().expect("s"),
-            b.policy.checksum().expect("s")
-        );
+        assert_eq!(pb.backend.as_deref(), Some("symphonia"));
+        assert!(pb.limits.is_some() && !b.campaign && inv.campaign().len() == 1);
+        assert_ne!(pa.checksum().expect("s"), pb.checksum().expect("s"));
     }
 
     #[test]
     fn incomplete_unknown_or_cyclic_policies_are_rejected() {
         let extra_bin = "path = \"fuzz_targets/second.rs\"\n[[bin]]\nname = \"third\"\npath = \"fuzz_targets/third.rs\"";
+        let s2 = "second = { policy = \"encoded\", campaign = false }";
         let extra_tgt = "second = { policy = \"encoded\", campaign = false }\nthird = { policy = \"shared\", campaign = true }";
         for (old, new, needle) in [
             ("path = \"fuzz_targets/second.rs\"", extra_bin, "third"),
-            (
-                "second = { policy = \"encoded\", campaign = false }",
-                extra_tgt,
-                "third",
-            ),
+            (s2, extra_tgt, "third"),
             ("policy = \"shared\"", "policy = \"missing\"", "missing"),
             ("rss-limit-mb = 2048\n", "", "rss-limit-mb"),
             ("max-len = 4096", "max-len = 4096\njobs = 4", "jobs"),
@@ -341,10 +332,8 @@ second = { policy = \"encoded\", campaign = false }\n\
             ("base = \"shared\"", "base = \"absent\"", "absent"),
         ] {
             let err = Inventory::parse(&SAMPLE.replace(old, new)).expect_err("must fail");
-            assert!(
-                format!("{err:#}").contains(needle),
-                "missing `{needle}` in `{err:#}`"
-            );
+            let msg = format!("{err:#}");
+            assert!(msg.contains(needle), "missing `{needle}` in `{msg}`");
         }
         let shared = "[package.metadata.kithara.fuzz.policy.shared]";
         let cyclic = SAMPLE
@@ -370,9 +359,7 @@ second = { policy = \"encoded\", campaign = false }\n\
                 "{name}"
             );
         }
-        let enc = inv
-            .target("encoded_media_decode")
-            .expect("encoded_media_decode");
+        let enc = inv.target("encoded_media_decode").expect("enc");
         assert_eq!(enc.policy.backend.as_deref(), Some("symphonia"));
         assert!(enc.policy.corpus.is_some() && enc.policy.limits.is_some());
         assert!(!inv.target("invocation_control").expect("control").campaign);

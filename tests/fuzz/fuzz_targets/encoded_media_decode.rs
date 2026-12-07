@@ -69,11 +69,8 @@ fn policy_state() -> &'static PolicyState {
         let limits = policy
             .limits
             .unwrap_or_else(|| panic!("sealed policy omits target limits"));
-        assert_eq!(
-            u64::try_from(limits.input_bytes).ok(),
-            Some(policy.max_len),
-            "input_bytes != max_len"
-        );
+        let len_ok = u64::try_from(limits.input_bytes).ok() == Some(policy.max_len);
+        assert!(len_ok, "input_bytes != max_len");
         assert!(
             limits.input_bytes > 0
                 && limits.max_chunks > 0
