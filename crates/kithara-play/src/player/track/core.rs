@@ -273,7 +273,12 @@ impl PlayerImpl {
             When::At(frame) => {
                 self.check_when(at, out)?;
                 let pass = out.pass().ok_or(PlayError::Untimed)?;
-                if frame < pass.earliest() + self.geometry.ring_depth + self.engine_latency {
+                let earliest = pass.earliest() + self.geometry.ring_depth + self.engine_latency;
+                if frame < earliest {
+                    tracing::debug!(requested = ?frame, ?earliest, pass_now = ?pass.now,
+                        published = ?pass.deck.at, delivery = ?pass.delivery,
+                        ring_depth = ?self.geometry.ring_depth, engine_latency = ?self.engine_latency,
+                        "timed lane change has insufficient delivery lead");
                     return Err(PlayError::Late);
                 }
                 let mark = self.mark.ok_or(PlayError::Untimed)?;
