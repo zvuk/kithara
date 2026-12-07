@@ -109,7 +109,7 @@ fn decode_bounded(data: &[u8], policy: &PolicyState) -> TargetOutcome {
             Err(_) => return TargetOutcome::RejectedOpen,
         };
     let spec = decoder.spec();
-    let (sr, ch) = (spec.sample_rate.get(), spec.channels);
+    let (sr, ch) = (spec.sample_rate.get(), spec.channels());
     if !geometry_within_budget(sr, ch, policy) {
         return TargetOutcome::BudgetRejected("geometry");
     }
@@ -132,7 +132,7 @@ fn drive_chunks(
         match decoder.next_chunk_prepared() {
             Ok(DecoderChunkOutcome::Chunk(chunk)) => {
                 let s = chunk.spec();
-                if !geometry_within_budget(s.sample_rate.get(), s.channels, policy) {
+                if !geometry_within_budget(s.sample_rate.get(), s.channels(), policy) {
                     return TargetOutcome::BudgetRejected("geometry");
                 }
                 frames = frames.saturating_add(u64::try_from(chunk.frames()).unwrap_or(u64::MAX));

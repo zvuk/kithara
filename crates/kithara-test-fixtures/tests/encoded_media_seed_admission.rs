@@ -45,7 +45,7 @@ fn run(seed: &Seed) -> Run {
         return Run::Rejected;
     };
     let spec = decoder.spec();
-    let geometry = (spec.sample_rate.get(), spec.channels);
+    let geometry = (spec.sample_rate.get(), spec.channels());
     let (mut digest, mut frames, mut finite, mut non_silent, mut eof, mut done) =
         (Sha256::new(), 0_u64, true, false, false, false);
     for _ in 0..consts::MAX_CHUNKS {
