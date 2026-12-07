@@ -185,8 +185,9 @@ pub(crate) fn read(path: &Path) -> Result<ReadRecord> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let out: ReadRecord =
         serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+    let sum = canonical_json_sha256(&out.record)?;
     ensure!(
-        canonical_json_sha256(&out.record)? == out.checksum,
+        sum == out.checksum,
         "{} misses sealed checksum",
         path.display()
     );
@@ -243,9 +244,10 @@ pub(crate) fn test_record(
         |_| format!("{}/fuzz_targets/{target_name}.rs", consts::FUZZ_DIR),
         |t| t.source_path.clone(),
     );
-    let tail = match mode {
-        InvocationMode::Campaign => "-max_total_time=120",
-        InvocationMode::Replay => "-runs=1",
+    let tail = if matches!(mode, InvocationMode::Campaign) {
+        "-max_total_time=120"
+    } else {
+        "-runs=1"
     };
     InvocationRecord {
         kind: consts::RECORD_KIND.to_owned(),
@@ -265,9 +267,9 @@ pub(crate) fn test_record(
             sha256: "2".repeat(64),
         },
         tool: ToolIdentity {
-            cargo_fuzz: "cargo-fuzz 0.13.1".to_owned(),
-            toolchain: "cargo 1.99.0-nightly".to_owned(),
-            rustc: "rustc 1.99.0-nightly".to_owned(),
+            cargo_fuzz: "cargo-fuzz 0.13.1".into(),
+            toolchain: "cargo 1.99.0-nightly".into(),
+            rustc: "rustc 1.99.0-nightly".into(),
         },
         architecture: "host".to_owned(),
         instrumentation: consts::SANITIZER.to_owned(),
@@ -297,22 +299,19 @@ mod tests {
     #[test]
     fn sealed_record_roundtrip_tamper_and_policy_checksum() {
         let inv = shipped_inventory();
-        let target = inv.target("encoded_media_decode").expect("target");
+        let tgt = inv.target("encoded_media_decode").expect("target");
         let base = test_record(
             &inv,
-            &target.name,
-            target.policy.clone(),
+            &tgt.name,
+            tgt.policy.clone(),
             InvocationMode::Campaign,
         );
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("invocation.json");
         let sealed = base.seal(&path).expect("seal");
         let back = read(&path).expect("read");
-        assert_eq!(
-            (back.checksum, &back.record.process_options),
-            (sealed.checksum, &base.process_options)
-        );
-
+        assert_eq!(back.checksum, sealed.checksum);
+        assert_eq!(back.record.process_options, base.process_options);
         let mut changed = base.clone();
         changed.policy.max_len = 4_096;
         changed.policy.limits.as_mut().expect("limits").input_bytes = 4_096;
@@ -320,9 +319,7 @@ mod tests {
             changed.checksum().expect("sum"),
             base.checksum().expect("sum")
         );
-
-        let mut file: Value =
-            serde_json::from_slice(&fs::read(&path).expect("bytes")).expect("json");
+        let mut file: Value = serde_json::from_slice(&fs::read(&path).expect("b")).expect("json");
         file["record"]["policy"]["timeout_secs"] = serde_json::json!(3_600);
         fs::write(&path, serde_json::to_vec(&file).expect("json")).expect("rewrite");
         assert!(format!("{:#}", read(&path).expect_err("tampered")).contains("sealed checksum"));
@@ -332,41 +329,31 @@ mod tests {
     fn admit_replay_verifies_policy_version_and_process_options() {
         type Mutator = fn(&mut InvocationRecord);
         let inv = shipped_inventory();
-        let target = inv.target("encoded_media_decode").expect("target");
-        let valid = test_record(
-            &inv,
-            &target.name,
-            target.policy.clone(),
-            InvocationMode::Replay,
-        );
-        assert_eq!(
-            admit_replay(&inv, &valid).expect("valid").name,
-            "encoded_media_decode"
-        );
+        let tgt = inv.target("encoded_media_decode").expect("target");
+        let valid = test_record(&inv, &tgt.name, tgt.policy.clone(), InvocationMode::Replay);
+        assert_eq!(admit_replay(&inv, &valid).expect("ok").name, tgt.name);
+        let bad_pol: Mutator = |r| {
+            r.policy.timeout_secs = 99;
+            r.policy_checksum = r.policy.checksum().expect("sum");
+        };
+        let bad_opt: Mutator = |r| r.process_options[0] = "-timeout=99".to_owned();
+        let miss_opt: Mutator = |r| {
+            r.process_options
+                .retain(|o| !o.starts_with("-rss_limit_mb="));
+        };
         let cases: [(&str, Mutator); 7] = [
             ("kind", |r| r.kind = "other".to_owned()),
             ("version", |r| r.record_version += 1),
             ("target", |r| r.target = "unknown_target".to_owned()),
             ("policy_checksum", |r| r.policy_checksum = "f".repeat(64)),
-            ("policy", |r| {
-                r.policy.timeout_secs = 99;
-                r.policy_checksum = r.policy.checksum().expect("sum");
-            }),
-            ("option", |r| {
-                r.process_options[0] = "-timeout=99".to_owned();
-            }),
-            ("missing", |r| {
-                r.process_options
-                    .retain(|o| !o.starts_with("-rss_limit_mb="));
-            }),
+            ("policy", bad_pol),
+            ("option", bad_opt),
+            ("missing", miss_opt),
         ];
         for (label, mutate) in cases {
-            let mut candidate = valid.clone();
-            mutate(&mut candidate);
-            assert!(
-                admit_replay(&inv, &candidate).is_err(),
-                "{label} should fail"
-            );
+            let mut cand = valid.clone();
+            mutate(&mut cand);
+            assert!(admit_replay(&inv, &cand).is_err(), "{label} should fail");
         }
     }
 }

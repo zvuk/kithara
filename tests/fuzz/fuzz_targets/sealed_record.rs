@@ -38,7 +38,7 @@ impl SealedInvocation {
 pub(crate) fn load(expected_target: &str) -> SealedInvocation {
     let record_path = env::var_os(consts::INVOCATION_RECORD_ENV)
         .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
+        .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| panic!("{} is required", consts::INVOCATION_RECORD_ENV));
     let raw =
         fs::read(&record_path).unwrap_or_else(|e| panic!("reading {}: {e}", record_path.display()));
@@ -50,9 +50,9 @@ pub(crate) fn load(expected_target: &str) -> SealedInvocation {
         env_rec.record_checksum,
         "record checksum mismatch"
     );
-    if let Some(expected_env) = env::var_os(consts::INVOCATION_CHECKSUM_ENV) {
+    if let Some(exp) = env::var_os(consts::INVOCATION_CHECKSUM_ENV) {
         assert_eq!(
-            expected_env.to_str(),
+            exp.to_str(),
             Some(env_rec.record_checksum.as_str()),
             "env checksum mismatch"
         );
@@ -64,14 +64,10 @@ pub(crate) fn load(expected_target: &str) -> SealedInvocation {
         .get("policy")
         .unwrap_or_else(|| panic!("missing policy"))
         .clone();
-    let policy_checksum = rec["policy_checksum"]
+    let psum = rec["policy_checksum"]
         .as_str()
         .unwrap_or_else(|| panic!("missing policy_checksum"));
-    assert_eq!(
-        canonical_sha256(&policy),
-        policy_checksum,
-        "policy checksum mismatch"
-    );
+    assert_eq!(canonical_sha256(&policy), psum, "policy checksum mismatch");
     let mode = match rec["mode"].as_str() {
         Some("campaign") => InvocationMode::Campaign,
         Some("replay") => InvocationMode::Replay,
@@ -82,10 +78,10 @@ pub(crate) fn load(expected_target: &str) -> SealedInvocation {
 
 fn canonical_sha256(value: &Value) -> String {
     let bytes = serde_json::to_vec(&canonicalize(value.clone()))
-        .unwrap_or_else(|error| panic!("canonical JSON failed: {error}"));
+        .unwrap_or_else(|e| panic!("canonical JSON failed: {e}"));
     Sha256::digest(&bytes)
         .iter()
-        .map(|byte| format!("{byte:02x}"))
+        .map(|b| format!("{b:02x}"))
         .collect()
 }
 

@@ -49,15 +49,16 @@ pub(crate) fn run(
     target: &Target,
     scope: &Scope<'_>,
 ) -> Result<Outcome> {
+    let root = absolutize(root);
     let target_dir = root.join(consts::FUZZ_DIR).join("target");
-    let build = fuzz_cmd(root, &target_dir, "build", &target.name).status()?;
+    let build = fuzz_cmd(&root, &target_dir, "build", &target.name).status()?;
     ensure!(
         build.success(),
         "building `{}` failed: {build}",
         target.name
     );
 
-    let host = cmd_trimmed(root, "rustc", &["+nightly", "-vV"])?
+    let host = cmd_trimmed(&root, "rustc", &["+nightly", "-vV"])?
         .lines()
         .find_map(|l| l.strip_prefix("host: "))
         .map(str::to_owned)
@@ -72,25 +73,25 @@ pub(crate) fn run(
     let binary_sha256 = record::sha256_file(&binary)?;
 
     let stamp = stamp();
-    let artifacts = root
-        .join(consts::FUZZ_DIR)
-        .join("artifacts")
-        .join(&target.name);
-    let (mode, corpus, input) = match scope {
+    let artifacts = artifacts_dir(&root, &target.name);
+    let receipts = receipts_dir(&root, &target.name);
+    let (mode, corpus, input, replay_input) = match scope {
         Scope::Campaign { .. } => (
             InvocationMode::Campaign,
             prepare_corpus(
-                root,
+                &root,
                 &target.policy,
                 &artifacts.join(format!("corpus-{stamp}")),
             )?,
             None,
-        ),
-        Scope::Replay { input } => (
-            InvocationMode::Replay,
             None,
-            Some(input_identity(root, input)?),
         ),
+        Scope::Replay { input } => {
+            let resolved = resolve_path(&root, input);
+            let canon = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+            let identity = input_identity(&root, &resolved)?;
+            (InvocationMode::Replay, None, Some(identity), Some(canon))
+        }
     };
     let working_corpus = corpus.as_ref().map(|c| root.join(&c.working_path));
 
@@ -99,12 +100,12 @@ pub(crate) fn run(
         record_version: inv.record_version,
         mode,
         target: target.name.clone(),
-        source: source_identity(root, target)?,
+        source: source_identity(&root, target)?,
         binary: BinaryIdentity {
-            path: rel(root, &binary),
+            path: rel(&root, &binary),
             sha256: binary_sha256.clone(),
         },
-        tool: tool_identity(root)?,
+        tool: tool_identity(&root)?,
         architecture: host,
         instrumentation: consts::SANITIZER.to_owned(),
         policy: target.policy.clone(),
@@ -113,13 +114,13 @@ pub(crate) fn run(
         corpus,
         input,
     };
-    let sealed = invocation.seal(&artifacts.join(format!("invocation-{stamp}.json")))?;
+    let sealed = invocation.seal(&receipts.join(format!("invocation-{stamp}.json")))?;
     let target_arg = match scope {
         Scope::Campaign { .. } => working_corpus.as_deref(),
-        Scope::Replay { input } => Some(*input),
+        Scope::Replay { .. } => replay_input.as_deref(),
     };
     let (text, success, exit_code) =
-        execute(root, &target_dir, &target.name, target_arg, &opts, &sealed)?;
+        execute(&root, &target_dir, &target.name, target_arg, &opts, &sealed)?;
     ensure!(
         record::sha256_file(&binary)? == binary_sha256,
         "binary changed after seal"
@@ -139,11 +140,11 @@ pub(crate) fn run(
         .filter_map(|l| l.trim().strip_prefix(consts::TARGET_NOTE))
         .map(|s| s.trim().to_owned())
         .collect();
-    let outcome_path = artifacts.join(format!("outcome-{stamp}.json"));
+    let outcome_path = receipts.join(format!("outcome-{stamp}.json"));
     let outcome = OutcomeRecord {
         kind: consts::OUTCOME_KIND.to_owned(),
         invocation_checksum: sealed.checksum.clone(),
-        invocation_path: rel(root, &sealed.path),
+        invocation_path: rel(&root, &sealed.path),
         target: target.name.clone(),
         classification,
         exit_code,
@@ -155,6 +156,32 @@ pub(crate) fn run(
         sealed,
         outcome_path,
     })
+}
+
+fn artifacts_dir(root: &Path, target: &str) -> PathBuf {
+    root.join(consts::FUZZ_DIR).join("artifacts").join(target)
+}
+
+fn receipts_dir(root: &Path, target: &str) -> PathBuf {
+    artifacts_dir(root, target).join(consts::RECEIPTS_DIR)
+}
+
+fn absolutize(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    }
+}
+
+pub(crate) fn resolve_path(root: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    if path.exists() {
+        return absolutize(path);
+    }
+    absolutize(root).join(path)
 }
 
 fn cmd_trimmed(root: &Path, prog: &str, args: &[&str]) -> Result<String> {
@@ -183,8 +210,13 @@ fn tool_identity(root: &Path) -> Result<ToolIdentity> {
 }
 
 fn rel(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
+    let normalized = fs::canonicalize(root)
+        .ok()
+        .zip(fs::canonicalize(path).ok())
+        .and_then(|(rr, rp)| rp.strip_prefix(&rr).ok().map(PathBuf::from))
+        .or_else(|| path.strip_prefix(root).ok().map(PathBuf::from));
+    normalized
+        .unwrap_or_else(|| path.to_path_buf())
         .to_string_lossy()
         .replace('\\', "/")
 }
@@ -199,8 +231,8 @@ fn fuzz_cmd(root: &Path, target_dir: &Path, sub: &str, target: &str) -> Command 
         consts::FUZZ_DIR,
         "--sanitizer",
         consts::SANITIZER,
-        "--target-dir",
     ])
+    .arg("--target-dir")
     .arg(target_dir)
     .arg(target)
     .current_dir(root)
@@ -287,10 +319,11 @@ fn process_options(policy: &ResolvedPolicy, scope: &Scope<'_>) -> Vec<String> {
         Scope::Campaign { seconds } => format!("-max_total_time={seconds}"),
         Scope::Replay { .. } => "-runs=1".to_owned(),
     };
+    let (t, r, m) = (policy.timeout_secs, policy.rss_limit_mb, policy.max_len);
     vec![
-        format!("-timeout={}", policy.timeout_secs),
-        format!("-rss_limit_mb={}", policy.rss_limit_mb),
-        format!("-max_len={}", policy.max_len),
+        format!("-timeout={t}"),
+        format!("-rss_limit_mb={r}"),
+        format!("-max_len={m}"),
         tail,
     ]
 }
@@ -351,16 +384,9 @@ fn cmd_out(dir: Option<&Path>, prog: &Path, args: &[&str], merge_stderr: bool) -
     if let Some(cwd) = dir {
         cmd.current_dir(cwd);
     }
-    let out = cmd
-        .output()
-        .with_context(|| format!("running {} {}", prog.display(), args.join(" ")))?;
-    ensure!(
-        out.status.success(),
-        "{} {} failed with {}",
-        prog.display(),
-        args.join(" "),
-        out.status
-    );
+    let desc = format!("{} {}", prog.display(), args.join(" "));
+    let out = cmd.output().with_context(|| format!("running {desc}"))?;
+    ensure!(out.status.success(), "{desc} failed with {}", out.status);
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     if merge_stderr {
         text.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -402,75 +428,111 @@ mod tests {
     fn wav(sample_rate: u32, channels: u16, frames: u32) -> Vec<u8> {
         let align = channels * 2;
         let data = frames * u32::from(align);
-        let mut out = Vec::with_capacity(44 + usize::try_from(data).expect("len"));
-        out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&(36 + data).to_le_bytes());
-        out.extend_from_slice(b"WAVEfmt ");
-        out.extend_from_slice(&16_u32.to_le_bytes());
-        out.extend_from_slice(&1_u16.to_le_bytes());
-        out.extend_from_slice(&channels.to_le_bytes());
-        out.extend_from_slice(&sample_rate.to_le_bytes());
-        out.extend_from_slice(&(sample_rate * u32::from(align)).to_le_bytes());
-        out.extend_from_slice(&align.to_le_bytes());
-        out.extend_from_slice(&16_u16.to_le_bytes());
-        out.extend_from_slice(b"data");
-        out.extend_from_slice(&data.to_le_bytes());
+        let (riff, fmt, rate) = (36 + data, 16_u32, sample_rate * u32::from(align));
+        let chunks: [&[u8]; 12] = [
+            b"RIFF",
+            &riff.to_le_bytes(),
+            b"WAVEfmt ",
+            &fmt.to_le_bytes(),
+            &1_u16.to_le_bytes(),
+            &channels.to_le_bytes(),
+            &sample_rate.to_le_bytes(),
+            &rate.to_le_bytes(),
+            &align.to_le_bytes(),
+            &16_u16.to_le_bytes(),
+            b"data",
+            &data.to_le_bytes(),
+        ];
+        let mut out: Vec<u8> = chunks.into_iter().flatten().copied().collect();
         out.resize(out.len() + usize::try_from(data).expect("data"), 0x10);
         out
     }
 
     fn run_raw(binary: &Path, input: &Path, sealed: Option<(&Path, &str)>) -> std::process::Output {
+        let (rec, sum) = (
+            consts::INVOCATION_RECORD_ENV,
+            consts::INVOCATION_CHECKSUM_ENV,
+        );
         let mut cmd = Command::new(binary);
         cmd.arg(input).arg("-runs=1");
         match sealed {
-            Some((p, s)) => {
-                cmd.env(consts::INVOCATION_RECORD_ENV, p)
-                    .env(consts::INVOCATION_CHECKSUM_ENV, s);
-            }
-            None => {
-                cmd.env_remove(consts::INVOCATION_RECORD_ENV)
-                    .env_remove(consts::INVOCATION_CHECKSUM_ENV);
-            }
-        }
+            Some((p, s)) => cmd.env(rec, p).env(sum, s),
+            None => cmd.env_remove(rec).env_remove(sum),
+        };
         cmd.output().expect("exec fuzz bin")
+    }
+
+    fn spawn_probe(receipts: &Path) -> (std::thread::JoinHandle<()>, PathBuf, PathBuf) {
+        let inv = receipts.join("invocation-concurrent-probe.json");
+        let out = receipts.join("outcome-concurrent-probe.json");
+        let (p1, p2) = (inv.clone(), out.clone());
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let _ = fs::write(p1, br#"{"concurrent":true}"#);
+            let _ = fs::write(p2, br#"{"concurrent":true}"#);
+        });
+        (h, inv, out)
     }
 
     #[test]
     fn admit_options_and_classify_unit_contracts() {
+        use Classification::*;
         let help = " timeout 1200\td\n rss_limit_mb 2048\td\n max_len 0\td\n max_total_time 0\td\n runs -1\td\n";
-        let opts: Vec<String> = [
-            "-timeout=10",
-            "-rss_limit_mb=2048",
-            "-max_len=65536",
-            "-max_total_time=120",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+        let opts: Vec<String> = "-timeout=10 -rss_limit_mb=2048 -max_len=65536 -max_total_time=120"
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
         admit_options_from_help(help, &opts).expect("ok");
         assert!(admit_options_from_help(&help.replace(" timeout 1200\td\n", ""), &opts).is_err());
         assert!(admit_options_from_help(help, &["-unsupported=1".into()]).is_err());
         for (line, ok, class) in [
-            (
-                "ERROR: libFuzzer: timeout\n",
-                false,
-                Classification::Timeout,
-            ),
-            (
-                "ERROR: libFuzzer: out-of-memory\n",
-                false,
-                Classification::OutOfMemory,
-            ),
-            (
-                "ERROR: libFuzzer: deadly signal\n",
-                false,
-                Classification::Crash,
-            ),
-            ("SUMMARY: AddressSanitizer\n", false, Classification::Crash),
-            ("ok\n", true, Classification::Completed),
-            ("err\n", false, Classification::ToolFailure),
+            ("ERROR: libFuzzer: timeout\n", false, Timeout),
+            ("ERROR: libFuzzer: out-of-memory\n", false, OutOfMemory),
+            ("ERROR: libFuzzer: deadly signal\n", false, Crash),
+            ("SUMMARY: AddressSanitizer\n", false, Crash),
+            ("ok\n", true, Completed),
+            ("err\n", false, ToolFailure),
         ] {
             assert_eq!(classify(line, ok), class);
+        }
+    }
+
+    #[test]
+    fn receipts_stay_out_of_artifact_scan_and_paths_resolve_cleanly() {
+        let dir = tempdir().expect("dir");
+        let real = dir.path().join("real");
+        let inv = Inventory::load(&crate::testing::workspace::root()).expect("inv");
+        let tgt = inv.target("encoded_media_decode").expect("target");
+        let rdir = receipts_dir(&real, &tgt.name);
+        let seal = test_record(&inv, &tgt.name, tgt.policy.clone(), InvocationMode::Replay)
+            .seal(&rdir.join("invocation-1.json"))
+            .expect("seal");
+        let out_p = rdir.join("outcome-1.json");
+        record::write_pretty(&out_p, &serde_json::json!({ "ok": true })).expect("outcome");
+        let has_top = fs::read_dir(artifacts_dir(&real, &tgt.name))
+            .expect("artifacts")
+            .filter_map(Result::ok)
+            .any(|e| e.file_type().is_ok_and(|t| t.is_file()));
+        assert!(!has_top, "artifact dir must hold no receipts");
+        let sub = real.join("sub");
+        fs::create_dir_all(&sub).expect("sub");
+        let raw = real.join("seed.bin");
+        fs::write(&raw, b"seed").expect("write");
+        let id = input_identity(&real, &sub.join("../seed.bin")).expect("id");
+        assert_eq!(id.path, "seed.bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let p = dir.path();
+            let (sr, si, sj) = (p.join("sr"), p.join("si"), p.join("sj"));
+            symlink(&real, &sr).expect("sr");
+            symlink(&raw, &si).expect("si");
+            symlink(&seal.path, &sj).expect("sj");
+            assert_eq!(rel(&sr, &raw), "seed.bin");
+            assert_eq!(rel(&real, &si), "seed.bin");
+            let resolved = resolve_path(&sr, Path::new("sub/../seed.bin"));
+            assert_eq!(resolved, sr.join("sub/../seed.bin"));
+            assert_eq!(record::read(&sj).expect("read").checksum, seal.checksum);
         }
     }
 
@@ -481,13 +543,69 @@ mod tests {
         let inv = Inventory::load(&root).expect("inv");
         let tgt = inv.target("invocation_control").expect("control");
         let dir = tempdir().expect("dir");
+        let receipts = receipts_dir(&root, &tgt.name);
         let write_run = |name: &str, bytes: &[u8]| {
             let p = dir.path().join(name);
             fs::write(&p, bytes).expect("write");
             replay(&root, &inv, tgt, &p)
         };
-        let (out, rec) = write_run("stalled", b"kithara-fuzz-stalled-open");
-        assert_eq!(out.classification, Classification::Timeout);
+        let max_len = tgt.policy.max_len;
+        let mut oversized = b"kithara-fuzz-report-length".to_vec();
+        oversized.resize(usize::try_from(max_len).expect("usize") * 2, b'x');
+        let (out, json) = write_run("oversized", &oversized);
+        let max_note = format!("input-bytes={max_len}");
+        assert_eq!(out.classification, Classification::Completed);
+        assert!(json.notes.contains(&max_note));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("oversized_link");
+            std::os::unix::fs::symlink(dir.path().join("oversized"), &link).expect("symlink");
+            let (sym_out, sym_json) = replay(&root, &inv, tgt, &link);
+            assert_eq!(sym_out.classification, Classification::Completed);
+            assert!(sym_json.notes.contains(&max_note));
+        }
+        assert_eq!(
+            write_run("resident", b"kithara-fuzz-resident-growth")
+                .0
+                .classification,
+            Classification::OutOfMemory
+        );
+        let stalled = dir.path().join("stalled");
+        fs::write(&stalled, b"kithara-fuzz-stalled-open").expect("write");
+        let (out, rec) = replay(&root, &inv, tgt, &stalled);
+        let tdir = root.join(consts::FUZZ_DIR).join("target");
+        let opts = process_options(&tgt.policy, &Scope::Replay { input: &stalled });
+        for name in [
+            "invocation-concurrent-probe.json",
+            "outcome-concurrent-probe.json",
+        ] {
+            let _ = fs::remove_file(receipts.join(name));
+        }
+        let (w, inv_probe, out_probe) = spawn_probe(&receipts);
+        let (text, ok, _) =
+            execute(&root, &tdir, &tgt.name, Some(&stalled), &opts, &out.sealed).expect("exec");
+        w.join().expect("join");
+        let probed = inv_probe.exists() && out_probe.exists();
+        let _ = (fs::remove_file(inv_probe), fs::remove_file(out_probe));
+        assert!(probed, "concurrent probe files must exist before cleanup");
+        assert_eq!(
+            (out.classification, classify(&text, ok)),
+            (Classification::Timeout, Classification::Timeout)
+        );
+        assert!(!text.contains("concurrent-probe.json"), "receipt leaked");
+        let rdir = Some(receipts.as_path());
+        assert!(out.sealed.path.parent() == rdir && out.outcome_path.parent() == rdir);
+        let top_json = fs::read_dir(artifacts_dir(&root, &tgt.name))
+            .expect("artifacts")
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_type().is_ok_and(|t| t.is_file())
+                    && e.path().extension().is_some_and(|x| x == "json")
+            });
+        assert!(
+            !top_json,
+            "artifacts dir must not contain top-level receipt JSON"
+        );
         let sealed = record::read(&out.sealed.path).expect("seal");
         assert!(
             sealed
@@ -499,28 +617,12 @@ mod tests {
             (rec.invocation_checksum, rec.classification),
             (sealed.checksum, Classification::Timeout)
         );
-        assert_eq!(
-            write_run("resident", b"kithara-fuzz-resident-growth")
-                .0
-                .classification,
-            Classification::OutOfMemory
-        );
-        let mut oversized = b"kithara-fuzz-report-length".to_vec();
-        oversized.resize(
-            usize::try_from(tgt.policy.max_len).expect("usize") * 2,
-            b'x',
-        );
-        let (out, json) = write_run("oversized", &oversized);
-        assert_eq!(out.classification, Classification::Completed);
-        assert!(
-            json.notes
-                .contains(&format!("input-bytes={}", tgt.policy.max_len))
-        );
     }
 
     #[test]
     #[ignore = "builds the sanitizer-instrumented encoded_media_decode binary and runs seed/budget controls"]
     fn encoded_media_target_budget_controls() {
+        type PolicyMut = fn(&mut ResolvedPolicy);
         let root = crate::testing::workspace::root();
         let inv = Inventory::load(&root).expect("inv");
         let tgt = inv.target("encoded_media_decode").expect("target");
@@ -530,24 +632,21 @@ mod tests {
         for seed in valid_seeds.split_whitespace() {
             let (out, json) = replay(&root, &inv, tgt, &seeds.join(seed));
             assert_eq!(out.classification, Classification::Completed, "{seed}");
-            let note = json
-                .notes
-                .iter()
-                .find(|n| n.starts_with("decoded backend=symphonia "))
-                .expect("decoded");
-            assert!(
-                note.contains("sample_rate=44100 channels=1")
-                    && note.contains("finite=true non_silent=true")
-                    && !note.contains("frames=0 ")
-            );
+            let ok = json.notes.iter().any(|n| {
+                n.starts_with("decoded backend=symphonia ")
+                    && n.contains("sample_rate=44100 channels=1")
+                    && n.contains("finite=true non_silent=true")
+                    && !n.contains("frames=0 ")
+            });
+            assert!(ok, "{seed}");
             sealed_path.get_or_insert(out.sealed.path);
         }
-        let read_back = record::read(&sealed_path.expect("seal")).expect("read");
+        let back = record::read(&sealed_path.expect("seal")).expect("read");
         assert_eq!(
-            record::admit_replay(&inv, &read_back.record)
+            record::admit_replay(&inv, &back.record)
                 .expect("admit")
                 .name,
-            "encoded_media_decode"
+            tgt.name
         );
         let broken_seeds = "wav_zero_channels_fmt.wav wav_enormous_data_size.wav adts_truncated_frame.aac mpa_corrupt_frame_header.mp3 flac_truncated_streaminfo.flac mp4_enormous_chunk_offset.m4a";
         for broken in broken_seeds.split_whitespace() {
@@ -561,96 +660,63 @@ mod tests {
         let dir = tempdir().expect("dir");
         let hi = dir.path().join("high_rate.wav");
         fs::write(&hi, wav(960_000, 1, 64)).expect("wav");
-        let (geom_out, geom_json) = replay(&root, &inv, tgt, &hi);
-        assert_eq!(geom_out.classification, Classification::Completed);
+        let (go, gj) = replay(&root, &inv, tgt, &hi);
+        assert_eq!(go.classification, Classification::Completed);
         assert!(
-            geom_json
-                .notes
+            gj.notes
                 .contains(&"budget_rejected reason=geometry".to_owned())
         );
-
-        let host = cmd_trimmed(&root, "rustc", &["+nightly", "-vV"])
-            .expect("vV")
+        let vv = cmd_trimmed(&root, "rustc", &["+nightly", "-vV"]).expect("vV");
+        let host = vv
             .lines()
             .find_map(|l| l.strip_prefix("host: "))
-            .expect("host")
-            .to_owned();
+            .expect("host");
         let bin = root
             .join(consts::FUZZ_DIR)
             .join("target")
             .join(host)
-            .join("release")
-            .join("encoded_media_decode");
+            .join("release/encoded_media_decode");
         let wav_seed = seeds.join("wav_pcm16_valid.wav");
-        let seal_bin = |tag: &str, name: &str, f: fn(&mut ResolvedPolicy)| {
+        let seal_bin = |tag: &str, name: &str, f: PolicyMut| {
             let mut pol = tgt.policy.clone();
             f(&mut pol);
             test_record(&inv, name, pol, InvocationMode::Replay)
                 .seal(&dir.path().join(format!("{tag}.json")))
                 .expect("seal")
         };
-        for (tag, reason, f) in [
-            (
-                "frames",
-                "max_frames",
-                (|p: &mut ResolvedPolicy| p.limits.as_mut().expect("l").max_frames = 64)
-                    as fn(&mut ResolvedPolicy),
-            ),
-            (
-                "pool",
-                "pool_budget",
-                (|p: &mut ResolvedPolicy| p.limits.as_mut().expect("l").pool_bytes = 256)
-                    as fn(&mut ResolvedPolicy),
-            ),
-        ] {
+        let run_ok = |s: Option<(&Path, &str)>| run_raw(&bin, &wav_seed, s).status.success();
+        let fl: PolicyMut = |p| p.limits.as_mut().expect("l").max_frames = 64;
+        let pl: PolicyMut = |p| p.limits.as_mut().expect("l").pool_bytes = 256;
+        for (tag, reason, f) in [("frames", "max_frames", fl), ("pool", "pool_budget", pl)] {
             let seal = seal_bin(tag, "encoded_media_decode", f);
             let out = run_raw(&bin, &wav_seed, Some((&seal.path, &seal.checksum)));
             assert!(out.status.success(), "{tag}");
-            let expected = format!("{} budget_rejected reason={reason}", consts::TARGET_NOTE);
+            let exp = format!("{} budget_rejected reason={reason}", consts::TARGET_NOTE);
             assert!(
                 String::from_utf8_lossy(&out.stderr)
                     .lines()
-                    .any(|l| l.trim() == expected),
+                    .any(|l| l.trim() == exp),
                 "{tag}"
             );
         }
-        assert!(
-            !run_raw(&bin, &wav_seed, None).status.success(),
-            "missing env"
-        );
+        assert!(!run_ok(None), "missing env");
+        let noop: PolicyMut = |_| {};
+        let bad_be: PolicyMut = |p| p.backend = Some("apple".into());
+        let no_lim: PolicyMut = |p| p.limits = None;
         for (tag, name, f) in [
-            ("target", "aes_decrypt", (|_| {}) as fn(&mut ResolvedPolicy)),
-            (
-                "backend",
-                "encoded_media_decode",
-                (|p: &mut ResolvedPolicy| p.backend = Some("apple".into()))
-                    as fn(&mut ResolvedPolicy),
-            ),
-            (
-                "limits",
-                "encoded_media_decode",
-                (|p: &mut ResolvedPolicy| p.limits = None) as fn(&mut ResolvedPolicy),
-            ),
+            ("target", "aes_decrypt", noop),
+            ("backend", "encoded_media_decode", bad_be),
+            ("limits", "encoded_media_decode", no_lim),
         ] {
             let seal = seal_bin(tag, name, f);
-            assert!(
-                !run_raw(&bin, &wav_seed, Some((&seal.path, &seal.checksum)))
-                    .status
-                    .success(),
-                "{tag}"
-            );
+            assert!(!run_ok(Some((&seal.path, &seal.checksum))), "{tag}");
         }
-        let ok = seal_bin("ok", "encoded_media_decode", |_| {});
-        let mut tampered: serde_json::Value =
-            serde_json::from_slice(&fs::read(&ok.path).expect("read")).expect("json");
-        tampered["record"]["policy"]["max_len"] = serde_json::json!(123);
+        let ok = seal_bin("ok", "encoded_media_decode", noop);
+        let mut t: serde_json::Value =
+            serde_json::from_slice(&fs::read(&ok.path).expect("r")).expect("j");
+        t["record"]["policy"]["max_len"] = serde_json::json!(123);
         let bad = dir.path().join("tampered.json");
-        fs::write(&bad, serde_json::to_vec(&tampered).expect("json")).expect("write");
-        assert!(
-            !run_raw(&bin, &wav_seed, Some((&bad, &ok.checksum)))
-                .status
-                .success(),
-            "tampered"
-        );
+        fs::write(&bad, serde_json::to_vec(&t).expect("j")).expect("w");
+        assert!(!run_ok(Some((&bad, &ok.checksum))), "tampered");
     }
 }

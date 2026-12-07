@@ -112,18 +112,14 @@ fn decode_bounded(data: &[u8], policy: &PolicyState) -> TargetOutcome {
             Err(_) => return TargetOutcome::RejectedOpen,
         };
     let spec = decoder.spec();
-    let (sample_rate, channels) = (spec.sample_rate.get(), spec.channels);
-    if !geometry_within_budget(sample_rate, channels, policy) {
+    let (sr, ch) = (spec.sample_rate.get(), spec.channels);
+    if !geometry_within_budget(sr, ch, policy) {
         return TargetOutcome::BudgetRejected("geometry");
     }
-    let outcome = drive_chunks(&mut *decoder, sample_rate, channels, policy);
+    let outcome = drive_chunks(&mut *decoder, sr, ch, policy);
     drop(decoder);
-    assert!(
-        pools.stats().peak_allocated_bytes <= policy.limits.pool_bytes,
-        "pool peak {} exceeded budget {}",
-        pools.stats().peak_allocated_bytes,
-        policy.limits.pool_bytes
-    );
+    let (peak, cap) = (pools.stats().peak_allocated_bytes, policy.limits.pool_bytes);
+    assert!(peak <= cap, "pool peak {peak} exceeded budget {cap}");
     outcome
 }
 
@@ -138,11 +134,8 @@ fn drive_chunks(
         decoder.prepare_next_chunk();
         match decoder.next_chunk_prepared() {
             Ok(DecoderChunkOutcome::Chunk(chunk)) => {
-                if !geometry_within_budget(
-                    chunk.spec().sample_rate.get(),
-                    chunk.spec().channels,
-                    policy,
-                ) {
+                let s = chunk.spec();
+                if !geometry_within_budget(s.sample_rate.get(), s.channels, policy) {
                     return TargetOutcome::BudgetRejected("geometry");
                 }
                 frames = frames.saturating_add(u64::try_from(chunk.frames()).unwrap_or(u64::MAX));
@@ -183,14 +176,16 @@ fuzz_target!(|data: &[u8]| {
                 frames,
                 chunks,
                 non_silent,
-            } => eprintln!(
-                "kithara-fuzz-outcome: decoded backend={} sample_rate={sample_rate} channels={channels} frames={frames} chunks={chunks} finite=true non_silent={non_silent}",
-                consts::EXPECTED_BACKEND
-            ),
+            } => {
+                let be = consts::EXPECTED_BACKEND;
+                eprintln!(
+                    "kithara-fuzz-outcome: decoded backend={be} sample_rate={sample_rate} channels={channels} frames={frames} chunks={chunks} finite=true non_silent={non_silent}"
+                );
+            }
             TargetOutcome::RejectedOpen => eprintln!("kithara-fuzz-outcome: rejected_open"),
             TargetOutcome::DecodeError => eprintln!("kithara-fuzz-outcome: decode_error"),
-            TargetOutcome::BudgetRejected(reason) => {
-                eprintln!("kithara-fuzz-outcome: budget_rejected reason={reason}");
+            TargetOutcome::BudgetRejected(r) => {
+                eprintln!("kithara-fuzz-outcome: budget_rejected reason={r}");
             }
         }
     }

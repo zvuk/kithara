@@ -67,10 +67,10 @@ impl Seek for StalledInput {
 fuzz_target!(|data: &[u8]| {
     let (mode, policy) = state();
     if data.starts_with(consts::STALLED_OPEN_PREFIX) {
-        let polls = policy
+        let secs = policy
             .timeout_secs
-            .saturating_add(consts::EXTRA_TIMEOUT_SECS)
-            .saturating_mul(consts::POLLS_PER_SEC);
+            .saturating_add(consts::EXTRA_TIMEOUT_SECS);
+        let polls = secs.saturating_mul(consts::POLLS_PER_SEC);
         let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
             .backend(DecoderBackend::Symphonia)
             .pools(pools())

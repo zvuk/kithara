@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{consts, record};
@@ -226,45 +226,39 @@ fn merge_chain(
 }
 
 fn build_limits(name: &str, m: &PolicyDecl, max_len: u64) -> Result<Option<TargetLimits>> {
-    match (
+    let (a, b, c, d, e, f) = (
         m.input_bytes,
         m.max_chunks,
         m.max_frames,
         m.pool_bytes,
         m.max_sample_rate,
         m.max_channels,
-    ) {
-        (None, None, None, None, None, None) => Ok(None),
-        (
-            Some(input_bytes),
-            Some(max_chunks),
-            Some(max_frames),
-            Some(pool_bytes),
-            Some(max_sample_rate),
-            Some(max_channels),
-        ) => {
-            let positive = input_bytes > 0
-                && max_chunks > 0
-                && max_frames > 0
-                && pool_bytes > 0
-                && max_sample_rate > 0
-                && max_channels > 0;
-            ensure!(positive, "`{name}` has zero target limit");
-            ensure!(
-                input_bytes == max_len,
-                "`{name}` input-bytes ({input_bytes}) != max-len ({max_len})"
-            );
-            Ok(Some(TargetLimits {
-                input_bytes,
-                max_chunks,
-                max_frames,
-                pool_bytes,
-                max_sample_rate,
-                max_channels,
-            }))
-        }
-        _ => bail!("`{name}` declares partial target limits"),
+    );
+    if a.is_none() && b.is_none() && c.is_none() && d.is_none() && e.is_none() && f.is_none() {
+        return Ok(None);
     }
+    let partial = || format!("`{name}` declares partial target limits");
+    let limits = TargetLimits {
+        input_bytes: a.with_context(partial)?,
+        max_chunks: b.with_context(partial)?,
+        max_frames: c.with_context(partial)?,
+        pool_bytes: d.with_context(partial)?,
+        max_sample_rate: e.with_context(partial)?,
+        max_channels: f.with_context(partial)?,
+    };
+    let pos = limits.input_bytes > 0
+        && limits.max_chunks > 0
+        && limits.max_frames > 0
+        && limits.pool_bytes > 0
+        && limits.max_sample_rate > 0
+        && limits.max_channels > 0;
+    ensure!(pos, "`{name}` has zero target limit");
+    ensure!(
+        limits.input_bytes == max_len,
+        "`{name}` input-bytes ({}) != max-len ({max_len})",
+        limits.input_bytes
+    );
+    Ok(Some(limits))
 }
 
 impl PolicyDecl {
@@ -304,40 +298,37 @@ second = { policy = \"encoded\", campaign = false }\n\
     #[test]
     fn every_registered_target_resolves_an_explicit_policy() {
         let inv = Inventory::parse(SAMPLE).expect("resolves");
-        let first = inv.target("first").expect("first");
+        let (a, b) = (
+            inv.target("first").expect("1st"),
+            inv.target("second").expect("2nd"),
+        );
         assert_eq!(
             (
-                first.policy.timeout_secs,
-                first.policy.rss_limit_mb,
-                first.policy.max_len
+                a.policy.timeout_secs,
+                a.policy.rss_limit_mb,
+                a.policy.max_len
             ),
             (10, 2048, 4096)
         );
-        assert!(
-            first.policy.limits.is_none()
-                && first.campaign
-                && first.source_path == "tests/fuzz/fuzz_targets/first.rs"
-        );
-        let second = inv.target("second").expect("second");
-        assert_eq!(second.policy.backend.as_deref(), Some("symphonia"));
-        assert!(second.policy.limits.is_some() && !second.campaign && inv.campaign().len() == 1);
+        assert!(a.policy.limits.is_none() && a.campaign);
+        assert_eq!(a.source_path, "tests/fuzz/fuzz_targets/first.rs");
+        assert_eq!(b.policy.backend.as_deref(), Some("symphonia"));
+        assert!(b.policy.limits.is_some() && !b.campaign && inv.campaign().len() == 1);
         assert_ne!(
-            first.policy.checksum().expect("s"),
-            second.policy.checksum().expect("s")
+            a.policy.checksum().expect("s"),
+            b.policy.checksum().expect("s")
         );
     }
 
     #[test]
     fn incomplete_unknown_or_cyclic_policies_are_rejected() {
+        let extra_bin = "path = \"fuzz_targets/second.rs\"\n[[bin]]\nname = \"third\"\npath = \"fuzz_targets/third.rs\"";
+        let extra_tgt = "second = { policy = \"encoded\", campaign = false }\nthird = { policy = \"shared\", campaign = true }";
         for (old, new, needle) in [
-            (
-                "path = \"fuzz_targets/second.rs\"",
-                "path = \"fuzz_targets/second.rs\"\n[[bin]]\nname = \"third\"\npath = \"fuzz_targets/third.rs\"",
-                "third",
-            ),
+            ("path = \"fuzz_targets/second.rs\"", extra_bin, "third"),
             (
                 "second = { policy = \"encoded\", campaign = false }",
-                "second = { policy = \"encoded\", campaign = false }\nthird = { policy = \"shared\", campaign = true }",
+                extra_tgt,
                 "third",
             ),
             ("policy = \"shared\"", "policy = \"missing\"", "missing"),
@@ -355,12 +346,10 @@ second = { policy = \"encoded\", campaign = false }\n\
                 "missing `{needle}` in `{err:#}`"
             );
         }
+        let shared = "[package.metadata.kithara.fuzz.policy.shared]";
         let cyclic = SAMPLE
             .replace("base = \"shared\"", "base = \"encoded\"")
-            .replace(
-                "[package.metadata.kithara.fuzz.policy.shared]",
-                "[package.metadata.kithara.fuzz.policy.shared]\nbase = \"encoded\"",
-            );
+            .replace(shared, &format!("{shared}\nbase = \"encoded\""));
         let err = Inventory::parse(&cyclic).expect_err("cyclic must fail");
         assert!(
             format!("{err:#}").contains("inherits from itself"),
@@ -371,13 +360,13 @@ second = { policy = \"encoded\", campaign = false }\n\
     #[test]
     fn the_shipped_manifest_resolves_every_target() {
         let inv = Inventory::load(&crate::testing::workspace::root()).expect("shipped policy");
-        let registered: BTreeSet<&str> = inv.targets.keys().map(String::as_str).collect();
+        let reg: BTreeSet<&str> = inv.targets.keys().map(String::as_str).collect();
         let names = "aes_decrypt assets_key encoded_media_decode file_config \
             hls_internal_parsing play_resource_config storage_mem_resource \
             storage_mmap_resource stream_read_seek";
         for name in names.split_whitespace() {
             assert!(
-                registered.contains(name) && inv.target(name).expect("t").campaign,
+                reg.contains(name) && inv.target(name).expect("t").campaign,
                 "{name}"
             );
         }

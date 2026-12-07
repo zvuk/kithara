@@ -2,6 +2,7 @@
 
 pub(super) const FUZZ_DIR: &str = "tests/fuzz";
 pub(super) const FUZZ_MANIFEST: &str = "tests/fuzz/Cargo.toml";
+pub(super) const RECEIPTS_DIR: &str = "receipts";
 pub(super) const RECORD_KIND: &str = "kithara.fuzz.invocation";
 pub(super) const OUTCOME_KIND: &str = "kithara.fuzz.outcome";
 pub(super) const SANITIZER: &str = "address";

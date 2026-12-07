@@ -1,6 +1,6 @@
 //! CLI planning and execution for `just test fuzz`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
 use clap::Args;
@@ -41,7 +41,7 @@ struct InvocationPlan<'a> {
 
 pub(crate) fn run(args: &FuzzArgs, ctx: &Ctx) -> Result<()> {
     let inventory = Inventory::load(&ctx.root)?;
-    let plan = plan_invocation(args, &inventory)?;
+    let plan = plan_invocation(&ctx.root, args, &inventory)?;
     for target in plan.targets {
         let scope = match &plan.scope {
             PlanScope::Campaign { seconds } => Scope::Campaign { seconds: *seconds },
@@ -67,14 +67,19 @@ pub(crate) fn run(args: &FuzzArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn plan_invocation<'a>(args: &FuzzArgs, inventory: &'a Inventory) -> Result<InvocationPlan<'a>> {
+fn plan_invocation<'a>(
+    root: &Path,
+    args: &FuzzArgs,
+    inventory: &'a Inventory,
+) -> Result<InvocationPlan<'a>> {
     if let Some(input) = &args.input {
         ensure!(
             args.seconds.is_none(),
             "--seconds cannot combine with --input"
         );
         let target = if let Some(record_path) = &args.record {
-            let target = record::admit_replay(inventory, &record::read(record_path)?.record)?;
+            let resolved = invoke::resolve_path(root, record_path);
+            let target = record::admit_replay(inventory, &record::read(&resolved)?.record)?;
             ensure!(
                 args.args.is_empty() || (args.args.len() == 1 && args.args[0] == target.name),
                 "replay target mismatch: record names `{}`",
@@ -129,58 +134,42 @@ mod tests {
     use super::*;
     use crate::fuzz::record::{InvocationMode, test_record};
 
-    fn mk(
-        seconds: Option<u64>,
-        input: Option<&str>,
-        record: Option<PathBuf>,
-        rest: &[&str],
-    ) -> FuzzArgs {
+    fn mk(s: Option<u64>, i: Option<&str>, r: Option<PathBuf>, args: &[&str]) -> FuzzArgs {
+        let args = args.iter().map(|v| (*v).to_owned()).collect();
         FuzzArgs {
-            seconds,
-            input: input.map(PathBuf::from),
-            record,
-            args: rest.iter().map(|s| (*s).to_owned()).collect(),
+            seconds: s,
+            input: i.map(PathBuf::from),
+            record: r,
+            args,
         }
     }
 
     #[test]
     fn campaign_replay_and_record_planning() {
-        let inv = Inventory::load(&crate::testing::workspace::root()).expect("inventory");
-        let def = plan_invocation(&mk(None, None, None, &[]), &inv).expect("default");
-        assert!(matches!(
-            def.scope,
-            PlanScope::Campaign {
-                seconds: consts::DEFAULT_CAMPAIGN_SECONDS
-            }
-        ));
+        let root = crate::testing::workspace::root();
+        let inv = Inventory::load(&root).expect("inventory");
+        let plan = |a| plan_invocation(&root, &a, &inv);
+        let def = plan(mk(None, None, None, &[])).expect("default");
+        let secs = consts::DEFAULT_CAMPAIGN_SECONDS;
+        assert!(matches!(def.scope, PlanScope::Campaign { seconds } if seconds == secs));
         assert_eq!(def.targets.len(), 9);
-
-        let pos = plan_invocation(&mk(None, None, None, &["30", "encoded_media_decode"]), &inv)
-            .expect("pos");
-        assert!(
-            matches!(pos.scope, PlanScope::Campaign { seconds: 30 })
-                && pos.targets[0].name == "encoded_media_decode"
-        );
-
-        let flag =
-            plan_invocation(&mk(Some(45), None, None, &["aes_decrypt"]), &inv).expect("flag");
-        assert!(
-            matches!(flag.scope, PlanScope::Campaign { seconds: 45 })
-                && flag.targets[0].name == "aes_decrypt"
-        );
-
+        let pos = plan(mk(None, None, None, &["30", "encoded_media_decode"])).expect("pos");
+        assert!(matches!(pos.scope, PlanScope::Campaign { seconds: 30 }));
+        assert_eq!(pos.targets[0].name, "encoded_media_decode");
+        let flag = plan(mk(Some(45), None, None, &["aes_decrypt"])).expect("flag");
+        assert!(matches!(flag.scope, PlanScope::Campaign { seconds: 45 }));
+        assert_eq!(flag.targets[0].name, "aes_decrypt");
         for bad in [
             mk(Some(0), None, None, &[]),
             mk(None, None, None, &["no_such_target"]),
             mk(Some(10), Some("s"), None, &["aes_decrypt"]),
             mk(None, Some("s"), None, &["aes_decrypt", "file_config"]),
         ] {
-            assert!(plan_invocation(&bad, &inv).is_err());
+            assert!(plan(bad).is_err());
         }
-
         let target = inv.target("encoded_media_decode").expect("target");
         let dir = tempdir().expect("tempdir");
-        let rec_path = dir.path().join("inv.json");
+        let rec_path = dir.path().join("receipts/inv.json");
         test_record(
             &inv,
             &target.name,
@@ -189,15 +178,9 @@ mod tests {
         )
         .seal(&rec_path)
         .expect("seal");
-        let guided = plan_invocation(&mk(None, Some("seed"), Some(rec_path.clone()), &[]), &inv)
-            .expect("guided");
+        let via_parent = dir.path().join("receipts/../receipts/inv.json");
+        let guided = plan(mk(None, Some("seed"), Some(via_parent), &[])).expect("guided");
         assert_eq!(guided.targets[0].name, "encoded_media_decode");
-        assert!(
-            plan_invocation(
-                &mk(None, Some("seed"), Some(rec_path), &["aes_decrypt"]),
-                &inv
-            )
-            .is_err()
-        );
+        assert!(plan(mk(None, Some("seed"), Some(rec_path), &["aes_decrypt"])).is_err());
     }
 }

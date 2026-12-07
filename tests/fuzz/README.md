@@ -4,7 +4,7 @@
 
 ## Run
 
-Requires nightly toolchain (`cargo-fuzz` uses libFuzzer, nightly-only). `tests/fuzz/Cargo.toml` owns every target's explicit policy (`timeout-secs`, `rss-limit-mb`, `max-len`, and optional corpus/backend/target bounds); `just test fuzz` resolves that policy through `xtask`, refuses unsupported libFuzzer options or unmapped targets, and seals one versioned invocation record under `tests/fuzz/artifacts/<target>/invocation-<stamp>.json` before starting the process. Outcomes are written separately to `outcome-<stamp>.json` referencing the invocation checksum.
+Requires nightly toolchain (`cargo-fuzz` uses libFuzzer, nightly-only). `tests/fuzz/Cargo.toml` owns every target's explicit policy (`timeout-secs`, `rss-limit-mb`, `max-len`, and optional corpus/backend/target bounds); `just test fuzz` resolves that policy through `xtask`, refuses unsupported libFuzzer options or unmapped targets, and seals one versioned invocation record under `tests/fuzz/artifacts/<target>/receipts/invocation-<stamp>.json` before starting the process. Outcomes are written separately to `receipts/outcome-<stamp>.json` referencing the invocation checksum.
 
 ```sh
 just test fuzz [SECONDS] [TARGETS...]
@@ -43,10 +43,10 @@ just test fuzz 120 encoded_media_decode
 
 ## Crashes
 
-When a target crashes, times out, or exceeds RSS, libFuzzer saves the raw input under `tests/fuzz/artifacts/<target>/` alongside the sealed `invocation-*.json` and `outcome-*.json` receipts. Reproduce with the original sealed invocation:
+When a target crashes, times out, or exceeds RSS, libFuzzer saves the raw input under `tests/fuzz/artifacts/<target>/` alongside receipts in `tests/fuzz/artifacts/<target>/receipts/invocation-*.json` and `outcome-*.json`. Reproduce with the original sealed invocation:
 
 ```sh
-just test fuzz --record tests/fuzz/artifacts/<target>/invocation-<stamp>.json --input tests/fuzz/artifacts/<target>/<crash-id>
+just test fuzz --record tests/fuzz/artifacts/<target>/receipts/invocation-<stamp>.json --input tests/fuzz/artifacts/<target>/<crash-id>
 ```
 
 Avoid committing crash artifacts — investigate, minimize without losing the original failure predicate, fix, and add a regression test in the owning crate's `tests/`.

@@ -5,7 +5,8 @@ use std::{collections::BTreeSet, fs, io::Cursor};
 
 use kithara_decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory};
 use kithara_resampler::NoResamplerBackend;
-use kithara_test_fixtures::seeds::{self, Admission, SEEDS, Seed, SeedFormat, SeedKind};
+use kithara_stream::ContainerFormat;
+use kithara_test_fixtures::seeds::{self, Admission, SEEDS, Seed, SeedKind};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
@@ -74,10 +75,11 @@ fn run(seed: &Seed) -> Run {
     if !done {
         return Run::Unbounded;
     }
+    let pcm_sha256 = hex(&digest.finalize());
     Run::Ended {
         geometry,
         frames,
-        pcm_sha256: hex(&digest.finalize()),
+        pcm_sha256,
         finite,
         non_silent,
         eof,
@@ -87,20 +89,11 @@ fn run(seed: &Seed) -> Run {
 #[kithara::test(native)]
 fn every_seed_matches_its_pinned_bytes() {
     for seed in SEEDS {
-        let on_disk = fs::read(seeds::directory().join(seed.file))
-            .unwrap_or_else(|e| panic!("{}: {e}", seed.file));
-        assert_eq!(on_disk, seed.bytes, "{}", seed.file);
-        assert_eq!(
-            hex(&Sha256::digest(seed.bytes)),
-            seed.sha256,
-            "{}",
-            seed.file
-        );
-        assert!(
-            !seed.origin.is_empty() && !seed.license.is_empty(),
-            "{}",
-            seed.file
-        );
+        let f = seed.file;
+        let on_disk = fs::read(seeds::directory().join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+        assert_eq!(on_disk, seed.bytes, "{f}");
+        assert_eq!(hex(&Sha256::digest(seed.bytes)), seed.sha256, "{f}");
+        assert!(!seed.origin.is_empty() && !seed.license.is_empty(), "{f}");
     }
 }
 
@@ -116,13 +109,8 @@ fn the_seed_directory_declares_exactly_the_recorded_seeds() {
 
 #[kithara::test(native)]
 fn every_format_carries_a_legal_and_a_broken_seed() {
-    for format in [
-        SeedFormat::Wav,
-        SeedFormat::Adts,
-        SeedFormat::MpegAudio,
-        SeedFormat::Flac,
-        SeedFormat::Mp4,
-    ] {
+    use ContainerFormat::*;
+    for format in [Wav, Adts, MpegAudio, Flac, Mp4] {
         let has = |pred: fn(&Seed) -> bool| SEEDS.iter().any(|s| s.format == format && pred(s));
         assert!(has(|s| s.kind == SeedKind::Valid), "{format:?}");
         assert!(has(|s| s.kind == SeedKind::Truncated), "{format:?}");
@@ -140,6 +128,7 @@ fn legal_seeds_reach_the_real_decoder() {
         let Admission::Decodes(truth) = seed.admission else {
             continue;
         };
+        let f = seed.file;
         let Run::Ended {
             geometry,
             frames,
@@ -149,22 +138,16 @@ fn legal_seeds_reach_the_real_decoder() {
             eof,
         } = run(seed)
         else {
-            panic!("legal seed {} never terminated", seed.file);
+            panic!("legal seed {f} never terminated")
         };
-        assert!(eof && finite && non_silent, "{}", seed.file);
-        assert_eq!(
-            geometry,
-            (truth.sample_rate, truth.channels),
-            "{}",
-            seed.file
-        );
+        assert!(eof && finite && non_silent, "{f}");
+        assert_eq!(geometry, (truth.sample_rate, truth.channels), "{f}");
         assert!(
             (truth.min_frames..=truth.max_frames).contains(&frames),
-            "{}: {frames}",
-            seed.file
+            "{f}: {frames}"
         );
         if let Some(expected) = truth.pcm_sha256 {
-            assert_eq!(pcm_sha256, expected, "{}", seed.file);
+            assert_eq!(pcm_sha256, expected, "{f}");
         }
     }
 }
@@ -172,11 +155,12 @@ fn legal_seeds_reach_the_real_decoder() {
 #[kithara::test(native)]
 fn broken_seeds_end_on_a_typed_terminal() {
     for seed in SEEDS {
+        let f = seed.file;
         match seed.admission {
             Admission::Decodes(_) => {}
-            Admission::Rejected => assert!(matches!(run(seed), Run::Rejected), "{}", seed.file),
-            Admission::Terminal => assert!(!matches!(run(seed), Run::Unbounded), "{}", seed.file),
-            other => panic!("unhandled admission {other:?} for {}", seed.file),
+            Admission::Rejected => assert!(matches!(run(seed), Run::Rejected), "{f}"),
+            Admission::Terminal => assert!(!matches!(run(seed), Run::Unbounded), "{f}"),
+            other => panic!("unhandled admission {other:?} for {f}"),
         }
     }
 }
