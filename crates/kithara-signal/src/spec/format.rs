@@ -7,7 +7,7 @@ use crate::{ChannelLayout, FrameCount, SampleCount, SignalError, time};
 /// Core decoded-audio format information.
 ///
 /// `Default` is intentionally absent because a zero sample rate is invalid.
-#[derive(Clone, Copy, Debug, derive_more::Display, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, derive_more::Display, PartialEq, Eq, Hash)]
 #[display("{} Hz, {} channels", sample_rate, self.channels())]
 pub struct AudioSpec {
     pub sample_rate: NonZeroU32,
@@ -222,6 +222,8 @@ mod tests {
 
     #[kithara::test]
     fn format_identity_and_rate_change_preserve_layout() {
+        use std::collections::HashSet;
+
         use crate::{ChannelLayout, Speakers};
         let rate = consts::INTERLEAVED_RATE;
         assert_eq!(
@@ -236,6 +238,25 @@ mod tests {
         assert_ne!(
             stereo,
             AudioSpec::new(ChannelLayout::unspecified(2), stereo.sample_rate)
+        );
+        assert_eq!(
+            HashSet::from([
+                ChannelLayout::STEREO,
+                ChannelLayout::from_speakers([Speakers::FRONT_RIGHT, Speakers::FRONT_LEFT])
+                    .unwrap(),
+                ChannelLayout::unspecified(2),
+            ])
+            .len(),
+            2
+        );
+        assert_eq!(
+            HashSet::from([
+                stereo,
+                AudioSpec::new(ChannelLayout::STEREO, stereo.sample_rate),
+                AudioSpec::new(ChannelLayout::unspecified(2), stereo.sample_rate),
+            ])
+            .len(),
+            2
         );
         let front =
             Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER | Speakers::LFE;
@@ -264,10 +285,13 @@ mod tests {
 
     #[kithara::test]
     fn format_transport_is_compact_copy_data() {
-        fn copy_value<T: Copy + Eq + std::fmt::Debug>(value: T) {
+        use crate::Speakers;
+
+        fn copy_value<T: Copy + Eq + std::hash::Hash + std::fmt::Debug>(value: T) {
             let copied = value;
             assert_eq!(copied, value);
         }
+        copy_value(Speakers::FRONT_LEFT);
         copy_value(ChannelLayout::STEREO);
         copy_value(AudioSpec::stereo(consts::INTERLEAVED_RATE));
         assert!(size_of::<ChannelLayout>() <= 4);

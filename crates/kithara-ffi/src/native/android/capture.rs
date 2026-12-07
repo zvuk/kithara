@@ -17,7 +17,7 @@ use kithara::{
     },
     play::{CrossfadeSettings, PlayWorkerConfig, ResourcePrep, ResourceSrc},
     queue::{QueueConfig, QueueEvent, QueueSettings, TrackStatus},
-    signal::{AudioSpec, ChannelLayout},
+    signal::AudioSpec,
 };
 use kithara_config::Configure;
 use thiserror::Error;
@@ -142,10 +142,7 @@ fn render(input: &Path, output: &Path, seconds: u32) -> Result<(), CaptureError>
     write_wav_header(&mut file, 0).map_err(|err| CaptureError::step("header-write", err))?;
     let target_frames = u64::from(seconds) * u64::from(consts::SAMPLE_RATE.get());
     let request = OfflineRenderRequest::builder()
-        .spec(AudioSpec::new(
-            ChannelLayout::unspecified(consts::CHANNELS),
-            consts::SAMPLE_RATE,
-        ))
+        .spec(AudioSpec::stereo(consts::SAMPLE_RATE))
         .frames(0..target_frames)
         .build();
     let cancel = CancelScope::new(None);

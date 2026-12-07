@@ -289,7 +289,7 @@ mod tests {
     use kithara_effects::LookaheadMs;
     use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSinkError};
     use kithara_platform::CancelScope;
-    use kithara_signal::SessionFrame;
+    use kithara_signal::{ChannelLayout, SessionFrame};
     use kithara_test_utils::{
         bufpool::{TestPools, pools},
         kithara,
@@ -380,6 +380,32 @@ mod tests {
             host.render(&request, &cancel.token(), &mut Discard),
             Err(OfflineRenderError::SessionModeUnavailable)
         ));
+    }
+
+    #[kithara::test(native)]
+    fn offline_host_requires_positioned_stereo_and_rejects_unspecified_layout() {
+        let mut host = tempo_host();
+        let rate = host.sample_rate();
+        let unspecified = AudioSpec::new(ChannelLayout::unspecified(2), rate);
+        let bad_request = OfflineRenderRequest::builder()
+            .spec(unspecified)
+            .frames(0..4)
+            .build();
+        let ok_request = OfflineRenderRequest::builder()
+            .spec(AudioSpec::stereo(rate))
+            .frames(0..4)
+            .build();
+        let cancel = CancelScope::new(None);
+
+        assert!(matches!(
+            host.render(&bad_request, &cancel.token(), &mut Discard),
+            Err(OfflineRenderError::SpecMismatch { expected, actual })
+                if expected == AudioSpec::stereo(rate) && actual == unspecified
+        ));
+        let report = host
+            .render(&ok_request, &cancel.token(), &mut Discard)
+            .expect("positioned stereo offline capture request succeeds");
+        assert_eq!(report.frames, 4);
     }
 
     /// The output block of [`tempo_host`]: one block is the delivery of a

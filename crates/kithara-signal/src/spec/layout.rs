@@ -7,7 +7,7 @@ bitflags! {
     ///
     /// Iteration visits front left, front right, front center, LFE, back left,
     /// back right, side left, side right. These bits are not native decoder masks.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Speakers: u16 {
         const FRONT_LEFT = 1 << 0;
         const FRONT_RIGHT = 1 << 1;
@@ -24,10 +24,10 @@ bitflags! {
 ///
 /// Positioned samples follow [`Speakers`] order. Unspecified channels preserve
 /// only their count; even one or two channels do not imply speaker roles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChannelLayout(Layout);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Layout {
     Positioned(Speakers),
     Unspecified(u16),
