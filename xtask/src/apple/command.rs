@@ -1748,7 +1748,7 @@ fn run_app(
         &scheme,
         configuration,
         &destination,
-        &derived_data,
+        derived_data.path(),
         tools,
     )?
     .status()
@@ -1757,7 +1757,7 @@ fn run_app(
         bail!("{program} failed");
     }
 
-    let app_path = locate_built_app(&derived_data, &scheme, configuration)?;
+    let app_path = locate_built_app(derived_data.path(), &scheme, configuration)?;
 
     println!("==> Installing {} on simulator", app_path.display());
     let program = tools.program("xcrun");
@@ -2415,14 +2415,15 @@ public typealias SeekCallback = KitharaFFI.SeekCallback
             BTreeMap::from([("CARGO_TARGET_DIR".into(), alias.into_os_string())]),
         );
         let derived_data = demo::prepare_derived_data(&process).unwrap();
-        assert_eq!(derived_data, slot.join(consts::APPLE_DERIVED_DATA_DIR));
+        let expected_derived = crate::ci::apple_derived_data_beside(&slot).unwrap();
+        assert_eq!(derived_data.path(), expected_derived.as_path());
 
         let build = app_xcodebuild(
             &demo_dir,
             "KitharaDemo_iOS",
             "Debug",
             "platform=iOS Simulator,id=owned",
-            &derived_data,
+            derived_data.path(),
             &ToolsConfig::default(),
         )
         .unwrap();
@@ -2433,12 +2434,14 @@ public typealias SeekCallback = KitharaFFI.SeekCallback
         let flag_value = args
             .windows(2)
             .find_map(|pair| (pair[0] == "-derivedDataPath").then(|| pair[1].clone()));
-        assert_eq!(flag_value.as_deref(), derived_data.to_str());
+        assert_eq!(flag_value.as_deref(), derived_data.path().to_str());
 
-        let app_bundle = derived_data.join("Build/Products/Debug-iphonesimulator/KitharaDemo.app");
+        let app_bundle = derived_data
+            .path()
+            .join("Build/Products/Debug-iphonesimulator/KitharaDemo.app");
         fs::create_dir_all(&app_bundle).unwrap();
         assert_eq!(
-            locate_built_app(&derived_data, "KitharaDemo_iOS", "Debug").unwrap(),
+            locate_built_app(derived_data.path(), "KitharaDemo_iOS", "Debug").unwrap(),
             app_bundle
         );
     }
