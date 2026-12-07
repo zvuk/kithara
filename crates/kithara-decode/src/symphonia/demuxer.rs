@@ -6,7 +6,7 @@ use std::{
 };
 
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_stream::{AudioCodec, PendingReason, PrerollHint, ReaderControl};
+use kithara_stream::{PendingReason, PrerollHint, ReaderControl};
 use kithara_test_utils::kithara;
 #[cfg(any(feature = "symphonia", feature = "android"))]
 use symphonia_core::codecs::audio::AudioCodecParameters;
@@ -24,6 +24,7 @@ use super::{
 };
 use crate::{
     CodecPriming, DecodeError, DecodeResult, InputState, PrepareWait,
+    codec::seek_preroll,
     demuxer::{
         DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PreparedPacket, TrackInfo,
     },
@@ -181,7 +182,14 @@ mod raw_clock_tests {
     fn mpeg_seek_translates_the_public_target_and_native_landing(#[case] target: Duration) {
         let mut native = reader();
         let delay = native.tracks()[0].delay.expect("LAME delay");
-        let effective = target.saturating_sub(Duration::from_secs_f64(1_152.0 / 44_100.0));
+        let effective = target.saturating_sub(
+            crate::codec::seek_preroll(
+                kithara_stream::AudioCodec::Mp3,
+                44_100,
+                &CodecPriming::default(),
+            )
+            .expect("MP3 seek pre-roll"),
+        );
         let target_tick = i64::try_from(effective.as_nanos() * 44_100 / 1_000_000_000)
             .expect("fixture target tick");
         let expected = native
@@ -965,10 +973,9 @@ impl Demuxer for SymphoniaDemuxer {
         wait: PrepareWait,
     ) -> DecodeResult<DemuxSeekOutcome> {
         self.prepared = None;
-        let sr = f64::from(self.track_info.sample_rate.max(1));
-        let priming_secs = f64::from(u32::try_from(priming.frames).unwrap_or(u32::MAX)) / sr;
-        let packet_secs = f64::from(mdct_packet_frames(self.track_info.codec)) / sr;
-        let backup_duration = Duration::from_secs_f64(priming_secs.max(packet_secs));
+        let backup_duration =
+            seek_preroll(self.track_info.codec, self.track_info.sample_rate, &priming)
+                .unwrap_or(Duration::ZERO);
         let seek_start = self
             .byte_map
             .as_ref()
@@ -1148,14 +1155,6 @@ impl SymphoniaDemuxer {
     }
 }
 
-const fn mdct_packet_frames(codec: AudioCodec) -> u32 {
-    match codec {
-        AudioCodec::Mp3 => 1152,
-        AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2 => 1024,
-        _ => 0,
-    }
-}
-
 #[cfg(all(test, feature = "symphonia"))]
 mod tests {
     use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
@@ -1294,6 +1293,50 @@ mod tests {
         assert_eq!(
             pending_reason(&error),
             Some(PendingReason::NotReady(NotReadyCause::SourcePending))
+        );
+    }
+
+    #[kithara::test]
+    fn aac_seek_without_declared_priming_backs_off_by_warmup_access_units() {
+        use kithara_platform::time::Duration;
+        use kithara_stream::AudioCodec;
+        use kithara_test_fixtures::assets::signal_profile_m4a_aac_44100_2ch;
+
+        use crate::{
+            codec::{CodecPriming, access_unit_frames, seek_warmup_access_units},
+            demuxer::DemuxSeekOutcome,
+            symphonia::FileOpen,
+        };
+
+        let bytes = signal_profile_m4a_aac_44100_2ch().bytes().to_vec();
+        let (mut demuxer, _) = SymphoniaDemuxer::open_file(
+            io::Cursor::new(bytes),
+            FileOpen {
+                byte_len_handle: None,
+                byte_map: None,
+                container: Some(kithara_stream::ContainerFormat::Mp4),
+                hint: Some("m4a".to_string()),
+                control: kithara_stream::ReaderControl::new(None),
+            },
+        )
+        .expect("AAC M4A demuxer");
+
+        let target = Duration::from_secs(3);
+        let sr = demuxer.track_info().sample_rate;
+        let warmup_frames =
+            seek_warmup_access_units(AudioCodec::AacLc) * access_unit_frames(AudioCodec::AacLc);
+        let expected_warmup = Duration::from_secs_f64(f64::from(warmup_frames) / f64::from(sr));
+
+        let DemuxSeekOutcome::Landed { landed_at, .. } = demuxer
+            .seek(target, CodecPriming::default())
+            .expect("AAC seek")
+        else {
+            panic!("expected landed seek");
+        };
+        assert!(
+            landed_at <= target.saturating_sub(expected_warmup),
+            "expected landed_at ({landed_at:?}) <= {:?} (target {target:?} - warmup {expected_warmup:?})",
+            target.saturating_sub(expected_warmup)
         );
     }
 }

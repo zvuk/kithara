@@ -34,7 +34,7 @@ pub use index::persistence::{FlushHub, FlushPolicy, FlushPolicyPatch};
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use layout::{
     AssetLayout, AssetLayoutRegistry, AssetResource, AssetScope, AssetSource, DefaultLayout,
-    ResourceKey,
+    LayoutHasher, ResourceKey,
 };
 pub use resource::{
     AcquisitionResult, AssetResourceState, BaseReader, BaseWriter, RawWriteHandle, ReadSide,

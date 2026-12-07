@@ -305,20 +305,14 @@ impl AppleAudioFile {
         starting_packet: u64,
         buf: &mut [u8],
     ) -> DecodeResult<Option<(u32, AudioStreamPacketDescription)>> {
-        let mut packets: UInt32 = 1;
         let mut desc = AudioStreamPacketDescription::default();
-        let starting_packet = SInt64::try_from(starting_packet).map_err(DecodeError::backend)?;
-        let callbacks = self.handle.callbacks();
-        callbacks.last_error.set(None);
-        callbacks.terminal_short_read.set(None);
-        let read =
-            self.handle
-                .read_packet_data(starting_packet, Some(&mut desc), &mut packets, buf);
-
-        let AudioFilePacketRead { bytes, packets } = self
-            .handle
-            .callbacks()
-            .finish_read(read, "AudioFileReadPacketData")?;
+        let AudioFilePacketRead { bytes, packets } = self.read_packets_raw(
+            starting_packet,
+            Some(&mut desc),
+            1,
+            buf,
+            "AudioFileReadPacketData",
+        )?;
         if packets == 0 {
             return Ok(None);
         }
@@ -337,6 +331,24 @@ impl AppleAudioFile {
         max_packets: u32,
         buf: &mut [u8],
     ) -> DecodeResult<(u32, u32)> {
+        let read = self.read_packets_raw(
+            starting_packet,
+            None,
+            max_packets,
+            buf,
+            "AudioFileReadPacketData(cbr)",
+        )?;
+        Ok((read.bytes, read.packets))
+    }
+
+    fn read_packets_raw(
+        &mut self,
+        starting_packet: u64,
+        packet_desc: Option<&mut AudioStreamPacketDescription>,
+        max_packets: u32,
+        buf: &mut [u8],
+        op: &'static str,
+    ) -> DecodeResult<AudioFilePacketRead> {
         let mut packets: UInt32 = max_packets;
         let starting_packet = SInt64::try_from(starting_packet).map_err(DecodeError::backend)?;
         let callbacks = self.handle.callbacks();
@@ -344,12 +356,8 @@ impl AppleAudioFile {
         callbacks.terminal_short_read.set(None);
         let read = self
             .handle
-            .read_packet_data(starting_packet, None, &mut packets, buf);
-        let read = self
-            .handle
-            .callbacks()
-            .finish_read(read, "AudioFileReadPacketData(cbr)")?;
-        Ok((read.bytes, read.packets))
+            .read_packet_data(starting_packet, packet_desc, &mut packets, buf);
+        self.handle.callbacks().finish_read(read, op)
     }
 
     pub(crate) fn set_byte_len_handle(&self, handle: Option<Arc<AtomicU64>>) {

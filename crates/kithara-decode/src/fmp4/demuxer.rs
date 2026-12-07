@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     PrepareWait,
-    codec::{CodecPriming, access_unit_frames, seek_warmup_access_units},
+    codec::{CodecPriming, seek_preroll},
     demuxer::{
         DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PrerollHint, TrackInfo,
     },
@@ -473,26 +473,14 @@ fn intra_segment_landing(
     if priming.packets != 0 || priming.byte_margin != 0 || priming.frames != 0 {
         return None;
     }
-    let frames = seek_warmup_access_units(codec).saturating_mul(access_unit_frames(codec));
-    if frames == 0 {
-        return None;
-    }
-    let warmup = Duration::from_secs_f64(f64::from(frames) / f64::from(sample_rate.max(1)));
-    Some(seek_target.saturating_sub(warmup))
+    seek_preroll(codec, sample_rate, priming).map(|warmup| seek_target.saturating_sub(warmup))
 }
 
 fn warmup_backoff(codec: AudioCodec, sample_rate: u32, priming: &CodecPriming) -> Option<Duration> {
     if priming.packets == 0 {
         return None;
     }
-    let au = access_unit_frames(codec);
-    if au == 0 {
-        return None;
-    }
-    let frames = priming.packets.saturating_mul(au);
-    Some(Duration::from_secs_f64(
-        f64::from(frames) / f64::from(sample_rate.max(1)),
-    ))
+    seek_preroll(codec, sample_rate, priming)
 }
 
 /// Where a seek landed relative to its target: the requested `target`

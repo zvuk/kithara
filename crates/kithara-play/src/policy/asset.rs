@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
-use kithara_assets::{AssetLayout, AssetResource, AssetSource, DefaultLayout};
-use sha2::{Digest, Sha256};
+use kithara_assets::{AssetLayout, AssetResource, AssetSource, DefaultLayout, LayoutHasher};
 use url::Url;
 
 use super::domain::DomainPattern;
@@ -76,20 +75,19 @@ impl QueryIdentityRule {
             return None;
         }
 
-        let mut hasher = Sha256::new();
-        hasher.update(consts::IDENTITY_DOMAIN);
+        let mut hasher = LayoutHasher::new(consts::IDENTITY_DOMAIN);
         for key in &self.keys {
-            hash_field(&mut hasher, key.as_bytes());
+            hasher.update_field(key.as_bytes());
             let values = pairs
                 .iter()
                 .filter(|(name, _)| name.as_ref() == key)
                 .map(|(_, value)| value.as_bytes());
-            hash_len(&mut hasher, values.clone().count());
+            hasher.update_len(values.clone().count());
             for value in values {
-                hash_field(&mut hasher, value);
+                hasher.update_field(value);
             }
         }
-        Some(finish_hash(hasher))
+        Some(hasher.finish())
     }
 
     fn matches(&self, url: &Url) -> bool {
@@ -153,28 +151,13 @@ impl AssetLayout for QueryIdentityLayout {
 }
 
 fn combined_discriminator(discriminator: Option<&str>, identity: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(consts::DISCRIMINATOR_DOMAIN);
+    let mut hasher = LayoutHasher::new(consts::DISCRIMINATOR_DOMAIN);
     if let Some(discriminator) = discriminator {
-        hasher.update([1]);
-        hash_field(&mut hasher, discriminator.as_bytes());
+        hasher.update_bytes(&[1]);
+        hasher.update_field(discriminator.as_bytes());
     } else {
-        hasher.update([0]);
+        hasher.update_bytes(&[0]);
     }
-    hash_field(&mut hasher, identity);
-    finish_hash(hasher)
-}
-
-fn hash_field(hasher: &mut Sha256, value: &[u8]) {
-    hash_len(hasher, value.len());
-    hasher.update(value);
-}
-
-fn hash_len(hasher: &mut Sha256, value: usize) {
-    hasher.update(u64::try_from(value).unwrap_or(u64::MAX).to_be_bytes());
-}
-
-fn finish_hash(hasher: Sha256) -> String {
-    let hash = hasher.finalize();
-    hex::encode(&hash[..consts::HASH_BYTES])
+    hasher.update_field(identity);
+    hasher.finish()
 }
