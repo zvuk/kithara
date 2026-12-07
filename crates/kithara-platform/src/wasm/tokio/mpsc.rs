@@ -319,7 +319,9 @@ impl<T> Drop for ReceiverCore<T> {
         inner.data_waiter = None;
         self.pending_waiter = None;
         let waiters = mem::take(&mut inner.space_waiters);
+        let queued = mem::take(&mut inner.queue);
         drop(inner);
+        drop(queued);
         for (_, waker) in waiters {
             waker.wake();
         }

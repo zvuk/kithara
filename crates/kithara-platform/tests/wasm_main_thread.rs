@@ -16,7 +16,7 @@ use kithara_platform::{
     thread,
     time::Duration,
     tokio::{
-        sync::{OnceCell, Semaphore, broadcast, mpsc, watch},
+        sync::{OnceCell, Semaphore, broadcast, mpsc, oneshot, watch},
         task::spawn as spawn_local,
     },
 };
@@ -53,6 +53,71 @@ fn poll_once<F: Future + Unpin>(fut: &mut F) -> Poll<F::Output> {
     std::pin::Pin::new(fut).poll(&mut cx)
 }
 
+fn run_with_worker_progress(progress: &AtomicUsize, mut operation: impl FnMut()) {
+    for _ in 0..HOT_ITERS {
+        let before = progress.load(Ordering::Acquire);
+        loop {
+            operation();
+            if progress.load(Ordering::Acquire) != before {
+                break;
+            }
+        }
+    }
+    assert!(progress.load(Ordering::Acquire) >= HOT_ITERS);
+}
+
+#[wasm_bindgen_test]
+fn regression_receiver_drop_closes_queued_replies_with_live_senders() {
+    init_main_thread();
+    let (tx, rx) = mpsc::channel(1);
+    let (utx, urx) = mpsc::unbounded_channel();
+    let (reply, response) = oneshot::channel::<()>();
+    let (unbounded_reply, unbounded_response) = oneshot::channel::<()>();
+    tx.try_send(reply).expect("queue bounded reply");
+    utx.send(unbounded_reply).expect("queue unbounded reply");
+    drop(rx);
+    drop(urx);
+
+    let mut response = pin!(response);
+    let mut unbounded_response = pin!(unbounded_response);
+    assert!(matches!(poll_once(&mut response), Poll::Ready(Err(_))));
+    assert!(matches!(
+        poll_once(&mut unbounded_response),
+        Poll::Ready(Err(_))
+    ));
+    let (reply, _) = oneshot::channel();
+    let (unbounded_reply, _) = oneshot::channel();
+    assert!(matches!(
+        tx.try_send(reply),
+        Err(mpsc::TrySendError::Closed(_))
+    ));
+    assert!(utx.send(unbounded_reply).is_err());
+}
+
+#[wasm_bindgen_test]
+fn regression_notify_broadcast_reaches_unpolled_futures_without_spending_permit() {
+    init_main_thread();
+    let notify = Notify::new();
+    let mut waiting = pin!(notify.notified());
+    let mut unpolled = pin!(notify.notified());
+    assert_eq!(poll_once(&mut waiting), Poll::Pending);
+    notify.notify_waiters();
+    assert_eq!(poll_once(&mut waiting), Poll::Ready(()));
+    assert_eq!(poll_once(&mut unpolled), Poll::Ready(()));
+    let mut after_broadcast = pin!(notify.notified());
+    assert_eq!(poll_once(&mut after_broadcast), Poll::Pending);
+
+    let stored = Notify::new();
+    stored.notify_one();
+    let mut before_broadcast = pin!(stored.notified());
+    stored.notify_waiters();
+    assert_eq!(poll_once(&mut before_broadcast), Poll::Ready(()));
+    let mut consumes_permit = pin!(stored.notified());
+    assert_eq!(poll_once(&mut consumes_permit), Poll::Ready(()));
+    let mut no_permit = pin!(stored.notified());
+    assert_eq!(poll_once(&mut no_permit), Poll::Pending);
+}
+
 #[wasm_bindgen_test]
 async fn broadcast_main_thread_send_contends_with_worker_receiver() {
     init_main_thread();
@@ -60,26 +125,29 @@ async fn broadcast_main_thread_send_contends_with_worker_receiver() {
     let ready = Arc::new(AtomicBool::new(false));
     let go = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
+    let progress = Arc::new(AtomicUsize::new(0));
 
     let worker = thread::spawn({
         let tx = tx.clone();
         let ready = Arc::clone(&ready);
         let go = Arc::clone(&go);
         let stop = Arc::clone(&stop);
+        let progress = Arc::clone(&progress);
         move || {
             await_go(&ready, &go);
             while !stop.load(Ordering::Acquire) {
                 let _ = worker_rx.try_recv();
                 let mut sub = tx.subscribe();
                 let _ = sub.try_recv();
+                progress.fetch_add(1, Ordering::Release);
             }
         }
     });
 
     await_worker_start(&ready, &go).await;
-    for i in 0..HOT_ITERS {
-        let _ = tx.send(i);
-    }
+    run_with_worker_progress(&progress, || {
+        tx.send(1).expect("worker receiver alive");
+    });
     stop.store(true, Ordering::Release);
     worker.join_async().await.expect("broadcast worker joined");
 
@@ -104,25 +172,28 @@ async fn notify_main_thread_notified_contends_with_worker_notify_one() {
     let ready = Arc::new(AtomicBool::new(false));
     let go = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
+    let progress = Arc::new(AtomicUsize::new(0));
 
     let worker = thread::spawn({
         let notify = Arc::clone(&notify);
         let ready = Arc::clone(&ready);
         let go = Arc::clone(&go);
         let stop = Arc::clone(&stop);
+        let progress = Arc::clone(&progress);
         move || {
             await_go(&ready, &go);
             while !stop.load(Ordering::Acquire) {
                 notify.notify_one();
+                progress.fetch_add(1, Ordering::Release);
             }
         }
     });
 
     await_worker_start(&ready, &go).await;
-    for _ in 0..HOT_ITERS {
+    run_with_worker_progress(&progress, || {
         let mut fut = pin!(notify.notified());
         let _ = poll_once(&mut fut);
-    }
+    });
     stop.store(true, Ordering::Release);
     worker.join_async().await.expect("notify worker joined");
 
@@ -144,12 +215,14 @@ async fn watch_main_thread_borrows_and_awaits_while_worker_sends() {
     let ready = Arc::new(AtomicBool::new(false));
     let go = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
+    let progress = Arc::new(AtomicUsize::new(0));
 
     let worker = thread::spawn({
         let tx = tx.clone();
         let ready = Arc::clone(&ready);
         let go = Arc::clone(&go);
         let stop = Arc::clone(&stop);
+        let progress = Arc::clone(&progress);
         move || {
             await_go(&ready, &go);
             let mut n = 1usize;
@@ -157,18 +230,19 @@ async fn watch_main_thread_borrows_and_awaits_while_worker_sends() {
                 let _ = tx.send(n);
                 let _ = tx.send_replace(n + 1);
                 n = n.wrapping_add(2);
+                progress.fetch_add(1, Ordering::Release);
             }
         }
     });
 
     await_worker_start(&ready, &go).await;
-    for _ in 0..HOT_ITERS {
+    run_with_worker_progress(&progress, || {
         let a = rx.borrow();
         let b = rx.borrow();
         assert_eq!(*a, *b);
         drop((a, b));
         let _ = rx.borrow_and_update();
-    }
+    });
     stop.store(true, Ordering::Release);
     worker.join_async().await.expect("watch worker joined");
 
@@ -185,26 +259,37 @@ async fn once_lock_main_thread_races_worker_initialization() {
     init_main_thread();
     let cells: Arc<Vec<OnceLock<usize>>> =
         Arc::new((0..ONCE_CELLS).map(|_| OnceLock::new()).collect());
-    let ready = Arc::new(AtomicBool::new(false));
-    let go = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(AtomicUsize::new(0));
 
     let worker = thread::spawn({
         let cells = Arc::clone(&cells);
-        let ready = Arc::clone(&ready);
-        let go = Arc::clone(&go);
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
         move || {
-            await_go(&ready, &go);
             for (idx, cell) in cells.iter().enumerate() {
-                let value = *cell.get_or_init(|| idx);
-                assert_eq!(value, idx);
+                let value = cell.get_or_init(|| {
+                    entered.store(idx + 1, Ordering::Release);
+                    while release.load(Ordering::Acquire) != idx + 1 {
+                        std::hint::spin_loop();
+                    }
+                    idx
+                });
+                assert_eq!(*value, idx);
             }
         }
     });
 
-    await_worker_start(&ready, &go).await;
     for (idx, cell) in cells.iter().enumerate() {
-        let value = *cell.get_or_init(|| idx);
-        assert_eq!(value, idx);
+        wait_until(Duration::from_secs(5), "worker owns initializer", || {
+            entered.load(Ordering::Acquire) == idx + 1
+        })
+        .await
+        .expect("worker entered initialization");
+        assert!(cell.get().is_none(), "worker has not published the value");
+        release.store(idx + 1, Ordering::Release);
+        let value = cell.get_or_init(|| panic!("worker must own initialization"));
+        assert_eq!(*value, idx);
     }
     worker.join_async().await.expect("once_lock worker joined");
 }
@@ -254,6 +339,7 @@ async fn mpsc_semaphore_and_once_cell_contend_across_main_and_worker() {
     let ready = Arc::new(AtomicBool::new(false));
     let go = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
+    let progress = Arc::new(AtomicUsize::new(0));
 
     let worker = thread::spawn({
         let sem = Arc::clone(&sem);
@@ -262,6 +348,7 @@ async fn mpsc_semaphore_and_once_cell_contend_across_main_and_worker() {
         let ready = Arc::clone(&ready);
         let go = Arc::clone(&go);
         let stop = Arc::clone(&stop);
+        let progress = Arc::clone(&progress);
         move || {
             await_go(&ready, &go);
             let async_done = spawn_local({
@@ -286,16 +373,17 @@ async fn mpsc_semaphore_and_once_cell_contend_across_main_and_worker() {
             while !stop.load(Ordering::Acquire) {
                 let mut acquire = pin!(Arc::clone(&sem).acquire_owned());
                 let _ = poll_once(&mut acquire);
+                progress.fetch_add(1, Ordering::Release);
             }
             drop(async_done);
         }
     });
 
     await_worker_start(&ready, &go).await;
-    for _ in 0..HOT_ITERS {
+    run_with_worker_progress(&progress, || {
         let mut acquire = pin!(Arc::clone(&sem).acquire_owned());
         let _ = poll_once(&mut acquire);
-    }
+    });
     stop.store(true, Ordering::Release);
     drop(held);
 

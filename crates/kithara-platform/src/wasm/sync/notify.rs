@@ -23,6 +23,7 @@ struct Waiter {
 
 #[derive(Default)]
 struct Inner {
+    generation: u64,
     permit: bool,
     waiters: VecDeque<Waiter>,
 }
@@ -39,6 +40,7 @@ impl Notify {
     pub const fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
+                generation: 0,
                 permit: false,
                 waiters: VecDeque::new(),
             }),
@@ -48,9 +50,10 @@ impl Notify {
     /// Returns a future that completes when notified by [`Notify::notify_one`]
     /// or [`Notify::notify_waiters`].
     pub fn notified(&self) -> Notified<'_> {
+        let generation = self.inner.lock().generation;
         Notified {
             notify: self,
-            state: NotifiedState::Init,
+            state: NotifiedState::Init(generation),
         }
     }
 
@@ -70,9 +73,10 @@ impl Notify {
         }
     }
 
-    /// Wakes all currently parked tasks without storing a permit.
+    /// Completes all notification futures created before this call without storing a permit.
     pub fn notify_waiters(&self) {
         let mut inner = self.inner.lock();
+        inner.generation = inner.generation.wrapping_add(1);
         let waiters: Vec<Waiter> = inner.waiters.drain(..).collect();
         for waiter in &waiters {
             waiter
@@ -93,7 +97,7 @@ impl fmt::Debug for Notify {
 }
 
 enum NotifiedState {
-    Init,
+    Init(u64),
     Waiting(Arc<AtomicU8>),
     Done,
 }
@@ -108,7 +112,7 @@ impl Future for Notified<'_> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        match &self.state {
+        let generation = match &self.state {
             NotifiedState::Done => return Poll::Ready(()),
             NotifiedState::Waiting(grant) => {
                 if grant.load(Ordering::Acquire) != consts::WAITING {
@@ -132,10 +136,15 @@ impl Future for Notified<'_> {
                 drop(inner);
                 return Poll::Pending;
             }
-            NotifiedState::Init => {}
-        }
+            NotifiedState::Init(generation) => *generation,
+        };
 
         let mut inner = self.notify.inner.lock();
+        if inner.generation != generation {
+            drop(inner);
+            self.state = NotifiedState::Done;
+            return Poll::Ready(());
+        }
         if inner.permit {
             inner.permit = false;
             drop(inner);
