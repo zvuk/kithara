@@ -23,8 +23,7 @@ final class PlayerScreenshots: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
-        // Tab buttons show their rawValue ("EQ", "Settings") as label.
-        let eqTab = app.buttons["EQ"]
+        let eqTab = app.buttons["Equalizer"]
         XCTAssertTrue(eqTab.waitForExistence(timeout: 5))
         eqTab.tap()
         attachScreenshot(named: "ios-eq")
@@ -38,6 +37,16 @@ final class PlayerScreenshots: XCTestCase {
         XCTAssertTrue(settingsTab.waitForExistence(timeout: 5))
         settingsTab.tap()
         attachScreenshot(named: "ios-settings")
+    }
+
+    func testCaptureCrossfadeTab() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
+        let crossfadeTab = app.buttons["Crossfade"]
+        XCTAssertTrue(crossfadeTab.waitForExistence(timeout: 5))
+        crossfadeTab.tap()
+        attachScreenshot(named: "ios-crossfade")
     }
 
     private func attachScreenshot(named name: String) {

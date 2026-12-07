@@ -235,7 +235,7 @@ fn a_source_continuation_keeps_its_cue_and_rebinds_at_the_native_cut(#[case] app
             deck.apply(
                 TrackCommand::Fade {
                     at,
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::In,
                 },
                 out,

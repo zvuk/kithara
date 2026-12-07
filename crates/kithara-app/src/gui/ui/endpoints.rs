@@ -335,6 +335,30 @@ static ENDPOINTS: &[Endpoint] = &[
         scopes: Endpoint::GLOBAL,
     },
     Endpoint {
+        category: EndpointCategory::Command,
+        id: "mix.crossfade_duration_unit",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
+        category: EndpointCategory::Telemetry,
+        id: "mix.crossfade_duration_unit",
+        value: ValueKind::Text,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
+        category: EndpointCategory::Telemetry,
+        id: "mix.crossfade_duration_text",
+        value: ValueKind::Text,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
+        category: EndpointCategory::Parameter,
+        id: "mix.crossfade_duration_value",
+        value: ValueKind::Scalar,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
         category: EndpointCategory::Telemetry,
         id: "player.output.levels",
         value: ValueKind::Stereo,

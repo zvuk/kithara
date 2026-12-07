@@ -113,7 +113,7 @@ fn proc_extra() -> (
     let config = crate::HostConfig::builder(pools()).build().channel_config();
     let (queue, inbox) = scoped_channel(config);
     let mut store = ProcStore::with_capacity(3);
-    assert!(install_render_context(&mut store).is_ok());
+    assert!(install_render_context(&mut store, 65).is_ok());
     assert!(
         store
             .insert(TransportState::new(
@@ -192,7 +192,7 @@ fn offline_inbox_returns_only_after_the_entire_render_turn() {
         .expect("transport state")
         .park_offline_inbox()
         .expect("park offline inbox");
-    let mut processor = SessionTransportProcessor;
+    let mut processor = SessionTransportProcessor::new(65);
     let mut clock = 0;
     for _turn in 0..2 {
         owner.begin_render(21).expect("begin offline render");
@@ -308,7 +308,7 @@ fn begin_pass_at(state: &mut SessionState<(), TestPools>, now: i64) {
 fn restart_axis(state: &mut SessionState<(), TestPools>) {
     state.iteration_clock = None;
     let (mut logger, _logger_rx) = realtime_logger(RealtimeLoggerConfig::default());
-    SessionTransportProcessor.stream_stopped(&mut ProcStreamCtx {
+    SessionTransportProcessor::new(65).stream_stopped(&mut ProcStreamCtx {
         store: proc_store(state),
         logger: &mut logger,
     });
@@ -399,7 +399,7 @@ fn snapshot(output: &mut Output<TransportObservation>) -> SessionTransportSnapsh
 /// A transport that rendered its first block.
 fn active_harness() -> Harness {
     let (mut extra, output, queue) = proc_extra();
-    let mut processor = SessionTransportProcessor;
+    let mut processor = SessionTransportProcessor::new(65);
     process_node(&mut processor, &proc_info_at(0), &mut extra);
     (processor, extra, output, queue)
 }
@@ -1904,4 +1904,47 @@ fn transport_event_is_owned_by_kithara_host() {
         ::core::any::type_name::<crate::TransportEvent>(),
         "kithara_host::session::transport::event::TransportEvent"
     );
+}
+
+#[kithara::test]
+fn render_context_retains_mid_block_tempo_spans_under_another_partition() {
+    let mut takes = Vec::new();
+    let first = block_frame(1);
+    let change = first + 117;
+    let end = block_frame(3);
+    for block in [consts::TRANSPORT_BLOCK_FRAMES, 97] {
+        let (mut processor, mut extra, _output, mut queue) = active_harness();
+        send_tempo(&mut queue, 60.0, When::At(SessionFrame::new(change)));
+        let mut at = first;
+        let mut take = Vec::new();
+        while at < end {
+            let mut info = proc_info_at(at);
+            info.frames = block.min(usize::try_from(end - at).expect("frames"));
+            process_node(&mut processor, &info, &mut extra);
+            let context = read_render_context(&extra.store, &info).expect("published context");
+            for offset in 0..info.frames {
+                let frame = at + i64::try_from(offset).expect("offset");
+                let beat = f64::from(context.beat_at(SessionFrame::new(frame)).expect("beat"));
+                let seconds = num_traits::AsPrimitive::<f64>::as_(frame - change)
+                    / f64::from(sample_rate().get());
+                let expected = if frame <= change {
+                    num_traits::AsPrimitive::<f64>::as_(frame) * 2.0
+                        / f64::from(sample_rate().get())
+                } else {
+                    num_traits::AsPrimitive::<f64>::as_(change) * 2.0
+                        / f64::from(sample_rate().get())
+                        + seconds
+                        + 0.005 * (1.0 - (-seconds / 0.005).exp())
+                };
+                assert!(
+                    (beat - expected).abs() < 1.0e-14,
+                    "frame {frame}: {beat} != {expected}"
+                );
+                take.push(beat);
+            }
+            at += i64::try_from(info.frames).expect("frames");
+        }
+        takes.push(take);
+    }
+    assert_eq!(takes[0], takes[1]);
 }

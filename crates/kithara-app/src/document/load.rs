@@ -114,7 +114,7 @@ impl Config {
     /// The media-identity registry the asset store reads.
     #[must_use]
     pub fn asset_layouts(&self) -> AssetLayoutRegistry {
-        asset_layouts(&self.document.assets)
+        asset_layouts(&self.document.assets, &self.document.drm)
     }
 
     /// Knobs the document sets on the asset store. A document that names no
@@ -540,7 +540,7 @@ mod tests {
             .duration
             .expect("the shipped document names a crossfade");
         assert!(
-            (crossfade - 5.0).abs() < f32::EPSILON,
+            matches!(crossfade, kithara::play::CrossfadeLength::Seconds(s) if (s - 5.0).abs() < f32::EPSILON),
             "the shipped document pins the 5-second crossfade against the crate default of 1.0"
         );
     }

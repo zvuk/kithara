@@ -672,7 +672,7 @@ async fn assert_failed_replacement_keeps_incumbent(
             newcomer.apply(
                 TrackCommand::Fade {
                     at,
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::In,
                 },
                 out,

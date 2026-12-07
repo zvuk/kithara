@@ -18,7 +18,9 @@ pub(super) use num_traits::{ToPrimitive, cast};
 use super::*;
 use crate::PcmReceiver;
 pub(super) use crate::{
-    CrossfadeCurve, CrossfadeSettings,
+    CrossfadeCurve,
+    CrossfadeLength::Seconds,
+    CrossfadeSettings,
     bridge::{DeckEqChange, DeckPart, DeckRefusal, Fade, FadeDir, Returned},
     rt::DeckMixerConfig,
     test_pools::pools,
@@ -138,7 +140,7 @@ pub(super) fn proc_info() -> ProcInfo {
 #[kithara::test]
 fn session_processors_read_the_same_host_context() {
     let mut store = ProcStore::with_capacity(1);
-    super::super::super::install_render_context(&mut store)
+    super::super::super::install_render_context(&mut store, 65)
         .expect("invariant: fixture installs one context slot");
     super::super::super::publish_render_context(
         &mut store,
@@ -149,13 +151,14 @@ fn session_processors_read_the_same_host_context() {
             Some(TransportRevision::first()),
         )
         .expect("invariant: fixture output range is ordered"),
+        &[],
     )
     .expect("invariant: fixture context slot exists");
     let info = proc_info();
     let left = read_render_context(&store, &info).expect("session context");
     let right = read_render_context(&store, &info).expect("session context");
 
-    assert!(std::ptr::eq(left, right));
+    assert_eq!(left, right);
     assert_eq!(left.session_epoch(), SessionEpoch::new(3));
     assert_eq!(left.transport_revision(), Some(TransportRevision::first()));
 }
@@ -243,7 +246,7 @@ pub(super) fn render_realtime(
     .expect("output range");
     mixer.mixer.render_block(
         Some(level),
-        Some(&context),
+        Some(&kithara_warp::RenderContext::new(context, &[]).expect("physical context")),
         frame_at(start),
         buffers,
         frames,
@@ -278,10 +281,10 @@ pub(super) fn start_dc(mixer: &mut TestMixer, ends: &mut TestEnds, slots: &[Slot
         });
         parts.push(DeckPart::Start {
             slot: *slot,
-            fade: Fade::Crossfade(
-                CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5)
+            fade: Fade::Crossfade(crate::mock::envelope(
+                CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
                     .expect("instant start"),
-            ),
+            )),
         });
     }
     send(ends, When::Next, parts);
@@ -339,13 +342,13 @@ fn an_interrupted_stop_still_answers_its_batch(#[case] replace: bool) {
     let (mut mixer, mut ends) = mixer();
     start_dc(&mut mixer, &mut ends, &[A]);
     let settings =
-        CrossfadeSettings::new(2.0, CrossfadeCurve::Linear, 1.0, 0.5).expect("long ramp");
+        CrossfadeSettings::new(Seconds(2.0), CrossfadeCurve::Linear, 1.0, 0.5).expect("long ramp");
     let stop = send(
         &mut ends,
         at(BLOCK),
         vec![DeckPart::Stop {
             slot: A,
-            fade: Fade::Crossfade(settings),
+            fade: Fade::Crossfade(crate::mock::envelope(settings)),
         }],
     );
     let interrupted_at = BLOCK + 32;
@@ -445,7 +448,7 @@ fn interrupted_stops_release_credit_beyond_the_deck_capacity() {
     let (mut mixer, mut ends) = mixer_with_config(DeckMixerConfig::default(), CAPACITY);
     start_dc(&mut mixer, &mut ends, &[A]);
     let settings =
-        CrossfadeSettings::new(2.0, CrossfadeCurve::Linear, 1.0, 0.5).expect("long ramp");
+        CrossfadeSettings::new(Seconds(2.0), CrossfadeCurve::Linear, 1.0, 0.5).expect("long ramp");
     for iteration in 0..2 * CAPACITY {
         let frame = BLOCK + iteration * 32;
         let scope = ends.deck.scope;
@@ -454,7 +457,7 @@ fn interrupted_stops_release_credit_beyond_the_deck_capacity() {
                 frame,
                 DeckPart::Stop {
                     slot: A,
-                    fade: Fade::Crossfade(settings),
+                    fade: Fade::Crossfade(crate::mock::envelope(settings)),
                 },
             ),
             (
@@ -514,9 +517,10 @@ fn adopt_never_mixes_a_blocked_older_packet_or_publishes_its_mark(#[case] check_
         spec, old, 0, 0, &[1.0; 32],
     ))));
     let resource = Box::new(receiver);
-    let instant = Fade::Crossfade(
-        CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5).expect("instant envelope"),
-    );
+    let instant = Fade::Crossfade(crate::mock::envelope(
+        CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
+            .expect("instant envelope"),
+    ));
     send(
         &mut ends,
         at(0),

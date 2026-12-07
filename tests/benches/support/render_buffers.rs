@@ -16,7 +16,9 @@ use kithara::{
     file::{File, FileConfig, FileSrc},
     host::{HostCommand, HostSettingsChange},
     platform::time::Duration,
-    play::{PlayWorker, PlayWorkerConfig, SessionDuckingMode, TrackConfig},
+    play::{
+        CrossfadeLength::Seconds, PlayWorker, PlayWorkerConfig, SessionDuckingMode, TrackConfig,
+    },
     queue::TrackSource,
     signal::{AudioSpec, OutputContext, SegmentId, SessionEpoch, SessionFrame},
 };
@@ -47,10 +49,10 @@ fn spec() -> AudioSpec {
     AudioSpec::stereo(rate())
 }
 fn instant() -> Fade {
-    Fade::Crossfade(CrossfadeSettings {
-        duration: 0.0,
+    Fade::Crossfade(kithara_render::mock::envelope(CrossfadeSettings {
+        duration: Seconds(0.0),
         ..CrossfadeSettings::default()
-    })
+    }))
 }
 
 fn assert_pcm(actual: &[f32], expected: &[f32]) {
@@ -96,7 +98,7 @@ impl DeckFixture {
         );
         let mut store = ProcStore::with_capacity(2);
         assert!(store.insert(inbox).is_ok());
-        install_render_context(&mut store).expect("context slot");
+        install_render_context(&mut store, 65).expect("context slot");
         let (logger, _) = realtime_logger(RealtimeLoggerConfig::default());
         Self {
             mixer,
@@ -155,6 +157,7 @@ impl DeckFixture {
                 None,
             )
             .expect("output"),
+            &[],
         )
         .expect("publish");
         let info = ProcInfo {

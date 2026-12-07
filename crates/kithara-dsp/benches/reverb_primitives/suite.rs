@@ -36,19 +36,20 @@ fn routed_diffuse(c: &mut Criterion) {
             group.bench_function(
                 BenchmarkId::new("diffuse", format!("{name}_size_{frames}")),
                 |b| {
-                b.iter_batched_ref(
-                    || input.clone(),
-                    |samples| {
-                        kernel(
-                            std::hint::black_box(samples),
-                            std::hint::black_box(&history),
-                            std::hint::black_box(0.5),
-                            std::hint::black_box(&mut writes),
-                        )
-                    },
-                    BatchSize::NumIterations(64),
-                );
-            });
+                    b.iter_batched_ref(
+                        || input.clone(),
+                        |samples| {
+                            kernel(
+                                std::hint::black_box(samples),
+                                std::hint::black_box(&history),
+                                std::hint::black_box(0.5),
+                                std::hint::black_box(&mut writes),
+                            )
+                        },
+                        BatchSize::NumIterations(64),
+                    );
+                },
+            );
         }
     }
     group.finish();
@@ -68,15 +69,16 @@ fn routed_blend(c: &mut Criterion) {
             group.bench_function(
                 BenchmarkId::new("blend", format!("{name}_size_{frames}")),
                 |b| {
-                b.iter(|| {
-                    kernel(
-                        std::hint::black_box(&newer),
-                        std::hint::black_box(&older),
-                        std::hint::black_box(0.37),
-                        std::hint::black_box(&mut output),
-                    )
-                });
-            });
+                    b.iter(|| {
+                        kernel(
+                            std::hint::black_box(&newer),
+                            std::hint::black_box(&older),
+                            std::hint::black_box(0.37),
+                            std::hint::black_box(&mut output),
+                        )
+                    });
+                },
+            );
         }
     }
     group.finish();
@@ -140,6 +142,9 @@ fn one_pole<const CHANNELS: usize>(c: &mut Criterion) {
 fn routed_one_pole(c: &mut Criterion) {
     let mut group = c.benchmark_group("routes/one_pole_low_pass");
     for frames in [128, 512] {
+        group.throughput(Throughput::Elements(
+            u64::try_from(frames * 2).expect("stereo frame count fits u64"),
+        ));
         let input = tone(frames);
         let template = [input.clone(), input];
         for (name, kernel) in kithara_dsp::routes::one_pole_low_pass::routes() {
@@ -182,18 +187,21 @@ fn blocks(c: &mut Criterion) {
             0.5,
         )
         .expect("diffuser");
-        group.bench_function(BenchmarkId::new("diffuser_process_2ch", format!("size_{frames}")), |b| {
-            b.iter_batched_ref(
-                || [input.clone(), input.clone()],
-                |planes| {
-                    diffuser
-                        .process(std::hint::black_box(planes), 0..frames)
-                        .expect("shape");
-                    std::hint::black_box(planes);
-                },
-                BatchSize::NumIterations(64),
-            );
-        });
+        group.bench_function(
+            BenchmarkId::new("diffuser_process_2ch", format!("size_{frames}")),
+            |b| {
+                b.iter_batched_ref(
+                    || [input.clone(), input.clone()],
+                    |planes| {
+                        diffuser
+                            .process(std::hint::black_box(planes), 0..frames)
+                            .expect("shape");
+                        std::hint::black_box(planes);
+                    },
+                    BatchSize::NumIterations(64),
+                );
+            },
+        );
         let mut line = DelayLine::new(
             NonZeroUsize::MIN,
             NonZeroUsize::new(2048).expect("capacity"),
@@ -204,17 +212,21 @@ fn blocks(c: &mut Criterion) {
         line.write(&[history.as_slice()], 0..2048)
             .expect("fill history");
         let mut output = vec![0.0; frames];
-        group.bench_function(BenchmarkId::new("delay_integer_scalar", format!("size_{frames}")), |b| {
-            b.iter(|| {
-                for (sample, output) in std::hint::black_box(history.get(1024..).expect("history span"))
-                    .iter()
-                    .zip(std::hint::black_box(&mut output))
-                {
-                    *output = *sample;
-                }
-                std::hint::black_box(&output);
-            });
-        });
+        group.bench_function(
+            BenchmarkId::new("delay_integer_scalar", format!("size_{frames}")),
+            |b| {
+                b.iter(|| {
+                    for (sample, output) in
+                        std::hint::black_box(history.get(1024..).expect("history span"))
+                            .iter()
+                            .zip(std::hint::black_box(&mut output))
+                    {
+                        *output = *sample;
+                    }
+                    std::hint::black_box(&output);
+                });
+            },
+        );
         for (name, delay) in [("integer", 1024.0), ("fractional", 1024.37)] {
             let tap = line.tap(delay).expect("bench tap");
             group.bench_function(
@@ -360,7 +372,10 @@ fn one_pole_8_prepare(frames: usize) -> OnePolePrepared<8> {
 #[bench::size_512(512_usize)]
 pub(crate) fn native_one_pole_2_native(mut prepared: OnePolePrepared<2>) -> OnePolePrepared<2> {
     let frames = prepared.planes[0].len();
-    prepared.filter.process(std::hint::black_box(&mut prepared.planes), 0..frames).expect("bench shape");
+    prepared
+        .filter
+        .process(std::hint::black_box(&mut prepared.planes), 0..frames)
+        .expect("bench shape");
     std::hint::black_box(&prepared.planes);
     prepared
 }
@@ -370,7 +385,10 @@ pub(crate) fn native_one_pole_2_native(mut prepared: OnePolePrepared<2>) -> OneP
 #[bench::size_512(512_usize)]
 pub(crate) fn native_one_pole_2_process(mut prepared: OnePolePrepared<2>) -> OnePolePrepared<2> {
     let frames = prepared.planes[0].len();
-    prepared.filter.process(std::hint::black_box(&mut prepared.planes), 0..frames).expect("bench shape");
+    prepared
+        .filter
+        .process(std::hint::black_box(&mut prepared.planes), 0..frames)
+        .expect("bench shape");
     std::hint::black_box(&prepared.planes);
     prepared
 }
@@ -379,7 +397,10 @@ pub(crate) fn native_one_pole_2_process(mut prepared: OnePolePrepared<2>) -> One
 #[bench::size_128(128_usize)]
 #[bench::size_512(512_usize)]
 pub(crate) fn native_one_pole_2_scalar(mut prepared: OnePolePrepared<2>) -> OnePolePrepared<2> {
-    scalar_pole(std::hint::black_box(&mut prepared.planes), &mut prepared.scalar_state);
+    scalar_pole(
+        std::hint::black_box(&mut prepared.planes),
+        &mut prepared.scalar_state,
+    );
     std::hint::black_box(&prepared.planes);
     prepared
 }
@@ -389,7 +410,10 @@ pub(crate) fn native_one_pole_2_scalar(mut prepared: OnePolePrepared<2>) -> OneP
 #[bench::size_512(512_usize)]
 pub(crate) fn native_one_pole_8_native(mut prepared: OnePolePrepared<8>) -> OnePolePrepared<8> {
     let frames = prepared.planes[0].len();
-    prepared.filter.process(std::hint::black_box(&mut prepared.planes), 0..frames).expect("bench shape");
+    prepared
+        .filter
+        .process(std::hint::black_box(&mut prepared.planes), 0..frames)
+        .expect("bench shape");
     std::hint::black_box(&prepared.planes);
     prepared
 }
@@ -399,7 +423,10 @@ pub(crate) fn native_one_pole_8_native(mut prepared: OnePolePrepared<8>) -> OneP
 #[bench::size_512(512_usize)]
 pub(crate) fn native_one_pole_8_process(mut prepared: OnePolePrepared<8>) -> OnePolePrepared<8> {
     let frames = prepared.planes[0].len();
-    prepared.filter.process(std::hint::black_box(&mut prepared.planes), 0..frames).expect("bench shape");
+    prepared
+        .filter
+        .process(std::hint::black_box(&mut prepared.planes), 0..frames)
+        .expect("bench shape");
     std::hint::black_box(&prepared.planes);
     prepared
 }
@@ -408,7 +435,10 @@ pub(crate) fn native_one_pole_8_process(mut prepared: OnePolePrepared<8>) -> One
 #[bench::size_128(128_usize)]
 #[bench::size_512(512_usize)]
 pub(crate) fn native_one_pole_8_scalar(mut prepared: OnePolePrepared<8>) -> OnePolePrepared<8> {
-    scalar_pole(std::hint::black_box(&mut prepared.planes), &mut prepared.scalar_state);
+    scalar_pole(
+        std::hint::black_box(&mut prepared.planes),
+        &mut prepared.scalar_state,
+    );
     std::hint::black_box(&prepared.planes);
     prepared
 }
@@ -429,16 +459,20 @@ fn blocks_prepare(frames: usize) -> BlocksPrepared {
             NonZeroUsize::new(2).expect("stereo"),
             NonZeroUsize::new(127).expect("delay"),
             &region,
-        ).expect("history"),
+        )
+        .expect("history"),
         0.5,
-    ).expect("diffuser");
+    )
+    .expect("diffuser");
     let mut line = DelayLine::new(
         NonZeroUsize::MIN,
         NonZeroUsize::new(2048).expect("capacity"),
         &region,
-    ).expect("line");
+    )
+    .expect("line");
     let history = tone(2048);
-    line.write(&[history.as_slice()], 0..2048).expect("fill history");
+    line.write(&[history.as_slice()], 0..2048)
+        .expect("fill history");
     BlocksPrepared {
         diffuser,
         line,
@@ -453,7 +487,10 @@ fn blocks_prepare(frames: usize) -> BlocksPrepared {
 #[bench::size_512(512_usize)]
 pub(crate) fn native_blocks_diffuser(mut prepared: BlocksPrepared) -> BlocksPrepared {
     let frames = prepared.output.len();
-    prepared.diffuser.process(std::hint::black_box(&mut prepared.planes), 0..frames).expect("shape");
+    prepared
+        .diffuser
+        .process(std::hint::black_box(&mut prepared.planes), 0..frames)
+        .expect("shape");
     prepared
 }
 
@@ -461,9 +498,10 @@ pub(crate) fn native_blocks_diffuser(mut prepared: BlocksPrepared) -> BlocksPrep
 #[bench::size_128(128_usize)]
 #[bench::size_512(512_usize)]
 pub(crate) fn native_blocks_scalar(mut prepared: BlocksPrepared) -> BlocksPrepared {
-    for (sample, output) in std::hint::black_box(prepared.history.get(1024..).expect("history span"))
-        .iter()
-        .zip(std::hint::black_box(&mut prepared.output))
+    for (sample, output) in
+        std::hint::black_box(prepared.history.get(1024..).expect("history span"))
+            .iter()
+            .zip(std::hint::black_box(&mut prepared.output))
     {
         *output = *sample;
     }
@@ -475,7 +513,10 @@ pub(crate) fn native_blocks_scalar(mut prepared: BlocksPrepared) -> BlocksPrepar
 #[bench::size_512(512_usize)]
 pub(crate) fn native_blocks_read_integer(mut prepared: BlocksPrepared) -> BlocksPrepared {
     let tap = prepared.line.tap(1024.0).expect("bench tap");
-    prepared.line.read(0, tap, std::hint::black_box(&mut prepared.output)).expect("read span");
+    prepared
+        .line
+        .read(0, tap, std::hint::black_box(&mut prepared.output))
+        .expect("read span");
     prepared
 }
 
@@ -484,6 +525,9 @@ pub(crate) fn native_blocks_read_integer(mut prepared: BlocksPrepared) -> Blocks
 #[bench::size_512(512_usize)]
 pub(crate) fn native_blocks_read_fractional(mut prepared: BlocksPrepared) -> BlocksPrepared {
     let tap = prepared.line.tap(1024.37).expect("bench tap");
-    prepared.line.read(0, tap, std::hint::black_box(&mut prepared.output)).expect("read span");
+    prepared
+        .line
+        .read(0, tap, std::hint::black_box(&mut prepared.output))
+        .expect("read span");
     prepared
 }

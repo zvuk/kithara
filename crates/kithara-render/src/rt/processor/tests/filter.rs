@@ -103,10 +103,10 @@ fn source_format_changes_preserve_pcm_metadata_and_the_deck_filter_rate(
             },
             DeckPart::Start {
                 slot: A,
-                fade: Fade::Crossfade(
-                    CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5)
+                fade: Fade::Crossfade(crate::mock::envelope(
+                    CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
                         .expect("instant start"),
-                ),
+                )),
             },
         ],
     );

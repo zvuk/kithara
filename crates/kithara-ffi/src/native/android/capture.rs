@@ -15,7 +15,7 @@ use kithara::{
         CancelScope,
         time::{Duration, timeout},
     },
-    play::{CrossfadeSettings, PlayWorkerConfig, ResourcePrep, ResourceSrc},
+    play::{CrossfadeLength, CrossfadeSettings, PlayWorkerConfig, ResourcePrep, ResourceSrc},
     queue::{QueueConfig, QueueEvent, QueueSettings, TrackStatus},
     signal::AudioSpec,
 };
@@ -113,7 +113,7 @@ fn render(input: &Path, output: &Path, seconds: u32) -> Result<(), CaptureError>
             .settings(
                 QueueSettings::builder()
                     .crossfade(CrossfadeSettings {
-                        duration: 0.0,
+                        duration: CrossfadeLength::Seconds(0.0),
                         ..Default::default()
                     })
                     .build(),

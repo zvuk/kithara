@@ -1,7 +1,7 @@
 use kithara_beat::BeatGridModel;
 use kithara_command::{Rejection, Seq, When};
 use kithara_play::{
-    CrossfadeSettings, FadeDir, HostedDeck, PlayError, Player, Position, Settled, Track,
+    CrossfadeSettings, FadeDir, HostedDeck, PlayError, Player, Position, SeekBatch, Settled, Track,
     TrackCommand, TrackStatus,
 };
 use kithara_signal::{ExponentialApproach, FrameCount, SessionFrame};
@@ -27,6 +27,45 @@ fn final_grid_without_beats() -> BeatGridModel {
     raw.beats.clear();
     raw.meter = None;
     BeatGridModel::try_from(raw).expect("consistent grid")
+}
+
+#[kithara::test]
+#[case::pending_applied(false, true)]
+#[case::pending_rejected(false, false)]
+#[case::completed_stays_completed(true, false)]
+fn silent_repreparation_answers_the_original_seek(#[case] answered: bool, #[case] applied: bool) {
+    let (mut deck, control, mut rig, _) = synced(grid(24_000, 0, Some((4, 0)), 960_000));
+    control.edit(|script| script.snapshot.attached = false);
+    let to = position(36_000);
+    let sent = rig
+        .run(|out| Track::seek(&mut deck, to, out))
+        .expect("seek admitted")
+        .expect("seek sent");
+    assert!(matches!(sent, SeekBatch::Lane(_)));
+    let caller = sent.seq();
+    assert_eq!(deck.seek_applied(caller), None);
+    if answered {
+        rig.apply(&mut deck, caller, 0);
+        assert_eq!(deck.seek_applied(caller), Some(true));
+    }
+    let replacement = rig
+        .run(|out| Track::cue(&mut deck, to, SpeedCurve::Constant(1.0), out))
+        .expect("cue admitted")
+        .expect("cue sent");
+    assert_ne!(replacement, caller);
+    if !answered {
+        assert_eq!(deck.seek_applied(caller), None);
+    }
+    if applied {
+        rig.apply(&mut deck, replacement, 0);
+    } else {
+        rig.settle(
+            &mut deck,
+            replacement,
+            &kithara_command::Outcome::Rejected(Rejection::Late),
+        );
+    }
+    assert_eq!(deck.seek_applied(caller), Some(answered || applied));
 }
 
 #[kithara::test]
@@ -452,7 +491,7 @@ fn a_refused_fade_out_keeps_a_parked_play() {
         deck.apply(
             TrackCommand::Fade {
                 at: When::At(SessionFrame::new(128)),
-                settings: CrossfadeSettings::default(),
+                envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                 dir: FadeDir::Out,
             },
             out,

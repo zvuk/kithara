@@ -14,8 +14,8 @@ use kithara::{
         tokio::sync::broadcast::error::TryRecvError,
     },
     play::{
-        CrossfaderGain, DeckMixSettingsChange, DeckMixerConfig, ResourceConfig, ResourceSrc,
-        Settled,
+        CrossfadeLength::Seconds, CrossfaderGain, DeckMixSettingsChange, DeckMixerConfig,
+        ResourceConfig, ResourceSrc, Settled,
     },
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
     warp::WarpConfig,
@@ -1414,7 +1414,7 @@ async fn setup_queue_with_sample_rate(
                 .settings(
                     kithara::queue::QueueSettings::builder()
                         .crossfade(kithara::play::CrossfadeSettings {
-                            duration: 0.0,
+                            duration: Seconds(0.0),
                             ..kithara::play::CrossfadeSettings::default()
                         })
                         .build(),
@@ -1461,7 +1461,7 @@ async fn setup_multivariant_flac_queue(sources: &[Url; 2], temp_dir: &TestTempDi
                 .settings(
                     kithara::queue::QueueSettings::builder()
                         .crossfade(kithara::play::CrossfadeSettings {
-                            duration: 0.0,
+                            duration: Seconds(0.0),
                             ..kithara::play::CrossfadeSettings::default()
                         })
                         .build(),
@@ -1506,7 +1506,7 @@ async fn setup_flac_queue_with_player_config(
                 .settings(
                     kithara::queue::QueueSettings::builder()
                         .crossfade(kithara::play::CrossfadeSettings {
-                            duration: CROSSFADE_SECS,
+                            duration: Seconds(CROSSFADE_SECS),
                             ..kithara::play::CrossfadeSettings::default()
                         })
                         .build(),
@@ -1551,7 +1551,7 @@ async fn setup_sine_aac_queue(sources: &[Url; 2], temp_dir: &TestTempDir) -> Que
                 .settings(
                     kithara::queue::QueueSettings::builder()
                         .crossfade(kithara::play::CrossfadeSettings {
-                            duration: 0.0,
+                            duration: Seconds(0.0),
                             ..kithara::play::CrossfadeSettings::default()
                         })
                         .build(),
@@ -1847,7 +1847,10 @@ async fn drive_app_layer_crossfade_advance(
     queue: &QueueControl<TestPools>,
     auto_advanced_index: &mut Option<usize>,
 ) {
-    let crossfade_secs = f64::from(queue.crossfade_settings().duration);
+    let Seconds(crossfade_secs) = queue.crossfade_settings().duration else {
+        panic!("expected seconds crossfade");
+    };
+    let crossfade_secs = f64::from(crossfade_secs);
     if let (Some(pos), Some(dur)) = (queue.position_seconds(), queue.duration_seconds())
         && dur > crossfade_secs
         && pos >= dur - crossfade_secs

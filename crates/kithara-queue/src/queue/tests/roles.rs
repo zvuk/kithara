@@ -11,7 +11,9 @@ use kithara_test_utils::{TestTempDir, kithara};
 
 use super::super::slots::Role;
 use crate::{
-    ActionAtItemEnd, Queue, QueueCommand, TrackSource, Transition,
+    ActionAtItemEnd,
+    CrossfadeLength::Seconds,
+    Queue, QueueCommand, TrackSource, Transition,
     mock::{TestPools, fixture_uri, pending_selection, with_outbox},
     queue::{WorkerOwner, worker_owner},
 };
@@ -175,7 +177,7 @@ fn select_successor(
                 id: item,
                 transition: Transition::CrossfadeWith {
                     settings: kithara_play::CrossfadeSettings {
-                        duration: 1.0,
+                        duration: Seconds(1.0),
                         ..kithara_play::CrossfadeSettings::default()
                     },
                 },

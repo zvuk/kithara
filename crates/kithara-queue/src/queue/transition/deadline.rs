@@ -65,7 +65,9 @@ where
             return Ok(());
         }
         if target.auto && target.reason == AdvanceReason::NaturalEof && !target.chained {
-            let new_bound = self.auto_bound(target.settings)?.map(TargetBound::Flexible);
+            let new_bound = self
+                .auto_bound(target.settings, out.pass().map(|pass| pass.planned_tempo))?
+                .map(TargetBound::Flexible);
             if new_bound != target.bound {
                 let old_bound_frame = target.bound.map(|bound| match bound {
                     TargetBound::At(frame)
@@ -163,15 +165,17 @@ where
             }
             self.preload_deadline_track(id, output, out)?;
         }
-        let duration = if self.config.settings.gapless() {
-            FrameCount::new(0)
-        } else {
-            self.fade_frames(self.config.settings.crossfade().duration)?
+        let Some(Bound::AtOrBefore(start)) = self.auto_bound(
+            self.config.settings.crossfade(),
+            out.pass().map(|pass| pass.planned_tempo),
+        )?
+        else {
+            return Ok(());
         };
         let ready = self.active.iter().any(|active| {
             active.item == id && active.role == Role::Preloaded && active.load.is_none()
         });
-        if ready || self.earliest()? >= end - duration {
+        if ready || self.earliest()? >= start {
             self.request_transition(
                 TransitionRequest {
                     at: When::Next,

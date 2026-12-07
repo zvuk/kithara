@@ -11,8 +11,8 @@ use kithara::{
     link::LinkedSnapshot,
     platform::time::WallInstant,
     play::{
-        CrossfadeCurve, CrossfadeSettings, DeckMixSettings, DeckMixerConfig, Position,
-        TrackSettings, TrackSnapshot, WarpControls,
+        CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings, DeckMixSettings,
+        DeckMixerConfig, Position, TrackSettings, TrackSnapshot, WarpControls,
     },
     queue::{QueueSettings, Transition},
     signal::{AudioChunkInfo, SegmentId, SourceSpan},
@@ -78,7 +78,7 @@ impl MusicCase {
         match self {
             Self::Natural => CrossfadeSettings::default(),
             Self::RealNext => CrossfadeSettings {
-                duration: 4.0,
+                duration: Seconds(4.0),
                 curve: CrossfadeCurve::EqualPower,
                 ..CrossfadeSettings::default()
             },
@@ -282,9 +282,9 @@ fn envelope(capture: &LinkCapture, item: TrackId, mixer: DeckMixerConfig) -> imp
         .find(|(owner, ..)| *owner == item)
         .expect("every audible item has its own native Start");
     let settings = match fade {
-        Fade::Crossfade(settings) => settings,
+        Fade::Crossfade(envelope) => envelope.settings(),
         Fade::Declick => CrossfadeSettings {
-            duration: mixer.declick().smooth_seconds.max(0.0),
+            duration: Seconds(mixer.declick().smooth_seconds.max(0.0)),
             curve: CrossfadeCurve::Linear,
             depth: 0.0,
             position: 0.5,
@@ -292,7 +292,10 @@ fn envelope(capture: &LinkCapture, item: TrackId, mixer: DeckMixerConfig) -> imp
     };
     let gain = |settings: CrossfadeSettings, at: SessionFrame, incoming: bool| {
         let rate: f32 = RATE.as_();
-        let frames: u64 = (settings.duration * rate).round().as_();
+        let Seconds(seconds) = settings.duration else {
+            panic!("this reference uses physical profiles");
+        };
+        let frames: u64 = (seconds * rate).round().as_();
         let last = frames.saturating_sub(1);
         let start = frame(at);
         let (out, into) = settings.gains(1.0);
@@ -329,7 +332,7 @@ fn prepared_native_envelope_preserves_command_order_and_endpoints() {
     let item = TrackId(7);
     let rate: f32 = RATE.as_();
     let settings = CrossfadeSettings {
-        duration: 11.0 / rate,
+        duration: Seconds(11.0 / rate),
         curve: CrossfadeCurve::Linear,
         depth: 1.0,
         position: 0.5,
@@ -339,7 +342,7 @@ fn prepared_native_envelope_preserves_command_order_and_endpoints() {
             item,
             Slot::new(0),
             SessionFrame::new(0),
-            Fade::Crossfade(settings),
+            Fade::Crossfade(kithara_render::mock::envelope(settings)),
         )],
         fades: vec![
             (
@@ -1320,7 +1323,7 @@ impl QueueMusic {
             .build();
         let crossfade = kind.crossfade();
         if kind == MusicCase::Natural {
-            assert_eq!(crossfade.duration, 1.0, "original #321 crossfade");
+            assert_eq!(crossfade.duration, Seconds(1.0), "original #321 crossfade");
         }
         let observation = Arc::new(Mutex::new(LinkObservation {
             capture: Some(LinkCapture::default()),
@@ -2759,7 +2762,7 @@ fn assert_transport(
             assert_eq!(*settings, crossfade, "native outgoing envelope settings");
             assert_eq!(
                 capture.starts[index].3,
-                Fade::Crossfade(*settings),
+                Fade::Crossfade(kithara_render::mock::envelope(*settings)),
                 "incoming declared envelope"
             );
             let end = capture
@@ -2768,9 +2771,10 @@ fn assert_transport(
                 .find(|(owner, ..)| owner == previous)
                 .expect("native Faded")
                 .2;
-            let fade_frames: i64 = (f64::from(crossfade.duration) * f64::from(RATE))
-                .round()
-                .as_();
+            let Seconds(seconds) = crossfade.duration else {
+                panic!("physical listening profile");
+            };
+            let fade_frames: i64 = (f64::from(seconds) * f64::from(RATE)).round().as_();
             assert_eq!(
                 frame(end) - frame(*at),
                 fade_frames,

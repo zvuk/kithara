@@ -1,3 +1,5 @@
+use std::num::NonZeroU16;
+
 use kithara_platform::time::Duration;
 use kithara_signal::{ExponentialApproach, SessionFrame};
 use num_traits::ToPrimitive;
@@ -77,11 +79,21 @@ pub fn covers(grid: &TrackGrid, position: Duration) -> bool {
     }
 }
 
-/// The cue's phase on the source grid, relative to its declared meter.
-fn phase_at(grid: &SourceGrid, position: f64) -> Option<f64> {
+fn phase_axes(host: &TempoTrajectory, grid: &SourceGrid, position: f64) -> Option<(f64, f64)> {
+    let (origin, meter) = grid.phase_axes(position)?;
+    let mut period = host.beats_per_bar().get();
+    let mut remainder = meter.map_or(1, NonZeroU16::get);
+    while remainder != 0 {
+        (period, remainder) = (remainder, period % remainder);
+    }
+    Some((origin, f64::from(period)))
+}
+
+/// The cue's phase on the lattice shared by source and Host meter.
+fn phase_at(host: &TempoTrajectory, grid: &SourceGrid, position: f64) -> Option<(f64, f64)> {
     let beat = grid.beat_at(position)?;
-    let (origin, stride, _) = grid.phase_axes(position)?;
-    Some((beat - origin).rem_euclid(stride))
+    let (origin, stride) = phase_axes(host, grid, position)?;
+    Some(((beat - origin).rem_euclid(stride), stride))
 }
 
 /// Track speed from the reached Host tempo and the source's local beat interval.
@@ -370,7 +382,7 @@ fn slew_start(
 
 /// The nearest in-phase entry on the requested side of a frame.
 ///
-/// On constant tempo this is a Host boundary plus the media offset divided
+/// On constant tempo this is a shared phase boundary plus the media offset divided
 /// by speed; beat inversion also accounts for intervening Host tempo steps.
 /// Candidates are compared on rounded session frames, inclusively on both sides.
 #[must_use]
@@ -383,12 +395,7 @@ pub fn entry(
     if !grid.covers(position) {
         return None;
     }
-    let offset = phase_at(grid, position.as_secs_f64())?;
-    let stride = if grid.phase_axes(position.as_secs_f64())?.2 {
-        host.beats_per_bar()
-    } else {
-        1.0
-    };
+    let (offset, stride) = phase_at(host, grid, position.as_secs_f64())?;
     let (frame, after) = match bound {
         Bound::AtOrAfter(frame) => (frame, true),
         Bound::AtOrBefore(frame) => (frame, false),
@@ -432,7 +439,7 @@ pub fn entry(
     Some(candidate)
 }
 
-/// Source beat phase ahead of the Host, modulo a bar or one beat without meter.
+/// Source beat phase ahead of the Host, modulo their shared meter period.
 #[must_use]
 pub fn phase_error(
     host: &TempoTrajectory,
@@ -452,12 +459,7 @@ fn phase_error_at(
     position: f64,
     at: SessionFrame,
 ) -> Option<PhaseError> {
-    let phase = phase_at(grid, position)?;
-    let stride = if grid.phase_axes(position)?.2 {
-        host.beats_per_bar()
-    } else {
-        1.0
-    };
+    let (phase, stride) = phase_at(host, grid, position)?;
     let host_phase = f64::from(host.beat_at(at)).rem_euclid(stride);
     Some(PhaseError {
         beats: (phase - host_phase).rem_euclid(stride),
@@ -474,12 +476,8 @@ pub fn jump_target(
     at: SessionFrame,
 ) -> Option<Duration> {
     let beat = grid.beat_at(position.as_secs_f64())?;
-    let (origin, stride, metered) = grid.phase_axes(position.as_secs_f64())?;
-    let host_stride = if metered { host.beats_per_bar() } else { 1.0 };
-    let phase = f64::from(host.beat_at(at)).rem_euclid(host_stride);
-    if phase >= stride {
-        return None;
-    }
+    let (origin, stride) = phase_axes(host, grid, position.as_secs_f64())?;
+    let phase = f64::from(host.beat_at(at)).rem_euclid(stride);
     let phase = phase + origin;
     let earlier = phase + ((beat - phase) / stride).floor() * stride;
     grid.nearest_media([earlier, earlier + stride], position)

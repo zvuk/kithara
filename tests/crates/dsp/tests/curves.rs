@@ -1,7 +1,7 @@
 use kithara::{
     dsp::fade::{self, FadeCurve},
     host::{CrossfaderBus, crossfader_gain},
-    play::{CrossfadeCurve, CrossfadeSettings},
+    play::{CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings},
 };
 
 const POSITIONS: [f32; 7] = [0.0, 5.0e-6, 0.1, 0.5, 0.9, 0.999_995, 1.0];
@@ -31,7 +31,8 @@ fn play_crossfade_at_the_centre_pivot_speaks_the_same_curve(
     #[case] curve: CrossfadeCurve,
     #[case] fade: FadeCurve,
 ) {
-    let settings = CrossfadeSettings::new(1.0, curve, 1.0, 0.5).expect("settings are valid");
+    let settings =
+        CrossfadeSettings::new(Seconds(1.0), curve, 1.0, 0.5).expect("settings are valid");
     for position in POSITIONS {
         let (outgoing, incoming) = settings.gains(position);
         let (a, b) = fade::gains_at(fade, position);

@@ -14,6 +14,7 @@ pub(super) use kithara_warp::{Pitch, StretchKind};
 use kithara_warp::{WarpControls, WarpControlsChange};
 
 use super::*;
+use crate::CrossfadeLength::Seconds;
 pub(super) use crate::{
     Player, ResourceConfig, ResourceSrc,
     mock::{self, DeckRig},
@@ -2486,7 +2487,7 @@ async fn every_part_a_track_sends_names_its_slot() {
     for command in [
         TrackCommand::Fade {
             at: When::Next,
-            settings: CrossfadeSettings::default(),
+            envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
             dir: FadeDir::In,
         },
         TrackCommand::Seek {
@@ -2719,7 +2720,7 @@ async fn a_native_stop_answers_without_overwriting_a_new_segments_position(
         &mut rig,
         TrackCommand::Fade {
             at: When::At(frame(0)),
-            settings: CrossfadeSettings::default(),
+            envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
             dir: FadeDir::In,
         },
     )
@@ -2936,7 +2937,7 @@ async fn an_evicting_track_takes_the_slot_over_on_its_frame() {
             new.apply(
                 TrackCommand::Fade {
                     at,
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::In,
                 },
                 out,
@@ -3146,7 +3147,7 @@ async fn superseding_a_scheduled_batch_leaves_the_slot_sounding_as_it_was(
                 new.apply(
                     TrackCommand::Fade {
                         at,
-                        settings: CrossfadeSettings::default(),
+                        envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                         dir: FadeDir::In,
                     },
                     out,
@@ -4958,7 +4959,7 @@ async fn a_playing_fade_in_preserves_its_native_transport(#[case] future_stop: b
             track.apply(
                 TrackCommand::Fade {
                     at: When::At(frame(128)),
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::In,
                 },
                 out,
@@ -5004,7 +5005,7 @@ async fn a_fade_in_after_an_outstanding_native_stop_sends_a_real_start() {
             track.apply(
                 TrackCommand::Fade {
                     at: When::At(frame(128)),
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::In,
                 },
                 out,
@@ -5071,7 +5072,7 @@ async fn a_hard_rejected_native_stop_leaves_the_next_playing_fade_ordinary() {
             track.apply(
                 TrackCommand::Fade {
                     at: When::At(frame(128)),
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::In,
                 },
                 out,
@@ -5135,7 +5136,7 @@ async fn a_grouped_fade_in_uses_only_its_own_slots_actual_last_transport(#[case]
                 a.apply(
                     TrackCommand::Fade {
                         at: When::At(frame(0)),
-                        settings: CrossfadeSettings::default(),
+                        envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                         dir: FadeDir::In,
                     },
                     out,
@@ -5162,7 +5163,7 @@ async fn a_grouped_fade_in_uses_only_its_own_slots_actual_last_transport(#[case]
             a.apply(
                 TrackCommand::Fade {
                     at: When::At(frame(128)),
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::In,
                 },
                 out,
@@ -5235,7 +5236,7 @@ async fn a_fade_in_after_a_stop_and_transparent_envelope_still_starts(#[case] he
             track.apply(
                 TrackCommand::Fade {
                     at: When::At(frame(128)),
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::Out,
                 },
                 out,
@@ -5257,7 +5258,7 @@ async fn a_fade_in_after_a_stop_and_transparent_envelope_still_starts(#[case] he
             track.apply(
                 TrackCommand::Fade {
                     at: When::At(frame(256)),
-                    settings: CrossfadeSettings::default(),
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                     dir: FadeDir::In,
                 },
                 out,
@@ -5711,10 +5712,10 @@ async fn applied_envelopes_preserve_a_real_committed_stops_provenance(
             track.apply(
                 TrackCommand::Fade {
                     at: When::Next,
-                    settings: CrossfadeSettings {
-                        duration: 1.0,
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings {
+                        duration: Seconds(1.0),
                         ..CrossfadeSettings::default()
-                    },
+                    }),
                     dir: FadeDir::Out,
                 },
                 out,
@@ -5786,10 +5787,10 @@ async fn applied_envelopes_preserve_a_real_committed_stops_provenance(
                     track.apply(
                         TrackCommand::Fade {
                             at: When::Next,
-                            settings: CrossfadeSettings {
-                                duration: 1.0,
+                            envelope: kithara_render::mock::envelope(CrossfadeSettings {
+                                duration: Seconds(1.0),
                                 ..CrossfadeSettings::default()
-                            },
+                            }),
                             dir: FadeDir::Out,
                         },
                         out,
@@ -5854,10 +5855,10 @@ async fn applied_envelopes_preserve_a_real_committed_stops_provenance(
         track.apply(
             TrackCommand::Fade {
                 at: When::Next,
-                settings: CrossfadeSettings {
-                    duration: 0.0,
+                envelope: kithara_render::mock::envelope(CrossfadeSettings {
+                    duration: Seconds(0.0),
                     ..CrossfadeSettings::default()
-                },
+                }),
                 dir: FadeDir::In,
             },
             out,
@@ -5919,7 +5920,7 @@ async fn applied_envelopes_preserve_a_real_committed_stops_provenance(
         track.apply(
             TrackCommand::Fade {
                 at: When::Next,
-                settings: CrossfadeSettings::default(),
+                envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                 dir: FadeDir::In,
             },
             out,

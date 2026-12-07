@@ -1,14 +1,15 @@
 use super::*;
 
 fn instant() -> Fade {
-    Fade::Crossfade(
-        CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5).expect("instant envelope"),
-    )
+    Fade::Crossfade(crate::mock::envelope(
+        CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
+            .expect("instant envelope"),
+    ))
 }
 
 fn fade_frames(frames: usize) -> CrossfadeSettings {
     CrossfadeSettings::new(
-        frames.to_f32().expect("small frame count") / RATE.to_f32().expect("rate"),
+        Seconds(frames.to_f32().expect("small frame count") / RATE.to_f32().expect("rate")),
         CrossfadeCurve::Linear,
         1.0,
         0.5,
@@ -93,7 +94,7 @@ fn a_stop_keeps_its_original_deadline_when_an_ordinary_fade_replaces_its_envelop
         at(BLOCK),
         vec![DeckPart::Stop {
             slot: A,
-            fade: Fade::Crossfade(fade_frames(64)),
+            fade: Fade::Crossfade(crate::mock::envelope(fade_frames(64))),
         }],
     );
     let envelope = send(
@@ -101,7 +102,7 @@ fn a_stop_keeps_its_original_deadline_when_an_ordinary_fade_replaces_its_envelop
         at(BLOCK + 16),
         vec![DeckPart::Fade {
             slot: A,
-            settings: fade_frames(128),
+            envelope: crate::mock::envelope(fade_frames(128)),
             dir: direction,
         }],
     );
@@ -131,7 +132,7 @@ fn a_stop_without_a_mark_still_returns_its_original_sequence(#[case] playing: bo
         at(1),
         vec![DeckPart::Stop {
             slot: A,
-            fade: Fade::Crossfade(fade_frames(16)),
+            fade: Fade::Crossfade(crate::mock::envelope(fade_frames(16))),
         }],
     );
     render_frames(&mut mixer, 1, 16);
@@ -155,7 +156,7 @@ fn an_interrupted_stop_without_a_mark_keeps_its_sequence_and_custody(#[case] cha
         at(1),
         vec![DeckPart::Stop {
             slot: A,
-            fade: Fade::Crossfade(fade_frames(128)),
+            fade: Fade::Crossfade(crate::mock::envelope(fade_frames(128))),
         }],
     );
     let part = match change {
@@ -235,7 +236,7 @@ fn a_fade_advances_on_session_time_without_consumed_pcm(#[case] unavailable: u8)
         at(start),
         vec![DeckPart::Fade {
             slot: A,
-            settings: fade_frames(64),
+            envelope: crate::mock::envelope(fade_frames(64)),
             dir: FadeDir::Out,
         }],
     );
@@ -299,7 +300,7 @@ fn a_shorter_fade_does_not_move_the_pending_stop_deadline_or_invent_source_frame
         at(BLOCK),
         vec![DeckPart::Stop {
             slot: A,
-            fade: Fade::Crossfade(fade_frames(64)),
+            fade: Fade::Crossfade(crate::mock::envelope(fade_frames(64))),
         }],
     );
     send(
@@ -307,7 +308,7 @@ fn a_shorter_fade_does_not_move_the_pending_stop_deadline_or_invent_source_frame
         at(BLOCK + 16),
         vec![DeckPart::Fade {
             slot: A,
-            settings: fade_frames(16),
+            envelope: crate::mock::envelope(fade_frames(16)),
             dir: FadeDir::Out,
         }],
     );
@@ -337,7 +338,7 @@ fn a_markless_stop_and_restart_in_the_same_batch_answers_the_stop_once() {
         vec![
             DeckPart::Stop {
                 slot: A,
-                fade: Fade::Crossfade(fade_frames(64)),
+                fade: Fade::Crossfade(crate::mock::envelope(fade_frames(64))),
             },
             DeckPart::Start {
                 slot: A,
@@ -381,11 +382,11 @@ fn a_multislot_stop_waits_for_the_other_slot_after_markless_completion() {
         vec![
             DeckPart::Stop {
                 slot: A,
-                fade: Fade::Crossfade(fade_frames(16)),
+                fade: Fade::Crossfade(crate::mock::envelope(fade_frames(16))),
             },
             DeckPart::Stop {
                 slot: B,
-                fade: Fade::Crossfade(fade_frames(64)),
+                fade: Fade::Crossfade(crate::mock::envelope(fade_frames(64))),
             },
         ],
     );
@@ -431,7 +432,7 @@ fn an_ordinary_fade_finishes_on_session_time_after_early_eof() {
         at(BLOCK),
         vec![DeckPart::Fade {
             slot: A,
-            settings: fade_frames(64),
+            envelope: crate::mock::envelope(fade_frames(64)),
             dir: FadeDir::Out,
         }],
     );

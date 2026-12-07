@@ -9,7 +9,6 @@ rust-version = "1.88"
 description = "Quality assessment, Quality Lab runners, LCOM4 cohesion, and CI markdown reporting"
 
 [dependencies]
-kithara-config = { workspace = true }
 kithara-devtools-context = { workspace = true }
 kithara-devtools-ratchet = { workspace = true }
 

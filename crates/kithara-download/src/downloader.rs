@@ -253,7 +253,7 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     async fn an_unused_registry_closes_outside_its_runtime() {
         let downloader = Downloader::new(
             crate::DownloaderConfig::for_client(HttpClient::new(

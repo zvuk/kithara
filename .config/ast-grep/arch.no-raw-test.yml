@@ -34,6 +34,7 @@ ignores:
   - "**/kithara-devtools-stress/**"
   - "**/kithara-devtools-style/**"
   - "**/kithara-devtools-test/**"
+  - "**/kithara-devtools-trace-format/**"
   - "**/kithara-devtools-viz/**"
   - "**/kithara-encode/**"
   - "**/kithara-fuzz/**"

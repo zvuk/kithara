@@ -1,7 +1,6 @@
-#![forbid(unsafe_code)]
-
 use std::{
-    fs,
+    fs::{self, OpenOptions},
+    io::Write,
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     path::Path,
 };
@@ -200,27 +199,34 @@ fn bench_gapless_trim(c: &mut Criterion) {
                     .hint("mp3".to_string())
                     .build();
                 let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
-                let mut audio = kithara_integration_tests::mock::load_audio(
+                let audio = kithara_integration_tests::mock::load_audio(
                     &worker,
-                    (config, TrackConfig::default()),
+                    (
+                        config,
+                        TrackConfig::builder().block_on_underrun(true).build(),
+                    ),
                 )
                 .await
                 .unwrap_or_else(|e| panic!("audio init failed: {e}"));
-                let mut buf = [0.0_f32; 8_192];
-                let mut total = 0_usize;
-                let mut reached_eof = false;
-                for _ in 0..consts::DECODE_READ_LIMIT {
-                    match audio.read(&mut buf) {
-                        Ok(ReadOutcome::Frames { count, .. }) => total += count.get(),
-                        Ok(ReadOutcome::Pending { .. }) => continue,
-                        Ok(ReadOutcome::Eof { .. }) => {
-                            reached_eof = true;
-                            break;
+                let (_audio, total) = blocking_audio(audio, |audio| {
+                    let mut buf = [0.0_f32; 8_192];
+                    let mut total = 0_usize;
+                    let mut reached_eof = false;
+                    for _ in 0..consts::DECODE_READ_LIMIT {
+                        match audio.read(&mut buf) {
+                            Ok(ReadOutcome::Frames { count, .. }) => total += count.get(),
+                            Ok(ReadOutcome::Pending { .. }) => continue,
+                            Ok(ReadOutcome::Eof { .. }) => {
+                                reached_eof = true;
+                                break;
+                            }
+                            Err(e) => panic!("audio read failed: {e}"),
                         }
-                        Err(e) => panic!("audio read failed: {e}"),
                     }
-                }
-                assert!(reached_eof, "decode exceeded its bounded read budget");
+                    assert!(reached_eof, "decode exceeded its bounded read budget");
+                    total
+                })
+                .await;
                 std::hint::black_box(total);
             });
         });
@@ -1055,5 +1061,5 @@ metabench::main!(
         AUDIT_QUALITY,
         AUDIT_WARP,
     ],
-    allocator = std::alloc::System,
+    allocator = BenchAllocator,
 );

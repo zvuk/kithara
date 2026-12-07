@@ -53,14 +53,14 @@ use kithara_ffi::{
     item::AudioPlayerItem,
     player::AudioPlayer,
     types::{
-        FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiError, FfiItemConfig,
-        FfiKeyOptions, FfiPlaybackOrder,
+        FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeLength, FfiCrossfadeSettings, FfiError,
+        FfiItemConfig, FfiKeyOptions, FfiPlaybackOrder,
     },
 };
 
 fn start_player(path_or_url: &str) -> Result<Arc<AudioPlayer>, FfiError> {
     let store = FfiAssetStore::new(None, FfiAssetLayoutRegistry::new());
-    let crossfade_settings = FfiCrossfadeSettings { duration: 1.0, curve: FfiCrossfadeCurve::EqualPower, depth: 1.0, position: 0.5 };
+    let crossfade_settings = FfiCrossfadeSettings { duration: FfiCrossfadeLength::Seconds(1.0), curve: FfiCrossfadeCurve::EqualPower, depth: 1.0, position: 0.5 };
     let player = AudioPlayer::new(FfiPlayerConfig {
         store, key_options: FfiKeyOptions::default(), eq_band_count: 10, auth_token: String::new(),
         playing_rate: 1.0, playback_order: FfiPlaybackOrder::Sequential,

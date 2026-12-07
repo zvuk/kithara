@@ -1,11 +1,12 @@
 
 struct NativeWork<F> {
     action: F,
+    case: usize,
 }
 
 impl<F: FnMut()> NativeWork<F> {
-    fn new(action: F) -> Self {
-        Self { action }
+    fn new(case: usize, action: F) -> Self {
+        Self { action, case }
     }
 
     fn run(&mut self) {
@@ -17,7 +18,137 @@ fn backend(index: usize) -> StretchKind {
     StretchKind::all()[index]
 }
 
-#[metabench::benchmark(AUDIT_STRETCH_PREPARE, "audit_stretch_prepare", "prepare", gungraun_setup = prepare_engine)]
+fn observe_allocator_identity(identity: &str) {
+    let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
+        return;
+    };
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open benchmark observations");
+    serde_json::to_writer(
+        &mut file,
+        &serde_json::json!({
+            "identity": identity,
+            "observation": {
+                "timing": {
+                    "policy": ALLOCATOR_POLICY,
+                    "inner_backend": ALLOCATOR_POLICY,
+                }
+            }
+        }),
+    )
+    .expect("write benchmark observation");
+    file.write_all(b"\n").expect("terminate observation");
+}
+
+fn observe_stretch_prepare<F>(work: NativeWork<F>) {
+    observe_allocator_identity(&format!(
+        "{AUDIT_STRETCH_PREPARE}/{}",
+        ["signalsmith", "bungee"][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_stretch_prime<F>(work: NativeWork<F>) {
+    observe_allocator_identity(&format!(
+        "{AUDIT_STRETCH_PRIME}/{}",
+        ["signalsmith", "bungee"][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_stretch_steady<F>(work: NativeWork<F>) {
+    observe_allocator_identity(&format!(
+        "{AUDIT_STRETCH_STEADY}/{}",
+        ["signalsmith", "bungee"][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_stretch_control<F>(work: NativeWork<F>) {
+    observe_allocator_identity(&format!(
+        "{AUDIT_STRETCH_CONTROL}/{}",
+        ["signalsmith", "bungee"][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_stretch_process<F>(work: NativeWork<F>) {
+    observe_allocator_identity(&format!(
+        "{AUDIT_STRETCH_PROCESS}/{}",
+        ["signalsmith_ratio_1_25", "bungee_ratio_1_25"][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_limiter<F>(work: NativeWork<F>) {
+    observe_allocator_identity(&format!(
+        "{AUDIT_LIMITER}/{}",
+        [
+            "quiet_1",
+            "overloaded_1",
+            "quiet_7",
+            "overloaded_7",
+            "quiet_128",
+            "overloaded_128",
+            "quiet_255",
+            "overloaded_255",
+            "quiet_256",
+            "overloaded_256",
+            "quiet_257",
+            "overloaded_257",
+            "quiet_257_tail_7",
+            "overloaded_257_tail_7",
+            "quiet_600",
+            "overloaded_600"
+        ][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_source_window<F>(work: NativeWork<F>) {
+    observe_allocator_identity(&format!(
+        "{AUDIT_SOURCE_WINDOW}/{}",
+        [
+            "fractional_short",
+            "fractional_chunk",
+            "fractional_tail",
+            "downsampled_short",
+            "downsampled_chunk",
+            "downsampled_tail"
+        ][work.case]
+    ));
+    drop(work);
+}
+
+fn observe_gapless(work: GaplessWork) {
+    observe_allocator_identity(&format!("{AUDIT_GAPLESS}"));
+    drop(work);
+}
+
+fn observe_analysis(work: AnalysisFixture) {
+    observe_allocator_identity(&format!("{AUDIT_ANALYSIS}"));
+    drop(work);
+}
+
+fn observe_checkpoint(work: AnalysisCheckpointWork) {
+    observe_allocator_identity(&format!("{AUDIT_CHECKPOINT}"));
+    drop(work);
+}
+
+fn observe_quality(work: QualitySwitchWork) {
+    observe_allocator_identity(&format!("{AUDIT_QUALITY}"));
+    drop(work);
+}
+
+fn observe_warp(work: WarpTransitionWork) {
+    observe_allocator_identity(&format!("{AUDIT_WARP}"));
+    drop(work);
+}
+
+#[metabench::benchmark(AUDIT_STRETCH_PREPARE, "audit_stretch_prepare", "prepare", gungraun_setup = prepare_engine, gungraun_teardown = observe_stretch_prepare)]
 #[bench::signalsmith(0_usize)]
 #[bench::bungee(1_usize)]
 fn native_stretch_prepare<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> {
@@ -27,7 +158,7 @@ fn native_stretch_prepare<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> 
 
 fn prepare_engine(index: usize) -> NativeWork<impl FnMut()> {
     let pools = pools();
-    NativeWork::new(move || {
+    NativeWork::new(index, move || {
         build_engine(stretch_config(backend(index), &pools))
             .unwrap_or_else(|error| panic!("failed to prepare benchmark engine: {error}"));
     })
@@ -37,7 +168,7 @@ fn prepare_prime(index: usize) -> NativeWork<impl FnMut()> {
     let pools = pools();
     let mut target = stretch_engine(backend(index), &pools);
     let mut buffers = prime_fixture(target.as_ref());
-    NativeWork::new(move || {
+    NativeWork::new(index, move || {
         target
             .prime(
                 buffers.request,
@@ -50,7 +181,7 @@ fn prepare_prime(index: usize) -> NativeWork<impl FnMut()> {
     })
 }
 
-#[metabench::benchmark(AUDIT_STRETCH_PRIME, "audit_stretch", "prime", gungraun_setup = prepare_prime)]
+#[metabench::benchmark(AUDIT_STRETCH_PRIME, "audit_stretch", "prime", gungraun_setup = prepare_prime, gungraun_teardown = observe_stretch_prime)]
 #[bench::signalsmith(0_usize)]
 #[bench::bungee(1_usize)]
 fn native_stretch_prime<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> {
@@ -67,7 +198,7 @@ fn prepare_steady(index: usize) -> NativeWork<impl FnMut()> {
         .expect("steady request");
     let source = make_pcm(request.source_frames());
     let mut output = vec![0.0; request.output_frames() * consts::CHANNELS];
-    NativeWork::new(move || {
+    NativeWork::new(index, move || {
         target
             .process(
                 request,
@@ -78,7 +209,7 @@ fn prepare_steady(index: usize) -> NativeWork<impl FnMut()> {
     })
 }
 
-#[metabench::benchmark(AUDIT_STRETCH_STEADY, "audit_stretch", "steady_process", gungraun_setup = prepare_steady)]
+#[metabench::benchmark(AUDIT_STRETCH_STEADY, "audit_stretch", "steady_process", gungraun_setup = prepare_steady, gungraun_teardown = observe_stretch_steady)]
 #[bench::signalsmith(0_usize)]
 #[bench::bungee(1_usize)]
 fn native_stretch_steady<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> {
@@ -100,7 +231,7 @@ fn prepare_control(index: usize) -> NativeWork<impl FnMut()> {
     let source = make_pcm(consts::CONTROL_SOURCE_FRAMES);
     let mut output = vec![0.0; consts::CONTROL_OUTPUT_FRAMES * consts::CHANNELS];
     let mut control_index = 0_usize;
-    NativeWork::new(move || {
+    NativeWork::new(index, move || {
         control_index ^= 1;
         let request = requests[control_index];
         target
@@ -118,7 +249,7 @@ fn prepare_control(index: usize) -> NativeWork<impl FnMut()> {
     })
 }
 
-#[metabench::benchmark(AUDIT_STRETCH_CONTROL, "audit_stretch", "live_control_change", gungraun_setup = prepare_control)]
+#[metabench::benchmark(AUDIT_STRETCH_CONTROL, "audit_stretch", "live_control_change", gungraun_setup = prepare_control, gungraun_teardown = observe_stretch_control)]
 #[bench::signalsmith(0_usize)]
 #[bench::bungee(1_usize)]
 fn native_stretch_control<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> {
@@ -137,7 +268,7 @@ fn prepare_stretch_process(index: usize) -> NativeWork<impl FnMut()> {
         .build();
     let mut renderer = Warp::new((), &config).renderer(spec, pools.clone());
     let chunk = make_chunk(&pools, &pcm);
-    NativeWork::new(move || {
+    NativeWork::new(index, move || {
         let source = render_windows(&mut renderer, &pools, spec, &chunk.samples);
         let start = usize::try_from(source).expect("source fits");
         let held = chunk.frames() - start;
@@ -159,7 +290,7 @@ fn prepare_stretch_process(index: usize) -> NativeWork<impl FnMut()> {
     })
 }
 
-#[metabench::benchmark(AUDIT_STRETCH_PROCESS, "audit_stretch_process", "process", gungraun_setup = prepare_stretch_process)]
+#[metabench::benchmark(AUDIT_STRETCH_PROCESS, "audit_stretch_process", "process", gungraun_setup = prepare_stretch_process, gungraun_teardown = observe_stretch_process)]
 #[bench::signalsmith_ratio_1_25(0_usize)]
 #[bench::bungee_ratio_1_25(1_usize)]
 fn native_stretch_process<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> {
@@ -212,7 +343,7 @@ fn prepare_limiter(index: usize) -> NativeWork<impl FnMut()> {
                 .any(|(output, input)| output.abs() < input.abs())
         });
     assert_eq!(reduced, amplitude > 1.0);
-    NativeWork::new(move || {
+    NativeWork::new(index, move || {
         let [mut left, mut right] = input.clone();
         limiter.process_planar(&mut [
             std::hint::black_box(left.as_mut_slice()),
@@ -222,7 +353,7 @@ fn prepare_limiter(index: usize) -> NativeWork<impl FnMut()> {
     })
 }
 
-#[metabench::benchmark(AUDIT_LIMITER, "limiter_detector", "process", gungraun_setup = prepare_limiter)]
+#[metabench::benchmark(AUDIT_LIMITER, "limiter_detector", "process", gungraun_setup = prepare_limiter, gungraun_teardown = observe_limiter)]
 #[bench::quiet_1(0_usize)]
 #[bench::overloaded_1(1_usize)]
 #[bench::quiet_7(2_usize)]
@@ -271,14 +402,14 @@ fn prepare_source_window(index: usize) -> NativeWork<impl FnMut()> {
     assert_ne!(numerator % denominator, 0);
     assert!(output.samples.iter().any(|value| *value != 0.0));
     let (mut renderer, mut chunk) = sampler_fixture(speed, &pcm, frames, terminal);
-    NativeWork::new(move || {
+    NativeWork::new(index, move || {
         let _ = std::hint::black_box(
             renderer.render_quantum(std::hint::black_box(chunk.take().expect("prepared input"))),
         );
     })
 }
 
-#[metabench::benchmark(AUDIT_SOURCE_WINDOW, "audit_source_window", "render", gungraun_setup = prepare_source_window)]
+#[metabench::benchmark(AUDIT_SOURCE_WINDOW, "audit_source_window", "render", gungraun_setup = prepare_source_window, gungraun_teardown = observe_source_window)]
 #[bench::fractional_short(0_usize)]
 #[bench::fractional_chunk(1_usize)]
 #[bench::fractional_tail(2_usize)]
@@ -311,27 +442,34 @@ impl GaplessWork {
                 .hint("mp3".to_owned())
                 .build();
             let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
-            let mut audio = kithara_integration_tests::mock::load_audio(
+            let audio = kithara_integration_tests::mock::load_audio(
                 &worker,
-                (config, TrackConfig::default()),
+                (
+                    config,
+                    TrackConfig::builder().block_on_underrun(true).build(),
+                ),
             )
             .await
             .expect("audio init");
-            let mut buf = [0.0_f32; 8_192];
-            let mut total = 0_usize;
-            let mut reached_eof = false;
-            for _ in 0..consts::DECODE_READ_LIMIT {
-                match audio.read(&mut buf) {
-                    Ok(ReadOutcome::Frames { count, .. }) => total += count.get(),
-                    Ok(ReadOutcome::Pending { .. }) => {}
-                    Ok(ReadOutcome::Eof { .. }) => {
-                        reached_eof = true;
-                        break;
+            let (_audio, total) = blocking_audio(audio, |audio| {
+                let mut buf = [0.0_f32; 8_192];
+                let mut total = 0_usize;
+                let mut reached_eof = false;
+                for _ in 0..consts::DECODE_READ_LIMIT {
+                    match audio.read(&mut buf) {
+                        Ok(ReadOutcome::Frames { count, .. }) => total += count.get(),
+                        Ok(ReadOutcome::Pending { .. }) => {}
+                        Ok(ReadOutcome::Eof { .. }) => {
+                            reached_eof = true;
+                            break;
+                        }
+                        Err(error) => panic!("audio read failed: {error}"),
                     }
-                    Err(error) => panic!("audio read failed: {error}"),
                 }
-            }
-            assert!(reached_eof, "decode exceeded its bounded read budget");
+                assert!(reached_eof, "decode exceeded its bounded read budget");
+                total
+            })
+            .await;
             std::hint::black_box(total);
         });
         self
@@ -350,7 +488,7 @@ fn prepare_gapless() -> GaplessWork {
     }
 }
 
-#[metabench::benchmark(AUDIT_GAPLESS, "audit_gapless_trim", "decode_mp3_to_eof", gungraun_setup = prepare_gapless)]
+#[metabench::benchmark(AUDIT_GAPLESS, "audit_gapless_trim", "decode_mp3_to_eof", gungraun_setup = prepare_gapless, gungraun_teardown = observe_gapless)]
 fn native_gapless(work: GaplessWork) -> GaplessWork {
     work.run()
 }
@@ -425,7 +563,7 @@ fn prepare_analysis() -> AnalysisFixture {
     analysis_fixture()
 }
 
-#[metabench::benchmark(AUDIT_ANALYSIS, "audit_analysis_worker", "decode_waveform_and_beat_to_settled", gungraun_setup = prepare_analysis)]
+#[metabench::benchmark(AUDIT_ANALYSIS, "audit_analysis_worker", "decode_waveform_and_beat_to_settled", gungraun_setup = prepare_analysis, gungraun_teardown = observe_analysis)]
 fn native_analysis(work: AnalysisFixture) -> AnalysisFixture {
     work.run()
 }
@@ -467,7 +605,7 @@ fn prepare_analysis_checkpoint() -> AnalysisCheckpointWork {
     }
 }
 
-#[metabench::benchmark(AUDIT_CHECKPOINT, "audit_analysis_checkpoint", "serialize_full_update", gungraun_setup = prepare_analysis_checkpoint)]
+#[metabench::benchmark(AUDIT_CHECKPOINT, "audit_analysis_checkpoint", "serialize_full_update", gungraun_setup = prepare_analysis_checkpoint, gungraun_teardown = observe_checkpoint)]
 fn native_checkpoint(work: AnalysisCheckpointWork) -> AnalysisCheckpointWork {
     work.run()
 }
@@ -480,7 +618,10 @@ struct QualitySwitchWork {
 
 impl QualitySwitchWork {
     fn run(self) -> Self {
-        std::hint::black_box(self.runtime.block_on(quality_switch(&self.helper, &self.server)));
+        std::hint::black_box(
+            self.runtime
+                .block_on(quality_switch(&self.helper, &self.server)),
+        );
         self
     }
 }
@@ -514,7 +655,7 @@ fn prepare_quality_switch() -> QualitySwitchWork {
     }
 }
 
-#[metabench::benchmark(AUDIT_QUALITY, "audit_quality_switch", "manual_hls_join", gungraun_setup = prepare_quality_switch)]
+#[metabench::benchmark(AUDIT_QUALITY, "audit_quality_switch", "manual_hls_join", gungraun_setup = prepare_quality_switch, gungraun_teardown = observe_quality)]
 fn native_quality(work: QualitySwitchWork) -> QualitySwitchWork {
     work.run()
 }
@@ -648,7 +789,7 @@ fn prepare_warp_transition() -> WarpTransitionWork {
     }
 }
 
-#[metabench::benchmark(AUDIT_WARP, "audit_warp_transition", "mapped_and_replacement", gungraun_setup = prepare_warp_transition)]
+#[metabench::benchmark(AUDIT_WARP, "audit_warp_transition", "mapped_and_replacement", gungraun_setup = prepare_warp_transition, gungraun_teardown = observe_warp)]
 fn native_warp(work: WarpTransitionWork) -> WarpTransitionWork {
     work.run()
 }

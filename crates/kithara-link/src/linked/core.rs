@@ -349,8 +349,8 @@ impl<P: Track> Player for Linked<P> {
                 .synced_speed(change)
                 .and_then(|()| self.inner.apply(TrackCommand::Configure(change, at), out)),
             TrackCommand::Play { at } if self.synced() => self.play_synced(at, out),
-            TrackCommand::Fade { at, settings, dir } if self.synced() => {
-                self.fade_synced(at, settings, dir, out)
+            TrackCommand::Fade { at, envelope, dir } if self.synced() => {
+                self.fade_synced(at, envelope, dir, out)
             }
             TrackCommand::Clock(_) => Err(PlayError::InvalidConfiguration {
                 reason: "SYNC owns the clock of a linked track".to_owned(),

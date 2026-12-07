@@ -5,9 +5,12 @@ use kithara_signal::SessionFrame;
 use crate::{SessionAnchor, SessionBeat, Tempo, TrajectoryError};
 
 /// Host tempo over session time, retaining the executed approach at every target.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub struct TempoTrajectory {
     steps: Vec<SessionAnchor>,
+    /// Returns the canonical meter used when admitting musical intervals.
+    #[field(get, copy)]
     beats_per_bar: NonZeroU16,
 }
 
@@ -116,7 +119,9 @@ impl TempoTrajectory {
             .expect("session frame is not representable")
     }
 
-    pub(crate) fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
+    /// The output frame at `beat`, or `None` outside the representable axis.
+    #[must_use]
+    pub fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
         let index = self
             .steps
             .partition_point(|step| step.beat() <= beat)
@@ -166,10 +171,6 @@ impl TempoTrajectory {
     pub fn reaxis_observed(&mut self, anchor: SessionAnchor) {
         self.steps.clear();
         self.steps.push(anchor);
-    }
-
-    pub(crate) fn beats_per_bar(&self) -> f64 {
-        f64::from(self.beats_per_bar.get())
     }
 
     /// The output sample rate used for beat and frame conversion.

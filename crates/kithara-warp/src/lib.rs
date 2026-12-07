@@ -3,6 +3,7 @@
 //! Beat-grid geometry, projection, and warp rendering.
 
 mod beat_grid;
+mod context;
 mod controls;
 mod coordinate;
 #[cfg(feature = "render")]
@@ -20,6 +21,7 @@ pub use beat_grid::{
     BeatGridQuery, BeatGridRegion, BeatGridRevision, BeatGridSnapshot, BeatGridSnapshotError,
     BeatGridStamp, BeatGridState, BeatGridUnavailable, BeatGridView, GridProjectionError,
 };
+pub use context::RenderContext;
 pub use controls::{WarpControls, WarpControlsChange, WarpControlsPatch};
 pub(crate) use coordinate::AxisKind;
 pub use coordinate::{

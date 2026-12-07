@@ -8,6 +8,7 @@ use num_traits::ToPrimitive;
 
 use super::{TestEnds, TestMixer, mixer_with_shape, send};
 use crate::{
+    CrossfadeLength::Seconds,
     CrossfadeSettings, PcmReceiver,
     bridge::{DeckPart, Fade, Slot},
     rt::{DeckMixerConfig, StreamShape},
@@ -126,10 +127,10 @@ pub(in crate::rt) fn start(mixer: &mut TestMixer, slot: Slot) {
         .tracks
         .at_mut(slot)
         .expect("loaded slot")
-        .start(Fade::Crossfade(CrossfadeSettings {
-            duration: 0.0,
+        .start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+            duration: Seconds(0.0),
             ..Default::default()
-        }));
+        })));
 }
 
 pub(in crate::rt) fn count(mixer: &TestMixer) -> usize {
@@ -163,7 +164,7 @@ pub(in crate::rt) fn render(mixer: &mut TestMixer, frames: usize) -> (bool, Vec<
     .expect("output range");
     let rendered = mixer.mixer.render_block(
         Some(level),
-        Some(&context),
+        Some(&kithara_warp::RenderContext::new(context, &[]).expect("physical context")),
         SessionFrame::new(0),
         &mut buffers,
         frames,

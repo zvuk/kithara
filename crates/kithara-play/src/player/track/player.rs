@@ -1,7 +1,7 @@
 use kithara_command::{Batch, Outcome, Seq, Target, When};
 use kithara_config::ConfigOwner;
 use kithara_render::{
-    CrossfadeSettings, LaneCommand,
+    CrossfadeEnvelope, LaneCommand,
     bridge::{DeckEvent, DeckPart, DeckProtocol, Fade, FadeDir, PlaybackFault, Returned, Slot},
 };
 use kithara_signal::SessionFrame;
@@ -229,7 +229,7 @@ impl PlayerImpl {
                 self.send_lane(LaneCommand::Jump { to }, when).map(Some)
             }
             TrackCommand::Align { to, speed, at } => self.align(to, speed, at, out),
-            TrackCommand::Fade { at, settings, dir } => self.fade(at, settings, dir, out),
+            TrackCommand::Fade { at, envelope, dir } => self.fade(at, envelope, dir, out),
             TrackCommand::PlayAfter { track } => self.play_after(track, out),
             TrackCommand::Supersede => self.supersede(out),
             _ => unreachable!("transport dispatch accepts only transport commands"),
@@ -239,7 +239,7 @@ impl PlayerImpl {
     fn fade(
         &mut self,
         at: When<SessionFrame>,
-        settings: CrossfadeSettings,
+        envelope: CrossfadeEnvelope,
         dir: FadeDir,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
@@ -252,7 +252,7 @@ impl PlayerImpl {
         let playing = matches!(self.status, TrackStatus::Playing { .. }) && !stopping;
         let fade = DeckPart::Fade {
             slot,
-            settings,
+            envelope,
             dir,
         };
         match dir {
@@ -261,7 +261,7 @@ impl PlayerImpl {
                 at,
                 vec![DeckPart::Start {
                     slot,
-                    fade: Fade::Crossfade(settings),
+                    fade: Fade::Crossfade(envelope),
                 }],
                 out,
             ),

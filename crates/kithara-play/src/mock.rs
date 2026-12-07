@@ -434,7 +434,7 @@ impl MixerRig {
                 "mock session inbox store is full".into(),
             ));
         }
-        install_render_context(&mut store)
+        install_render_context(&mut store, 65)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         let (logger, _) = realtime_logger(RealtimeLoggerConfig::default());
         Ok(Self {
@@ -543,7 +543,7 @@ impl MixerRig {
             None,
         )
         .ok_or_else(|| PlayError::Internal("mock output block is invalid".into()))?;
-        publish_render_context(&mut self.extra.store, context)
+        publish_render_context(&mut self.extra.store, context, &[])
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         let info = ProcInfo {
             frames,

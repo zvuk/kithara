@@ -1,12 +1,20 @@
 use firewheel::node::{ProcInfo, ProcStore};
 use kithara_signal::OutputContext;
+use kithara_sync::SessionAnchor;
+use kithara_warp::RenderContext;
 
 #[derive(Debug, Default)]
-enum RenderContextSlot {
+enum ContextState {
     #[default]
     Unwritten,
     Ready(OutputContext),
     Invalid,
+}
+
+#[derive(Debug)]
+struct RenderContextSlot {
+    state: ContextState,
+    tempos: Vec<SessionAnchor>,
 }
 
 /// Installs the preallocated slot shared by the Host transport writer and its
@@ -16,9 +24,12 @@ enum RenderContextSlot {
 ///
 /// Returns an error when the slot has already been installed.
 #[doc(hidden)]
-pub fn install_render_context(store: &mut ProcStore) -> Result<(), &'static str> {
+pub fn install_render_context(store: &mut ProcStore, capacity: usize) -> Result<(), &'static str> {
     store
-        .insert(RenderContextSlot::default())
+        .insert(RenderContextSlot {
+            state: ContextState::default(),
+            tempos: Vec::with_capacity(capacity),
+        })
         .map_err(|_| "render context store slot already exists")
 }
 
@@ -31,8 +42,21 @@ pub fn install_render_context(store: &mut ProcStore) -> Result<(), &'static str>
 pub fn publish_render_context(
     store: &mut ProcStore,
     context: OutputContext,
+    tempos: &[SessionAnchor],
 ) -> Result<(), &'static str> {
-    replace(store, RenderContextSlot::Ready(context))
+    let slot = store
+        .try_get_mut::<RenderContextSlot>()
+        .ok_or("render context store slot is missing")?;
+    if tempos.len() > slot.tempos.capacity()
+        || RenderContext::new(context.clone(), tempos).is_none()
+    {
+        slot.state = ContextState::Invalid;
+        return Err("render tempo spans are invalid or exceed capacity");
+    }
+    slot.tempos.clear();
+    slot.tempos.extend_from_slice(tempos);
+    slot.state = ContextState::Ready(context);
+    Ok(())
 }
 
 /// Invalidates the shared context so a later Player node cannot reuse an older
@@ -43,14 +67,14 @@ pub fn publish_render_context(
 /// Returns an error when the Host did not install the slot before stream start.
 #[doc(hidden)]
 pub fn invalidate_render_context(store: &mut ProcStore) -> Result<(), &'static str> {
-    replace(store, RenderContextSlot::Invalid)
+    replace(store, ContextState::Invalid)
 }
 
-fn replace(store: &mut ProcStore, next: RenderContextSlot) -> Result<(), &'static str> {
+fn replace(store: &mut ProcStore, next: ContextState) -> Result<(), &'static str> {
     let slot = store
         .try_get_mut::<RenderContextSlot>()
         .ok_or("render context store slot is missing")?;
-    *slot = next;
+    slot.state = next;
     Ok(())
 }
 
@@ -64,16 +88,16 @@ fn replace(store: &mut ProcStore, next: RenderContextSlot) -> Result<(), &'stati
 pub fn read_render_context<'a>(
     store: &'a ProcStore,
     info: &ProcInfo,
-) -> Result<&'a OutputContext, &'static str> {
+) -> Result<RenderContext<'a>, &'static str> {
     let slot = store
         .try_get::<RenderContextSlot>()
         .ok_or("render context store slot is missing")?;
-    let context = match slot {
-        RenderContextSlot::Unwritten => {
+    let context = match &slot.state {
+        ContextState::Unwritten => {
             return Err("render context was not written before player processing");
         }
-        RenderContextSlot::Ready(context) => context,
-        RenderContextSlot::Invalid => return Err("render context is invalid"),
+        ContextState::Ready(context) => context,
+        ContextState::Invalid => return Err("render context is invalid"),
     };
     let frames = i64::try_from(info.frames)
         .map_err(|_| "render context does not match the player process block")?;
@@ -89,5 +113,5 @@ pub fn read_render_context<'a>(
     {
         return Err("render context does not match the player process block");
     }
-    Ok(context)
+    RenderContext::new(context.clone(), &slot.tempos).ok_or("render context is invalid")
 }

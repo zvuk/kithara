@@ -10,8 +10,10 @@ fn a_zero_duration_ordinary_fade_reports_its_exact_silence_frame_once() {
         at(FADE_AT),
         vec![DeckPart::Fade {
             slot: A,
-            settings: CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5)
-                .expect("instant fade"),
+            envelope: crate::mock::envelope(
+                CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
+                    .expect("instant fade"),
+            ),
             dir: FadeDir::Out,
         }],
     );
@@ -23,8 +25,8 @@ fn a_zero_duration_ordinary_fade_reports_its_exact_silence_frame_once() {
     assert_eq!(replies.len(), 1);
     assert_applied_at(outcome_of(&replies, fade), FADE_AT);
     assert!(matches!(replies[0].2.as_slice(), [DeckPart::Fade {
-        slot: A, dir: FadeDir::Out, settings,
-    }] if settings.duration == 0.0));
+        slot: A, dir: FadeDir::Out, envelope: settings,
+    }] if settings.settings().duration.is_zero()));
     assert_eq!(
         ends.events.drain().collect::<Vec<_>>(),
         [DeckEvent::Faded {

@@ -19,6 +19,12 @@ macro_rules! type_routes {
             /// Function signature shared by this backend's measured forms.
             pub type Kernel = $crate::backend::route::table::$name::Kernel;
 
+            /// Route selected for this target by the route table.
+            #[must_use]
+            pub const fn selected() -> &'static str {
+                $crate::backend::route::table::$name::selected()
+            }
+
             /// Enumerate available forms and the public entry without allocation.
             pub fn routes() -> impl Iterator<Item = (&'static str, Kernel)> {
                 $crate::backend::route::table::$name::routes()
@@ -57,6 +63,10 @@ macro_rules! type_routes {
             )+
 
             $crate::backend::route::dispatch::if_routes! {
+                pub(crate) const fn selected() -> &'static str {
+                    ROUTE.name()
+                }
+
                 pub(crate) type Runner = $runner;
                 pub(crate) type Kernel = $kernel_ty;
 

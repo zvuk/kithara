@@ -4,7 +4,9 @@ use num_traits::ToPrimitive;
 
 use super::*;
 use crate::{
-    AdvanceReason, Transition,
+    AdvanceReason,
+    CrossfadeLength::Seconds,
+    Transition,
     mock::{fixture_uri, loaded_request, seed_fixture},
     queue::types::TargetBound,
 };
@@ -83,7 +85,7 @@ impl ThresholdRig {
             .expect("the real worker owns the threshold source dispatcher");
         let settings = crate::QueueSettings::builder()
             .crossfade(crate::CrossfadeSettings {
-                duration: fade,
+                duration: Seconds(fade),
                 ..crate::CrossfadeSettings::default()
             })
             .build();

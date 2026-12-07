@@ -4,7 +4,10 @@ use kithara::{
     decode::TrackMetadata,
     host::HostConfig,
     platform::time::Duration,
-    play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
+    play::{
+        CrossfadeLength::Seconds, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep,
+        ResourceSrc,
+    },
     queue::{Queue, QueueConfig, QueueEvent, Transition},
 };
 use kithara_integration_tests::{
@@ -187,7 +190,7 @@ async fn a_source_change_on_a_full_mixer_lands_on_the_current_track(
                 .settings(
                     QueueSettings::builder()
                         .crossfade(CrossfadeSettings {
-                            duration: 8.0,
+                            duration: Seconds(8.0),
                             ..Default::default()
                         })
                         .build(),

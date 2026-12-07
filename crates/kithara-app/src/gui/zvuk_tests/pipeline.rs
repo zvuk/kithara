@@ -312,7 +312,7 @@ audio:
 queue:
   settings:
     crossfade:
-      duration: 0.0
+      duration: {{ unit: seconds, value: 0.0 }}
 drm:
   providers:
     - name: synthetic-zvuk
