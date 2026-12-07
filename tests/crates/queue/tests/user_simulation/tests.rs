@@ -3,9 +3,9 @@
 
 use kithara::{
     abr::AbrMode,
-    audio::{AudioEvent, SeekLifecycleStage},
+    audio::{AudioDecoderConfig, AudioEvent, SeekLifecycleStage},
     decode::DecoderBackend,
-    download::{Downloader, DownloaderConfig},
+    download::{Downloader, DownloaderConfig, DownloaderEvent},
     events::{EventReceiver, TrackId, TryRecvError},
     host::HostConfig,
     net::NetOptions,
@@ -14,17 +14,17 @@ use kithara::{
         sync::{Arc, Mutex},
         time::{Duration, sleep, timeout},
     },
-    play::{PlayWorker, PlayWorkerConfig, Settled},
+    play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc, Settled},
     queue::{Queue, QueueConfig, QueueEvent, TrackSource, TrackStatus, Transition},
     stream::AudioCodec,
 };
 use kithara_integration_tests::{
-    HlsFixtureBuilder, TestServerHelper,
+    CreatedHls, HlsFixtureBuilder, TestServerHelper,
     event::TestEvent,
     hls_server::aes128_encryption,
     kithara,
     offline::{
-        OfflineResident, QueueTicker, RENDER_PACE,
+        DiskQueue, OfflineResident, QueueTicker, RENDER_PACE, RenderPacing,
         linked::{LinkObservation, LinkReceiptOrigin, ObservedFactory},
     },
 };
@@ -92,9 +92,9 @@ async fn track_url(helper: &TestServerHelper, kind: TrackKind) -> Url {
     match kind {
         TrackKind::Mp3File => helper.signal(SignalAsset::MP3_SINE880_48K_162S),
         TrackKind::Mp3StreamHq => helper.streamhq(SignalAsset::MP3_SINE880_48K_162S),
-        TrackKind::HlsAacLcAbr4 => build_hls_abr(helper, false, false).await,
-        TrackKind::HlsMixedCodecAbr4 => build_hls_abr(helper, false, true).await,
-        TrackKind::HlsAacLcDrmAbr4 => build_hls_abr(helper, true, false).await,
+        TrackKind::HlsAacLcAbr4 => build_hls_abr(helper, false, false).await.master_url(),
+        TrackKind::HlsMixedCodecAbr4 => build_hls_abr(helper, false, true).await.master_url(),
+        TrackKind::HlsAacLcDrmAbr4 => build_hls_abr(helper, true, false).await.master_url(),
     }
 }
 
@@ -105,7 +105,7 @@ fn build_spec(url: Url, abr: AbrMode, backend: DecoderBackend) -> TrackSpec {
 }
 
 /// Production-shaped 4-variant AAC-LC ladder with optional DRM or FLAC tail.
-async fn build_hls_abr(helper: &TestServerHelper, drm: bool, mixed_codec: bool) -> Url {
+async fn build_hls_abr(helper: &TestServerHelper, drm: bool, mixed_codec: bool) -> CreatedHls {
     let mut builder = HlsFixtureBuilder::new()
         .variant_count(4)
         .segments_per_variant(16)
@@ -122,7 +122,6 @@ async fn build_hls_abr(helper: &TestServerHelper, drm: bool, mixed_codec: bool) 
         .create_hls(builder)
         .await
         .expect("create 4-variant HLS fixture")
-        .master_url()
 }
 
 async fn run_scenario(specs: Vec<TrackSpec>, actions: Vec<Action>) {
@@ -165,6 +164,94 @@ async fn run_multi(kinds: PreparedTracks, actions: Vec<Action>) {
         .map(|url| build_spec(url, AbrMode::Auto(None), DecoderBackend::default()))
         .collect();
     run_scenario(specs, actions).await;
+}
+
+#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)), platform = not(android))]
+async fn loading_progress_survives_sequential_source_responses() {
+    let helper = TestServerHelper::new().await;
+    let fixture = build_hls_abr(&helper, false, false).await;
+    let playlist = helper.register_media_playlist_gate(fixture.token(), 0);
+    let init = helper.register_init_gate(fixture.token(), 0);
+    let segment = helper.register_segment_gate(fixture.token(), 0, 0);
+    let temp = temp_dir();
+    let mut rig = DiskQueue::builder(temp.path())
+        .pacing(RenderPacing::Unpaced)
+        .block_on_underrun(true)
+        .open()
+        .await;
+    let queue = rig.queue.control();
+    let mut events = queue.subscribe::<DownloaderEvent>();
+    let cfg = ResourceConfig::for_src(
+        ResourceSrc::parse(fixture.master_url().as_str()).expect("valid HLS URL"),
+    )
+    .downloader(rig.downloader.clone())
+    .store(rig.store.clone())
+    .decoder(
+        AudioDecoderConfig::builder()
+            .backend(DecoderBackend::Symphonia)
+            .build(),
+    )
+    .initial_abr_mode(AbrMode::manual(0))
+    .build();
+    let control = queue.clone();
+    let id = rig
+        .queue
+        .host()
+        .run(move || control.append(TrackSource::Config(Box::new(cfg))))
+        .await
+        .expect("append gated track");
+    {
+        let loaded = super::harness::wait_for_loaded(&queue, id, Duration::from_secs(5));
+        let release = async {
+            kithara_test_utils::wait_until(Duration::from_secs(2), "playlist request", || {
+                playlist.requested() > 0
+            })
+            .await
+            .expect("playlist response is withheld");
+            assert_eq!(queue.track(id).expect("track").status, TrackStatus::Loading);
+            // Each completed source response advances loading within the one-second idle budget.
+            sleep(Duration::from_millis(400)).await;
+            playlist.release();
+            let mut playlist_request = None;
+            loop {
+                let envelope = events.recv().await.expect("playlist lifecycle event");
+                if envelope.meta.track != Some(id) {
+                    continue;
+                }
+                match envelope.event {
+                    DownloaderEvent::RequestEnqueued {
+                        request_id, url, ..
+                    } if url == fixture.media_url(0) => playlist_request = Some(request_id),
+                    DownloaderEvent::RequestCompleted {
+                        request_id,
+                        bytes_transferred: 1..,
+                        ..
+                    } if Some(request_id) == playlist_request => break,
+                    _ => {}
+                }
+            }
+            kithara_test_utils::wait_until(Duration::from_secs(2), "init request", || {
+                init.requested() > 0
+            })
+            .await
+            .expect("init response is withheld");
+            sleep(Duration::from_millis(400)).await;
+            init.release();
+            kithara_test_utils::wait_until(Duration::from_secs(2), "segment request", || {
+                segment.requested() > 0
+            })
+            .await
+            .expect("first media response is withheld");
+            assert_eq!(queue.track(id).expect("track").status, TrackStatus::Loading);
+            sleep(Duration::from_millis(400)).await;
+            segment.release();
+        };
+        let (loaded, ()) = kithara::platform::tokio::join!(loaded, release);
+        loaded.expect("loading follows the completed source responses");
+    }
+    rig.ticker.stop().await;
+    drop(queue);
+    rig.queue.close().await;
 }
 
 // ─── Repro pins for bugs #5 / #6 / #7 ────────────────────────────────────────
@@ -368,18 +455,17 @@ async fn user_sim_seek_immediately_after_loaded(#[case] kind: PreparedTrack, #[c
     );
     let store = kithara_integration_tests::disk_asset_store(temp.path());
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
-    let cfg = kithara::play::ResourceConfig::for_src(
-        kithara::play::ResourceSrc::parse(spec.url.as_str()).expect("valid track URL"),
-    )
-    .downloader(downloader.clone())
-    .store(store)
-    .decoder(
-        kithara::audio::AudioDecoderConfig::builder()
-            .backend(DecoderBackend::default())
-            .build(),
-    )
-    .initial_abr_mode(AbrMode::Auto(None))
-    .build();
+    let cfg =
+        ResourceConfig::for_src(ResourceSrc::parse(spec.url.as_str()).expect("valid track URL"))
+            .downloader(downloader.clone())
+            .store(store)
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(DecoderBackend::default())
+                    .build(),
+            )
+            .initial_abr_mode(AbrMode::Auto(None))
+            .build();
     let session_config = HostConfig::offline(pools).build();
     let player = kithara::play::ResourcePrep::builder()
         .worker(worker)

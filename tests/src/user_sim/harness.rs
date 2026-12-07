@@ -9,7 +9,8 @@ use ::kithara::{
     audio::{AudioEvent, SeekLifecycleStage},
     bufpool::HasPool,
     decode::DecoderBackend,
-    events::{BusEvent, EventReceiver, EventSet, TrackId},
+    download::DownloaderEvent,
+    events::{BusEvent, Envelope, EventReceiver, EventSet, TrackId},
     file::FileReaderEvent,
     hls::DrmEvent,
     host::Tap,
@@ -1036,19 +1037,21 @@ impl SimHarness {
 }
 
 /// Drain `recv()` once, mapping the broadcast lag/closed errors to a
-/// flow-control signal. `Ok(Some(ev))` is a delivered event,
+/// flow-control signal. `Ok(Some(ev))` retains the delivered envelope,
 /// `Ok(None)` is a recoverable lag (caller should keep waiting), and
 /// `Err` is a closed bus (terminal). `recv()` itself parks on the
 /// virtual clock — awaiting it is what lets the engine advance time
 /// (run the tick driver + decode worker) until real state changes.
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-async fn recv_event(rx: &mut EventReceiver<TestEvent>) -> Result<Option<TestEvent>, String> {
+async fn recv_event(
+    rx: &mut EventReceiver<TestEvent>,
+) -> Result<Option<Envelope<TestEvent>>, String> {
     hang_tick!("user simulation awaits a player event".to_owned());
     let answer = timeout(__hang_detector.remaining(), rx.recv()).await;
     hang_tick!("user simulation awaits a player event".to_owned());
     hang_reset!();
     match answer.map_err(|_| "player event wait stopped progressing".to_owned())? {
-        Ok(env) => Ok(Some(env.event)),
+        Ok(env) => Ok(Some(env)),
         Err(RecvError::Lagged(_)) => Ok(None),
         Err(RecvError::Closed) => Err("event bus closed".to_string()),
     }
@@ -1102,7 +1105,7 @@ where
             let Some(ev) = recv_event(rx).await? else {
                 continue;
             };
-            if let Some(position) = progress_secs(&ev) {
+            if let Some(position) = progress_secs(&ev.event) {
                 if previous != Some(position) {
                     previous = Some(position);
                     hang_reset!();
@@ -1167,7 +1170,10 @@ where
             let Some(ev) = recv_event(&mut rx).await? else {
                 continue;
             };
-            if let TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status }) = &ev
+            if is_track_source_progress(&ev, id) {
+                hang_reset!();
+            }
+            if let TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status }) = &ev.event
                 && *tid == id
             {
                 match status {
@@ -1188,6 +1194,17 @@ where
             queue.track(id).map(|e| e.status)
         )),
     }
+}
+
+fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> bool {
+    event.meta.track == Some(id)
+        && matches!(
+            &event.event,
+            TestEvent::Downloader(DownloaderEvent::RequestCompleted {
+                bytes_transferred: 1..,
+                ..
+            })
+        )
 }
 
 pub async fn wait_for_position_at_least<S>(
@@ -1212,10 +1229,86 @@ where
 
 #[cfg(test)]
 mod capture_tests {
-    use ::kithara::{events::EventBus, hls::KeySource};
+    use std::num::NonZeroU64;
+
+    use ::kithara::{
+        download::{CancelReason, RequestId},
+        events::{EventBus, ScopeLabel},
+        hls::KeySource,
+        net::NetError,
+    };
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test(native)]
+    fn source_progress_requires_nonempty_completion_for_awaited_track() {
+        let id = TrackId(7);
+        for (track, bytes_transferred, expected) in [
+            (Some(id), 1, true),
+            (Some(id), 0, false),
+            (Some(TrackId(8)), 1, false),
+            (None, 1, false),
+        ] {
+            let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
+                track,
+                ..ScopeLabel::default()
+            });
+            let mut receiver = bus.subscribe::<TestEvent>();
+            bus.publish(DownloaderEvent::RequestCompleted {
+                request_id: RequestId::new(NonZeroU64::MIN),
+                bytes_transferred,
+                duration: Duration::ZERO,
+                bandwidth_bps: 0,
+            });
+            let envelope = receiver.try_recv().expect("completion envelope");
+            assert_eq!(
+                is_track_source_progress(&envelope, id),
+                expected,
+                "track={track:?}, bytes={bytes_transferred}"
+            );
+        }
+    }
+
+    #[kithara::test(native)]
+    fn source_progress_rejects_noncompletion_events() {
+        let id = TrackId(7);
+        let request_id = RequestId::new(NonZeroU64::MIN);
+        let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
+            track: Some(id),
+            ..ScopeLabel::default()
+        });
+        let mut receiver = bus.subscribe::<TestEvent>();
+        for event in [
+            DownloaderEvent::RequestRetrying {
+                request_id,
+                attempt: 1,
+                max_retries: 2,
+                error: NetError::Timeout,
+                backoff: Duration::ZERO,
+            },
+            DownloaderEvent::RequestFailed {
+                request_id,
+                error: NetError::Timeout,
+                retryable: false,
+            },
+            DownloaderEvent::RequestCancelled {
+                request_id,
+                reason: CancelReason::PeerCancel,
+                bytes_transferred: 1,
+            },
+            DownloaderEvent::FirstByte {
+                request_id,
+                ttfb: Duration::ZERO,
+                status: 200,
+                partial: false,
+            },
+        ] {
+            bus.publish(event);
+            let envelope = receiver.try_recv().expect("source envelope");
+            assert!(!is_track_source_progress(&envelope, id), "{envelope:?}");
+        }
+    }
 
     #[kithara::test(native)]
     fn source_capture_subscribes_to_drm_and_reader_topics_with_envelopes() {
