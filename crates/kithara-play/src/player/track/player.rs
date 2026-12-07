@@ -62,10 +62,11 @@ impl Player for PlayerImpl {
                 | TrackCommand::SetHostRate { .. }
                 | TrackCommand::Jump { .. }
                 | TrackCommand::Align { .. }
+                | TrackCommand::Fade { .. }
+                | TrackCommand::PlayAfter { .. }
                 | TrackCommand::Release
                 | TrackCommand::Seat { .. }
                 | TrackCommand::Supersede
-                | TrackCommand::Configure(crate::TrackSettingsChange::Controls(_), _)
         );
         if self.speed_unanswered() && conflicts && !matches!(&command, TrackCommand::Release) {
             return Err(PlayError::NotReady);
@@ -470,7 +471,8 @@ impl PlayerImpl {
                 }
             }
             DeckEvent::Ended { slot, at } if Some(slot) == self.seat.slot() && !self.repeat => {
-                self.status = TrackStatus::Ended { at }
+                self.status = TrackStatus::Ended { at };
+                self.cancel_speed();
             }
             DeckEvent::Faded { slot, at }
                 if Some(slot) == self.seat.slot()
@@ -481,7 +483,8 @@ impl PlayerImpl {
                     && !matches!(self.status, TrackStatus::Playing { since }
                         if at.frames_since(since).is_none()) =>
             {
-                self.status = TrackStatus::Faded { at }
+                self.status = TrackStatus::Faded { at };
+                self.cancel_speed();
             }
             DeckEvent::UnderrunStarted { slot, item, .. }
             | DeckEvent::UnderrunEnded { slot, item, .. }

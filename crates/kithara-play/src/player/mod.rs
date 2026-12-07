@@ -1,7 +1,7 @@
 mod factory;
 mod hosted;
 mod outbox;
-pub(super) mod publication;
+mod publication;
 mod settings;
 mod track;
 

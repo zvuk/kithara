@@ -326,6 +326,7 @@ impl PlayerImpl {
             self.position = position;
         }
         self.status = TrackStatus::Paused { at: self.position };
+        self.cancel_speed();
     }
 
     /// Drops what the track holds only while its deck plays it.

@@ -4,6 +4,41 @@ use super::*;
 use crate::{Publication, PublicationState};
 
 #[kithara::test]
+#[case::queued(false)]
+#[case::retained(true)]
+fn an_aborted_later_proposal_does_not_conflict_with_its_earlier_replacement(
+    #[case] retained: bool,
+) {
+    let (mut sender, mut inbox) = pair(2, 0);
+    let (old, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let cancelled = sender
+        .propose(Frame(128), batch(1, &[]), votes.pop().expect("old vote"))
+        .expect("later proposal");
+    if retained {
+        inbox.drain();
+    }
+    drop(old);
+    let (mut replacement, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let accepted = sender
+        .propose(Frame(64), batch(2, &[]), votes.pop().expect("new vote"))
+        .expect("earlier replacement");
+    assert!(inbox.prepare_timed(Frame(0), |_| Ok(())));
+    assert_eq!(replacement.state(), PublicationState::Ready);
+    assert_eq!(
+        outcomes(&mut sender),
+        [(cancelled, Outcome::Rejected(Rejection::Aborted))]
+    );
+    replacement
+        .publish()
+        .expect("live replacement is admissible");
+    assert_eq!(run_block(&mut inbox, 64, 1), [(0, 2)]);
+    assert_eq!(outcomes(&mut sender), [(accepted, applied(64))]);
+    assert!(run_block(&mut inbox, 128, 1).is_empty());
+    assert!(outcomes(&mut sender).is_empty());
+    assert_eq!(sender.available(), 2);
+}
+
+#[kithara::test]
 #[case::publish_first(true)]
 #[case::expiry_first(false)]
 fn timed_proposals_share_one_publish_or_expiry_decision(#[case] publish_first: bool) {

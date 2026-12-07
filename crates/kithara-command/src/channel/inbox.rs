@@ -151,7 +151,7 @@ impl<P: Protocol> Inbox<P> {
         F: FnMut(Timed<'_, P>) -> Result<(), P::Refusal>,
     {
         self.drain();
-        let mut changed = false;
+        let mut changed = self.reject_aborted_proposals();
         while let Some(mut sent) = self.docket.schedule.take_proposal() {
             let conflict = self.docket.schedule.earliest().is_some()
                 || !self.docket.arrived.is_empty()
@@ -210,6 +210,19 @@ impl<P: Protocol> Inbox<P> {
             }
             self.docket.schedule.insert(sent);
             break;
+        }
+        changed
+    }
+
+    fn reject_aborted_proposals(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
+            sent.publication
+                .as_ref()
+                .is_some_and(|participant| participant.state() == PublicationState::Aborted)
+        }) {
+            changed = true;
+            self.level().reject(sent, Rejection::Aborted);
         }
         changed
     }

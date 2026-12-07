@@ -151,6 +151,8 @@ enum Conflict {
     Align,
     Release,
     HostRate,
+    Fade,
+    PlayAfter,
 }
 
 #[kithara::test]
@@ -166,6 +168,10 @@ enum Conflict {
 #[case::release_ready(Conflict::Release, true)]
 #[case::host_rate_preparing(Conflict::HostRate, false)]
 #[case::host_rate_ready(Conflict::HostRate, true)]
+#[case::fade_preparing(Conflict::Fade, false)]
+#[case::fade_ready(Conflict::Fade, true)]
+#[case::chain_preparing(Conflict::PlayAfter, false)]
+#[case::chain_ready(Conflict::PlayAfter, true)]
 fn conflicting_transport_cancels_the_unpublished_candidate(
     #[case] kind: Conflict,
     #[case] ready: bool,
@@ -191,6 +197,12 @@ fn conflicting_transport_cancels_the_unpublished_candidate(
         Conflict::HostRate => TrackCommand::SetHostRate {
             rate: mock::SAMPLE_RATE,
         },
+        Conflict::Fade => TrackCommand::Fade {
+            at: When::Next,
+            settings: CrossfadeSettings::default(),
+            dir: FadeDir::Out,
+        },
+        Conflict::PlayAfter => TrackCommand::PlayAfter { track: B },
     };
     command_at_zero(&mut track, &mut rig, command);
     prepare(&track, &mut inbox);
@@ -566,5 +578,239 @@ fn ordinary_timed_speeds_publish_the_native_plan_before_the_next_edit() {
             matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
         );
     }
+    assert!(track.lane_receipt().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct InlinePreparation {
+    inbox: std::sync::Mutex<Inbox<LaneProtocol>>,
+    start: LaneFrame,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Wake for InlinePreparation {
+    fn wake(self: Arc<Self>) {
+        self.inbox
+            .lock()
+            .expect("worker inbox")
+            .prepare_timed(self.start, |_| Ok(()));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[kithara::test]
+fn preparation_during_send_wakes_the_owner_before_its_first_poll() {
+    let (mut track, inbox) = sounding();
+    let worker = Arc::new(InlinePreparation {
+        inbox: std::sync::Mutex::new(inbox),
+        start: LaneFrame {
+            segment: track.segment.id,
+            frame: 0,
+        },
+    });
+    let worker_waker = Waker::from(worker.clone());
+    assert!(
+        worker
+            .inbox
+            .lock()
+            .expect("worker inbox")
+            .poll_drain(&mut std::task::Context::from_waker(&worker_waker))
+            .is_pending()
+    );
+    let wakes = Arc::new(Wakes::default());
+    let mut rig = rig();
+    let output = mock::output(None).get();
+    let deck = crate::DeckSnapshot::default();
+    let pass = crate::DeckPass {
+        mix: DeckMixSettings::default(),
+        suspended: false,
+        now: frame(0),
+        delivery: FrameCount::new(0),
+        deck_delivery: FrameCount::new(0),
+        output: &output,
+        deck: &deck,
+        planned_tempo: &mock::planned_tempo(),
+    };
+    let deck_rig: &mut DeckRig<TestPools> = &mut rig;
+    let mut scope = deck_rig.ring.scope(deck_rig.scope).expect("scope");
+    let mut out = Outbox::new(&mut scope, &mut deck_rig.dispatcher)
+        .in_pass(pass)
+        .with_waker(Waker::from(wakes.clone()));
+    let seq = track
+        .apply(
+            TrackCommand::AdmitSpeed {
+                speed: SpeedCurve::Constant(2.0),
+                at: frame(TARGET),
+            },
+            &mut out,
+        )
+        .expect("candidate")
+        .expect("sequence");
+    let Some(crate::player::publication::SpeedAdmission::Preparing(candidate)) =
+        track.lane_commands.admission.as_ref()
+    else {
+        panic!("candidate is owned by Play")
+    };
+    assert_eq!(candidate.seq, seq);
+    assert_eq!(
+        candidate.decision.state(),
+        kithara_command::PublicationState::Ready
+    );
+    assert_eq!(track.projected().speed(), 1.0);
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > 0,
+        "already-ready admission must schedule its owner"
+    );
+    track.tick(frame(0), &mut out);
+    assert_eq!(track.projected().speed(), 2.0);
+}
+
+#[kithara::test]
+#[case::unchanged(Pitch::default())]
+#[case::changed(Pitch::HELD)]
+fn controls_admission_and_apply_both_refuse_a_published_obligation(#[case] pitch: Pitch) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    let change = TrackSettingsChange::Controls(kithara_warp::WarpControlsChange::Pitch(pitch));
+    in_pass(&mut rig, frame(0), |out| {
+        assert!(matches!(
+            track.admit(change, When::Next, out),
+            Err(PlayError::NotReady)
+        ));
+        assert!(matches!(
+            track.apply(TrackCommand::Configure(change, When::Next), out),
+            Err(PlayError::NotReady)
+        ));
+    });
+    assert_eq!(track.projected().controls().pitch(), Pitch::default());
+    assert!(track.speed_unanswered());
+}
+
+#[kithara::test]
+#[case::unchanged(false)]
+#[case::sent(true)]
+fn only_sent_controls_cancel_unpublished_speed(#[case] changed: bool) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let seq = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    let pitch = if changed {
+        Pitch::HELD
+    } else {
+        Pitch::default()
+    };
+    let change = TrackSettingsChange::Controls(kithara_warp::WarpControlsChange::Pitch(pitch));
+    let sent = in_pass(&mut rig, frame(0), |out| {
+        assert_eq!(
+            track.admit(change, When::Next, out).expect("admission"),
+            changed.then_some(0)
+        );
+        track
+            .apply(TrackCommand::Configure(change, When::Next), out)
+            .expect("apply")
+    });
+    assert_eq!(sent.is_some(), changed);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    if changed {
+        assert!(
+            matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, reason: Rejection::Aborted }) if actual == seq)
+        );
+    } else {
+        assert_eq!(track.projected().speed(), 2.0);
+        assert!(track.speed_unanswered());
+        assert!(track.lane_receipt().is_none());
+    }
+}
+
+#[kithara::test]
+#[case::fade(false)]
+#[case::chain(true)]
+fn stopping_transport_refuses_to_interrupt_a_published_speed(#[case] chain: bool) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    let command = if chain {
+        TrackCommand::PlayAfter { track: B }
+    } else {
+        TrackCommand::Fade {
+            at: When::Next,
+            settings: CrossfadeSettings::default(),
+            dir: FadeDir::Out,
+        }
+    };
+    assert!(matches!(
+        in_pass(&mut rig, frame(0), |out| track.apply(command, out)),
+        Err(PlayError::NotReady)
+    ));
+    assert!(track.playback_commands.is_empty());
+    assert!(track.speed_unanswered());
+}
+
+#[kithara::test]
+fn an_outstanding_pause_refuses_new_speed_admission() {
+    let (mut track, _inbox) = sounding();
+    let mut rig = rig();
+    command_at_zero(&mut track, &mut rig, TrackCommand::Pause { at: When::Next });
+    assert!(matches!(track.status, TrackStatus::Playing { .. }));
+    assert!(matches!(
+        in_pass(&mut rig, frame(0), |out| track.apply(
+            TrackCommand::AdmitSpeed {
+                speed: SpeedCurve::Constant(2.0),
+                at: frame(TARGET),
+            },
+            out
+        )),
+        Err(PlayError::NotReady)
+    ));
+    assert!(track.lane_commands.admission.is_none());
+}
+
+#[kithara::test]
+fn a_ready_candidate_cannot_publish_from_a_paused_track() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    track.status = TrackStatus::Paused { at: Position::ZERO };
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 1.0);
+    assert!(track.lane_commands.admission.is_none());
+}
+
+#[kithara::test]
+#[case::faded(false)]
+#[case::ended(true)]
+fn terminal_deck_events_cancel_preparation_before_another_owner_tick(#[case] ended: bool) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let seq = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    let event = if ended {
+        DeckEvent::Ended {
+            slot: A,
+            at: frame(128),
+        }
+    } else {
+        DeckEvent::Faded {
+            slot: A,
+            at: frame(128),
+        }
+    };
+    in_pass(&mut rig, frame(0), |out| {
+        track.settle(TrackReceipt::Event(event), out)
+    });
+    assert!(track.lane_commands.admission.is_none());
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert_eq!(track.projected().speed(), 1.0);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, reason: Rejection::Aborted }) if actual == seq)
+    );
     assert!(track.lane_receipt().is_none());
 }

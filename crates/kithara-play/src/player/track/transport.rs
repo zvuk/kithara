@@ -21,7 +21,7 @@ use super::{
     },
     core::PlayerImpl,
     geometry::check_curve,
-    state::{Configuring, LaneOperation, TrackStatus},
+    state::{Configuring, LaneOperation, PlaybackAction, TrackStatus},
 };
 use crate::PlayError;
 
@@ -145,7 +145,7 @@ impl PlayerImpl {
         at: When<SessionFrame>,
         out: &Outbox<'_>,
     ) -> Result<(Configuring, Option<usize>), PlayError> {
-        if configuration_blocked(self, change) {
+        if configuration_blocked(self) {
             return Err(PlayError::NotReady);
         }
         if self.lane.sender().is_none() {
@@ -216,14 +216,20 @@ impl PlayerImpl {
         }
     }
 
-    pub(super) fn propose_speed(
+    fn propose_speed(
         &mut self,
         speed: SpeedCurve,
         target: f32,
         at: LaneFrame,
         out: &Outbox<'_>,
     ) -> Result<Seq, PlayError> {
-        if self.adoptions.cancelling() || self.lane_commands.admission.is_some() {
+        if self.adoptions.cancelling()
+            || self.lane_commands.admission.is_some()
+            || self
+                .playback_commands
+                .iter()
+                .any(|operation| operation.action == Some(PlaybackAction::Stop))
+        {
             return Err(PlayError::NotReady);
         }
         let lane = self.lane.sender_mut().ok_or(PlayError::NotReady)?;
@@ -240,7 +246,12 @@ impl PlayerImpl {
             .ok_or_else(|| PlayError::Internal("missing speed admission participant".into()))?;
         lane.hold(out.waker().clone());
         let (seq, batch) = Outbox::lane(lane, When::At(at), batch, Some(participant))?;
-        let _ = decision.poll_ready(&mut Context::from_waker(out.waker()));
+        if decision
+            .poll_ready(&mut Context::from_waker(out.waker()))
+            .is_ready()
+        {
+            out.waker().wake_by_ref();
+        }
         self.lane_commands.admission = Some(SpeedAdmission::Preparing(SpeedCandidate {
             seq,
             at,
@@ -265,6 +276,7 @@ impl PlayerImpl {
         };
         if candidate.at.segment != self.segment.id
             || candidate.epoch != out.pass().and_then(|pass| pass.deck.epoch)
+            || !matches!(self.status, TrackStatus::Playing { .. })
             || self.preparation_closed()
         {
             drop(candidate);
@@ -438,9 +450,8 @@ fn apply_lane(track: &mut PlayerImpl, seq: Seq, at: LaneFrame, data: &LaneApplie
     accept_ready(track, seq, data);
 }
 
-fn configuration_blocked(track: &PlayerImpl, change: TrackSettingsChange) -> bool {
-    track.adoptions.cancelling()
-        || (matches!(change, TrackSettingsChange::Speed(_)) && track.speed_unanswered())
+fn configuration_blocked(track: &PlayerImpl) -> bool {
+    track.adoptions.cancelling() || track.speed_unanswered()
 }
 
 fn unchanged(track: &PlayerImpl, change: TrackSettingsChange, when: When<LaneFrame>) -> bool {
