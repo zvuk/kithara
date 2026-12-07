@@ -524,16 +524,13 @@ fn try_read_yields_not_ready_on_interrupted_then_recovers_next_probe() {
 #[kithara::test]
 #[case::probe(WaitMode::Probe)]
 #[case::blocking(WaitMode::Block)]
-fn a_progressive_read_returns_available_bytes_without_waiting_for_a_full_buffer(
-    #[case] mode: WaitMode,
-) {
+fn a_short_source_read_keeps_the_callers_full_demand(#[case] mode: WaitMode) {
     let source = ScriptSource::new(
         ActivityWriter::new(),
-        [],
+        [WaitOutcome::Ready, WaitOutcome::Interrupted],
         [ScriptRead::Data(3)],
         b"ABCDEFGH".to_vec(),
-    )
-    .with_segments([], 3);
+    );
     let mut stream = Stream::<DummyType> { source };
     let mut buf = [0u8; 8];
 
@@ -550,12 +547,14 @@ fn a_progressive_read_returns_available_bytes_without_waiting_for_a_full_buffer(
     assert_eq!(count.get(), 3);
     assert_eq!(byte_position, 3);
     assert_eq!(&buf[..3], b"ABC");
+    assert_eq!(stream.source.waited, vec![0..8]);
     assert!(matches!(
         stream
             .try_read_with(&mut buf, mode, None)
             .expect("empty frontier"),
         StreamReadOutcome::Pending(PendingReason::NotReady(_))
     ));
+    assert_eq!(stream.source.waited, vec![0..8, 3..11]);
 }
 
 #[kithara::test]

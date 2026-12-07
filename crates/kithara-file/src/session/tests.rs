@@ -350,6 +350,37 @@ fn file_source_blocking_wait_clamps_a_late_tail_at_known_eof() {
     let _writer = landing.join().expect("landing thread");
 }
 
+#[kithara::test(native, timeout(Duration::from_secs(2)))]
+fn file_source_blocking_wait_releases_when_only_the_cursor_byte_arrives() {
+    let (reader, writer) = create_active_resource(b"head");
+    let coord = make_coord();
+    coord.set_total_bytes(Some(4096));
+    let mut source = make_source(reader, coord, EventBus::new(16));
+    let control = kithara_stream::ReaderControl::new(None);
+    let waiting = control.clone();
+    let landing = kithara_platform::thread::spawn(move || {
+        kithara_test_utils::wait_until_blocking(Duration::from_secs(1), "cursor wait", || {
+            waiting.pending_reason().is_some()
+        })
+        .expect("reader enters the blocking wait");
+        writer.write_at(1000, b"x").expect("cursor byte lands");
+        writer
+    });
+
+    assert_eq!(
+        source
+            .wait_range(1000..4096, None, Some(&control))
+            .expect("cursor ready"),
+        WaitOutcome::Ready
+    );
+    let _writer = landing.join().expect("landing thread");
+    assert_eq!(source.phase_at(1000..4096), SourcePhase::Waiting);
+    assert_eq!(
+        Source::read_at(&mut source, 1000, &mut [0; 3096]).expect("cursor read"),
+        nz_bytes(1)
+    );
+}
+
 #[kithara::test]
 #[case::seeking_when_data_not_ready(100, 50..60, SourcePhase::Waiting)]
 #[case::ready_beats_seeking_when_data_present(11, 0..5, SourcePhase::Ready)]
@@ -405,14 +436,15 @@ fn file_source_wait_range_returns_interrupted_while_flushing() {
 }
 
 #[kithara::test]
-fn file_source_probe_wait_range_does_not_block_on_missing_bytes() {
+fn file_source_probe_wait_range_does_not_block_on_a_missing_cursor_byte() {
     let (res, _writer) = create_active_resource(b"hello");
     let coord = make_coord();
     let bus = EventBus::new(16);
     coord.set_total_bytes(Some(100));
+    coord.set_position(5);
     let mut source = make_source(res, coord, bus);
 
-    let result = Source::wait_range(&mut source, 0..10, Some(Duration::from_secs(1)), None);
+    let result = Source::wait_range(&mut source, 5..10, Some(Duration::from_secs(1)), None);
 
     assert!(matches!(
         result,

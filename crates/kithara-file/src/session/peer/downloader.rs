@@ -1777,6 +1777,51 @@ mod tests {
             assert_eq!(inner.source.coord.read_pos(), target);
         }
 
+        #[kithara::test(timeout(Duration::from_secs(2)))]
+        #[case::probe(Some(Duration::ZERO))]
+        #[case::blocking(None)]
+        fn a_readable_prefix_keeps_its_full_forward_demand(#[case] timeout: Option<Duration>) {
+            use kithara_stream::{ReadOutcome, Source, WaitOutcome};
+
+            let (_store, _key, inner, writer) = fresh_session(Some(0));
+            inner.source.coord.set_total_bytes(Some(4096));
+            assert!(matches!(
+                writer.epoch().write_at(1000, b"abc", None),
+                WriterOutcome::Current(Ok(()))
+            ));
+            let mut source =
+                FileSource::with_inner(Arc::clone(&inner), Arc::clone(&inner.source.coord));
+            source.set_position(1000);
+
+            assert_eq!(
+                source
+                    .wait_range(1000..4096, timeout, None)
+                    .expect("readable prefix"),
+                WaitOutcome::Ready
+            );
+            assert_eq!(
+                source.phase_at(1000..4096),
+                kithara_stream::SourcePhase::Waiting
+            );
+            assert_eq!(inner.source.coord.read_pos(), 1000);
+            let mut bytes = [0xaa; 4096 - 1000];
+            let ReadOutcome::Bytes(count) = source.read_at(1000, &mut bytes).expect("prefix read")
+            else {
+                panic!("the prefix must be readable");
+            };
+            assert_eq!(count.get(), 3);
+            assert_eq!(&bytes[..3], b"abc");
+            assert!(bytes[3..].iter().all(|byte| *byte == 0xaa));
+
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("session lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("the requested tail must remain demanded");
+            };
+            assert_eq!(plan.start, 1003);
+            assert_eq!(plan.end_exclusive, Some(4096));
+        }
+
         /// A forward seek moves the reader cursor past everything already stored. The
         /// next fetch has to start there. That is what a range request buys: the
         /// listener waits for the bytes under the cursor, not for the span they

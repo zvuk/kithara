@@ -79,9 +79,9 @@ impl<T: StreamType> Stream<T> {
         self.try_read_with(buf, WaitMode::Probe, None)
     }
 
-    /// Waits for the segment at the read cursor so an unavailable tail cannot block
-    /// its resident head. Unsegmented sources wait only for the cursor byte and
-    /// return the available prefix. If eviction races the read, re-acquire without parking.
+    /// Requests the read window, bounded by the current segment when present.
+    /// The source owns readiness granularity and may return an available prefix.
+    /// If eviction races the read, re-acquire without parking.
     #[kithara::hang_watchdog]
     pub(super) fn try_read_with(
         &mut self,
@@ -103,13 +103,12 @@ impl<T: StreamType> Stream<T> {
                 return Ok(StreamReadOutcome::Pending(PendingReason::Retry));
             };
             let read_end = unit_end.map_or(requested_end, |end| end.min(requested_end));
-            let wait_end = unit_end.map_or_else(|| pos.saturating_add(1), |_| read_end);
             let read_len = usize::try_from(read_end.saturating_sub(pos))
                 .map_or(buf.len(), |len| len.min(buf.len()));
             let buf = &mut buf[..read_len];
 
             let wait_result = self.source.wait_range(
-                pos..wait_end,
+                pos..read_end,
                 wait.timeout(Self::WAIT_RANGE_TIMEOUT),
                 cancel,
             );
