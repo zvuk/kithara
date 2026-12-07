@@ -90,15 +90,24 @@ pub struct DeckPass<'a> {
 }
 
 impl DeckPass<'_> {
-    /// The earliest frame a batch sent on this pass can apply on.
+    /// Delivery starts no earlier than the mixer's published frontier.
     #[must_use]
-    pub fn earliest(&self) -> SessionFrame {
-        self.now + self.delivery
+    pub fn admission_frame(&self) -> SessionFrame {
+        self.now.max(self.deck.at)
     }
 
-    /// The earliest frame a batch of deck parts sent on this pass can apply on.
-    #[must_use]
-    pub fn deck_earliest(&self) -> SessionFrame {
-        self.now + self.deck_delivery
+    delegate::delegate! {
+        to self {
+            /// The earliest frame a batch sent on this pass can apply on.
+            #[must_use]
+            #[expr($ + self.delivery)]
+            #[call(admission_frame)]
+            pub fn earliest(&self) -> SessionFrame;
+            /// The earliest frame a batch of deck parts sent on this pass can apply on.
+            #[must_use]
+            #[expr($ + self.deck_delivery)]
+            #[call(admission_frame)]
+            pub fn deck_earliest(&self) -> SessionFrame;
+        }
     }
 }
