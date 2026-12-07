@@ -14,6 +14,14 @@ use crate::{
     config::{CiLaneArtifact, CiLaneConfig, LaneReport},
 };
 
+/// Where a captured lane report is staged once the lane ends.
+#[derive(Clone, Copy)]
+pub(in crate::ci::lane) enum ReportTarget {
+    Github,
+    Gitlab,
+    Local,
+}
+
 /// A declared lane's report, captured for the run that writes it.
 ///
 /// `ci lane` and `ci run` both take a declared lane through here, so either
@@ -51,12 +59,18 @@ impl Capture {
             return Ok(None);
         };
         let text = |name: &str| var(name).and_then(|value| value.into_string().ok());
-        let github = crate::job::github_in(&text);
+        let target_provider = if crate::job::github_in(&text) {
+            ReportTarget::Github
+        } else if crate::job::gitlab_in(&text) {
+            ReportTarget::Gitlab
+        } else {
+            ReportTarget::Local
+        };
         let build = target
             .report_root(root, ci_in(var))
             .with_context(|| format!("placing this run's {} report", report.name()))?;
         let report = match report {
-            LaneReport::Chromium => ChromiumReport::prepare(&build, github, var)
+            LaneReport::Chromium => ChromiumReport::prepare(&build, root, target_provider, var)
                 .context("preparing this run's Chromium report")?,
         };
         Ok(Some(Self {
@@ -110,7 +124,8 @@ enum ChromiumReport {}
 impl ChromiumReport {
     fn prepare(
         _build: &Path,
-        _github: bool,
+        _root: &Path,
+        _target: ReportTarget,
         _var: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self> {
         anyhow::bail!("a Chromium report is captured on Unix only")

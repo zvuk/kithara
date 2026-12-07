@@ -58,7 +58,7 @@ fn publication_is_a_verified_gate_for_review_main_and_dispatch() {
             "{kind}"
         );
     }
-    assert_eq!(strings(&lane["kinds_gitlab"]), ["weekly"]);
+    assert_eq!(strings(&lane["kinds_gitlab"]), ["merge-request", "weekly"]);
     let steps = lane["steps"].as_array().expect("publication steps");
     assert_eq!(steps.len(), 1);
     let args: Vec<_> = steps[0]["args"]

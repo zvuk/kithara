@@ -1053,6 +1053,81 @@ label = "run"
         assert_eq!(fs::read_to_string(&stale).unwrap(), "stale\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_gitlab_lane_stages_its_chromium_report_in_checkout_artifacts() {
+        let temp = tempfile::tempdir().expect("create fixture workspace");
+        let builds = temp.path().join("builds");
+        let builds_text = builds.to_str().expect("a UTF-8 build root");
+
+        let passing_checkout =
+            tempfile::tempdir_in(temp.path()).expect("create passing job checkout");
+        let (ctx_pass, args_pass) = chromium_lane(
+            passing_checkout.path(),
+            &format!(
+                "echo driver pass > {DRIVER_LOG}; echo net pass > \"${CHROMIUM_NETLOG_ENV}/web_observer-a.jsonl\"; exit 0"
+            ),
+        );
+        run_in(
+            &args_pass,
+            &ctx_pass,
+            &environment(&[
+                ("CI", "true"),
+                ("GITLAB_CI", "true"),
+                ("CARGO_TARGET_DIR", builds_text),
+                (consts::JOB_ROOM_BYTES_ENV, "0"),
+                (consts::JOB_ROOM_WAIT_ENV, "0"),
+            ]),
+        )
+        .expect("passing Chromium lane succeeds");
+        assert!(
+            !passing_checkout
+                .path()
+                .join(".ci-artifacts/web-chromium")
+                .exists(),
+            "passing lane must not stage failure diagnostics"
+        );
+
+        let failing_checkout =
+            tempfile::tempdir_in(temp.path()).expect("create failing job checkout");
+        let (ctx_fail, args_fail) = chromium_lane(
+            failing_checkout.path(),
+            &format!(
+                "echo driver fail > {DRIVER_LOG}; echo net fail > \"${CHROMIUM_NETLOG_ENV}/web_observer-a.jsonl\"; exit 1"
+            ),
+        );
+        run_in(
+            &args_fail,
+            &ctx_fail,
+            &environment(&[
+                ("CI", "true"),
+                ("GITLAB_CI", "true"),
+                ("CARGO_TARGET_DIR", builds_text),
+                (consts::JOB_ROOM_BYTES_ENV, "0"),
+                (consts::JOB_ROOM_WAIT_ENV, "0"),
+            ]),
+        )
+        .expect_err("failing Chromium lane returns failure");
+
+        let staged_root = failing_checkout.path().join(".ci-artifacts/web-chromium");
+        let staged = copies_in(&staged_root);
+        assert_eq!(
+            staged.len(),
+            1,
+            "expected one staged Chromium report: {staged:?}"
+        );
+        assert_eq!(
+            reports(&staged[0]),
+            BTreeMap::from([
+                (CHROMIUM_DRIVER_LOG.to_owned(), "driver fail\n".to_owned()),
+                (
+                    format!("{CHROMIUM_NETLOG_DIR}/web_observer-a.jsonl"),
+                    "net fail\n".to_owned(),
+                ),
+            ])
+        );
+    }
+
     /// A GitHub job's steps are told to write its report in the job's own
     /// `RUNNER_TEMP`, so a writer that drops files into the capture
     /// directories of the build slot other jobs reuse adds nothing to it.

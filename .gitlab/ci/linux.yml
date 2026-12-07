@@ -40,15 +40,21 @@ linux:skills:
     - !reference [.repeated-jobs, rules]
     - if: '$KITHARA_PIPELINE_KIND == "main"'
       when: on_success
-    - if: '$KITHARA_QUARANTINE_BASE_SHA == null'
-      when: never
-    - if: '$KITHARA_PIPELINE_KIND == "quarantine"'
-      changes: &skill-inputs
-        paths:
+    - if: '$KITHARA_PIPELINE_KIND == "merge-request" && $KITHARA_MERGE_REQUEST_BASE_SHA'
+      changes:
+        paths: &skill-paths
           - docs/skills/**/*
+        compare_to: $KITHARA_MERGE_REQUEST_BASE_SHA
+    - if: '$KITHARA_PIPELINE_KIND == "quarantine" && $KITHARA_QUARANTINE_BASE_SHA'
+      changes: &skill-inputs
+        paths: *skill-paths
         compare_to: $KITHARA_QUARANTINE_BASE_SHA
-    - if: '$KITHARA_PIPELINE_KIND == "branch"'
+    - if: '$KITHARA_PIPELINE_KIND == "branch" && $KITHARA_QUARANTINE_BASE_SHA'
       changes: *skill-inputs
+    - if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/'
+      when: manual
+      allow_failure: true
+      interruptible: true
   script:
     - just ci lane skills --kind "$KITHARA_PIPELINE_KIND"
 
@@ -64,53 +70,96 @@ linux:tooling:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/hang/
 
-# GitHub runs these lanes. Each keeps its job here, so the whole set can run
-# on GitLab: `KITHARA_CI_PROFILE=gitlab-only` admits a lane for the kinds its
-# GitHub membership names, and a `platforms` run is the manual full run.
-# Placing a lane on GitLab for good is a change to its `kinds` instead.
+# Open GitLab MRs run the full PR gate automatically because they have no
+# backing GitHub Actions run. Quarantine and draft pipelines automatically run
+# only GitLab-owned checks and expose remaining checks as optional manual jobs.
 .gitlab-only-main-nightly:
   rules:
     - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
       interruptible: false
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
 
 .gitlab-only-branch-main-merge-request:
   rules:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+    - if: $KITHARA_PIPELINE_KIND == "merge-request"
+      interruptible: true
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|platforms)$/
       interruptible: false
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
 
 .gitlab-only-nightly:
   rules:
     - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|platforms)$/
       interruptible: false
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
 
 .gitlab-only-main-merge-request-nightly:
   rules:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(merge-request|quarantine)$/
+    - if: $KITHARA_PIPELINE_KIND == "merge-request"
+      interruptible: true
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "quarantine"
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
       interruptible: false
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
 
 .gitlab-only-branch-main-merge-request-nightly:
   rules:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+    - if: $KITHARA_PIPELINE_KIND == "merge-request"
+      interruptible: true
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
       interruptible: false
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
 
 .gitlab-only-weekly:
   rules:
     - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(weekly|platforms)$/
       interruptible: false
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
 
 .gitlab-only-nightly-weekly:
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|weekly|platforms)$/
+      interruptible: false
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
+
+.gitlab-only-quality-report:
   rules:
     - !reference [.linux-pool, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|weekly|platforms)$/
@@ -159,6 +208,7 @@ linux:web-chromium:
     expire_in: 30 days
     paths:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/web-chromium/
 
 linux:web-firefox:
   extends: [.linux-lane, .gitlab-only-nightly]
@@ -564,7 +614,7 @@ linux:quality-health:
       - target/health-logs/
 
 linux:quality-report:
-  extends: [.linux-lane, .gitlab-only-nightly-weekly]
+  extends: [.linux-lane, .gitlab-only-quality-report]
   timeout: 30 minutes
   needs:
     - job: linux:quality-assess
@@ -585,3 +635,63 @@ linux:quality-report:
     paths:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - target/consolidated-quality-report.md
+
+linux:deep-affected-parity:
+  extends: .linux-lane
+  timeout: 180 minutes
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine|nightly|platforms)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
+  script:
+    - just ci lane deep-affected-parity --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/affected/
+      - .ci-artifacts/affected/hang/
+
+linux:deep-ui:
+  extends: .linux-lane
+  tags:
+    - kithara-cloud-gpu
+  timeout: 120 minutes
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
+    - if: $KITHARA_GPU_POOL == "on" && $KITHARA_PIPELINE_KIND == "merge-request"
+      interruptible: true
+    - if: $KITHARA_GPU_POOL == "on" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine|main|nightly|platforms)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
+  script:
+    - just ci lane deep-ui --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+
+linux:deep-ui-unavailable:
+  extends: .linux-pool-job
+  stage: linux
+  needs: []
+  timeout: 5 minutes
+  interruptible: true
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.repeated-jobs, rules]
+    - if: $KITHARA_GPU_POOL == "on"
+      when: never
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
+  script:
+    - 'echo "GitLab has no online GPU runner pool for deep-ui (KITHARA_GPU_POOL=${KITHARA_GPU_POOL:-off}); provision kithara-cloud-gpu or run deep-ui on GitHub Actions" >&2; exit 1'

@@ -6,14 +6,14 @@ use super::{
     GitlabConfig, POOL_TAG, declared_kinds, lane_catalog, mapping, rule_kinds, workspace_root, yaml,
 };
 
-const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
+pub(super) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
 const MAC_TAG_PREFIX: &str = "kithara-macos";
 const DRAFT_TEST_CHECK: &str = "apple:pr-tests";
 const REUSE_RULES: &str = ".reused-from-draft";
 const REPEAT_RULES: &str = ".repeated-jobs";
 
 /// Every job a pipeline file defines: a visible name with a script.
-fn jobs(config: &GitlabConfig) -> Vec<&str> {
+pub(super) fn jobs(config: &GitlabConfig) -> Vec<&str> {
     config
         .documents
         .iter()
@@ -55,14 +55,14 @@ fn automatic(config: &GitlabConfig, job: &str) -> bool {
         != Some("manual")
 }
 
-fn needs(config: &GitlabConfig, job: &str) -> Vec<Value> {
+pub(super) fn needs(config: &GitlabConfig, job: &str) -> Vec<Value> {
     config
         .effective_value(job, "needs")
         .and_then(|needs| needs.as_sequence().cloned())
         .unwrap_or_default()
 }
 
-fn needed_job(need: &Value) -> &str {
+pub(super) fn needed_job(need: &Value) -> &str {
     need.as_str()
         .or_else(|| need.get("job").and_then(Value::as_str))
         .expect("a need names a job")
