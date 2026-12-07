@@ -81,6 +81,7 @@ kithara-platform = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "client-reqwest", "tls-rustls"] }
 
 hls_m3u8 = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
 tiny_http = { workspace = true }
 toml = { workspace = true }
@@ -119,4 +120,8 @@ required-features = ["hls"]
 
 [[test]]
 name = "signal_contract"
+required-features = ["native-fixtures"]
+
+[[test]]
+name = "encoded_media_seed_admission"
 required-features = ["native-fixtures"]

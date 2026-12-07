@@ -250,25 +250,13 @@ loom-debug FILE *ARGS:
 # `Condvar` are flash's own, so the lane would interpret the harness instead of
 # the primitives it is here to check. The cost is the handful of tests whose
 # assertion is a wall-clock interval; they say so at their own `cfg_attr`.
-# Every libFuzzer target in `tests/fuzz`, or only the named ones, each for
-# SECONDS of wall time. A crashing input stops the run and stays under
+# Every campaign libFuzzer target in `tests/fuzz`, or only the named ones, each
+# for SECONDS of wall time under the policy declared in `tests/fuzz/Cargo.toml`.
+# Invocation records, outcomes, and crashing inputs stay under
 # `tests/fuzz/artifacts/<target>/`.
-fuzz SECONDS="120" *TARGETS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    targets=({{ TARGETS }})
-    if [ "${#targets[@]}" -eq 0 ]; then
-        while IFS= read -r target; do targets+=("${target}"); done \
-            < <(cargo +nightly fuzz list --fuzz-dir tests/fuzz)
-    fi
-    for target in "${targets[@]}"; do
-        echo "fuzz: ${target} for {{ SECONDS }}s"
-        # The workspace release profile links with fat LTO, which drops the
-        # sanitizer-coverage globals ASan's module destructor still names.
-        CARGO_PROFILE_RELEASE_LTO=false \
-            cargo +nightly fuzz run --fuzz-dir tests/fuzz "${target}" -- \
-            -max_total_time={{ SECONDS }}
-    done
+[positional-arguments]
+fuzz *ARGS:
+    just _xtask fuzz "$@"
 
 [positional-arguments]
 miri *ARGS:
