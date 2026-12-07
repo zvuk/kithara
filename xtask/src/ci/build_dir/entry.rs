@@ -31,6 +31,7 @@ pub(crate) struct BuildDir {
     #[field(get, vis = "pub(crate)")]
     path: PathBuf,
     _sources: Claim,
+    _apple_derived_data_lease: Option<Lease>,
     _lease: Lease,
     _slot: FileLock,
 }
@@ -65,6 +66,7 @@ impl BuildDir {
         let (path, slot) = take(slots, lane)?;
         let lease =
             lease::hold(&path).with_context(|| format!("leasing build {}", path.display()))?;
+        let apple_derived_data_lease = hold_existing_apple_derived_data(&path)?;
         point(alias, &path)?;
         if let Err(error) = super::garbage::collect(&path, window) {
             warn!(
@@ -77,6 +79,7 @@ impl BuildDir {
         Ok(Self {
             path,
             _sources: sources,
+            _apple_derived_data_lease: apple_derived_data_lease,
             _lease: lease,
             _slot: slot,
         })
@@ -91,6 +94,22 @@ impl BuildDir {
     /// listed, or a report cannot be read or copied.
     pub(crate) fn copy_timings(&self, to: &Path) -> Result<bool> {
         timings::copy(&self.path, to)
+    }
+}
+
+fn hold_existing_apple_derived_data(slot: &Path) -> Result<Option<Lease>> {
+    let Some(derived) = build_cache::apple_derived_data_beside(slot) else {
+        return Ok(None);
+    };
+    match fs::symlink_metadata(&derived) {
+        Ok(metadata) if metadata.file_type().is_dir() => lease::hold(&derived)
+            .with_context(|| format!("leasing sibling DerivedData {}", derived.display()))
+            .map(Some),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            Err(error).with_context(|| format!("reading sibling DerivedData {}", derived.display()))
+        }
     }
 }
 
@@ -348,5 +367,44 @@ mod tests {
         let error = enter(&root.path().join("target"), "lint").unwrap_err();
 
         assert!(format!("{error:#}").contains("build"), "{error:#}");
+    }
+
+    #[test]
+    fn entering_a_slot_leases_its_existing_apple_derived_data_sibling() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = root.path().join("apple-ios-0");
+        let derived = build_cache::apple_derived_data_beside(&slot).unwrap();
+        fs::create_dir_all(derived.join("ModuleCache.noindex")).unwrap();
+        fs::write(derived.join("ModuleCache.noindex/cache.pcm"), b"warm").unwrap();
+
+        let (build, _checkout) = enter(&alias(root.path()), "apple-ios").unwrap();
+        assert_eq!(build.path(), &slot);
+        assert!(lease::evict(&derived).unwrap().is_none());
+
+        build_cache::enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
+        assert!(derived.join("ModuleCache.noindex/cache.pcm").is_file());
+
+        drop(build);
+        build_cache::enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
+        assert!(!derived.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn entering_a_slot_does_not_create_or_follow_symlinked_apple_derived_data() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = root.path().join("lint-0");
+        let derived = build_cache::apple_derived_data_beside(&slot).unwrap();
+
+        let (build, _checkout) = enter(&alias(root.path()), "lint").unwrap();
+        assert!(!derived.exists());
+        drop(build);
+
+        let outside = root.path().join("external");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &derived).unwrap();
+        let (build, _checkout) = enter(&alias(root.path()), "lint").unwrap();
+        assert!(!outside.join(lease::FILE).exists());
+        drop(build);
     }
 }
