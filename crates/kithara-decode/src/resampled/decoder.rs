@@ -64,6 +64,7 @@ where
     source_frames_seen: u64,
     output_skip_frames: usize,
     prepared: Option<DecodeResult<DecoderChunkOutcome>>,
+    incoming: Option<Box<AudioChunk>>,
     past_eof: bool,
 }
 
@@ -104,6 +105,7 @@ where
             output_skip_frames: resampler.output_delay(),
             pending_meta: None,
             prepared: None,
+            incoming: None,
             past_eof: false,
             pools: pools.clone(),
             reanchor: Some(Reanchor::Landing),
@@ -262,9 +264,20 @@ where
         if let Some(output) = self.drain_ready()? {
             return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
         }
-        self.decoder.prepare_next_chunk_with_wait(wait);
-        match self.decoder.next_chunk_prepared()? {
+        let outcome = if let Some(chunk) = self.incoming.take() {
+            DecoderChunkOutcome::Chunk(chunk)
+        } else {
+            self.decoder.prepare_next_chunk_with_wait(wait);
+            self.decoder.next_chunk_prepared()?
+        };
+        match outcome {
             DecoderChunkOutcome::Chunk(chunk) => {
+                if chunk.spec() != self.source_spec
+                    && let Some(output) = self.flush_residual()?
+                {
+                    self.incoming = Some(chunk);
+                    return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
+                }
                 self.append_chunk(&chunk)?;
                 Ok(self.drain_ready()?.map_or(
                     DecoderChunkOutcome::Pending(PendingReason::Retry),
@@ -509,6 +522,7 @@ where
     }
 
     fn reset_resampler_state(&mut self) {
+        self.incoming = None;
         self.input.clear();
         self.output.clear();
         self.pending_meta = None;

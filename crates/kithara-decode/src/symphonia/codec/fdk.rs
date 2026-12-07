@@ -2,7 +2,7 @@ use kithara_fdk::{Decoder, Error as FdkError, StreamInfo};
 use symphonia::core::{
     audio::{
         AsGenericAudioBufferRef, Audio, AudioBuffer, AudioMut, AudioSpec, Channels,
-        GenericAudioBufferRef, layouts,
+        GenericAudioBufferRef, Position, layouts,
     },
     codecs::{
         CodecInfo, CodecProfile,
@@ -56,17 +56,62 @@ fn sample_rate_index(rate: u32) -> u8 {
         .unwrap_or(0xf)
 }
 
-const fn channel_layout(channels: u8) -> Option<Channels> {
-    Some(match channels {
-        1 => layouts::CHANNEL_LAYOUT_MONO,
-        2 => layouts::CHANNEL_LAYOUT_STEREO,
-        3 => layouts::CHANNEL_LAYOUT_AAC_3P0,
-        4 => layouts::CHANNEL_LAYOUT_AAC_4P0,
-        5 => layouts::CHANNEL_LAYOUT_AAC_5P0,
-        6 => layouts::CHANNEL_LAYOUT_AAC_5P1,
-        7 => layouts::CHANNEL_LAYOUT_AAC_7P1,
+fn channel_layout<I>(output: I, channels: u8) -> Result<Channels>
+where
+    I: ExactSizeIterator<Item = (u32, u8)> + Clone,
+{
+    if output.len() != usize::from(channels) {
+        return decode_error("aac: output channel map/count disagree");
+    }
+    for (index, channel) in output.clone().enumerate() {
+        if channel.0 != 0 && output.clone().take(index).any(|seen| seen == channel) {
+            return decode_error("aac: duplicate output channel declaration");
+        }
+    }
+    let fronts = output.clone().filter(|(kind, _)| *kind == 1).count();
+    let backs = output.clone().filter(|(kind, _)| *kind == 3).count();
+    let mut positions = Position::empty();
+    let mut previous = 0;
+    for (kind, index) in output {
+        let Some(position) = output_position(kind, index, fronts, backs) else {
+            return Ok(Channels::Discrete(u16::from(channels)));
+        };
+        // FDK's default AAC_PCM_OUTPUT_CHANNEL_MAPPING=1 guarantees WAVE PCM order.
+        if positions.intersects(position) || position.bits() <= previous {
+            return decode_error("aac: output channel map violates WAVE order");
+        }
+        previous = position.bits();
+        positions |= position;
+    }
+    Ok(Channels::Positioned(positions))
+}
+
+fn front_position(index: u8, fronts: usize) -> Option<Position> {
+    Some(match (fronts, index) {
+        (1 | 3 | 5, 0) => Position::FRONT_CENTER,
+        (2, 0) | (3 | 5, 1) => Position::FRONT_LEFT,
+        (2, 1) | (3 | 5, 2) => Position::FRONT_RIGHT,
+        (5, 3) => Position::FRONT_LEFT_CENTER,
+        (5, 4) => Position::FRONT_RIGHT_CENTER,
         _ => return None,
     })
+}
+
+fn output_position(kind: u32, index: u8, fronts: usize, backs: usize) -> Option<Position> {
+    match kind {
+        1 => front_position(index, fronts),
+        2 => [Position::SIDE_LEFT, Position::SIDE_RIGHT]
+            .get(usize::from(index))
+            .copied(),
+        3 => match (backs, index) {
+            (1, 0) => Some(Position::REAR_CENTER),
+            (2, 0) => Some(Position::REAR_LEFT),
+            (2, 1) => Some(Position::REAR_RIGHT),
+            _ => None,
+        },
+        4 if index == 0 => Some(Position::LFE1),
+        _ => None,
+    }
 }
 
 /// AAC configuration supplied at construction and refined from decoded metadata.
@@ -76,6 +121,8 @@ struct AacStreamConfig {
     sample_rate: u32,
     /// Number of audio channels (post-PS, what the decoder outputs).
     channels: u8,
+    /// Encoded AAC `channel_configuration`, distinct from the decoded channel count.
+    channel_configuration: u8,
     /// MPEG-4 Audio Object Type (1=Main, 2=LC, 5=SBR, 29=PS, …).
     object_type: u8,
     /// Index into [`consts::AAC_SAMPLE_RATES`](consts::AAC_SAMPLE_RATES).
@@ -92,7 +139,8 @@ impl TryFrom<&[u8]> for AacStreamConfig {
         let mut bs = BitReaderLtr::new(extra);
         let mut object_type = read_object_type(&mut bs)?;
         let sample_rate = read_sample_rate(&mut bs)?;
-        let mut channels = read_channel_config(&mut bs)?;
+        let mut channel_configuration = read_channel_config(&mut bs)?;
+        let mut channels = configured_channel_count(channel_configuration, object_type)?;
         if object_type == 5 || object_type == 29 {
             if object_type == 29 {
                 channels = 2;
@@ -100,19 +148,18 @@ impl TryFrom<&[u8]> for AacStreamConfig {
             read_sample_rate(&mut bs)?;
             object_type = read_object_type(&mut bs)?;
             if object_type == 22 {
-                channels = read_channel_config(&mut bs)?;
+                channel_configuration = read_channel_config(&mut bs)?;
+                channels = configured_channel_count(channel_configuration, object_type)?;
             }
         }
         if sample_rate == 0 {
             return decode_error("aac: invalid sample rate in AudioSpecificConfig");
         }
-        if channels == 0 || channels > 7 {
-            return unsupported_error("aac: unsupported channel config");
-        }
         Ok(Self {
             object_type,
             sample_rate,
             channels,
+            channel_configuration,
             sample_rate_index: sample_rate_index(sample_rate),
         })
     }
@@ -131,13 +178,43 @@ impl TryFrom<&AudioCodecParameters> for AacStreamConfig {
         let channels = u8::try_from(ch.count()).map_err(|_| {
             Error::Unsupported("aac: channel count overflows u8 in AacStreamConfig")
         })?;
+        let channel_configuration = match channels {
+            1..=6 => channels,
+            8 => 7,
+            _ => return unsupported_error("aac: channel count requires an explicit configuration"),
+        };
         Ok(Self {
             sample_rate,
             channels,
+            channel_configuration,
             object_type: 2,
             sample_rate_index: sample_rate_index(sample_rate),
         })
     }
+}
+
+fn configured_channel_count(configuration: u8, object_type: u8) -> Result<u8> {
+    match (configuration, object_type) {
+        (_, 29) => Ok(2),
+        (1..=6, _) => Ok(configuration),
+        (7, _) => Ok(8),
+        _ => unsupported_error("aac: unsupported channel configuration"),
+    }
+}
+
+fn configured_layout(config: AacStreamConfig) -> Result<Channels> {
+    // These are coded AAC configurations with FDK's WAVE output order, not count-selected roles.
+    Ok(match config.channel_configuration {
+        0 | 1 if config.channels == 2 => layouts::CHANNEL_LAYOUT_STEREO,
+        1 => layouts::CHANNEL_LAYOUT_MONO,
+        2 => layouts::CHANNEL_LAYOUT_STEREO,
+        3 => layouts::CHANNEL_LAYOUT_AAC_3P0,
+        4 => layouts::CHANNEL_LAYOUT_AAC_4P0,
+        5 => layouts::CHANNEL_LAYOUT_AAC_5P0,
+        6 => layouts::CHANNEL_LAYOUT_AAC_5P1,
+        7 => layouts::CHANNEL_LAYOUT_AAC_7P1,
+        _ => return unsupported_error("aac: unsupported channel configuration"),
+    })
 }
 
 fn read_object_type(bs: &mut BitReaderLtr<'_>) -> Result<u8> {
@@ -168,26 +245,16 @@ fn read_channel_config(bs: &mut BitReaderLtr<'_>) -> Result<u8> {
 }
 
 fn audio_specific_config(cfg: AacStreamConfig) -> Result<[u8; 2]> {
-    if cfg.sample_rate_index >= 13 || cfg.channels == 0 || cfg.channels > 7 {
+    if cfg.sample_rate_index >= 13
+        || cfg.channel_configuration == 0
+        || cfg.channel_configuration > 7
+    {
         return unsupported_error("aac: invalid ADTS stream configuration");
     }
     Ok([
         (cfg.object_type << 3) | (cfg.sample_rate_index >> 1),
-        (cfg.sample_rate_index << 7) | (cfg.channels << 3),
+        (cfg.sample_rate_index << 7) | (cfg.channel_configuration << 3),
     ])
-}
-
-fn audio_buffer(
-    channels: u8,
-    sample_rate: u32,
-    samples_per_frame: usize,
-) -> Result<AudioBuffer<i16>> {
-    let layout = channel_layout(channels)
-        .ok_or(Error::Unsupported("aac: unsupported number of channels"))?;
-    Ok(AudioBuffer::new(
-        AudioSpec::new(sample_rate, layout),
-        samples_per_frame,
-    ))
 }
 
 /// Symphonia [`AudioDecoder`] owning one native FDK decoder.
@@ -245,21 +312,29 @@ impl AacDecoder {
             .checked_mul(usize::from(channels))
             .filter(|samples| *samples <= self.pcm.len())
             .ok_or(Error::DecodeError("aac: decoded PCM exceeds capacity"))?;
-        let layout = channel_layout(channels)
-            .ok_or(Error::Unsupported("aac: unsupported number of channels"))?;
+        let layout = channel_layout(
+            self.decoder
+                .output_channels()
+                .map_err(|error| native_error(&error))?,
+            channels,
+        )?;
         let spec = AudioSpec::new(output_rate, layout);
         let config = AacStreamConfig {
             channels,
+            channel_configuration: self.config.channel_configuration,
             object_type,
             sample_rate: core_rate,
             sample_rate_index: sample_rate_index(core_rate),
         };
-        if self.output_delay.is_some() {
+        let configured = self.output_delay.is_some();
+        if configured {
             self.validate_metadata(config, &spec, frame_size, info.outputDelay)?;
-            return Ok(frame_size);
         }
         if *self.buf.spec() != spec || self.buf.capacity() < samples_per_frame {
-            self.buf = audio_buffer(channels, output_rate, samples_per_frame)?;
+            self.buf = AudioBuffer::new(spec.clone(), samples_per_frame);
+        }
+        if configured {
+            return Ok(frame_size);
         }
         self.config = config;
         self.codec_params.sample_rate = Some(output_rate);
@@ -290,7 +365,8 @@ impl AacDecoder {
         if config.sample_rate != self.config.sample_rate
             || config.channels != self.config.channels
             || config.object_type != self.config.object_type
-            || self.buf.spec() != spec
+            || self.buf.spec().rate() != spec.rate()
+            || self.buf.num_planes() != spec.channels().count()
             || self.codec_params.max_frames_per_packet != Some(u64::from(frame_size))
             || self.output_delay != Some(output_delay)
         {
@@ -363,7 +439,10 @@ impl AacDecoder {
             .ok_or(Error::DecodeError("aac: invalid configured frame size"))?;
         let capacity = usize::try_from(frames)
             .map_err(|_| Error::DecodeError("aac: configured frame size overflow"))?;
-        let buf = audio_buffer(config.channels, output_rate, capacity)?;
+        let buf = AudioBuffer::new(
+            AudioSpec::new(output_rate, configured_layout(config)?),
+            capacity,
+        );
         let mut codec_params = params.clone();
         codec_params.sample_rate = Some(output_rate);
         codec_params.max_frames_per_packet = Some(frames);
@@ -467,18 +546,41 @@ mod tests {
     use kithara_test_fixtures::unit_fixtures::{aac_init, aac_segment};
     use kithara_test_utils::kithara;
     use symphonia::core::{
-        audio::Audio,
+        audio::{Audio, AudioSpec, Channels, Position},
         codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions},
         errors::Error,
         packet::PacketRef,
         units::{Duration, Timestamp},
     };
 
-    use super::{AacDecoder, AacStreamConfig};
+    use super::{AacDecoder, AacStreamConfig, channel_layout};
     use crate::{
         fmp4::parsing::{parse_init, parse_segment_frames},
         test_pools::pools,
     };
+
+    #[kithara::test]
+    fn channel_layout_fdk_uses_types_and_indices_instead_of_count() {
+        let ps = AacStreamConfig::try_from([0xeb, 0x82, 0x08, 0x00].as_slice()).unwrap();
+        assert_eq!((ps.channel_configuration, ps.channels), (0, 2));
+        let output = [(1, 0), (1, 1), (3, 0)].into_iter();
+        assert_eq!(
+            channel_layout(output, 3).unwrap(),
+            Channels::Positioned(
+                Position::FRONT_LEFT | Position::FRONT_RIGHT | Position::REAR_CENTER
+            )
+        );
+        assert_eq!(
+            channel_layout([(17, 0), (17, 1)].into_iter(), 2).unwrap(),
+            Channels::Discrete(2)
+        );
+        assert_eq!(
+            channel_layout([(0, 0), (0, 0)].into_iter(), 2).unwrap(),
+            Channels::Discrete(2)
+        );
+        assert!(channel_layout([(17, 0), (17, 0)].into_iter(), 2).is_err());
+        assert!(channel_layout([(1, 0), (1, 1)].into_iter(), 1).is_err());
+    }
 
     #[kithara::test]
     fn explicit_he_v2_prepares_stereo_output_at_extension_rate(
@@ -521,6 +623,19 @@ mod tests {
             .stream_info()
             .expect("decoded native metadata");
         let budgets = (decoder.delay_remaining, decoder.tail_remaining);
+        assert_eq!(info.numChannels, 2);
+        let changed_roles = AudioSpec::new(
+            u32::try_from(info.sampleRate).unwrap(),
+            Channels::Positioned(Position::SIDE_LEFT | Position::SIDE_RIGHT),
+        );
+        decoder
+            .validate_metadata(
+                decoder.config,
+                &changed_roles,
+                u32::try_from(info.frameSize).unwrap(),
+                info.outputDelay,
+            )
+            .expect("same-count roles are a format update");
         let mut invalid = [info; 16];
         invalid[0].aacSampleRate = 0;
         invalid[1].aacSampleRate = -1;

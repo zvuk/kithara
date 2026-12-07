@@ -69,6 +69,12 @@ let format = data_format(file).expect("AudioToolbox reads the stream format");
 println!("{} Hz, {} channels", format.sample_rate, format.channels_per_frame);
 ```
 
+The AudioConverter wrapper queries negotiated output channel labels and validates structural
+layout/count declarations. Query buffers are reused; native tags and bitmaps are expanded by
+AudioFormat. Unsupported or explicitly unknown output layouts remain unavailable to callers.
+Unannotated PCM reports `kAudioFormatUnknownFormatError` without a layout payload;
+this is unavailable role information. Returned malformed declarations remain errors.
+
 ## Integration
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-apple).

@@ -12,7 +12,7 @@ use kithara_platform::{
     time::{self, Duration},
     tokio::task::spawn as task_spawn,
 };
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use num_traits::ToPrimitive;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
@@ -557,7 +557,11 @@ where
             value: sample_rate_value,
         })
     })?;
-    let spec = checked_audio_spec(channels, sample_rate, "webcodecs.output.sample_rate")?;
+    let spec = checked_audio_spec(
+        ChannelLayout::unspecified(channels),
+        sample_rate,
+        "webcodecs.output.sample_rate",
+    )?;
     let browser_us = data.timestamp().to_u64().ok_or_else(|| {
         DecodeError::backend(HostError::Number {
             field: "timestamp",

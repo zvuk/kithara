@@ -8,7 +8,7 @@ use kithara_platform::{
     },
     time::{Duration, Instant},
 };
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_stream::AudioCodec;
 
 use super::protocol::{HostCmd, HostOut};
@@ -168,7 +168,7 @@ where
                     generation,
                 } if generation == self.generation => {
                     self.apply_output_spec(checked_audio_spec(
-                        channels,
+                        ChannelLayout::unspecified(channels),
                         sample_rate,
                         "webcodecs.output.sample_rate",
                     )?)?;
@@ -215,7 +215,7 @@ where
         let config = codec_config(track)?;
         let declared_gapless = track.gapless.filter(|_| gapless_enabled);
         let spec = checked_audio_spec(
-            track.channels,
+            ChannelLayout::unspecified(track.channels),
             track.sample_rate,
             "webcodecs.track.sample_rate",
         )?;

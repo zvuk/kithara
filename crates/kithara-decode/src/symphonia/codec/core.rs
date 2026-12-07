@@ -85,14 +85,13 @@ impl SymphoniaCodec {
             .make_audio_decoder(params, &opts)
             .map_err(DecodeError::backend)?;
 
-        let raw_rate = params.sample_rate.ok_or_else(|| DecodeError::InvalidData {
-            detail: "symphonia native params missing sample rate",
-        })?;
-        let channels = params
-            .channels
-            .as_ref()
-            .map_or(2, |c| u16::try_from(c.count()).unwrap_or(2));
-        let spec = checked_audio_spec(channels, raw_rate, "symphonia.codec.native")?;
+        let decoded = decoder.last_decoded();
+        let native = decoded.spec();
+        let spec = checked_audio_spec(
+            crate::symphonia::layout::output_order(native.channels())?.layout,
+            native.rate(),
+            "symphonia.codec.native",
+        )?;
         Ok(Self {
             decoder,
             spec,
@@ -152,7 +151,11 @@ impl SymphoniaCodec {
             .codec_params()
             .sample_rate
             .unwrap_or(track.sample_rate);
-        let spec = checked_audio_spec(track.channels, prepared_rate, "symphonia.codec.track")?;
+        let spec = checked_audio_spec(
+            ChannelLayout::unspecified(track.channels),
+            prepared_rate,
+            "symphonia.codec.track",
+        )?;
         let track_gapless =
             output_rate_gapless(track.gapless, Some(track.codec), spec.sample_rate)?;
         Ok(Self {
@@ -204,7 +207,11 @@ impl SymphoniaCodec {
                     let frames = usize::try_from(frames)?;
                     let samples = decoded.samples_interleaved();
                     out.ensure_len(samples)?;
-                    decoded.copy_to_slice_interleaved(&mut out[..samples]);
+                    crate::symphonia::layout::copy_canonical(
+                        &decoded,
+                        &crate::symphonia::layout::output_order(decoded.spec().channels())?,
+                        &mut out[..samples],
+                    )?;
                     let start = self.decoded_offset * channels;
                     let end = (self.decoded_offset + frames) * channels;
                     out.copy_within(start..end, 0);
@@ -257,12 +264,16 @@ fn update_decoded_spec(
     logged_first_frame: &mut bool,
     decoded: &GenericAudioBufferRef<'_>,
     pts_ticks: u64,
-) {
+) -> DecodeResult<()> {
+    if decoded.is_unused() {
+        return Ok(());
+    }
     let num_samples = decoded.samples_interleaved();
     let actual = decoded.spec();
     let actual_rate = actual.rate();
-    let actual_channels =
-        u16::try_from(actual.channels().count()).unwrap_or_else(|_| spec.channels());
+    let layout = crate::symphonia::layout::output_order(actual.channels())?.layout;
+    let actual_channels = layout.channels();
+    let actual_spec = checked_audio_spec(layout, actual_rate, "symphonia.codec.output")?;
     if !*logged_first_frame {
         tracing::info!(
             target: "kithara_decode::symphonia::codec",
@@ -277,19 +288,20 @@ fn update_decoded_spec(
         );
         *logged_first_frame = true;
     }
-    if let Some(nz_actual_rate) = NonZeroU32::new(actual_rate)
-        && (spec.sample_rate != nz_actual_rate || spec.channels() != actual_channels)
-    {
+    if *spec != actual_spec {
         tracing::debug!(
             target: "kithara_decode::symphonia::codec",
             old_rate = spec.sample_rate.get(),
             old_channels = spec.channels(),
+            old_layout = ?spec.layout,
+            new_layout = ?actual_spec.layout,
             new_rate = actual_rate,
             new_channels = actual_channels,
             "SymphoniaCodec: live spec update from decoder output"
         );
-        *spec = AudioSpec::new(ChannelLayout::unspecified(actual_channels), nz_actual_rate);
+        *spec = actual_spec;
     }
+    Ok(())
 }
 
 fn copy_decoded(
@@ -305,7 +317,11 @@ fn copy_decoded(
     }
 
     out.ensure_len(num_samples)?;
-    decoded.copy_to_slice_interleaved(&mut out[..num_samples]);
+    crate::symphonia::layout::copy_canonical(
+        decoded,
+        &crate::symphonia::layout::output_order(decoded.spec().channels())?,
+        &mut out[..num_samples],
+    )?;
     out.truncate(num_samples);
     let frames = u32::try_from(decoded.frames()).unwrap_or(u32::MAX);
     out.truncate(usize::try_from(frames)? * usize::from(spec.channels()));
@@ -349,7 +365,7 @@ impl FrameCodec for SymphoniaCodec {
             &mut self.logged_first_frame,
             &decoded,
             pts_ticks,
-        );
+        )?;
         if self.spec.sample_rate != previous_rate {
             self.track_info.gapless =
                 output_rate_gapless(self.declared_gapless, self.codec, self.spec.sample_rate)?;
@@ -516,10 +532,15 @@ const fn map_codec(codec: AudioCodec) -> DecodeResult<(AudioCodecId, Option<Code
 
 #[cfg(test)]
 mod tests {
+    use kithara_signal::{ChannelLayout, Speakers};
     use kithara_stream::AudioCodec;
     use kithara_test_utils::kithara;
+    use symphonia::core::audio::{
+        AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec as NativeSpec, ChannelLabel,
+        Position,
+    };
 
-    use super::SymphoniaCodec;
+    use super::{Channels, SymphoniaCodec, checked_audio_spec, update_decoded_spec};
     use crate::{
         codec::{CodecPriming, FrameCodec},
         demuxer::TrackInfo,
@@ -549,9 +570,56 @@ mod tests {
         }
     }
 
-    /// A zero sample rate in `TrackInfo` must be rejected with
-    /// `DecodeError::InvalidSampleRate` instead of silently building a
-    /// `AudioSpec { sample_rate: 0 }`.
+    #[kithara::test]
+    fn channel_layout_custom_order_retains_samples() {
+        let roles = Channels::Custom(
+            vec![
+                ChannelLabel::Positioned(Position::FRONT_RIGHT),
+                ChannelLabel::Positioned(Position::FRONT_CENTER),
+                ChannelLabel::Positioned(Position::FRONT_LEFT),
+            ]
+            .into_boxed_slice(),
+        );
+        let mut buffer = AudioBuffer::<f32>::new(NativeSpec::new(48_000, roles), 2);
+        buffer.render_uninit(Some(2));
+        buffer.copy_from_slice_interleaved(&[0.25, 0.5, 0.75, -0.25, -0.5, -0.75]);
+        let decoded = buffer.as_generic_audio_buffer_ref();
+        let mut spec = checked_audio_spec(ChannelLayout::unspecified(3), 48_000, "test").unwrap();
+        update_decoded_spec(&mut spec, &mut false, &decoded, 0).unwrap();
+        let pools = crate::test_pools::pools();
+        let mut output = pools.get::<f32>();
+        super::copy_decoded(
+            &decoded,
+            &mut output,
+            spec,
+            crate::demuxer::PacketMetadata::default(),
+        )
+        .unwrap();
+        assert_eq!(&output[..], &[0.75, 0.25, 0.5, -0.75, -0.25, -0.5]);
+    }
+
+    #[kithara::test]
+    fn channel_layout_decoded_roles_and_same_count_changes() {
+        let mut spec = checked_audio_spec(ChannelLayout::unspecified(2), 48_000, "test").unwrap();
+        let mut logged = false;
+        for (positions, roles) in [
+            (
+                Position::FRONT_LEFT | Position::FRONT_RIGHT,
+                Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT,
+            ),
+            (
+                Position::SIDE_LEFT | Position::SIDE_RIGHT,
+                Speakers::SIDE_LEFT | Speakers::SIDE_RIGHT,
+            ),
+        ] {
+            let mut buffer = AudioBuffer::<f32>::new(NativeSpec::new(48_000, positions.into()), 2);
+            buffer.render_uninit(Some(2));
+            let decoded = buffer.as_generic_audio_buffer_ref();
+            update_decoded_spec(&mut spec, &mut logged, &decoded, 0).unwrap();
+            assert_eq!(spec.layout, ChannelLayout::try_from(roles).unwrap());
+        }
+    }
+
     #[kithara::test]
     fn open_with_config_zero_rate_returns_invalid_sample_rate() {
         match SymphoniaCodec::open_with_config(&zero_rate_track(), &SymphoniaConfig::default()) {

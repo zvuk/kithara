@@ -75,6 +75,31 @@ For HLS / cross-codec recreate paths, prefer `DecoderFactory::create_from_media_
 
 </table>
 
+### Decoded channel layouts
+
+Decoded `AudioSpec::layout` describes PCM output, independently of container channel counts.
+Symphonia positioned buffers use WAVE order; supported custom labels are normalized during
+sample conversion. Discrete, ambisonic and unrepresentable roles retain their native order
+as `ChannelLayout::unspecified(count)`. The FDK adapter reads decoded channel types and
+sub-indices and validates its documented WAVE output order, rather than assigning AAC
+layouts from channel count.
+
+Apple reads the negotiated AudioConverter output layout, expands native tags/bitmaps to
+labels, and requests canonical output order from the converter when required. An unavailable
+output layout remains unspecified; source FormatList tags alone establish no output roles.
+Android validates the complete output mask/count on every output-format event. Positional
+AudioFormat masks follow increasing bit order; index, absent and unsupported role sets remain
+unspecified. Malformed declarations are typed errors. Native Android order qualification
+requires the device conformance suite; host mapping tests do not establish device support.
+
+WebCodecs AudioData exposes count, rate and sample format without speaker roles. Its output
+is explicitly unspecified, including six or eight channels, regardless of container metadata.
+This preserves every sample and never infers 5.1 or 7.1 from a count.
+
+Layout is part of live format identity. Same-count changes flow through decoder chunks and
+format events; rate-only conversion retains the layout and flushes prior-format PCM before
+accepting the next format. PCM offers continue to copy the signal-owned metadata value.
+
 ## Integration
 
 `kithara-play` owns the playback worker and effects. Decoder sample-rate conversion is configured

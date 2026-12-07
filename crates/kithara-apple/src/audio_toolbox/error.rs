@@ -4,6 +4,8 @@ use super::sys::{OSStatus, os_status_to_string};
 
 #[derive(Debug, Error)]
 pub enum AudioToolboxError {
+    #[error("malformed AudioConverter output channel layout")]
+    InvalidChannelLayout,
     #[error("{detail}")]
     Config { detail: &'static str },
     #[error("{op} failed: {status} ({message})")]

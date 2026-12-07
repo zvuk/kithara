@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, num::NonZeroU32};
 
 use kithara_platform::time::Duration;
 use kithara_signal::AudioSpec;
@@ -28,7 +28,7 @@ pub(super) enum Output {
 pub(super) struct Timing {
     intervals: VecDeque<Interval>,
     decoded_at: Option<Duration>,
-    spec: Option<AudioSpec>,
+    rate: Option<NonZeroU32>,
 }
 
 impl Timing {
@@ -39,12 +39,16 @@ impl Timing {
         spec: AudioSpec,
         block: u64,
     ) -> DecodeResult<()> {
-        if self.spec.is_some_and(|previous| previous != spec) && !self.intervals.is_empty() {
+        if self
+            .rate
+            .is_some_and(|previous| previous != spec.sample_rate)
+            && !self.intervals.is_empty()
+        {
             return Err(DecodeError::InvalidData {
-                detail: "AAC output spec changed with pending packet intervals",
+                detail: "AAC output rate changed with pending packet intervals",
             });
         }
-        self.spec = Some(spec);
+        self.rate = Some(spec.sample_rate);
         let valid = if frame.duration.is_zero() {
             block
         } else {
@@ -126,6 +130,54 @@ impl Timing {
     pub(super) fn clear(&mut self) {
         self.intervals.clear();
         self.decoded_at = None;
-        self.spec = None;
+        self.rate = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use kithara_signal::{ChannelLayout, Speakers};
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn channel_layout_timing_retains_pending_packet_clocks_across_role_changes() {
+        let rate = NonZeroU32::new(48_000).unwrap();
+        let unknown = AudioSpec::new(ChannelLayout::unspecified(2), rate);
+        let positioned = AudioSpec::new(
+            ChannelLayout::try_from(Speakers::SIDE_LEFT | Speakers::SIDE_RIGHT).unwrap(),
+            rate,
+        );
+        let step = unknown.duration_for(1).unwrap();
+        let mut timing = Timing::default();
+        for (spec, pts) in [(unknown, Duration::ZERO), (positioned, step)] {
+            timing
+                .push(
+                    Frame {
+                        data: &[],
+                        packet_desc: &[],
+                        duration: step,
+                        pts,
+                    },
+                    PacketMetadata::default(),
+                    spec,
+                    1,
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            timing.take(1, positioned).unwrap(),
+            Output::Samples { frames: 1, .. }
+        ));
+        assert_eq!(timing.decoded_pts(), Some(Duration::ZERO));
+        assert!(matches!(
+            timing.take(1, positioned).unwrap(),
+            Output::Samples { frames: 1, .. }
+        ));
+        assert_eq!(timing.decoded_pts(), Some(step));
+        assert!(timing.is_complete());
     }
 }

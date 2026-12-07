@@ -10,6 +10,7 @@
 
 #[cfg(target_os = "android")]
 mod buffer;
+mod channel_mask;
 mod error;
 #[cfg(target_os = "android")]
 mod http;
@@ -21,6 +22,7 @@ pub mod media;
 mod method;
 mod runtime;
 
+pub use channel_mask::OutputChannelMask;
 pub use error::AndroidBackendError;
 pub use runtime::{attach_current_thread, initialize};
 

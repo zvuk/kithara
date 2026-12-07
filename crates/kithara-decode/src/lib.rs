@@ -12,6 +12,8 @@
 
 #[cfg(feature = "ape")]
 mod ape;
+#[cfg(symphonia_demuxer)]
+mod channel_layout;
 mod codec;
 mod composed;
 pub mod delay;

@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 use kithara_android::{
     AndroidBackendError,
     media::{
-        AndroidPcmEncoding, DequeueOutput, InputBuffer, OutputFormat, OwnedCodec, OwnedFormat,
-        QueueInput,
+        AndroidPcmEncoding, DequeueOutput, InputBuffer, OutputBuffer, OutputFormat, OwnedCodec,
+        OwnedFormat, QueueInput,
         sys::{
             KEY_CHANNEL_COUNT, KEY_CSD_0, KEY_MIME, KEY_PCM_ENCODING, KEY_SAMPLE_RATE,
             MEDIA_CODEC_BUFFER_FLAG_END_OF_STREAM, MIME_AAC, MIME_ALAC, MIME_FLAC, MIME_MP3,
@@ -54,6 +54,7 @@ enum DrainState {
 pub(crate) struct AndroidCodec {
     media_time_rebase: Duration,
     pcm_encoding: AndroidPcmEncoding,
+    pending_format: Option<OutputFormat>,
     spec: AudioSpec,
     input_spec: AudioSpec,
     input_codec: AudioCodec,
@@ -108,7 +109,7 @@ impl AndroidCodec {
         Ok(Self {
             media_time_rebase,
             input_spec: crate::types::checked_audio_spec(
-                track.channels,
+                ChannelLayout::unspecified(track.channels),
                 track.sample_rate,
                 "android.codec.input",
             )?,
@@ -116,6 +117,7 @@ impl AndroidCodec {
             codec,
             spec,
             pcm_encoding,
+            pending_format: None,
             drain: DrainState::Feeding,
             decoded_pts: Duration::ZERO,
             declared_gapless: track.gapless,
@@ -194,6 +196,9 @@ impl FrameCodec for AndroidCodec {
 
     fn flush(&mut self) -> DecodeResult<()> {
         self.codec.flush()?;
+        if let Some(format) = self.pending_format.take() {
+            self.apply_output_format(&format)?;
+        }
         self.drain = DrainState::Feeding;
         self.decoded_pts = Duration::ZERO;
         Ok(())
@@ -280,31 +285,25 @@ impl AndroidCodec {
     /// Appends every finished output buffer to `out`; only the first
     /// dequeue waits. Returns the frames `out` holds.
     fn read_output(&mut self, out: &mut SampleBuffer, timeout_us: i64) -> DecodeResult<u32> {
+        if let Some(format) = self.pending_format.take() {
+            self.apply_output_format(&format)?;
+        }
         let draining = matches!(self.drain, DrainState::Draining);
         let mut timeout = timeout_us;
         loop {
             match self.codec.dequeue_output_buffer(timeout)? {
                 DequeueOutput::Output(buffer) => {
-                    let start = out.len();
-                    let result = match self.pcm_encoding {
-                        AndroidPcmEncoding::Pcm16 => append_pcm16(buffer.data(), out),
-                        AndroidPcmEncoding::Float => append_pcm_float(buffer.data(), out),
-                    };
-                    let presentation_time_us = buffer.presentation_time_us;
-                    if buffer.end_of_stream {
-                        self.drain = DrainState::Finished;
-                    }
-                    self.codec.release_output_buffer(buffer.index)?;
-                    result?;
-                    if start == 0 && !out.is_empty() {
-                        self.decoded_pts = self.quantized_pts(presentation_time_us)?;
-                    }
+                    self.append_output(buffer, out)?;
                     if matches!(self.drain, DrainState::Finished) {
                         break;
                     }
                     timeout = consts::NO_WAIT_US;
                 }
                 DequeueOutput::OutputFormatChanged(format) => {
+                    if !out.is_empty() {
+                        self.pending_format = Some(format);
+                        break;
+                    }
                     self.apply_output_format(&format)?;
                 }
                 DequeueOutput::TryAgainLater => {
@@ -320,6 +319,24 @@ impl AndroidCodec {
             }
         }
         u32::try_from(out.len() / usize::from(self.spec.channels())).map_err(DecodeError::backend)
+    }
+
+    fn append_output(&mut self, buffer: OutputBuffer, out: &mut SampleBuffer) -> DecodeResult<()> {
+        let start = out.len();
+        let result = match self.pcm_encoding {
+            AndroidPcmEncoding::Pcm16 => append_pcm16(buffer.data(), out),
+            AndroidPcmEncoding::Float => append_pcm_float(buffer.data(), out),
+        };
+        let presentation_time_us = buffer.presentation_time_us;
+        if buffer.end_of_stream {
+            self.drain = DrainState::Finished;
+        }
+        self.codec.release_output_buffer(buffer.index)?;
+        result?;
+        if start == 0 && !out.is_empty() {
+            self.decoded_pts = self.quantized_pts(presentation_time_us)?;
+        }
+        Ok(())
     }
 
     fn apply_output_format(&mut self, format: &OutputFormat) -> DecodeResult<()> {

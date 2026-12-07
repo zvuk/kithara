@@ -20,6 +20,7 @@ pub const BITS_PER_F32_SAMPLE: UInt32 = 32;
 pub const BYTES_PER_F32_SAMPLE: UInt32 = 4;
 pub const AUDIO_CONVERTER_DECOMPRESSION_MAGIC_COOKIE: UInt32 = 0x646d_6763;
 pub const AUDIO_CONVERTER_ERR_NO_DATA_NOW: OSStatus = 0x2164_6174;
+pub const AUDIO_CONVERTER_OUTPUT_CHANNEL_LAYOUT: UInt32 = 0x6f63_6c20;
 pub const AUDIO_CONVERTER_PRIME_INFO: UInt32 = 0x7072_696d;
 pub const AUDIO_FILE_AAC_ADTS_TYPE: AudioFileTypeID = 0x6164_7473;
 pub const AUDIO_FILE_CAF_TYPE: AudioFileTypeID = 0x6361_6666;
@@ -181,6 +182,14 @@ unsafe extern "C" {
         property: UInt32,
         property_data_size: UInt32,
         property_data: *const c_void,
+    ) -> OSStatus;
+
+    #[link_name = "AudioConverterGetPropertyInfo"]
+    pub(crate) fn audio_converter_get_property_info(
+        converter: AudioConverterRef,
+        property: UInt32,
+        property_data_size: *mut UInt32,
+        writable: *mut u8,
     ) -> OSStatus;
 
     #[link_name = "AudioConverterGetProperty"]

@@ -10,7 +10,7 @@ use kithara_apple::audio_toolbox::{
 };
 use kithara_bufpool::{ByteBuffer, HasPool, PoolRegion};
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_signal::{AudioSpec, FrameCount};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCount};
 use kithara_stream::{AudioCodec, ByteMap, ContainerFormat, PendingReason, PrerollHint};
 use num_traits::ToPrimitive;
 
@@ -78,7 +78,7 @@ impl AppleAudioFileDemuxer {
 
     fn audio_spec(&self) -> DecodeResult<AudioSpec> {
         checked_audio_spec(
-            self.track_info.channels,
+            ChannelLayout::unspecified(self.track_info.channels),
             self.track_info.sample_rate,
             "apple.audio_file",
         )
@@ -195,7 +195,11 @@ impl AppleAudioFileDemuxer {
                 resource: "apple.audio_file",
             });
         };
-        let spec = checked_audio_spec(channels, sample_rate, "apple.audio_file")?;
+        let spec = checked_audio_spec(
+            ChannelLayout::unspecified(channels),
+            sample_rate,
+            "apple.audio_file",
+        )?;
         let flac_duration = flac_info.filter(|info| info.total_samples > 0).map(|info| {
             spec.duration_for(info.total_samples)
                 .unwrap_or(Duration::from_nanos(u64::MAX))

@@ -3,6 +3,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AndroidBackendError {
+    #[error("Android codec output channel count is zero")]
+    InvalidChannelCount,
+    #[error("Android output channel mask {mask:#x} disagrees with {channels} channels")]
+    InvalidChannelMask { mask: u32, channels: u16 },
     #[error("android runtime was not initialized")]
     NotInitialized,
 

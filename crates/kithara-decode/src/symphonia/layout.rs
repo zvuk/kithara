@@ -1,0 +1,122 @@
+use kithara_signal::Speakers;
+use symphonia_core::audio::{
+    Audio, AudioBuffer, ChannelLabel, Channels, GenericAudioBufferRef, Position, conv::IntoSample,
+    sample::Sample,
+};
+
+use crate::{DecodeError, DecodeResult, channel_layout::ChannelOrder};
+
+pub(crate) fn output_order(channels: &Channels) -> DecodeResult<ChannelOrder> {
+    let count = u16::try_from(channels.count())?;
+    match channels {
+        Channels::Positioned(positions) => {
+            ChannelOrder::from_roles(count, positions.iter().map(role))
+        }
+        Channels::Custom(labels) => {
+            let mut seen = Position::empty();
+            for label in labels {
+                if let ChannelLabel::Positioned(position) = label {
+                    if position.bits().count_ones() != 1 || seen.intersects(*position) {
+                        return Err(DecodeError::InvalidChannelLayout {
+                            detail: "malformed Symphonia custom channel labels",
+                        });
+                    }
+                    seen |= *position;
+                }
+            }
+            let roles = labels.iter().map(|label| match label {
+                ChannelLabel::Positioned(position) => role(*position),
+                _ => None,
+            });
+            ChannelOrder::from_roles(count, roles)
+        }
+        _ => ChannelOrder::from_roles(count, (0..count).map(|_| None)),
+    }
+}
+
+fn role(position: Position) -> Option<Speakers> {
+    Some(match position {
+        Position::FRONT_LEFT => Speakers::FRONT_LEFT,
+        Position::FRONT_RIGHT => Speakers::FRONT_RIGHT,
+        Position::FRONT_CENTER => Speakers::FRONT_CENTER,
+        Position::LFE1 => Speakers::LFE,
+        Position::REAR_LEFT => Speakers::BACK_LEFT,
+        Position::REAR_RIGHT => Speakers::BACK_RIGHT,
+        Position::SIDE_LEFT => Speakers::SIDE_LEFT,
+        Position::SIDE_RIGHT => Speakers::SIDE_RIGHT,
+        _ => return None,
+    })
+}
+
+pub(crate) fn copy_canonical(
+    decoded: &GenericAudioBufferRef<'_>,
+    order: &ChannelOrder,
+    out: &mut [f32],
+) -> DecodeResult<()> {
+    if order.is_identity() {
+        decoded.copy_to_slice_interleaved(out);
+        return Ok(());
+    }
+    match decoded {
+        GenericAudioBufferRef::U8(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::U16(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::U24(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::U32(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::S8(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::S16(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::S24(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::S32(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::F32(buffer) => copy_planes(buffer, order, out),
+        GenericAudioBufferRef::F64(buffer) => copy_planes(buffer, order, out),
+    }
+}
+
+fn copy_planes<S>(
+    buffer: &AudioBuffer<S>,
+    order: &ChannelOrder,
+    out: &mut [f32],
+) -> DecodeResult<()>
+where
+    S: Sample + IntoSample<f32>,
+{
+    let channels = usize::from(order.layout.channels());
+    for (canonical, native) in order.indices().enumerate() {
+        let plane = buffer
+            .plane(native)
+            .ok_or(DecodeError::InvalidChannelLayout {
+                detail: "native channel plane is absent",
+            })?;
+        for (frame, sample) in out.chunks_exact_mut(channels).zip(plane) {
+            frame[canonical] = (*sample).into_sample();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn channel_layout_unestablished_roles_stay_unspecified() {
+        for channels in [
+            Channels::Discrete(6),
+            Channels::Ambisonic(1),
+            Channels::Positioned(Position::FRONT_LEFT | Position::TOP_CENTER),
+            Channels::Custom(
+                vec![
+                    ChannelLabel::Positioned(Position::FRONT_LEFT),
+                    ChannelLabel::Discrete(0),
+                ]
+                .into_boxed_slice(),
+            ),
+        ] {
+            let order = output_order(&channels).unwrap();
+            assert_eq!(usize::from(order.layout.channels()), channels.count());
+            assert!(order.layout.speakers().is_none());
+            assert!(order.is_identity());
+        }
+    }
+}

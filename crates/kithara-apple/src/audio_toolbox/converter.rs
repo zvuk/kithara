@@ -151,6 +151,8 @@ impl AudioConverterInput for AudioConverterPacketInput {
 
 pub struct AudioConverter {
     raw: NonNull<c_void>,
+    pub(super) layout_buffer: Vec<u32>,
+    pub(super) layout_scratch: Vec<u32>,
 }
 
 // SAFETY: AudioConverterRef is an opaque Core Audio handle.
@@ -177,7 +179,11 @@ impl AudioConverter {
         }
         let raw = NonNull::new(converter)
             .ok_or_else(|| AudioToolboxError::config("AudioConverterNew returned null"))?;
-        Ok(Self { raw })
+        Ok(Self {
+            raw,
+            layout_buffer: Vec::new(),
+            layout_scratch: Vec::new(),
+        })
     }
 
     #[must_use]

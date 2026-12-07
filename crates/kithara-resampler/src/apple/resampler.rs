@@ -294,7 +294,7 @@ fn apple_error_status(op: &'static str, status: OSStatus) -> ResamplerError {
 const fn err_status(err: &AudioToolboxError) -> OSStatus {
     match err {
         AudioToolboxError::Status { status, .. } => *status,
-        AudioToolboxError::Config { .. } => -50,
+        AudioToolboxError::Config { .. } | AudioToolboxError::InvalidChannelLayout => -50,
     }
 }
 

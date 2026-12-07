@@ -177,10 +177,49 @@ mod tests {
     use std::num::NonZeroU32;
 
     use kithara_platform::time::Duration;
+    use kithara_signal::{ChannelLayout, Speakers};
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::test_pools::{pools, sample_buffer};
+
+    #[kithara::test]
+    fn channel_layout_survives_seek_chunk_slicing() {
+        let pool = pools();
+        for roles in [
+            Speakers::all() - Speakers::SIDE_LEFT - Speakers::SIDE_RIGHT,
+            Speakers::all(),
+        ] {
+            let spec = AudioSpec::new(
+                ChannelLayout::try_from(roles).unwrap(),
+                NonZeroU32::new(48_000).unwrap(),
+            );
+            let channels = usize::from(spec.channels());
+            let samples: Vec<_> = (0..channels * 4)
+                .map(|sample| f32::from(u16::try_from(sample).unwrap()))
+                .collect();
+            let mut chunk = AudioChunk::new(
+                AudioChunkInfo {
+                    spec,
+                    frames: 4,
+                    end_timestamp: spec.duration_for(4).unwrap(),
+                    source_span: Some(SourceSpan::new(0, 4, spec.sample_rate, 4).unwrap()),
+                    ..AudioChunkInfo::default()
+                },
+                sample_buffer(&pool, &samples),
+            );
+            trim_start(&mut chunk, 1).unwrap();
+            assert_eq!(chunk.spec(), spec);
+            assert_eq!(chunk.frames(), 3);
+            assert_eq!(&chunk.samples[..], &samples[channels..]);
+            assert_eq!(chunk.meta.frame_offset, 1);
+            assert_eq!(chunk.meta.timestamp, spec.duration_for(1).unwrap());
+            assert_eq!(
+                chunk.meta.source_geometry().unwrap().position_at(0),
+                Some(chunk.meta.timestamp)
+            );
+        }
+    }
 
     #[kithara::test]
     fn a_seek_to_a_nanosecond_rounded_frame_retains_that_pcm_frame() {

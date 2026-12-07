@@ -7,7 +7,7 @@ use kithara_apple::audio_toolbox::{
 };
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::{Duration, ThreadTime, WallInstant};
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_stream::AudioCodec;
 use num_traits::ToPrimitive;
 
@@ -26,8 +26,8 @@ use super::{
     },
     input::{AppleInputFormat, build_input_format},
     output::{
-        build_pcm_output_format, output_frame_capacity, output_sample_capacity,
-        resolve_output_sample_rate,
+        build_pcm_output_format, negotiated_output_spec, output_frame_capacity,
+        output_sample_capacity, resolve_output_sample_rate,
     },
 };
 use crate::{
@@ -149,6 +149,11 @@ impl AppleCodec {
                     })
                 })
                 .transpose()?;
+        self.spec = negotiated_output_spec(
+            &mut self.converter,
+            self.spec.channels(),
+            self.spec.sample_rate.get(),
+        )?;
         let channels = usize::from(self.spec.channels());
         let needed_samples = output_sample_capacity(target_frames, channels)?;
         out.ensure_len(needed_samples)?;
@@ -216,7 +221,11 @@ impl AppleCodec {
         };
         let input_bytes_per_packet = input_format.bytes_per_packet;
         let output_sample_rate = resolve_output_sample_rate(track.sample_rate, target_output_rate);
-        let spec = checked_audio_spec(track.channels, output_sample_rate, "apple.codec.output")?;
+        let spec = checked_audio_spec(
+            ChannelLayout::unspecified(track.channels),
+            output_sample_rate,
+            "apple.codec.output",
+        )?;
         let output_format =
             build_pcm_output_format(track.sample_rate, track.channels, target_output_rate);
 
@@ -256,6 +265,8 @@ impl AppleCodec {
                 });
             }
         }
+
+        let spec = negotiated_output_spec(&mut converter, spec.channels(), output_sample_rate)?;
 
         let (prime_info, resolved_gapless) = if gapless {
             tracing::debug!(
@@ -465,7 +476,7 @@ impl FrameCodec for AppleCodec {
 
     fn media_time_rebase(&self) -> Option<Duration> {
         checked_audio_spec(
-            self.spec.channels(),
+            self.spec.layout,
             self.source_sample_rate,
             "apple.codec.source",
         )
@@ -547,7 +558,7 @@ impl FrameCodec for AppleCodec {
 const fn audio_toolbox_status(err: &AudioToolboxError) -> i32 {
     match err {
         AudioToolboxError::Status { status, .. } => *status,
-        AudioToolboxError::Config { .. } => -50,
+        AudioToolboxError::Config { .. } | AudioToolboxError::InvalidChannelLayout => -50,
     }
 }
 
@@ -1228,3 +1239,7 @@ mod flac_decode_tests {
         assert!(peak > 0.1, "FLAC must contain the fixture signal");
     }
 }
+
+#[cfg(test)]
+#[path = "layout_tests.rs"]
+mod channel_layout_tests;

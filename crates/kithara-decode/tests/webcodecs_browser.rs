@@ -12,7 +12,7 @@ use kithara_platform::{
     time::{self, Duration},
 };
 use kithara_resampler::NoResamplerBackend;
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
 use kithara_test_fixtures::signal::{SignalDirection, detect_direction};
 use kithara_test_utils::{
@@ -651,7 +651,12 @@ fn assert_common_parity(
 ) {
     assert!(webcodecs.eof, "WebCodecs {fixture} must reach EOF");
     assert!(symphonia.eof, "Symphonia {fixture} must reach EOF");
-    assert_eq!(webcodecs.spec, symphonia.spec);
+    assert_eq!(webcodecs.spec.channels(), symphonia.spec.channels());
+    assert_eq!(webcodecs.spec.sample_rate, symphonia.spec.sample_rate);
+    assert_eq!(
+        webcodecs.spec.layout,
+        ChannelLayout::unspecified(webcodecs.spec.channels())
+    );
     assert!(
         webcodecs.non_empty_chunks > 0,
         "WebCodecs {fixture} PCM must be non-empty"
