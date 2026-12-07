@@ -98,6 +98,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        CrossfadeLength::Seconds,
         CrossfadeSettings,
         bridge::Fade,
         rt::track::PlayerResource,
@@ -128,10 +129,10 @@ mod tests {
                     .item_id(kithara_events::TrackId::allocate())
                     .sample_rate(spec.sample_rate)
                     .build(resource);
-                track.start(Fade::Crossfade(CrossfadeSettings {
-                    duration: 0.0,
+                track.start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+                    duration: Seconds(0.0),
                     ..Default::default()
-                }));
+                })));
                 let mut tail = SlotTail::new(&pools, FrameCount::new(514)).expect("tail");
                 for (left, value) in tail.left.iter_mut().zip(
                     [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]

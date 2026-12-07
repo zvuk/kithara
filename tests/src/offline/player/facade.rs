@@ -14,9 +14,9 @@ use kithara::{
         tokio::sync::broadcast::{self, error::TryRecvError},
     },
     play::{
-        CrossfadeSettings, DeckEffect, DeckMixSettings, DeckMixSettingsChange, DeckMixerConfig,
-        HostedDeck, PlayWorker, PlayWorkerConfig, PlayerEvent, PlayerFactory, Resource,
-        ResourcePrep, TrackFactory, TrackSettings,
+        CrossfadeLength::Seconds, CrossfadeSettings, DeckEffect, DeckMixSettings,
+        DeckMixSettingsChange, DeckMixerConfig, HostedDeck, PlayWorker, PlayWorkerConfig,
+        PlayerEvent, PlayerFactory, Resource, ResourcePrep, TrackFactory, TrackSettings,
     },
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     warp::WarpConfig,
@@ -55,7 +55,7 @@ pub struct OfflinePlayer<F: TrackFactory = PlayerFactory> {
 /// Product player settings a test varies.
 #[derive(bon::Builder)]
 pub struct OfflinePlayerOptions {
-    #[builder(default = CrossfadeSettings::default().duration)]
+    #[builder(default = 1.0)]
     crossfade_duration: f32,
     downloader: Option<Downloader>,
     #[builder(default)]
@@ -160,7 +160,7 @@ where
         let settings = QueueSettings::builder()
             .gapless(options.gapless)
             .crossfade(CrossfadeSettings {
-                duration: options.crossfade_duration,
+                duration: Seconds(options.crossfade_duration),
                 ..CrossfadeSettings::default()
             })
             .build();
@@ -239,7 +239,7 @@ where
     pub async fn set_fade_duration(&self, seconds: f32) {
         self.with_queue(move |control| {
             control.set_crossfade_settings(CrossfadeSettings {
-                duration: seconds,
+                duration: Seconds(seconds),
                 ..control.crossfade_settings()
             })
         })

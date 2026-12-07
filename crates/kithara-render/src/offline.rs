@@ -148,7 +148,9 @@ pub(crate) fn prepare_mixer<E: SessionInbox>(
         let Some(due) = level.next_due(start, 1) else {
             break;
         };
-        mixer.deck.take_due(due, true, read_pcm);
+        mixer
+            .deck
+            .take_due(due, crate::rt::RenderClock::Prepared, read_pcm);
         mixer.deck.resolve_armed(&mut level, start, start);
     }
     loop {
@@ -250,6 +252,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        CrossfadeLength::Seconds,
         bridge::{DeckPart, Fade, Slot},
         mock::PacketRing,
         rt::{
@@ -331,10 +334,12 @@ mod tests {
             .item_id(kithara_events::TrackId::allocate())
             .sample_rate(spec.sample_rate)
             .build(resource);
-        track.start(Fade::Crossfade(crate::CrossfadeSettings {
-            duration: 0.0,
-            ..Default::default()
-        }));
+        track.start(Fade::Crossfade(crate::mock::envelope(
+            crate::CrossfadeSettings {
+                duration: Seconds(0.0),
+                ..Default::default()
+            },
+        )));
         let trace = usdt::scope();
         let writer = thread::spawn_named("tail-packet", move || {
             wait_until_blocking(Duration::from_secs(1), "the offline tail waits", || {

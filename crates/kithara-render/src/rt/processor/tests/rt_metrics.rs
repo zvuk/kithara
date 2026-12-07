@@ -12,6 +12,7 @@ use super::{
     legacy_fixture::{self, Control, Resource, attach, push, render},
 };
 use crate::{
+    CrossfadeLength::Seconds,
     CrossfadeSettings,
     bridge::{DeckEvent, DeckPart, Fade, RtMetricsSnapshot, Slot, SlotState},
     rt::{DeckMixerConfig, track::PlayerTrack},
@@ -29,7 +30,7 @@ const AUDIBLE_FRACTION: f32 = 0.5;
 
 fn crossfade(duration: f32) -> CrossfadeSettings {
     CrossfadeSettings {
-        duration,
+        duration: Seconds(duration),
         ..Default::default()
     }
 }
@@ -85,7 +86,7 @@ fn render_loaded_blocks(resource: Resource, blocks: usize) -> (TestMixer, Contro
         &mut control,
         DeckPart::Start {
             slot,
-            fade: Fade::Crossfade(crossfade(0.0)),
+            fade: Fade::Crossfade(crate::mock::envelope(crossfade(0.0))),
         },
     );
     pump(&mut processor, 1);
@@ -133,7 +134,7 @@ fn repeated_pcm_starvation_recovers_without_reloading_or_playing_again() {
         &mut control,
         DeckPart::Start {
             slot,
-            fade: Fade::Crossfade(crossfade(0.0)),
+            fade: Fade::Crossfade(crate::mock::envelope(crossfade(0.0))),
         },
     );
     super::render_frames(&mut processor, 0, block_len());
@@ -201,7 +202,7 @@ fn a_crossfade_into_a_stalled_track_underruns_instead_of_waiting(constant_half: 
         &mut control,
         DeckPart::Start {
             slot: outgoing,
-            fade: Fade::Crossfade(crossfade(0.0)),
+            fade: Fade::Crossfade(crate::mock::envelope(crossfade(0.0))),
         },
     );
     pump(&mut processor, 1);
@@ -216,7 +217,7 @@ fn a_crossfade_into_a_stalled_track_underruns_instead_of_waiting(constant_half: 
         &mut control,
         DeckPart::Start {
             slot: incoming,
-            fade: Fade::Crossfade(crossfade(CROSSFADE_SECONDS)),
+            fade: Fade::Crossfade(crate::mock::envelope(crossfade(CROSSFADE_SECONDS))),
         },
     );
     pump(&mut processor, 1);
@@ -290,7 +291,7 @@ fn evicting_an_audible_track_is_counted(constant_half: &'static [u8]) {
             &mut control,
             DeckPart::Start {
                 slot,
-                fade: Fade::Crossfade(crossfade(0.0)),
+                fade: Fade::Crossfade(crate::mock::envelope(crossfade(0.0))),
             },
         );
         pump(&mut processor, 1);
@@ -317,7 +318,7 @@ fn a_block_larger_than_declared_is_clamped_not_grown(constant_half: &'static [u8
         &mut control,
         DeckPart::Start {
             slot,
-            fade: Fade::Crossfade(crossfade(0.0)),
+            fade: Fade::Crossfade(crate::mock::envelope(crossfade(0.0))),
         },
     );
     pump(&mut processor, 1);

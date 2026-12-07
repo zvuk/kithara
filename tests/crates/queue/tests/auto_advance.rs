@@ -5,7 +5,7 @@ use kithara::{
     download::Downloader,
     events::{EventReceiver, TrackId, TryRecvError},
     platform::{sync::Arc, time::Duration},
-    play::{DeckMixSettingsChange, PlayError, TrackSettingsChange},
+    play::{CrossfadeLength::Seconds, DeckMixSettingsChange, PlayError, TrackSettingsChange},
     queue::{
         ActionAtItemEnd, AdvanceReason, Queue, QueueConfig, QueueControl, QueueError, QueueEvent,
         RepeatMode, TrackStatus, Transition,
@@ -40,7 +40,7 @@ fn queue_config(harness: &OfflinePlayer, duration: f32) -> QueueConfig<TestPools
         .settings(
             kithara::queue::QueueSettings::builder()
                 .crossfade(kithara::play::CrossfadeSettings {
-                    duration,
+                    duration: Seconds(duration),
                     ..kithara::play::CrossfadeSettings::default()
                 })
                 .build(),
@@ -661,7 +661,7 @@ async fn a_successor_the_deck_had_no_room_for_reloads_and_meets_its_predecessor(
         .settings(
             kithara::queue::QueueSettings::builder()
                 .crossfade(kithara::play::CrossfadeSettings {
-                    duration: 0.0,
+                    duration: Seconds(0.0),
                     ..kithara::play::CrossfadeSettings::default()
                 })
                 .build(),
@@ -1283,7 +1283,7 @@ async fn a_consumed_successor_reloads_its_lead_in_session_time_before_the_end() 
         .settings(
             kithara::queue::QueueSettings::builder()
                 .crossfade(kithara::play::CrossfadeSettings {
-                    duration: 0.0,
+                    duration: Seconds(0.0),
                     ..kithara::play::CrossfadeSettings::default()
                 })
                 .build(),
@@ -1608,7 +1608,7 @@ async fn autoplay_queue(
                 .settings(
                     kithara::queue::QueueSettings::builder()
                         .crossfade(kithara::play::CrossfadeSettings {
-                            duration: 0.0,
+                            duration: Seconds(0.0),
                             ..kithara::play::CrossfadeSettings::default()
                         })
                         .build(),

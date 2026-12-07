@@ -19,7 +19,7 @@ extension IntegrationRegressionsIOS {
     @MainActor
     @Test("Default Next cuts and explicit Crossfade fades while SYNC is off")
     func nextTransitionIsExplicitAndIndependentOfSync() async throws {
-        let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: try CrossfadeSettings(duration: 0.5)))
+        let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: try CrossfadeSettings(duration: .seconds(0.5))))
         player.isMuted = true
         defer { player.stop() }
         let source = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString

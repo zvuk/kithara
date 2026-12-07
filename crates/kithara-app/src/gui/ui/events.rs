@@ -1,13 +1,15 @@
+use std::num::NonZeroU16;
+
 use kithara::{
     effects::GainDb,
     host::api::Tempo,
-    play::PitchStep,
+    play::{CrossfadeLength, PitchStep},
     ui::render::{
         DEFAULT_ZOOM, Scope, UiEvent, WindowCommand, WriteValue, Zoom, zoom_in, zoom_out,
     },
 };
 use kithara_app_library::Playable;
-use num_traits::cast::AsPrimitive;
+use num_traits::{ToPrimitive, cast::AsPrimitive};
 
 use super::cache::{DeckLayout, ViewCache};
 use crate::{
@@ -158,10 +160,63 @@ fn step_zoom(cache: &mut ViewCache, letter: &str, step: fn(Zoom) -> Zoom) -> Opt
     None
 }
 
+fn toggle_crossfade_unit(current: CrossfadeLength) -> Option<CrossfadeLength> {
+    Some(match current {
+        CrossfadeLength::Seconds(seconds) => CrossfadeLength::Bars(NonZeroU16::new(
+            seconds.round().clamp(1.0, f32::from(u16::MAX)).to_u16()?,
+        )?),
+        CrossfadeLength::Bars(bars) => CrossfadeLength::Seconds(f32::from(bars.get())),
+    })
+}
+
+fn update_crossfade_value(current: CrossfadeLength, value: f64) -> Option<CrossfadeLength> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    match current {
+        CrossfadeLength::Seconds(_) => value
+            .to_f32()
+            .filter(|seconds| seconds.is_finite())
+            .map(CrossfadeLength::Seconds),
+        CrossfadeLength::Bars(_) if value.fract() == 0.0 => value
+            .to_u16()
+            .and_then(NonZeroU16::new)
+            .map(CrossfadeLength::Bars),
+        CrossfadeLength::Bars(_) => None,
+    }
+}
+
+fn step_crossfade_value(current: CrossfadeLength, steps: f32) -> Option<CrossfadeLength> {
+    if !steps.is_finite() {
+        return None;
+    }
+    match current {
+        CrossfadeLength::Seconds(seconds) => (f64::from(seconds) + f64::from(steps))
+            .clamp(0.0, f64::from(f32::MAX))
+            .to_f32()
+            .map(CrossfadeLength::Seconds),
+        CrossfadeLength::Bars(bars) => (f64::from(bars.get()) + f64::from(steps.round()))
+            .clamp(1.0, f64::from(u16::MAX))
+            .to_u16()
+            .and_then(NonZeroU16::new)
+            .map(CrossfadeLength::Bars),
+    }
+}
+
 fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) -> Option<Message> {
+    let current = state.snapshot.mix.crossfade_length;
     let cmd = match (id, value) {
         ("mix.crossfader", WriteValue::Scalar(position)) => {
             MixCmd::Crossfader(position.clamp(0.0, 1.0).as_())
+        }
+        ("mix.crossfade_duration_unit", WriteValue::Trigger) => {
+            MixCmd::CrossfadeDuration(toggle_crossfade_unit(current)?)
+        }
+        ("mix.crossfade_duration_value", WriteValue::Scalar(value)) => {
+            MixCmd::CrossfadeDuration(update_crossfade_value(current, *value)?)
+        }
+        ("mix.crossfade_duration_value", WriteValue::Step(steps)) => {
+            MixCmd::CrossfadeDuration(step_crossfade_value(current, *steps)?)
         }
         ("mixer.trim", WriteValue::Scalar(trim)) => MixCmd::Trim(
             state.snapshot.lettered(scope.get("deck")?)?.id,
@@ -343,7 +398,7 @@ mod tests {
 
         use ::kithara::{
             platform::tokio::sync::broadcast::error::TryRecvError,
-            play::{CrossfadeCurve, CrossfadeSettings, PlayerStatus},
+            play::{CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings, PlayerStatus},
             queue::QueueEvent,
             ui::render::{ControlAction, DEFAULT_ZOOM, UiEvent, WindowCommand, WriteValue},
         };
@@ -636,8 +691,9 @@ mod tests {
 
                 let queue = rig.queues[1].clone();
                 let outgoing = queue.current().expect("the first drop is current").id;
-                let settings = CrossfadeSettings::new(0.125, CrossfadeCurve::Linear, 1.0, 0.5)
-                    .expect("a nonzero crossfade fits both fixtures");
+                let settings =
+                    CrossfadeSettings::new(Seconds(0.125), CrossfadeCurve::Linear, 1.0, 0.5)
+                        .expect("a nonzero crossfade fits both fixtures");
                 queue
                     .set_crossfade_settings(settings)
                     .expect("the deck accepts its crossfade profile");

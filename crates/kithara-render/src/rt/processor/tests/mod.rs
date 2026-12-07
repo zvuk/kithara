@@ -5,6 +5,7 @@ mod filter;
 mod filter_programs;
 mod fx_units;
 mod legacy_fixture;
+mod musical_fade;
 mod no_sync_deadline;
 mod output_meter;
 mod player_processor_internal;

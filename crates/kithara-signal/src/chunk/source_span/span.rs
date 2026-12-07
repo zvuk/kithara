@@ -918,6 +918,11 @@ mod tests {
             .expect("distance")
         };
         for probe in probes {
+            let distances = elapsed
+                .iter()
+                .map(|&time| distance(probe, time))
+                .collect::<Vec<_>>();
+            let distance_at = |frame: u64| distances[usize::try_from(frame).expect("frame")];
             for from in 0..frames {
                 let reach = at(from + 1)
                     .sub(at(from))
@@ -927,9 +932,7 @@ mod tests {
                 let before = probe.add(reach).expect("reach").compare(at(from)) == Ordering::Less;
                 let expected = (!before).then(|| {
                     (from..=frames)
-                        .min_by(|&first, &second| {
-                            distance(probe, at(first)).compare(distance(probe, at(second)))
-                        })
+                        .min_by(|&first, &second| distance_at(first).compare(distance_at(second)))
                         .expect("nonempty range")
                 });
                 assert_eq!(

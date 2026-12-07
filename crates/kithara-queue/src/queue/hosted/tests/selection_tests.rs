@@ -2,7 +2,9 @@ use kithara_play::Bound;
 
 use super::*;
 use crate::{
-    AdvanceReason, CrossfadeSettings, QueueSettingsChange, Transition,
+    AdvanceReason,
+    CrossfadeLength::Seconds,
+    CrossfadeSettings, QueueSettingsChange, Transition,
     mock::fixture_uri,
     queue::{state::tests::wait_for_queue_event, types::TargetBound},
 };
@@ -33,7 +35,7 @@ async fn select_pending_track_stashes_pending_select(#[by_ref] worker_owner: &Wo
     match queue.target {
         Some(pending) => {
             assert_eq!(pending.to, id);
-            assert_eq!(pending.settings.duration, 0.0);
+            assert_eq!(pending.settings.duration, Seconds(0.0));
         }
         None => panic!("BUG: select stashes pending entry"),
     }
@@ -233,12 +235,20 @@ async fn pending_override_latches_profile_without_mutating_default(
 ) {
     let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
     let id = TrackId::allocate();
-    let configured =
-        CrossfadeSettings::new(2.0, kithara_play::CrossfadeCurve::EqualPower, 1.0, 0.5)
-            .expect("valid settings");
-    let override_settings =
-        CrossfadeSettings::new(4.0, kithara_play::CrossfadeCurve::Linear, 0.25, 0.3)
-            .expect("valid settings");
+    let configured = CrossfadeSettings::new(
+        Seconds(2.0),
+        kithara_play::CrossfadeCurve::EqualPower,
+        1.0,
+        0.5,
+    )
+    .expect("valid settings");
+    let override_settings = CrossfadeSettings::new(
+        Seconds(4.0),
+        kithara_play::CrossfadeCurve::Linear,
+        0.25,
+        0.3,
+    )
+    .expect("valid settings");
     with_outbox(&mut queue, &mut rig, |queue, out| {
         Player::apply(
             queue,

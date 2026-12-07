@@ -3,10 +3,11 @@ use kithara_command::{Seq, When};
 use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_play::{
-    Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, Settled, Track,
-    TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
+    Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, SessionBeat, Settled,
+    Track, TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
+use kithara_sync::TempoTrajectory;
 
 use super::super::{
     Queue, Transition,
@@ -14,7 +15,11 @@ use super::super::{
     slots::{Active, LoadState, Role},
     types::{Continuation, SeekPosition, Target, TargetBound},
 };
-use crate::{AdvanceReason, QueueError, QueueEvent, RepeatMode, TrackSource, TrackStatus};
+use crate::{
+    AdvanceReason,
+    CrossfadeLength::{Bars, Seconds},
+    QueueError, QueueEvent, RepeatMode, TrackSource, TrackStatus,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::queue) struct TransitionRequest {
@@ -78,16 +83,32 @@ where
     pub(in crate::queue) fn auto_bound(
         &self,
         settings: CrossfadeSettings,
+        tempo: Option<&TempoTrajectory>,
     ) -> Result<Option<Bound>, PlayError> {
         let Some(end) = self.current_end() else {
             return Ok(None);
         };
-        let duration = if self.config.settings.gapless() {
-            0.0
+        let start = if self.config.settings.gapless() {
+            end
         } else {
-            settings.duration
+            match settings.duration {
+                Seconds(seconds) => end - self.fade_frames(seconds)?,
+                Bars(bars) => {
+                    let tempo = tempo.ok_or(PlayError::Untimed)?;
+                    let end_beat = tempo
+                        .anchor_at(end)
+                        .beat_at(end)
+                        .map_err(|_| PlayError::Untimed)?;
+                    let beat = SessionBeat::new(
+                        f64::from(end_beat)
+                            - f64::from(bars.get()) * f64::from(tempo.beats_per_bar().get()),
+                    )
+                    .map_err(|_| PlayError::Untimed)?;
+                    tempo.try_frame_at(beat).ok_or(PlayError::Untimed)?
+                }
+            }
         };
-        Ok(Some(Bound::AtOrBefore(end - self.fade_frames(duration)?)))
+        Ok(Some(Bound::AtOrBefore(start)))
     }
 
     pub(in crate::queue) fn next_target(
@@ -193,6 +214,9 @@ where
             .settings(self.config.settings.crossfade())
             .validate()
             .map_err(PlayError::from)?;
+        if matches!(settings.duration, Bars(_)) && out.pass().is_none() {
+            return Err(PlayError::Untimed.into());
+        }
         let failed = matches!(self.tracks.status(id), Some(TrackStatus::Failed(_)));
         if !auto && !failed && self.can_resume_current(id, reason) {
             if self.target.is_some_and(|target| !target.auto) {
@@ -205,19 +229,28 @@ where
         if !auto && !failed && self.target.is_some_and(|target| target.to == id) {
             return self.retarget_request(request, settings, out);
         }
-        let bound = match at {
-            When::At(frame) => Some(TargetBound::At(frame)),
-            When::Next => match self.clock {
+        let bound = self.transition_bound(request, settings, out)?;
+        self.begin_transition(request, settings, bound, output, out)
+    }
+
+    fn transition_bound(
+        &self,
+        request: TransitionRequest,
+        settings: CrossfadeSettings,
+        out: &Outbox<'_>,
+    ) -> Result<Option<TargetBound>, PlayError> {
+        match request.at {
+            When::At(frame) => Ok(Some(TargetBound::At(frame))),
+            When::Next => Ok(match self.clock {
                 None => None,
-                Some(_) if auto && reason == AdvanceReason::NaturalEof => {
-                    self.auto_bound(settings)?
+                Some(_) if request.auto && request.reason == AdvanceReason::NaturalEof => {
+                    self.auto_bound(settings, out.pass().map(|pass| pass.planned_tempo))?
                 }
                 Some((now, delivery)) => Some(Bound::AtOrAfter(now + delivery)),
             }
-            .map(TargetBound::Flexible),
-            When::Deferred => return Err(PlayError::Untimed.into()),
-        };
-        self.begin_transition(request, settings, bound, output, out)
+            .map(TargetBound::Flexible)),
+            When::Deferred => Err(PlayError::Untimed),
+        }
     }
 
     fn can_resume_current(&self, id: TrackId, reason: AdvanceReason) -> bool {
@@ -399,7 +432,7 @@ where
         if !target.playing {
             return self.pause_target(index, target, out);
         }
-        let Some(bound) = self.target_entry_bound(target)? else {
+        let Some(bound) = self.target_entry_bound(target, out)? else {
             return Ok(None);
         };
         let Some(frame) = self.transition_entry(index, bound, out)? else {
@@ -579,9 +612,15 @@ where
         Ok(sent)
     }
 
-    fn target_entry_bound(&mut self, target: Target) -> Result<Option<TargetBound>, PlayError> {
+    fn target_entry_bound(
+        &mut self,
+        target: Target,
+        out: &Outbox<'_>,
+    ) -> Result<Option<TargetBound>, PlayError> {
         let bound = if target.auto && target.reason == AdvanceReason::NaturalEof {
-            let Some(bound) = self.auto_bound(target.settings)? else {
+            let Some(bound) =
+                self.auto_bound(target.settings, out.pass().map(|pass| pass.planned_tempo))?
+            else {
                 return Ok(None);
             };
             let bound = TargetBound::Flexible(bound);

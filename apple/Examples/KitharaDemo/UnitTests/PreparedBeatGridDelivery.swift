@@ -17,7 +17,7 @@ extension IntegrationRegressionsIOS {
             .url(url: api.childURL("grid.json").absoluteString, format: .beatGridJson, headers: ["X-Grid-Test": "prepared"]),
             .json(value: inline),
         ]
-        let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: try CrossfadeSettings(duration: 0)))
+        let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: try CrossfadeSettings(duration: .seconds(0))))
         player.isMuted = true
         defer { player.stop() }
         try player.setSync(true)

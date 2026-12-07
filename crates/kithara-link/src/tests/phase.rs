@@ -231,7 +231,7 @@ fn a_revision_corrects_a_silent_entry_only_once_it_sounds(
         let settings = CrossfadeSettings::default();
         let fade = TrackCommand::Fade {
             at: When::At(at),
-            settings,
+            envelope: kithara_render::mock::envelope(settings),
             dir: FadeDir::In,
         };
         rig.run(|out| deck.apply(fade, out)).expect("the fade");

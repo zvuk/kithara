@@ -231,7 +231,7 @@ async fn a_reserved_track_can_join_a_timed_start_in_a_vacated_slot(#[case] abort
                 track.apply(
                     TrackCommand::Fade {
                         at,
-                        settings: CrossfadeSettings::default(),
+                        envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                         dir: FadeDir::In,
                     },
                     out,

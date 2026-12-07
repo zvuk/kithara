@@ -9,7 +9,8 @@ use crate::{SessionAnchor, SessionBeat, Tempo, TrajectoryError};
 #[fieldwork(opt_in, get)]
 pub struct TempoTrajectory {
     steps: Vec<SessionAnchor>,
-    #[field(get, vis = "pub(crate)", copy)]
+    /// Returns the canonical meter used when admitting musical intervals.
+    #[field(get, copy)]
     beats_per_bar: NonZeroU16,
 }
 
@@ -118,7 +119,9 @@ impl TempoTrajectory {
             .expect("session frame is not representable")
     }
 
-    pub(crate) fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
+    /// The output frame at `beat`, or `None` outside the representable axis.
+    #[must_use]
+    pub fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
         let index = self
             .steps
             .partition_point(|step| step.beat() <= beat)

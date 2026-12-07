@@ -4,7 +4,7 @@ use kithara_events::TrackId;
 use kithara_play::{Bound, CrossfadeSettings, Position, ResourceSrc, SeekBatch, Slot};
 use kithara_signal::{SegmentId, SessionFrame};
 
-use crate::{event::AdvanceReason, track::TrackSource};
+use crate::{CrossfadeLength::Seconds, event::AdvanceReason, track::TrackSource};
 
 #[derive(Clone, Copy)]
 pub(super) enum SeekPosition {
@@ -58,7 +58,7 @@ impl Transition {
     pub const fn settings(self, default: CrossfadeSettings) -> CrossfadeSettings {
         match self {
             Self::None => CrossfadeSettings {
-                duration: 0.0,
+                duration: Seconds(0.0),
                 ..default
             },
             Self::Crossfade => default,
@@ -234,7 +234,7 @@ mod tests {
                 64,
             )))),
             settings: CrossfadeSettings {
-                duration: 0.0,
+                duration: Seconds(0.0),
                 ..CrossfadeSettings::default()
             },
             transition: Transition::None,
@@ -247,7 +247,7 @@ mod tests {
             chained: false,
         };
         assert_eq!(target.to, TrackId(5));
-        assert_eq!(target.settings.duration, 0.0);
+        assert_eq!(target.settings.duration, Seconds(0.0));
         assert!(target.playing);
         assert_eq!(target.reason, AdvanceReason::UserSelect);
     }

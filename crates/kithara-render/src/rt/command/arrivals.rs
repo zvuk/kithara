@@ -1,12 +1,13 @@
 use kithara_command::{Due, LevelInbox, Target};
 use kithara_signal::SessionFrame;
+use kithara_sync::SessionAnchor;
 
 use super::{
     super::{
         processor::Deck,
         track::{PlayerTrack, ReadPcm},
     },
-    state::{Armed, EndAction, shifted_slot},
+    state::{Armed, EndAction, RenderClock, shifted_slot},
 };
 use crate::bridge::{DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Slot};
 
@@ -41,46 +42,27 @@ impl Deck {
     pub(crate) fn take_due(
         &mut self,
         due: Due<'_, DeckProtocol>,
-        context_valid: bool,
+        clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
     ) {
-        self.take_due_with_prefix(due, context_valid, read_pcm, None);
+        self.take_due_with_prefix(due, clock, read_pcm, None);
     }
 
     pub(super) fn take_due_with_prefix(
         &mut self,
         mut due: Due<'_, DeckProtocol>,
-        context_valid: bool,
+        clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
     ) {
-        if due
-            .commands()
-            .iter()
-            .any(|part| matches!(part, DeckPart::Chain { .. }))
-        {
-            due.refuse(DeckRefusal::Deferral);
-            return;
-        }
-        if let Err(reason) = self.validate(due.commands()) {
-            due.refuse(reason);
-            return;
-        }
-        if let Err(reason) = Self::validate_program_at(due.commands(), due.at()) {
-            due.refuse(reason);
-            return;
-        }
-        if !context_valid
-            && due.commands().iter().any(|part| {
-                matches!(
-                    part,
-                    DeckPart::GainProgram { .. } | DeckPart::Program { .. }
-                )
-            })
-        {
-            due.refuse(DeckRefusal::AxisRestarted);
-            return;
-        }
+        let musical_anchor = match self.validate_due(due.commands(), due.at(), clock) {
+            Ok(anchor) => anchor,
+            Err(reason) => {
+                due.refuse(reason);
+                return;
+            }
+        };
+        let context_valid = clock.is_valid();
         let cut = match self.prepare_continuation(&mut due, context_valid, prefix) {
             Ok(super::continuation::Preparation::Ready(cut)) => cut,
             Ok(super::continuation::Preparation::Pending { from, prefix }) => {
@@ -102,6 +84,7 @@ impl Deck {
             }
         };
         let at = due.at();
+        RenderClock::rebase_parts(musical_anchor, due.commands_mut(), at);
         let seq = due.seq();
         let length = due.commands().len();
         for remaining in (0..length).rev() {
@@ -122,6 +105,34 @@ impl Deck {
         } else {
             due.apply(());
         }
+    }
+
+    fn validate_due(
+        &mut self,
+        commands: &[DeckPart],
+        at: SessionFrame,
+        clock: RenderClock<'_, '_>,
+    ) -> Result<Option<SessionAnchor>, DeckRefusal> {
+        let musical_anchor = clock.musical_anchor(commands, at)?;
+        if commands
+            .iter()
+            .any(|part| matches!(part, DeckPart::Chain { .. }))
+        {
+            return Err(DeckRefusal::Deferral);
+        }
+        self.validate(commands)?;
+        Self::validate_program_at(commands, at)?;
+        if !clock.is_valid()
+            && commands.iter().any(|part| {
+                matches!(
+                    part,
+                    DeckPart::GainProgram { .. } | DeckPart::Program { .. }
+                )
+            })
+        {
+            return Err(DeckRefusal::AxisRestarted);
+        }
+        Ok(musical_anchor)
     }
 
     pub(crate) fn resolve_armed(

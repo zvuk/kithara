@@ -78,6 +78,13 @@ where
 
 </table>
 
+`CrossfadeSettings.duration` uses `CrossfadeLength::Seconds(f32)` or
+`CrossfadeLength::Bars(NonZeroU16)`. Seconds are finite and nonnegative; zero
+cuts immediately. Bars resolve against the session meter when admitted and keep
+their beat interval through later tempo changes. The default remains one second.
+`CrossfadeEnvelope` carries the admitted settings and beat interval to both
+voices; Render evaluates the existing gain law from borrowed tempo spans.
+
 ## Features
 
 | Feature | Effect |

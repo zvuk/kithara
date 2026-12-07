@@ -169,10 +169,10 @@ fn two_decks_built_with_the_same_effect_kind_keep_separate_instances() {
                 },
                 DeckPart::Start {
                     slot: A,
-                    fade: Fade::Crossfade(
-                        CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5)
+                    fade: Fade::Crossfade(crate::mock::envelope(
+                        CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
                             .expect("instant start"),
-                    ),
+                    )),
                 },
             ],
         );

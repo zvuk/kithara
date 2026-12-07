@@ -308,7 +308,11 @@ impl ObservedTrack {
             TrackCommand::Seat { slot, at } => {
                 Some(serde_json::json!({"Seat": {"slot": slot.get(), "at": format!("{at:?}")}}))
             }
-            TrackCommand::Fade { at, settings, dir } => Some(
+            TrackCommand::Fade {
+                at,
+                envelope: settings,
+                dir,
+            } => Some(
                 serde_json::json!({"Fade": {"at": format!("{at:?}"), "settings": format!("{settings:?}"), "dir": format!("{dir:?}")}}),
             ),
             TrackCommand::Play { at } => Some(serde_json::json!({"Play": format!("{at:?}")})),
@@ -1182,8 +1186,12 @@ where
                                 capture.starts.push(entry);
                             }
                         }
-                        DeckPart::Fade { settings, dir, .. } => {
-                            let entry = (item, slot, *at, *settings, *dir);
+                        DeckPart::Fade {
+                            envelope: settings,
+                            dir,
+                            ..
+                        } => {
+                            let entry = (item, slot, *at, settings.settings(), *dir);
                             if !capture.fades.contains(&entry) {
                                 assert!(capture.fades.len() < 8, "four queue fade pairs");
                                 capture.fades.push(entry);

@@ -223,6 +223,33 @@ first-ready, held-input, seek/cancel, resource and completion bounds. Missing
 guards, work, shipping rows or observations remain nonpassing. This provider
 does not itself establish competitive shipping or whole-product acceptance.
 
+`just perf bench native-seal <run-directory> --output <new-directory>` snapshots
+the retained run, declared input/PCM/guard materials and original build evidence.
+It prints the SHA-256 of `receipt.json`. Preserve that digest outside the bundle;
+sealing refuses an existing destination, symlinks and changed declared material.
+External SDK identities remain explicit references; their binaries are not copied
+or licensed by this operation.
+
+`just perf bench native-report <sealed-directory> --receipt-sha256 <digest>`
+checks the exact file set and hashes, reconstructs the frozen work/order and
+reproduces the unrounded decision from the retained process records. It never
+compiles or executes a decoder and needs no original input/build paths. The JSON
+keeps phase, process, open/TTFA, OS memory and order-specific estimates separate.
+Order-specific points do not replace the required L1/L3/L5 bounds. Invalid,
+incomplete, unavailable and unsafe results stay nonpassing; an untimed `Control`
+is admission evidence, not cost acceptance.
+
+The qualification protocol permits shared-host load and conditional paired
+intervals; quiet macOS is not an admission prerequisite. Preserve host observations
+and do not stop unrelated work. Existing `deep:bench` and `deep:bench-macos` use
+`bench ci`, with `bench-results/` artifacts retained for 30 days. They do not admit
+native timing: `native-decode` still rejects CI/dispatch. Draft CI can validate
+the sealing/replay controls and replay an already retained bundle without adding
+a CI timing gate. Actual native campaigns still require source/input-bound owner
+guards, admitted artifacts/SDKs and the full frozen matrix. Artifact expiry is
+not permanent custody; preserve the bundle and its digest through the accepted
+evidence facility before a competitive acceptance claim.
+
 ## Dependency Policy
 
 `AGENTS.md` owns the workspace-first rule. Beyond it: a crate reaches a version
