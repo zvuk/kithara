@@ -56,7 +56,7 @@ pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
             capacity: cap,
             shared: Arc::clone(&shared),
         },
-        Receiver(ReceiverCore {
+        receiver::Receiver(ReceiverCore {
             pending_waiter: None,
             shared,
         }),
@@ -71,7 +71,7 @@ pub fn unbounded_channel<T>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
         UnboundedSender {
             shared: Arc::clone(&shared),
         },
-        UnboundedReceiver(ReceiverCore {
+        receiver::Receiver(ReceiverCore {
             pending_waiter: None,
             shared,
         }),
@@ -255,6 +255,10 @@ struct ReceiverCore<T> {
 }
 
 impl<T> ReceiverCore<T> {
+    fn recv(&mut self) -> impl Future<Output = Option<T>> + '_ {
+        RecvFuture { core: self }
+    }
+
     fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
         let mut inner = self.shared.inner.lock();
         if let Some(waiter_id) = self.pending_waiter.take()
@@ -323,48 +327,37 @@ impl<T> Drop for ReceiverCore<T> {
 }
 
 /// Receiving half of a bounded channel safe on main and worker threads.
-pub struct Receiver<T>(ReceiverCore<T>);
-
-impl<T> Receiver<T> {
-    delegate::delegate! {
-        to self.0 {
-            /// Polls for the next queued item, returning `None` when closed and drained.
-            pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>>;
-            /// Attempts to receive without awaiting.
-            ///
-            /// # Errors
-            ///
-            /// Returns [`TryRecvError::Empty`] or [`TryRecvError::Disconnected`].
-            pub fn try_recv(&mut self) -> Result<T, TryRecvError>;
-        }
-    }
-
-    /// Awaits the next item until all senders drop and the buffer is drained.
-    pub fn recv(&mut self) -> impl Future<Output = Option<T>> + '_ {
-        RecvFuture { core: &mut self.0 }
-    }
-}
+pub type Receiver<T> = receiver::Receiver<T, true>;
 
 /// Receiving half of an unbounded channel safe on main and worker threads.
-pub struct UnboundedReceiver<T>(ReceiverCore<T>);
+pub type UnboundedReceiver<T> = receiver::Receiver<T, false>;
 
-impl<T> UnboundedReceiver<T> {
-    delegate::delegate! {
-        to self.0 {
-            /// Polls for the next queued item, returning `None` when closed and drained.
-            pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>>;
-            /// Attempts to receive without awaiting.
-            ///
-            /// # Errors
-            ///
-            /// Returns [`TryRecvError::Empty`] or [`TryRecvError::Disconnected`].
-            pub fn try_recv(&mut self) -> Result<T, TryRecvError>;
+mod receiver {
+    use std::{
+        future::Future,
+        task::{Context, Poll},
+    };
+
+    use super::{ReceiverCore, TryRecvError};
+
+    /// Receiver wrapper with a distinct type for each channel kind.
+    pub struct Receiver<T, const BOUNDED: bool>(pub(super) ReceiverCore<T>);
+
+    impl<T, const BOUNDED: bool> Receiver<T, BOUNDED> {
+        delegate::delegate! {
+            to self.0 {
+                /// Polls for the next queued item, returning `None` when closed and drained.
+                pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>>;
+                /// Attempts to receive without awaiting.
+                ///
+                /// # Errors
+                ///
+                /// Returns [`TryRecvError::Empty`] or [`TryRecvError::Disconnected`].
+                pub fn try_recv(&mut self) -> Result<T, TryRecvError>;
+                /// Awaits the next item until all senders drop and the buffer is drained.
+                pub fn recv(&mut self) -> impl Future<Output = Option<T>> + '_;
+            }
         }
-    }
-
-    /// Awaits the next item until all senders drop and the buffer is drained.
-    pub fn recv(&mut self) -> impl Future<Output = Option<T>> + '_ {
-        RecvFuture { core: &mut self.0 }
     }
 }
 

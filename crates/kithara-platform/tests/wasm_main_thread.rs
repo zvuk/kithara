@@ -210,6 +210,36 @@ async fn once_lock_main_thread_races_worker_initialization() {
 }
 
 #[wasm_bindgen_test]
+async fn cancelled_mpsc_receives_preserve_the_next_value_and_drain_on_close() {
+    init_main_thread();
+    let (tx, mut rx): (mpsc::Sender<usize>, mpsc::Receiver<usize>) = mpsc::channel(1);
+    let (utx, mut urx): (mpsc::UnboundedSender<usize>, mpsc::UnboundedReceiver<usize>) =
+        mpsc::unbounded_channel();
+
+    {
+        let mut bounded = pin!(rx.recv());
+        let mut unbounded = pin!(urx.recv());
+        assert_eq!(poll_once(&mut bounded), Poll::Pending);
+        assert_eq!(poll_once(&mut unbounded), Poll::Pending);
+    }
+
+    tx.try_send(41)
+        .expect("bounded send after cancelled receive");
+    utx.send(42)
+        .expect("unbounded send after cancelled receive");
+    drop(tx);
+    drop(utx);
+
+    assert_eq!(rx.try_recv(), Ok(41));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(urx.poll_recv(&mut cx), Poll::Ready(Some(42)));
+    assert_eq!(rx.recv().await, None);
+    assert_eq!(urx.recv().await, None);
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(urx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
+#[wasm_bindgen_test]
 async fn mpsc_semaphore_and_once_cell_contend_across_main_and_worker() {
     init_main_thread();
     let (tx, mut rx) = mpsc::channel::<usize>(4);
