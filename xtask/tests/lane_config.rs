@@ -23,6 +23,10 @@ fn linux_fixtures_keeps_full_suites_and_real_clock_contract_backstop() {
             "test",
             "run",
             "--profile=fast",
+            "-p",
+            "kithara-test-fixtures",
+            "-p",
+            "kithara-sync-tests",
             "-E",
             "package(kithara-test-fixtures) | test(sync_fixture_census)",
         ]
@@ -31,6 +35,20 @@ fn linux_fixtures_keeps_full_suites_and_real_clock_contract_backstop() {
         assert!(
             step.get("args_by_kind").is_none(),
             "fixture timing and coverage must not change for Ready review"
+        );
+    }
+}
+
+#[test]
+fn broadcast_lanes_keep_flash_with_the_fast_process_backstop() {
+    let config = xtask_config();
+    for name in ["broadcast", "engine-broadcast"] {
+        let lane = &config["test"]["lanes"][name];
+        assert_eq!(lane["default_flash"].as_bool(), Some(true), "{name}");
+        assert_eq!(
+            lane["env"]["NEXTEST_PROFILE"].as_str(),
+            Some("fast"),
+            "{name}"
         );
     }
 }

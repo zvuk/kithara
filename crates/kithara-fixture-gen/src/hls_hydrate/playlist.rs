@@ -148,7 +148,7 @@ fn check_segment_map(
     Ok(Some((map_url, cipher)))
 }
 
-fn active_segment_cipher(
+pub(super) fn active_segment_cipher(
     segment: &MediaSegment<'_>,
     base: &Url,
 ) -> Result<Option<Cipher>, HydrateError> {
@@ -174,7 +174,7 @@ fn record_cipher(
     Ok(())
 }
 
-fn resolve_map_cipher(
+pub(super) fn resolve_map_cipher(
     key: &DecryptionKey<'_>,
     base: &Url,
     map_url: &Url,
@@ -223,7 +223,7 @@ pub(super) fn playlist_urls(
     Ok(urls.into_iter().collect())
 }
 
-fn active_aes128_key<'a, 's>(
+pub(super) fn active_aes128_key<'a, 's>(
     keys: Vec<&'a DecryptionKey<'s>>,
     base: &Url,
     mut resources: Option<&mut BTreeMap<Url, Kind>>,

@@ -103,11 +103,11 @@ fn options(timeout: Duration) -> Result<Options, RemoteError> {
 }
 
 fn hls_bundle_format() -> Vec<u8> {
-    b"remote-hls-bundle-v2".to_vec()
+    b"remote-hls-bundle-v3".to_vec()
 }
 
 fn hls_plain_format() -> Vec<u8> {
-    b"remote-hls-plain-v2".to_vec()
+    b"remote-hls-plain-v3".to_vec()
 }
 
 #[kithara::asset(

@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use hls_m3u8::{MasterPlaylist, MediaPlaylist};
+use hls_m3u8::{Decryptable, MasterPlaylist, MediaPlaylist, types::ByteRange};
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
 use url::Url;
 
 use super::{
-    Cipher, HydrateError, PlaylistOps, collect_key_routes, collect_plain_ciphers, playlist_urls,
-    render_media_playlist,
+    Cipher, HydrateError, PlaylistOps, collect_key_routes, collect_plain_ciphers,
+    playlist::{active_aes128_key, active_segment_cipher, resolve_map_cipher},
+    playlist_urls, render_media_playlist,
 };
 use crate::{
     context::BuildContext,
@@ -35,6 +36,12 @@ pub(super) fn decrypt_bytes(
     keys: &BTreeMap<Url, [u8; 16]>,
     (key_url, iv): &Cipher,
 ) -> Result<Vec<u8>, HydrateError> {
+    if bytes.is_empty() {
+        return Err(HydrateError::Decrypt {
+            url: RedactedUrl::new(url),
+            reason: "empty AES-128 ciphertext".to_owned(),
+        });
+    }
     let key = keys
         .get(key_url)
         .copied()
@@ -53,6 +60,63 @@ pub(super) fn decrypt_bytes(
         })?;
     plain.truncate(written);
     Ok(plain)
+}
+
+fn validate_drm_part(
+    media: &BTreeMap<&Url, &[u8]>,
+    keys: &BTreeMap<Url, [u8; 16]>,
+    url: &Url,
+    range: Option<ByteRange>,
+    cipher: &Cipher,
+) -> Result<(), HydrateError> {
+    let bytes = media.get(url).ok_or_else(|| HydrateError::Decrypt {
+        url: RedactedUrl::new(url),
+        reason: "downloaded media resource missing".to_owned(),
+    })?;
+    let encrypted = match range {
+        Some(range) => bytes
+            .get(range.start().unwrap_or(0)..range.end())
+            .ok_or_else(|| HydrateError::Decrypt {
+                url: RedactedUrl::new(url),
+                reason: "encrypted byte range exceeds downloaded media".to_owned(),
+            })?,
+        None => bytes,
+    };
+    let _ = decrypt_bytes(url, encrypted, keys, cipher)?;
+    Ok(())
+}
+
+pub(super) fn validate_drm_media(
+    playlists: &[(Url, MediaPlaylist<'static>)],
+    keys: &BTreeMap<Url, [u8; 16]>,
+    media: &[(Url, Vec<u8>)],
+) -> Result<(), HydrateError> {
+    let media = media
+        .iter()
+        .map(|(url, bytes)| (url, bytes.as_slice()))
+        .collect();
+    for (base, playlist) in playlists {
+        for segment in playlist.segments.values() {
+            if let Some(map) = &segment.map
+                && let Some(key) = active_aes128_key(map.keys(), base, None)?
+            {
+                let url = PlaylistOps::resolve(base, map.uri())?;
+                let cipher = resolve_map_cipher(key, base, &url)?;
+                validate_drm_part(&media, keys, &url, map.range(), &cipher)?;
+            }
+            if let Some(cipher) = active_segment_cipher(segment, base)? {
+                let url = PlaylistOps::resolve(base, segment.uri())?;
+                validate_drm_part(
+                    &media,
+                    keys,
+                    &url,
+                    segment.byte_range.map(|range| *range),
+                    &cipher,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn bundle_resource<'a>(
