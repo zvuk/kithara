@@ -41,6 +41,7 @@ all = [
 analysis = ["audio", "kithara/analysis-beat"]
 catalogue-fixtures = ["audio", "kithara-test-fixtures/remote"]
 link = ["audio", "kithara/link", "kithara/queue"]
+bench-sync-fx = ["analysis", "link", "kithara-test-fixtures/rhythm"]
 # Helpers used by `kithara-audio-tests`. Cross-component recording and offline
 # player coverage lives in this crate's full integration suite, so this closure
 # excludes the app, analysis, queue and user-simulation support.
@@ -310,6 +311,7 @@ kithara-render = { workspace = true }
 
 criterion = { workspace = true }
 metabench = { workspace = true }
+mimalloc = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true }
@@ -350,6 +352,12 @@ harness = false
 
 [[bench]]
 name = "perf_audit"
+path = "benches/allocators/perf_audit_system.rs"
+harness = false
+
+[[bench]]
+name = "perf_audit_mimalloc"
+path = "benches/allocators/perf_audit_mimalloc.rs"
 harness = false
 
 [[bench]]
@@ -366,7 +374,25 @@ harness = false
 
 [[bench]]
 name = "session_perf"
+path = "benches/allocators/session_perf_system.rs"
 harness = false
+
+[[bench]]
+name = "session_perf_mimalloc"
+path = "benches/allocators/session_perf_mimalloc.rs"
+harness = false
+
+[[bench]]
+name = "sync_fx"
+path = "benches/allocators/sync_fx_system.rs"
+harness = false
+required-features = ["bench-sync-fx"]
+
+[[bench]]
+name = "sync_fx_mimalloc"
+path = "benches/allocators/sync_fx_mimalloc.rs"
+harness = false
+required-features = ["bench-sync-fx"]
 
 [[bench]]
 name = "native_decode"

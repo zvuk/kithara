@@ -145,6 +145,35 @@ fn entry_family_uses_the_media_offset_and_the_requested_side() {
 }
 
 #[kithara::test]
+#[case::one_beat(4, Some((1, 0)), 1.0)]
+#[case::two_beats(4, Some((2, 1)), 2.0)]
+#[case::four_beats(4, Some((4, 0)), 4.0)]
+#[case::eight_beats(4, Some((8, 1)), 4.0)]
+#[case::three_against_four(4, Some((3, -1)), 1.0)]
+#[case::four_against_six(6, Some((4, 0)), 2.0)]
+#[case::unmetered(4, None, 1.0)]
+fn seeks_match_the_shared_meter_period_at_every_host_phase(
+    #[case] host_meter: u16,
+    #[case] source_meter: Option<(u16, i64)>,
+    #[case] expected_period: f64,
+) {
+    let host = fixtures::host(120.0, host_meter);
+    let model = fixtures::grid(1_536_000, 1_536_000, 24_000, 0, source_meter);
+    let grid = source_grid(&model);
+    let requested = Position::from_millis(10_200);
+    for quarter in 0..u32::from(host_meter) * 4 {
+        let at = SessionFrame::new(i64::from(quarter) * 6_000);
+        let target =
+            jump_target(&host, &grid, requested, at).expect("a covered target at every host phase");
+        let error = phase_error(&host, &grid, target, at).expect("mapped target phase");
+        assert_eq!(error.period, expected_period);
+        assert!(error.beats.min(error.period - error.beats) < 1e-8);
+        assert!(target.abs_diff(requested).as_secs_f64() <= expected_period * 0.25);
+        assert_eq!(entry(&host, &grid, target, Bound::AtOrAfter(at)), Some(at));
+    }
+}
+
+#[kithara::test]
 fn correction_bounds_every_step_and_cancels_the_phase_integral() {
     let epsilon = 0.001_f32;
     let model = TrackGrid::new(

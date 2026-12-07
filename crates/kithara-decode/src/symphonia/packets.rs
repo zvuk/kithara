@@ -1722,6 +1722,93 @@ mod tests {
     }
 
     #[kithara::test]
+    fn availability_notify_and_pending_do_not_replace_operation_identity() {
+        let control = ReaderControl::new(None);
+        let (mut packets, requested, completed) = test_packets(&control);
+
+        assert_eq!(packets.input_state(), InputState::Idle);
+        control.set_pending(PendingReason::Retry);
+        assert_eq!(packets.input_state(), InputState::Idle);
+
+        let rev_before = control.revision();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut waiting = pin!(control.wait_for_progress());
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+
+        control.notify();
+        assert_eq!(control.revision(), rev_before.wrapping_add(1));
+        assert_eq!(control.pending_reason(), None);
+        assert_eq!(packets.input_state(), InputState::Idle);
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+
+        let Err(pending_err) = packets.read(PrepareWait::Poll) else {
+            panic!("empty idle window submits read batch");
+        };
+        assert_eq!(
+            super::super::error::pending_reason(&pending_err),
+            Some(PendingReason::NotReady(NotReadyCause::OperationPending))
+        );
+        assert_eq!(packets.input_state(), InputState::Busy);
+        let (active_gen, ..) = next_read_gen(&requested);
+
+        // Availability notify updates revision without invalidating the active read generation.
+        control.notify();
+        assert_eq!(control.revision(), rev_before.wrapping_add(2));
+        assert_eq!(packets.input_state(), InputState::Busy);
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+        send_read(
+            &completed,
+            active_gen.wrapping_add(1),
+            Ok(Some(make_packet(99, 1, vec![9; 8]))),
+            None,
+        );
+        assert!(packets.read(PrepareWait::Poll).is_err());
+        assert_eq!(packets.input_state(), InputState::Busy);
+
+        send_read(
+            &completed,
+            active_gen,
+            Ok(Some(make_packet(0, 1, vec![1; 16]))),
+            Some(16),
+        );
+        send_read(
+            &completed,
+            active_gen,
+            Ok(Some(make_packet(1, 1, vec![2; 16]))),
+            Some(32),
+        );
+        assert!(
+            completed
+                .send(Reply::Stopped {
+                    generation: active_gen
+                })
+                .is_ok()
+        );
+        let first = packets
+            .read(PrepareWait::Poll)
+            .expect("matching generation reply arrives")
+            .expect("packet");
+        assert_eq!(first.pts, Timestamp::ZERO);
+        assert_eq!(packets.data(), &[1; 16]);
+        assert_eq!(packets.byte_pos(), Some(16));
+        assert_eq!(packets.input_state(), InputState::Idle);
+        assert_eq!(retained_bytes(&packets), 32);
+        assert_eq!(used_credits(&packets), 2);
+
+        assert_eq!(packets.release_input(), InputState::Idle);
+        assert_eq!(retained_bytes(&packets), 0);
+        assert_eq!(used_credits(&packets), 0);
+
+        assert!(packets.read(PrepareWait::Poll).is_err());
+        let (eof_gen, ..) = next_read_gen(&requested);
+        send_read(&completed, eof_gen, Ok(None), None);
+        assert!(packets.read(PrepareWait::Poll).expect("EOF").is_none());
+        assert_eq!(packets.input_state(), InputState::Idle);
+        assert_eq!(retained_bytes(&packets), 0);
+        assert_eq!(used_credits(&packets), 0);
+    }
+
+    #[kithara::test]
     fn standalone_seek_stops_healthy_read_ahead_and_discards_stale_replies() {
         let control = ReaderControl::new(None);
         let (mut packets, requested, completed) = test_packets(&control);

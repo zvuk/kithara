@@ -9,8 +9,6 @@ rust-version = "1.88"
 description = "Shared workspace context, configuration, locking, and JUnit primitives for devtools"
 
 [dependencies]
-kithara-config = { workspace = true }
-
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }
 clap = { workspace = true }

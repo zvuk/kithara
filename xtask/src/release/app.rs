@@ -106,6 +106,18 @@ pub(super) fn build(ctx: &Ctx, identity: Option<&str>) -> Result<()> {
 }
 
 fn build_slices(process: &Process) -> Result<()> {
+    let mut verify = process.command("just");
+    verify
+        .args([
+            "test",
+            "run",
+            "--lane=network",
+            "--narrow=package(kithara-queue-zvuk-tests)",
+            "-E",
+            "test(shipped_zvuk_startup_tracks_decrypt_and_render)",
+        ])
+        .env("KITHARA_DRM_REQUIRE", "1");
+    process.run_command(&mut verify, "verify release Zvuk decryption")?;
     for target in consts::MACOS_APP_TARGETS {
         let mut command = process.command("cargo");
         command
@@ -240,12 +252,41 @@ mod tests {
     use crate::{ci::process::Recording, config::KitharaExt};
 
     #[test]
+    fn release_lane_provisions_the_network_test_runner() {
+        let project = Ctx::load().unwrap();
+        let ext = KitharaExt::from_ctx(&project).unwrap();
+        assert!(
+            ext.ci.lanes["release-app"]
+                .tools
+                .iter()
+                .any(|tool| tool == "cargo-nextest")
+        );
+    }
+
+    #[test]
     fn release_slices_include_zvuk_native_credentials_and_system_logging() {
         let process = Process::recording(Path::new("/checkout"), Recording::default());
         build_slices(&process).unwrap();
         let recording = process.recorded().unwrap();
-        assert_eq!(recording.steps().len(), consts::MACOS_APP_TARGETS.len());
-        for step in recording.steps() {
+        let (verify, slices) = recording.steps().split_first().unwrap();
+        assert_eq!(verify.program, "just");
+        assert_eq!(
+            verify.args,
+            [
+                "test",
+                "run",
+                "--lane=network",
+                "--narrow=package(kithara-queue-zvuk-tests)",
+                "-E",
+                "test(shipped_zvuk_startup_tracks_decrypt_and_render)",
+            ]
+        );
+        assert_eq!(
+            verify.env.get("KITHARA_DRM_REQUIRE").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(slices.len(), consts::MACOS_APP_TARGETS.len());
+        for step in slices {
             assert!(
                 step.args
                     .windows(2)
