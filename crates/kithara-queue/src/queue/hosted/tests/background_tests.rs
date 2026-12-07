@@ -1049,7 +1049,7 @@ async fn early_seek_during_paused_initial_load_preserves_target_position_until_p
         queue_with_load_settings(&worker_owner.0, NonZeroUsize::new(3).expect("cap"), false);
     let id = append(&mut queue, &mut rig, &dir, 1)[0];
     let target_seconds = 0.01;
-    let target = kithara_play::Position::try_from_secs_f64(target_seconds).expect("valid seek");
+    let target = Position::try_from_secs_f64(target_seconds).expect("valid seek");
 
     with_outbox(&mut queue, &mut rig, |queue, out| {
         Player::apply(queue, QueueCommand::Seek { to: target }, out)

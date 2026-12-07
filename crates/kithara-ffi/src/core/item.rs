@@ -16,7 +16,7 @@ use crate::{
     core::observer_set::ObserverSet,
     observer::{ItemLoadCallback, ItemObserver},
     types::{
-        FfiError, FfiItemConfig, FfiItemEvent, FfiItemLoadResult, FfiItemState, FfiItemStatus, FfiTimeRange,
+        FfiItemConfig, FfiItemEvent, FfiItemLoadResult, FfiItemState, FfiItemStatus, FfiTimeRange,
         FfiTrackStatus,
     },
 };
@@ -199,9 +199,7 @@ impl ItemView {
         match self.loading {
             LoadingState::Prepared { duration_sec, .. }
             | LoadingState::MetadataReady { duration_sec }
-            | LoadingState::Ready { duration_sec } => {
-                duration_sec
-            }
+            | LoadingState::Ready { duration_sec } => duration_sec,
             LoadingState::Pending | LoadingState::Failed => None,
         }
     }
@@ -305,7 +303,8 @@ impl ItemView {
                 self.loading = LoadingState::MetadataReady { duration_sec };
             }
             LoadingState::Prepared {
-                duration_sec: existing, ..
+                duration_sec: existing,
+                ..
             }
             | LoadingState::MetadataReady {
                 duration_sec: existing,
@@ -646,9 +645,9 @@ impl AudioPlayerItem {
         result: FfiItemLoadResult,
         duration_seconds: Option<f64>,
         is_live_stream: bool,
-    ) -> Result<FfiItemLoadResult, FfiError> {
+    ) -> Result<FfiItemLoadResult, crate::types::FfiError> {
         if duration_seconds.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
-            return Err(FfiError::InvalidArgument {
+            return Err(crate::types::FfiError::InvalidArgument {
                 reason: "asset duration must be finite and non-negative".to_owned(),
             });
         }
@@ -1003,6 +1002,7 @@ mod tests {
     use kithara_test_utils::wait_until_blocking;
 
     use super::*;
+    use crate::types::FfiError;
     #[cfg(not(target_arch = "wasm32"))]
     use crate::{
         core::event_set::ItemBusEvent,
@@ -1588,6 +1588,44 @@ mod tests {
         );
     }
 
+    #[kithara::test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[case::playable(true)]
+    #[case::unplayable(false)]
+    fn asset_preparation_settles_queued_load_waiters_without_announcing_ready(
+        #[case] playable: bool,
+    ) {
+        let item = item_for("https://example.com/a.mp3");
+        item.apply_track_status(&FfiTrackStatus::Loading);
+        let callback = Arc::new(CaptureLoadCallback::new());
+        item.load(Arc::clone(&callback) as Arc<dyn ItemLoadCallback>);
+        assert!(callback.take().is_none());
+
+        let prepared = item
+            .prepare_metadata(
+                FfiItemLoadResult {
+                    is_playable: playable,
+                    has_protected_content: true,
+                },
+                Some(7.5),
+                false,
+            )
+            .expect("valid platform metadata");
+
+        let result = callback
+            .take()
+            .expect("platform metadata settles the waiter");
+        assert_eq!(prepared.is_playable, playable);
+        assert!(prepared.has_protected_content);
+        assert_eq!(result.is_playable, playable);
+        assert!(result.has_protected_content);
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        assert_eq!(item.state().duration_seconds, Some(7.5));
+        item.apply_track_status(&FfiTrackStatus::Cancelled);
+        assert!(callback.take().is_none(), "the waiter resolves once");
+        assert!(item.state().error.is_none());
+    }
+
     #[kithara::test(native)]
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2))]
     fn delayed_retirement_does_not_detach_reinserted_generation() {
@@ -1787,6 +1825,40 @@ mod tests {
             Some("original")
         );
     }
+    #[kithara::test]
+    fn duration_before_loaded_still_announces_ready_to_play_once() {
+        let item = item_for("https://example.com/a.mp3");
+        let observer = Arc::new(CountingObserver::default());
+        item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
 
+        item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
+        assert_eq!(item.state().status, FfiItemStatus::Unknown);
+        item.apply_track_status(&FfiTrackStatus::Loaded);
+        item.apply_track_status(&FfiTrackStatus::Loaded);
 
+        assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);
+        assert_eq!(item.duration_sec(), 42.0);
+        assert_eq!(
+            observer.seen(),
+            vec![
+                format!("{:?}", FfiItemEvent::DurationChanged { seconds: 42.0 }),
+                format!(
+                    "{:?}",
+                    FfiItemEvent::StatusChanged {
+                        status: FfiItemStatus::ReadyToPlay,
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[kithara::test]
+    fn item_view_resolves_duration_before_queue_readiness() {
+        let mut view = ItemView::new(false);
+        view.resolve_duration(42.0);
+        assert_eq!(view.status(), FfiItemStatus::Unknown);
+        assert_eq!(view.duration_sec(), 42.0);
+        assert!(view.mark_ready());
+        assert_eq!(view.status(), FfiItemStatus::ReadyToPlay);
+    }
 }
