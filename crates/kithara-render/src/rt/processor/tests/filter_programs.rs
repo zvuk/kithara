@@ -5,7 +5,10 @@ use super::{
     filter::{bits, knob, prepared, reference, turn},
     *,
 };
-use crate::bridge::{CurveShape, DeckParameter, DeckProgram, ParameterKnot, Returned};
+use crate::{
+    CrossfadeLength::Seconds,
+    bridge::{CurveShape, DeckParameter, DeckProgram, ParameterKnot, Returned},
+};
 
 fn linear(start: usize, end: usize, left: f64, right: f64) -> DeckProgram {
     DeckProgram::new(
@@ -169,10 +172,10 @@ fn a_filter_tail_and_program_outlive_eof_until_the_owner_closes() {
             },
             DeckPart::Start {
                 slot: A,
-                fade: Fade::Crossfade(
-                    CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5)
+                fade: Fade::Crossfade(crate::mock::envelope(
+                    CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
                         .expect("instant start"),
-                ),
+                )),
             },
         ],
     );
@@ -298,10 +301,10 @@ fn a_program_switching_between_the_knob_ends_is_admitted_and_stays_finite() {
             },
             DeckPart::Start {
                 slot: A,
-                fade: Fade::Crossfade(
-                    CrossfadeSettings::new(0.0, CrossfadeCurve::Linear, 1.0, 0.5)
+                fade: Fade::Crossfade(crate::mock::envelope(
+                    CrossfadeSettings::new(Seconds(0.0), CrossfadeCurve::Linear, 1.0, 0.5)
                         .expect("instant start"),
-                ),
+                )),
             },
         ],
     );

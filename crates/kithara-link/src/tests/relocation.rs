@@ -491,7 +491,7 @@ fn a_refused_fade_out_keeps_a_parked_play() {
         deck.apply(
             TrackCommand::Fade {
                 at: When::At(SessionFrame::new(128)),
-                settings: CrossfadeSettings::default(),
+                envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                 dir: FadeDir::Out,
             },
             out,

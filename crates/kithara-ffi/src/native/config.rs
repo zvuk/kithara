@@ -1,6 +1,8 @@
 use kithara::platform::sync::Arc;
 
 pub use super::session::{FfiRealtimeOutput, set_host_output};
+#[cfg(test)]
+use crate::types::{FfiCrossfadeCurve, FfiCrossfadeLength};
 use crate::{
     asset::FfiAssetStore,
     types::{FfiActionAtItemEnd, FfiCrossfadeSettings, FfiKeyOptions, FfiPlaybackOrder},
@@ -37,8 +39,8 @@ impl FfiPlayerConfig {
             playback_order: FfiPlaybackOrder::Sequential,
             action_at_item_end: FfiActionAtItemEnd::Advance,
             crossfade_settings: FfiCrossfadeSettings {
-                duration: 1.0,
-                curve: crate::types::FfiCrossfadeCurve::EqualPower,
+                duration: FfiCrossfadeLength::Seconds(1.0),
+                curve: FfiCrossfadeCurve::EqualPower,
                 depth: 1.0,
                 position: 0.5,
             },

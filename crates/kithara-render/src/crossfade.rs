@@ -1,6 +1,10 @@
+use std::num::NonZeroU16;
+
 use kithara_config::Config;
 use kithara_derive::Patch;
 use kithara_dsp::fade::{self, FadeCurve};
+
+use self::CrossfadeLength::Seconds;
 
 /// A crossfade setting out of its range: the field and the value refused.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
@@ -20,19 +24,35 @@ pub enum CrossfadeCurve {
     EqualPower,
 }
 
+/// Authored physical or musical length of a track transition.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(tag = "unit", content = "value", rename_all = "snake_case")]
+pub enum CrossfadeLength {
+    Seconds(f32),
+    Bars(NonZeroU16),
+}
+
+impl CrossfadeLength {
+    /// Whether this length requests an instantaneous transition.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        matches!(self, Self::Seconds(seconds) if seconds == 0.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, Config, Patch)]
 #[config(builder(existing), fields(value), patch(validate = Self::validate, error = InvalidCrossfade))]
 pub struct CrossfadeSettings {
     pub curve: CrossfadeCurve,
     pub depth: f32,
-    pub duration: f32,
+    pub duration: CrossfadeLength,
     pub position: f32,
 }
 
 impl Default for CrossfadeSettings {
     fn default() -> Self {
         Self {
-            duration: 1.0,
+            duration: Seconds(1.0),
             curve: CrossfadeCurve::EqualPower,
             depth: 1.0,
             position: 0.5,
@@ -42,7 +62,7 @@ impl Default for CrossfadeSettings {
 
 #[bon::bon]
 impl CrossfadeSettings {
-    /// Settings for a crossfade of `duration` seconds.
+    /// Settings for a crossfade of the authored `duration`.
     ///
     /// # Errors
     /// Returns the first parameter out of its range; see [`Self::validate`].
@@ -52,7 +72,7 @@ impl CrossfadeSettings {
         finish_fn(vis = "pub")
     )]
     pub fn new(
-        duration: f32,
+        duration: CrossfadeLength,
         curve: CrossfadeCurve,
         depth: f32,
         position: f32,
@@ -95,10 +115,12 @@ impl CrossfadeSettings {
     /// Returns the first parameter out of its range: a negative or non-finite
     /// duration, a depth outside `0..=1`, a position not strictly between 0 and 1.
     pub fn validate(self) -> Result<Self, InvalidCrossfade> {
-        if !self.duration.is_finite() || self.duration < 0.0 {
+        if let Seconds(seconds) = self.duration
+            && (!seconds.is_finite() || seconds < 0.0)
+        {
             return Err(InvalidCrossfade {
                 name: "crossfade.duration",
-                value: self.duration,
+                value: seconds,
             });
         }
         if !self.depth.is_finite() || !(0.0..=1.0).contains(&self.depth) {
@@ -134,7 +156,7 @@ mod tests {
 
     #[kithara::test]
     fn gain_law_keeps_endpoints_and_pivot_continuous() {
-        let settings = CrossfadeSettings::new(2.0, CrossfadeCurve::EqualPower, 1.0, 0.3)
+        let settings = CrossfadeSettings::new(Seconds(2.0), CrossfadeCurve::EqualPower, 1.0, 0.3)
             .expect("valid settings");
         assert_eq!(settings.gains(0.0), (1.0, 0.0));
         assert_eq!(settings.gains(1.0), (0.0, 1.0));
@@ -150,12 +172,12 @@ mod tests {
 
     #[kithara::test]
     fn depth_zero_is_linear_and_invalid_values_fail() {
-        let settings = CrossfadeSettings::new(1.0, CrossfadeCurve::EqualPower, 0.0, 0.5)
+        let settings = CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::EqualPower, 0.0, 0.5)
             .expect("valid settings");
         assert_eq!(settings.gains(0.25), (0.75, 0.25));
         assert!(
             CrossfadeSettings::builder()
-                .duration(-1.0)
+                .duration(Seconds(-1.0))
                 .curve(CrossfadeCurve::Linear)
                 .depth(1.0)
                 .position(0.5)
@@ -163,16 +185,22 @@ mod tests {
                 .is_err()
         );
         for invalid in [f32::NAN, f32::INFINITY, -1.0] {
-            assert!(CrossfadeSettings::new(invalid, CrossfadeCurve::Linear, 1.0, 0.5).is_err());
+            assert!(
+                CrossfadeSettings::new(Seconds(invalid), CrossfadeCurve::Linear, 1.0, 0.5).is_err()
+            );
         }
-        assert!(CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, 1.1, 0.5).is_err());
-        assert!(CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, 1.0, 0.0).is_err());
-        assert!(CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, 1.0, 1.0).is_err());
+        assert!(CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, 1.1, 0.5).is_err());
+        assert!(CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, 1.0, 0.0).is_err());
+        assert!(CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, 1.0, 1.0).is_err());
+        let bars = CrossfadeLength::Bars(NonZeroU16::new(2).expect("nonzero"));
+        assert!(CrossfadeSettings::new(bars, CrossfadeCurve::EqualPower, 1.0, 0.5).is_ok());
+        assert!(!bars.is_zero());
+        assert!(Seconds(0.0).is_zero());
     }
 
     #[kithara::test]
     fn gain_law_is_monotonic_symmetric_and_supports_asymmetric_pivots() {
-        let centred = CrossfadeSettings::new(1.0, CrossfadeCurve::EqualPower, 1.0, 0.5)
+        let centred = CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::EqualPower, 1.0, 0.5)
             .expect("valid settings");
         let mut previous = centred.gains(0.0);
         for step in 1..=100_u8 {
@@ -186,28 +214,35 @@ mod tests {
         assert!((quarter.0 - three_quarters.1).abs() < 1.0e-6);
         assert!((quarter.1 - three_quarters.0).abs() < 1.0e-6);
 
-        let early =
-            CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, 1.0, 0.25).expect("valid settings");
+        let early = CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, 1.0, 0.25)
+            .expect("valid settings");
         assert_eq!(early.gains(0.25), (0.5, 0.5));
         assert_ne!(early.gains(0.25), centred.gains(0.25));
 
-        let equal_power = CrossfadeSettings::new(1.0, CrossfadeCurve::EqualPower, 1.0, 0.5)
+        let equal_power =
+            CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::EqualPower, 1.0, 0.5)
+                .expect("valid settings");
+        let linear = CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, 1.0, 0.5)
             .expect("valid settings");
-        let linear =
-            CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, 1.0, 0.5).expect("valid settings");
         assert_ne!(equal_power.gains(0.25), linear.gains(0.25));
     }
 
     #[kithara::test]
     fn every_non_finite_or_out_of_range_field_is_rejected() {
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1] {
-            assert!(CrossfadeSettings::new(invalid, CrossfadeCurve::Linear, 1.0, 0.5).is_err());
+            assert!(
+                CrossfadeSettings::new(Seconds(invalid), CrossfadeCurve::Linear, 1.0, 0.5).is_err()
+            );
         }
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 1.1] {
-            assert!(CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, invalid, 0.5).is_err());
+            assert!(
+                CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, invalid, 0.5).is_err()
+            );
         }
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 1.0] {
-            assert!(CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, 1.0, invalid).is_err());
+            assert!(
+                CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, 1.0, invalid).is_err()
+            );
         }
     }
 }

@@ -470,7 +470,7 @@
         };
         $('crossfade-slider').onchange = () => {
             const settings = player.crossfadeSettings();
-            player.setCrossfadeSettings(Number($('crossfade-slider').value), settings.curve, settings.depth, settings.position);
+            player.setCrossfadeSettings({ unit: 'seconds', value: Number($('crossfade-slider').value) }, settings.curve, settings.depth, settings.position);
         };
 
         // --- Equalizer ---
@@ -529,7 +529,8 @@
         for (const t of seedTracks) addTrack(t.url, t.label);
         renderEq();
         $('volume-value').textContent = `${Math.round(player.volume() * 100)}%`;
-        $('crossfade-value').textContent = `${player.crossfadeSettings().duration.toFixed(1)}s`;
+        const initFade = player.crossfadeSettings().duration;
+        $('crossfade-value').textContent = initFade.unit === 'bars' ? `${initFade.value} bars` : `${initFade.value.toFixed(1)}s`;
         setControlsEnabled(true);
         $('status').textContent = 'Ready';
         log('WASM player initialized', 'info');

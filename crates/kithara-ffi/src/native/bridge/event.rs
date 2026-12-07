@@ -342,8 +342,8 @@ mod tests {
         observer::ItemObserver,
         pools::{self, FfiWorker},
         types::{
-            FfiAdvanceReason, FfiCrossfadeSettings, FfiItemConfig, FfiItemEvent, FfiItemStatus,
-            FfiRepeatMode,
+            FfiAdvanceReason, FfiCrossfadeLength, FfiCrossfadeSettings, FfiItemConfig,
+            FfiItemEvent, FfiItemStatus, FfiRepeatMode,
         },
     };
 
@@ -989,7 +989,7 @@ mod tests {
             (
                 QueueEvent::CrossfadeStarted {
                     settings: kithara::play::CrossfadeSettings {
-                        duration: 3.5,
+                        duration: kithara::play::CrossfadeLength::Seconds(3.5),
                         ..Default::default()
                     },
                 },
@@ -997,7 +997,10 @@ mod tests {
                     matches!(
                         event,
                         FfiPlayerEvent::CrossfadeStarted {
-                            settings: FfiCrossfadeSettings { duration: 3.5, .. }
+                            settings: FfiCrossfadeSettings {
+                                duration: FfiCrossfadeLength::Seconds(3.5),
+                                ..
+                            }
                         }
                     )
                 },
@@ -1005,7 +1008,7 @@ mod tests {
             (
                 QueueEvent::CrossfadeSettingsChanged {
                     settings: kithara::play::CrossfadeSettings {
-                        duration: 4.0,
+                        duration: kithara::play::CrossfadeLength::Seconds(4.0),
                         ..Default::default()
                     },
                 },
@@ -1013,7 +1016,10 @@ mod tests {
                     matches!(
                         event,
                         FfiPlayerEvent::CrossfadeSettingsChanged {
-                            settings: FfiCrossfadeSettings { duration: 4.0, .. }
+                            settings: FfiCrossfadeSettings {
+                                duration: FfiCrossfadeLength::Seconds(4.0),
+                                ..
+                            }
                         }
                     )
                 },

@@ -31,8 +31,8 @@ use ::kithara::{
         tokio::task,
     },
     play::{
-        CrossfaderGain, DeckMixSettingsChange, PlayerFactory, ResourceConfig, ResourceSrc,
-        TrackFactory,
+        CrossfadeLength::Seconds, CrossfaderGain, DeckMixSettingsChange, PlayerFactory,
+        ResourceConfig, ResourceSrc, TrackFactory,
     },
     queue::{AdvanceReason, Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, Transition},
     stream::AudioCodec,
@@ -319,7 +319,7 @@ fn census_queue<F: TrackFactory>(
             .settings(
                 ::kithara::queue::QueueSettings::builder()
                     .crossfade(::kithara::play::CrossfadeSettings {
-                        duration: seam.crossfade_seconds(),
+                        duration: Seconds(seam.crossfade_seconds()),
                         ..::kithara::play::CrossfadeSettings::default()
                     })
                     .build(),

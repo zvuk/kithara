@@ -10,7 +10,7 @@ use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_render::{
-    CrossfadeSettings, LaneCommand, LaneFrame, LaneId, LaneProtocol, LaneTarget, PcmReceiver,
+    CrossfadeEnvelope, LaneCommand, LaneFrame, LaneId, LaneProtocol, LaneTarget, PcmReceiver,
     bridge::{FadeDir, PlaybackFault, Slot, SlotMark, TrackClock},
 };
 use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionFrame};
@@ -61,7 +61,7 @@ pub enum TrackCommand {
     },
     Fade {
         at: When<SessionFrame>,
-        settings: CrossfadeSettings,
+        envelope: CrossfadeEnvelope,
         dir: FadeDir,
     },
     PlayAfter {

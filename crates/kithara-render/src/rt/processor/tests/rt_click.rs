@@ -15,6 +15,7 @@ use kithara_test_utils::kithara;
 
 use super::{TestEnds, TestMixer, frame_at, mixer_with_shape, send as send_batch};
 use crate::{
+    CrossfadeLength::Seconds,
     CrossfadeSettings,
     bridge::{DeckMixSettingsChange, DeckPart, DeckProtocol, Fade, FadeDir, Returned, Slot},
     rt::{DeckMixerConfig, StreamShape, track::PlayerTrack},
@@ -34,7 +35,7 @@ const EXACT: f32 = 1.0e-6;
 
 fn crossfade(duration: f32) -> CrossfadeSettings {
     CrossfadeSettings {
-        duration,
+        duration: Seconds(duration),
         ..CrossfadeSettings::default()
     }
 }
@@ -119,7 +120,7 @@ fn start(processor: &mut TestMixer, slot: Slot) {
         .tracks
         .at_mut(slot)
         .expect("loaded track")
-        .start(Fade::Crossfade(crossfade(0.0)));
+        .start(Fade::Crossfade(crate::mock::envelope(crossfade(0.0))));
 }
 
 fn block_from(processor: &mut TestMixer, start: SessionFrame) -> (Vec<f32>, bool) {
@@ -146,7 +147,7 @@ fn block_from(processor: &mut TestMixer, start: SessionFrame) -> (Vec<f32>, bool
     .expect("output");
     let read = processor.mixer.render_block(
         Some(level),
-        Some(&context),
+        Some(&kithara_warp::RenderContext::new(context, &[]).expect("physical context")),
         start,
         &mut buffers,
         BLOCK_FRAMES,
@@ -665,7 +666,7 @@ fn fading_in(constant_half: &'static [u8]) -> (TestMixer, ClickControl, Vec<f32>
         &mut control,
         DeckPart::Start {
             slot: item_id,
-            fade: Fade::Crossfade(crossfade(FADE_SECONDS)),
+            fade: Fade::Crossfade(crate::mock::envelope(crossfade(FADE_SECONDS))),
         },
     );
 
@@ -687,7 +688,7 @@ fn reversing_a_fade_in_continues_from_the_gain_it_reached(constant_half: &'stati
         &mut control,
         DeckPart::Fade {
             slot: item_id,
-            settings: crossfade(FADE_SECONDS),
+            envelope: crate::mock::envelope(crossfade(FADE_SECONDS)),
             dir: FadeDir::Out,
         },
     );
@@ -714,7 +715,7 @@ fn reversing_a_fade_out_continues_from_the_gain_it_reached(constant_half: &'stat
         &mut control,
         DeckPart::Fade {
             slot: item_id,
-            settings: crossfade(FADE_SECONDS),
+            envelope: crate::mock::envelope(crossfade(FADE_SECONDS)),
             dir: FadeDir::Out,
         },
     );
@@ -730,7 +731,7 @@ fn reversing_a_fade_out_continues_from_the_gain_it_reached(constant_half: &'stat
         &mut control,
         DeckPart::Start {
             slot: item_id,
-            fade: Fade::Crossfade(crossfade(FADE_SECONDS)),
+            fade: Fade::Crossfade(crate::mock::envelope(crossfade(FADE_SECONDS))),
         },
     );
     let reversed = pump(&mut processor, SETTLE_BLOCKS * 3, None);
@@ -799,7 +800,7 @@ fn each_fade_runs_under_its_own_settings(
         &mut control,
         DeckPart::Fade {
             slot: first,
-            settings: crossfade(FADE_SECONDS / 10.0),
+            envelope: crate::mock::envelope(crossfade(FADE_SECONDS / 10.0)),
             dir: FadeDir::Out,
         },
     );
@@ -807,7 +808,7 @@ fn each_fade_runs_under_its_own_settings(
         &mut control,
         DeckPart::Start {
             slot: second_id,
-            fade: Fade::Crossfade(crossfade(FADE_SECONDS / 10.0)),
+            fade: Fade::Crossfade(crate::mock::envelope(crossfade(FADE_SECONDS / 10.0))),
         },
     );
     let handed_over = pump(&mut processor, SETTLE_BLOCKS * 3, None);

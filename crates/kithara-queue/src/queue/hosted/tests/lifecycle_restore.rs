@@ -7,7 +7,8 @@ use kithara_test_utils::cancel_token;
 
 use super::*;
 use crate::{
-    NavigationState, QueueSettingsChange, Transition, mock::fixture_uri, queue::types::Placement,
+    CrossfadeLength::Seconds, NavigationState, QueueSettingsChange, Transition, mock::fixture_uri,
+    queue::types::Placement,
 };
 
 fn apply(
@@ -637,7 +638,7 @@ async fn select_item_out_of_range_returns_typed_error(#[by_ref] worker_owner: &W
 async fn checked_crossfade_update_respects_closed_owner(#[by_ref] worker_owner: &WorkerOwner) {
     let (mut queue, mut rig, fixture_directory) = empty_queue(&worker_owner.0);
     let settings = crate::CrossfadeSettings {
-        duration: 2.0,
+        duration: Seconds(2.0),
         ..Default::default()
     };
     apply(
@@ -646,13 +647,13 @@ async fn checked_crossfade_update_respects_closed_owner(#[by_ref] worker_owner: 
         QueueCommand::ConfigureQueue(QueueSettingsChange::Crossfade(settings), When::Next),
     )
     .expect("idle crossfade setting");
-    assert_eq!(queue.config.settings.crossfade().duration, 2.0);
+    assert_eq!(queue.config.settings.crossfade().duration, Seconds(2.0));
     with_outbox(&mut queue, &mut rig, |queue, out| {
         HostedDeck::close(queue, out)
     })
     .expect("close");
     let settings = crate::CrossfadeSettings {
-        duration: 3.0,
+        duration: Seconds(3.0),
         ..Default::default()
     };
     assert!(matches!(
@@ -663,7 +664,7 @@ async fn checked_crossfade_update_respects_closed_owner(#[by_ref] worker_owner: 
         ),
         Err(PlayError::Closed)
     ));
-    assert_eq!(queue.config.settings.crossfade().duration, 2.0);
+    assert_eq!(queue.config.settings.crossfade().duration, Seconds(2.0));
     drop((queue, rig));
     fixture_directory.finish().await;
 }
@@ -685,7 +686,7 @@ fn player_config_values_follow_live_controls(#[by_ref] worker_owner: &WorkerOwne
                 crate::QueueSettings::builder()
                     .gapless(false)
                     .crossfade(crate::CrossfadeSettings {
-                        duration: 2.0,
+                        duration: Seconds(2.0),
                         ..Default::default()
                     })
                     .build(),
@@ -694,23 +695,23 @@ fn player_config_values_follow_live_controls(#[by_ref] worker_owner: &WorkerOwne
     );
     let mut rig = mock::DeckRig::new(DeckMixerConfig::default()).expect("deck rig");
     assert!(!queue.config.settings.gapless());
-    assert_eq!(queue.config.settings.crossfade().duration, 2.0);
+    assert_eq!(queue.config.settings.crossfade().duration, Seconds(2.0));
     queue.publish();
-    assert_eq!(queue.control().crossfade_settings().duration, 2.0);
+    assert_eq!(queue.control().crossfade_settings().duration, Seconds(2.0));
     apply(
         &mut queue,
         &mut rig,
         QueueCommand::ConfigureQueue(
             QueueSettingsChange::Crossfade(crate::CrossfadeSettings {
-                duration: 3.0,
+                duration: Seconds(3.0),
                 ..Default::default()
             }),
             When::Next,
         ),
     )
     .expect("crossfade");
-    assert_eq!(queue.control().crossfade_settings().duration, 3.0);
-    assert_eq!(queue.config.settings.crossfade().duration, 3.0);
+    assert_eq!(queue.control().crossfade_settings().duration, Seconds(3.0));
+    assert_eq!(queue.config.settings.crossfade().duration, Seconds(3.0));
     apply(
         &mut queue,
         &mut rig,

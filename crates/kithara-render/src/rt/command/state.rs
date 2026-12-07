@@ -1,8 +1,97 @@
 use kithara_command::Seq;
 use kithara_signal::{SegmentId, SessionEpoch, SessionFrame};
+use kithara_sync::SessionAnchor;
+use kithara_warp::RenderContext;
 
 use super::super::track::{CutPrefix, PlayerTrack};
-use crate::bridge::{DeckPart, Returned, Slot, SlotMark};
+use crate::{
+    CrossfadeEnvelope,
+    bridge::{DeckPart, DeckRefusal, Fade, Returned, Slot, SlotMark},
+};
+
+#[derive(Clone, Copy)]
+pub(crate) enum RenderClock<'ctx, 'spans> {
+    Live(Option<&'ctx RenderContext<'spans>>),
+    Prepared,
+}
+
+impl RenderClock<'_, '_> {
+    pub(super) const fn is_valid(self) -> bool {
+        match self {
+            Self::Live(context) => context.is_some(),
+            Self::Prepared => true,
+        }
+    }
+
+    pub(super) fn musical_anchor(
+        self,
+        commands: &[DeckPart],
+        at: SessionFrame,
+    ) -> Result<Option<SessionAnchor>, DeckRefusal> {
+        let Self::Live(context) = self else {
+            return Ok(None);
+        };
+        let mut musical = commands
+            .iter()
+            .filter_map(part_envelope)
+            .filter(|envelope| envelope.beats().is_some())
+            .peekable();
+        if musical.peek().is_none() {
+            return Ok(None);
+        }
+        let anchor = context
+            .and_then(|context| context.anchor_at(at))
+            .ok_or(DeckRefusal::CrossfadeClock)?;
+        for envelope in musical {
+            envelope
+                .rebase_at(anchor, at)
+                .ok_or(DeckRefusal::CrossfadeClock)?;
+        }
+        Ok(Some(anchor))
+    }
+
+    pub(super) fn rebase_parts(
+        anchor: Option<SessionAnchor>,
+        commands: &mut [DeckPart],
+        at: SessionFrame,
+    ) {
+        let Some(anchor) = anchor else {
+            return;
+        };
+        for part in commands {
+            let (DeckPart::Start {
+                fade: Fade::Crossfade(envelope),
+                ..
+            }
+            | DeckPart::Stop {
+                fade: Fade::Crossfade(envelope),
+                ..
+            }
+            | DeckPart::Fade { envelope, .. }) = part
+            else {
+                continue;
+            };
+            if let Some((rebased, _)) = envelope.rebase_at(anchor, at) {
+                *envelope = rebased;
+            }
+        }
+    }
+}
+
+fn part_envelope(part: &DeckPart) -> Option<CrossfadeEnvelope> {
+    match part {
+        DeckPart::Start {
+            fade: Fade::Crossfade(envelope),
+            ..
+        }
+        | DeckPart::Stop {
+            fade: Fade::Crossfade(envelope),
+            ..
+        }
+        | DeckPart::Fade { envelope, .. } => Some(*envelope),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::rt) enum EndAction {

@@ -282,15 +282,19 @@ mod document_tests {
 
     #[kithara::test(native)]
     fn a_patch_writes_only_the_crossfade_it_names() {
-        let patch: QueueConfigPatch =
-            serde_yaml_ng::from_str("settings:\n  crossfade:\n    duration: 2.0\n")
-                .expect("the document types");
+        let patch: QueueConfigPatch = serde_yaml_ng::from_str(
+            "settings:\n  crossfade:\n    duration: { unit: seconds, value: 2.0 }\n",
+        )
+        .expect("the document types");
         let mut config = config();
         config.track = kithara_play::TrackSettings::builder().speed(2.5).build();
 
         config.apply(patch).expect("valid queue document patch");
 
-        assert!((config.settings.crossfade().duration - 2.0).abs() < f32::EPSILON);
+        assert_eq!(
+            config.settings.crossfade().duration,
+            crate::CrossfadeLength::Seconds(2.0)
+        );
         assert!(
             (config.track.speed() - 2.5).abs() < f32::EPSILON,
             "a silent field must keep its seeded value, not reset to default"

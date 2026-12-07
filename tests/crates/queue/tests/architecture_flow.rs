@@ -8,7 +8,7 @@ use kithara::{
     decode::DecoderBackend,
     download::Downloader,
     platform::time::Duration,
-    play::{ResourceConfig, ResourceSrc},
+    play::{CrossfadeLength::Seconds, ResourceConfig, ResourceSrc},
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
 };
 use kithara_devtools_trace_format::{TRACE_SCHEMA_VERSION, TraceRecordKind};
@@ -55,7 +55,7 @@ async fn queue_playback_architecture(#[future(awt)] served_mp3: (TestServerHelpe
                 .settings(
                     kithara::queue::QueueSettings::builder()
                         .crossfade(kithara::play::CrossfadeSettings {
-                            duration: 0.0,
+                            duration: Seconds(0.0),
                             ..kithara::play::CrossfadeSettings::default()
                         })
                         .build(),

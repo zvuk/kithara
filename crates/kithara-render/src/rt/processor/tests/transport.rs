@@ -30,8 +30,8 @@ fn eof_during_a_crossfade_answers_the_transition_batch_once() {
     );
     render(&mut mixer, 0);
     drop(receipts(&mut ends));
-    let settings =
-        CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, 1.0, 0.5).expect("valid crossfade");
+    let settings = CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, 1.0, 0.5)
+        .expect("valid crossfade");
     let transition = send_on(
         &mut ends,
         at(BLOCK),
@@ -39,11 +39,11 @@ fn eof_during_a_crossfade_answers_the_transition_batch_once() {
         vec![
             DeckPart::Start {
                 slot: B,
-                fade: Fade::Crossfade(settings),
+                fade: Fade::Crossfade(crate::mock::envelope(settings)),
             },
             DeckPart::Fade {
                 slot: A,
-                settings,
+                envelope: crate::mock::envelope(settings),
                 dir: FadeDir::Out,
             },
         ],
@@ -70,11 +70,11 @@ fn eof_during_a_crossfade_answers_the_transition_batch_once() {
                 },
                 DeckPart::Fade {
                     slot: outgoing,
-                    settings: applied_out,
+                    envelope: applied_out,
                     dir: FadeDir::Out,
                 },
             ] if *incoming == B && *outgoing == A
-                && *applied_in == settings && *applied_out == settings
+                && applied_in.settings() == settings && applied_out.settings() == settings
         ),
         "the transition returns both slot commands without an implicit Stop: {parts:?}"
     );
@@ -127,14 +127,14 @@ fn eof_during_an_explicit_stop_returns_its_resume_mark_once() {
     );
     render(&mut mixer, 0);
     drop(receipts(&mut ends));
-    let settings =
-        CrossfadeSettings::new(1.0, CrossfadeCurve::Linear, 1.0, 0.5).expect("valid stop fade");
+    let settings = CrossfadeSettings::new(Seconds(1.0), CrossfadeCurve::Linear, 1.0, 0.5)
+        .expect("valid stop fade");
     let stop = send(
         &mut ends,
         at(BLOCK),
         vec![DeckPart::Stop {
             slot: A,
-            fade: Fade::Crossfade(settings),
+            fade: Fade::Crossfade(crate::mock::envelope(settings)),
         }],
     );
 
@@ -195,7 +195,7 @@ async fn a_started_slot_sounds_from_its_frame(constant_half: &'static [u8]) {
 /// the frame it started on.
 #[kithara::test(tokio)]
 async fn a_crossfade_start_follows_the_incoming_gains(constant_half: &'static [u8]) {
-    let settings = CrossfadeSettings::new(0.016, CrossfadeCurve::EqualPower, 0.7, 0.3)
+    let settings = CrossfadeSettings::new(Seconds(0.016), CrossfadeCurve::EqualPower, 0.7, 0.3)
         .expect("valid settings");
     let (mut mixer, mut ends) = mixer();
     send(
@@ -210,7 +210,7 @@ async fn a_crossfade_start_follows_the_incoming_gains(constant_half: &'static [u
             },
             DeckPart::Start {
                 slot: A,
-                fade: Fade::Crossfade(settings),
+                fade: Fade::Crossfade(crate::mock::envelope(settings)),
             },
         ],
     );
@@ -231,8 +231,8 @@ async fn a_crossfade_start_follows_the_incoming_gains(constant_half: &'static [u
     const FADE_AT: usize = BLOCK + 100;
     const FADE_FRAMES: usize = 4 * RATE as usize;
     const END: usize = FADE_AT + FADE_FRAMES + BLOCK;
-    let settings =
-        CrossfadeSettings::new(4.0, CrossfadeCurve::EqualPower, 0.7, 0.3).expect("four seconds");
+    let settings = CrossfadeSettings::new(Seconds(4.0), CrossfadeCurve::EqualPower, 0.7, 0.3)
+        .expect("four seconds");
     let outgoing = kithara_test_fixtures::unit_fixtures::render_crossfade_outgoing();
     let incoming = kithara_test_fixtures::unit_fixtures::render_crossfade_incoming();
     assert_eq!(outgoing.len(), END * 2);
@@ -291,11 +291,11 @@ async fn a_crossfade_start_follows_the_incoming_gains(constant_half: &'static [u
         vec![
             DeckPart::Start {
                 slot: B,
-                fade: Fade::Crossfade(settings),
+                fade: Fade::Crossfade(crate::mock::envelope(settings)),
             },
             DeckPart::Fade {
                 slot: A,
-                settings,
+                envelope: crate::mock::envelope(settings),
                 dir: FadeDir::Out,
             },
         ],
@@ -332,9 +332,9 @@ async fn a_crossfade_start_follows_the_incoming_gains(constant_half: &'static [u
             assert_applied_at(outcome, FADE_AT);
             assert!(matches!(parts.as_slice(), [
                 DeckPart::Start { slot: incoming, fade: Fade::Crossfade(applied_in) },
-                DeckPart::Fade { slot: outgoing, settings: applied_out, dir: FadeDir::Out },
+                DeckPart::Fade { slot: outgoing, envelope: applied_out, dir: FadeDir::Out },
             ] if *incoming == B && *outgoing == A
-                && *applied_in == settings && *applied_out == settings));
+                && applied_in.settings() == settings && applied_out.settings() == settings));
             answered = true;
         }
         events.extend(ends.events.drain());
@@ -381,8 +381,8 @@ async fn a_crossfade_start_follows_the_incoming_gains(constant_half: &'static [u
 #[kithara::test(tokio)]
 async fn a_fade_to_silence_stops_the_slot_and_reports_faded(constant_half: &'static [u8]) {
     const FADE_AT: usize = BLOCK + 10;
-    let settings =
-        CrossfadeSettings::new(0.004, CrossfadeCurve::Linear, 1.0, 0.5).expect("valid settings");
+    let settings = CrossfadeSettings::new(Seconds(0.004), CrossfadeCurve::Linear, 1.0, 0.5)
+        .expect("valid settings");
     let (mut mixer, mut ends) = mixer();
     send(
         &mut ends,
@@ -406,7 +406,7 @@ async fn a_fade_to_silence_stops_the_slot_and_reports_faded(constant_half: &'sta
         at(FADE_AT),
         vec![DeckPart::Fade {
             slot: A,
-            settings,
+            envelope: crate::mock::envelope(settings),
             dir: FadeDir::Out,
         }],
     );
@@ -1246,10 +1246,10 @@ fn a_parked_cut_requests_pcm_through_a_tempo_ramp(#[case] private: bool, #[case]
         cut.push(DeckPart::Fade {
             slot: A,
             dir: FadeDir::Out,
-            settings: CrossfadeSettings {
-                duration: 0.0,
+            envelope: crate::mock::envelope(CrossfadeSettings {
+                duration: Seconds(0.0),
                 ..Default::default()
-            },
+            }),
         });
     }
     cut.push(DeckPart::Start {
@@ -1403,11 +1403,11 @@ fn a_source_continuation_catches_up_to_the_executed_pcm_cut(
         DeckPart::Start {
             slot: A,
             fade: if matches!(expected, ContinuationOutcome::FadeIn) {
-                Fade::Crossfade(CrossfadeSettings {
-                    duration: 1.0,
+                Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+                    duration: Seconds(1.0),
                     curve: CrossfadeCurve::Linear,
                     ..Default::default()
-                })
+                }))
             } else {
                 Fade::Declick
             },
@@ -1479,10 +1479,10 @@ fn a_source_continuation_catches_up_to_the_executed_pcm_cut(
         parts.push(DeckPart::Fade {
             slot: A,
             dir: FadeDir::Out,
-            settings: CrossfadeSettings {
-                duration: 0.0,
+            envelope: crate::mock::envelope(CrossfadeSettings {
+                duration: Seconds(0.0),
                 ..Default::default()
-            },
+            }),
         });
     }
     parts.push(DeckPart::Start {
@@ -1773,10 +1773,10 @@ fn a_continuation_rejects_invalid_receiver_ownership(#[case] to: Slot) {
             DeckPart::Fade {
                 slot: A,
                 dir: FadeDir::Out,
-                settings: CrossfadeSettings {
-                    duration: 0.0,
+                envelope: crate::mock::envelope(CrossfadeSettings {
+                    duration: Seconds(0.0),
                     ..Default::default()
-                },
+                }),
             },
         ]);
     }

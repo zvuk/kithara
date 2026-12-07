@@ -9,8 +9,8 @@ use kithara::{
     link::LinkedHostCommand,
     platform::CancelToken,
     play::{
-        DeckMixSettingsChange, DeckMixerConfig, Pitch, PitchStep, PlayError, ResourcePrep,
-        TrackSettings, TrackSettingsChange, WarpControls,
+        CrossfadeLength, CrossfadeSettings, DeckMixSettingsChange, DeckMixerConfig, Pitch,
+        PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
     },
     queue::{QueueConfig, QueueError, Transition},
 };
@@ -383,7 +383,15 @@ impl DeckSet {
         Ok(Self {
             host,
             records,
-            mix: MixState::default(),
+            mix: MixState {
+                crossfade_length: config
+                    .queue
+                    .settings
+                    .crossfade
+                    .duration
+                    .unwrap_or_else(|| CrossfadeSettings::default().duration),
+                ..MixState::default()
+            },
         })
     }
 
@@ -512,6 +520,27 @@ impl DeckSet {
             },
             |record| record.strip,
         )
+    }
+
+    /// Changes the authored length while preserving each deck's gain profile.
+    ///
+    /// # Errors
+    /// Returns invalid settings or a deck's admission refusal.
+    pub fn set_crossfade_duration(&mut self, length: CrossfadeLength) -> Result<(), QueueError> {
+        CrossfadeSettings {
+            duration: length,
+            ..Default::default()
+        }
+        .validate()
+        .map_err(PlayError::from)?;
+        for record in &self.records {
+            record.queue().set_crossfade_settings(CrossfadeSettings {
+                duration: length,
+                ..record.queue().crossfade_settings()
+            })?;
+        }
+        self.mix.crossfade_length = length;
+        Ok(())
     }
 
     /// The deck's output fader: session-input gain, never content volume.

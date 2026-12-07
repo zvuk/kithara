@@ -163,7 +163,7 @@ class PlayerViewModelBase: ObservableObject {
             if let requestedTempo { try kithara.setSessionTempo(requestedTempo) }
             appliedTempo = try kithara.sessionTempo()
             tempoEdit = requestedTempo ?? appliedTempo ?? tempoEdit
-            try kithara.setCrossfadeSettings(CrossfadeSettings(duration: crossfadeEnabled ? crossfadeDuration : 0, curve: crossfadeCurve, depth: crossfadeDepth, position: crossfadePivot))
+            try kithara.setCrossfadeSettings(CrossfadeSettings(duration: .seconds(crossfadeEnabled ? crossfadeDuration : 0), curve: crossfadeCurve, depth: crossfadeDepth, position: crossfadePivot))
             keyLockApplied = kithara.keyLock
             eqGains = (0..<kithara.eqBandCount).map { kithara.eqGain(band: $0) }
             gainCurve = try (0...64).map { try kithara.crossfadeGains(at: Float($0) / 64) }
@@ -281,7 +281,7 @@ class PlayerViewModelBase: ObservableObject {
         case .crossfadeSettingsChanged:
             guard let kithara else { return }
             let settings = kithara.crossfadeSettings
-            if crossfadeEnabled { crossfadeDuration = settings.duration }
+            if crossfadeEnabled, case .seconds(let seconds) = settings.duration { crossfadeDuration = seconds }
             crossfadeCurve = settings.curve
             crossfadeDepth = settings.depth
             crossfadePivot = settings.position
@@ -474,17 +474,17 @@ class PlayerViewModelBase: ObservableObject {
     func setCrossfadeEnabled(_ enabled: Bool) {
         guard supportsDJ, let kithara else { return }
         do {
-            try kithara.setCrossfadeSettings(CrossfadeSettings(duration: enabled ? crossfadeDuration : 0, curve: crossfadeCurve, depth: crossfadeDepth, position: crossfadePivot))
+            try kithara.setCrossfadeSettings(CrossfadeSettings(duration: .seconds(enabled ? crossfadeDuration : 0), curve: crossfadeCurve, depth: crossfadeDepth, position: crossfadePivot))
             crossfadeEnabled = enabled
         } catch { errorMessage = String(describing: error) }
     }
     func setCrossfade(duration: Float? = nil, curve: CrossfadeCurve? = nil, depth: Float? = nil, pivot: Float? = nil) {
         guard canConfigureCrossfade, let kithara else { return }
         do {
-            let settings = try CrossfadeSettings(duration: duration ?? crossfadeDuration, curve: curve ?? crossfadeCurve, depth: depth ?? crossfadeDepth, position: pivot ?? crossfadePivot)
+            let settings = try CrossfadeSettings(duration: .seconds(duration ?? crossfadeDuration), curve: curve ?? crossfadeCurve, depth: depth ?? crossfadeDepth, position: pivot ?? crossfadePivot)
             try kithara.setCrossfadeSettings(settings)
             let accepted = kithara.crossfadeSettings
-            crossfadeDuration = accepted.duration
+            if case .seconds(let seconds) = accepted.duration { crossfadeDuration = seconds }
             crossfadeCurve = accepted.curve
             crossfadeDepth = accepted.depth
             crossfadePivot = accepted.position

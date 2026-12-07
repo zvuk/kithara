@@ -11,6 +11,7 @@ use super::{
     legacy_fixture::{self, Control, RATE, Resource, attach, count, push, render},
 };
 use crate::{
+    CrossfadeLength::Seconds,
     CrossfadeSettings,
     bridge::{DeckPart, Fade, FadeDir, Returned, Slot, SlotState},
     rt::{DeckMixerConfig, track::PlayerTrack},
@@ -71,10 +72,10 @@ async fn start_and_stop_switch_a_loaded_deck() {
         &mut control,
         DeckPart::Start {
             slot: Slot::new(0),
-            fade: Fade::Crossfade(CrossfadeSettings {
-                duration: 0.0,
+            fade: Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+                duration: Seconds(0.0),
                 ..Default::default()
-            }),
+            })),
         },
     );
     block(&mut processor);
@@ -84,10 +85,10 @@ async fn start_and_stop_switch_a_loaded_deck() {
         &mut control,
         DeckPart::Stop {
             slot: Slot::new(0),
-            fade: Fade::Crossfade(CrossfadeSettings {
-                duration: 0.0,
+            fade: Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+                duration: Seconds(0.0),
                 ..Default::default()
-            }),
+            })),
         },
     );
     block(&mut processor);
@@ -109,7 +110,7 @@ async fn processor_clear_unloads_tracks_and_resets_snapshot() {
         &mut control,
         DeckPart::Start {
             slot: item_id,
-            fade: Fade::Crossfade(CrossfadeSettings::default()),
+            fade: Fade::Crossfade(crate::mock::envelope(CrossfadeSettings::default())),
         },
     );
     block(&mut processor);
@@ -326,10 +327,10 @@ async fn render_audio_handover_fills_tail_from_next_playing_track(constant_half:
         .tracks
         .at_mut(short_id)
         .expect("BUG: short track must be loaded")
-        .start(Fade::Crossfade(CrossfadeSettings {
-            duration: 0.0,
+        .start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+            duration: Seconds(0.0),
             ..Default::default()
-        }));
+        })));
     legacy_fixture::chain(&mut control, short_id, long_id);
 
     let (rendered, out_l, out_r) = render(&mut processor, frames);
@@ -458,10 +459,10 @@ async fn render_audio_handover_promotes_preloading_track_without_silence(
         .tracks
         .at_mut(short_id)
         .expect("BUG: short track must be loaded")
-        .start(Fade::Crossfade(CrossfadeSettings {
-            duration: 0.0,
+        .start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+            duration: Seconds(0.0),
             ..Default::default()
-        }));
+        })));
 
     let (rendered, out_l, out_r) = render(&mut processor, frames);
 
@@ -510,10 +511,10 @@ async fn an_ending_track_starts_only_the_track_chained_to_it(constant_half: &'st
         .tracks
         .at_mut(leading_id)
         .expect("BUG: leading track must be loaded")
-        .start(Fade::Crossfade(CrossfadeSettings {
-            duration: 0.0,
+        .start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+            duration: Seconds(0.0),
             ..Default::default()
-        }));
+        })));
 
     let (rendered, out_l, out_r) = render(&mut processor, MAX_BLOCK_FRAMES as usize);
 
@@ -568,10 +569,10 @@ async fn render_audio_handover_continues_past_a_preload_that_ends_in_its_stitch_
         .tracks
         .at_mut(leading_id)
         .expect("BUG: leading track must be loaded")
-        .start(Fade::Crossfade(CrossfadeSettings {
-            duration: 0.0,
+        .start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+            duration: Seconds(0.0),
             ..Default::default()
-        }));
+        })));
 
     let (rendered, out_l, out_r) = render(&mut processor, frames);
 
@@ -627,27 +628,32 @@ async fn render_audio_handover_does_not_reuse_fading_out_track_tail(constant_hal
         .tracks
         .at_mut(short_id)
         .expect("BUG: short track must be loaded")
-        .start(Fade::Crossfade(CrossfadeSettings {
-            duration: 0.0,
+        .start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+            duration: Seconds(0.0),
             ..Default::default()
-        }));
+        })));
     processor
         .mixer
         .deck
         .tracks
         .at_mut(fading_id)
         .expect("BUG: fading track must be loaded")
-        .start(Fade::Crossfade(CrossfadeSettings {
-            duration: 0.0,
+        .start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+            duration: Seconds(0.0),
             ..Default::default()
-        }));
+        })));
     processor
         .mixer
         .deck
         .tracks
         .at_mut(fading_id)
         .expect("BUG: fading track must remain loaded")
-        .fade(CrossfadeSettings::default(), FadeDir::Out);
+        .fade(
+            CrossfadeSettings::default()
+                .admit(SessionFrame::default(), None)
+                .expect("seconds"),
+            FadeDir::Out,
+        );
 
     let (rendered, ..) = render(&mut processor, frames);
 

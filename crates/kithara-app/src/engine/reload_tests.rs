@@ -2,7 +2,7 @@ use std::convert::Infallible;
 
 use ::kithara::{
     platform::{sync::Arc, time::Duration, tokio::sync::broadcast::error::TryRecvError},
-    play::{CrossfadeCurve, CrossfadeSettings},
+    play::{CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings},
     queue::QueueEvent,
 };
 use kithara_app_library::{Playable, PlaybackChoice};
@@ -253,7 +253,7 @@ async fn repeated_engine_loads_replace_the_same_deck(
 
         queue
             .set_crossfade_settings(
-                CrossfadeSettings::new(0.5, CrossfadeCurve::Linear, 1.0, 0.5)
+                CrossfadeSettings::new(Seconds(0.5), CrossfadeCurve::Linear, 1.0, 0.5)
                     .expect("overlapping crossfade"),
             )
             .expect("the deck accepts its crossfade");

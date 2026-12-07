@@ -127,7 +127,7 @@ where
             })
             .map(|active| active.slot);
         let chain = target.auto
-            && (self.config.settings.gapless() || target.settings.duration == 0.0)
+            && (self.config.settings.gapless() || target.settings.duration.is_zero())
             && predecessor.is_some()
             && !replacement;
         if chain { predecessor } else { None }
@@ -155,28 +155,26 @@ where
         settings: CrossfadeSettings,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
+        let start = match at {
+            When::At(frame) => frame,
+            When::Next => self.earliest()?,
+            When::Deferred => return Err(PlayError::Untimed),
+        };
+        let envelope = settings
+            .admit(start, out.pass().map(|pass| pass.planned_tempo))
+            .ok_or(PlayError::Untimed)?;
+        let at = if envelope.beats().is_some() {
+            When::At(start)
+        } else {
+            at
+        };
         let slot = self
             .active
             .get(incoming)
             .ok_or(PlayError::NoActiveSlot)?
             .slot;
         let replacement = self.active.is_replacement(incoming);
-        let source = self
-            .active
-            .get(incoming)
-            .ok_or(PlayError::NoActiveSlot)?
-            .item;
-        let continuation = if self.tracks.is_changing_source(source) {
-            let current = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
-            Some(
-                self.active
-                    .get(current)
-                    .ok_or(PlayError::NoActiveSlot)?
-                    .slot,
-            )
-        } else {
-            None
-        };
+        let continuation = self.continuation_slot(incoming)?;
         let result = out.together_owned(at, |out| {
             if let Some(from) = continuation {
                 out.continue_source(from, slot)?;
@@ -191,7 +189,7 @@ where
             active.track.apply(
                 TrackCommand::Fade {
                     at,
-                    settings,
+                    envelope,
                     dir: FadeDir::In,
                 },
                 out,
@@ -204,7 +202,7 @@ where
                     .apply(
                         TrackCommand::Fade {
                             at,
-                            settings,
+                            envelope,
                             dir: FadeDir::Out,
                         },
                         out,
@@ -242,5 +240,23 @@ where
                 Err(error)
             }
         }
+    }
+
+    fn continuation_slot(&self, incoming: usize) -> Result<Option<Slot>, PlayError> {
+        let source = self
+            .active
+            .get(incoming)
+            .ok_or(PlayError::NoActiveSlot)?
+            .item;
+        if !self.tracks.is_changing_source(source) {
+            return Ok(None);
+        }
+        let current = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
+        Ok(Some(
+            self.active
+                .get(current)
+                .ok_or(PlayError::NoActiveSlot)?
+                .slot,
+        ))
     }
 }

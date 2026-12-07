@@ -124,7 +124,7 @@ extension IntegrationRegressionsIOS {
     @Test("Prepared catalog tracks accept synchronized seeks before and during crossfade")
     func preparedCatalogAcceptsSynchronizedSeeks() async throws {
         let catalog = try DemoPlaylist.load()
-        let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: try CrossfadeSettings(duration: 10)))
+        let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: try CrossfadeSettings(duration: .seconds(10))))
         player.isMuted = true
         defer { player.stop() }
         try player.setSync(true)

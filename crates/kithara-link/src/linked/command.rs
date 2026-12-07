@@ -2,7 +2,7 @@ use std::mem;
 
 use kithara_command::{Seq, When};
 use kithara_play::{
-    Bound, CrossfadeSettings, FadeDir, Outbox, PlayError, Position, SeekBatch, Track, TrackCommand,
+    Bound, CrossfadeEnvelope, FadeDir, Outbox, PlayError, Position, SeekBatch, Track, TrackCommand,
     TrackSettingsChange, TrackStatus,
 };
 use kithara_signal::{FrameCount, SessionFrame};
@@ -54,7 +54,7 @@ impl<P: Track> Linked<P> {
     pub(super) fn fade_synced(
         &mut self,
         at: When<SessionFrame>,
-        settings: CrossfadeSettings,
+        envelope: CrossfadeEnvelope,
         dir: FadeDir,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
@@ -77,7 +77,7 @@ impl<P: Track> Linked<P> {
         }
         let sent = self
             .inner
-            .apply(TrackCommand::Fade { at, settings, dir }, out)?;
+            .apply(TrackCommand::Fade { at, envelope, dir }, out)?;
         if dir == FadeDir::Out && matches!(self.waiting, Some(Waiting::Play { .. })) {
             self.waiting = None;
         }

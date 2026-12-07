@@ -19,12 +19,12 @@ pub(super) use kithara_test_utils::{TestTempDir, kithara};
 use kithara_worker::Worker;
 
 use super::*;
+use crate::{CrossfadeLength::Seconds, mock::fixture_uri, queue::types::TargetBound};
 pub(super) use crate::{
     QueueConfig, TrackSource,
     queue::types::SeekPosition,
     test_pools::{TestPools, pools},
 };
-use crate::{mock::fixture_uri, queue::types::TargetBound};
 
 #[kithara::test(native)]
 fn rejected_live_commands_leave_requested_values_unchanged(#[by_ref] worker_owner: &WorkerOwner) {
@@ -39,14 +39,14 @@ fn rejected_live_commands_leave_requested_values_unchanged(#[by_ref] worker_owne
         .build();
     let settings = QueueSettings::builder()
         .crossfade(CrossfadeSettings {
-            duration: 1.0,
+            duration: Seconds(1.0),
             ..CrossfadeSettings::default()
         })
         .build();
     let mut queue = Queue::new(QueueConfig::builder().prep(prep).settings(settings).build());
     let mut rig = mock::DeckRig::<TestPools>::new(DeckMixerConfig::default()).expect("deck rig");
     let change = QueueSettingsChange::Crossfade(CrossfadeSettings {
-        duration: 2.0,
+        duration: Seconds(2.0),
         ..CrossfadeSettings::default()
     });
 
@@ -60,8 +60,8 @@ fn rejected_live_commands_leave_requested_values_unchanged(#[by_ref] worker_owne
         }),
         Err(PlayError::Untimed)
     ));
-    assert_eq!(queue.config.settings.crossfade().duration, 1.0);
-    assert_eq!(queue.control().crossfade_settings().duration, 1.0);
+    assert_eq!(queue.config.settings.crossfade().duration, Seconds(1.0));
+    assert_eq!(queue.control().crossfade_settings().duration, Seconds(1.0));
 
     let Err(error) = serde_yaml_ng::from_str::<QueueConfigPatch>("preload_lead: 5.0\n") else {
         panic!("immutable preload lead must not be a document key");
@@ -75,8 +75,8 @@ fn rejected_live_commands_leave_requested_values_unchanged(#[by_ref] worker_owne
         })
         .is_ok()
     );
-    assert_eq!(queue.config.settings.crossfade().duration, 2.0);
-    assert_eq!(queue.control().crossfade_settings().duration, 2.0);
+    assert_eq!(queue.config.settings.crossfade().duration, Seconds(2.0));
+    assert_eq!(queue.control().crossfade_settings().duration, Seconds(2.0));
 }
 
 fn mix_command(

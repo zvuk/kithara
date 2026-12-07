@@ -70,7 +70,7 @@ fn fade_out(track: &mut Track, rig: &mut Rig, at: SessionFrame) -> Option<Seq> {
         track.apply(
             TrackCommand::Fade {
                 at: When::At(at),
-                settings: CrossfadeSettings::default(),
+                envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
                 dir: FadeDir::Out,
             },
             out,

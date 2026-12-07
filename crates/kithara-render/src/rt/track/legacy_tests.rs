@@ -14,6 +14,7 @@ use ringbuf::{
 
 use super::{tests::stop_seq, *};
 use crate::{
+    CrossfadeLength::Seconds,
     CrossfadeSettings,
     bridge::{DeckEvent, Fade, FadeDir, RtMetrics, Slot, SlotState},
     worker::{
@@ -95,10 +96,10 @@ fn make_track(input: &'static [u8]) -> Fixture {
     make_track_with(input, 60.0, ITEM)
 }
 fn start(track: &mut PlayerTrack) {
-    track.start(Fade::Crossfade(CrossfadeSettings {
-        duration: 0.0,
+    track.start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+        duration: Seconds(0.0),
         ..Default::default()
-    }));
+    })));
 }
 fn render_track(
     track: &mut PlayerTrack,
@@ -171,20 +172,27 @@ async fn track_state_transitions(
     let mut track = make_track(constant_half);
     match scenario {
         TrackStateScenario::StartPreloading => {}
-        TrackStateScenario::FadeIn => track.start(Fade::Crossfade(CrossfadeSettings::default())),
+        TrackStateScenario::FadeIn => track.start(Fade::Crossfade(crate::mock::envelope(
+            CrossfadeSettings::default(),
+        ))),
         TrackStateScenario::FadeOutAfterPlay => {
             start(&mut track);
-            track.fade(CrossfadeSettings::default(), FadeDir::Out);
+            track.fade(
+                CrossfadeSettings::default()
+                    .admit(SessionFrame::default(), None)
+                    .expect("seconds"),
+                FadeDir::Out,
+            );
         }
         TrackStateScenario::Play => start(&mut track),
         TrackStateScenario::StopAfterPlay => {
             start(&mut track);
             track.stop(
                 stop_seq(),
-                Fade::Crossfade(CrossfadeSettings {
-                    duration: 0.0,
+                Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
+                    duration: Seconds(0.0),
                     ..Default::default()
-                }),
+                })),
                 SessionFrame::new(0),
             );
         }

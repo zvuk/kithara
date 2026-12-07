@@ -2,13 +2,13 @@ use js_sys::{Array, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::marshal::{
-    discriminant, get_bool, get_f64, get_id_req, get_opt_id, get_str, narrow_f32,
+    crossfade_length, discriminant, get_bool, get_f64, get_id_req, get_opt_id, get_str, narrow_f32,
 };
 use crate::types::{
-    FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiEvictReason,
-    FfiPlaybackOrder, FfiPlayerEvent, FfiPlayerStatus, FfiRepeatMode, FfiRouteChangeReason,
-    FfiStretchBackendKind, FfiSyncSnapshot, FfiSyncStatus, FfiTimeControlStatus, FfiTrackStatus,
-    FfiTrackSync,
+    FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiCrossfadeLength,
+    FfiCrossfadeSettings, FfiEvictReason, FfiPlaybackOrder, FfiPlayerEvent, FfiPlayerStatus,
+    FfiRepeatMode, FfiRouteChangeReason, FfiStretchBackendKind, FfiSyncSnapshot, FfiSyncStatus,
+    FfiTimeControlStatus, FfiTrackStatus, FfiTrackSync,
 };
 
 pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
@@ -182,7 +182,7 @@ fn decode_dj_and_assets(kind: &str, data: &JsValue) -> Option<FfiPlayerEvent> {
 
 fn decode_crossfade_settings(data: &JsValue) -> Option<FfiCrossfadeSettings> {
     Some(FfiCrossfadeSettings {
-        duration: narrow_f32(get_f64(data, "duration")?),
+        duration: decode_crossfade_duration(data)?,
         curve: decode_crossfade_curve(get_str(data, "curve")),
         depth: narrow_f32(get_f64(data, "depth")?),
         position: narrow_f32(get_f64(data, "position")?),
@@ -297,6 +297,10 @@ fn decode_evict_reason(value: Option<String>) -> FfiEvictReason {
         Some("Displaced") => FfiEvictReason::Displaced,
         _ => FfiEvictReason::Unknown,
     }
+}
+
+fn decode_crossfade_duration(data: &JsValue) -> Option<FfiCrossfadeLength> {
+    crossfade_length(&Reflect::get(data, &"duration".into()).ok()?)
 }
 
 fn decode_sync_snapshot(data: &JsValue) -> Option<FfiSyncSnapshot> {
