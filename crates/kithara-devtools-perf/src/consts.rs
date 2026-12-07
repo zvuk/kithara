@@ -28,7 +28,6 @@ pub(crate) const DEFAULT_MAX_P99_COST_RATIO: f64 = 0.5;
 pub(crate) const DEFAULT_MAX_HARD_MISSES: u64 = 0;
 pub(crate) const DEFAULT_MIN_OBSERVATIONS: u64 = 32;
 pub(crate) const PROBE_BIN_NAME: &str = "callback_tail_probe";
-pub(crate) const PUBLISH_LOCK_NAME: &str = ".publish.lock";
 pub(crate) const PROBE_EXIT_PCM_FAILED: i32 = 1;
 pub(crate) const PROBE_EXIT_UNAVAILABLE: i32 = 2;
 pub(crate) const PERCENTILE_P50: (usize, usize) = (50, 100);

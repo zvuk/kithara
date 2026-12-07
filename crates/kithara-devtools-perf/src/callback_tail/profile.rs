@@ -12,7 +12,8 @@ use cargo_metadata::{Message, TargetKind};
 use clap::{Args, Subcommand};
 use kithara_devtools_context::{
     common::process::{ProcessError, ProcessRequest, run_process},
-    io,
+    consts as context_consts, io,
+    lock::FileLock,
 };
 use serde::Deserialize;
 use tempfile::TempDir;
@@ -158,7 +159,7 @@ pub fn run_lab_profile(
     output_dir: &Path,
     revision: &str,
     timeout: Duration,
-) -> Result<LabProfileOutcome> {
+) -> Result<(LabProfileOutcome, FileLock)> {
     let (started, started_ms) = (Instant::now(), evidence::unix_ms()?);
     io::ensure_real_dir_within(workspace_root, output_dir, "callback-tail output")?;
     let (attempt_id, attempt_dir) = allocate_attempt_dir(output_dir, started_ms)?;
@@ -199,23 +200,28 @@ pub fn run_lab_profile(
         collector_diagnostics: diags,
         observation: obs,
     };
-    persist_report(output_dir, &attempt_dir, &report)?;
+    let publish_lock = persist_report(output_dir, &attempt_dir, &report)?;
+    let attempt_id = report.attempt_id;
     let note = report.observation.verdict.detail;
     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Ok(match report.observation.verdict.status {
+    let outcome = match report.observation.verdict.status {
         VerdictStatus::Pass => LabProfileOutcome::Pass {
+            attempt_id,
             duration_ms: ms,
             note: Some(note),
         },
         VerdictStatus::Fail => LabProfileOutcome::Fail {
+            attempt_id,
             duration_ms: ms,
             note,
         },
         VerdictStatus::Unavailable => LabProfileOutcome::Unavailable {
+            attempt_id,
             duration_ms: ms,
             note,
         },
-    })
+    };
+    Ok((outcome, publish_lock))
 }
 
 fn collect_native(
@@ -380,9 +386,13 @@ pub(super) fn persist_report(
     out: &Path,
     attempt_dir: &Path,
     report: &CallbackTailReport,
-) -> Result<()> {
+) -> Result<FileLock> {
     io::ensure_real_dir_within(out, attempt_dir, "callback-tail attempt output")?;
-    let _lock = io::lock_publication(out, consts::PUBLISH_LOCK_NAME, "callback-tail publication")?;
+    let lock = io::lock_publication(
+        out,
+        context_consts::CALLBACK_TAIL_PUBLISH_LOCK,
+        "callback-tail publication",
+    )?;
     let json = serde_json::to_vec_pretty(report).context("serialize callback-tail report")?;
     let md = render_markdown(report);
     let line = serde_json::to_string(report).context("serialize callback-tail ledger entry")?;
@@ -390,7 +400,8 @@ pub(super) fn persist_report(
         io::atomic_write(&dir.join("report.json"), &json)?;
         io::atomic_write(&dir.join("report.md"), md.as_bytes())?;
     }
-    io::append_line_synced(&out.join("attempts.jsonl"), &line)
+    io::append_line_synced(&out.join("attempts.jsonl"), &line)?;
+    Ok(lock)
 }
 
 fn allocate_attempt_dir(out: &Path, unix_ms: u64) -> Result<(String, PathBuf)> {

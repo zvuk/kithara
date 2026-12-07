@@ -115,12 +115,7 @@ fn count_rs_files_in(dir: &Path) -> Result<usize> {
 ///
 /// Returns an error if workspace inspection or the selected subcommand fails.
 pub fn run(cmd: &QualityCommand, ctx: &Ctx) -> Result<()> {
-    run_with_callback_tail(cmd, ctx, &|_, _, _, _| {
-        Ok(lab::LabProfileOutcome::Unavailable {
-            duration_ms: 0,
-            note: "callback-tail runner not wired".to_owned(),
-        })
-    })
+    run_with_callback_tail(cmd, ctx, &lab::unwired_callback_tail)
 }
 
 /// Dispatch quality subcommands with an injected `audio-callback-tails` runner.

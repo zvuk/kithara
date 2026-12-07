@@ -7,14 +7,17 @@ use crate::consts;
 #[non_exhaustive]
 pub enum LabProfileOutcome {
     Pass {
+        attempt_id: String,
         duration_ms: u64,
         note: Option<String>,
     },
     Fail {
+        attempt_id: String,
         duration_ms: u64,
         note: String,
     },
     Unavailable {
+        attempt_id: String,
         duration_ms: u64,
         note: String,
     },

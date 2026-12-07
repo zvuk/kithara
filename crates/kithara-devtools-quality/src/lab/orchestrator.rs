@@ -106,18 +106,36 @@ fn run_callback_tail_profile(
         &profile_dir,
         "Quality Lab callback-tail profile output",
     )?;
-    let (status, duration_ms, note) =
-        match callback_tail(&ctx.root, &profile_dir, revision, budget)? {
-            LabProfileOutcome::Pass { duration_ms, note } => (Status::Clean, duration_ms, note),
-            LabProfileOutcome::Fail { duration_ms, note } => {
-                (Status::Findings, duration_ms, Some(note))
-            }
-            LabProfileOutcome::Unavailable { duration_ms, note } => {
-                (Status::Unavailable, duration_ms, Some(note))
-            }
-        };
-    let paths =
-        report::write_callback_tail(revision_dir, revision, status, duration_ms, note.as_deref())?;
+    report::validate_callback_tail_targets(revision_dir)?;
+    let (outcome, publish_lock) = callback_tail(&ctx.root, &profile_dir, revision, budget)?;
+    let (attempt_id, status, duration_ms, note) = match outcome {
+        LabProfileOutcome::Pass {
+            attempt_id,
+            duration_ms,
+            note,
+        } => (attempt_id, Status::Clean, duration_ms, note),
+        LabProfileOutcome::Fail {
+            attempt_id,
+            duration_ms,
+            note,
+        } => (attempt_id, Status::Findings, duration_ms, Some(note)),
+        LabProfileOutcome::Unavailable {
+            attempt_id,
+            duration_ms,
+            note,
+        } => (attempt_id, Status::Unavailable, duration_ms, Some(note)),
+    };
+    let paths = report::write_callback_tail(
+        revision_dir,
+        &report::CallbackTailSummary {
+            revision,
+            attempt_id: &attempt_id,
+            status,
+            duration_ms,
+            note: note.as_deref(),
+        },
+    )?;
+    drop(publish_lock);
     println!(
         "native-usdt-dtrace: {status}\nQuality Lab JSON: {}\nQuality Lab report: {}",
         paths.json.display(),
@@ -159,6 +177,14 @@ fn should_fail(profile: Profile, statuses: impl IntoIterator<Item = Status>) -> 
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    use std::{
+        sync::{Arc, Barrier},
+        thread,
+    };
+
+    use kithara_devtools_context::{consts as context_consts, lock::FileLock};
     use tempfile::tempdir;
 
     use super::*;
@@ -186,18 +212,32 @@ mod tests {
         let profile_dir = rev_dir.join("audio-callback-tails");
         fs::create_dir_all(&profile_dir).expect("profile dir");
         fs::write(profile_dir.join("prior-attempt.json"), "{}").expect("prior");
-        let stub = |_: &Path, _: &Path, _: &str, _: Duration| {
-            Ok(LabProfileOutcome::Unavailable {
-                duration_ms: 5,
-                note: "dtrace unavailable".into(),
-            })
+        let stub = |_: &Path, out: &Path, _: &str, _: Duration| {
+            let lock = io::lock_publication(
+                out,
+                context_consts::CALLBACK_TAIL_PUBLISH_LOCK,
+                "callback-tail publication",
+            )?;
+            Ok((
+                LabProfileOutcome::Unavailable {
+                    attempt_id: "attempt-1".into(),
+                    duration_ms: 5,
+                    note: "dtrace unavailable".into(),
+                },
+                lock,
+            ))
         };
         assert!(
             run_callback_tail_profile(&ctx, &rev_dir, "deadbeef", Duration::from_secs(10), &stub)
                 .is_err()
         );
         assert!(profile_dir.join("prior-attempt.json").is_file());
-        assert!(rev_dir.join("audio-callback-tails-summary.json").is_file());
+        let summary_path = rev_dir.join("audio-callback-tails-summary.json");
+        assert!(summary_path.is_file());
+        let summary: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(summary_path).expect("summary"))
+                .expect("summary json");
+        assert_eq!(summary["attempt_id"], "attempt-1");
     }
 
     #[cfg(unix)]
@@ -210,8 +250,7 @@ mod tests {
         fs::create_dir_all(&rev_dir).expect("rev dir");
         let outside = dir.path().join("outside");
         fs::create_dir(&outside).expect("outside");
-        std::os::unix::fs::symlink(&outside, rev_dir.join("audio-callback-tails"))
-            .expect("symlink profile");
+        symlink(&outside, rev_dir.join("audio-callback-tails")).expect("symlink profile");
 
         let stub = |_: &Path, _: &Path, _: &str, _: Duration| {
             panic!("runner must not execute into symlinked output directory");
@@ -221,5 +260,182 @@ mod tests {
                 .is_err()
         );
         assert!(!rev_dir.join("audio-callback-tails-summary.json").exists());
+
+        let outside_summary = outside.join("summary.json");
+        fs::write(&outside_summary, "keep").expect("outside summary");
+        let sym_rev = dir.path().join("target/quality-lab/cafebabe");
+        fs::create_dir_all(&sym_rev).expect("sym_rev");
+        symlink(
+            &outside_summary,
+            sym_rev.join("audio-callback-tails-summary.json"),
+        )
+        .expect("symlink summary");
+        assert!(
+            run_callback_tail_profile(&ctx, &sym_rev, "cafebabe", Duration::from_secs(10), &stub)
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&outside_summary).expect("read"), "keep");
+    }
+
+    fn publish_test_attempt(out: &Path, idx: u64) -> Result<(LabProfileOutcome, FileLock)> {
+        let lock = io::lock_publication(
+            out,
+            context_consts::CALLBACK_TAIL_PUBLISH_LOCK,
+            "callback-tail publication",
+        )?;
+        let native_path = out.join("report.json");
+        if native_path.exists() {
+            let summary_path = out
+                .parent()
+                .expect("profile_dir has rev_dir parent")
+                .join("audio-callback-tails-summary.json");
+            let prev_native: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&native_path).expect("prev native"))
+                    .expect("prev native json");
+            let prev_summary: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(&summary_path)
+                    .expect("prev summary must exist before lock release"),
+            )
+            .expect("prev summary json");
+            assert_eq!(prev_native["attempt_id"], prev_summary["attempt_id"]);
+        }
+
+        let attempt_id = format!("attempt-{idx}");
+        let duration_ms = idx * 100;
+        let note = format!("attempt-note-{idx}");
+        let is_pass = idx.is_multiple_of(2);
+        let expected_status = if is_pass { "clean" } else { "findings" };
+        let payload = serde_json::json!({
+            "attempt_id": attempt_id,
+            "expected_status": expected_status,
+            "duration_ms": duration_ms,
+            "note": note,
+        });
+        let json = serde_json::to_vec_pretty(&payload).expect("serialize payload");
+        let line = serde_json::to_string(&payload).expect("serialize line");
+        let md = format!("# Callback Tail\n\n- Attempt: `{attempt_id}`\n");
+        let attempt_dir = out.join(&attempt_id);
+        fs::create_dir(&attempt_dir).expect("create attempt dir");
+        for dir in [attempt_dir.as_path(), out] {
+            io::atomic_write(&dir.join("report.json"), &json)?;
+            io::atomic_write(&dir.join("report.md"), md.as_bytes())?;
+        }
+        io::append_line_synced(&out.join("attempts.jsonl"), &line)?;
+
+        let outcome = if is_pass {
+            LabProfileOutcome::Pass {
+                attempt_id,
+                duration_ms,
+                note: Some(note),
+            }
+        } else {
+            LabProfileOutcome::Fail {
+                attempt_id,
+                duration_ms,
+                note,
+            }
+        };
+        Ok((outcome, lock))
+    }
+
+    #[test]
+    fn concurrent_callback_tail_runs_keep_native_report_and_summary_bound_to_same_attempt() {
+        let dir = tempdir().expect("tempdir");
+        let cfg = kithara_devtools_context::common::project::ProjectConfig::default();
+        let rev_dir = dir.path().join("target/quality-lab/deadbeef");
+        let profile_dir = rev_dir.join("audio-callback-tails");
+        fs::create_dir_all(&profile_dir).expect("profile dir");
+        let barrier = Arc::new(Barrier::new(6));
+
+        let handles: Vec<_> = (1_u64..=6)
+            .map(|idx| {
+                let root = dir.path().to_path_buf();
+                let cfg = cfg.clone();
+                let rev_dir = rev_dir.clone();
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    let ctx = Ctx::new(root, cfg);
+                    let runner = |_: &Path, out: &Path, _: &str, _: Duration| {
+                        barrier.wait();
+                        publish_test_attempt(out, idx)
+                    };
+                    (
+                        idx,
+                        run_callback_tail_profile(
+                            &ctx,
+                            &rev_dir,
+                            "deadbeef",
+                            Duration::from_secs(10),
+                            &runner,
+                        ),
+                    )
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            let (idx, res) = handle.join().expect("join");
+            assert_eq!(
+                res.is_ok(),
+                idx.is_multiple_of(2),
+                "unexpected result for {idx}: {res:?}"
+            );
+        }
+
+        let native: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(profile_dir.join("report.json")).expect("native report.json"),
+        )
+        .expect("parse native report.json");
+        let native_md =
+            fs::read_to_string(profile_dir.join("report.md")).expect("native report.md");
+        let summary: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(rev_dir.join("audio-callback-tails-summary.json"))
+                .expect("summary.json"),
+        )
+        .expect("parse summary.json");
+        let summary_md = fs::read_to_string(rev_dir.join("audio-callback-tails-summary.md"))
+            .expect("summary.md");
+
+        let attempt_id = native["attempt_id"].as_str().expect("native attempt_id");
+        let expected_status = native["expected_status"]
+            .as_str()
+            .expect("native expected_status");
+        let duration_ms = native["duration_ms"].as_u64().expect("native duration_ms");
+        let note = native["note"].as_str().expect("native note");
+
+        assert!(native_md.contains(attempt_id));
+        assert_eq!(summary["attempt_id"], attempt_id);
+        assert_eq!(summary["status"], expected_status);
+        assert_eq!(summary["duration_ms"], duration_ms);
+        assert_eq!(summary["note"], note);
+        assert!(summary_md.contains(&format!("- Attempt: `{attempt_id}`")));
+        assert!(summary_md.contains(&format!("| {expected_status} | {duration_ms} | {note} |")));
+
+        let ledger =
+            fs::read_to_string(profile_dir.join("attempts.jsonl")).expect("attempts ledger");
+        let ledger_ids: Vec<String> = ledger
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("ledger json")["attempt_id"]
+                    .as_str()
+                    .expect("ledger attempt_id")
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(ledger_ids.len(), 6);
+        assert_eq!(ledger_ids.last().map(String::as_str), Some(attempt_id));
+        let mut sorted = ledger_ids;
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            vec![
+                "attempt-1",
+                "attempt-2",
+                "attempt-3",
+                "attempt-4",
+                "attempt-5",
+                "attempt-6",
+            ]
+        );
     }
 }

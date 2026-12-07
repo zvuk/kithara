@@ -1,8 +1,11 @@
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::Result;
 use clap::{Args, Subcommand, ValueEnum};
-use kithara_devtools_context::Ctx;
+use kithara_devtools_context::{Ctx, consts as context_consts, io, lock::FileLock};
 
 use super::{
     config::QualityLabConfig,
@@ -73,12 +76,28 @@ impl RunTarget {
 /// Returns an error when configuration is invalid, a required analyzer cannot
 /// run, a native report is malformed, or a gating profile finds a regression.
 pub fn run(command: &LabCommand, ctx: &Ctx) -> Result<()> {
-    run_with_callback_tail(command, ctx, &|_, _, _, _| {
-        Ok(LabProfileOutcome::Unavailable {
+    run_with_callback_tail(command, ctx, &unwired_callback_tail)
+}
+
+pub(crate) fn unwired_callback_tail(
+    _root: &Path,
+    out: &Path,
+    _rev: &str,
+    _timeout: Duration,
+) -> Result<(LabProfileOutcome, FileLock)> {
+    let lock = io::lock_publication(
+        out,
+        context_consts::CALLBACK_TAIL_PUBLISH_LOCK,
+        "callback-tail publication",
+    )?;
+    Ok((
+        LabProfileOutcome::Unavailable {
+            attempt_id: "unwired".to_owned(),
             duration_ms: 0,
             note: "callback-tail runner not wired".to_owned(),
-        })
-    })
+        },
+        lock,
+    ))
 }
 
 /// Runs a Quality Lab command using an injected `audio-callback-tails` runner.

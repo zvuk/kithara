@@ -8,5 +8,6 @@ mod orchestrator;
 mod report;
 mod workspace;
 
+pub(crate) use cli::unwired_callback_tail;
 pub use cli::{LabCommand, run, run_with_callback_tail};
 pub use manifest::{CallbackTailRunner, LabProfileOutcome};

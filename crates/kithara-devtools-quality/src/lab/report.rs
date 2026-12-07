@@ -56,12 +56,24 @@ pub(super) fn write(
     })
 }
 
+pub(super) struct CallbackTailSummary<'a> {
+    pub(super) revision: &'a str,
+    pub(super) attempt_id: &'a str,
+    pub(super) status: Status,
+    pub(super) duration_ms: u64,
+    pub(super) note: Option<&'a str>,
+}
+
+pub(super) fn validate_callback_tail_targets(directory: &Path) -> Result<()> {
+    let stem = format!("{}-summary", Profile::AudioCallbackTails);
+    io::reject_symlink(&directory.join(consts::CALLBACK_TAIL_SUMMARY_LOCK))?;
+    io::reject_symlink(&directory.join(format!("{stem}.json")))?;
+    io::reject_symlink(&directory.join(format!("{stem}.md")))?;
+    Ok(())
+}
 pub(super) fn write_callback_tail(
     directory: &Path,
-    revision: &str,
-    status: Status,
-    duration_ms: u64,
-    note: Option<&str>,
+    summary: &CallbackTailSummary<'_>,
 ) -> Result<SummaryPaths> {
     io::reject_symlink(directory)?;
     if !directory.exists() {
@@ -72,22 +84,39 @@ pub(super) fn write_callback_tail(
         consts::CALLBACK_TAIL_SUMMARY_LOCK,
         "Quality Lab callback-tail summary",
     )?;
+    validate_callback_tail_targets(directory)?;
     let stem = format!("{}-summary", Profile::AudioCallbackTails);
     let (json, markdown) = (
         directory.join(format!("{stem}.json")),
         directory.join(format!("{stem}.md")),
     );
-    let mut summary = serde_json::json!({
-        "schema_version": 1, "revision": revision, "profile": Profile::AudioCallbackTails,
-        "collector": "native_usdt_dtrace", "status": status, "duration_ms": duration_ms,
+    let (revision, attempt_id, status, duration_ms) = (
+        summary.revision,
+        summary.attempt_id,
+        summary.status,
+        summary.duration_ms,
+    );
+    let mut payload = serde_json::json!({
+        "schema_version": 1,
+        "revision": revision,
+        "attempt_id": attempt_id,
+        "profile": Profile::AudioCallbackTails,
+        "collector": "native_usdt_dtrace",
+        "status": status,
+        "duration_ms": duration_ms,
     });
-    if let Some(n) = note {
-        summary["note"] = n.into();
+    if let Some(note) = summary.note {
+        payload["note"] = note.into();
     }
-    let body = serde_json::to_string_pretty(&summary).context("serialize callback-tail summary")?;
-    let clean = note.unwrap_or("").replace('|', "\\|").replace('\n', " ");
+    let body = serde_json::to_string_pretty(&payload).context("serialize callback-tail summary")?;
+    let clean = summary
+        .note
+        .unwrap_or("")
+        .replace('|', "\\|")
+        .replace('\n', " ");
     let md = format!(
-        "# Quality Lab\n\n- Revision: `{revision}`\n- Profile: `audio-callback-tails`\n\n\
+        "# Quality Lab\n\n- Revision: `{revision}`\n- Attempt: `{attempt_id}`\n\
+         - Profile: `audio-callback-tails`\n\n\
          | Collector | Status | Duration (ms) | Note |\n| --- | --- | ---: | --- |\n\
          | native_usdt_dtrace | {status} | {duration_ms} | {clean} |\n"
     );
@@ -166,13 +195,17 @@ mod tests {
             .map(|idx| {
                 let rev_dir = rev_dir.clone();
                 thread::spawn(move || {
+                    let attempt_id = format!("attempt-{idx}");
                     let note = format!("attempt-note-{idx}");
                     write_callback_tail(
                         &rev_dir,
-                        "deadbeef",
-                        Status::Clean,
-                        idx * 100,
-                        Some(&note),
+                        &CallbackTailSummary {
+                            revision: "deadbeef",
+                            attempt_id: &attempt_id,
+                            status: Status::Clean,
+                            duration_ms: idx * 100,
+                            note: Some(&note),
+                        },
                     )
                     .expect("write summary");
                 })
@@ -187,8 +220,10 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&json_text).expect("valid json");
         let md =
             fs::read_to_string(rev_dir.join("audio-callback-tails-summary.md")).expect("markdown");
+        let published_attempt = json["attempt_id"].as_str().expect("attempt_id");
         let published_note = json["note"].as_str().expect("note");
         let published_ms = json["duration_ms"].as_u64().expect("duration_ms");
+        assert!(md.contains(&format!("- Attempt: `{published_attempt}`")));
         assert!(md.contains(published_note));
         assert!(md.contains(&format!("| {published_ms} |")));
 
@@ -200,7 +235,19 @@ mod tests {
             fs::create_dir(&sym_dir).expect("sym_dir");
             std::os::unix::fs::symlink(&outside, sym_dir.join("audio-callback-tails-summary.json"))
                 .expect("symlink");
-            assert!(write_callback_tail(&sym_dir, "deadbeef", Status::Clean, 1, None).is_err());
+            assert!(
+                write_callback_tail(
+                    &sym_dir,
+                    &CallbackTailSummary {
+                        revision: "deadbeef",
+                        attempt_id: "attempt-sym",
+                        status: Status::Clean,
+                        duration_ms: 1,
+                        note: None,
+                    },
+                )
+                .is_err()
+            );
             assert_eq!(fs::read_to_string(&outside).expect("read"), "keep");
         }
     }

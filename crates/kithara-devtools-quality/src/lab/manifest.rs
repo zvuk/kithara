@@ -2,27 +2,31 @@ use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::ValueEnum;
+use kithara_devtools_context::lock::FileLock;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum LabProfileOutcome {
     Pass {
+        attempt_id: String,
         duration_ms: u64,
         note: Option<String>,
     },
     Fail {
+        attempt_id: String,
         duration_ms: u64,
         note: String,
     },
     Unavailable {
+        attempt_id: String,
         duration_ms: u64,
         note: String,
     },
 }
 
 pub type CallbackTailRunner<'a> =
-    &'a dyn Fn(&Path, &Path, &str, Duration) -> Result<LabProfileOutcome>;
+    &'a dyn Fn(&Path, &Path, &str, Duration) -> Result<(LabProfileOutcome, FileLock)>;
 
 #[derive(
     Clone,

@@ -1,5 +1,7 @@
 use std::{path::Path, time::Duration};
 
+use kithara_devtools_context::lock::FileLock;
+
 #[cfg(feature = "lint")]
 use super::audit;
 #[cfg(feature = "lint")]
@@ -118,17 +120,37 @@ fn run_callback_tail_profile(
     out: &Path,
     rev: &str,
     timeout: Duration,
-) -> anyhow::Result<quality::lab::LabProfileOutcome> {
-    match perf::callback_tail::run_lab_profile(root, out, rev, timeout)? {
-        perf::callback_tail::LabProfileOutcome::Pass { duration_ms, note } => {
-            Ok(quality::lab::LabProfileOutcome::Pass { duration_ms, note })
-        }
-        perf::callback_tail::LabProfileOutcome::Fail { duration_ms, note } => {
-            Ok(quality::lab::LabProfileOutcome::Fail { duration_ms, note })
-        }
-        perf::callback_tail::LabProfileOutcome::Unavailable { duration_ms, note } => {
-            Ok(quality::lab::LabProfileOutcome::Unavailable { duration_ms, note })
-        }
+) -> anyhow::Result<(quality::lab::LabProfileOutcome, FileLock)> {
+    let (outcome, publish_lock) = perf::callback_tail::run_lab_profile(root, out, rev, timeout)?;
+    let mapped = match outcome {
+        perf::callback_tail::LabProfileOutcome::Pass {
+            attempt_id,
+            duration_ms,
+            note,
+        } => quality::lab::LabProfileOutcome::Pass {
+            attempt_id,
+            duration_ms,
+            note,
+        },
+        perf::callback_tail::LabProfileOutcome::Fail {
+            attempt_id,
+            duration_ms,
+            note,
+        } => quality::lab::LabProfileOutcome::Fail {
+            attempt_id,
+            duration_ms,
+            note,
+        },
+        perf::callback_tail::LabProfileOutcome::Unavailable {
+            attempt_id,
+            duration_ms,
+            note,
+        } => quality::lab::LabProfileOutcome::Unavailable {
+            attempt_id,
+            duration_ms,
+            note,
+        },
         _ => anyhow::bail!("unexpected callback-tail outcome"),
-    }
+    };
+    Ok((mapped, publish_lock))
 }
