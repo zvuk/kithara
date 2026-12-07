@@ -110,7 +110,7 @@ impl CrossfadeSettings {
             CrossfadeLength::Seconds(_) => None,
             CrossfadeLength::Bars(bars) => {
                 let tempo = tempo?;
-                let length = f64::from(bars.get()) * tempo.beats_per_bar();
+                let length = f64::from(bars.get()) * f64::from(tempo.beats_per_bar().get());
                 let start = tempo.anchor_at(at).beat_at(at).ok()?;
                 let end = SessionBeat::new(f64::from(start) + length).ok()?;
                 if end <= start {

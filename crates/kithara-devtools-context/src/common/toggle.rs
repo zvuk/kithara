@@ -11,12 +11,9 @@ pub trait ToggleSchema {
 }
 
 #[derive_where::derive_where(Clone, Debug)]
-#[derive(kithara_config::Config)]
-#[config(builder(none), fields(value))]
 pub struct ToggleConfig<Tag> {
     pub items: Vec<String>,
     pub enabled: bool,
-    #[config(skip = "schema marker")]
     #[derive_where(skip(Debug))]
     marker: PhantomData<fn() -> Tag>,
 }

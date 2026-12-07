@@ -100,7 +100,8 @@ where
                         .beat_at(end)
                         .map_err(|_| PlayError::Untimed)?;
                     let beat = SessionBeat::new(
-                        f64::from(end_beat) - f64::from(bars.get()) * tempo.beats_per_bar(),
+                        f64::from(end_beat)
+                            - f64::from(bars.get()) * f64::from(tempo.beats_per_bar().get()),
                     )
                     .map_err(|_| PlayError::Untimed)?;
                     tempo.try_frame_at(beat).ok_or(PlayError::Untimed)?

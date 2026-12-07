@@ -6553,6 +6553,7 @@ label = "macOS application"
 os = "macos"
 tools = [
   "cargo",
+  "cargo-nextest",
   "just",
   "security",
   "codesign",
