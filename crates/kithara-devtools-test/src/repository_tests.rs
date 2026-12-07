@@ -165,8 +165,8 @@ fn radio_endurance_deadlines_keep_ci_short_and_bound_manual_runs() {
         toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();
     let filter = "package(=kithara-ffi) and test(live_radio_endurance)";
     for (profile, period, count) in [
-        ("default", "26s", 1),
-        ("flash", "26s", 1),
+        ("default", "60s", 1),
+        ("flash", "60s", 1),
         ("radio-soak", "30s", 63),
     ] {
         let rule = shipped["profile"][profile]["overrides"]

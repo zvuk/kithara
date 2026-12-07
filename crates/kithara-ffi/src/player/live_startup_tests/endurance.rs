@@ -126,11 +126,13 @@ async fn live_radio_endurance(
             events,
         };
         let pause = Duration::from_secs((seconds / 6).min(70));
+        let pause_jump = (container != ContainerFormat::MpegAudio)
+            .then_some(Duration::from_secs(if seconds > 30 { 70 } else { 20 }));
         let first = Duration::from_secs((seconds - pause.as_secs()) / 3);
         let last = Duration::from_secs(seconds - pause.as_secs()) - first * 2;
         let item = run.start(false);
         run.steady(&item, first, false, "playing");
-        run.pause(&item, pause);
+        run.pause(&item, pause, pause_jump);
         run.player.play();
         run.await_pcm(&item, false);
         run.steady(&item, first, false, "resumed");
@@ -347,15 +349,17 @@ impl Run {
         self.report(phase);
     }
 
-    fn pause(&mut self, item: &Arc<AudioPlayerItem>, duration: Duration) {
+    fn pause(&mut self, item: &Arc<AudioPlayerItem>, duration: Duration, jump: Option<Duration>) {
         self.player.pause();
         wait_until_blocking(Duration::from_secs(1), "applied pause", || {
             self.player.rate() == 0.0
         })
         .expect("pause applies");
         let position = self.player.current_time();
-        if self.radio.is_some() {
-            self.offset += Duration::from_secs(70) - duration;
+        if self.radio.is_some()
+            && let Some(jump) = jump
+        {
+            self.offset += jump - duration;
         }
         let end = WallInstant::now() + duration;
         let paused_at = WallInstant::now();

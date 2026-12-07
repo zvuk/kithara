@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-final class CurrentItemPublication {
+final class CurrentItemPublication: @unchecked Sendable {
     private let subject = CurrentValueSubject<ItemRegistry.Entry?, Never>(nil)
     private let captureLock = NSLock()
 

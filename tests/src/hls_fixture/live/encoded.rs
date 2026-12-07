@@ -45,14 +45,16 @@ impl LiveRadio {
     ) -> Self {
         let (directory, left, right) = spawn_sync(move || {
             let directory = TestTempDir::new();
-            let left = encode(directory.path(), "left", container, codec, scenario_seconds);
-            let right = encode(
-                directory.path(),
-                "right",
-                container,
-                codec,
-                scenario_seconds,
-            );
+            let root = directory.path();
+            let (left, right) = std::thread::scope(|scope| {
+                let left = scope.spawn(|| encode(root, "left", container, codec, scenario_seconds));
+                let right =
+                    scope.spawn(|| encode(root, "right", container, codec, scenario_seconds));
+                (
+                    left.join().expect("encode left station"),
+                    right.join().expect("encode right station"),
+                )
+            });
             (directory, left, right)
         })
         .await
@@ -177,7 +179,14 @@ fn encode(
     } else {
         "pan=stereo|c0=c0|c1=0*c0"
     };
-    let seconds = scenario_seconds + 100;
+    let padding = if scenario_seconds > 30 {
+        100
+    } else if container == ContainerFormat::MpegAudio {
+        15
+    } else {
+        30
+    };
+    let seconds = scenario_seconds + padding;
     // At 48 kHz, 0.96 seconds contains 45 AAC frames or 40 MP3 frames.
     let segment_time = if scenario_seconds > 30 {
         "0.96"
@@ -208,6 +217,8 @@ fn encode(
                 AudioCodec::AacLc => "aac",
                 other => panic!("unsupported radio fixture codec {other:?}"),
             },
+            "-threads",
+            "1",
             "-b:a",
             "128k",
         ]);
