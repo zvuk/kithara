@@ -514,7 +514,7 @@ async fn render_audio_frames(
     target_frames: usize,
     label: &str,
 ) -> Vec<f32> {
-    let channels = usize::from(queue.host().spec().await.channels);
+    let channels = usize::from(queue.host().spec().await.channels());
     let block_frames = usize::try_from(queue.host().max_block_frames().get())
         .expect("offline render block fits usize");
     let mut pcm = Vec::with_capacity(target_frames * channels);
