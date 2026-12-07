@@ -200,20 +200,29 @@ pub enum InputState {
 /// decoder type is determined at runtime (e.g., based on media info).
 #[kithara::mock(api = DecoderMock)]
 pub trait Decoder: Send + 'static {
-    /// Default leading-silence frame count for `codec` when no
-    /// container-/encoder-level gapless metadata is available.
+    /// Resolved delay in the decoder's original PCM clock, with its evidence.
+    fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
+        None
+    }
+
+    /// Prepared decoded profile, independent of container signalling.
+    fn delay_profile(&self) -> Option<crate::delay::DelayProfile> {
+        None
+    }
+
+    /// Delay in successfully prepared PCM, without consuming its retained chunk.
+    fn prepared_encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
+        None
+    }
+
+    /// Install a settled track decision before exposing PCM.
     ///
-    /// Default implementation returns the codec's encoder-side
-    /// priming ([`AudioCodec::encoder_priming_frames`]) — every
-    /// decoder inherits it for free. Concrete decoders override only
-    /// when they add their own algorithmic delay on top
-    /// ([`crate::codec::FrameCodec::decoder_algo_delay`] — currently
-    /// Symphonia `mpa` adds 529 for MP3).
-    ///
-    /// Used by `kithara_audio::pipeline::gapless::resolve_codec_priming`
-    /// for the [`crate::GaplessMode::CodecPriming`] fallback path.
-    fn default_priming_frames(&self, codec: AudioCodec) -> u64 {
-        AudioCodec::encoder_priming_frames(codec)
+    /// # Errors
+    /// Returns an invalid or unsupported delay projection.
+    fn set_encoder_delay(&mut self, _delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
+        Err(crate::DecodeError::InvalidData {
+            detail: "decoder cannot project encoder delay",
+        })
     }
 
     /// Original physical PCM position and its content-comparison basis.
@@ -248,17 +257,10 @@ pub trait Decoder: Send + 'static {
 
     /// Snapshot the existing decoder facts needed to configure gapless trim.
     ///
-    /// The default is deliberately an adapter over the established
-    /// `spec`/`track_info`/`default_priming_frames` contract, so adding the
-    /// profile does not change playback behaviour.
-    fn gapless_profile(&self, codec: Option<AudioCodec>) -> GaplessProfile {
+    /// The snapshot uses the decoder's current PCM clock and resolved trim.
+    fn gapless_profile(&self, _codec: Option<AudioCodec>) -> GaplessProfile {
         let track_info = self.track_info();
-        GaplessProfile::new(
-            self.spec(),
-            track_info.gapless,
-            track_info.gapless_tail,
-            codec.map_or(0, |codec| self.default_priming_frames(codec)),
-        )
+        GaplessProfile::new(self.spec(), track_info.gapless, track_info.gapless_tail)
     }
 
     /// Decode the next chunk of PCM data.

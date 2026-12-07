@@ -170,12 +170,32 @@ impl DecoderGeneration {
             None => {}
         }
         self.decoder.prepare_next_chunk_with_wait(wait);
-        if self.native_pcm_basis.is_none() && self.decoder.spec() != self.gapless_profile.spec() {
-            let codec = self.media_info.as_ref().and_then(|info| info.codec);
-            let profile = self.decoder.gapless_profile(codec);
-            self.gapless_profile = profile;
-            self.gapless.refresh_initial(profile, gapless_mode, codec);
-        }
+        self.refresh_prepared_profile(gapless_mode)?;
         Ok(outcome)
+    }
+
+    fn refresh_prepared_profile(&mut self, gapless_mode: GaplessMode) -> DecodeResult<()> {
+        if self.native_pcm_basis.is_none() {
+            let resolved = if let Some(delays) = &self.encoder_delays {
+                let variant = self
+                    .media_info
+                    .as_ref()
+                    .and_then(|info| info.variant_index)
+                    .unwrap_or(0) as usize;
+                delays.settle_prepared(&mut *self.decoder, variant)?
+            } else {
+                false
+            };
+            if resolved || self.decoder.spec() != self.gapless_profile.spec() {
+                let codec = self.media_info.as_ref().and_then(|info| info.codec);
+                let profile = self.decoder.gapless_profile(codec);
+                if profile != self.gapless_profile {
+                    self.gapless_profile = profile;
+                    self.gapless.refresh_initial(profile, gapless_mode, codec);
+                }
+                self.media_origin = self.decoder.media_origin();
+            }
+        }
+        Ok(())
     }
 }

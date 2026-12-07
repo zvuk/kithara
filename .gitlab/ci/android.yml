@@ -2,6 +2,11 @@ android:build:
   extends: .android-job
   interruptible: false
   rules:
+    - !reference [.repeated-jobs, rules]
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
     - !reference [.platform-android, rules]
     - !reference [.rules-integration, rules]
   stage: android

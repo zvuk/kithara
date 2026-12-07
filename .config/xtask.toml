@@ -4532,7 +4532,7 @@ steps = [
   ], label = "RustSec advisory gate" },
 ]
 role = "gate"
-kinds_gitlab = ["branch", "quarantine", "main", "weekly"]
+kinds_gitlab = ["branch", "merge-request", "quarantine", "main", "weekly"]
 kinds_github = []
 path_globs = ["Cargo.lock", "**/Cargo.toml", "deny.toml", ".cargo/config.toml"]
 timeout_minutes = 30
@@ -4574,7 +4574,7 @@ steps = [
   ], label = "crates.io publication dry run", env = { CARGO_BUILD_JOBS = "2" } },
 ]
 role = "gate"
-kinds_gitlab = ["weekly"]
+kinds_gitlab = ["merge-request", "weekly"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 60
 
@@ -4726,7 +4726,7 @@ steps = [
   ], label = "Chromium WebCodecs tests" },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
 # In a GitHub job the executor captures the ChromeDriver log and the wrapper's
@@ -4777,7 +4777,7 @@ steps = [
   ], label = "WASM size check" },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 30
 artifact = { name = "wasm-slim-report", path = "target/wasm-slim-result.json" }
@@ -4843,7 +4843,7 @@ steps = [
   ], label = "RTSan tripwire", env = { KITHARA_RTSAN_BACKEND = "standalone" } },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
@@ -4864,7 +4864,7 @@ steps = [
   ], label = "RTSan file playback", env = { KITHARA_RTSAN_BACKEND = "standalone" } },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
@@ -4885,12 +4885,14 @@ steps = [
   ], label = "RTSan HLS playback", env = { KITHARA_RTSAN_BACKEND = "standalone" } },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-perf]
-semantics = { kind = "validation", acceptance = "native-exit" }
+semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
+  "nightly",
+] }
 cache_group = "linux"
 label = "Linux"
 os = "linux"
@@ -4906,7 +4908,7 @@ steps = [
   ], label = "performance profile" },
 ]
 role = "deep"
-kinds_gitlab = ["nightly"]
+kinds_gitlab = ["nightly", "branch", "merge-request", "quarantine"]
 kinds_github = ["nightly"]
 timeout_minutes = 90
 artifact = { name = "perf-results", path = "bench-results.txt\nbench-results/", when = "always" }
@@ -4948,7 +4950,7 @@ steps = [
     "--",
     "--ignored",
     "--exact",
-  ], label = "Native graph and artifact parity", env = { CARGO_BUILD_JOBS = "2" } },
+  ], label = "Native graph and artifact parity", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/affected/hang" } },
   { program = "python3", args = [
     "{root}/xtask/tests/fixtures/affected-replay.py",
     "--repository",
@@ -5257,7 +5259,7 @@ program = "just"
 steps = [{ args = ["platform", "wasm"], label = "WASM portability check" }]
 role = "gate"
 kinds_github = ["main", "branch", "merge-request"]
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 timeout_minutes = 60
 
 # Every Linux test lane caps Cargo at two build jobs. The container has five
@@ -5298,7 +5300,7 @@ steps = [
   ], label = "Test utilities at checked-out revision", env = { CARGO_BUILD_JOBS = "2" } },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 # The real-clock lane's budget: a build directory the host budget evicted
 # rebuilds whole at two jobs, which took 58 minutes on the trusted runner.
@@ -5326,7 +5328,7 @@ steps = [
 ]
 role = "gate"
 ready_only = true
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "merge-request", "nightly"]
 timeout_minutes = 180
 
@@ -5403,7 +5405,7 @@ steps = [
   ], label = "Linux harness lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
 
@@ -5430,7 +5432,7 @@ steps = [
   ], label = "Remote fixture contracts and provider census", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
 
@@ -5450,7 +5452,7 @@ steps = [
   ], label = "Linux broadcast lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
 
@@ -5472,6 +5474,7 @@ steps = [
   ], label = "Linux net-host lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
 
@@ -5589,7 +5592,7 @@ steps = [
   ], label = "agent skills Tier 1 validation" },
 ]
 role = "gate"
-kinds_gitlab = ["branch", "quarantine", "main"]
+kinds_gitlab = ["branch", "merge-request", "quarantine", "main"]
 kinds_github = []
 timeout_minutes = 15
 
@@ -5602,6 +5605,7 @@ tools = ["cargo", "just"]
 program = "just"
 steps = [{ args = ["lint", "arch"], label = "architecture checks" }]
 role = "gate"
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 30
 
@@ -5620,6 +5624,7 @@ steps = [
   ], label = "minimum supported toolchain", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
 ]
 role = "gate"
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
 
@@ -5635,6 +5640,7 @@ tools = ["cargo", "just"]
 program = "just"
 steps = [{ args = ["perf", "memory"], label = "memory budgets" }]
 role = "gate"
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
 
@@ -5663,6 +5669,7 @@ steps = [
   ], label = "real-clock suite", rebuild_check = true, env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
 ]
 role = "gate"
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 120
 
@@ -5712,7 +5719,7 @@ steps = [
   ], label = "USDT queue contracts", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
-kinds_gitlab = []
+kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
 
@@ -6523,7 +6530,7 @@ steps = [
 role = "platforms"
 # Reviews run it for changes to the analysis suite, browser runner and its
 # fixtures, the launcher, or the target configuration.
-kinds_gitlab = ["branch", "quarantine", "nightly"]
+kinds_gitlab = ["branch", "merge-request", "quarantine", "nightly"]
 kinds_github = []
 path_globs = [
   "tests/crates/ffi-web-analysis/**/*",
@@ -7323,6 +7330,14 @@ semantics = { kind = "evidence-control", acceptance = "native-exit" }
 sources = [".gitlab/ci/deep.yml"]
 timeout_minutes = 5
 
+[ext.ci.planning.dedicated.deep-ui-unavailable]
+owner = ".gitlab/ci/linux.yml"
+platforms = ["linux"]
+kinds = []
+semantics = { kind = "evidence-control", acceptance = "native-exit" }
+sources = [".gitlab/ci/linux.yml"]
+timeout_minutes = 5
+
 [ext.ci.planning.dedicated.host-provision]
 owner = "xtask/src/ci/host/mod.rs"
 platforms = ["linux", "macos"]
@@ -7445,6 +7460,14 @@ sources = [
 parameters = ["lane", "filter", "count", "load"]
 timeout_minutes = 180
 
+[ext.ci.planning.dedicated.windows-unavailable]
+owner = ".gitlab/ci/windows.yml"
+platforms = ["linux", "windows"]
+kinds = []
+semantics = { kind = "evidence-control", acceptance = "native-exit" }
+sources = [".gitlab/ci/windows.yml"]
+timeout_minutes = 5
+
 [ext.ci.planning.bindings]
 ".github/workflows/android.yml::android" = ["android-test"]
 ".github/workflows/ci.yml::android" = ["android-test"]
@@ -7522,6 +7545,7 @@ timeout_minutes = 180
 ".gitlab/ci/linux.yml::linux:coverage" = ["linux-coverage"]
 ".gitlab/ci/linux.yml::linux:pool-unavailable" = ["linux-pool-unavailable"]
 ".gitlab/ci/linux.yml::linux:deep-fuzz" = ["deep-fuzz"]
+".gitlab/ci/linux.yml::linux:deep-affected-parity" = ["deep-affected-parity"]
 ".gitlab/ci/linux.yml::linux:deep-miri" = ["deep-miri"]
 ".gitlab/ci/linux.yml::linux:deep-mutants-analysis" = ["deep-mutants-analysis"]
 ".gitlab/ci/linux.yml::linux:deep-mutants-playback" = ["deep-mutants-playback"]
@@ -7530,6 +7554,8 @@ timeout_minutes = 180
 ".gitlab/ci/linux.yml::linux:deep-rtsan-fast" = ["deep-rtsan-fast"]
 ".gitlab/ci/linux.yml::linux:deep-rtsan-file" = ["deep-rtsan-file"]
 ".gitlab/ci/linux.yml::linux:deep-rtsan-hls" = ["deep-rtsan-hls"]
+".gitlab/ci/linux.yml::linux:deep-ui" = ["deep-ui"]
+".gitlab/ci/linux.yml::linux:deep-ui-unavailable" = ["deep-ui-unavailable"]
 ".gitlab/ci/linux.yml::linux:deps-features-invariants" = [
   "deps-features-invariants",
 ]
@@ -7578,5 +7604,6 @@ timeout_minutes = 180
 ".gitlab/ci/release.yml::release:xcframework" = ["release-xcframework"]
 ".gitlab/ci/verdict.yml::verdict" = ["verdict"]
 ".gitlab/ci/windows.yml::windows:arm64" = ["windows-arm64"]
+".gitlab/ci/windows.yml::windows:unavailable" = ["windows-unavailable"]
 ".gitlab/ci/windows.yml::windows:x64" = ["windows-x64"]
 ".gitlab/ci/windows.yml::windows:x64-build" = ["windows-x64-build"]

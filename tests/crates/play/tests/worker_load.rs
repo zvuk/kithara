@@ -906,7 +906,13 @@ mod initial_hls {
         assert_eq!(first.spec, spec);
         assert_eq!(first.timestamp, target);
         assert_eq!(first.frame_offset, expected_frame);
-        assert_eq!(first.media_origin, Some(Duration::ZERO));
+        assert_eq!(
+            first.media_origin,
+            Some(
+                spec.duration_for(2_112)
+                    .expect("undeclared AAC content zero")
+            )
+        );
         assert_eq!(first.segment_index, Some(1));
         assert_eq!(first.variant_index, Some(0));
         assert_eq!(first.segment, SegmentId::FIRST);
@@ -943,7 +949,7 @@ mod initial_hls {
         assert_eq!(mark.position, target);
         assert_eq!(source.segment_index, Some(1));
         assert_eq!(source.variant_index, Some(0));
-        assert_eq!(source.media_origin, Some(Duration::ZERO));
+        assert_eq!(source.media_origin, first.media_origin);
         assert_eq!(source.segment, mark.lane.segment);
         mixer
             .send(

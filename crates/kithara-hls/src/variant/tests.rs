@@ -902,6 +902,62 @@ async fn variant_init_not_applicable_no_acquire() {
     );
 }
 
+#[kithara::test(tokio)]
+#[case::sized_cursor(200, false)]
+#[case::sized_wait(200, true)]
+#[case::unknown_size_cursor(0, false)]
+#[case::unknown_size_wait(0, true)]
+async fn metadata_only_head_dispatches_init_until_the_reader_demands_media(
+    #[case] size: u64,
+    #[case] parked_read: bool,
+) {
+    let ctx = test_ctx(3);
+    let variant = VariantParts {
+        init: Some(make_placeholder_init(size, &ctx.scope)),
+        segments: vec![make_seg(0, 400, &ctx.scope), make_seg(1, 400, &ctx.scope)],
+        codec: Some(AudioCodec::AacLc),
+        container: Some(ContainerFormat::Fmp4),
+    }
+    .into_variant(0, &ctx, PlaylistTail::Complete);
+    variant.rebuild(&ctx, 0);
+    let session = HlsSession::inactive(
+        CancelToken::never(),
+        ctx.signal.clone(),
+        0,
+        Arc::clone(&variant),
+        None,
+    );
+    let mut commands = session.dispatch_head(&ctx, 10);
+    assert_eq!(commands.len(), 1, "metadata discovery requests only init");
+    assert_eq!(commands[0].url(), variant.init().expect("init").url());
+    assert!(
+        session.dispatch_head(&ctx, 10).is_empty(),
+        "in-flight init does not admit media"
+    );
+    let command = &mut commands[0];
+    command.take_writer().expect("init writer")(&[9; 200]).expect("init body");
+    command.take_on_complete().expect("init completion")(200, None, None);
+    assert!(
+        session.dispatch_head(&ctx, 10).is_empty(),
+        "loaded init does not prefetch media"
+    );
+    if parked_read {
+        assert!(matches!(
+            variant.wait_range(200..201, Some(Duration::ZERO)),
+            Err(StreamError::Source(SourceError::WaitBudgetExceeded))
+        ));
+        assert_eq!(session.position(), 0);
+    } else {
+        session.advance(200);
+    }
+    let media = session.dispatch_head(&ctx, 10);
+    assert_eq!(media.len(), 1);
+    assert_eq!(
+        media[0].url(),
+        variant.segments().segment(0).expect("segment zero").url()
+    );
+}
+
 /// `init_size > 0` (fMP4 `#EXT-X-MAP` with a known size) is a present
 /// `Some(Segment::Init)`: a real, separately-fetched init segment that is
 /// enqueued first and acquired exactly as before.

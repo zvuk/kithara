@@ -357,9 +357,13 @@ fn inputs() -> Vec<VariantInput> {
         profile.bit_rates.fill(bit_rate);
         profiles.push(profile);
     }
-    for signal in [
-        Wave::sine(441.0),
-        Wave::sweep(80.0, 8_000.0, 16 * 22_050, SweepMode::Linear),
+    for (signal, gapless) in [
+        (Wave::sine(441.0), GaplessEncoding::None),
+        (Wave::sine(441.0), GaplessEncoding::Edts),
+        (
+            Wave::sweep(80.0, 8_000.0, 16 * 22_050, SweepMode::Linear),
+            GaplessEncoding::None,
+        ),
     ] {
         let mut profile = Profile::new(
             &[AudioCodec::AacLc, AudioCodec::AacLc, AudioCodec::Flac],
@@ -368,7 +372,7 @@ fn inputs() -> Vec<VariantInput> {
         );
         profile.signal = signal;
         profile.bit_rates = vec![64_000, 256_000, 768_000];
-        profile.gapless = GaplessEncoding::None;
+        profile.gapless = gapless;
         profiles.push(profile);
     }
     let mut edit_listed = Profile::new(&[AudioCodec::AacHeV2, AudioCodec::Flac], 30, 2.0);
@@ -379,6 +383,26 @@ fn inputs() -> Vec<VariantInput> {
     let mut sweep = Profile::new(&[AudioCodec::AacLc], 12, 4.0);
     sweep.signal = Wave::sweep(1_000.0, 5_000.0, 12 * 4 * 44_100, SweepMode::Linear);
     profiles.push(sweep);
+    for gapless in [GaplessEncoding::None, GaplessEncoding::Edts] {
+        let mut profile = Profile::new(&[AudioCodec::AacHeV2, AudioCodec::Flac], 4, 2.0);
+        profile.sample_rate = 48_000;
+        profile.signal = Wave::sweep(700.0, 9_000.0, 8 * 48_000, SweepMode::Linear);
+        profile.bit_rates.fill(64_000);
+        profile.encoder_delay = if matches!(gapless, GaplessEncoding::Edts) {
+            2_112
+        } else {
+            0
+        };
+        profile.gapless = gapless;
+        profiles.push(profile);
+    }
+    for gapless in [GaplessEncoding::None, GaplessEncoding::Edts] {
+        let mut profile = Profile::new(&[AudioCodec::AacHeV2, AudioCodec::Flac], 30, 2.0);
+        profile.signal = Wave::sine(440.0);
+        profile.bit_rates.fill(64_000);
+        profile.gapless = gapless;
+        profiles.push(profile);
+    }
     profiles.extend(gapless_profiles());
     profiles.into_iter().flat_map(Profile::inputs).collect()
 }

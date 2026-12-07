@@ -845,9 +845,15 @@ pub(crate) const PIPELINE_KINDS: [&str; 9] = [
     "release",
 ];
 
-/// The kinds that verify a change under review. Each provider owns a lane's
-/// run of one of them alone, so one change is never verified twice.
-pub(crate) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
+/// Pairs of `(kinds_github, kinds_gitlab)` that fire together on the same PR
+/// event: a lane in both would verify one pull request twice. Standalone GitLab
+/// MRs (`kinds_gitlab = ["merge-request"]`) have no backing GitHub run, so
+/// `"merge-request"` is intentionally valid on both providers.
+pub(crate) const PAIRED_REVIEW_KINDS: [(&str, &str); 3] = [
+    ("branch", "branch"),
+    ("merge-request", "quarantine"),
+    ("quarantine", "quarantine"),
+];
 
 pub(crate) const LANE_ROLES: [&str; 6] =
     ["gate", "platforms", "deep", "mutants", "quality", "release"];

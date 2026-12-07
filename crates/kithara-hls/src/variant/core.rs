@@ -326,6 +326,27 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// A complete VOD reader projection. Its cursor, byte layout, seek state
+    /// and fetch claims are private; committed asset bytes remain store-owned.
+    pub(crate) fn inactive_projection(&self, ctx: &PlanCtx<S>) -> Option<Arc<Self>> {
+        let frame = self.segments();
+        if !frame.complete_from_zero() {
+            return None;
+        }
+        let projection = VariantParts {
+            codec: self.profile.codec,
+            container: self.profile.container,
+            init: self.resources.init.as_ref().map(Segment::reader_projection),
+            segments: frame
+                .iter()
+                .map(|segment| segment.reader_projection())
+                .collect(),
+        }
+        .into_variant(self.variant, ctx, PlaylistTail::Complete);
+        projection.rebuild(ctx, 0);
+        Some(projection)
+    }
+
     #[builder]
     pub(crate) fn try_build<'a>(
         #[builder(start_fn)] playlist_state: &Arc<PlaylistState>,

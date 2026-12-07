@@ -8,6 +8,8 @@ use kithara_integration_tests::{
         GaplessEncoding, PackagedAudioRequest, PackagedAudioSource, PackagedSignal,
     },
 };
+#[cfg(not(target_os = "android"))]
+use kithara_test_fixtures::fmp4::GaplessEncoding as NativeGaplessEncoding;
 use reqwest::Client;
 
 use crate::gapless_common::{
@@ -177,7 +179,8 @@ async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
     let region = pools();
     let encode_region = region.clone();
     let (stored, first_raw, leading) = spawn_blocking(move || {
-        let (bytes, info, leading) = implicit_sbr_media(&encode_region);
+        let (bytes, info, leading) =
+            implicit_sbr_media(&encode_region, NativeGaplessEncoding::Edts);
         let output_rate = NonZeroU32::new(48_000).expect("output rate");
         let core_rate = NonZeroU32::new(24_000).expect("core rate");
         let mut raw = DecoderFactory::create_from_media_info(
@@ -250,9 +253,10 @@ async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
 #[cfg(not(target_os = "android"))]
 fn implicit_sbr_media(
     region: &kithara::bufpool::PoolRegion<kithara_integration_tests::bufpool_ext::TestPools>,
+    gapless: NativeGaplessEncoding,
 ) -> (Vec<u8>, kithara::stream::MediaInfo, u64) {
     use kithara::signal::rescale_frame_round;
-    use kithara_test_fixtures::fmp4::{GaplessEncoding, mux_audio_track};
+    use kithara_test_fixtures::fmp4::mux_audio_track;
 
     let mut track = encoded_clock_domain_track(AudioCodec::AacHe, 64_000, region);
     let output_rate = NonZeroU32::new(48_000).expect("output rate");
@@ -268,10 +272,93 @@ fn implicit_sbr_media(
     .expect("core trailing frames fit u32");
     track.media_info.sample_rate = Some(core_rate.get());
     track.codec_config = vec![0x13, 0x10];
-    let bytes = Vec::<u8>::from(
-        mux_audio_track(&track, GaplessEncoding::Edts).expect("core-clock edit package"),
-    );
+    let bytes = Vec::<u8>::from(mux_audio_track(&track, gapless).expect("core-clock package"));
     (bytes, track.media_info, leading)
+}
+
+#[kithara::test(native, platform = not(android))]
+#[case::declared(true)]
+#[case::profile(false)]
+fn encoder_delay_resampled_sbr_settles_geometry_and_prepared_origin(#[case] declared: bool) {
+    use kithara::{
+        decode::{
+            DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory,
+            DecoderResamplerConfig, delay::EncoderDelays,
+        },
+        resampler::rubato::RubatoBackend,
+        stream::ReaderControl,
+    };
+
+    let region = pools();
+    let (bytes, _, leading) = implicit_sbr_media(
+        &region,
+        if declared {
+            NativeGaplessEncoding::Edts
+        } else {
+            NativeGaplessEncoding::None
+        },
+    );
+    let target_rate = NonZeroU32::new(96_000).expect("output rate");
+    let control = ReaderControl::new(None);
+    let config = DecoderConfig::<RubatoBackend, _>::builder()
+        .pools(region)
+        .backend(DecoderBackend::Symphonia)
+        .reader_control(control.clone())
+        .resampler(
+            DecoderResamplerConfig::builder()
+                .backend(RubatoBackend::default())
+                .target_sample_rate(target_rate)
+                .build(),
+        )
+        .build();
+    let mut decoder = DecoderFactory::create_with_probe(Cursor::new(bytes), None, config)
+        .expect("implicit SBR with output resampling");
+    let record = EncoderDelays::default();
+    record
+        .resolve(&mut *decoder, 0, None, &control, |_, _| {
+            unreachable!("single file has no comparison input")
+        })
+        .expect("resolve source metadata");
+    while !decoder.has_prepared_result() {
+        decoder.prepare_next_chunk();
+    }
+    record
+        .settle_prepared(&mut *decoder, 0)
+        .expect("settle the prepared native profile");
+    let delay = record.get(0).expect("resolved delay");
+    let native_rate = NonZeroU32::new(48_000).expect("native output rate");
+    let native_frames =
+        kithara::signal::rescale_frame_round(delay.frames, delay.sample_rate, native_rate)
+            .expect("native delay");
+    assert_eq!(native_frames, if declared { leading } else { 4_224 });
+    assert_eq!(
+        decoder
+            .track_info()
+            .gapless
+            .expect("resolved output trim")
+            .leading_frames,
+        native_frames * 2
+    );
+    assert_eq!(decoder.spec().sample_rate, target_rate);
+    assert!(
+        decoder.has_prepared_result(),
+        "first resampled PCM remains prepared"
+    );
+    let expected_origin = decoder.media_origin();
+    let DecoderChunkOutcome::Chunk(first) = decoder.next_chunk_prepared().expect("prepared output")
+    else {
+        panic!("first output PCM");
+    };
+    assert_eq!(first.meta.spec.sample_rate, target_rate);
+    assert_eq!(first.meta.media_origin, expected_origin);
+    while !decoder.has_prepared_result() {
+        decoder.prepare_next_chunk();
+    }
+    let DecoderChunkOutcome::Chunk(next) = decoder.next_chunk_prepared().expect("next output")
+    else {
+        panic!("next output PCM");
+    };
+    assert_eq!(next.meta.media_origin, expected_origin);
 }
 
 #[cfg(not(target_os = "android"))]
@@ -354,7 +441,7 @@ async fn an_implicit_sbr_seek_before_first_output_matches_the_prepared_seek(
     };
 
     let stored = spawn_blocking(|| {
-        let (bytes, _, _) = implicit_sbr_media(&pools());
+        let (bytes, _, _) = implicit_sbr_media(&pools(), NativeGaplessEncoding::Edts);
         let mut file = tempfile::NamedTempFile::new().expect("local encoded source");
         file.write_all(&bytes).expect("write encoded source");
         file

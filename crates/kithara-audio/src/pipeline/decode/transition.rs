@@ -903,8 +903,7 @@ pub(super) fn incoming_origin(
     )
 }
 
-/// The seam moves by exactly the AAC-LC default priming when the incoming track's gapless metadata
-/// is missing, since `origin` alone cannot say which case it is.
+/// Compare the incoming content clock with the observed gap of an identical trim profile.
 pub(super) fn incoming_origin_from(
     active_profile: kithara_decode::GaplessProfile,
     active_gap: u64,
@@ -912,7 +911,7 @@ pub(super) fn incoming_origin_from(
     mode: kithara_decode::GaplessMode,
 ) -> Option<u64> {
     let incoming_profile = incoming.gapless_profile();
-    let gap = if shares_default_profile(active_profile, incoming_profile) {
+    let gap = if shares_trim_profile(active_profile, incoming_profile) {
         active_gap.max(incoming.timeline_gap())
     } else {
         incoming.timeline_gap()
@@ -922,7 +921,6 @@ pub(super) fn incoming_origin_from(
         origin,
         gap,
         gapless_known = incoming_profile.gapless().is_some(),
-        default_priming = incoming_profile.default_priming_frames(),
         visible_origin = ?incoming.visible_origin(),
         comparison_base = ?incoming.comparison_base(),
         ?mode,
@@ -931,13 +929,11 @@ pub(super) fn incoming_origin_from(
     Some(origin)
 }
 
-pub(super) fn shares_default_profile(
+pub(super) fn shares_trim_profile(
     active: kithara_decode::GaplessProfile,
     incoming: kithara_decode::GaplessProfile,
 ) -> bool {
-    active.gapless().is_none()
-        && incoming.gapless().is_none()
-        && active.default_priming_frames() == incoming.default_priming_frames()
+    active.spec() == incoming.spec() && active.gapless() == incoming.gapless()
 }
 #[cfg(test)]
 mod tests {

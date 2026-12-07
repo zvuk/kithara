@@ -181,6 +181,13 @@ pub(super) fn fixture() -> HlsFixtureBuilder {
 }
 
 pub(super) fn fixture_with_signal(signal: PackagedSignal) -> HlsFixtureBuilder {
+    fixture_with_encoding(signal, GaplessEncoding::None)
+}
+
+pub(super) fn fixture_with_encoding(
+    signal: PackagedSignal,
+    gapless_encoding: GaplessEncoding,
+) -> HlsFixtureBuilder {
     HlsFixtureBuilder::new()
         .variant_count(VARIANT_COUNT)
         .variant_bandwidths(vec![64_000, 256_000, 768_000])
@@ -188,7 +195,7 @@ pub(super) fn fixture_with_signal(signal: PackagedSignal) -> HlsFixtureBuilder {
         .segment_duration_secs(SEGMENT_SECS)
         .packaged_audio(PackagedAudioRequest {
             codec: AudioCodec::AacLc,
-            gapless_encoding: GaplessEncoding::None,
+            gapless_encoding,
             bit_rate: Some(64_000),
             encoder_delay: None,
             start_frame: None,

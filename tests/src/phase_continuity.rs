@@ -43,6 +43,8 @@ pub use crate::mock::PRELOAD_READY_RETRIES;
 /// worth of retries (≈4 s) well inside every scan budget.
 pub use crate::mock::READ_PENDING_POLL;
 pub const E2E_SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
+// A complete AAC-LC output frame separates codec modulation from clock displacement.
+const E2E_PHASE_WINDOW_FRAMES: usize = 1_024;
 pub const SAFETY_END_MARGIN_FRAMES: u64 = 4096;
 
 #[derive(Debug, Clone, Copy)]
@@ -187,14 +189,11 @@ where
 /// the subscription and then blocks for good, which the scan budget can only
 /// report as a timeout with no site attached.
 #[kithara::flash(true)]
-async fn read_block_async<T>(
-    audio: &mut LaneAudio<Stream<T>, TestPools>,
+pub async fn read_block_async<A: AudioRead>(
+    audio: &mut A,
     buf: &mut [f32],
     label: &str,
-) -> Option<(usize, SourceSpan)>
-where
-    T: StreamType<Events = EventBus>,
-{
+) -> Option<(usize, SourceSpan)> {
     let mut retries = 0usize;
     loop {
         match audio.read(buf) {
@@ -221,7 +220,8 @@ where
     }
 }
 
-fn check_source_continuity(
+/// Verify exact source-clock continuity for one phase-scan window.
+pub fn check_source_continuity(
     previous: &mut Option<SourceSpan>,
     span: SourceSpan,
     frames: u64,
@@ -282,6 +282,12 @@ async fn consumer_pace(duration: Duration) {
     sleep(duration).await;
 }
 
+/// Sample displacement between two fitted windows on the same content clock.
+pub fn phase_jump_samples(before: (f64, f64), after: (f64, f64), sine: SinePhaseSpec) -> f64 {
+    let expected = wrap_pi((TAU * sine.freq_hz).mul_add(after.0 - before.0, before.1));
+    wrap_pi(after.1 - expected) / sine.delta_rad_per_sample()
+}
+
 /// Check phase continuity vs the **previous** scan, not a fixed anchor.
 ///
 /// "Continuity" = no sudden glitch (sample drop, fragment skip, decoder
@@ -335,8 +341,8 @@ pub fn check_against_previous(
         Some((prev_seconds, prev_phase)) => {
             let expected =
                 wrap_pi((TAU * sine.freq_hz).mul_add(source_seconds - prev_seconds, prev_phase));
-            let phase_diff = wrap_pi(measured - expected);
-            let jump_samples = phase_diff / delta;
+            let jump_samples =
+                phase_jump_samples((prev_seconds, prev_phase), (source_seconds, measured), sine);
             if jump_samples.abs() > TOLERANCE_SAMPLES {
                 let drift = PhaseDrift {
                     at_frame: consumed,
@@ -370,7 +376,7 @@ where
         .expect("rewind for e2e");
     let chan = sine.channels as usize;
     let total_frames = total_frames_truth.saturating_sub(SAFETY_END_MARGIN_FRAMES);
-    let want_samples = READ_FRAMES_AFTER_SEEK * chan;
+    let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
     let mut buf = vec![0.0_f32; want_samples];
     let mut consumed: u64 = 0;
     let mut next_scan_at: u64 = E2E_SCAN_INTERVAL_FRAMES;
@@ -490,7 +496,7 @@ where
             .min(max_seek_frame)
     };
 
-    let want_samples = READ_FRAMES_AFTER_SEEK * chan;
+    let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
     let mut buf = vec![0.0_f32; want_samples];
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
@@ -514,7 +520,13 @@ where
         let mut next_scan_at = seek_frame;
         let mut previous = None;
         loop {
-            let Some((n, span)) = read_block_async(audio, &mut buf, &label).await else {
+            let read_samples = if previous.is_none() {
+                READ_FRAMES_AFTER_SEEK * chan
+            } else {
+                want_samples
+            };
+            let Some((n, span)) = read_block_async(audio, &mut buf[..read_samples], &label).await
+            else {
                 break;
             };
             if let Some(p) = pace {
@@ -563,6 +575,43 @@ mod tests {
     };
 
     use super::*;
+
+    #[kithara::test]
+    #[case::steady(E2E_PHASE_WINDOW_FRAMES)]
+    #[case::after_seek(READ_FRAMES_AFTER_SEEK)]
+    fn e2e_window_detects_a_one_sample_drop(#[case] first_frames: usize) {
+        let spec = SinePhaseSpec::default_440();
+        let window = |start: usize, frames: usize| {
+            (start..start + frames)
+                .flat_map(|frame| {
+                    let sample = (spec.delta_rad_per_sample() * frame as f64).sin() as f32;
+                    std::iter::repeat_n(sample, usize::from(spec.channels))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut previous = None;
+        assert!(
+            check_against_previous(
+                &mut previous,
+                1_000.0 / f64::from(spec.sample_rate),
+                &window(1_000, first_frames),
+                usize::from(spec.channels),
+                spec,
+                "before drop"
+            )
+            .is_none()
+        );
+        let drift = check_against_previous(
+            &mut previous,
+            2_000.0 / f64::from(spec.sample_rate),
+            &window(2_001, E2E_PHASE_WINDOW_FRAMES),
+            usize::from(spec.channels),
+            spec,
+            "after drop",
+        )
+        .expect("one missing PCM sample is detected");
+        assert!((drift.jump_samples - 1.0).abs() < 1e-3);
+    }
 
     #[kithara::test]
     fn measure_matches_predicted_for_clean_sine(phase_sine_measured: Vec<f32>) {

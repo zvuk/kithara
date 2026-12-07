@@ -36,10 +36,10 @@ fn test_frame(sample_rate: u32, timestamp: Duration) -> u64 {
 }
 
 #[kithara::test]
-#[case::equal_rate(44_100, 44_100, 1024)]
-#[case::upsampled(44_100, 48_000, 1115)]
-#[case::downsampled(48_000, 44_100, 941)]
-fn default_priming_follows_the_codec_output_clock(
+#[case::equal_rate(44_100, 44_100, 2_112)]
+#[case::upsampled(44_100, 48_000, 2_112)]
+#[case::downsampled(48_000, 44_100, 2_112)]
+fn encoder_delay_is_counted_in_the_decoded_clock(
     #[case] source_rate: u32,
     #[case] output_rate: u32,
     #[case] expected: u64,
@@ -53,8 +53,31 @@ fn default_priming_follows_the_codec_output_clock(
     };
     let decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
 
-    assert_eq!(decoder.default_priming_frames(AudioCodec::AacLc), expected);
-    assert_eq!(decoder.default_priming_frames(AudioCodec::Flac), 0);
+    assert_eq!(
+        decoder.encoder_delay().expect("resolved delay").frames,
+        expected
+    );
+}
+
+#[kithara::test]
+#[case::lc(AudioCodec::AacLc, 2_112)]
+#[case::he(AudioCodec::AacHe, 4_224)]
+#[case::he_v2(AudioCodec::AacHeV2, 6_144)]
+fn encoder_delay_uses_the_decoded_profile(#[case] codec: AudioCodec, #[case] expected: u64) {
+    let output = test_stub_codec::ConstFrameCodec::new(Vec::new(), test_spec(48_000), 0);
+    let mut track = track_with_rate(48_000);
+    track.codec = codec;
+    let demuxer = BoundaryFrameDemuxer {
+        track,
+        frames: Vec::new(),
+        held: Vec::new(),
+        idx: 0,
+    };
+    let decoder = ComposedDecoder::new(demuxer, output, DecoderRuntime::for_test());
+    assert_eq!(
+        decoder.encoder_delay().expect("resolved delay").frames,
+        expected
+    );
 }
 
 struct ThreeFrameDemuxer {

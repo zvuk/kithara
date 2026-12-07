@@ -1290,6 +1290,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0
@@ -1300,6 +1301,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --draft --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0
@@ -1310,6 +1312,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0
@@ -1320,6 +1323,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0
@@ -1330,6 +1334,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0
@@ -1340,6 +1345,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0
@@ -1350,6 +1356,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0
@@ -1360,6 +1367,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0
@@ -1370,6 +1378,7 @@
     RUSTUP_TOOLCHAIN=1.100.0
   just test run --lane=affected-native-parity -- --ignored --exact
     CARGO_BUILD_JOBS=2
+    KITHARA_HANG_DUMP_DIR=<root>/.ci-artifacts/affected/hang
     RUSTUP_TOOLCHAIN=1.100.0
   python3 <root>/xtask/tests/fixtures/affected-replay.py --repository <root> --output <root>/.ci-artifacts/affected/replay
     RUSTUP_TOOLCHAIN=1.100.0

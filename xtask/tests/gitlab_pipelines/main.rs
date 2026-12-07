@@ -1,9 +1,10 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
+use regex::Regex;
 use serde_yaml_ng::{Mapping, Value};
 
 mod changes;
@@ -379,6 +380,13 @@ struct RuleDecision {
     allow_failure: Option<bool>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EffectiveRuleDecision {
+    when: Option<String>,
+    allow_failure: Option<bool>,
+    interruptible: Option<bool>,
+}
+
 fn yaml(path: impl AsRef<Path>) -> Value {
     let path = path.as_ref();
     let text = fs::read_to_string(path)
@@ -403,7 +411,7 @@ fn pipeline_kind<'a>(condition: &'a Value, owner: &str) -> &'a str {
 /// The kinds a rule condition admits. A rule guarded by the GitLab-only
 /// profile admits its kinds only when that profile is asked about.
 fn rule_kinds(condition: &str, alone: bool) -> Vec<&str> {
-    if let Some(kind) = declared_kind(condition) {
+    if let Some(kind) = declared_kind(condition).or_else(|| path_gated_kind(condition)) {
         return vec![kind];
     }
     let Some(rest) = condition
@@ -420,6 +428,18 @@ fn rule_kinds(condition: &str, alone: bool) -> Vec<&str> {
         },
         |kind| vec![kind],
     )
+}
+
+/// The pipeline kind a path-gated review rule names when paired with its base SHA.
+fn path_gated_kind(condition: &str) -> Option<&str> {
+    let (kind, rest) = condition.split_once(" && ")?;
+    let kind = declared_kind(kind)?;
+    let expected = match kind {
+        "merge-request" => "$KITHARA_MERGE_REQUEST_BASE_SHA",
+        "branch" | "quarantine" => "$KITHARA_QUARANTINE_BASE_SHA",
+        _ => return None,
+    };
+    (rest == expected).then_some(kind)
 }
 
 /// The pipeline kind a rule condition names, when it names one at all.
@@ -1208,10 +1228,9 @@ fn a_change_to_the_browser_runner_brings_safari_into_review() {
         "a runner change does not schedule Safari"
     );
     let kinds = config.admitted_kinds_alone("apple:safari");
-    for kind in ["branch", "quarantine", "nightly"] {
+    for kind in ["branch", MERGE_REQUEST_KIND, "quarantine", "nightly"] {
         assert!(kinds.contains(kind), "Safari does not run in {kind}");
     }
-    assert!(!kinds.contains(MERGE_REQUEST_KIND));
 }
 
 /// A review job gated on changed paths names exactly its lane's
@@ -1240,16 +1259,27 @@ fn a_path_gated_review_job_names_its_lanes_paths() {
         let rules = config.definition(&owner)["rules"]
             .as_sequence()
             .expect("rules are a sequence");
-        for kind in ["branch", "quarantine"] {
-            let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
+        for (kind, base_var) in [
+            ("branch", "$KITHARA_QUARANTINE_BASE_SHA"),
+            (MERGE_REQUEST_KIND, "$KITHARA_MERGE_REQUEST_BASE_SHA"),
+            ("quarantine", "$KITHARA_QUARANTINE_BASE_SHA"),
+        ] {
+            let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\" && {base_var}");
             let rule = rules
                 .iter()
                 .filter_map(Value::as_mapping)
                 .find(|rule| rule.get("if").and_then(Value::as_str) == Some(condition.as_str()))
                 .unwrap_or_else(|| panic!("`{job}` has no {kind} rule"));
-            let paths = rule
+            let changes = rule
                 .get("changes")
-                .and_then(|changes| changes.get("paths"))
+                .unwrap_or_else(|| panic!("`{job}` runs every {kind} change"));
+            assert_eq!(
+                changes.get("compare_to").and_then(Value::as_str),
+                Some(base_var),
+                "`{job}` in {kind}"
+            );
+            let paths = changes
+                .get("paths")
                 .and_then(Value::as_sequence)
                 .unwrap_or_else(|| panic!("`{job}` runs every {kind} change"))
                 .iter()
@@ -1865,9 +1895,11 @@ fn linux_lanes_run_on_the_native_pool_behind_its_switch() {
     );
 
     let pool = Value::Sequence(vec![Value::String(POOL_TAG.to_owned())]);
+    let gpu_pool = Value::Sequence(vec![Value::String("kithara-cloud-gpu".to_owned())]);
     let mut checked = 0;
     for (job, _) in config.lane_jobs() {
-        let pooled = config.effective_value(&job, "tags") == Some(pool.clone());
+        let tags = config.effective_value(&job, "tags");
+        let pooled = tags.as_ref() == Some(&pool) || tags.as_ref() == Some(&gpu_pool);
         let native = config.definition(&job)["script"]
             .as_sequence()
             .into_iter()
@@ -1951,7 +1983,7 @@ fn host_independent_apple_jobs_wait_for_full_kinds() {
     let config = GitlabConfig::load(&workspace_root());
     assert_eq!(
         config.admitted_kinds("deps:publish"),
-        BTreeSet::from(["weekly".to_owned()])
+        BTreeSet::from([MERGE_REQUEST_KIND.to_owned(), "weekly".to_owned()])
     );
     assert!(
         !config.job_names().any(|job| job == "apple:test-utils"),
@@ -2084,12 +2116,73 @@ fn is_gitlab_var(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn eval_gitlab_if(expr: &str, env: &std::collections::BTreeMap<&str, &str>) -> bool {
+fn eval_gitlab_regex(
+    op: &str,
+    lhs: &str,
+    rhs: &str,
+    env: &BTreeMap<&str, &str>,
+    expr: &str,
+) -> bool {
+    let var = lhs.trim().strip_prefix('$').unwrap_or_else(|| {
+        panic!("unsupported GitLab regex LHS in expression: {expr}");
+    });
+    assert!(
+        is_gitlab_var(var),
+        "unsupported GitLab variable in expression: {expr}"
+    );
+    let actual = env.get(var).copied().unwrap_or("");
+    let rhs = rhs.trim();
+    let pattern = rhs
+        .strip_prefix('/')
+        .and_then(|rest| rest.strip_suffix('/'))
+        .unwrap_or_else(|| {
+            let pattern_var = rhs
+                .strip_prefix('$')
+                .unwrap_or_else(|| panic!("unsupported GitLab regex RHS in expression: {expr}"));
+            assert!(
+                is_gitlab_var(pattern_var),
+                "unsupported GitLab regex variable in expression: {expr}"
+            );
+            env.get(pattern_var).copied().unwrap_or("")
+        });
+    let regex = Regex::new(pattern)
+        .unwrap_or_else(|error| panic!("invalid GitLab regex `{pattern}` in `{expr}`: {error}"));
+    let matched = regex.is_match(actual);
+    if op == "=~" { matched } else { !matched }
+}
+
+fn eval_gitlab_equality(
+    equal: bool,
+    lhs: &str,
+    rhs: &str,
+    env: &BTreeMap<&str, &str>,
+    expr: &str,
+) -> bool {
+    let var = lhs.trim().strip_prefix('$').unwrap_or_else(|| {
+        panic!("unsupported GitLab rule LHS in expression: {expr}");
+    });
+    assert!(
+        is_gitlab_var(var),
+        "unsupported GitLab variable in expression: {expr}"
+    );
+    let raw = rhs.trim();
+    let matched = if raw == "null" {
+        env.get(var).is_none()
+    } else {
+        env.get(var).copied().unwrap_or("") == raw.trim_matches('"')
+    };
+    if equal { matched } else { !matched }
+}
+
+fn eval_gitlab_if(expr: &str, env: &BTreeMap<&str, &str>) -> bool {
+    eval_gitlab_if_inner(expr, env, false)
+}
+
+fn eval_gitlab_if_inner(expr: &str, env: &BTreeMap<&str, &str>, allow_regex: bool) -> bool {
     let expr = expr.trim();
     if expr.is_empty() {
         return true;
     }
-    // Strip balanced outer parentheses.
     if expr.starts_with('(') && expr.ends_with(')') {
         let mut depth = 0_usize;
         let mut wraps_all = true;
@@ -2107,26 +2200,27 @@ fn eval_gitlab_if(expr: &str, env: &std::collections::BTreeMap<&str, &str>) -> b
             }
         }
         if wraps_all {
-            return eval_gitlab_if(&expr[1..expr.len() - 1], env);
+            return eval_gitlab_if_inner(&expr[1..expr.len() - 1], env, allow_regex);
         }
     }
-    // Split at lowest-precedence top-level operator (`||` before `&&`).
     for op in ["||", "&&"] {
         let mut depth = 0_usize;
         let mut in_quote = false;
+        let mut in_regex = false;
         let bytes = expr.as_bytes();
         let mut index = 0;
         while index + 1 < bytes.len() {
             match bytes[index] {
-                b'"' => in_quote = !in_quote,
-                b'(' if !in_quote => depth += 1,
-                b')' if !in_quote => depth -= 1,
-                _ if !in_quote && depth == 0 && &expr[index..index + 2] == op => {
-                    let left = eval_gitlab_if(&expr[..index], env);
+                b'"' if !in_regex => in_quote = !in_quote,
+                b'/' if !in_quote => in_regex = !in_regex,
+                b'(' if !in_quote && !in_regex => depth += 1,
+                b')' if !in_quote && !in_regex => depth -= 1,
+                _ if !in_quote && !in_regex && depth == 0 && &expr[index..index + 2] == op => {
+                    let left = eval_gitlab_if_inner(&expr[..index], env, allow_regex);
                     return if op == "||" {
-                        left || eval_gitlab_if(&expr[index + 2..], env)
+                        left || eval_gitlab_if_inner(&expr[index + 2..], env, allow_regex)
                     } else {
-                        left && eval_gitlab_if(&expr[index + 2..], env)
+                        left && eval_gitlab_if_inner(&expr[index + 2..], env, allow_regex)
                     };
                 }
                 _ => {}
@@ -2134,30 +2228,20 @@ fn eval_gitlab_if(expr: &str, env: &std::collections::BTreeMap<&str, &str>) -> b
             index += 1;
         }
     }
-    if expr.contains("=~") || expr.contains("!~") {
-        panic!("unsupported GitLab rule operator in expression: {expr}");
+    for op in ["=~", "!~"] {
+        if let Some((lhs, rhs)) = expr.split_once(op) {
+            assert!(
+                allow_regex,
+                "unsupported GitLab rule operator in expression: {expr}"
+            );
+            return eval_gitlab_regex(op, lhs, rhs, env, expr);
+        }
     }
     if let Some((lhs, rhs)) = expr.split_once("==") {
-        let var = lhs.trim().strip_prefix('$').unwrap_or_else(|| {
-            panic!("unsupported GitLab rule LHS in expression: {expr}");
-        });
-        assert!(
-            is_gitlab_var(var),
-            "unsupported GitLab variable in expression: {expr}"
-        );
-        let lit = rhs.trim().trim_matches('"');
-        return env.get(var).copied().unwrap_or("") == lit;
+        return eval_gitlab_equality(true, lhs, rhs, env, expr);
     }
     if let Some((lhs, rhs)) = expr.split_once("!=") {
-        let var = lhs.trim().strip_prefix('$').unwrap_or_else(|| {
-            panic!("unsupported GitLab rule LHS in expression: {expr}");
-        });
-        assert!(
-            is_gitlab_var(var),
-            "unsupported GitLab variable in expression: {expr}"
-        );
-        let lit = rhs.trim().trim_matches('"');
-        return env.get(var).copied().unwrap_or("") != lit;
+        return eval_gitlab_equality(false, lhs, rhs, env, expr);
     }
     if let Some(var) = expr.strip_prefix('$') {
         let var = var.trim();
@@ -2170,11 +2254,93 @@ fn eval_gitlab_if(expr: &str, env: &std::collections::BTreeMap<&str, &str>) -> b
     panic!("unsupported GitLab rule expression: {expr}");
 }
 
-fn job_admitted_for_env(
+fn effective_rule_decision(
     config: &GitlabConfig,
     job: &str,
-    env: &std::collections::BTreeMap<&str, &str>,
-) -> bool {
+    env: &BTreeMap<&str, &str>,
+    changed: Option<&[&str]>,
+) -> Option<EffectiveRuleDecision> {
+    let mut job_env = env.clone();
+    job_env.entry("CI_JOB_NAME").or_insert(job);
+    let Some(owner) = config.rules_owner(job) else {
+        return Some(EffectiveRuleDecision {
+            when: config
+                .effective_value(job, "when")
+                .and_then(|value| value.as_str().map(str::to_owned)),
+            allow_failure: config
+                .effective_value(job, "allow_failure")
+                .and_then(|value| value.as_bool()),
+            interruptible: config
+                .effective_value(job, "interruptible")
+                .and_then(|value| value.as_bool()),
+        });
+    };
+    for rule in flatten_job_rules(config, &owner, &mut Vec::new()) {
+        if let Some(condition) = rule.get("if").and_then(Value::as_str)
+            && !eval_gitlab_if_inner(condition, &job_env, true)
+        {
+            continue;
+        }
+        if let Some(changes) = rule.get("changes")
+            && let Some(changed_paths) = changed
+        {
+            let base = changes["compare_to"]
+                .as_str()
+                .and_then(|base| base.strip_prefix('$'))
+                .unwrap_or_else(|| panic!("`{job}` compares with a commit the run names"));
+            assert!(
+                !job_env.get(base).copied().unwrap_or("").is_empty(),
+                "`{job}` compares with {base}, which this run does not set"
+            );
+            let reached = changes["paths"]
+                .as_sequence()
+                .expect("changed paths are a sequence")
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|glob| {
+                    changed_paths
+                        .iter()
+                        .any(|path| changes::gitlab_glob(glob.as_bytes(), path.as_bytes()))
+                });
+            if !reached {
+                continue;
+            }
+        }
+        if rule.get("when").and_then(Value::as_str) == Some("never") {
+            return None;
+        }
+        return Some(EffectiveRuleDecision {
+            when: rule
+                .get("when")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| {
+                    config
+                        .effective_value(job, "when")
+                        .and_then(|value| value.as_str().map(str::to_owned))
+                }),
+            allow_failure: rule
+                .get("allow_failure")
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    config
+                        .effective_value(job, "allow_failure")
+                        .and_then(|value| value.as_bool())
+                }),
+            interruptible: rule
+                .get("interruptible")
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    config
+                        .effective_value(job, "interruptible")
+                        .and_then(|value| value.as_bool())
+                }),
+        });
+    }
+    None
+}
+
+fn job_admitted_for_env(config: &GitlabConfig, job: &str, env: &BTreeMap<&str, &str>) -> bool {
     let Some(owner) = config.rules_owner(job) else {
         return false;
     };
@@ -2192,8 +2358,6 @@ fn job_admitted_for_env(
 
 #[test]
 fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_invalid_combinations() {
-    use std::collections::BTreeMap;
-
     let root = workspace_root();
     let config = GitlabConfig::load(&root);
     let lanes = lane_catalog(&root);
@@ -2324,7 +2488,7 @@ fn deep_linux_pool_and_profile_matrix_preserves_coverage_and_refuses_invalid_com
 
 #[test]
 fn gitlab_rule_evaluator_panics_on_unsupported_regex_operators() {
-    use std::{collections::BTreeMap, panic};
+    use std::panic;
 
     let env = BTreeMap::from([("A", "foo"), ("B", "bar")]);
     for expr in ["$A =~ /foo/", "$A !~ $B"] {
@@ -2333,5 +2497,328 @@ fn gitlab_rule_evaluator_panics_on_unsupported_regex_operators() {
             caught.is_err(),
             "eval_gitlab_if must panic on unsupported operator in `{expr}`"
         );
+    }
+}
+
+fn github_mr_jobs<'a>(lanes: &'a toml::Table, lane_jobs: &'a [(String, String)]) -> Vec<&'a str> {
+    lanes
+        .iter()
+        .filter(|(_, lane)| {
+            lane.get("kinds_github")
+                .and_then(toml::Value::as_array)
+                .is_some_and(|kinds| {
+                    kinds
+                        .iter()
+                        .any(|kind| kind.as_str() == Some(MERGE_REQUEST_KIND))
+                })
+        })
+        .map(|(name, _)| {
+            lane_jobs
+                .iter()
+                .find(|(_, job_lane)| job_lane == name)
+                .map_or_else(
+                    || panic!("lane `{name}` has no GitLab job"),
+                    |(job, _)| job.as_str(),
+                )
+        })
+        .collect()
+}
+
+#[test]
+fn open_gitlab_merge_request_runs_full_github_pr_linux_gate_automatically() {
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let lanes = lane_catalog(&root);
+    let lane_jobs = config.lane_jobs();
+    let mr_env = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", MERGE_REQUEST_KIND),
+        ("KITHARA_MERGE_REQUEST_BASE_SHA", "base"),
+    ]);
+
+    let github_mr = github_mr_jobs(&lanes, &lane_jobs);
+    assert_eq!(github_mr.len(), 18);
+
+    for job in github_mr {
+        let decision = effective_rule_decision(&config, job, &mr_env, Some(&["README.md"]))
+            .unwrap_or_else(|| panic!("MR omits GitHub PR gate job `{job}`"));
+        assert_automatic_when(decision.when.as_deref(), job);
+        assert_eq!(decision.allow_failure, None, "`{job}` must gate MRs");
+        assert_eq!(
+            decision.interruptible,
+            Some(true),
+            "`{job}` must be interruptible on MR updates"
+        );
+    }
+
+    for (job, changed_path) in [
+        ("apple:safari", "tests/wasm-runner/src/driver.rs"),
+        ("linux:skills", "docs/skills/commit/SKILL.md"),
+        ("deps:advisories", "Cargo.lock"),
+    ] {
+        let touched = effective_rule_decision(&config, job, &mr_env, Some(&[changed_path]))
+            .unwrap_or_else(|| panic!("MR omits touched `{job}`"));
+        assert_automatic_when(touched.when.as_deref(), job);
+        assert_eq!(touched.allow_failure, None, "`{job}` gates when touched");
+
+        let untouched = effective_rule_decision(&config, job, &mr_env, Some(&["README.md"]))
+            .unwrap_or_else(|| panic!("MR hides untouched `{job}`"));
+        assert_eq!(untouched.when.as_deref(), Some("manual"));
+        assert_eq!(untouched.allow_failure, Some(true));
+        assert_eq!(untouched.interruptible, Some(true));
+    }
+
+    assert!(
+        effective_rule_decision(&config, "linux:deep-ui", &mr_env, Some(&["README.md"])).is_none()
+    );
+    let ui_unavailable = effective_rule_decision(
+        &config,
+        "linux:deep-ui-unavailable",
+        &mr_env,
+        Some(&["README.md"]),
+    )
+    .expect("MR surfaces GPU unavailability explicitly");
+    assert_eq!(ui_unavailable.when.as_deref(), Some("manual"));
+    assert_eq!(ui_unavailable.allow_failure, Some(true));
+
+    let gpu_env = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", MERGE_REQUEST_KIND),
+        ("KITHARA_MERGE_REQUEST_BASE_SHA", "base"),
+        ("KITHARA_GPU_POOL", "on"),
+    ]);
+    let gpu_decision =
+        effective_rule_decision(&config, "linux:deep-ui", &gpu_env, Some(&["README.md"]))
+            .expect("GPU pool enables linux:deep-ui on MR");
+    assert_automatic_when(gpu_decision.when.as_deref(), "linux:deep-ui");
+    assert_eq!(gpu_decision.interruptible, Some(true));
+    assert!(
+        effective_rule_decision(
+            &config,
+            "linux:deep-ui-unavailable",
+            &gpu_env,
+            Some(&["README.md"])
+        )
+        .is_none()
+    );
+
+    let win_unavailable = effective_rule_decision(
+        &config,
+        "windows:unavailable",
+        &mr_env,
+        Some(&["README.md"]),
+    )
+    .expect("MR surfaces Windows unavailability explicitly");
+    assert_eq!(win_unavailable.when.as_deref(), Some("manual"));
+    assert_eq!(win_unavailable.allow_failure, Some(true));
+}
+
+#[test]
+fn quarantine_runs_only_gitlab_owned_checks_automatically_and_exposes_remaining_as_manual() {
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let lanes = lane_catalog(&root);
+    let lane_jobs = config.lane_jobs();
+    let quarantine_env = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "quarantine"),
+        ("KITHARA_QUARANTINE_SHA", "head"),
+        ("KITHARA_QUARANTINE_BASE_SHA", "base"),
+    ]);
+
+    let mut automatic = BTreeSet::new();
+    let mut manual = BTreeSet::new();
+    for job in throughput::jobs(&config) {
+        let Some(decision) =
+            effective_rule_decision(&config, job, &quarantine_env, Some(&["README.md"]))
+        else {
+            continue;
+        };
+        if decision.when.as_deref() == Some("manual") {
+            assert_eq!(
+                decision.allow_failure,
+                Some(true),
+                "`{job}` manual must not block"
+            );
+            assert_eq!(
+                decision.interruptible,
+                Some(true),
+                "`{job}` manual must be interruptible"
+            );
+            manual.insert(job);
+        } else {
+            automatic.insert(job);
+        }
+    }
+
+    assert_eq!(
+        automatic,
+        BTreeSet::from([
+            "apple:ios",
+            "apple:ios-test",
+            "apple:lint",
+            "apple:net-units",
+            "apple:test",
+            "apple:xcframework",
+            "deps:deny",
+            "deps:unused",
+            "linux:lint",
+            "linux:tooling",
+            "verdict",
+        ])
+    );
+
+    for job in github_mr_jobs(&lanes, &lane_jobs) {
+        assert!(
+            !automatic.contains(job),
+            "quarantine must not auto-run `{job}`"
+        );
+        assert!(
+            manual.contains(job),
+            "quarantine must expose `{job}` as manual"
+        );
+    }
+
+    for mirrored in [
+        "android:build",
+        "apple:msrv",
+        "apple:safari",
+        "deep:bench",
+        "deep:bench-macos",
+        "deep:perf",
+        "deep:rtsan",
+        "deps:advisories",
+        "deps:features",
+        "deps:semver",
+        "deps:shear",
+        "linux:check",
+        "linux:coverage",
+        "linux:deep-affected-parity",
+        "linux:deep-fuzz",
+        "linux:deep-miri",
+        "linux:deep-mutants-analysis",
+        "linux:deep-mutants-playback",
+        "linux:deep-mutants-stream",
+        "linux:deep-mutants-ui",
+        "linux:deep-ui-unavailable",
+        "linux:deps-features-invariants",
+        "linux:deps-features-invariants-rest",
+        "linux:deps-features-workspace",
+        "linux:integration-regressions",
+        "linux:loom",
+        "linux:quality-architecture",
+        "linux:quality-assess",
+        "linux:quality-coverage-risk",
+        "linux:quality-health",
+        "linux:quality-similarity",
+        "linux:secrets",
+        "linux:selenium-firefox",
+        "linux:skills",
+        "linux:web-firefox",
+        "windows:unavailable",
+    ] {
+        assert!(
+            manual.contains(mirrored),
+            "quarantine must expose `{mirrored}` as manual"
+        );
+    }
+
+    let retry_env = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "quarantine"),
+        ("KITHARA_QUARANTINE_SHA", "head"),
+        ("KITHARA_QUARANTINE_BASE_SHA", "base"),
+        ("KITHARA_QUARANTINE_JOBS", "^(apple:lint)$"),
+    ]);
+    let repeated: BTreeSet<&str> = throughput::jobs(&config)
+        .into_iter()
+        .filter(|job| {
+            effective_rule_decision(&config, job, &retry_env, Some(&["README.md"])).is_some()
+        })
+        .collect();
+    assert_eq!(
+        repeated,
+        BTreeSet::from(["apple:lint", "apple:xcframework"])
+    );
+}
+
+#[test]
+fn manual_jobs_never_block_verdict_or_strand_dependent_jobs_in_created_state() {
+    let config = GitlabConfig::load(&workspace_root());
+    let verdict_needs: BTreeSet<&str> = config.definition("verdict")["needs"]
+        .as_sequence()
+        .expect("verdict needs")
+        .iter()
+        .map(throughput::needed_job)
+        .collect();
+
+    for kind in throughput::REVIEW_KINDS {
+        for profile in ["", "gitlab-only"] {
+            let mut env = BTreeMap::from([("KITHARA_PIPELINE_KIND", kind)]);
+            if !profile.is_empty() {
+                env.insert("KITHARA_CI_PROFILE", profile);
+            }
+            if kind == MERGE_REQUEST_KIND {
+                env.insert("KITHARA_MERGE_REQUEST_BASE_SHA", "base");
+            } else {
+                env.insert("KITHARA_QUARANTINE_SHA", "head");
+                env.insert("KITHARA_QUARANTINE_BASE_SHA", "base");
+            }
+
+            let decisions: BTreeMap<&str, EffectiveRuleDecision> = throughput::jobs(&config)
+                .into_iter()
+                .filter_map(|job| {
+                    effective_rule_decision(&config, job, &env, Some(&["README.md"]))
+                        .map(|decision| (job, decision))
+                })
+                .collect();
+
+            let manual_jobs: BTreeSet<&str> = decisions
+                .iter()
+                .filter(|(_, decision)| decision.when.as_deref() == Some("manual"))
+                .map(|(job, decision)| {
+                    assert_eq!(
+                        decision.allow_failure,
+                        Some(true),
+                        "{kind}/{profile}: manual `{job}` must set allow_failure: true"
+                    );
+                    *job
+                })
+                .collect();
+
+            let verdict = decisions
+                .get("verdict")
+                .unwrap_or_else(|| panic!("{kind}/{profile}: verdict must run"));
+            assert_eq!(
+                verdict.when.as_deref(),
+                Some("always"),
+                "{kind}/{profile}: verdict must always run"
+            );
+            for needed in &verdict_needs {
+                assert!(
+                    !manual_jobs.contains(needed),
+                    "{kind}/{profile}: manual `{needed}` would block verdict"
+                );
+            }
+
+            for job in decisions.keys() {
+                for need in throughput::needs(&config, job) {
+                    let target = throughput::needed_job(&need);
+                    assert!(
+                        !manual_jobs.contains(target),
+                        "{kind}/{profile}: `{job}` depends on manual `{target}` and would strand in created"
+                    );
+                }
+            }
+
+            for omitted in [
+                "apple:test-flash-off",
+                "apple:swift-test",
+                "android:test",
+                "linux:quality-report",
+                "live:network",
+            ] {
+                assert!(
+                    !decisions.contains_key(omitted),
+                    "{kind}/{profile}: `{omitted}` must not be instantiated on review pipelines"
+                );
+            }
+        }
     }
 }

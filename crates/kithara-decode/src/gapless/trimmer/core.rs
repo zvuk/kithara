@@ -5,10 +5,7 @@ use crate::{DecodeResult, GaplessInfo, GaplessTailCompensation};
 
 /// Inline batch of chunks released by one `GaplessTrimmer` operation.
 pub type GaplessOutput = SmallVec<[AudioChunk; 2]>;
-use super::{
-    buffer::{BufferedChunks, chunk_frames, output_with, trim_leading, validate_geometry},
-    fade::{FadeInState, apply_fade_in},
-};
+use super::buffer::{BufferedChunks, chunk_frames, output_with, trim_leading, validate_geometry};
 
 /// Stateful PCM trimmer that applies one track's gapless contract.
 #[derive(Debug, Default, fieldwork::Fieldwork)]
@@ -29,38 +26,11 @@ enum GaplessMode {
     Disabled,
     Fixed {
         leading_remaining: u64,
-        /// Click-suppression fade applied to the first `consts::FADE_IN_DURATION_MS`
-        /// of audio that survives the leading trim. `None` for
-        /// metadata-driven trim — that boundary is sample-exact.
-        fade_in: Option<FadeInState>,
     },
     Seeked,
 }
 
 impl GaplessTrimmer {
-    /// Build a trimmer that drops a fixed number of leading frames
-    /// looked up from a codec table. The boundary is by definition
-    /// approximate, so a short raised-cosine fade-in is applied to
-    /// the first frames of audible output to avoid clicks.
-    ///
-    /// `sample_rate` is needed to size the fade-in in frames.
-    #[must_use]
-    pub fn codec_priming(leading_frames: u64, sample_rate: u32) -> Self {
-        if leading_frames == 0 {
-            return Self::disabled();
-        }
-        Self {
-            mode: GaplessMode::Fixed {
-                leading_remaining: leading_frames,
-                fade_in: Some(FadeInState::for_sample_rate(sample_rate)),
-            },
-            trailing_frames: 0,
-            tail_compensation: None,
-            input_frames_seen: 0,
-            tail_buffer: BufferedChunks::default(),
-        }
-    }
-
     fn compensated_trailing_frames(&self) -> u64 {
         let Some(compensation) = self.tail_compensation else {
             return self.trailing_frames;
@@ -94,15 +64,9 @@ impl GaplessTrimmer {
             GaplessMode::Seeked => configuration.notify_seek(),
             GaplessMode::Fixed {
                 leading_remaining: 0,
-                ..
             } => {
-                if let GaplessMode::Fixed {
-                    leading_remaining,
-                    fade_in,
-                } = &mut configuration.mode
-                {
+                if let GaplessMode::Fixed { leading_remaining } = &mut configuration.mode {
                     *leading_remaining = 0;
-                    *fade_in = None;
                 }
             }
             _ => {}
@@ -125,7 +89,7 @@ impl GaplessTrimmer {
         }
     }
 
-    /// Drop leading trim and the codec-priming fade after a seek.
+    /// Drop leading trim after a seek.
     ///
     /// Call outside the non-blocking produce core: releasing a pooled buffer can deallocate
     /// when its shard is full.
@@ -145,17 +109,12 @@ impl GaplessTrimmer {
         }
         let chunk = match &mut self.mode {
             GaplessMode::Disabled => return Ok(output_with(chunk)),
-            GaplessMode::Fixed {
-                leading_remaining,
-                fade_in,
-            } => {
-                let Some(mut chunk) =
+            GaplessMode::Fixed { leading_remaining } => {
+                let Some(chunk) =
                     trim_leading(chunk, leading_remaining)?.filter(|chunk| chunk_frames(chunk) > 0)
                 else {
                     return Ok(GaplessOutput::new());
                 };
-                apply_fade_in(fade_in, &mut chunk);
-
                 chunk
             }
             GaplessMode::Seeked => chunk,
@@ -172,7 +131,6 @@ impl From<GaplessInfo> for GaplessTrimmer {
             mode: if enabled {
                 GaplessMode::Fixed {
                     leading_remaining: info.leading_frames,
-                    fade_in: None,
                 }
             } else {
                 GaplessMode::Disabled

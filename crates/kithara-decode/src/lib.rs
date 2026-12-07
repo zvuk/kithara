@@ -14,6 +14,7 @@
 mod ape;
 mod codec;
 mod composed;
+pub mod delay;
 mod demuxer;
 mod error;
 mod factory;

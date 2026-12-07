@@ -3,14 +3,11 @@ use std::num::NonZeroU32;
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
-use kithara_test_fixtures::unit_fixtures::{
-    trim_codec_priming_drops_leading_frames_and_fades_in,
-    trim_codec_priming_metadata_takes_precedence_when_combined, trim_ramp,
-};
+use kithara_test_fixtures::unit_fixtures::trim_ramp;
 use kithara_test_utils::kithara;
 
 use super::GaplessTrimmer;
-use crate::{GaplessInfo, GaplessTailCompensation, consts, test_pools::pools};
+use crate::{GaplessInfo, GaplessTailCompensation, test_pools::pools};
 
 fn sample_buffer(values: &[f32]) -> SampleBuffer {
     let mut buffer = pools()
@@ -33,24 +30,8 @@ fn chunk(spec: AudioSpec, frame_offset: u64, frames: usize, input: &[f32]) -> Au
     )
 }
 
-fn custom_chunk(spec: AudioSpec, frame_offset: u64, pcm: &[f32]) -> AudioChunk {
-    AudioChunk::new(
-        AudioChunkInfo {
-            spec,
-            frame_offset,
-            ..Default::default()
-        },
-        sample_buffer(pcm),
-    )
-}
-
 fn mono_spec() -> AudioSpec {
     AudioSpec::mono(NonZeroU32::new(48_000).expect("test rate"))
-}
-
-fn fade_frames_for(spec: AudioSpec) -> usize {
-    let computed = (u64::from(spec.sample_rate.get()) * consts::FADE_IN_DURATION_MS) / 1000;
-    computed.max(1) as usize
 }
 
 fn collect_pcm(out: &[AudioChunk]) -> Vec<f32> {
@@ -329,84 +310,6 @@ fn notify_seek_resets_leading_only(trim_ramp: Vec<f32>) {
     let mut ready = trimmer.flush().expect("valid gapless PCM");
     assert_eq!(ready.len(), 1);
     assert_eq!(ready.remove(0).frames(), 64);
-}
-
-#[kithara::test]
-fn codec_priming_with_zero_frames_is_disabled(trim_ramp: Vec<f32>) {
-    let spec = mono_spec();
-    let mut trimmer = GaplessTrimmer::codec_priming(0, spec.sample_rate.get());
-    let mut ready = trimmer
-        .push(chunk(spec, 0, 64, &trim_ramp))
-        .expect("valid gapless PCM");
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready.remove(0).frames(), 64);
-}
-
-#[kithara::test]
-fn codec_priming_drops_leading_frames_and_fades_in(
-    trim_codec_priming_drops_leading_frames_and_fades_in: Vec<f32>,
-) {
-    let spec = mono_spec();
-    let trim = 100u64;
-    let trim_len = usize::try_from(trim).expect("BUG: test trim fits in usize");
-    let total_frames = trim_len + fade_frames_for(spec) + 32;
-    let pcm = trim_codec_priming_drops_leading_frames_and_fades_in;
-    let mut trimmer = GaplessTrimmer::codec_priming(trim, spec.sample_rate.get());
-
-    let ready = trimmer
-        .push(custom_chunk(spec, 0, &pcm))
-        .expect("valid gapless PCM");
-    let pcm_out = collect_pcm(&ready);
-    assert_eq!(pcm_out.len(), total_frames - trim_len);
-
-    let fade_len = fade_frames_for(spec);
-    assert!(
-        pcm_out[0].abs() < 0.05,
-        "first sample {} not soft",
-        pcm_out[0]
-    );
-    for window in pcm_out[..fade_len].windows(2) {
-        assert!(
-            window[1] >= window[0] - 1e-6,
-            "fade-in must be monotonically increasing: {:?}",
-            window
-        );
-    }
-    for &sample in &pcm_out[fade_len..] {
-        assert!(
-            (sample - 1.0).abs() < 1e-5,
-            "post-fade sample {sample} != 1.0"
-        );
-    }
-}
-
-#[kithara::test]
-fn codec_priming_metadata_takes_precedence_when_combined(
-    trim_codec_priming_metadata_takes_precedence_when_combined: Vec<f32>,
-) {
-    let spec = mono_spec();
-    let metadata_trimmer = GaplessTrimmer::from(GaplessInfo {
-        leading_frames: 50,
-        trailing_frames: 0,
-    });
-    let codec_trimmer = GaplessTrimmer::codec_priming(50, spec.sample_rate.get());
-    let pcm = trim_codec_priming_metadata_takes_precedence_when_combined;
-
-    let mut from_info = metadata_trimmer;
-    let from_info_out = collect_pcm(
-        &from_info
-            .push(custom_chunk(spec, 0, &pcm))
-            .expect("valid gapless PCM"),
-    );
-    assert_eq!(from_info_out[0], 0.5);
-
-    let mut from_codec = codec_trimmer;
-    let from_codec_out = collect_pcm(
-        &from_codec
-            .push(custom_chunk(spec, 0, &pcm))
-            .expect("valid gapless PCM"),
-    );
-    assert!(from_codec_out[0].abs() < 0.5 * 0.1);
 }
 
 #[kithara::test]

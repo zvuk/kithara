@@ -22,7 +22,7 @@ use nix::{
 use tempfile::{Builder, TempDir};
 use tracing::{debug, info, warn};
 
-use super::announce;
+use super::{ReportTarget, announce};
 use crate::{config::LaneReport, consts::LANE_REPORT_ENV};
 
 pub(in crate::ci::lane) mod consts {
@@ -82,7 +82,10 @@ enum Destination {
     /// A GitHub job: a copy in the job's own `RUNNER_TEMP`, which no other
     /// job taking the released build can reach, told to later steps only once
     /// every file is copied.
-    Job { copy: TempDir, env_file: PathBuf },
+    Github { copy: TempDir, env_file: PathBuf },
+    /// A GitLab job: staged into `.ci-artifacts/web-chromium/` inside the
+    /// checkout so GitLab CI collects failure diagnostics after the job exits.
+    Gitlab { stage: PathBuf },
     /// Anywhere else: the capture stays in the build and the log names it.
     InPlace,
 }
@@ -94,42 +97,50 @@ impl ChromiumReport {
     /// browser runs, rather than running without a report.
     pub(super) fn prepare(
         build: &Path,
-        github: bool,
+        root: &Path,
+        target: ReportTarget,
         var: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self> {
         fs::create_dir_all(build).with_context(|| format!("creating {}", build.display()))?;
         let build =
             fs::canonicalize(build).with_context(|| format!("resolving {}", build.display()))?;
         // A GitHub job captures in its own RUNNER_TEMP, outside the build slot
-        // later jobs reuse; anywhere else the capture stays in the build, a
-        // local diagnostic.
-        let (home, destination) = if github {
-            let (Some(env_file), Some(temp)) = (var("GITHUB_ENV"), var("RUNNER_TEMP")) else {
-                bail!("a GitHub job names GITHUB_ENV and RUNNER_TEMP");
-            };
-            let temp = fs::canonicalize(&temp)
-                .with_context(|| format!("resolving RUNNER_TEMP {}", Path::new(&temp).display()))?;
-            let builds = build.parent().unwrap_or(&build);
-            ensure!(
-                !temp.starts_with(builds),
-                "RUNNER_TEMP {} is inside the builds other jobs take, {}",
-                temp.display(),
-                builds.display()
-            );
-            // The name ends as the report does, which is how a reader tells
-            // this whole path from a fragment a short write left behind.
-            let copy = Builder::new()
-                .prefix(consts::REPORT_PREFIX)
-                .suffix(&format!(".{}", LaneReport::Chromium.name()))
-                .tempdir_in(&temp)
-                .with_context(|| format!("creating this job's copy in {}", temp.display()))?;
-            let destination = Destination::Job {
-                copy,
-                env_file: PathBuf::from(env_file),
-            };
-            (temp, destination)
-        } else {
-            (build, Destination::InPlace)
+        // later jobs reuse; a GitLab job captures in the build and stages into
+        // checkout `.ci-artifacts/web-chromium/` on failure; local runs keep the
+        // capture in the build as a diagnostic.
+        let (home, destination) = match target {
+            ReportTarget::Github => {
+                let (Some(env_file), Some(temp)) = (var("GITHUB_ENV"), var("RUNNER_TEMP")) else {
+                    bail!("a GitHub job names GITHUB_ENV and RUNNER_TEMP");
+                };
+                let temp = fs::canonicalize(&temp).with_context(|| {
+                    format!("resolving RUNNER_TEMP {}", Path::new(&temp).display())
+                })?;
+                let builds = build.parent().unwrap_or(&build);
+                ensure!(
+                    !temp.starts_with(builds),
+                    "RUNNER_TEMP {} is inside the builds other jobs take, {}",
+                    temp.display(),
+                    builds.display()
+                );
+                // The name ends as the report does, which is how a reader tells
+                // this whole path from a fragment a short write left behind.
+                let copy = Builder::new()
+                    .prefix(consts::REPORT_PREFIX)
+                    .suffix(&format!(".{}", LaneReport::Chromium.name()))
+                    .tempdir_in(&temp)
+                    .with_context(|| format!("creating this job's copy in {}", temp.display()))?;
+                let destination = Destination::Github {
+                    copy,
+                    env_file: PathBuf::from(env_file),
+                };
+                (temp, destination)
+            }
+            ReportTarget::Gitlab => {
+                let stage = root.join(".ci-artifacts/web-chromium");
+                (build, Destination::Gitlab { stage })
+            }
+            ReportTarget::Local => (build, Destination::InPlace),
         };
         let parent = open_directory(fcntl::AT_FDCWD, &home)
             .with_context(|| format!("opening {}", home.display()))?;
@@ -214,7 +225,7 @@ impl ChromiumReport {
             return;
         };
         match report.destination {
-            Destination::Job { copy, env_file } => {
+            Destination::Github { copy, env_file } => {
                 let handed = report.directories.copy_into(copy.path()).and_then(|()| {
                     announce(&env_file, LANE_REPORT_ENV, copy.path())
                         .with_context(|| format!("writing {}", env_file.display()))
@@ -222,6 +233,27 @@ impl ChromiumReport {
                 match handed {
                     Ok(()) => {
                         let _ = copy.keep();
+                    }
+                    Err(error) => warn!("this job's Chromium report is not uploaded: {error:#}"),
+                }
+            }
+            Destination::Gitlab { stage } => {
+                let staged = fs::create_dir_all(&stage)
+                    .with_context(|| format!("creating {}", stage.display()))
+                    .and_then(|()| {
+                        let copy = Builder::new()
+                            .prefix(consts::REPORT_PREFIX)
+                            .suffix(&format!(".{}", LaneReport::Chromium.name()))
+                            .tempdir_in(&stage)
+                            .with_context(|| {
+                                format!("creating this job's copy in {}", stage.display())
+                            })?;
+                        report.directories.copy_into(copy.path())?;
+                        Ok(copy.keep())
+                    });
+                match staged {
+                    Ok(path) => {
+                        info!("this job's Chromium report is staged in {}", path.display());
                     }
                     Err(error) => warn!("this job's Chromium report is not uploaded: {error:#}"),
                 }
@@ -388,7 +420,7 @@ mod tests {
         process::Command,
     };
 
-    use super::{ChromiumReport, consts, copy_opened};
+    use super::{ChromiumReport, ReportTarget, consts, copy_opened};
 
     /// The driver's log path reaches the driver as one argument however its
     /// directory is spelled, split as a shell splits `CHROMEDRIVER_ARGS`.
@@ -396,7 +428,7 @@ mod tests {
     fn the_driver_is_told_its_log_path_as_one_argument() {
         let root = tempfile::tempdir().expect("create a directory");
         let build = root.path().join("job's temp");
-        let report = ChromiumReport::prepare(&build, false, &|_| None)
+        let report = ChromiumReport::prepare(&build, root.path(), ReportTarget::Local, &|_| None)
             .expect("prepare a report in a spaced, quoted directory");
         let [(name, value), _] = report.env();
 
@@ -424,8 +456,9 @@ mod tests {
     #[test]
     fn an_unwanted_report_removes_nothing_from_its_directories() {
         let build = tempfile::tempdir().expect("create a build");
-        let report = ChromiumReport::prepare(build.path(), false, &|_| None)
-            .expect("prepare a report outside a job");
+        let report =
+            ChromiumReport::prepare(build.path(), build.path(), ReportTarget::Local, &|_| None)
+                .expect("prepare a report outside a job");
         let capture = report.capture.clone();
         let driver = capture.join(consts::CHROMIUM_DRIVER_LOG);
         let foreign = capture

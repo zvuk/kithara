@@ -1,6 +1,5 @@
 use std::io::Cursor;
 
-use kithara_stream::AudioCodec;
 use kithara_test_fixtures::fixtures::tone_mp3;
 #[cfg(feature = "symphonia")]
 use symphonia::{
@@ -195,11 +194,20 @@ fn successful_seek_discards_a_deferred_output_error(tone_mp3: &'static [u8]) {
 
 #[cfg(feature = "symphonia")]
 #[kithara::test]
-fn composed_decoder_priming_combines_encoder_and_symphonia_mp3_algo_delay(tone_mp3: &'static [u8]) {
+fn encoder_delay_includes_backend_mp3_delay(tone_mp3: &'static [u8]) {
     let decoder = build_mp3_decoder(tone_mp3);
-    // WHY: 1105 = 576 libmp3lame priming + 529 LAME algo delay.
-    assert_eq!(decoder.default_priming_frames(AudioCodec::Mp3), 1105);
-    assert_eq!(decoder.default_priming_frames(AudioCodec::AacLc), 1024);
-    assert_eq!(decoder.default_priming_frames(AudioCodec::Opus), 312);
-    assert_eq!(decoder.default_priming_frames(AudioCodec::Flac), 0);
+    assert_eq!(
+        decoder
+            .delay_profile()
+            .expect("decoded profile")
+            .decoder_frames,
+        529
+    );
+    assert_eq!(
+        decoder
+            .delay_profile()
+            .expect("decoded profile")
+            .table_frames(),
+        Some(1_105)
+    );
 }

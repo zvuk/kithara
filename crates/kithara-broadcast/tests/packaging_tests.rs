@@ -4,11 +4,12 @@ use std::io::Cursor;
 
 use kithara_broadcast::{BroadcastConfig, LiveWindow, PlaylistSnapshot, Segmenter};
 use kithara_decode::{
-    DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory, GaplessInfo, GaplessTrimmer,
+    DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory, GaplessInfo,
+    GaplessTrimmer, delay::EncoderDelays,
 };
 use kithara_encode::{StreamBackend, StreamEncoder};
 use kithara_platform::time::Duration;
-use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
+use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo, ReaderControl};
 use kithara_test_fixtures::{integration_fixtures::packaging_tone, signal::goertzel_magnitude};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
@@ -82,17 +83,26 @@ fn decode_left_channel(
     )
     .expect("create the ADTS AAC-LC decoder");
 
-    let priming = if starts_at_encoder_head {
-        decoder.default_priming_frames(AudioCodec::AacLc)
+    let gapless = if starts_at_encoder_head {
+        let delays = EncoderDelays::default();
+        delays
+            .resolve(&mut *decoder, 0, None, &ReaderControl::new(None), |_, _| {
+                unreachable!("ADTS input has no alternate variants")
+            })
+            .expect("resolve the encoder head");
+        while !decoder.has_prepared_result() {
+            decoder.prepare_next_chunk();
+        }
+        delays
+            .settle_prepared(&mut *decoder, 0)
+            .expect("settle the decoded profile");
+        let gapless = decoder.track_info().gapless.expect("resolved head trim");
+        assert!(gapless.leading_frames > 0, "AAC encoder head is trimmed");
+        gapless
     } else {
-        0
+        GaplessInfo::new(0, 0)
     };
-    let mut trimmer = GaplessTrimmer::from(
-        decoder
-            .track_info()
-            .gapless
-            .unwrap_or_else(|| GaplessInfo::new(priming, 0)),
-    );
+    let mut trimmer = GaplessTrimmer::from(gapless);
     let mut left = Vec::new();
     while let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("decode chunk") {
         for chunk in trimmer.push(*chunk).expect("valid gapless PCM") {

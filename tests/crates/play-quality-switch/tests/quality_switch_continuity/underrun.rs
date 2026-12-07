@@ -9,7 +9,7 @@ use kithara::{
 use kithara_integration_tests::{
     CreatedHls, TestServerHelper,
     audio_artifact::{AudioArtifactSet, audio_artifact_path},
-    fixture_protocol::DelayRule,
+    fixture_protocol::{DelayRule, GaplessEncoding, PackagedSignal},
 };
 use kithara_render::bridge::DeckSnapshot;
 
@@ -1018,9 +1018,16 @@ fn cold_switch_failures(
 async fn device_capture_exposes_a_starved_producer_as_missing_pcm() {
     let trace = kithara_test_utils::test::usdt::scope();
     let server = TestServerHelper::new().await;
-    let control_source = server.create_hls(fixture()).await.expect("control HLS");
+    // Keep the delayed playback interval outside encoder-delay head acquisition.
+    let source = || {
+        switch::fixture_with_encoding(
+            PackagedSignal::Sine { freq_hz: SINE_HZ },
+            GaplessEncoding::Edts,
+        )
+    };
+    let control_source = server.create_hls(source()).await.expect("control HLS");
     let starved_source = server
-        .create_hls(fixture().delay_rules(vec![DelayRule {
+        .create_hls(source().delay_rules(vec![DelayRule {
             segment_eq: None,
             segment_gte: Some(3),
             variant: None,

@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::Duration;
 use kithara_signal::AudioSpec;
@@ -44,6 +46,29 @@ pub(crate) const fn seek_warmup_access_units(codec: AudioCodec) -> u32 {
         AudioCodec::Mp3 => 2,
         AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2 => 4,
         _ => 0,
+    }
+}
+
+#[cfg(any(
+    test,
+    android_backend,
+    all(target_arch = "wasm32", feature = "webcodecs")
+))]
+pub(crate) fn decoded_profile(
+    codec: AudioCodec,
+    input: AudioSpec,
+    output: AudioSpec,
+) -> AudioCodec {
+    if codec == AudioCodec::AacLc
+        && input.sample_rate.get().checked_mul(2) == Some(output.sample_rate.get())
+    {
+        if input.channels() == 1 && output.channels() == 2 {
+            AudioCodec::AacHeV2
+        } else {
+            AudioCodec::AacHe
+        }
+    } else {
+        codec
     }
 }
 
@@ -97,18 +122,17 @@ pub(crate) trait FrameCodec: Send + 'static {
         None
     }
 
-    /// Decoder-side algorithmic delay in PCM frames for `codec` — the
-    /// silent lead-in this concrete decoder emits **in addition to**
-    /// the encoder-declared priming. LAME-convention MP3 decoders
-    /// (Symphonia `mpa` and Apple `AudioConverter`) report 529 here;
-    /// other codecs default to 0.
-    ///
-    /// `kithara_audio::pipeline::gapless::resolve_codec_priming`
-    /// combines this with [`AudioCodec::encoder_priming_frames`] for
-    /// the [`crate::GaplessMode::CodecPriming`] fallback when probing
-    /// yields no metadata; codec `open_with_config` impls fold it into
-    /// the probed `GaplessInfo` so callers downstream see a single
-    /// fully-resolved trim.
+    /// Decoded sample clock before codec-embedded output resampling.
+    fn native_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
+    /// Profile established by the actual decoder.
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        None
+    }
+
+    /// Backend algorithmic frames added to undeclared encoder delay.
     fn decoder_algo_delay(&self, _codec: AudioCodec) -> u64 {
         0
     }
@@ -149,7 +173,7 @@ pub(crate) trait FrameCodec: Send + 'static {
     /// PCM output specification.
     fn spec(&self) -> AudioSpec;
 
-    /// Physical head duration removed while rebasing the emitted PCM clock.
+    /// Translation from raw packet coordinates to the emitted PCM clock.
     fn media_time_rebase(&self) -> Option<Duration> {
         Some(Duration::ZERO)
     }
@@ -178,6 +202,7 @@ pub(crate) trait FrameCodec: Send + 'static {
 
 #[cfg(test)]
 mod tests {
+    use kithara_signal::ChannelLayout;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -188,5 +213,27 @@ mod tests {
         assert_eq!(p.frames, 0);
         assert_eq!(p.packets, 0);
         assert_eq!(p.byte_margin, 0);
+    }
+
+    #[kithara::test]
+    #[case::sbr(1, AudioCodec::AacHe)]
+    #[case::sbr_and_ps(2, AudioCodec::AacHeV2)]
+    fn encoder_delay_profile_uses_prepared_pcm_extensions(
+        #[case] channels: u16,
+        #[case] expected: AudioCodec,
+    ) {
+        let input = AudioSpec::new(
+            ChannelLayout::unspecified(1),
+            NonZeroU32::new(24_000).expect("core rate"),
+        );
+        let output = AudioSpec::new(
+            ChannelLayout::unspecified(channels),
+            NonZeroU32::new(48_000).expect("output rate"),
+        );
+        assert_eq!(decoded_profile(AudioCodec::AacLc, input, output), expected);
+        assert_eq!(
+            decoded_profile(AudioCodec::AacLc, input, input),
+            AudioCodec::AacLc
+        );
     }
 }

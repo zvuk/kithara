@@ -445,6 +445,16 @@ impl FrameCodec for SymphoniaCodec {
         }
     }
 
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        let params = self.decoder.codec_params();
+        match params.profile {
+            Some(CODEC_PROFILE_AAC_HE_V2) => Some(AudioCodec::AacHeV2),
+            Some(CODEC_PROFILE_AAC_HE) => Some(AudioCodec::AacHe),
+            Some(CODEC_PROFILE_AAC_LC) => Some(AudioCodec::AacLc),
+            _ => self.codec,
+        }
+    }
+
     fn spec(&self) -> AudioSpec {
         self.spec
     }

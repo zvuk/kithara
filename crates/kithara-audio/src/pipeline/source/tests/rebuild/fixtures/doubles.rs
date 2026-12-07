@@ -178,7 +178,7 @@ impl Decoder for ProfileCountingDecoder {
 
     fn gapless_profile(&self, _codec: Option<AudioCodec>) -> GaplessProfile {
         self.gapless_profile_reads.fetch_add(1, Ordering::AcqRel);
-        GaplessProfile::new(self.spec(), None, None, 0)
+        GaplessProfile::new(self.spec(), None, None)
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -270,7 +270,7 @@ impl Decoder for RouteSignalDecoder {
     }
 
     fn gapless_profile(&self, _codec: Option<AudioCodec>) -> GaplessProfile {
-        GaplessProfile::new(self.audio_spec(), self.gapless, None, 0)
+        GaplessProfile::new(self.audio_spec(), self.gapless, None)
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {

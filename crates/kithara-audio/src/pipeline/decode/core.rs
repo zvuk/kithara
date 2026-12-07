@@ -9,12 +9,13 @@ use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_decode::{
     DecodeError, DecodeResult, Decoder, DecoderChunkOutcome,
     DecoderFactory as BackendDecoderFactory, DecoderSeekOutcome, GaplessMode, LandingClock,
+    delay::EncoderDelays,
 };
 use kithara_events::DeferredBus;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::{AudioChunk, AudioSpec};
 use kithara_stream::{
-    ByteMap, MediaInfo, OpenedReader, ReaderProfile, StreamType, VariantTransition,
+    ByteMap, MediaInfo, OpenedReader, ReaderProfile, StreamType, VariantControl, VariantTransition,
 };
 use tracing::{debug, warn};
 
@@ -42,10 +43,15 @@ type DecoderBuilder = dyn Fn(OpenedReader, Option<MediaInfo>, Option<NonZeroU32>
     + Sync;
 
 /// Decoder construction and reader-profile policy for one configured track.
-#[derive(Clone)]
+#[derive(Clone, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, with)]
 pub(crate) struct DecoderFactory {
     builder: Arc<DecoderBuilder>,
     configured_media_info: Option<MediaInfo>,
+    #[field(get, vis = "pub(crate)", deref = false)]
+    encoder_delays: Arc<EncoderDelays>,
+    #[field(with, vis = "pub(crate)")]
+    variants: Option<Arc<dyn VariantControl>>,
 }
 
 impl DecoderFactory {
@@ -63,6 +69,8 @@ impl DecoderFactory {
         Self {
             configured_media_info,
             builder: Arc::new(builder),
+            encoder_delays: Arc::default(),
+            variants: None,
         }
     }
 
@@ -72,7 +80,20 @@ impl DecoderFactory {
         media_info: Option<MediaInfo>,
         host_rate: Option<NonZeroU32>,
     ) -> Result<Box<dyn Decoder>, DecodeError> {
-        (self.builder)(reader, media_info, host_rate)
+        let control = reader.control();
+        let variant = media_info
+            .as_ref()
+            .and_then(|info| info.variant_index)
+            .unwrap_or(0) as usize;
+        let mut decoder = (self.builder)(reader, media_info, host_rate)?;
+        self.encoder_delays.resolve(
+            &mut *decoder,
+            variant,
+            self.variants.as_deref(),
+            &control,
+            |reader, info| (self.builder)(reader, Some(info.clone()), None),
+        )?;
+        Ok(decoder)
     }
 
     pub(crate) fn build_generation(
@@ -91,7 +112,8 @@ impl DecoderFactory {
         let result = catch_unwind(AssertUnwindSafe(|| {
             let decoder = self.create(reader, info.clone(), host_rate)?;
             let mut generation =
-                DecoderGeneration::new(decoder, info, offset, gate.clone(), None, gapless_mode);
+                DecoderGeneration::new(decoder, info, offset, gate.clone(), None, gapless_mode)
+                    .with_encoder_delays(Some(Arc::clone(&self.encoder_delays)));
             let outcome = if let Some(target) = landing {
                 generation.seal_visible_origin(gapless_mode);
                 generation.notify_seek();

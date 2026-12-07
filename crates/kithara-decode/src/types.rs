@@ -38,7 +38,6 @@ pub struct GaplessProfile {
     spec: AudioSpec,
     gapless: Option<GaplessInfo>,
     tail_compensation: Option<GaplessTailCompensation>,
-    default_priming_frames: u64,
 }
 
 impl GaplessProfile {
@@ -47,19 +46,12 @@ impl GaplessProfile {
         spec: AudioSpec,
         gapless: Option<GaplessInfo>,
         tail_compensation: Option<GaplessTailCompensation>,
-        default_priming_frames: u64,
     ) -> Self {
         Self {
             spec,
             gapless,
             tail_compensation,
-            default_priming_frames,
         }
-    }
-
-    #[must_use]
-    pub const fn default_priming_frames(self) -> u64 {
-        self.default_priming_frames
     }
 
     #[must_use]
