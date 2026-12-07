@@ -11,7 +11,7 @@ use syn::{
 
 use super::{
     Check, Context,
-    cancel_root_sites::{attrs_indicate_test, production_sources, scan_source},
+    forbidden_sites::{attrs_indicate_test, production_sources, scan_source},
 };
 
 pub(crate) mod consts {

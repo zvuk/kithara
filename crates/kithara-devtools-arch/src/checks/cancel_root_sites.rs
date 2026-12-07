@@ -1,15 +1,7 @@
-use std::collections::BTreeSet;
+use anyhow::Result;
+use kithara_devtools_ratchet::violation::Violation;
 
-use anyhow::{Context as _, Result};
-use kithara_devtools_context::common::scope::package_for_path;
-use kithara_devtools_ratchet::{
-    exclude::{attrs_are_test_only, attrs_have_test_marker, cfg_test_byte_ranges},
-    violation::Violation,
-    walker::relative_to,
-};
-use syn::Attribute;
-
-use super::{Check, Context};
+use super::{Check, Context, forbidden_sites::configured_pattern_sites};
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "cancel_root_sites";
@@ -37,17 +29,6 @@ See `crates/kithara-play/README.md` \"Cancel Hierarchy\" and `AGENTS.md`.";
 }
 
 pub(crate) struct CancelRootSites;
-
-pub(super) struct PatternSite {
-    pub(super) location: String,
-    pub(super) pattern: String,
-}
-
-/// A production source file: workspace-relative path and its text.
-pub(super) struct Source {
-    pub(super) path: String,
-    pub(super) content: String,
-}
 
 impl Check<crate::config::ArchConfig> for CancelRootSites {
     fn id(&self) -> &'static str {
@@ -77,129 +58,6 @@ impl Check<crate::config::ArchConfig> for CancelRootSites {
     }
 }
 
-pub(super) fn configured_pattern_sites(
-    ctx: &Context<'_>,
-    patterns: &[String],
-    allowed_files: &[String],
-    exempt_crates: &[String],
-) -> Result<Vec<PatternSite>> {
-    let mut sites = Vec::new();
-    for source in production_sources(ctx, allowed_files, exempt_crates)? {
-        sites.extend(
-            scan_source(&source.content, patterns)
-                .into_iter()
-                .map(|(line, pattern)| PatternSite {
-                    pattern,
-                    location: format!("{}:{line}", source.path),
-                }),
-        );
-    }
-    Ok(sites)
-}
-
-/// Production sources in scope: test and bench paths, `tests.rs`, exempt
-/// crates and allowed files are skipped.
-pub(super) fn production_sources(
-    ctx: &Context<'_>,
-    allowed_files: &[String],
-    exempt_crates: &[String],
-) -> Result<Vec<Source>> {
-    let exempt: BTreeSet<&str> = exempt_crates.iter().map(String::as_str).collect();
-    let allowed: BTreeSet<&str> = allowed_files.iter().map(String::as_str).collect();
-    let mut sources = Vec::new();
-
-    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-        let rel = relative_to(ctx.workspace_root, path);
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if is_test_or_bench_path(&rel_str)
-            || rel.file_name().and_then(|file| file.to_str()) == Some("tests.rs")
-            || package_for_path(ctx.metadata, path)
-                .is_some_and(|package| exempt.contains(package.name.as_str()))
-            || allowed.contains(rel_str.as_str())
-        {
-            continue;
-        }
-        sources.push(Source {
-            content: ctx
-                .scan
-                .source(path)
-                .with_context(|| format!("read {}", path.display()))?
-                .as_ref()
-                .clone(),
-            path: rel_str,
-        });
-    }
-    Ok(sources)
-}
-
-/// Pure core: the (1-based line, matched pattern) of every root-minting call in
-/// `content` that sits in production code (outside `#[cfg(test)]` ranges and
-/// line comments). Path-level allowlist / exempt-crate / test-path skips are
-/// applied by [`CancelRootSites::run`] before this is called.
-pub(super) fn scan_source(content: &str, patterns: &[String]) -> Vec<(usize, String)> {
-    if !patterns
-        .iter()
-        .any(|pattern| content.contains(pattern.as_str()))
-    {
-        return Vec::new();
-    }
-    let Some(test_ranges) = cfg_test_byte_ranges(content) else {
-        return Vec::new();
-    };
-
-    let mut hits = Vec::new();
-    let mut offset = 0;
-    for (idx, raw_line) in content.split_inclusive('\n').enumerate() {
-        let line_start = offset;
-        offset += raw_line.len();
-        let line = raw_line.trim_end_matches(['\r', '\n']);
-        let code = strip_line_comment(line);
-        let Some(pattern) = patterns.iter().find(|pattern| {
-            code.match_indices(pattern.as_str()).any(|(pos, _)| {
-                let start = line_start + pos;
-                let end = start + pattern.len();
-                !test_ranges
-                    .iter()
-                    .any(|range| range.start <= start && end <= range.end)
-            })
-        }) else {
-            continue;
-        };
-        hits.push((idx + 1, pattern.clone()));
-    }
-    hits
-}
-
-fn is_test_or_bench_path(rel_str: &str) -> bool {
-    rel_str.starts_with("tests/") || rel_str.contains("/tests/") || rel_str.contains("/benches/")
-}
-
-pub(super) fn attrs_indicate_test(attrs: &[Attribute]) -> bool {
-    attrs_are_test_only(attrs) || attrs_have_test_marker(attrs)
-}
-
-/// Strip the trailing `//` line comment so the pattern match only inspects code.
-/// Keeps the part before the first `//` that is not inside a string literal
-/// (best-effort: counts unescaped double-quotes).
-pub(super) fn strip_line_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    let mut in_string = false;
-    let mut prev_backslash = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if !in_string && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            return &line[..i];
-        }
-        if b == b'"' && !prev_backslash {
-            in_string = !in_string;
-        }
-        prev_backslash = b == b'\\' && !prev_backslash;
-        i += 1;
-    }
-    line
-}
-
 #[cfg(test)]
 mod tests {
     use std::{fs, path::PathBuf};
@@ -209,10 +67,11 @@ mod tests {
     use kithara_devtools_context::common::scope::Scope;
     use tempfile::tempdir;
 
-    use super::{is_test_or_bench_path, scan_source};
     use crate::{
         checks::{
-            Check, Context, cancel_root_sites::CancelRootSites,
+            Check, Context,
+            cancel_root_sites::CancelRootSites,
+            forbidden_sites::{is_test_or_bench_path, scan_source},
             smoothing_primitive_sites::SmoothingPrimitiveSites,
         },
         config::ArchConfig,

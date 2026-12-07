@@ -148,6 +148,10 @@ include_globs = ["AGENTS.md", "**/README.md", "docs/**/*.md"]
 # adding a test), and forcing them into it would cost more than the uniformity
 # is worth.
 [readme_shape]
+header_marker = "logo.svg"
+registry_badges = true
+license_badge = true
+portable_header = true
 sections = ["Usage", "Key Types", "Features", "Integration"]
 include_globs = ["crates/*/README.md"]
 exclude_paths = []

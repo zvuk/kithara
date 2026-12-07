@@ -28,6 +28,41 @@ just lint arch --fix --apply
 
 Prints deny/warn/regression counts against `.config/arch/baseline.toml` and exits non-zero on new violations.
 
+### Configurable Level 1 checks
+
+These checks are disabled by empty configuration. Add policy to
+`.config/arch/thresholds.toml`:
+
+```toml
+[dep_quarantine]
+quarantined = ["runtime"]
+allowed_crates = ["platform"]
+
+[[dep_boundaries.rules]]
+crates = ["domain"]
+forbidden = ["adapter"]
+
+[forbidden_sites]
+patterns = ["LegacyRuntime::new"]
+allowed_files = ["crates/platform/src/runtime.rs"]
+
+[build_script_hygiene]
+forbidden_inputs = ["REVISION_ID"]
+require_rerun_directive = true
+```
+
+Quarantine checks direct normal dependency declarations, including renamed,
+optional and target-specific dependencies. Build and dev dependencies are
+excluded. `allowed_crates` and `exempt_crates` identify packages by Cargo name.
+Boundaries follow the resolved transitive normal-dependency graph.
+
+Source patterns are literal fragments outside test-only code and trailing line
+comments. Source exemptions use exact workspace-relative paths or Cargo package
+names. Build-script rules inspect declared Cargo build targets; rerun enforcement
+requires a top-level `println!` directive before an early `return` or `?`.
+`forbidden_inputs` are literal source fragments. Build-script findings retain
+compile-time paths excluded from runtime linting.
+
 ## Key Types
 
 - `ArchArgs`: CLI flags for `lint arch`.

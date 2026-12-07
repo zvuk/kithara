@@ -72,11 +72,17 @@ pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) args_wrapper_struct: ArgsWrapperStructThreshold,
     #[serde(default)]
-    pub(crate) cancel_root_sites: CancelRootSitesThreshold,
+    pub(crate) build_script_hygiene: BuildScriptHygieneThreshold,
+    #[serde(default)]
+    pub(crate) cancel_root_sites: ForbiddenSitesThreshold,
     #[serde(default)]
     pub(crate) cfg_density: CfgDensityThreshold,
     #[serde(default)]
     pub(crate) dead_exports: DeadExportsThreshold,
+    #[serde(default)]
+    pub(crate) dep_boundaries: DepBoundariesThreshold,
+    #[serde(default)]
+    pub(crate) dep_quarantine: DepQuarantineThreshold,
     #[serde(default)]
     pub(crate) dsp_kernel_routes: DspKernelRoutesThreshold,
     #[serde(default)]
@@ -99,6 +105,8 @@ pub(crate) struct ThresholdsConfig {
     pub(crate) fn_arg_count: FnArgCountThreshold,
     #[serde(default)]
     pub(crate) fn_cyclomatic: FnCyclomaticThreshold,
+    #[serde(default)]
+    pub(crate) forbidden_sites: ForbiddenSitesThreshold,
     #[serde(default)]
     pub(crate) generic_param_count: GenericParamCountThreshold,
     #[serde(default)]
@@ -134,9 +142,9 @@ pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) single_word_filenames: SingleWordFilenamesThreshold,
     #[serde(default)]
-    pub(crate) smoothing_primitive_sites: SmoothingPrimitiveSitesThreshold,
+    pub(crate) smoothing_primitive_sites: ForbiddenSitesThreshold,
     #[serde(default)]
-    pub(crate) tokio_dep_quarantine: TokioDepQuarantineThreshold,
+    pub(crate) tokio_dep_quarantine: DepQuarantineThreshold,
     #[serde(default)]
     pub(crate) trait_impl_count: TraitImplCountThreshold,
 }
@@ -611,35 +619,9 @@ pub(crate) struct PlatformLayerHygieneThreshold {
 
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct CancelRootSitesThreshold {
-    /// Relative file paths where minting a fresh cancel root
-    /// (`CancelToken::root` / `CancelToken::never`) is sanctioned: consumer-crate
-    /// owner tops, FFI bridges, `CancelScope`, and the dedicated sentinel / latch
-    /// sites.
-    #[serde(default)]
+pub(crate) struct ForbiddenSitesThreshold {
     pub(crate) allowed_files: Vec<String>,
-    /// Crates whose production *is* test scaffolding (helpers, mocks). Their
-    /// hard-coded `CancelToken::root()` / `CancelToken::never()` calls are
-    /// indistinguishable from test fixtures and don't root an orphan tree.
-    /// Project-specific — supplied via config.
-    #[serde(default)]
     pub(crate) exempt_crates: Vec<String>,
-    /// Fresh-root minting calls denied outside the allowlist: the owning-master
-    /// `CancelToken::root` and the never-cancelled sentinel
-    /// `CancelToken::never`. Both root a new cancel tree; `.child()` — the
-    /// sanctioned derivation — is not one of these.
-    #[serde(default)]
-    pub(crate) patterns: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct SmoothingPrimitiveSitesThreshold {
-    #[serde(default)]
-    pub(crate) allowed_files: Vec<String>,
-    #[serde(default)]
-    pub(crate) exempt_crates: Vec<String>,
-    #[serde(default)]
     pub(crate) patterns: Vec<String>,
 }
 
@@ -665,22 +647,9 @@ pub(crate) struct FacadePoolOwnerThreshold {
 
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct TokioDepQuarantineThreshold {
-    /// Crates whose *production* tokio coupling is not yet migrated to the
-    /// platform re-exports (W6 quarantine debt). Entries here are tracked work
-    /// to remove, not a standing exemption — adding a NEW crate with direct
-    /// production tokio still fails the gate.
-    #[serde(default)]
+pub(crate) struct DepQuarantineThreshold {
     pub(crate) allowed_crates: Vec<String>,
-    /// Crates whose direct tokio dependency is never flagged: the
-    /// workspace-hack feature-unification shim (must name every transitive
-    /// dep) and the test-support crates (their tokio is test scaffolding).
-    /// Project-specific — supplied via config.
-    #[serde(default)]
     pub(crate) exempt_crates: Vec<String>,
-    /// Crate names quarantined: a *production* (non-dev, non-build) dependency
-    /// on any of these is forbidden outside the platform owner / exemptions.
-    #[serde(default)]
     pub(crate) quarantined: Vec<String>,
 }
 
@@ -1068,6 +1037,26 @@ pub(crate) struct ModuleLayer {
     pub(crate) name: String,
     pub(crate) paths: Vec<String>,
     pub(crate) index: u32,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DepBoundariesThreshold {
+    pub(crate) rules: Vec<DependencyBoundary>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DependencyBoundary {
+    pub(crate) crates: Vec<String>,
+    pub(crate) forbidden: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct BuildScriptHygieneThreshold {
+    pub(crate) forbidden_inputs: Vec<String>,
+    pub(crate) require_rerun_directive: bool,
 }
 
 #[cfg(test)]

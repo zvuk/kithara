@@ -18,7 +18,7 @@ pub(crate) struct ReadmeShape;
 
 /// The manifest facts a crate README must agree with.
 struct Package {
-    license: String,
+    license: Option<String>,
     name: String,
     published: bool,
 }
@@ -30,6 +30,9 @@ impl Check<crate::config::StyleConfig> for ReadmeShape {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.readme_shape;
+        if cfg.include_globs.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut violations = Vec::new();
         for path in ctx.scan.text_files(ctx.scope)?.iter() {
             let rel = relative_to(ctx.workspace_root, path)
@@ -86,12 +89,8 @@ fn package(readme: &Path, metadata: &Metadata) -> Result<Package> {
             other.manifest_path
         );
     }
-    let manifest = &package.manifest_path;
     Ok(Package {
-        license: package
-            .license
-            .clone()
-            .with_context(|| format!("selected package names no license: {manifest}"))?,
+        license: package.license.clone(),
         name: package.name.to_string(),
         published: package
             .publish
@@ -108,22 +107,57 @@ fn scan_content(
 ) -> Vec<Violation> {
     let document = Document::parse(src);
     let mut violations = Vec::new();
-    violations.extend(header_violations(rel, &document, package));
+    violations.extend(header_violations(cfg, rel, &document, package));
     violations.extend(title_violations(rel, &document, package));
     violations.extend(lead_violations(rel, &document));
     violations.extend(section_violations(cfg, rel, &document));
     violations
 }
 
-fn header_violations(rel: &str, document: &Document<'_>, package: &Package) -> Vec<Violation> {
+fn header_violations(
+    cfg: &ReadmeShapeConfig,
+    rel: &str,
+    document: &Document<'_>,
+    package: &Package,
+) -> Vec<Violation> {
     let mut violations = Vec::new();
-    if !document.preamble.contains("logo.svg") {
+    if let Some(marker) = &cfg.header_marker
+        && !document.preamble.contains(marker)
+    {
         violations.push(Violation::deny(
             consts::ID,
             format!("{rel}:header"),
-            format!("{rel} does not open with the shared header: the centered logo, then the badge block"),
+            format!("{rel} header carries no configured marker `{marker}`"),
         ));
     }
+    if cfg.registry_badges {
+        violations.extend(registry_violations(rel, document, package));
+    }
+    if cfg.license_badge
+        && !package
+            .license
+            .as_deref()
+            .is_some_and(|license| document.preamble.contains(&license_badge(license)))
+    {
+        let license = package.license.as_deref().unwrap_or("(none declared)");
+        violations.push(Violation::deny(
+            consts::ID,
+            format!("{rel}:badge:license"),
+            format!("{rel} header carries no `{license}` license badge matching its manifest"),
+        ));
+    }
+    if cfg.portable_header && document.preamble.contains("../") {
+        violations.push(Violation::deny(
+            consts::ID,
+            format!("{rel}:header:escape"),
+            format!("{rel} header reaches outside the package with `../`"),
+        ));
+    }
+    violations
+}
+
+fn registry_violations(rel: &str, document: &Document<'_>, package: &Package) -> Vec<Violation> {
+    let mut violations = Vec::new();
     for (marker, badge) in registry_badges(&package.name) {
         let present = document.preamble.contains(&marker);
         if package.published && !present {
@@ -139,21 +173,6 @@ fn header_violations(rel: &str, document: &Document<'_>, package: &Package) -> V
                 format!("{rel} is `publish = false` and its header advertises a {badge} page"),
             ));
         }
-    }
-    let license = &package.license;
-    if !document.preamble.contains(&license_badge(license)) {
-        violations.push(Violation::deny(
-            consts::ID,
-            format!("{rel}:badge:license"),
-            format!("{rel} header carries no `{license}` license badge, the license its manifest declares"),
-        ));
-    }
-    if document.preamble.contains("../") {
-        violations.push(Violation::deny(
-            consts::ID,
-            format!("{rel}:header:escape"),
-            format!("{rel} header reaches outside the package with `../`; crates.io and docs.rs render this README where that path does not exist, so the logo and the license link are repository URLs"),
-        ));
     }
     violations
 }
@@ -210,6 +229,9 @@ fn section_violations(
     document: &Document<'_>,
 ) -> Vec<Violation> {
     let mut violations = Vec::new();
+    if cfg.sections.is_empty() {
+        return violations;
+    }
     let mut previous = None;
     for section in &document.sections {
         let Some(rank) = cfg.sections.iter().position(|known| known == section) else {
@@ -316,6 +338,7 @@ mod tests {
             fs::write(directory.join("Cargo.toml"), manifest).expect("package manifest");
         }
         let metadata = MetadataCommand::new()
+            .current_dir(workspace.path())
             .manifest_path(workspace.path().join("Cargo.toml"))
             .no_deps()
             .exec()
@@ -333,7 +356,7 @@ mod tests {
         ] {
             let found = package(&root.join(path), &metadata).expect("declared README owner");
             assert_eq!(found.name, name);
-            assert_eq!(found.license, license);
+            assert_eq!(found.license, Some(license.to_owned()));
             assert_eq!(found.published, published);
         }
     }
@@ -357,7 +380,7 @@ mod tests {
         let readme = metadata.workspace_root.join("shared/README.md");
         let found = package(readme.as_std_path(), &metadata).expect("declared outside README");
         assert_eq!(found.name, "member");
-        assert_eq!(found.license, "MPL-2.0");
+        assert_eq!(found.license, Some("MPL-2.0".to_owned()));
         assert!(found.published);
     }
 
@@ -383,12 +406,14 @@ mod tests {
     }
 
     fn config() -> ReadmeShapeConfig {
-        ReadmeShapeConfig::default()
+        toml::from_str(
+            "include_globs=['crates/*/README.md']\nsections=['Usage','Key Types','Features','Integration']\nheader_marker='logo.svg'\nregistry_badges=true\nlicense_badge=true\nportable_header=true\n"
+        ).expect("configured README contract")
     }
 
     fn published() -> Package {
         Package {
-            license: "MIT OR Apache-2.0".to_string(),
+            license: Some("MIT OR Apache-2.0".to_string()),
             name: "kithara-demo".to_string(),
             published: true,
         }
@@ -403,7 +428,7 @@ mod tests {
 
     fn forked() -> Package {
         Package {
-            license: "MPL-2.0".to_string(),
+            license: Some("MPL-2.0".to_string()),
             ..published()
         }
     }
@@ -617,5 +642,82 @@ mod tests {
             &config(),
             "crates/kithara-demo/src/sub/README.md"
         ));
+    }
+    fn workspace_findings(settings: ReadmeShapeConfig) -> Vec<Violation> {
+        let (directory, metadata) = readme_workspace("docs/README.md");
+        for package in &metadata.packages {
+            let manifest = fs::read_to_string(&package.manifest_path).expect("package manifest");
+            let manifest = manifest
+                .lines()
+                .filter(|line| !line.starts_with("license="))
+                .collect::<Vec<_>>()
+                .join("\n");
+            fs::write(&package.manifest_path, manifest).expect("unlicensed manifest");
+            let readme = package
+                .manifest_path
+                .parent()
+                .expect("package directory")
+                .join(package.readme.as_ref().expect("declared README"));
+            fs::write(
+                readme,
+                format!(
+                    "custom-logo.svg\n\n# {}\n\nA library.\n\n## Backends\n\nDetails.\n",
+                    package.name
+                ),
+            )
+            .expect("unbranded README");
+        }
+        let metadata = MetadataCommand::new()
+            .current_dir(directory.path())
+            .manifest_path(directory.path().join("Cargo.toml"))
+            .no_deps()
+            .exec()
+            .expect("unlicensed workspace metadata");
+        let root = metadata.workspace_root.as_std_path();
+        if !settings.include_globs.is_empty() {
+            for arguments in [
+                &["init", "--quiet"][..],
+                &["add", "docs/README.md", "packages/member/docs/README.md"][..],
+            ] {
+                assert!(
+                    std::process::Command::new("git")
+                        .current_dir(root)
+                        .args(arguments)
+                        .status()
+                        .expect("tracked README fixture")
+                        .success()
+                );
+            }
+        }
+        let mut config = crate::config::StyleConfig::default();
+        config.thresholds.readme_shape = settings;
+        let scope =
+            kithara_devtools_context::common::scope::Scope::default().with_metadata(&metadata);
+        let scan = kithara_devtools_ratchet::scan::Scan::new(root);
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+        ReadmeShape
+            .run(&Context::new(
+                &config, &metadata, root, &scope, &scan, &indexes,
+            ))
+            .expect("README check")
+    }
+
+    #[test]
+    fn empty_readme_configuration_is_a_no_op() {
+        assert!(workspace_findings(ReadmeShapeConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn configured_external_readmes_need_no_license_or_registry_badges_by_default() {
+        let mut config = ReadmeShapeConfig {
+            include_globs: vec!["packages/member/docs/README.md".into()],
+            header_marker: Some("custom-logo.svg".into()),
+            ..ReadmeShapeConfig::default()
+        };
+        assert!(workspace_findings(config.clone()).is_empty());
+        config.header_marker = Some("other.svg".into());
+        let findings = workspace_findings(config);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].key, "packages/member/docs/README.md:header");
     }
 }

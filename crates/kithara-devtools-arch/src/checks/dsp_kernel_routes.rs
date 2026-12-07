@@ -23,7 +23,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{Check, Context, cancel_root_sites::scan_source};
+use super::{Check, Context, forbidden_sites::scan_source};
 
 type Cfgs = Vec<Cfg>;
 type TaggedName = (String, Cfgs);

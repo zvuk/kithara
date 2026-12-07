@@ -426,46 +426,16 @@ const fn default_excerpt_chars() -> usize {
     120
 }
 
-/// The one shape every crate README follows.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ReadmeShapeConfig {
-    /// Documents excluded from the shape contract entirely.
-    #[serde(default)]
     pub(crate) exclude_paths: Vec<String>,
-    /// Documents the check reads.
-    #[serde(default = "default_readme_include_globs")]
     pub(crate) include_globs: Vec<String>,
-    /// Top-level sections a crate README may carry, in the order they must
-    /// appear. Every one is optional; anything outside this vocabulary is a
-    /// `###` subsection of one of them, so a reader who knows one README
-    /// knows where to look in all of them.
-    #[serde(default = "default_readme_sections")]
     pub(crate) sections: Vec<String>,
-}
-
-impl Default for ReadmeShapeConfig {
-    fn default() -> Self {
-        Self {
-            include_globs: default_readme_include_globs(),
-            sections: default_readme_sections(),
-            exclude_paths: Vec::new(),
-        }
-    }
-}
-
-fn default_readme_include_globs() -> Vec<String> {
-    ["crates/*/README.md"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
-}
-
-fn default_readme_sections() -> Vec<String> {
-    ["Usage", "Key Types", "Features", "Integration"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    pub(crate) header_marker: Option<String>,
+    pub(crate) registry_badges: bool,
+    pub(crate) license_badge: bool,
+    pub(crate) portable_header: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]

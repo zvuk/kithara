@@ -198,3 +198,103 @@ fn arch_and_style_fixes_use_the_registered_scan_policy() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn level_one_checks_are_registered_and_neutral() -> Result<()> {
+    let (_directory, ctx) = workspace()?;
+    let command = CoreCommand::Lint(LintArgs {
+        command: Some(LintCommand::Arch(ArchArgs {
+            config_dir: ".config/arch".into(),
+            check: [
+                "dep_quarantine",
+                "dep_boundaries",
+                "forbidden_sites",
+                "build_script_hygiene",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..ArchArgs::default()
+        })),
+        crates: Vec::new(),
+        paths: Vec::new(),
+        allow_dirty: false,
+        fix: false,
+    });
+    run_with_plugins(&command, &ctx, &PluginRegistry::default())
+}
+
+#[test]
+fn level_one_checks_enforce_configured_workspace_rules() -> Result<()> {
+    let (directory, _ctx) = workspace()?;
+    fs::create_dir_all(directory.path().join("blocked/src"))?;
+    fs::create_dir_all(directory.path().join(".config/arch"))?;
+    fs::write(
+        directory.path().join("Cargo.toml"),
+        "[package]\nname='sdk-fixture'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nrenamed={package='forbidden-dep',path='blocked'}\n[workspace]\nmembers=['blocked']\n",
+    )?;
+    fs::write(
+        directory.path().join("blocked/Cargo.toml"),
+        "[package]\nname='forbidden-dep'\nversion='0.1.0'\nedition='2024'\n",
+    )?;
+    fs::write(directory.path().join("blocked/src/lib.rs"), "")?;
+    fs::write(
+        directory.path().join("src/lib.rs"),
+        "fn construct() { Restricted::new(); }\n",
+    )?;
+    fs::write(
+        directory.path().join("build.rs"),
+        "fn main() { println!(\"REVISION_ID\"); }\n",
+    )?;
+    fs::write(
+        directory.path().join(".config/arch/thresholds.toml"),
+        r#"
+[dep_quarantine]
+quarantined = ["forbidden-dep"]
+
+[[dep_boundaries.rules]]
+crates = ["sdk-fixture"]
+forbidden = ["forbidden-dep"]
+
+[forbidden_sites]
+patterns = ["Restricted::new"]
+
+[build_script_hygiene]
+forbidden_inputs = ["REVISION_ID"]
+require_rerun_directive = true
+"#,
+    )?;
+    fs::write(
+        directory.path().join(".config/xtask.toml"),
+        "[lint_exclude]\npaths=['**/build.rs']\n",
+    )?;
+    let ctx = Ctx::load_from_manifest(&directory.path().join("Cargo.toml"))?;
+    for id in [
+        "dep_quarantine",
+        "dep_boundaries",
+        "forbidden_sites",
+        "build_script_hygiene",
+    ] {
+        let report = format!("reports/{id}.md");
+        let command = CoreCommand::Lint(LintArgs {
+            command: Some(LintCommand::Arch(ArchArgs {
+                report: Some(report.clone().into()),
+                config_dir: ".config/arch".into(),
+                check: vec![id.into()],
+                ..ArchArgs::default()
+            })),
+            crates: Vec::new(),
+            paths: Vec::new(),
+            allow_dirty: false,
+            fix: false,
+        });
+        assert!(
+            run_with_plugins(&command, &ctx, &PluginRegistry::default()).is_err(),
+            "{id}"
+        );
+        assert!(
+            fs::read_to_string(directory.path().join(report))?.contains(id),
+            "{id}"
+        );
+    }
+    Ok(())
+}
