@@ -1,8 +1,4 @@
-use std::{
-    fs, io,
-    path::Path,
-    process::Command,
-};
+use std::{fs, io, path::Path, process::Command};
 
 use axum::{Router, body::Body, http::header, response::IntoResponse, routing::get};
 use futures::stream;
@@ -18,7 +14,10 @@ use kithara_test_utils::{TestHttpServer, TestTempDir};
 use tower_http::services::ServeDir;
 use url::Url;
 
-use super::{LiveRadio, publisher::{RadioMedia, RadioState}};
+use super::{
+    LiveRadio,
+    publisher::{RadioMedia, RadioState},
+};
 
 struct Segment {
     uri: String,
