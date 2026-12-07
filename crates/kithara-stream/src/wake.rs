@@ -1,11 +1,8 @@
 #![forbid(unsafe_code)]
 
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use kithara_platform::sync::Arc;
+use kithara_platform::sync::{Arc, OnceLock};
 
 /// Reader-to-peer wake armed lock-free on the core and flushed by the off-core scheduler shell.
 /// Delivering the peer task waker can issue a syscall, so the real-time core must not call it.

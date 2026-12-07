@@ -1,5 +1,4 @@
-use std::sync::OnceLock;
-
+use kithara_platform::sync::OnceLock;
 use symphonia::{
     core::{codecs::registry::CodecRegistry, formats::probe::Probe},
     default::{

@@ -1,10 +1,11 @@
-use std::{cell::RefCell, sync::OnceLock};
+use std::cell::RefCell;
 
 use kithara::{
     host::{HostConfig, wasm},
     platform::{
-        sync::{Arc, Mutex, mpsc},
+        sync::{Arc, Mutex, OnceLock},
         thread,
+        tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
     },
     play::{ResourcePrep, wasm as play_wasm},
     queue::{QueueCommand, QueueConfig, QueueError, TrackId},
@@ -75,7 +76,7 @@ pub(crate) fn tick_and_poll() {
 
 struct Engine {
     resources: Mutex<ResourceBuilder>,
-    analysis: mpsc::Sender<AnalysisRequest>,
+    analysis: UnboundedSender<AnalysisRequest>,
 }
 
 /// Main-thread endpoint to the Queue's sole postbox and published view.
@@ -110,7 +111,7 @@ impl QueueBridge {
                 .build(),
         );
         let control = queue.control();
-        let (analysis, requests) = mpsc::channel();
+        let (analysis, requests) = unbounded_channel();
         let worker = thread::spawn_named("kithara-web-queue", move || {
             crate::web::worker::worker_main(queue, host_sender, pools, requests);
         });
@@ -179,7 +180,7 @@ impl QueueBridge {
     pub(in crate::web) fn analysis_request(
         &self,
         id: TrackId,
-    ) -> Result<(mpsc::Sender<AnalysisRequest>, AnalysisRequest), FfiError> {
+    ) -> Result<(UnboundedSender<AnalysisRequest>, AnalysisRequest), FfiError> {
         let engine = self.engine()?;
         Ok((
             engine.analysis.clone(),

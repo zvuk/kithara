@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use bytes::Bytes;
 use kithara::{
     drm::{DrmError, KeyProcessResult, KeyProcessor},
@@ -21,8 +19,8 @@ struct KeyMsg {
     key: Vec<u8>,
 }
 
-/// Shared state for the cross-thread DRM key round-trip. Lives behind a
-/// single process-wide [`LazyLock`] so the main thread (which installs the
+/// Shared state for the cross-thread DRM key round-trip. Lives in a
+/// single process-wide static so the main thread (which installs the
 /// JS processor and drains requests) and the engine Worker (which posts
 /// requests from its `KeyProcessor` closure) reach the same channel.
 struct KeyBridge {
@@ -37,11 +35,11 @@ struct KeyBridge {
     request_tx: Mutex<Option<mpsc::Sender<KeyMsg>>>,
 }
 
-static BRIDGE: LazyLock<KeyBridge> = LazyLock::new(|| KeyBridge {
+static BRIDGE: KeyBridge = KeyBridge {
     request_tx: Mutex::new(None),
     request_rx: Mutex::new(None),
     processor: Mutex::new(None),
-});
+};
 
 /// Register the main-thread JS key processor and (idempotently) create the
 /// worker → main key-request channel. Called from

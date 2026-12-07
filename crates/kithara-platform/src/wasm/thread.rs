@@ -1,4 +1,4 @@
-use std::sync::{OnceLock, atomic::Ordering};
+use std::sync::atomic::Ordering;
 pub use std::time::Duration;
 
 /// `dashmap` shards, and anything else built on `parking_lot_core`, block a worker once
@@ -9,6 +9,7 @@ use parking_lot_core as _;
 use wasm_bindgen::JsCast;
 use wasm_safe_thread::Builder as WasmThreadBuilder;
 
+use super::sync::OnceLock;
 use crate::common::thread_id::{ACTIVE_NAMED_THREADS, thread_id_hash};
 pub use crate::common::{
     thread_class::{ThreadClass, set_current_class},

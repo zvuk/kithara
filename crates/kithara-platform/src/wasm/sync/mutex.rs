@@ -8,7 +8,7 @@ pub struct Mutex<T>(WasmMutex<T>);
 
 impl<T> Mutex<T> {
     #[inline]
-    pub fn new(value: T) -> Self {
+    pub const fn new(value: T) -> Self {
         Self(WasmMutex::new(value))
     }
 

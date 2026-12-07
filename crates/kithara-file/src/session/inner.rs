@@ -1,10 +1,7 @@
 use std::{
     io,
     io::Error,
-    sync::{
-        OnceLock,
-        atomic::{AtomicBool, AtomicU8, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
     task::{Wake, Waker},
 };
 
@@ -14,7 +11,7 @@ use kithara_events::EventBus;
 use kithara_mp4::ReadAt;
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 use kithara_storage::ResourceStatus;
 use kithara_stream::{MediaInfo, WorkerWake, id3v2_tag_len};

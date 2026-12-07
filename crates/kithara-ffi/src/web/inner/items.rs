@@ -245,10 +245,14 @@ impl WasmInner {
 
 #[cfg(test)]
 mod tests {
-    use std::{num::NonZeroU32, sync::OnceLock};
+    use std::num::NonZeroU32;
 
     use ::kithara::{
-        platform::{sync::Mutex, thread, tokio::sync::oneshot::error::TryRecvError},
+        platform::{
+            sync::{Mutex, OnceLock},
+            thread,
+            tokio::sync::oneshot::error::TryRecvError,
+        },
         play::{
             DeckMixSettings, DeckPass, DeckProtocol, DeckSnapshot, DispatcherProtocol, HostedDeck,
             Outbox, PlayError, PlayWorker, PlayWorkerConfig, ResourceLoad, ResourcePrep,
