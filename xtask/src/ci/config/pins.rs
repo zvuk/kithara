@@ -68,6 +68,7 @@ pub(crate) struct CiPins {
     pub(crate) kache_linux_arm64_sha256: String,
     pub(crate) kache_macos_arm64_sha256: String,
     pub(crate) kache_windows_amd64_sha256: String,
+    pub(crate) libdrm_version: String,
     pub(crate) linux_base_digest: String,
     pub(crate) linux_android_image: String,
     pub(crate) linux_android_runner_image: String,
@@ -84,6 +85,7 @@ pub(crate) struct CiPins {
     /// Build the guest macOS must report. The CI VM is built locally from the
     /// matching Apple restore image instead of pulled from a registry.
     pub(crate) macos_guest_build: String,
+    pub(crate) mesa_vulkan_drivers_version: String,
     pub(crate) monkeys_audio_version: String,
     pub(crate) monkeys_audio_source_sha256: String,
     pub(crate) monkeys_audio_source_url: String,
@@ -164,6 +166,7 @@ impl CiPins {
                 "ios_simulator_device_type",
                 self.ios_simulator_device_type.as_str(),
             ),
+            ("libdrm_version", self.libdrm_version.as_str()),
             ("linux_android_image", self.linux_android_image.as_str()),
             (
                 "linux_android_runner_image",
@@ -175,6 +178,10 @@ impl CiPins {
             ("lockbud_rev", self.lockbud_rev.as_str()),
             ("lockbud_toolchain", self.lockbud_toolchain.as_str()),
             ("macos_guest_build", self.macos_guest_build.as_str()),
+            (
+                "mesa_vulkan_drivers_version",
+                self.mesa_vulkan_drivers_version.as_str(),
+            ),
             ("monkeys_audio_version", self.monkeys_audio_version.as_str()),
             (
                 "monkeys_audio_source_url",

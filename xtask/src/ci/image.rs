@@ -212,6 +212,11 @@ pub(crate) fn linux_build_args(pins: &CiPins) -> Result<Vec<(&'static str, Strin
         ("RTSAN_VERSION", pins.rtsan_version.clone()),
         ("RTSAN_AMD64_SHA256", pins.rtsan_linux_amd64_sha256.clone()),
         ("RTSAN_ARM64_SHA256", pins.rtsan_linux_arm64_sha256.clone()),
+        ("LIBDRM_VERSION", pins.libdrm_version.clone()),
+        (
+            "MESA_VULKAN_DRIVERS_VERSION",
+            pins.mesa_vulkan_drivers_version.clone(),
+        ),
         (
             "SKILLEVALUATOR_VERSION",
             pins.skillevaluator_version.clone(),
@@ -411,14 +416,28 @@ mod tests {
 
     #[test]
     fn the_toolchain_image_installs_backports_mesa_vulkan_drivers() {
+        let pins = &fixture().pins;
+        let arguments: BTreeMap<_, _> = linux_build_args(pins).unwrap().into_iter().collect();
+        for (name, expected) in [
+            ("LIBDRM_VERSION", &pins.libdrm_version),
+            (
+                "MESA_VULKAN_DRIVERS_VERSION",
+                &pins.mesa_vulkan_drivers_version,
+            ),
+        ] {
+            assert_eq!(arguments.get(name), Some(expected));
+        }
         let recipe = fs::read_to_string(workspace_root().join("docker/ci.Dockerfile")).unwrap();
         for required in [
             "/etc/apt/sources.list.d/bookworm-backports.sources",
-            "mesa-vulkan-drivers/bookworm-backports",
-            "libdrm2/bookworm-backports",
-            "libdrm-amdgpu1/bookworm-backports",
-            "libdrm-common/bookworm-backports",
-            "\"$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)\" ge \"25.0\"",
+            "\"mesa-vulkan-drivers=${MESA_VULKAN_DRIVERS_VERSION}\"",
+            "\"libdrm2=${LIBDRM_VERSION}\"",
+            "\"libdrm-amdgpu1=${LIBDRM_VERSION}\"",
+            "\"libdrm-common=${LIBDRM_VERSION}\"",
+            "\"$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)\" eq \"${MESA_VULKAN_DRIVERS_VERSION}\"",
+            "\"$(dpkg-query -W -f='${Version}' libdrm2)\" eq \"${LIBDRM_VERSION}\"",
+            "\"$(dpkg-query -W -f='${Version}' libdrm-amdgpu1)\" eq \"${LIBDRM_VERSION}\"",
+            "\"$(dpkg-query -W -f='${Version}' libdrm-common)\" eq \"${LIBDRM_VERSION}\"",
         ] {
             assert!(
                 recipe.contains(required),

@@ -33,9 +33,11 @@ ARG JUST_VERSION
 ARG KACHE_VERSION
 ARG KACHE_AMD64_SHA256
 ARG KACHE_ARM64_SHA256
+ARG LIBDRM_VERSION
 ARG LOCKBUD_REV
 ARG LOCKBUD_TOOLCHAIN
 ARG MD_FORMATTER_VERSION
+ARG MESA_VULKAN_DRIVERS_VERSION
 ARG MSRV_TOOLCHAIN
 ARG NIGHTLY_TOOLCHAIN
 ARG RTSAN_AMD64_SHA256
@@ -64,8 +66,8 @@ ENV WASM_SLIM_TOOLCHAIN=${NIGHTLY_TOOLCHAIN}
 # container: the kernel side is the host's, but the userspace driver and the
 # manifest the Vulkan loader reads to find it have to be in the image.
 # Bookworm's Mesa 22.3 RADV driver intermittently returns all-black frames
-# during offscreen Vulkan readback on AMD GFX1036; install the backported
-# Mesa 25 Vulkan drivers and their matching libdrm libraries.
+# during offscreen Vulkan readback on AMD GFX1036; install the pinned
+# backported Mesa 25 Vulkan drivers and their matching libdrm libraries.
 RUN printf '%s\n' \
       'Types: deb' \
       'URIs: http://deb.debian.org/debian' \
@@ -78,10 +80,10 @@ RUN printf '%s\n' \
     ca-certificates chromium chromium-driver curl ffmpeg firefox-esr git \
     clang libclang-dev lld llvm mold ninja-build pkg-config \
     bubblewrap socat ripgrep nodejs npm tar zstd \
-    mesa-vulkan-drivers/bookworm-backports \
-    libdrm2/bookworm-backports \
-    libdrm-amdgpu1/bookworm-backports \
-    libdrm-common/bookworm-backports \
+    "mesa-vulkan-drivers=${MESA_VULKAN_DRIVERS_VERSION}" \
+    "libdrm2=${LIBDRM_VERSION}" \
+    "libdrm-amdgpu1=${LIBDRM_VERSION}" \
+    "libdrm-common=${LIBDRM_VERSION}" \
     pulseaudio libasound2-plugins \
     libasound2-dev libdbus-1-dev libssl-dev \
     libavcodec-dev libavformat-dev libavfilter-dev libavdevice-dev \
@@ -89,7 +91,13 @@ RUN printf '%s\n' \
  && test "$(dpkg-query -W -f='${Version}' chromium)" = \
          "$(dpkg-query -W -f='${Version}' chromium-driver)" \
  && dpkg --compare-versions \
-         "$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)" ge "25.0" \
+         "$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)" eq "${MESA_VULKAN_DRIVERS_VERSION}" \
+ && dpkg --compare-versions \
+         "$(dpkg-query -W -f='${Version}' libdrm2)" eq "${LIBDRM_VERSION}" \
+ && dpkg --compare-versions \
+         "$(dpkg-query -W -f='${Version}' libdrm-amdgpu1)" eq "${LIBDRM_VERSION}" \
+ && dpkg --compare-versions \
+         "$(dpkg-query -W -f='${Version}' libdrm-common)" eq "${LIBDRM_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 
 # Debian ships CMake 3.25, and a vendored native dependency requires 3.30 or
