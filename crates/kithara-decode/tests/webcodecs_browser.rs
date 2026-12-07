@@ -601,10 +601,11 @@ fn decode_to_eof(
     backend: DecoderBackend,
     fixture: &str,
 ) -> DecodeSummary {
-    let spec = decoder.spec();
-    assert_eq!(spec.sample_rate.get(), EXPECTED_SAMPLE_RATE);
-    assert_eq!(spec.channels(), EXPECTED_CHANNELS);
+    let initial = decoder.spec();
+    assert_eq!(initial.sample_rate.get(), EXPECTED_SAMPLE_RATE);
+    assert_eq!(initial.channels(), EXPECTED_CHANNELS);
 
+    let mut decoded_spec = None;
     let mut frames = 0usize;
     let mut non_empty_chunks = 0usize;
     let mut saw_ascending = false;
@@ -620,10 +621,14 @@ fn decode_to_eof(
                     chunk.samples.iter().all(|sample| sample.is_finite()),
                     "{backend} emitted non-finite PCM"
                 );
-                assert_eq!(chunk.spec(), spec);
+                let actual = chunk.spec();
+                assert_eq!(actual.sample_rate, initial.sample_rate);
+                assert_eq!(actual.channels(), initial.channels());
+                assert_eq!(actual, decoder.spec());
+                assert_eq!(actual, *decoded_spec.get_or_insert(actual));
                 frames += chunk.frames();
                 non_empty_chunks += 1;
-                saw_ascending |= detect_direction(&chunk.samples, usize::from(spec.channels()))
+                saw_ascending |= detect_direction(&chunk.samples, usize::from(actual.channels()))
                     == SignalDirection::Ascending;
             }
             DecoderChunkOutcome::Pending(_) => {}
@@ -635,7 +640,7 @@ fn decode_to_eof(
     }
 
     DecodeSummary {
-        spec,
+        spec: decoded_spec.expect("fixture must produce decoded PCM"),
         eof,
         saw_ascending,
         frames,
@@ -653,6 +658,7 @@ fn assert_common_parity(
     assert!(symphonia.eof, "Symphonia {fixture} must reach EOF");
     assert_eq!(webcodecs.spec.channels(), symphonia.spec.channels());
     assert_eq!(webcodecs.spec.sample_rate, symphonia.spec.sample_rate);
+    assert_eq!(symphonia.spec.layout, ChannelLayout::STEREO);
     assert_eq!(
         webcodecs.spec.layout,
         ChannelLayout::unspecified(webcodecs.spec.channels())
