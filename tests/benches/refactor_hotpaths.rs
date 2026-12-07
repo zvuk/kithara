@@ -3,7 +3,7 @@
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
-    num::{NonZeroU32, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU128, NonZeroUsize},
 };
 
 use axum::{
@@ -15,7 +15,7 @@ use axum::{
     routing::get,
 };
 use bytes::Bytes;
-use criterion::{BatchSize, BenchmarkId, Criterion, SamplingMode};
+use criterion::{BatchSize, BenchmarkId, Criterion, SamplingMode, Throughput};
 use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{AudioConfig, AudioRead, mock::TestPcmReader},
@@ -35,7 +35,9 @@ use kithara::{
         Resampler, ResamplerConfig, ResamplerMode, ResamplerOptions, ResamplerQuality,
         ResamplerSettings, create_resampler, rubato::RubatoBackend,
     },
-    signal::{AudioSpec, FrameCount, InterleavedView, PlanarBuffer},
+    signal::{
+        AudioSpec, ExponentialApproach, FrameCount, InterleavedView, PlanarBuffer, SourceSpan,
+    },
     stream::Stream,
 };
 use kithara_dsp::{deinterleave_channels_into_at, interleave_into};
@@ -65,6 +67,8 @@ mod consts {
 const LAYOUT_FRAMES: usize = 4096;
 /// Sample rate of the layout benches.
 const LAYOUT_RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("48 kHz is non-zero");
+/// Frames per `SourceSteps` quantum benchmark.
+const SOURCE_STEPS_FRAMES: u64 = 512;
 
 /// The generated full-length MPEG clip the benchmark server and decoders read.
 fn test_mp3_bytes() -> &'static [u8] {
@@ -486,6 +490,118 @@ fn bench_layout(c: &mut Criterion) {
     group.finish();
 }
 
+fn source_steps_cases() -> [(&'static str, SourceSpan); 6] {
+    let rate_48k = LAYOUT_RATE;
+    let rate_44k = NonZeroU32::new(44_100).expect("44.1 kHz is non-zero");
+    let q32 = NonZeroU128::new(1_u128 << 32).expect("Q32 denominator");
+    let third = NonZeroU128::new(3).expect("third denominator");
+
+    let rational_constant_pow2 = SourceSpan::try_from((
+        (10_000_u128 << 32) + 123_456,
+        (1_u128 << 32) + (1_u128 << 29),
+        q32,
+        rate_48k,
+        SOURCE_STEPS_FRAMES,
+    ))
+    .expect("rational constant pow2 span");
+
+    let audio_den = NonZeroU128::new(44_100 * 1024).expect("audio ramp denominator");
+    let rational_ramp_audio_rate = SourceSpan::try_from((
+        10_000 * audio_den.get() + 7,
+        audio_den.get(),
+        37,
+        audio_den,
+        rate_44k,
+        SOURCE_STEPS_FRAMES,
+    ))
+    .expect("rational ramp audio rate span");
+
+    let approach_curve = ExponentialApproach::new(1.0, 1.05, 240.0).expect("approach curve");
+    let approach_unscaled_dyadic = SourceSpan::approaching(
+        (10_000_u128 << 32) + 777,
+        q32,
+        approach_curve,
+        0,
+        rate_48k,
+        SOURCE_STEPS_FRAMES,
+    )
+    .expect("approach unscaled dyadic span");
+
+    let resumed_curve = ExponentialApproach::new(1.0, 1.033_333_333_333_333_4, 240.0)
+        .expect("resumed curve")
+        .resumed(383)
+        .expect("resumed phase");
+    let approach_resumed_odd_origin = SourceSpan::approaching(
+        30_001,
+        third,
+        resumed_curve,
+        0,
+        rate_48k,
+        SOURCE_STEPS_FRAMES,
+    )
+    .expect("approach resumed odd origin span");
+
+    let host_clock =
+        SourceSpan::new(0, SOURCE_STEPS_FRAMES, rate_48k, SOURCE_STEPS_FRAMES).expect("host clock");
+    let source_44k = SourceSpan::approaching(
+        30_001,
+        third,
+        approach_curve,
+        0,
+        rate_44k,
+        SOURCE_STEPS_FRAMES,
+    )
+    .expect("44.1 kHz approach");
+    let approach_scaled_44k_48k = host_clock
+        .map_output_span(0, source_44k)
+        .expect("scaled 147/160 approach");
+
+    let instant_curve = ExponentialApproach::new(1.0, 1.05, 0.0).expect("instant curve");
+    let approach_settled_instant = SourceSpan::approaching(
+        30_001,
+        third,
+        instant_curve,
+        0,
+        rate_48k,
+        SOURCE_STEPS_FRAMES,
+    )
+    .expect("approach settled instant span");
+
+    [
+        ("rational_constant_pow2", rational_constant_pow2),
+        ("rational_ramp_audio_rate", rational_ramp_audio_rate),
+        ("approach_unscaled_dyadic", approach_unscaled_dyadic),
+        ("approach_resumed_odd_origin", approach_resumed_odd_origin),
+        ("approach_scaled_44k_48k", approach_scaled_44k_48k),
+        ("approach_settled_instant", approach_settled_instant),
+    ]
+}
+
+fn run_source_steps(span: SourceSpan) -> (u64, f64, f64) {
+    let mut steps = span.source_steps().expect("bench source steps");
+    let mut frame_acc = 0_u64;
+    let mut frac_acc = 0.0_f64;
+    let mut adv_acc = 0.0_f64;
+    for _ in 0..SOURCE_STEPS_FRAMES {
+        let step = steps.next_step().expect("bench source step");
+        frame_acc = frame_acc.wrapping_add(step.frame);
+        frac_acc += step.fraction;
+        adv_acc += step.advance;
+    }
+    (frame_acc, frac_acc, adv_acc)
+}
+
+fn bench_source_steps(c: &mut Criterion) {
+    let mut group = c.benchmark_group("source_steps");
+    group.throughput(Throughput::Elements(SOURCE_STEPS_FRAMES));
+    for (label, span) in source_steps_cases() {
+        group.bench_function(BenchmarkId::new("case", label), |b| {
+            b.iter(|| run_source_steps(*std::hint::black_box(&span)));
+        });
+    }
+    group.finish();
+}
+
 async fn render_player(ducking: SessionDuckingMode) -> OfflinePlayer {
     let rate = NonZeroU32::new(48_000).expect("bench sample rate");
     let player = OfflinePlayer::with_options(
@@ -575,6 +691,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     bench_audio_file_new_and_read(c);
     bench_hls_stream_seek_read(c);
     bench_layout(c);
+    bench_source_steps(c);
     bench_render_buffers(c);
     render_buffer_cases::bench(c);
     filter_chain::bench(c);
@@ -589,6 +706,7 @@ metabench::main!(
         REFACTOR_AUDIO,
         REFACTOR_HLS,
         REFACTOR_LAYOUT,
+        REFACTOR_SOURCE_STEPS,
         REFACTOR_RENDER_PLAYER,
         REFACTOR_DECK_EQ,
         REFACTOR_FILTER_SWEEP,
