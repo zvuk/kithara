@@ -93,7 +93,7 @@ extension IntegrationRegressionsIOS {
         player.insert(item, after: nil)
         player.play()
         try #require(await contractFact { facts.ready > 0 })
-        try #require(try await TestServerFixture.pending(fixture) > 0)
+        try #require(try await contractFact { try await TestServerFixture.pending(fixture) > 0 })
         #expect(facts.current == nil)
         player.insert(item, after: nil)
         try await TestServerFixture.release(fixture)
