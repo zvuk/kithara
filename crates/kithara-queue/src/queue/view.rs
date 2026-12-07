@@ -52,6 +52,7 @@ where
     repeat: RepeatMode,
     action: ActionAtItemEnd,
     initial: TrackSettings,
+    projected_rate: f32,
     controls: Option<WarpControls>,
     slot: Option<SlotSnapshot>,
     sample_rate: u32,
@@ -106,6 +107,7 @@ where
             repeat: navigation.repeat_mode(),
             action,
             initial,
+            projected_rate: initial.speed(),
             controls,
             slot: None,
             sample_rate: 0,
@@ -152,6 +154,7 @@ where
             .and_then(|index| self.active.get(index))
             .map(|active| &active.track);
         let follows_host = shown.map(Track::follows_host);
+        let projected_rate = shown.map_or(self.config.track, Track::projected).speed();
         let mut track = shown.map(|track| track.snapshot().as_ref().clone());
         if let Some(track) = &mut track {
             if self.current == Some(track.item) {
@@ -187,6 +190,7 @@ where
             repeat: self.navigation.repeat_mode(),
             action: self.config.action_at_item_end,
             initial: self.config.track,
+            projected_rate,
             controls: self.config.warp_controls(),
             slot,
             sample_rate: self.deck.mixer.sample_rate,
@@ -397,6 +401,8 @@ where
         self.view.read().follows_host
     }
 
+    /// Confirmed playback speed for the shown track, or the initial
+    /// configured speed before a track opens.
     #[must_use]
     pub fn default_rate(&self) -> f32 {
         let snapshot = self.view.read();
@@ -404,6 +410,13 @@ where
             .track
             .as_ref()
             .map_or_else(|| snapshot.initial.speed(), |track| track.speed)
+    }
+
+    /// Target playback speed for the shown track, including accepted
+    /// in-flight rate changes before the audio thread confirms them.
+    #[must_use]
+    pub fn projected_rate(&self) -> f32 {
+        self.view.read().projected_rate
     }
 
     /// Settings inherited by this deck's active and later tracks.
