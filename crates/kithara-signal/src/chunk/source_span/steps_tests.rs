@@ -1246,6 +1246,49 @@ fn rational_shrinking_property_parity() {
 }
 
 #[kithara::test]
+fn rational_headroom_shrinking_property() {
+    let mut runner = TestRunner::new(Config {
+        cases: if cfg!(miri) { 8 } else { 128 },
+        source_file: Some(file!()),
+        ..Config::default()
+    });
+    runner
+        .run(&(any::<u128>(), any::<u128>()), |(origin, step)| {
+            let mut actual = SourceSteps::new(Mapping::Rational(Rational {
+                numerator: origin,
+                denominator: nz128(u128::MAX),
+                step,
+                step_change: 0,
+            }))
+            .expect("wide cursor");
+            let mut high = 0u128;
+            let mut low = origin;
+            for _ in 0..16 {
+                // Two limbs retain the full position; 2^128 == 1 modulo u128::MAX.
+                let (reduced, carry) = low.overflowing_add(high);
+                let (whole, rest) = if carry {
+                    (high + 1, reduced + 1)
+                } else if reduced == u128::MAX {
+                    (high + 1, 0)
+                } else {
+                    (high, reduced)
+                };
+                let expected = (
+                    u64::try_from(whole).expect("small whole"),
+                    (rest.to_f64().expect("rest") / u128::MAX.to_f64().expect("den")).to_bits(),
+                    (step.to_f64().expect("step") / u128::MAX.to_f64().expect("den")).to_bits(),
+                );
+                assert_eq!(step_bits(actual.next_step()), Some(expected));
+                let (next_low, carry) = low.overflowing_add(step);
+                low = next_low;
+                high += u128::from(carry);
+            }
+            Ok(())
+        })
+        .expect("shrinking headroom parity");
+}
+
+#[kithara::test]
 fn approach_shrinking_property_parity() {
     let strategy = (
         (16u32..241, 16u32..241, 0u32..48_001),
