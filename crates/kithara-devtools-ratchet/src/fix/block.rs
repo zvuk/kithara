@@ -147,7 +147,10 @@ pub fn deletion_range(src: &str, range: Range<usize>) -> Range<usize> {
 
 /// Walk backwards from `item_start` absorbing contiguous outer comments
 /// that immediately precede the item (no blank line between them and the
-/// item). Stops at `lower_bound`.
+/// item). Stops at `lower_bound`. The result is the first comment's own
+/// start, never its indentation, so every block starts at a token whether or
+/// not it absorbed a comment, and a block moved into another slot keeps that
+/// slot's indentation.
 fn expand_leading(src: &str, item_start: usize, lower_bound: usize) -> usize {
     let bytes = src.as_bytes();
     let mut cursor = item_start;
@@ -169,8 +172,9 @@ fn expand_leading(src: &str, item_start: usize, lower_bound: usize) -> usize {
         if trimmed.starts_with("///") || trimmed.starts_with("//!") {
             return cursor;
         }
-        if trimmed.starts_with("//") || is_block_comment_only(trimmed) {
-            cursor = line_start;
+        let comment_start = line_start + (line_text.len() - trimmed.len());
+        if comment_start < cursor && (trimmed.starts_with("//") || is_block_comment_only(trimmed)) {
+            cursor = comment_start;
             continue;
         }
         return cursor;
@@ -365,10 +369,7 @@ mod tests {
     fn outer_line_comment_no_blank_line_is_absorbed() {
         let input = "    // explain a\n    <<a: u32>>,\n    <<b: u32>>,\n";
         let (src, blocks) = run(input).unwrap();
-        assert_eq!(
-            &src[blocks[0].bytes.clone()],
-            "    // explain a\n    a: u32,",
-        );
+        assert_eq!(&src[blocks[0].bytes.clone()], "// explain a\n    a: u32,",);
         assert_eq!(&src[blocks[1].bytes.clone()], "b: u32,");
     }
 
@@ -388,7 +389,7 @@ mod tests {
         let (src, blocks) = run(input).unwrap();
         assert_eq!(
             &src[blocks[0].bytes.clone()],
-            "    // first\n    // second\n    a: u32,",
+            "// first\n    // second\n    a: u32,",
         );
     }
 
@@ -396,7 +397,7 @@ mod tests {
     fn outer_block_comment_absorbed() {
         let input = "    /* hint */\n    <<a: u32>>,\n    <<b: u32>>,\n";
         let (src, blocks) = run(input).unwrap();
-        assert_eq!(&src[blocks[0].bytes.clone()], "    /* hint */\n    a: u32,",);
+        assert_eq!(&src[blocks[0].bytes.clone()], "/* hint */\n    a: u32,",);
     }
 
     #[test]

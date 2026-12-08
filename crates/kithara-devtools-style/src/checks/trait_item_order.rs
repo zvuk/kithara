@@ -580,6 +580,35 @@ trait Foo {
     }
 
     #[test]
+    fn a_moved_item_keeps_the_indentation_of_its_new_slot() {
+        let src = "\
+struct Foo;
+
+impl Foo {
+    fn zebra(&self) {}
+
+    // why alpha
+    fn alpha(&self) {}
+}
+";
+        let (out, skipped) = run_fix(src);
+        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        assert_eq!(
+            out,
+            "\
+struct Foo;
+
+impl Foo {
+    // why alpha
+    fn alpha(&self) {}
+
+    fn zebra(&self) {}
+}
+"
+        );
+    }
+
+    #[test]
     fn idempotent_run() {
         let src = "\
 trait Foo {
