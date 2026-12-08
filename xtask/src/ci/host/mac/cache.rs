@@ -66,7 +66,9 @@ pub(super) fn launchd(
         &arguments.iter().map(String::as_str).collect::<Vec<_>>(),
         &config.host.host_root.join("logs/cache.log"),
         &path,
-        "<key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>",
+        "<key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>\
+         <key>SoftResourceLimits</key><dict>\
+         <key>NumberOfFiles</key><integer>65536</integer></dict>",
     ))
 }
 
@@ -142,6 +144,11 @@ mod tests {
         assert!(!definition.contains("old:19000"));
         assert!(!definition.contains("docker"));
         assert_eq!(dictionary["KeepAlive"].as_boolean(), Some(true));
+        assert_eq!(
+            dictionary["SoftResourceLimits"].as_dictionary().unwrap()["NumberOfFiles"]
+                .as_unsigned_integer(),
+            Some(65_536)
+        );
         assert!(
             dictionary["EnvironmentVariables"].as_dictionary().unwrap()["PATH"]
                 .as_string()

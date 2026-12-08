@@ -262,6 +262,11 @@ impl<'a> ServiceInstaller<'a> {
             (self.service_root().join("bin"), "0755", "root"),
             (self.service_root().join("bridge"), "0755", "root"),
             (
+                self.service_root().join("bridge/logs"),
+                "0750",
+                self.config.host.sync_user.as_str(),
+            ),
+            (
                 self.service_root().join("bridge/secrets"),
                 "0700",
                 self.config.host.sync_user.as_str(),
@@ -280,7 +285,7 @@ impl<'a> ServiceInstaller<'a> {
         ] {
             self.install_directory(&path, mode, owner)?;
         }
-        let log = self.config.host.host_root.join("logs/bridge.log");
+        let log = self.service_root().join("bridge/logs/bridge.log");
         if !log.exists() {
             self.install_empty_file(&log, "0640", &self.config.host.sync_user)?;
         }
@@ -430,7 +435,16 @@ impl<'a> ServiceInstaller<'a> {
         let cleanup = launchd(
             "com.zvuk.kithara-ci.cleanup",
             &[
-                &binary, "ci", "host", "mac", "--config", &config, "--pins", &pins, "cleanup",
+                "/usr/bin/env",
+                &binary,
+                "ci",
+                "host",
+                "mac",
+                "--config",
+                &config,
+                "--pins",
+                &pins,
+                "cleanup",
             ],
             &logs.join("cleanup.log"),
             &path,
@@ -448,7 +462,16 @@ impl<'a> ServiceInstaller<'a> {
         let health = launchd(
             "com.zvuk.kithara-ci.health",
             &[
-                &binary, "ci", "host", "mac", "--config", &config, "--pins", &pins, "health",
+                "/usr/bin/env",
+                &binary,
+                "ci",
+                "host",
+                "mac",
+                "--config",
+                &config,
+                "--pins",
+                &pins,
+                "health",
             ],
             &logs.join("health.log"),
             &path,
@@ -484,11 +507,12 @@ impl<'a> ServiceInstaller<'a> {
             .join("bridge/config.toml")
             .display()
             .to_string();
-        let log = self.config.host.host_root.join("logs/bridge.log");
+        let log = self.service_root().join("bridge/logs/bridge.log");
         let plist = bridge_launchd(
             &binary,
             &config,
             &log,
+            self.config.host.log_limit_bytes,
             &self.config.host.agent_path(&self.sync_home()),
             &self.config.host.sync_user,
         );
@@ -886,11 +910,20 @@ pub(super) fn launchd(
     )
 }
 
-fn bridge_launchd(binary: &str, config: &str, log: &Path, path: &str, user: &str) -> String {
+fn bridge_launchd(
+    binary: &str,
+    config: &str,
+    log: &Path,
+    log_limit_bytes: u64,
+    path: &str,
+    user: &str,
+) -> String {
     let extra = format!(
         "<key>StartInterval</key><integer>60</integer><key>UserName</key><string>{}</string>",
         xml(user)
     );
+    let log_file = log.display().to_string();
+    let log_limit = log_limit_bytes.to_string();
     launchd(
         "com.zvuk.kithara-ci.bridge",
         &[
@@ -901,6 +934,10 @@ fn bridge_launchd(binary: &str, config: &str, log: &Path, path: &str, user: &str
             "reconcile",
             "--config",
             config,
+            "--log-file",
+            &log_file,
+            "--log-limit-bytes",
+            &log_limit,
         ],
         log,
         path,
@@ -968,7 +1005,10 @@ mod tests {
                 .iter()
                 .map(|value| value.as_string().context("string command argument"))
                 .collect::<Result<Vec<_>>>()?;
-            Cli::try_parse_from(arguments)?;
+            let expected_binary = services.replaceable_binary().display().to_string();
+            assert_eq!(arguments.first().copied(), Some("/usr/bin/env"));
+            assert_eq!(arguments.get(1).copied(), Some(expected_binary.as_str()));
+            Cli::try_parse_from(arguments.get(1..).context("agent binary command")?)?;
         }
         Ok(())
     }
@@ -1020,25 +1060,108 @@ mod tests {
     }
 
     #[test]
-    fn bridge_agent_execs_mutable_binary_through_stable_env() {
+    fn bridge_agent_execs_mutable_binary_through_stable_env() -> Result<()> {
         let plist = bridge_launchd(
             "/Volumes/CI/toolchains/shared-bin/kithara-ci",
             "/Volumes/CI/services/bridge/config.toml",
-            Path::new("/Volumes/CI/logs/bridge.log"),
+            Path::new("/Volumes/CI/services/bridge/logs/bridge.log"),
+            20_000_000,
             "/opt/homebrew/bin:/usr/bin:/bin",
             "kithara-sync",
         );
 
-        assert!(plist.contains(
-            "<key>ProgramArguments</key><array>\
-             <string>/usr/bin/env</string>\
-             <string>/Volumes/CI/toolchains/shared-bin/kithara-ci</string>\
-             <string>ci</string><string>bridge</string><string>reconcile</string>\
-             <string>--config</string>\
-             <string>/Volumes/CI/services/bridge/config.toml</string></array>"
-        ));
+        let value = plist::Value::from_reader_xml(plist.as_bytes())?;
+        let arguments = value
+            .as_dictionary()
+            .and_then(|dictionary| dictionary.get("ProgramArguments"))
+            .and_then(plist::Value::as_array)
+            .context("bridge command arguments")?
+            .iter()
+            .map(|entry| entry.as_string().context("string command argument"))
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(
+            arguments,
+            [
+                "/usr/bin/env",
+                "/Volumes/CI/toolchains/shared-bin/kithara-ci",
+                "ci",
+                "bridge",
+                "reconcile",
+                "--config",
+                "/Volumes/CI/services/bridge/config.toml",
+                "--log-file",
+                "/Volumes/CI/services/bridge/logs/bridge.log",
+                "--log-limit-bytes",
+                "20000000",
+            ]
+        );
+        Cli::try_parse_from(arguments.get(1..).context("bridge binary command")?)?;
         assert!(!plist.contains("<string>/bin/sh</string>"));
         assert!(!plist.contains("<string>-c</string>"));
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_layout_creates_sync_owned_bridge_log_under_service_directory() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut config = fixture();
+        config.host.host_root = directory.path().to_path_buf();
+        let process = Process::recording(directory.path(), Recording::default());
+        let services = ServiceInstaller::new(&config, &process);
+
+        services.ensure_layout()?;
+
+        let recording = process.recorded().context("recorded steps")?;
+        let log_dir = directory
+            .path()
+            .join("services/bridge/logs")
+            .display()
+            .to_string();
+        let bridge_log = directory
+            .path()
+            .join("services/bridge/logs/bridge.log")
+            .display()
+            .to_string();
+        assert!(recording.steps().iter().any(|step| {
+            step.program == "/usr/bin/install"
+                && step.args
+                    == [
+                        "-d",
+                        "-m",
+                        "0750",
+                        "-o",
+                        &config.host.sync_user,
+                        "-g",
+                        "staff",
+                        &log_dir,
+                    ]
+        }));
+        assert!(recording.steps().iter().any(|step| {
+            step.program == "/usr/bin/install"
+                && step.args
+                    == [
+                        "-m",
+                        "0640",
+                        "-o",
+                        &config.host.sync_user,
+                        "-g",
+                        "staff",
+                        "/dev/null",
+                        &bridge_log,
+                    ]
+        }));
+        let legacy_log = directory
+            .path()
+            .join("logs/bridge.log")
+            .display()
+            .to_string();
+        assert!(
+            !recording
+                .steps()
+                .iter()
+                .any(|step| step.args.iter().any(|arg| arg == &legacy_log))
+        );
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]

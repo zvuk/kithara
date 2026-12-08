@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     convert::Infallible,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
@@ -230,21 +230,21 @@ impl Owner {
         Ok(())
     }
 
-    /// Lists the whole bucket. The compiler cache is listed a shard at a
-    /// time, so no one listing holds it all, and the log is read between
-    /// listings, so a long pass does not leave the receiver dropping events.
+    /// Lists the whole bucket. Sharded compiler caches (`sccache/` and `kache/`)
+    /// are listed one shard at a time, so no one listing holds it all, and the
+    /// log is read between listings, so a long pass does not leave the receiver
+    /// dropping events.
     fn listing(&mut self, bucket: &str) -> Result<Listing> {
-        let compiler = format!("{}/", consts::SCCACHE_PREFIX);
         let mut listing = Listing::default();
-        let mut pending = vec![(String::new(), false)];
-        while let Some((prefix, recursive)) = pending.pop() {
+        let mut pending = VecDeque::from([(String::new(), false)]);
+        while let Some((prefix, recursive)) = pending.pop_front() {
             let page = self.store.list(bucket, &prefix, recursive)?;
             self.drain();
             for object in page.objects {
                 listing.insert(&object.key, object.size, object.written_s);
             }
             pending.extend(page.prefixes.into_iter().map(|child| {
-                let recursive = child != compiler;
+                let recursive = !Entry::is_sharded_prefix(&child);
                 (child, recursive)
             }));
         }
@@ -461,6 +461,7 @@ esac
         let hash = hash('c', '3');
         let manifest = format!("kache/v3/manifests/serde/{hash}.json");
         let pack = format!("kache/v3/packs/serde/{hash}.tar.zst");
+        let prediction = format!("kache/v3/predictions/{hash}.json");
         let item = |key: &str, size: u64| {
             format!(
                 r#"{{"key":"{key}","size_bytes":{size},"last_modified":"1970-01-01T00:01:40Z","is_dir":false}}"#
@@ -471,10 +472,18 @@ esac
             directory.path(),
             &format!(
                 r#""--json object list ci/kithara-review/") printf '%s' '{{"items":[{{"key":"kache/","is_dir":true}}],"truncated":false}}' ;;
-"--json object list --recursive ci/kithara-review/kache/") printf '%s' '{{"items":[{m},{p},{i}],"truncated":false}}' ;;
+"--json object list ci/kithara-review/kache/") printf '%s' '{{"items":[{{"key":"kache/_manifests/","is_dir":true}},{{"key":"kache/v3/","is_dir":true}}],"truncated":false}}' ;;
+"--json object list --recursive ci/kithara-review/kache/_manifests/") printf '%s' '{{"items":[{i}],"truncated":false}}' ;;
+"--json object list ci/kithara-review/kache/v3/") printf '%s' '{{"items":[{{"key":"kache/v3/manifests/","is_dir":true}},{{"key":"kache/v3/packs/","is_dir":true}},{{"key":"kache/v3/predictions/","is_dir":true}}],"truncated":false}}' ;;
+"--json object list ci/kithara-review/kache/v3/manifests/") printf '%s' '{{"items":[{{"key":"kache/v3/manifests/serde/","is_dir":true}}],"truncated":false}}' ;;
+"--json object list ci/kithara-review/kache/v3/packs/") printf '%s' '{{"items":[{{"key":"kache/v3/packs/serde/","is_dir":true}}],"truncated":false}}' ;;
+"--json object list ci/kithara-review/kache/v3/predictions/") printf '%s' '{{"items":[{p0}],"truncated":false}}' ;;
+"--json object list --recursive ci/kithara-review/kache/v3/manifests/serde/") printf '%s' '{{"items":[{m}],"truncated":false}}' ;;
+"--json object list --recursive ci/kithara-review/kache/v3/packs/serde/") printf '%s' '{{"items":[{p}],"truncated":false}}' ;;
 "object remove --force "*) ;;"#,
                 m = item(&manifest, 500),
                 p = item(&pack, 400),
+                p0 = item(&prediction, 50),
                 i = item(
                     "kache/_manifests/id/7544/aarch64-apple-darwin/debug.json",
                     10
@@ -485,7 +494,21 @@ esac
 
         owner.pass(0).unwrap();
 
-        let removals = calls(directory.path())
+        let recorded = calls(directory.path());
+        for sharded in [
+            "kache/",
+            "kache/v3/",
+            "kache/v3/manifests/",
+            "kache/v3/packs/",
+            "kache/v3/predictions/",
+        ] {
+            let unexpected = format!("--json object list --recursive ci/kithara-review/{sharded}");
+            assert!(
+                !recorded.contains(&unexpected),
+                "sharded prefix must not be listed recursively: {recorded:?}"
+            );
+        }
+        let removals = recorded
             .into_iter()
             .filter(|call| call.starts_with("object remove"))
             .collect::<Vec<_>>();

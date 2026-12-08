@@ -10,6 +10,7 @@ mod host;
 mod image;
 mod kache;
 mod lane;
+mod log_rotation;
 mod partial;
 #[cfg(test)]
 pub(crate) mod previous_layout;

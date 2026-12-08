@@ -23,7 +23,7 @@ use crate::{
         build_cache,
         config::CiConfig,
         environment::{CacheTrust, scratch_root},
-        kache,
+        kache, log_rotation,
         process::Process,
     },
     consts,
@@ -672,34 +672,36 @@ impl<'a> HostStorage<'a> {
         if !directory.is_dir() {
             return Ok(());
         }
+        let mut paths = Vec::new();
         for entry in fs::read_dir(&directory)
             .with_context(|| format!("reading log directory {}", directory.display()))?
         {
-            let path = entry?.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("log")
-                || fs::symlink_metadata(&path)?.len() <= self.config.host.log_limit_bytes
+            let entry = entry.with_context(|| {
+                format!("reading log directory entry in {}", directory.display())
+            })?;
+            paths.push(entry.path());
+        }
+        paths.sort();
+
+        let mut first_error = None;
+        for path in paths {
+            if let Err(error) =
+                log_rotation::rotate_log(&path, self.config.host.log_limit_bytes, |oldest| {
+                    self.remove_path(oldest)
+                })
             {
-                continue;
-            }
-            let log = OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .with_context(|| format!("opening log for rotation {}", path.display()))?;
-            let numbered = |number| PathBuf::from(format!("{}.{number}", path.display()));
-            self.remove_path(&numbered(5))?;
-            for number in (1..=4).rev() {
-                let source = numbered(number);
-                if source.exists() {
-                    fs::rename(&source, numbered(number + 1))
-                        .with_context(|| format!("rotating log {}", source.display()))?;
+                if first_error.is_none() {
+                    first_error = Some(error);
+                } else {
+                    warn!(
+                        path = %path.display(),
+                        error = %format_args!("{error:#}"),
+                        "additional log rotation failed"
+                    );
                 }
             }
-            fs::copy(&path, numbered(1))
-                .with_context(|| format!("copying rotated log {}", path.display()))?;
-            log.set_len(0)
-                .with_context(|| format!("truncating rotated log {}", path.display()))?;
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     fn active(&self, path: &Path) -> bool {
@@ -2248,6 +2250,37 @@ mod tests {
             b"previous log"
         );
         assert!(error.to_string().contains("opening log for rotation"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rotation_error_on_one_log_still_rotates_other_logs() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.log_limit_bytes = 0;
+        let logs = directory.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let first_log = logs.join("a-first.log");
+        let broken_log = logs.join("b-broken.log");
+        let last_log = logs.join("c-last.log");
+        fs::write(&first_log, b"first ci log").unwrap();
+        fs::create_dir_all(&broken_log).unwrap();
+        fs::write(broken_log.join("current"), b"current log").unwrap();
+        fs::write(&last_log, b"last ci log").unwrap();
+        let process = Process::recording(directory.path(), Recording::default());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([consts::FREE_NORMAL, consts::FREE_NORMAL]);
+
+        let error = storage.cleanup().unwrap_err();
+
+        assert!(error.to_string().contains("opening log for rotation"));
+        for (path, expected) in [
+            (first_log, b"first ci log".as_slice()),
+            (last_log, b"last ci log".as_slice()),
+        ] {
+            assert_eq!(fs::read(&path).unwrap(), b"");
+            assert_eq!(fs::read(format!("{}.1", path.display())).unwrap(), expected);
+        }
     }
 
     /// The hourly pass this host ran for a day: two checkouts held 88 and 95 GB

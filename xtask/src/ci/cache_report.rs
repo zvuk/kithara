@@ -326,7 +326,7 @@ pub fn transfer_history(runtime: &Path) -> Option<Value> {
         let mut safe = numbers(event, "schema elapsed_ms request_ms body_ms import_ms import_lock_wait_ms timestamp started_at_unix_ms finished_at_unix_ms");
         safe["cache_key"] = json!(event["cache_key"].as_str().and_then(|key| hex(key, 64)));
         safe["direction"] = json!(event["direction"].as_str().filter(|direction| matches!(*direction, "upload" | "download")));
-        safe["outcome"] = json!(event["outcome"].as_str().filter(|outcome| matches!(*outcome, "error" | "import_error" | "download_error" | "upload_error")));
+        safe["outcome"] = json!(transfer_outcome(event));
         safe["ok"] = json!(event["ok"].as_bool());
         safe
     }).collect();
@@ -334,6 +334,23 @@ pub fn transfer_history(runtime: &Path) -> Option<Value> {
         json!({"scope": "job_runtime_only", "invalid_records": invalid_records,
         "observed_failures": failures.len(), "truncated": truncated || failures.len() > records.len() || invalid_records > 0, "records": records}),
     )
+}
+
+fn transfer_outcome(event: &Value) -> Option<&str> {
+    match event["outcome"].as_str() {
+        Some(
+            outcome @ ("error" | "import_error" | "download_error" | "upload_error"
+            | "validation_error"),
+        ) => Some(outcome),
+        Some("") | None if event["ok"].as_bool() == Some(false) => {
+            match event["direction"].as_str() {
+                Some("download") => Some("download_error"),
+                Some("upload") => Some("upload_error"),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 fn read_records(path: &Path) -> Option<(Vec<Value>, bool, usize)> {
