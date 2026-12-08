@@ -1180,10 +1180,13 @@ fn approach_randomized_property_parity() {
 
 fn assert_composed_span_matches_oracle(span: SourceSpan, split: u64) {
     assert_span_matches_oracle(span, 2, "shrinking span");
+    let empty = span.for_output_range(0..0).expect("empty slice");
+    assert_span_matches_oracle(empty, 2, "shrinking empty");
     let words: [u64; 24] = span.into();
     let restored = SourceSpan::try_from(words).expect("wire roundtrip");
     assert_eq!(restored, span);
     assert_span_matches_oracle(restored, 2, "shrinking wire");
+    let split = 1 + split % (span.output_frames() - 1);
     let first = span.for_output_range(0..split).expect("first");
     let second = span
         .for_output_range(split..span.output_frames())
@@ -1235,7 +1238,7 @@ fn rational_shrinking_property_parity() {
                 rate_48k(),
                 frames,
             )) {
-                assert_composed_span_matches_oracle(span, split % frames);
+                assert_composed_span_matches_oracle(span, split);
             }
             Ok(())
         })
@@ -1323,7 +1326,7 @@ fn approach_shrinking_property_parity() {
                     rate_48k(),
                     frames,
                 ) {
-                    assert_composed_span_matches_oracle(span, split % frames);
+                    assert_composed_span_matches_oracle(span, split);
                 }
                 Ok(())
             },
