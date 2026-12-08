@@ -122,6 +122,7 @@ web-sys = { workspace = true, optional = true }
 kithara-android = { workspace = true }
 
 [dev-dependencies]
+kithara-android = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-decode = { path = ".", default-features = false, features = ["usdt"] }
 kithara-test-fixtures = { workspace = true, default-features = false }

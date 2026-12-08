@@ -25,6 +25,7 @@ use symphonia::core::{
 
 use crate::{
     GaplessInfo,
+    channel_layout::ChannelOrder,
     codec::{CodecPriming, FrameCodec, access_unit_frames},
     demuxer::TrackInfo,
     error::{DecodeError, DecodeResult},
@@ -190,6 +191,7 @@ impl SymphoniaCodec {
     fn take_aac_output(
         &mut self,
         out: &mut SampleBuffer,
+        order: Option<&ChannelOrder>,
     ) -> DecodeResult<crate::codec::DecodedPacket> {
         let timing = self.aac_timing.as_mut().ok_or(DecodeError::InvalidData {
             detail: "AAC output has no packet timing owner",
@@ -205,13 +207,7 @@ impl SymphoniaCodec {
                 }
                 super::timing::Output::Samples { frames, metadata } => {
                     let frames = usize::try_from(frames)?;
-                    let samples = decoded.samples_interleaved();
-                    out.ensure_len(samples)?;
-                    crate::symphonia::layout::copy_canonical(
-                        &decoded,
-                        &crate::symphonia::layout::output_order(decoded.spec().channels())?,
-                        &mut out[..samples],
-                    )?;
+                    copy_decoded(&decoded, out, order, metadata)?;
                     let start = self.decoded_offset * channels;
                     let end = (self.decoded_offset + frames) * channels;
                     out.copy_within(start..end, 0);
@@ -264,14 +260,15 @@ fn update_decoded_spec(
     logged_first_frame: &mut bool,
     decoded: &GenericAudioBufferRef<'_>,
     pts_ticks: u64,
-) -> DecodeResult<()> {
+) -> DecodeResult<Option<ChannelOrder>> {
     if decoded.is_unused() {
-        return Ok(());
+        return Ok(None);
     }
     let num_samples = decoded.samples_interleaved();
     let actual = decoded.spec();
     let actual_rate = actual.rate();
-    let layout = crate::symphonia::layout::output_order(actual.channels())?.layout;
+    let order = crate::symphonia::layout::output_order(actual.channels())?;
+    let layout = order.layout;
     let actual_channels = layout.channels();
     let actual_spec = checked_audio_spec(layout, actual_rate, "symphonia.codec.output")?;
     if !*logged_first_frame {
@@ -301,13 +298,13 @@ fn update_decoded_spec(
         );
         *spec = actual_spec;
     }
-    Ok(())
+    Ok(Some(order))
 }
 
 fn copy_decoded(
     decoded: &GenericAudioBufferRef<'_>,
     out: &mut SampleBuffer,
-    spec: AudioSpec,
+    order: Option<&ChannelOrder>,
     metadata: crate::demuxer::PacketMetadata,
 ) -> DecodeResult<crate::codec::DecodedPacket> {
     let num_samples = decoded.samples_interleaved();
@@ -316,15 +313,14 @@ fn copy_decoded(
         return Ok(crate::codec::DecodedPacket::new(0, metadata));
     }
 
+    let order = order.ok_or(DecodeError::InvalidChannelLayout {
+        detail: "decoded PCM has no channel order",
+    })?;
     out.ensure_len(num_samples)?;
-    crate::symphonia::layout::copy_canonical(
-        decoded,
-        &crate::symphonia::layout::output_order(decoded.spec().channels())?,
-        &mut out[..num_samples],
-    )?;
+    crate::symphonia::layout::copy_canonical(decoded, order, &mut out[..num_samples])?;
     out.truncate(num_samples);
     let frames = u32::try_from(decoded.frames()).unwrap_or(u32::MAX);
-    out.truncate(usize::try_from(frames)? * usize::from(spec.channels()));
+    out.truncate(usize::try_from(frames)? * usize::from(order.layout.channels()));
     Ok(crate::codec::DecodedPacket::new(frames, metadata))
 }
 
@@ -360,7 +356,7 @@ impl FrameCodec for SymphoniaCodec {
         };
 
         let previous_rate = self.spec.sample_rate;
-        update_decoded_spec(
+        let order = update_decoded_spec(
             &mut self.spec,
             &mut self.logged_first_frame,
             &decoded,
@@ -389,9 +385,9 @@ impl FrameCodec for SymphoniaCodec {
                     detail: "AAC decoder ended before all supplied PCM was recovered",
                 });
             }
-            return self.take_aac_output(out);
+            return self.take_aac_output(out, order.as_ref());
         }
-        copy_decoded(&decoded, out, self.spec, metadata)
+        copy_decoded(&decoded, out, order.as_ref(), metadata)
     }
 
     fn decoder_algo_delay(&self, codec: AudioCodec) -> u64 {
@@ -412,7 +408,15 @@ impl FrameCodec for SymphoniaCodec {
     }
 
     fn take_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<crate::codec::DecodedPacket> {
-        self.take_aac_output(out)
+        let decoded = self.decoder.last_decoded();
+        let order = if decoded.is_unused() {
+            None
+        } else {
+            Some(crate::symphonia::layout::output_order(
+                decoded.spec().channels(),
+            )?)
+        };
+        self.take_aac_output(out, order.as_ref())
     }
 
     fn decoded_pts(&self) -> Option<Duration> {
@@ -585,13 +589,13 @@ mod tests {
         buffer.copy_from_slice_interleaved(&[0.25, 0.5, 0.75, -0.25, -0.5, -0.75]);
         let decoded = buffer.as_generic_audio_buffer_ref();
         let mut spec = checked_audio_spec(ChannelLayout::unspecified(3), 48_000, "test").unwrap();
-        update_decoded_spec(&mut spec, &mut false, &decoded, 0).unwrap();
+        let order = update_decoded_spec(&mut spec, &mut false, &decoded, 0).unwrap();
         let pools = crate::test_pools::pools();
         let mut output = pools.get::<f32>();
         super::copy_decoded(
             &decoded,
             &mut output,
-            spec,
+            order.as_ref(),
             crate::demuxer::PacketMetadata::default(),
         )
         .unwrap();
@@ -615,7 +619,7 @@ mod tests {
             let mut buffer = AudioBuffer::<f32>::new(NativeSpec::new(48_000, positions.into()), 2);
             buffer.render_uninit(Some(2));
             let decoded = buffer.as_generic_audio_buffer_ref();
-            update_decoded_spec(&mut spec, &mut logged, &decoded, 0).unwrap();
+            let _order = update_decoded_spec(&mut spec, &mut logged, &decoded, 0).unwrap();
             assert_eq!(spec.layout, ChannelLayout::try_from(roles).unwrap());
         }
     }

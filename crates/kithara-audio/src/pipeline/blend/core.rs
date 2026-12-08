@@ -117,6 +117,21 @@ impl GaplessBlender {
         copy_outgoing(&mut self.prepared_outgoing)
     }
 
+    delegate::delegate! {
+        to self {
+            #[expr(self.active)]
+            pub(crate) const fn spec(&self) -> AudioSpec;
+        }
+    }
+
+    pub(crate) fn sync_active(&mut self, active: AudioSpec) -> Result<(), PoolError> {
+        if self.active != active {
+            self.prepare_active(active)?;
+            self.replace_active(active);
+        }
+        Ok(())
+    }
+
     pub(crate) fn process_active(&mut self, mut chunk: AudioChunk) -> AudioChunk {
         debug_assert_eq!(chunk.spec(), self.active);
         self.apply_join(&mut chunk);

@@ -285,6 +285,10 @@ impl AndroidCodec {
     /// Appends every finished output buffer to `out`; only the first
     /// dequeue waits. Returns the frames `out` holds.
     fn read_output(&mut self, out: &mut SampleBuffer, timeout_us: i64) -> DecodeResult<u32> {
+        if self.pending_format.is_some() && !out.is_empty() {
+            return u32::try_from(out.len() / usize::from(self.spec.channels()))
+                .map_err(DecodeError::backend);
+        }
         if let Some(format) = self.pending_format.take() {
             self.apply_output_format(&format)?;
         }
@@ -434,6 +438,36 @@ mod tests {
         fmp4::parsing::{parse_init, parse_segment_frames},
         test_pools::pools,
     };
+
+    #[kithara::test(platform = android)]
+    fn channel_layout_backpressure_keeps_the_old_pcm_format() {
+        let track = TrackInfo {
+            codec: AudioCodec::AacLc,
+            sample_rate: 48_000,
+            channels: 2,
+            extra_data: vec![0x11, 0x90],
+            duration: None,
+            gapless: None,
+        };
+        let mut codec = AndroidCodec::open_with_config(&track).unwrap();
+        let old = codec.spec();
+        let pool = pools();
+        let mut output = pool.get::<f32>();
+        append_pcm16(&[0, 32, 0, 64], &mut output).unwrap();
+        codec.pending_format = Some(OutputFormat {
+            pcm_encoding: AndroidPcmEncoding::Pcm16,
+            channels: 2,
+            sample_rate: 48_000,
+            channel_mask: kithara_android::OutputChannelMask::try_from((Some(0x1800), 2)).unwrap(),
+        });
+        assert_eq!(
+            codec.read_output(&mut output, consts::NO_WAIT_US).unwrap(),
+            1
+        );
+        assert_eq!(codec.spec(), old);
+        assert!(codec.pending_format.is_some());
+        assert_eq!(output.as_ref(), &[0.25, 0.5]);
+    }
 
     #[kithara::test(native, platform = android)]
     fn aac_lc_eos_emits_the_complete_packet_span(aac_init: Vec<u8>, aac_segment: Vec<u8>) {

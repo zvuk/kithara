@@ -619,6 +619,9 @@ where
         if let Some(Ok(DecoderChunkOutcome::Chunk(chunk))) = &mut self.prepared {
             chunk.meta.media_origin = origin;
         }
+        if let Some(chunk) = &mut self.incoming {
+            chunk.meta.media_origin = origin;
+        }
         Ok(())
     }
 
@@ -925,6 +928,11 @@ mod origin_tests {
     }
 
     impl Decoder for OffsetDecoder {
+        fn set_encoder_delay(&mut self, delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
+            self.media_origin =
+                Some(AudioSpec::mono(delay.sample_rate).duration_for(delay.frames)?);
+            Ok(())
+        }
         fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
             self.original
         }
@@ -1049,6 +1057,32 @@ mod origin_tests {
                 DecoderChunkOutcome::Eof => return end,
             }
         }
+    }
+
+    #[kithara::test]
+    fn channel_layout_encoder_delay_updates_staged_incoming_origin() {
+        let pools = pools();
+        let source = OffsetDecoder::new(1_000, 0, 64, &pools);
+        let config = DecoderResamplerConfig::builder()
+            .backend(RepeatBackend)
+            .target_sample_rate(NonZeroU32::new(2_000).unwrap())
+            .build();
+        let mut decoder = ResampledDecoder::new(Box::new(source), config, &pools).unwrap();
+        let DecoderChunkOutcome::Chunk(chunk) = decoder.decoder.next_chunk().unwrap() else {
+            panic!("source PCM")
+        };
+        decoder.incoming = Some(chunk);
+        decoder
+            .set_encoder_delay(crate::delay::EncoderDelay {
+                frames: 8,
+                sample_rate: NonZeroU32::new(1_000).unwrap(),
+                level: crate::delay::DelayLevel::Declared,
+            })
+            .unwrap();
+        assert_eq!(
+            decoder.incoming.as_ref().unwrap().meta.media_origin,
+            Some(Duration::from_millis(8))
+        );
     }
 
     #[kithara::test]

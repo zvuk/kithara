@@ -5864,6 +5864,7 @@ name = "kithara-fdk"
 version = "0.0.1-alpha5"
 dependencies = [
  "fdk-aac-sys",
+ "kithara-test-utils",
  "kithara-workspace-hack",
  "thiserror 2.0.21",
 ]

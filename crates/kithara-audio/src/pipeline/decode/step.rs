@@ -30,7 +30,7 @@ pub(crate) fn tick<T: StreamType>(
         if let Some(error) = core.take_stage_error() {
             return decode_failed(core, error, &ctx);
         }
-        match core.next_output(&mut *ctx.cursor, ctx.physical_duration) {
+        match core.next_output(&mut *ctx.cursor, ctx.physical_duration, ctx.emit) {
             Ok(Some(chunk)) => return DecodeAction::Produced(Box::new(Fetch::data(chunk))),
             Ok(None) => {}
             Err(error) => return decode_failed(core, error, &ctx),
@@ -79,7 +79,6 @@ pub(crate) fn tick<T: StreamType>(
                     continue;
                 }
                 hang_reset!();
-                core.track(&chunk, ctx.emit);
                 if let Err(error) = core.push(chunk) {
                     return decode_failed(core, error, &ctx);
                 }
@@ -109,7 +108,7 @@ fn finish_exhausted<T: StreamType>(
     if let Err(error) = core.finish_active() {
         return decode_failed(core, error, ctx);
     }
-    match core.next_output_unheld(&mut *ctx.cursor, ctx.physical_duration) {
+    match core.next_output_unheld(&mut *ctx.cursor, ctx.physical_duration, ctx.emit) {
         Ok(Some(chunk)) => return DecodeAction::Produced(Box::new(Fetch::data(chunk))),
         Ok(None) => {}
         Err(error) => return decode_failed(core, error, ctx),

@@ -291,9 +291,10 @@ where
             return self.fail(TrackFailureKind::Render);
         }
         data.meta.source_span = Some(geometry);
-        if let Err(error) =
-            self.lane
-                .observe_input(&mut self.warp, data.meta, self.source.visible_origin())
+        if data.spec() == self.spec
+            && let Err(error) =
+                self.lane
+                    .observe_input(&mut self.warp, data.meta, self.source.visible_origin())
         {
             tracing::error!(%error, "decoded source misses the segment entry");
             return self.fail(TrackFailureKind::Render);
@@ -738,10 +739,9 @@ where
 
     /// The decoder's stamp when it changes the source clock from the adopted one.
     fn clock_change(&self) -> Option<SourceDiscontinuity> {
-        self.source.discontinuity().filter(|next| {
-            self.discontinuity
-                .is_none_or(|adopted| adopted.revision() != next.revision())
-        })
+        self.source
+            .discontinuity()
+            .filter(|next| self.discontinuity.is_none_or(|adopted| adopted != *next))
     }
 
     /// Drains the outgoing source to its physical end, one bounded packet per
@@ -757,7 +757,12 @@ where
         self.lane.abort_proposals();
         match self.drain_state {
             DrainState::Open => {
-                if self.pending_input.is_some() || self.quantum_failed {
+                if self
+                    .pending_input
+                    .as_ref()
+                    .is_some_and(|pending| pending.chunk.spec() == self.spec)
+                    || self.quantum_failed
+                {
                     return None;
                 }
                 let staged = self.staged_frames();
@@ -794,13 +799,14 @@ where
                     .map_or(TrackStep::StateChanged, TrackStep::Produced),
             ),
             Ok(None) => {
+                let incoming = self.pending_input.take();
                 self.discard_staged_input();
                 self.lane.clear_input_basis();
                 self.discontinuity = Some(next);
                 self.spec = *next.spec();
                 self.drain_state = DrainState::Open;
                 self.prepare_renderers(self.spec);
-                None
+                incoming.map(|pending| self.accept_source_chunk(pending.chunk))
             }
             Err(WarpRenderError::NeedsService) => Some(TrackStep::StateChanged),
             Err(error) => {
@@ -818,21 +824,24 @@ where
                 .discontinuity
                 .as_ref()
                 .map(SourceDiscontinuity::revision);
+        if !revision_changed && matches!(self.drain_state, DrainState::Warp) {
+            return false;
+        }
+        let changed = next != self.discontinuity
+            && (revision_changed || !matches!(self.drain_state, DrainState::Exhausted));
         let cut_owns =
             next.is_some() && !matches!(self.drain_state, DrainState::Warp | DrainState::Exhausted);
-        if revision_changed
-            && (self.pending_input.is_some() || self.staged_frames() > 0 || cut_owns)
-        {
+        if changed && (self.pending_input.is_some() || self.staged_frames() > 0 || cut_owns) {
             return false;
         }
         if let Some(discontinuity) = next.as_ref() {
             self.spec = *discontinuity.spec();
         }
-        if revision_changed {
+        if changed {
             self.lane.clear_input_basis();
         }
         self.discontinuity = next;
-        if !revision_changed {
+        if !changed {
             return false;
         }
         self.discard_staged_input();
@@ -940,12 +949,29 @@ mod tests {
     use super::*;
 
     #[kithara::test]
-    #[case::drained(false)]
-    #[case::failed_during_the_cut(true)]
-    fn decoder_discontinuity_drains_the_staged_outgoing_quantum(#[case] failed: bool) {
+    #[case::drained(false, false, false)]
+    #[case::failed_during_the_cut(true, false, false)]
+    #[case::same_revision_layout(false, true, false)]
+    #[case::new_layout_pending(false, true, true)]
+    fn decoder_discontinuity_drains_the_staged_outgoing_quantum(
+        #[case] failed: bool,
+        #[case] layout_change: bool,
+        #[case] pending_new: bool,
+    ) {
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
-        let next = SourceDiscontinuity::new(1, spec);
+        let next_spec = if layout_change {
+            AudioSpec::new(
+                kithara_signal::ChannelLayout::try_from(
+                    kithara_signal::Speakers::SIDE_LEFT | kithara_signal::Speakers::SIDE_RIGHT,
+                )
+                .unwrap(),
+                spec.sample_rate,
+            )
+        } else {
+            spec
+        };
+        let next = SourceDiscontinuity::new(u64::from(!layout_change), next_spec);
         let decoded = Unimock::new(
             AudioSourceMock::discontinuity
                 .each_call(unimock::matching!())
@@ -978,11 +1004,34 @@ mod tests {
         source.render_input = Some(samples);
         source.staged_meta = WarpSource::<Unimock, TestPools>::span_meta(meta, 0, 512);
 
+        if layout_change {
+            source.pending_input = Some(PendingInput {
+                chunk: AudioChunk::new(
+                    AudioChunkInfo {
+                        spec: if pending_new { next_spec } else { spec },
+                        frame_offset: 512,
+                        frames: 512,
+                        timestamp: spec.duration_for(512).unwrap(),
+                        end_timestamp: spec.duration_for(1024).unwrap(),
+                        ..AudioChunkInfo::default()
+                    },
+                    kithara_test_utils::bufpool::sample_buffer(&pools, &[0.25; 1024]),
+                ),
+                consumed_frames: 0,
+            });
+        }
         assert!(!source.sync_discontinuity());
         let TrackStep::Produced(Fetch::Data { data, .. }) = source.step_track() else {
             panic!("the outgoing quantum must be emitted before resetting the decoder geometry");
         };
-        assert_eq!(data.frames(), 512);
+        assert_eq!(
+            data.frames(),
+            if layout_change && !pending_new {
+                1024
+            } else {
+                512
+            }
+        );
         assert!(data.samples.iter().all(|sample| *sample == 0.25));
         assert_eq!(source.discontinuity.expect("outgoing stamp").revision(), 0);
         assert!(!source.sync_discontinuity());
@@ -998,7 +1047,16 @@ mod tests {
             ));
             return;
         }
-        assert!(source.step_cut().is_none());
+        let adopted = source.step_cut();
+        if pending_new {
+            let Some(TrackStep::Produced(Fetch::Data { data, .. })) = adopted else {
+                panic!("held new-format PCM")
+            };
+            assert_eq!(data.spec(), next_spec);
+            assert_eq!(data.frames(), 512);
+        } else {
+            assert!(adopted.is_none());
+        }
         assert_eq!(source.discontinuity, Some(next));
     }
 

@@ -85,6 +85,41 @@ fn channel_layout_native_flac_src_and_reset(#[case] bytes: &[u8], #[case] roles:
     }
 }
 
+#[kithara::test(platform = apple)]
+fn channel_layout_aac_declaration_is_stable_across_fill() {
+    let mut demuxer = AppleAudioFileDemuxer::open_for_with_mode(
+        Box::new(Cursor::new(
+            include_bytes!("../../../tests/decode/fixtures/layout-6.aac").to_vec(),
+        )),
+        AudioCodec::AacLc,
+        Some(ContainerFormat::Adts),
+        SourceOpenMode::Complete,
+    )
+    .unwrap();
+    let mut codec = AppleCodec::open_with_config(demuxer.track_info(), false, None).unwrap();
+    assert_eq!(
+        codec.converter.output_channel_labels(6).unwrap().unwrap(),
+        [1, 2, 3, 4, 5, 6]
+    );
+    let pool = pools();
+    let mut pcm = pool.get::<f32>();
+    let mut frames = 0;
+    for _ in 0..8 {
+        let DemuxOutcome::Frame(frame) = demuxer.next_frame().unwrap() else {
+            panic!("AAC packet")
+        };
+        frames += codec
+            .decode_frame(frame, PacketMetadata::default(), &mut pcm)
+            .unwrap()
+            .frames;
+        assert_eq!(
+            codec.converter.output_channel_labels(6).unwrap().unwrap(),
+            [1, 2, 3, 4, 5, 6]
+        );
+    }
+    assert!(frames > 0);
+}
+
 fn check_pcm(
     pcm: &SampleBuffer,
     codec: &AppleCodec,

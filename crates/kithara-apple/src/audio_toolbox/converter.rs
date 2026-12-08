@@ -152,6 +152,7 @@ impl AudioConverterInput for AudioConverterPacketInput {
 pub struct AudioConverter {
     raw: NonNull<c_void>,
     pub(super) layout_buffer: Vec<u32>,
+    pub(super) layout_raw: Vec<u32>,
     pub(super) layout_scratch: Vec<u32>,
 }
 
@@ -182,6 +183,7 @@ impl AudioConverter {
         Ok(Self {
             raw,
             layout_buffer: Vec::new(),
+            layout_raw: Vec::new(),
             layout_scratch: Vec::new(),
         })
     }

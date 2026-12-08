@@ -11,50 +11,18 @@ use kithara_test_utils::{
 };
 
 #[cfg(feature = "symphonia")]
-fn positioned_wav(mask: u32) -> Vec<u8> {
-    let channels = u16::try_from(mask.count_ones()).expect("fixture mask count fits u16");
-    let data_len = u32::from(channels) * 2 * 4096;
-    let mut wav = Vec::new();
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(60 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&40u32.to_le_bytes());
-    wav.extend_from_slice(&0xfffeu16.to_le_bytes());
-    wav.extend_from_slice(&channels.to_le_bytes());
-    wav.extend_from_slice(&48_000u32.to_le_bytes());
-    wav.extend_from_slice(&(48_000 * u32::from(channels) * 2).to_le_bytes());
-    wav.extend_from_slice(&(channels * 2).to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(&22u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(&mask.to_le_bytes());
-    wav.extend_from_slice(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    for _ in 0..4096 {
-        for channel in 0..channels {
-            wav.extend_from_slice(
-                &((i16::try_from(channel).expect("fixture channel fits i16") + 1) * 1024)
-                    .to_le_bytes(),
-            );
-        }
-    }
-    wav
-}
-
-#[cfg(feature = "symphonia")]
 #[kithara::test]
-#[case::mono(4, Speakers::FRONT_CENTER)]
-#[case::stereo(3, Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT)]
-#[case::surround_5_1(0x3f, Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER | Speakers::LFE | Speakers::BACK_LEFT | Speakers::BACK_RIGHT)]
-#[case::surround_7_1(0x63f, Speakers::all())]
-fn channel_layout_symphonia_native_pcm(#[case] mask: u32, #[case] roles: Speakers) {
+#[case::mono(include_bytes!("fixtures/layout-1.wav").as_slice(), Speakers::FRONT_CENTER)]
+#[case::stereo(include_bytes!("fixtures/layout-2.wav").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT)]
+#[case::surround_5_1(include_bytes!("fixtures/layout-6.wav").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER | Speakers::LFE | Speakers::BACK_LEFT | Speakers::BACK_RIGHT)]
+#[case::surround_7_1(include_bytes!("fixtures/layout-8.wav").as_slice(), Speakers::all())]
+fn channel_layout_symphonia_native_pcm(#[case] bytes: &[u8], #[case] roles: Speakers) {
     let config: DecoderConfig<NoResamplerBackend, TestPools> = DecoderConfig::builder()
         .backend(DecoderBackend::Symphonia)
         .pools(pools())
         .build();
     let mut decoder =
-        DecoderFactory::create_with_probe(Cursor::new(positioned_wav(mask)), Some("wav"), config)
+        DecoderFactory::create_with_probe(Cursor::new(bytes.to_vec()), Some("wav"), config)
             .unwrap();
     let chunk = match decoder.next_chunk().unwrap() {
         DecoderChunkOutcome::Chunk(chunk) => chunk,
@@ -153,17 +121,20 @@ fn channel_layout_native_flac(#[case] bytes: &[u8], #[case] roles: Speakers) {
 
 #[cfg(feature = "fdk-aac")]
 #[kithara::test]
-fn channel_layout_fdk_native_aac_speaker_signals() {
+#[case::fdk_5_1(DecoderBackend::Symphonia, include_bytes!("fixtures/layout-6.aac").as_slice(), 6)]
+#[case::apple_5_1(platform = apple, DecoderBackend::Apple, include_bytes!("fixtures/layout-6.aac").as_slice(), 6)]
+fn channel_layout_native_aac_speaker_signals(
+    #[case] backend: DecoderBackend,
+    #[case] bytes: &[u8],
+    #[case] channels: usize,
+) {
     let config: DecoderConfig<NoResamplerBackend, TestPools> = DecoderConfig::builder()
-        .backend(DecoderBackend::Symphonia)
+        .backend(backend)
         .pools(pools())
         .build();
-    let mut decoder = DecoderFactory::create_with_probe(
-        Cursor::new(include_bytes!("fixtures/layout-6.aac").to_vec()),
-        Some("aac"),
-        config,
-    )
-    .unwrap();
+    let mut decoder =
+        DecoderFactory::create_with_probe(Cursor::new(bytes.to_vec()), Some("aac"), config)
+            .unwrap();
     let roles = Speakers::all() - Speakers::SIDE_LEFT - Speakers::SIDE_RIGHT;
     let layout = ChannelLayout::try_from(roles).unwrap();
     let mut samples = Vec::new();
@@ -178,20 +149,18 @@ fn channel_layout_fdk_native_aac_speaker_signals() {
             DecoderChunkOutcome::Eof => break,
         }
     }
-    let frequencies = [160.0, 240.0, 320.0, 80.0, 400.0, 480.0];
-    assert!(samples.len() > 12000 * 6);
-    for (channel, expected) in frequencies.into_iter().enumerate() {
+    let frequencies = &[160.0, 240.0, 320.0, 80.0, 400.0, 480.0, 560.0, 640.0][..channels];
+    assert!(samples.len() > 12000 * channels);
+    for (channel, expected) in frequencies.iter().copied().enumerate() {
         let plane: Vec<_> = samples
-            .as_chunks::<6>()
-            .0
-            .iter()
+            .chunks_exact(channels)
             .skip(4096)
             .take(12000)
             .map(|frame| frame[channel])
             .collect();
         let magnitude = goertzel_magnitude(&plane, expected, 48_000);
         assert!(magnitude > 0.01);
-        for other in frequencies {
+        for &other in frequencies {
             if other != expected {
                 assert!(
                     magnitude > 4.0 * goertzel_magnitude(&plane, other, 48_000),

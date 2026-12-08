@@ -132,3 +132,73 @@ fn check(status: sys::AAC_DECODER_ERROR) -> Result<(), Error> {
         Err(Error::NativeStatus(status))
     }
 }
+
+#[cfg(test)]
+mod layout_tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn channel_layout_cfg7_native_wave_slots() {
+        let mut decoder = Decoder::new(&[0x11, 0xb8]).unwrap();
+        // SAFETY: this test exclusively owns the live handle; zero selects native channel count.
+        check(unsafe {
+            sys::aacDecoder_SetParam(
+                decoder.handle.as_ptr(),
+                sys::AACDEC_PARAM_AAC_PCM_MAX_OUTPUT_CHANNELS,
+                0,
+            )
+        })
+        .unwrap();
+        let mut bytes = include_bytes!("../tests/fixtures/layout-8-wide.aac").as_slice();
+        let mut pcm = [0i16; 8192];
+        let mut samples = Vec::new();
+        while !bytes.is_empty() {
+            let len = (usize::from(bytes[3] & 3) << 11)
+                | (usize::from(bytes[4]) << 3)
+                | usize::from(bytes[5] >> 5);
+            decoder.fill(&bytes[7..len]).unwrap();
+            decoder.decode_frame(&mut pcm, false).unwrap();
+            assert_eq!(decoder.stream_info().unwrap().numChannels, 8);
+            assert_eq!(
+                decoder.output_channels().unwrap().collect::<Vec<_>>(),
+                [
+                    (1, 3),
+                    (1, 4),
+                    (1, 0),
+                    (4, 0),
+                    (3, 0),
+                    (3, 1),
+                    (1, 1),
+                    (1, 2)
+                ]
+            );
+            let frames = usize::try_from(decoder.stream_info().unwrap().frameSize).unwrap();
+            samples.extend_from_slice(&pcm[..frames * 8]);
+            bytes = &bytes[len..];
+        }
+        for (channel, frequency) in [160usize, 240, 320, 80, 400, 480, 560, 640]
+            .into_iter()
+            .enumerate()
+        {
+            let plane: Vec<_> = samples
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .skip(4096)
+                .take(12000)
+                .map(|frame| frame[channel])
+                .collect();
+            assert_eq!(plane.len(), 12000);
+            let crossings = plane
+                .windows(2)
+                .filter(|pair| pair[0] <= 0 && pair[1] > 0)
+                .count();
+            assert!(
+                crossings.abs_diff(frequency / 4) <= 1,
+                "channel {channel}: {crossings}"
+            );
+        }
+    }
+}

@@ -89,10 +89,10 @@ where
 fn front_position(index: u8, fronts: usize) -> Option<Position> {
     Some(match (fronts, index) {
         (1 | 3 | 5, 0) => Position::FRONT_CENTER,
-        (2, 0) | (3 | 5, 1) => Position::FRONT_LEFT,
-        (2, 1) | (3 | 5, 2) => Position::FRONT_RIGHT,
-        (5, 3) => Position::FRONT_LEFT_CENTER,
-        (5, 4) => Position::FRONT_RIGHT_CENTER,
+        (2, 0) | (3, 1) | (5, 3) => Position::FRONT_LEFT,
+        (2, 1) | (3, 2) | (5, 4) => Position::FRONT_RIGHT,
+        (5, 1) => Position::FRONT_LEFT_CENTER,
+        (5, 2) => Position::FRONT_RIGHT_CENTER,
         _ => return None,
     })
 }
@@ -140,18 +140,22 @@ impl TryFrom<&[u8]> for AacStreamConfig {
         let mut object_type = read_object_type(&mut bs)?;
         let sample_rate = read_sample_rate(&mut bs)?;
         let mut channel_configuration = read_channel_config(&mut bs)?;
-        let mut channels = configured_channel_count(channel_configuration, object_type)?;
-        if object_type == 5 || object_type == 29 {
-            if object_type == 29 {
-                channels = 2;
-            }
+        let parametric_stereo = object_type == 29;
+        if object_type == 5 || parametric_stereo {
             read_sample_rate(&mut bs)?;
             object_type = read_object_type(&mut bs)?;
             if object_type == 22 {
                 channel_configuration = read_channel_config(&mut bs)?;
-                channels = configured_channel_count(channel_configuration, object_type)?;
             }
         }
+        let channels = configured_channel_count(
+            channel_configuration,
+            if parametric_stereo && object_type != 22 {
+                29
+            } else {
+                object_type
+            },
+        )?;
         if sample_rate == 0 {
             return decode_error("aac: invalid sample rate in AudioSpecificConfig");
         }
@@ -580,6 +584,33 @@ mod tests {
         );
         assert!(channel_layout([(17, 0), (17, 0)].into_iter(), 2).is_err());
         assert!(channel_layout([(1, 0), (1, 1)].into_iter(), 1).is_err());
+    }
+
+    #[kithara::test]
+    fn channel_layout_fdk_cfg7_wave_output() {
+        let wav = [
+            (1, 3),
+            (1, 4),
+            (1, 0),
+            (4, 0),
+            (3, 0),
+            (3, 1),
+            (1, 1),
+            (1, 2),
+        ];
+        assert_eq!(
+            channel_layout(wav.into_iter(), 8).unwrap(),
+            symphonia::core::audio::layouts::CHANNEL_LAYOUT_AAC_7P1
+        );
+    }
+
+    #[kithara::test]
+    fn channel_layout_fdk_bsac_extension() {
+        let bsac = AacStreamConfig::try_from([0x2a, 0x01, 0xd8, 0x80].as_slice()).unwrap();
+        assert_eq!(
+            (bsac.object_type, bsac.channel_configuration, bsac.channels),
+            (22, 2, 2)
+        );
     }
 
     #[kithara::test]

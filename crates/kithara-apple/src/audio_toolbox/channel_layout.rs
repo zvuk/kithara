@@ -17,10 +17,24 @@ impl AudioConverter {
         &mut self,
         channels: u16,
     ) -> Result<Option<&[u32]>, AudioToolboxError> {
-        if !self.read_output_layout()? || !self.expand_output_layout(channels)? {
+        if channels == 0 {
+            return Err(invalid_layout());
+        }
+        if !self.read_output_layout()? {
+            self.layout_raw.clear();
+            self.layout_scratch.clear();
             return Ok(None);
         }
-        read_labels(&self.layout_buffer, channels, &mut self.layout_scratch)?;
+        if self.layout_buffer != self.layout_raw
+            || self.layout_scratch.len() != usize::from(channels)
+        {
+            self.layout_raw.clone_from(&self.layout_buffer);
+            self.layout_scratch.clear();
+            if !self.expand_output_layout(channels)? {
+                return Ok(None);
+            }
+            read_labels(&self.layout_buffer, channels, &mut self.layout_scratch)?;
+        }
         Ok(Some(&self.layout_scratch))
     }
 
@@ -64,6 +78,7 @@ impl AudioConverter {
         if bytes < 12 || !bytes.is_multiple_of(4) || bytes > self.layout_buffer.len() * 4 {
             return Err(invalid_layout());
         }
+        self.layout_buffer.truncate(bytes / 4);
         Ok(true)
     }
 
@@ -111,6 +126,7 @@ impl AudioConverter {
         &mut self,
         channels: &[(u32, usize)],
     ) -> Result<(), AudioToolboxError> {
+        self.layout_raw.clear();
         let count = u32::try_from(channels.len()).map_err(|_| invalid_layout())?;
         let mut size = count.checked_mul(4).ok_or_else(invalid_layout)?;
         self.layout_buffer.resize(channels.len(), 0);
