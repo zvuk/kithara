@@ -375,7 +375,7 @@ extension IntegrationRegressionsIOS {
     }
 
     @MainActor
-    @Test("Both adapters publish the applied HLS bitrate", arguments: DemoBackend.allCases)
+    @Test("Both adapters publish the applied HLS bitrate and keep advancing from a fresh source", arguments: DemoBackend.allCases)
     func audioPlayerBitrateContract(backend: DemoBackend) async throws {
         let source = try await TestServerFixture.pacedHlsMasterURL(chunk: 65_536, delayMilliseconds: 1)
         let player = contractPlayer(backend)
@@ -388,6 +388,7 @@ extension IntegrationRegressionsIOS {
         player.play()
         try #require(await contractFact { facts.bitrate > 0 && player.currentTime > 0.1 })
         #expect(player.currentAudioItem?.uuid == item.uuid)
+        try #require(await contractFact { player.currentTime > 0.75 })
     }
 
     @MainActor
@@ -563,6 +564,159 @@ extension IntegrationRegressionsIOS {
         #expect(!model.supportsDJ)
         #expect(model.appliedTempo == nil)
     }
+
+    @MainActor
+    @Test("A late rxRate subscriber receives the current playing and paused rate", arguments: DemoBackend.allCases)
+    func lateRateSubscriberReceivesCurrentRate(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let item = contractItem(backend, url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3"), uuid: 589)
+        player.insert(item, after: nil)
+        player.play()
+        try #require(await contractFact { player.currentTime > 0.15 })
+        let bag = DisposeBag()
+        let playing = ContractFacts()
+        player.rxRate.observe(on: MainScheduler.instance).subscribe(onNext: { playing.rates.append($0) }).disposed(by: bag)
+        try #require(await contractFact { playing.rates.first.map { abs($0 - 1) < 0.05 } ?? false })
+        player.pause()
+        try #require(await contractFact { abs(playing.rates.last ?? 1) < 0.01 })
+        let paused = ContractFacts()
+        player.rxRate.observe(on: MainScheduler.instance).subscribe(onNext: { paused.rates.append($0) }).disposed(by: bag)
+        try #require(await contractFact { !paused.rates.isEmpty })
+        #expect(abs(try #require(paused.rates.first)) < 0.01)
+        player.playingRate = 1.5
+        player.play()
+        try #require(await contractFact { abs((paused.rates.last ?? 0) - 1.5) < 0.05 })
+    }
+
+    @MainActor
+    @Test("A duplicate pause freezes the timeline and preserves playingRate", arguments: DemoBackend.allCases)
+    func duplicatePauseFreezesTimelineAndPreservesPlayingRate(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let item = contractItem(backend, url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3"), uuid: 595)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        player.rxRate.observe(on: MainScheduler.instance).subscribe(onNext: { facts.rates.append($0) }).disposed(by: bag)
+        player.playingRate = 1.25
+        player.insert(item, after: nil)
+        player.play()
+        try #require(await contractFact { player.currentTime > 0.25 && abs((facts.rates.last ?? 0) - 1.25) < 0.05 })
+        player.pause()
+        try #require(await contractFact { abs(facts.rates.last ?? 1) < 0.01 })
+        player.pause()
+        let pausedAt = player.currentTime
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(abs(player.currentTime - pausedAt) < 0.05)
+        #expect(abs(player.playingRate - 1.25) < 0.01)
+        #expect(abs(facts.rates.last ?? 1) < 0.01)
+        player.play()
+        try #require(await contractFact { player.currentTime > pausedAt + 0.15 && abs((facts.rates.last ?? 0) - 1.25) < 0.05 })
+        #expect(player.currentAudioItem?.uuid == item.uuid)
+    }
+
+    @MainActor
+    @Test("A load before insertion and a saved-position seek start from the restored offset", arguments: DemoBackend.allCases)
+    func preInsertLoadAndSavedPositionRestore(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let item = contractItem(backend, url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3"), uuid: 590)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        item.load().observe(on: MainScheduler.instance).subscribe(onNext: { facts.loadResult = $0 }).disposed(by: bag)
+        try #require(await contractFact { facts.loadResult != nil })
+        let loaded = try #require(facts.loadResult)
+        #expect(loaded.isPlayable)
+        #expect(!loaded.hasProtectedContent)
+        player.insert(item, after: nil)
+        try #require(player.currentAudioItem?.uuid == item.uuid)
+        player.seek(to: 4, tolerance: nil) { success in
+            Task { @MainActor in facts.completions += 1; facts.seekSucceeded = success }
+        }
+        try #require(await contractFact { facts.completions == 1 })
+        #expect(facts.seekSucceeded)
+        player.play()
+        try #require(await contractFact {
+            let time = player.currentTime
+            if time > 0 { facts.lowestTime = min(facts.lowestTime ?? time, time) }
+            return time >= 4.5
+        })
+        #expect((facts.lowestTime ?? 0) >= 3.5)
+    }
+
+    @MainActor
+    @Test("Loaded ranges keep updating for the item that becomes current after a switch", arguments: DemoBackend.allCases)
+    func loadedRangesTrackActiveItemAfterSwitch(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let firstSource = try await TestServerFixture.registerBehavior(.init(content: .signal(name: "signal_mp3_track_sine440_187s.mp3", shape: .tagged), delivery: .throttle(chunk: 32_768, delayMilliseconds: 20)))
+        // The slower source keeps the next item downloading after the switch.
+        let nextSource = try await TestServerFixture.registerBehavior(.init(content: .signal(name: "signal_mp3_track_sine440_187s.mp3", shape: .tagged), delivery: .throttle(chunk: 16_384, delayMilliseconds: 50)))
+        let first = contractItem(backend, url: firstSource.childURL("first.mp3"), uuid: 5941)
+        let next = contractItem(backend, url: nextSource.childURL("next.mp3"), uuid: 5942)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        first.rxBufferLoadedRanges.observe(on: MainScheduler.instance).subscribe(onNext: { facts.ranges = $0 }).disposed(by: bag)
+        next.rxBufferLoadedRanges.observe(on: MainScheduler.instance).subscribe(onNext: { ranges in
+            facts.nextRanges = ranges
+            facts.nextRangeEmissions += 1
+        }).disposed(by: bag)
+        player.insert(first, after: nil)
+        player.insert(next, after: first)
+        player.play()
+        try #require(await contractFact { player.currentAudioItem?.uuid == first.uuid && player.currentTime > 0.1 && !facts.ranges.isEmpty })
+        let emissionsAtSwitch = facts.nextRangeEmissions
+        player.advanceToNextItem()
+        let updated = await contractFact {
+            player.currentAudioItem?.uuid == next.uuid && player.currentTime > 0.1
+                && facts.nextRangeEmissions > emissionsAtSwitch
+                && facts.nextRanges.contains { $0.start + $0.duration > player.currentTime }
+        }
+        try #require(updated, "emissions: \(emissionsAtSwitch) -> \(facts.nextRangeEmissions), ranges: \(facts.nextRanges), time: \(player.currentTime)")
+    }
+
+    @MainActor
+    @Test("Changing playingRate during playback scales media velocity", arguments: DemoBackend.allCases)
+    func changingPlayingRateDuringPlaybackUpdatesVelocity(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let item = contractItem(backend, url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3"), uuid: 602)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        player.rxRate.observe(on: MainScheduler.instance).subscribe(onNext: { facts.rates.append($0) }).disposed(by: bag)
+        player.insert(item, after: nil)
+        player.play()
+        try #require(await contractFact { player.currentTime > 0.2 && abs((facts.rates.last ?? 0) - 1) < 0.05 })
+        let normal = try await MediaTimeMeasurement.measure { player.currentTime }
+        try #require(normal.mediaAdvance > 0, "precondition: media time did not advance at rate 1.0")
+        player.playingRate = 2
+        try #require(await contractFact { abs((facts.rates.last ?? 0) - 2) < 0.1 })
+        let fast = try await MediaTimeMeasurement.measure { player.currentTime }
+        let observed = fast.mediaVelocity / normal.mediaVelocity
+        #expect(abs(observed - 2) <= 0.2, "media velocity changed by \(observed)x; normal advanced \(normal.mediaAdvance)s in \(normal.elapsedSeconds)s, fast advanced \(fast.mediaAdvance)s in \(fast.elapsedSeconds)s")
+        player.playingRate = 1
+        try #require(await contractFact { abs((facts.rates.last ?? 0) - 1) < 0.1 })
+    }
+
+    @MainActor
+    @Test("Setting playingRate while playing updates the getter and the live rate", arguments: DemoBackend.allCases)
+    func settingPlayingRateWhilePlayingReflectsImmediately(backend: DemoBackend) async throws {
+        let player = contractPlayer(backend)
+        defer { player.stop() }
+        let item = contractItem(backend, url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3"), uuid: 1258)
+        let facts = ContractFacts()
+        let bag = DisposeBag()
+        player.rxRate.observe(on: MainScheduler.instance).subscribe(onNext: { facts.rates.append($0) }).disposed(by: bag)
+        player.insert(item, after: nil)
+        player.play()
+        try #require(await contractFact { player.currentAudioItem?.uuid == item.uuid && player.currentTime > 0.2 })
+        for target: Float in [1.5, 0.75, 1] {
+            player.playingRate = target
+            #expect(abs(player.playingRate - target) < 0.01)
+            let live = await contractFact { abs((facts.rates.last ?? 0) - target) < 0.05 }
+            try #require(live, "requested \(target), live rates: \(facts.rates)")
+        }
+    }
 }
 
 enum DemoBinding: CaseIterable { case combine, rx }
@@ -619,4 +773,9 @@ private final class ContractFacts {
     var underruns: [UInt64] = []
     var bitrate: Int32 = 0
     var crossfades = 0
+    var rates: [Float] = []
+    var loadResult: AudioPlayer.ItemLoadResult?
+    var lowestTime: Double?
+    var nextRanges: [ItemLoadedRange] = []
+    var nextRangeEmissions = 0
 }

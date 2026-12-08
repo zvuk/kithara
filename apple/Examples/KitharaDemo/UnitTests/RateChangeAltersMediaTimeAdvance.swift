@@ -30,7 +30,7 @@ extension IntegrationRegressionsIOS {
                 && abs(player.currentRate - 1) < 0.05
         }
 
-        let normalMeasurement = try await measureMediaTimeAdvance(player)
+        let normalMeasurement = try await MediaTimeMeasurement.measure { player.currentTime }
         try #require(
             normalMeasurement.mediaAdvance > 0,
             "precondition: media time did not advance during the rate-1.0 window"
@@ -49,7 +49,7 @@ extension IntegrationRegressionsIOS {
             \(requestedRate); it reports \(player.playingRate)
             """
         )
-        let fastMeasurement = try await measureMediaTimeAdvance(player)
+        let fastMeasurement = try await MediaTimeMeasurement.measure { player.currentTime }
         #expect(
             abs(Double(player.currentRate) - requestedRate) < 0.05,
             """
@@ -73,18 +73,6 @@ extension IntegrationRegressionsIOS {
         )
     }
 
-    private func measureMediaTimeAdvance(
-        _ player: KitharaPlayer
-    ) async throws -> MediaTimeMeasurement {
-        let clock = ContinuousClock()
-        let wallStart = clock.now
-        let mediaStart = player.currentTime
-        try await Task.sleep(nanoseconds: 2_000_000_000)
-        let mediaAdvance = player.currentTime - mediaStart
-        let elapsed = wallStart.duration(to: clock.now)
-        return MediaTimeMeasurement(mediaAdvance: mediaAdvance, elapsed: elapsed)
-    }
-
     private func waitForRateFact(
         _ description: String,
         condition: () -> Bool
@@ -100,9 +88,21 @@ extension IntegrationRegressionsIOS {
     }
 }
 
-private struct MediaTimeMeasurement {
+struct MediaTimeMeasurement {
     let mediaAdvance: TimeInterval
     let elapsed: Duration
+
+    /// Measures media advance against wall-clock time over a two-second window.
+    @MainActor
+    static func measure(_ currentTime: @MainActor () -> TimeInterval) async throws -> Self {
+        let clock = ContinuousClock()
+        let wallStart = clock.now
+        let mediaStart = currentTime()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        let mediaAdvance = currentTime() - mediaStart
+        let elapsed = wallStart.duration(to: clock.now)
+        return Self(mediaAdvance: mediaAdvance, elapsed: elapsed)
+    }
 
     var elapsedSeconds: TimeInterval {
         elapsed / Duration.seconds(1)
