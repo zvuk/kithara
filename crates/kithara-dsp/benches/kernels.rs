@@ -503,7 +503,7 @@ fn curve(c: &mut Criterion) {
         ),
     ] {
         let mut group = c.benchmark_group(format!("curve_{name}"));
-        for frames in [128_u32, 512] {
+        for frames in [13_u32, 128, 512] {
             group.throughput(Throughput::Elements(u64::from(frames)));
             let positions: Vec<_> = (0..frames)
                 .map(|frame| f64::from(frame) / f64::from(frames - 1))

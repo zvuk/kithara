@@ -517,6 +517,10 @@ fn prepare_curve_hold(frames: usize, implementation: CurveImplementation) -> Cur
 }
 
 #[metabench::benchmark(KERNEL_CURVE_HOLD, "curve_hold", "case", gungraun_setup = prepare_curve_hold)]
+#[bench::case_native_13(args = (13_usize, CurveImplementation::Native))]
+#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Scalar))]
+#[bench::case_simd_13(args = (13_usize, CurveImplementation::Simd))]
+#[bench::case_entry_13(args = (13_usize, CurveImplementation::Entry))]
 #[bench::case_native_128(args = (128_usize, CurveImplementation::Native))]
 #[bench::case_scalar_128(args = (128_usize, CurveImplementation::Scalar))]
 #[bench::case_simd_128(args = (128_usize, CurveImplementation::Simd))]
@@ -565,6 +569,10 @@ fn prepare_curve_linear(frames: usize, implementation: CurveImplementation) -> C
 }
 
 #[metabench::benchmark(KERNEL_CURVE_LINEAR, "curve_linear", "case", gungraun_setup = prepare_curve_linear)]
+#[bench::case_native_13(args = (13_usize, CurveImplementation::Native))]
+#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Scalar))]
+#[bench::case_simd_13(args = (13_usize, CurveImplementation::Simd))]
+#[bench::case_entry_13(args = (13_usize, CurveImplementation::Entry))]
 #[bench::case_native_128(args = (128_usize, CurveImplementation::Native))]
 #[bench::case_scalar_128(args = (128_usize, CurveImplementation::Scalar))]
 #[bench::case_simd_128(args = (128_usize, CurveImplementation::Simd))]
@@ -617,6 +625,8 @@ fn prepare_curve_cubic(frames: usize, implementation: CurveImplementation) -> Cu
 }
 
 #[metabench::benchmark(KERNEL_CURVE_CUBIC, "curve_cubic", "case", gungraun_setup = prepare_curve_cubic)]
+#[bench::case_native_13(args = (13_usize, CurveImplementation::Native))]
+#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Scalar))]
 #[bench::case_native_128(args = (128_usize, CurveImplementation::Native))]
 #[bench::case_scalar_128(args = (128_usize, CurveImplementation::Scalar))]
 #[bench::case_native_512(args = (512_usize, CurveImplementation::Native))]

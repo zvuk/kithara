@@ -82,6 +82,46 @@ mod tests {
     }
 
     #[kithara::test]
+    fn scalar_operation_order_is_pinned_for_descending_ascending_and_constant_values() {
+        let cubic = CurveShape::cubic(0.2, 0.6).expect("bounded handles");
+        for (shape, endpoints, expected) in [
+            (CurveShape::HOLD, [0.9, 0.1], [0.9, 0.9, 0.9, 0.1]),
+            (CurveShape::HOLD, [0.1, 0.9], [0.1, 0.1, 0.1, 0.9]),
+            (
+                CurveShape::LINEAR,
+                [0.9, 0.1],
+                [0.9, 0.6333333333333333, 0.3400000000000001, 0.1],
+            ),
+            (
+                CurveShape::LINEAR,
+                [0.1, 0.9],
+                [0.1, 0.3666666666666667, 0.6599999999999999, 0.9],
+            ),
+            (
+                cubic,
+                [0.9, 0.1],
+                [0.9, 0.6925925925925925, 0.38368000000000013, 0.1],
+            ),
+            (
+                cubic,
+                [0.1, 0.9],
+                [0.1, 0.30740740740740746, 0.6163199999999999, 0.9],
+            ),
+            (CurveShape::HOLD, [0.3, 0.3], [0.3; 4]),
+            (CurveShape::LINEAR, [0.3, 0.3], [0.3; 4]),
+            (cubic, [0.3, 0.3], [0.3; 4]),
+        ] {
+            let mut values = [0.0, 1.0 / 3.0, 0.7, 1.0];
+            shape.process(&mut values, endpoints);
+            assert_eq!(
+                values.map(f64::to_bits),
+                expected.map(f64::to_bits),
+                "{shape:?} {endpoints:?}"
+            );
+        }
+    }
+
+    #[kithara::test]
     fn progression_is_monotone_and_bounded_including_exact_endpoints() {
         for shape in [
             CurveShape::HOLD,

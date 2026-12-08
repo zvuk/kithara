@@ -689,6 +689,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     filter_sweep::bench(c);
     slot_gain::host_curve(c);
     slot_gain::gain_shape(c);
+    slot_gain::matrix(c);
     bench_resampler_process(c);
     bench_audio_file_new_and_read(c);
     bench_hls_stream_seek_read(c);
@@ -714,6 +715,7 @@ metabench::main!(
         REFACTOR_FILTER_SWEEP,
         REFACTOR_SLOT_HOST,
         REFACTOR_SLOT_SHAPE,
+        REFACTOR_SLOT_MATRIX,
         REFACTOR_FILTER_CHAIN,
         REFACTOR_ADOPT,
         REFACTOR_REFILL,

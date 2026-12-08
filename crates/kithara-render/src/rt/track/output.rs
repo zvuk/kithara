@@ -295,4 +295,182 @@ mod tests {
             }
         }
     }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Law {
+        Hold,
+        Linear,
+        Cubic(f64, f64),
+    }
+
+    /// The scalar segment law in its fixed f64 operation order.
+    fn scalar_gain(law: Law, [left, right]: [f64; 2], time: f64) -> f64 {
+        let progress = match law {
+            Law::Hold => 0.0,
+            Law::Linear => time,
+            Law::Cubic(first, second) => {
+                let remaining = 1.0 - time;
+                let a = 3.0 * remaining * remaining * time * first;
+                let b = 3.0 * remaining * time * time * second;
+                ((a + b) + time * time * time).clamp(0.0, 1.0)
+            }
+        };
+        if time >= 1.0 {
+            right
+        } else if time <= 0.0 || left == right || progress == 0.0 {
+            left
+        } else if progress == 1.0 {
+            right
+        } else {
+            left + (right - left) * progress
+        }
+    }
+
+    fn seqs() -> [Seq; 2] {
+        use kithara_command::{Batch, ChannelConfig, When, channel};
+
+        let (mut sender, _inbox) =
+            channel::<crate::bridge::DeckProtocol>(ChannelConfig::builder().build());
+        [(); 2].map(|()| {
+            sender
+                .send(
+                    When::Next,
+                    Batch {
+                        basis: Vec::new(),
+                        commands: Vec::new(),
+                    },
+                )
+                .expect("fixture sequence")
+        })
+    }
+
+    #[kithara::test]
+    fn long_odd_tails_match_the_scalar_law_for_every_shape_and_direction() {
+        let origin = (1_i64 << 40) + 5;
+        let chunk = u64::try_from(FADE_CHUNK).expect("chunk frames");
+        let duration = (1_u64 << 24) + 2 * chunk + 5;
+        let frames = 2 * FADE_CHUNK + 7;
+        for (shape, law) in [
+            (CurveShape::HOLD, Law::Hold),
+            (CurveShape::LINEAR, Law::Linear),
+            (
+                CurveShape::cubic(0.2, 0.6).expect("bounded cubic"),
+                Law::Cubic(0.2, 0.6),
+            ),
+        ] {
+            for endpoints in [[0.9, 0.1], [0.1, 0.9], [0.3, 0.3]] {
+                let curve = ParameterCurve::new(vec![
+                    ParameterKnot::new(SessionFrame::new(origin), endpoints[0], shape)
+                        .expect("initial gain"),
+                    ParameterKnot::new(
+                        SessionFrame::new(origin + i64::try_from(duration).expect("duration")),
+                        endpoints[1],
+                        CurveShape::HOLD,
+                    )
+                    .expect("terminal gain"),
+                ])
+                .expect("long ordered curve");
+                for window in [0, (1 << 24) - 3, duration - chunk - 2] {
+                    let expected: Vec<_> = (0..frames)
+                        .map(|index| {
+                            let frame = window + u64::try_from(index).expect("small index");
+                            let time = frame.to_f64().expect("finite frame")
+                                / duration.to_f64().expect("finite duration");
+                            let gain = scalar_gain(law, endpoints, time)
+                                .to_f32()
+                                .expect("bounded amplitude");
+                            [(0.5_f32 * gain).to_bits(), (-0.25_f32 * gain).to_bits()]
+                        })
+                        .collect();
+                    for block in [1, 7, FADE_CHUNK + 3, frames] {
+                        let mut output = SlotOutput::default();
+                        let mut left = vec![0.5_f32; frames];
+                        let mut right = vec![-0.25_f32; frames];
+                        for from in (0..frames).step_by(block) {
+                            let end = (from + block).min(frames);
+                            let offset = window + u64::try_from(from).expect("small offset");
+                            let start = SessionFrame::new(
+                                origin + i64::try_from(offset).expect("local frame"),
+                            );
+                            output.apply(
+                                Some(&curve),
+                                start,
+                                &mut [&mut left[from..end], &mut right[from..end]],
+                                0..end - from,
+                            );
+                        }
+                        let actual: Vec<_> = left
+                            .iter()
+                            .zip(&right)
+                            .map(|(left, right)| [left.to_bits(), right.to_bits()])
+                            .collect();
+                        assert_eq!(
+                            actual, expected,
+                            "{law:?} {endpoints:?} window {window} block {block}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[kithara::test]
+    fn replacement_and_cancellation_never_apply_a_revoked_suffix() {
+        let origin = (1_i64 << 40) + 11;
+        let knot = |at: i64, value: f64, shape: CurveShape| {
+            ParameterKnot::new(SessionFrame::new(origin + at), value, shape).expect("finite knot")
+        };
+        let first = ParameterCurve::new(vec![
+            knot(0, 1.0, CurveShape::LINEAR),
+            knot(64, 0.0, CurveShape::HOLD),
+        ])
+        .expect("first program");
+        let second = ParameterCurve::new(vec![
+            knot(13, 0.25, CurveShape::cubic(1.0, 1.0).expect("ease out")),
+            knot(29, 0.75, CurveShape::HOLD),
+        ])
+        .expect("replacement program");
+        let [old, new] = seqs();
+        let mut output = SlotOutput::default();
+        let mut samples = [0.5_f32; 64];
+        assert_eq!(output.replace(old), None);
+        output.apply(
+            Some(&first),
+            SessionFrame::new(origin),
+            &mut [&mut samples],
+            0..13,
+        );
+        assert_eq!(output.program(), Some(old));
+        assert_eq!(output.replace(new), Some(old));
+        output.apply(
+            Some(&second),
+            SessionFrame::new(origin + 13),
+            &mut [&mut samples],
+            13..40,
+        );
+        assert_eq!(output.program(), Some(new));
+        assert_eq!(output.cancel(), Some(new));
+        output.apply(
+            None,
+            SessionFrame::new(origin + 40),
+            &mut [&mut samples],
+            40..64,
+        );
+        assert_eq!((output.program(), output.active()), (None, None));
+        assert_eq!(output.gain(), 0.75);
+        for (frame, sample) in samples.iter().enumerate() {
+            let at = frame.to_f64().expect("small frame");
+            let gain = match frame {
+                0..13 => scalar_gain(Law::Linear, [1.0, 0.0], at / 64.0),
+                13..29 => scalar_gain(Law::Cubic(1.0, 1.0), [0.25, 0.75], (at - 13.0) / 16.0),
+                _ => 0.75,
+            };
+            let gain = gain.to_f32().expect("bounded amplitude");
+            assert_eq!(
+                sample.to_bits(),
+                (0.5_f32 * gain).to_bits(),
+                "frame {frame}"
+            );
+        }
+    }
 }

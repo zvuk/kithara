@@ -371,6 +371,43 @@ fn native_slot_host<F: FnMut()>(work: NativeWork<F>) -> NativeWork<F> {
     work.run()
 }
 
+fn prepare_slot_matrix(index: usize) -> NativeWork<impl FnMut()> {
+    let rt = make_runtime();
+    let (count, shape, frames) = [
+        (1, 0, 13),
+        (1, 0, 256),
+        (1, 1, 13),
+        (1, 1, 256),
+        (1, 2, 13),
+        (1, 2, 256),
+        (slot_gain::DECKS, 0, 256),
+        (slot_gain::DECKS, 1, 256),
+        (slot_gain::DECKS, 2, 256),
+    ][index];
+    let shape = slot_gain::shapes()[shape].1;
+    let decks = rt.block_on(slot_gain::Decks::new(count));
+    rt.block_on(decks.prepare(frames, shape));
+    let oracle = decks.oracle(frames, shape);
+    NativeWork::new(move || {
+        let last = rt.block_on(decks.harness.render(frames));
+        decks.check(&last, &oracle);
+    })
+}
+
+#[metabench::benchmark(REFACTOR_SLOT_MATRIX, "slot_gain_curves", "case", gungraun_setup = prepare_slot_matrix)]
+#[bench::render_hold_13(0_usize)]
+#[bench::render_hold_256(1_usize)]
+#[bench::render_linear_13(2_usize)]
+#[bench::render_linear_256(3_usize)]
+#[bench::render_cubic_13(4_usize)]
+#[bench::render_cubic_256(5_usize)]
+#[bench::decks_8_hold_256(6_usize)]
+#[bench::decks_8_linear_256(7_usize)]
+#[bench::decks_8_cubic_256(8_usize)]
+fn native_slot_matrix<F: FnMut()>(work: NativeWork<F>) -> NativeWork<F> {
+    work.run()
+}
+
 fn prepare_slot_shape(frames: u16) -> NativeWork<impl FnMut()> {
     let shape = CurveShape::cubic(0.0, 1.0).expect("S shape");
     let positions: Vec<_> = (256 - frames..256)
