@@ -507,7 +507,17 @@ fn copy_samples(
             origin_present = chunk.meta.media_origin.is_some(),
             transport_revision = transport_revision.map_or(0, u64::from)
         );
-        kithara::probe_event!(pcm_consumed_segment, segment = chunk.meta.segment.get());
+        kithara::probe_event!(
+            pcm_consumed_segment,
+            segment = chunk.meta.segment.get(),
+            layout_positioned = chunk.meta.spec.layout.speakers().is_some(),
+            speakers_mask = chunk
+                .meta
+                .spec
+                .layout
+                .speakers()
+                .map_or(0, |speakers| u64::from(speakers.bits()))
+        );
     }
 }
 

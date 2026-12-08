@@ -1,10 +1,10 @@
-use std::num::NonZeroU32;
+use std::{collections::VecDeque, num::NonZeroU32};
 
 use kithara_android::{
     AndroidBackendError,
     media::{
-        AndroidPcmEncoding, DequeueOutput, InputBuffer, OutputFormat, OwnedCodec, OwnedFormat,
-        QueueInput,
+        AndroidPcmEncoding, DequeueOutput, InputBuffer, OutputBuffer, OutputFormat, OwnedCodec,
+        OwnedFormat, QueueInput,
         sys::{
             KEY_CHANNEL_COUNT, KEY_CSD_0, KEY_MIME, KEY_PCM_ENCODING, KEY_SAMPLE_RATE,
             MEDIA_CODEC_BUFFER_FLAG_END_OF_STREAM, MIME_AAC, MIME_ALAC, MIME_FLAC, MIME_MP3,
@@ -45,6 +45,15 @@ enum DrainState {
     Finished,
 }
 
+enum QueuedOutput {
+    Format(OutputFormat),
+    Pcm {
+        bytes: Vec<u8>,
+        presentation_time_us: i64,
+        end_of_stream: bool,
+    },
+}
+
 /// Frame-level codec wrapping Android's `AMediaCodec`.
 ///
 /// fMP4 uses demuxer-provided gapless metadata. Standalone files retain the
@@ -54,6 +63,7 @@ enum DrainState {
 pub(crate) struct AndroidCodec {
     media_time_rebase: Duration,
     pcm_encoding: AndroidPcmEncoding,
+    queued_output: VecDeque<QueuedOutput>,
     spec: AudioSpec,
     input_spec: AudioSpec,
     input_codec: AudioCodec,
@@ -108,7 +118,7 @@ impl AndroidCodec {
         Ok(Self {
             media_time_rebase,
             input_spec: crate::types::checked_audio_spec(
-                track.channels,
+                ChannelLayout::unspecified(track.channels),
                 track.sample_rate,
                 "android.codec.input",
             )?,
@@ -116,6 +126,7 @@ impl AndroidCodec {
             codec,
             spec,
             pcm_encoding,
+            queued_output: VecDeque::new(),
             drain: DrainState::Feeding,
             decoded_pts: Duration::ZERO,
             declared_gapless: track.gapless,
@@ -194,6 +205,11 @@ impl FrameCodec for AndroidCodec {
 
     fn flush(&mut self) -> DecodeResult<()> {
         self.codec.flush()?;
+        while let Some(event) = self.queued_output.pop_front() {
+            if let QueuedOutput::Format(format) = event {
+                self.apply_output_format(&format)?;
+            }
+        }
         self.drain = DrainState::Feeding;
         self.decoded_pts = Duration::ZERO;
         Ok(())
@@ -277,49 +293,126 @@ impl AndroidCodec {
         self.spec.duration_for(frame).map_err(DecodeError::backend)
     }
 
-    /// Appends every finished output buffer to `out`; only the first
-    /// dequeue waits. Returns the frames `out` holds.
+    /// Publishes one format at a time while releasing every native output buffer.
+    /// A format barrier stages subsequent bytes until the caller returns old PCM.
     fn read_output(&mut self, out: &mut SampleBuffer, timeout_us: i64) -> DecodeResult<u32> {
-        let draining = matches!(self.drain, DrainState::Draining);
+        self.publish_queued(out)?;
+        let staged_eos = matches!(
+            self.queued_output.back(),
+            Some(QueuedOutput::Pcm {
+                end_of_stream: true,
+                ..
+            })
+        );
+        if matches!(self.drain, DrainState::Finished) || staged_eos {
+            return self.output_frames(out);
+        }
         let mut timeout = timeout_us;
         loop {
             match self.codec.dequeue_output_buffer(timeout)? {
                 DequeueOutput::Output(buffer) => {
-                    let start = out.len();
-                    let result = match self.pcm_encoding {
-                        AndroidPcmEncoding::Pcm16 => append_pcm16(buffer.data(), out),
-                        AndroidPcmEncoding::Float => append_pcm_float(buffer.data(), out),
-                    };
-                    let presentation_time_us = buffer.presentation_time_us;
-                    if buffer.end_of_stream {
-                        self.drain = DrainState::Finished;
-                    }
-                    self.codec.release_output_buffer(buffer.index)?;
-                    result?;
-                    if start == 0 && !out.is_empty() {
-                        self.decoded_pts = self.quantized_pts(presentation_time_us)?;
-                    }
-                    if matches!(self.drain, DrainState::Finished) {
+                    let end_of_stream = buffer.end_of_stream;
+                    self.receive_output(buffer, out)?;
+                    if end_of_stream {
                         break;
                     }
                     timeout = consts::NO_WAIT_US;
                 }
                 DequeueOutput::OutputFormatChanged(format) => {
-                    self.apply_output_format(&format)?;
+                    if out.is_empty() && self.queued_output.is_empty() {
+                        self.apply_output_format(&format)?;
+                    } else {
+                        output_spec(&format)?;
+                        self.queued_output.push_back(QueuedOutput::Format(format));
+                    }
                 }
                 DequeueOutput::TryAgainLater => {
-                    if draining && timeout != consts::NO_WAIT_US && out.is_empty() {
-                        return Err(AndroidBackendError::operation(
-                            "codec-drain",
-                            "timed out before end of output",
-                        )
-                        .into());
-                    }
+                    self.check_drain_timeout(out, timeout)?;
                     break;
                 }
             }
         }
+        self.output_frames(out)
+    }
+
+    fn publish_queued(&mut self, out: &mut SampleBuffer) -> DecodeResult<()> {
+        while let Some(event) = self.queued_output.front() {
+            if matches!(event, QueuedOutput::Format(_)) && !out.is_empty() {
+                break;
+            }
+            match self.queued_output.pop_front() {
+                Some(QueuedOutput::Format(format)) => self.apply_output_format(&format)?,
+                Some(QueuedOutput::Pcm {
+                    bytes,
+                    presentation_time_us,
+                    end_of_stream,
+                }) => {
+                    self.append_bytes(&bytes, presentation_time_us, end_of_stream, out)?;
+                }
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_output(&mut self, buffer: OutputBuffer, out: &mut SampleBuffer) -> DecodeResult<()> {
+        let result = if self.queued_output.is_empty() {
+            self.append_bytes(
+                buffer.data(),
+                buffer.presentation_time_us,
+                buffer.end_of_stream,
+                out,
+            )
+        } else {
+            self.queued_output.push_back(QueuedOutput::Pcm {
+                bytes: buffer.data().to_vec(),
+                presentation_time_us: buffer.presentation_time_us,
+                end_of_stream: buffer.end_of_stream,
+            });
+            Ok(())
+        };
+        self.codec.release_output_buffer(buffer.index)?;
+        result
+    }
+
+    fn check_drain_timeout(&self, out: &SampleBuffer, timeout_us: i64) -> DecodeResult<()> {
+        if matches!(self.drain, DrainState::Draining)
+            && timeout_us != consts::NO_WAIT_US
+            && out.is_empty()
+            && self.queued_output.is_empty()
+        {
+            return Err(AndroidBackendError::operation(
+                "codec-drain",
+                "timed out before end of output",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn output_frames(&self, out: &SampleBuffer) -> DecodeResult<u32> {
         u32::try_from(out.len() / usize::from(self.spec.channels())).map_err(DecodeError::backend)
+    }
+
+    fn append_bytes(
+        &mut self,
+        bytes: &[u8],
+        presentation_time_us: i64,
+        end_of_stream: bool,
+        out: &mut SampleBuffer,
+    ) -> DecodeResult<()> {
+        let start = out.len();
+        match self.pcm_encoding {
+            AndroidPcmEncoding::Pcm16 => append_pcm16(bytes, out)?,
+            AndroidPcmEncoding::Float => append_pcm_float(bytes, out)?,
+        }
+        if end_of_stream {
+            self.drain = DrainState::Finished;
+        }
+        if start == 0 && !out.is_empty() {
+            self.decoded_pts = self.quantized_pts(presentation_time_us)?;
+        }
+        Ok(())
     }
 
     fn apply_output_format(&mut self, format: &OutputFormat) -> DecodeResult<()> {
@@ -417,6 +510,194 @@ mod tests {
         fmp4::parsing::{parse_init, parse_segment_frames},
         test_pools::pools,
     };
+
+    #[kithara::test(platform = android)]
+    fn channel_layout_backpressure_keeps_the_old_pcm_format() {
+        let track = TrackInfo {
+            codec: AudioCodec::AacLc,
+            sample_rate: 48_000,
+            channels: 2,
+            extra_data: vec![0x11, 0x90],
+            duration: None,
+            gapless: None,
+        };
+        let mut codec = AndroidCodec::open_with_config(&track).unwrap();
+        let old = codec.spec();
+        let pool = pools();
+        let mut output = pool.get::<f32>();
+        append_pcm16(&[0, 32, 0, 64], &mut output).unwrap();
+        codec
+            .queued_output
+            .push_back(QueuedOutput::Format(OutputFormat {
+                pcm_encoding: AndroidPcmEncoding::Pcm16,
+                channels: 2,
+                sample_rate: 48_000,
+                channel_mask: kithara_android::OutputChannelMask::try_from((Some(0x1800), 2))
+                    .unwrap(),
+            }));
+        assert_eq!(
+            codec.read_output(&mut output, consts::NO_WAIT_US).unwrap(),
+            1
+        );
+        assert_eq!(codec.spec(), old);
+        assert!(!codec.queued_output.is_empty());
+        assert_eq!(output.as_ref(), &[0.25, 0.5]);
+    }
+
+    #[kithara::test(platform = android)]
+    fn channel_layout_staged_output_preserves_formats_timestamps_and_eos() {
+        let track = TrackInfo {
+            codec: AudioCodec::AacLc,
+            sample_rate: 48_000,
+            channels: 2,
+            extra_data: vec![0x11, 0x90],
+            duration: None,
+            gapless: None,
+        };
+        let mut codec = AndroidCodec::open_with_config(&track).unwrap();
+        let region = pools();
+        let mut out = region.get::<f32>();
+        let old = codec.spec();
+        append_pcm16(&[0, 32, 0, 64], &mut out).unwrap();
+        for (mask, encoding, bytes, pts, eos) in [
+            (
+                0x1800,
+                AndroidPcmEncoding::Pcm16,
+                vec![0, 32, 0, 64],
+                1_000_000,
+                false,
+            ),
+            (
+                3,
+                AndroidPcmEncoding::Float,
+                [0.75f32.to_le_bytes(), 1.0f32.to_le_bytes()].concat(),
+                2_000_000,
+                true,
+            ),
+        ] {
+            codec
+                .queued_output
+                .push_back(QueuedOutput::Format(OutputFormat {
+                    pcm_encoding: encoding,
+                    channels: 2,
+                    sample_rate: 48_000,
+                    channel_mask: kithara_android::OutputChannelMask::try_from((Some(mask), 2))
+                        .unwrap(),
+                }));
+            codec.queued_output.push_back(QueuedOutput::Pcm {
+                bytes,
+                presentation_time_us: pts,
+                end_of_stream: eos,
+            });
+        }
+        assert_eq!(codec.read_output(&mut out, 0).unwrap(), 1);
+        assert_eq!(codec.spec(), old);
+        assert_eq!(out.as_ref(), &[0.25, 0.5]);
+        assert!(!matches!(codec.drain, DrainState::Finished));
+        out.clear();
+        assert_eq!(codec.read_output(&mut out, 0).unwrap(), 1);
+        assert_eq!(
+            codec.spec().layout.speakers(),
+            Some(kithara_signal::Speakers::SIDE_LEFT | kithara_signal::Speakers::SIDE_RIGHT)
+        );
+        assert_eq!(codec.decoded_pts(), Some(Duration::from_secs(1)));
+        assert_eq!(out.as_ref(), &[0.25, 0.5]);
+        assert!(!matches!(codec.drain, DrainState::Finished));
+        out.clear();
+        assert_eq!(codec.read_output(&mut out, 0).unwrap(), 1);
+        assert_eq!(codec.spec().layout, ChannelLayout::STEREO);
+        assert_eq!(codec.decoded_pts(), Some(Duration::from_secs(2)));
+        assert_eq!(out.as_ref(), &[0.75, 1.0]);
+        assert!(matches!(codec.drain, DrainState::Finished));
+        assert!(codec.queued_output.is_empty());
+    }
+
+    #[kithara::test(native, platform = android)]
+    fn channel_layout_await_input_drains_across_format_change(
+        aac_init: Vec<u8>,
+        aac_segment: Vec<u8>,
+    ) {
+        let region = pools();
+        let init = parse_init(&aac_init, &region).unwrap();
+        let packets = parse_segment_frames(&init, &aac_segment).unwrap();
+        let track = TrackInfo {
+            codec: init.codec,
+            sample_rate: init.sample_rate,
+            channels: init.channels,
+            extra_data: init.config.as_ref().to_vec(),
+            duration: None,
+            gapless: init.gapless,
+        };
+        let mut codec = AndroidCodec::open_with_config(&track).unwrap();
+        let old = codec.spec();
+        let mut full = false;
+        let mut queued_ticks = 0;
+        for (index, packet) in packets.iter().cycle().take(256).enumerate() {
+            let Some(mut input) = codec.codec.dequeue_input_buffer(100_000).unwrap() else {
+                full = true;
+                break;
+            };
+            input.data_mut()[..packet.size]
+                .copy_from_slice(&aac_segment[packet.offset..packet.offset + packet.size]);
+            codec
+                .codec
+                .queue_input_buffer(QueueInput {
+                    index: input.index,
+                    size: packet.size,
+                    presentation_time_us: i64::try_from(index * 20_000).unwrap(),
+                    flags: 0,
+                })
+                .unwrap();
+            queued_ticks += u64::from(packet.duration);
+        }
+        assert!(
+            full,
+            "native input pool must block until output is released"
+        );
+        let mut output = region.get::<f32>();
+        append_pcm16(&[0, 32, 0, 64], &mut output).unwrap();
+        let input = codec
+            .await_input_buffer(&mut output)
+            .expect("format barrier must not retain native output buffers");
+        assert_eq!(codec.spec(), old);
+        assert_eq!(output.as_ref(), &[0.25, 0.5]);
+        assert!(matches!(
+            codec.queued_output.front(),
+            Some(QueuedOutput::Format(_))
+        ));
+        assert!(
+            codec
+                .queued_output
+                .iter()
+                .any(|event| matches!(event, QueuedOutput::Pcm { .. }))
+        );
+        codec
+            .codec
+            .queue_input_buffer(QueueInput {
+                index: input.index,
+                size: 0,
+                presentation_time_us: 0,
+                flags: MEDIA_CODEC_BUFFER_FLAG_END_OF_STREAM,
+            })
+            .unwrap();
+        codec.drain = DrainState::Draining;
+        let mut frames = 0;
+        for _ in 0..257 {
+            output.clear();
+            frames += codec
+                .read_output(&mut output, consts::DRAIN_DEQUEUE_TIMEOUT_US)
+                .unwrap();
+            if matches!(codec.drain, DrainState::Finished) {
+                break;
+            }
+        }
+        assert_eq!(
+            u64::from(frames),
+            codec.spec().frame_at(init.time_at(queued_ticks)).unwrap()
+        );
+        assert!(codec.queued_output.is_empty());
+        assert!(matches!(codec.drain, DrainState::Finished));
+    }
 
     #[kithara::test(native, platform = android)]
     fn aac_lc_eos_emits_the_complete_packet_span(aac_init: Vec<u8>, aac_segment: Vec<u8>) {

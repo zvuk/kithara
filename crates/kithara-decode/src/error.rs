@@ -89,6 +89,9 @@ pub enum DecodeError {
     #[error("Backend unavailable: {backend}")]
     BackendUnavailable { backend: &'static str },
 
+    #[error("invalid decoded channel layout: {detail}")]
+    InvalidChannelLayout { detail: &'static str },
+
     #[error("invalid sample rate: zero is not a valid audio rate ({resource})")]
     InvalidSampleRate { resource: &'static str },
 

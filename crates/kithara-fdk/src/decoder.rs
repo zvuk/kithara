@@ -14,6 +14,9 @@ pub enum Error {
     /// The decoder did not expose its stream information.
     #[error("FDK AAC stream information is missing")]
     MissingStreamInfo,
+    /// Native output did not expose a valid channel map.
+    #[error("FDK AAC output channel map is missing")]
+    MissingChannelMap,
     /// An input length or output capacity exceeds the native API range.
     #[error("FDK AAC buffer length exceeds the native API range")]
     LengthOverflow,
@@ -50,7 +53,34 @@ impl Decoder {
         let length = u32::try_from(extra.len()).map_err(|_| Error::LengthOverflow)?;
         // SAFETY: the handle is live and ConfigRaw reads the supplied initialized configuration.
         check(unsafe { sys::aacDecoder_ConfigRaw(decoder.handle.as_ptr(), &mut bytes, &length) })?;
+        // SAFETY: this live handle is exclusively owned; zero preserves the encoded channel count.
+        check(unsafe {
+            sys::aacDecoder_SetParam(
+                decoder.handle.as_ptr(),
+                sys::AACDEC_PARAM_AAC_PCM_MAX_OUTPUT_CHANNELS,
+                0,
+            )
+        })?;
         Ok(decoder)
+    }
+
+    /// Reads channel types and sub-indices for the actual interleaved output buffer.
+    ///
+    /// # Errors
+    /// Returns an error if native output metadata is absent or invalid.
+    pub fn output_channels(
+        &self,
+    ) -> Result<impl ExactSizeIterator<Item = (u32, u8)> + Clone + '_, Error> {
+        let info = self.stream_info()?;
+        let count = usize::try_from(info.numChannels).map_err(|_| Error::MissingChannelMap)?;
+        if count == 0 || info.pChannelType.is_null() || info.pChannelIndices.is_null() {
+            return Err(Error::MissingChannelMap);
+        }
+        // SAFETY: FDK owns both arrays with numChannels entries until the next mutable decoder call.
+        let types = unsafe { std::slice::from_raw_parts(info.pChannelType, count) };
+        // SAFETY: the same native lifetime and length contract applies to channel sub-indices.
+        let indices = unsafe { std::slice::from_raw_parts(info.pChannelIndices, count) };
+        Ok(types.iter().copied().zip(indices.iter().copied()))
     }
 
     /// Decodes one frame, or flushes delayed native PCM when `draining` is true.
@@ -108,5 +138,66 @@ fn check(status: sys::AAC_DECODER_ERROR) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::NativeStatus(status))
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn channel_layout_cfg7_native_wave_slots() {
+        let mut decoder = Decoder::new(&[0x11, 0xb8]).unwrap();
+        let mut bytes = include_bytes!("../tests/fixtures/layout-8-wide.aac").as_slice();
+        let mut pcm = [0i16; 8192];
+        let mut samples = Vec::new();
+        while !bytes.is_empty() {
+            let len = (usize::from(bytes[3] & 3) << 11)
+                | (usize::from(bytes[4]) << 3)
+                | usize::from(bytes[5] >> 5);
+            decoder.fill(&bytes[7..len]).unwrap();
+            decoder.decode_frame(&mut pcm, false).unwrap();
+            assert_eq!(decoder.stream_info().unwrap().numChannels, 8);
+            assert_eq!(
+                decoder.output_channels().unwrap().collect::<Vec<_>>(),
+                [
+                    (1, 3),
+                    (1, 4),
+                    (1, 0),
+                    (4, 0),
+                    (3, 0),
+                    (3, 1),
+                    (1, 1),
+                    (1, 2)
+                ]
+            );
+            let frames = usize::try_from(decoder.stream_info().unwrap().frameSize).unwrap();
+            samples.extend_from_slice(&pcm[..frames * 8]);
+            bytes = &bytes[len..];
+        }
+        for (channel, frequency) in [160usize, 240, 320, 80, 400, 480, 560, 640]
+            .into_iter()
+            .enumerate()
+        {
+            let plane: Vec<_> = samples
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .skip(4096)
+                .take(12000)
+                .map(|frame| frame[channel])
+                .collect();
+            assert_eq!(plane.len(), 12000);
+            let crossings = plane
+                .windows(2)
+                .filter(|pair| pair[0] <= 0 && pair[1] > 0)
+                .count();
+            assert!(
+                crossings.abs_diff(frequency / 4) <= 1,
+                "channel {channel}: {crossings}"
+            );
+        }
     }
 }

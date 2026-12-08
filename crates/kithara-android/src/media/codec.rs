@@ -3,8 +3,8 @@ use std::ptr::NonNull;
 use super::{
     format::OwnedFormat,
     sys::{
-        self, KEY_CHANNEL_COUNT, KEY_PCM_ENCODING, KEY_SAMPLE_RATE, MEDIA_STATUS_OK,
-        PCM_ENCODING_16BIT, PCM_ENCODING_FLOAT,
+        self, KEY_CHANNEL_COUNT, KEY_CHANNEL_MASK, KEY_PCM_ENCODING, KEY_SAMPLE_RATE,
+        MEDIA_STATUS_OK, PCM_ENCODING_16BIT, PCM_ENCODING_FLOAT,
     },
 };
 use crate::{error::AndroidBackendError, runtime};
@@ -16,6 +16,7 @@ pub enum AndroidPcmEncoding {
 }
 
 pub struct OutputFormat {
+    pub channel_mask: crate::OutputChannelMask,
     pub pcm_encoding: AndroidPcmEncoding,
     pub channels: u16,
     pub sample_rate: u32,
@@ -384,7 +385,10 @@ impl OutputFormat {
             }
         };
 
+        let channel_mask =
+            crate::OutputChannelMask::try_from((output.get_i32(KEY_CHANNEL_MASK), channels))?;
         Ok(Self {
+            channel_mask,
             pcm_encoding,
             channels,
             sample_rate,

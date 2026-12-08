@@ -10,7 +10,11 @@ use crate::{
 
 /// Signal spec of a codec or extractor output format.
 pub(crate) fn output_spec(output: &OutputFormat) -> DecodeResult<AudioSpec> {
-    checked_audio_spec(output.channels, output.sample_rate, "android.codec.output")
+    checked_audio_spec(
+        super::layout::output_layout(output.channel_mask, output.channels)?,
+        output.sample_rate,
+        "android.codec.output",
+    )
 }
 
 impl From<AndroidBackendError> for DecodeError {

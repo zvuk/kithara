@@ -7,6 +7,8 @@ pub(crate) mod adapter;
 mod codec;
 pub(crate) mod demuxer;
 mod error;
+#[cfg(any(feature = "symphonia", android_backend))]
+pub(crate) mod layout;
 #[cfg(feature = "symphonia")]
 mod open;
 mod packets;

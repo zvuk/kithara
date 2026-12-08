@@ -7,7 +7,7 @@ use std::{
 
 use kithara::{
     platform::time::Duration,
-    signal::{AudioChunkInfo, AudioSpec, ChannelLayout, SourceSpan, TransportRevision},
+    signal::{AudioChunkInfo, AudioSpec, ChannelLayout, SourceSpan, Speakers, TransportRevision},
 };
 use kithara_test_utils::{
     test::usdt::{self, ProbeEvent},
@@ -158,8 +158,32 @@ impl Pending {
         {
             return Err("duplicate or misplaced consumed segment identity".to_owned());
         }
+        let (spec, revision, present) = self
+            .identity
+            .ok_or_else(|| "consumed layout has no source identity".to_owned())?;
+        let layout = Self::layout(event, spec.channels())?;
+        self.identity = Some((AudioSpec::new(layout, spec.sample_rate), revision, present));
         self.segment = Some(field(event, "segment")?);
         Ok(())
+    }
+
+    fn layout(event: &ProbeEvent, channels: u16) -> Result<ChannelLayout, String> {
+        let positioned = field(event, "layout_positioned")?;
+        let bits =
+            u16::try_from(field(event, "speakers_mask")?).map_err(|error| error.to_string())?;
+        let layout = match (positioned, bits) {
+            (0, 0) => ChannelLayout::unspecified(channels),
+            (1, bits) => {
+                let speakers = Speakers::from_bits(bits)
+                    .ok_or_else(|| "consumed source has unsupported speaker bits".to_owned())?;
+                ChannelLayout::try_from(speakers).map_err(|error| error.to_string())?
+            }
+            _ => return Err("consumed source has malformed layout declaration".to_owned()),
+        };
+        if layout.channels() != channels {
+            return Err("consumed speaker roles disagree with channel count".to_owned());
+        }
+        Ok(layout)
     }
 
     fn origin(&mut self, event: &ProbeEvent) -> Result<(), String> {
@@ -527,11 +551,11 @@ mod tests {
 
     fn raw_packet(item: u64) -> Vec<ProbeEvent> {
         let scope = usdt::scope();
-        emit_packet(item, || {});
+        emit_packet(item, ChannelLayout::STEREO, || {});
         scope.events()
     }
 
-    fn emit_packet(item: u64, during_packet: impl FnOnce()) {
+    fn emit_packet(item: u64, layout: ChannelLayout, during_packet: impl FnOnce()) {
         let rate = NonZeroU32::new(48_000).expect("wire fixture rate");
         let source = SourceSpan::new(100, 108, rate, 4)
             .expect("wire fixture source")
@@ -539,17 +563,74 @@ mod tests {
         tracing::info!(target: "kithara_render_probe", probe = "render", track_id = item, output_base = 0u64, range_start = 0u64, range_end = 4u64);
         tracing::info!(target: "kithara_render_probe", probe = "pcm_consumed", render_revision = 7u64, output_start = 0u64, output_end = 4u64, source_start = 100u64, source_end = 108u64);
         during_packet();
-        emit_source(source);
+        emit_source(source, layout);
     }
 
-    fn emit_source(source: SourceSpan) {
+    fn emit_source(source: SourceSpan, layout: ChannelLayout) {
         tracing::info!(target: "kithara_render_probe", probe = "pcm_consumed_identity", source_revision = 7u64, sample_rate = 48_000u64, channels = 2u64, origin_present = 1u64, transport_revision = 1u64);
-        tracing::info!(target: "kithara_render_probe", probe = "pcm_consumed_segment", segment = 0u64);
+        tracing::info!(target: "kithara_render_probe", probe = "pcm_consumed_segment", segment = 0u64, layout_positioned = u64::from(layout.speakers().is_some()), speakers_mask = layout.speakers().map_or(0u64, |speakers| u64::from(speakers.bits())));
         tracing::info!(target: "kithara_render_probe", probe = "pcm_consumed_origin", seconds = 0u64, nanos = 0u64);
         let words: [u64; 24] = source.into();
         for (part, words) in words.as_chunks::<4>().0.iter().enumerate() {
             let part = u64::try_from(part).expect("wire fixture fragment");
             tracing::info!(target: "kithara_render_probe", probe = "pcm_consumed_geometry", part, first = words[0], second = words[1], third = words[2], fourth = words[3]);
+        }
+    }
+
+    #[kithara::test(native)]
+    fn consumed_layout_rejects_malformed_declarations() {
+        let events = raw_packet(7);
+        let segment = events
+            .iter()
+            .position(|event| event.probe == "pcm_consumed_segment")
+            .expect("segment declaration");
+        for (positioned, speakers) in [(2u64, 3u64), (1, 0), (1, 1), (1, 256), (0, 3)] {
+            let trace = usdt::scope();
+            tracing::info!(target: "kithara_render_probe", probe = "pcm_consumed_segment", segment = 0u64, layout_positioned = positioned, speakers_mask = speakers);
+            let declaration = *trace.events().last().expect("malformed declaration");
+            drop(trace);
+            let mut corrupted = events.clone();
+            corrupted[segment] = declaration;
+            assert!(
+                Capture::from_events(7, 48_000, &corrupted).is_err(),
+                "layout {positioned}/{speakers} must be rejected"
+            );
+        }
+        let trace = usdt::scope();
+        tracing::info!(target: "kithara_render_probe", probe = "pcm_consumed_segment", segment = 0u64);
+        let mut missing = events.clone();
+        missing[segment] = *trace.events().last().expect("missing layout fields");
+        drop(trace);
+        assert!(Capture::from_events(7, 48_000, &missing).is_err());
+    }
+
+    #[kithara::test(native)]
+    fn consumed_layout_preserves_same_count_source_identity() {
+        let side = ChannelLayout::try_from(Speakers::SIDE_LEFT | Speakers::SIDE_RIGHT)
+            .expect("side roles");
+        let rate = NonZeroU32::new(48_000).expect("fixture rate");
+        let layouts = [ChannelLayout::unspecified(2), ChannelLayout::STEREO, side];
+        for layout in layouts {
+            let trace = usdt::scope();
+            emit_packet(7, layout, || {});
+            let capture =
+                Capture::from_events(7, 48_000, &trace.events()).expect("complete identity");
+            drop(trace);
+            let interval = capture
+                .intervals
+                .first_key_value()
+                .expect("consumed packet")
+                .1;
+            assert_eq!(interval.identity.spec, AudioSpec::new(layout, rate));
+            for other in layouts {
+                let chunk = AudioChunkInfo {
+                    spec: AudioSpec::new(other, rate),
+                    source_revision: 7,
+                    media_origin: Some(Duration::ZERO),
+                    ..AudioChunkInfo::default()
+                };
+                assert_eq!(interval.identity.describes(&chunk), layout == other);
+            }
         }
     }
 
@@ -593,9 +674,11 @@ mod tests {
         let interleaved = {
             let scope = usdt::scope();
             let dispatch = tracing::dispatcher::get_default(Clone::clone);
-            emit_packet(7, move || {
+            emit_packet(7, ChannelLayout::STEREO, move || {
                 std::thread::spawn(move || {
-                    tracing::dispatcher::with_default(&dispatch, || emit_packet(8, || {}));
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        emit_packet(8, ChannelLayout::STEREO, || {});
+                    });
                 })
                 .join()
                 .expect("native trace fixture thread joins");

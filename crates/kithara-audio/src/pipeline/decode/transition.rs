@@ -381,7 +381,7 @@ impl super::core::ActiveDecode {
             outgoing_origin: self.active.comparison_origin(gapless_mode)?,
             outgoing_exhausted: self.active.is_source_exhausted(),
             outgoing_disposition: self.incoming_transition()?.outgoing_disposition(),
-            join_frames: self.blender.join_frame_count(),
+            join_frames: GaplessBlender::join_frame_count(self.active.spec()),
             gapless_mode,
         })
     }

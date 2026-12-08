@@ -26,7 +26,7 @@ impl PcmCodec {
         let decoded = inner.last_decoded();
         let native = decoded.spec();
         let spec = checked_audio_spec(
-            u16::try_from(native.channels().count())?,
+            crate::symphonia::layout::output_order(native.channels())?.layout,
             native.rate(),
             "pcm.codec",
         )?;
@@ -48,7 +48,9 @@ impl FrameCodec for PcmCodec {
             .map_err(DecodeError::backend)?;
         let samples = decoded.samples_interleaved();
         out.ensure_len(samples)?;
-        decoded.copy_to_slice_interleaved(&mut out[..samples]);
+        let order = crate::symphonia::layout::output_order(decoded.spec().channels())?;
+        self.spec = checked_audio_spec(order.layout, decoded.spec().rate(), "pcm.codec")?;
+        crate::symphonia::layout::copy_canonical(&decoded, &order, &mut out[..samples])?;
         out.truncate(samples);
         Ok(DecodedPacket::new(
             u32::try_from(decoded.frames())?,

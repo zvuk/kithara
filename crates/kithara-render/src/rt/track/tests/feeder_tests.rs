@@ -158,6 +158,8 @@ fn assert_consumed_packet_sequence(
         ]
     );
     assert_eq!(packet_events[1].field("segment"), Some(expected_segment));
+    assert_eq!(packet_events[1].field("layout_positioned"), Some(1));
+    assert_eq!(packet_events[1].field("speakers_mask"), Some(4));
     for (part, event) in packet_events[3..].iter().enumerate() {
         assert_eq!(event.field("part"), u64::try_from(part).ok());
     }

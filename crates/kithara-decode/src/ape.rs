@@ -1,6 +1,6 @@
 use kithara_bufpool::{ByteBuffer, HasPool};
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 use kithara_stream::{AudioCodec, PrerollHint, ReaderChunkSignal, ReaderSeekSignal};
 
 use crate::{
@@ -38,7 +38,11 @@ where
                 codec: AudioCodec::Ape,
             });
         }
-        let spec = checked_audio_spec(info.channels, info.sample_rate, "ape")?;
+        let spec = checked_audio_spec(
+            ChannelLayout::unspecified(info.channels),
+            info.sample_rate,
+            "ape",
+        )?;
         let duration = spec.duration_for(info.total_samples)?;
         let pcm = runtime.pools.get::<u8>();
         Ok(Self {

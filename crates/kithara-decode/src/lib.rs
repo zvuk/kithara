@@ -12,6 +12,8 @@
 
 #[cfg(feature = "ape")]
 mod ape;
+#[cfg(symphonia_demuxer)]
+mod channel_layout;
 mod codec;
 mod composed;
 pub mod delay;
@@ -38,6 +40,9 @@ pub mod mock;
 
 #[cfg(android_backend)]
 mod android;
+#[cfg(all(test, symphonia_demuxer, not(android_backend)))]
+#[path = "android/layout.rs"]
+mod android_contract;
 #[cfg(apple_backend)]
 mod apple;
 

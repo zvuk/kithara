@@ -16,5 +16,8 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 fdk-aac-sys = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+kithara-test-utils = { workspace = true, features = ["test"] }
+
 [lints]
 workspace = true

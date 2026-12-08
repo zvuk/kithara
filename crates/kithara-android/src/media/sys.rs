@@ -13,6 +13,7 @@ pub const KEY_ENCODER_DELAY: &CStr = c"encoder-delay";
 pub const KEY_ENCODER_PADDING: &CStr = c"encoder-padding";
 pub const KEY_MIME: &CStr = c"mime";
 pub const KEY_SAMPLE_RATE: &CStr = c"sample-rate";
+pub const KEY_CHANNEL_MASK: &CStr = c"channel-mask";
 pub const KEY_CHANNEL_COUNT: &CStr = c"channel-count";
 pub const KEY_DURATION_US: &CStr = c"durationUs";
 pub const KEY_PCM_ENCODING: &CStr = c"pcm-encoding";

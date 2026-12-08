@@ -198,14 +198,18 @@ impl ControlCapture {
         {
             return Err("control native reference has no complete PCM frames".to_owned());
         }
-        self.source_law_on(
-            AudioSpec::new(
-                ChannelLayout::unspecified(CHANNELS),
-                NonZeroU32::new(reference.sample_rate).expect("native reference rate"),
-            ),
-            Duration::ZERO,
-            points,
-        )
+        let first = points
+            .first()
+            .ok_or_else(|| "control has no consumed points".to_owned())?;
+        let source = playing_slot(first)?
+            .source
+            .ok_or_else(|| "control has no observed source spec".to_owned())?;
+        if source.spec.sample_rate.get() != reference.sample_rate
+            || source.spec.channels() != reference.channels
+        {
+            return Err("control decoded spec disagrees with reference geometry".to_owned());
+        }
+        self.source_law_on(source.spec, Duration::ZERO, points)
     }
 
     fn source_law_on(

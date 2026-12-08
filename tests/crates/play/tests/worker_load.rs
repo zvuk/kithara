@@ -557,7 +557,7 @@ async fn a_nonzero_initial_hls_load_returns_while_its_segment_is_pending_and_adm
 
     let _real_io = real_io();
     let rate = NonZeroU32::new(44_100).expect("source and host rate");
-    let spec = AudioSpec::new(ChannelLayout::unspecified(2), rate);
+    let spec = AudioSpec::new(ChannelLayout::STEREO, rate);
     let target = Duration::from_millis(5_500);
     let (_helper, hls, gate) = initial_hls::fixture(spec, target).await;
 

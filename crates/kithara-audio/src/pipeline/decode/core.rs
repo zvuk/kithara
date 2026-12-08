@@ -247,11 +247,6 @@ impl ActiveDecode {
             #[call(finish)]
             pub(crate) fn finish_active(&mut self) -> DecodeResult<()>;
             pub(crate) fn mark_source_exhausted(&mut self);
-            #[expr(crate::SourceDiscontinuity::new(self.discontinuity_revision, $))]
-            #[call(spec)]
-            pub(crate) fn discontinuity(&self) -> crate::SourceDiscontinuity;
-            #[call(spec)]
-            pub(crate) fn output_spec(&self) -> AudioSpec;
         }
         to self.output {
             pub(crate) const fn stats(&self) -> (u64, u64);
@@ -262,6 +257,11 @@ impl ActiveDecode {
             );
         }
         to self.blender {
+            #[expr(crate::SourceDiscontinuity::new(self.discontinuity_revision, $))]
+            #[call(spec)]
+            pub(crate) fn discontinuity(&self) -> crate::SourceDiscontinuity;
+            #[call(spec)]
+            pub(crate) fn output_spec(&self) -> AudioSpec;
             #[cfg(test)]
             #[call(is_steady)]
             pub(crate) fn blender_is_steady(&self) -> bool;
@@ -292,8 +292,9 @@ impl ActiveDecode {
         &mut self,
         cursor: &mut ResumeCursor,
         physical_duration: Option<Duration>,
+        emit: Option<&DeferredBus<AudioLaneEvent>>,
     ) -> DecodeResult<Option<AudioChunk>> {
-        self.next_output_inner(cursor, physical_duration, true)
+        self.next_output_inner(cursor, physical_duration, true, emit)
     }
 
     fn next_output_inner(
@@ -301,6 +302,7 @@ impl ActiveDecode {
         cursor: &mut ResumeCursor,
         physical_duration: Option<Duration>,
         allow_holdback: bool,
+        emit: Option<&DeferredBus<AudioLaneEvent>>,
     ) -> DecodeResult<Option<AudioChunk>> {
         if allow_holdback && self.transition_holds_output() {
             return Ok(None);
@@ -318,6 +320,9 @@ impl ActiveDecode {
         let Some(mut chunk) = next else {
             return Ok(None);
         };
+        self.blender
+            .sync_active(chunk.spec())
+            .map_err(DecodeError::backend)?;
         normalize_geometry(&mut chunk.meta)?;
         let mut native = chunk.meta;
         native.source_revision = self.discontinuity_revision;
@@ -335,6 +340,7 @@ impl ActiveDecode {
             .media_end(self.gapless_mode, physical_duration, None);
         chunk.meta.source_revision = self.discontinuity_revision;
         cursor.record(&chunk, native.end_timestamp);
+        self.track(&chunk, emit);
         if let Some(observer) = &mut self.observer {
             let _observation = observer.try_observe(&chunk);
         }
@@ -345,15 +351,15 @@ impl ActiveDecode {
         &mut self,
         cursor: &mut ResumeCursor,
         physical_duration: Option<Duration>,
+        emit: Option<&DeferredBus<AudioLaneEvent>>,
     ) -> DecodeResult<Option<AudioChunk>> {
-        self.next_output_inner(cursor, physical_duration, false)
+        self.next_output_inner(cursor, physical_duration, false, emit)
     }
 
     pub(crate) fn prepare_deferred(
         &mut self,
         prepare_input: bool,
     ) -> DecodeResult<Option<DecoderSeekOutcome>> {
-        let profile = self.active.spec();
         let result = self
             .active
             .prepare_deferred(prepare_input, self.gapless_mode);
@@ -362,15 +368,10 @@ impl ActiveDecode {
         if let Ok(Some(outcome)) = &result {
             self.observe_landing(outcome);
         }
-        if result.is_ok()
-            && self.active.native_pcm_basis().is_none()
-            && self.active.spec() != profile
-        {
-            let profile = self.active.spec();
+        if result.is_ok() && self.active.native_pcm_basis().is_none() {
             self.blender
-                .prepare_active(profile)
+                .sync_active(self.active.spec())
                 .map_err(DecodeError::backend)?;
-            self.blender.replace_active(profile);
         }
         result
     }
@@ -398,7 +399,7 @@ impl ActiveDecode {
         }
         let result = self
             .active
-            .prepare_holdback(profile, self.blender.join_frame_count());
+            .prepare_holdback(profile, GaplessBlender::join_frame_count(profile));
         if let StageResult::Invalid(failure) = result {
             let error = Self::reject_stage(*failure);
             self.stage_error = Some(error);
@@ -566,6 +567,94 @@ mod tests {
     }
 
     #[kithara::test]
+    #[case::steady(false)]
+    #[case::joining(true)]
+    fn channel_layout_active_output_drains_trailing_pcm(#[case] joining: bool) {
+        use kithara_signal::{ChannelLayout, Speakers};
+        let pools = pools();
+        let emit = DeferredBus::new(kithara_events::EventBus::new(8), 8);
+        let mut previous = None;
+        let rate = NonZeroU32::new(8_000).unwrap();
+        let layouts = [
+            ChannelLayout::unspecified(2),
+            ChannelLayout::STEREO,
+            ChannelLayout::try_from(Speakers::SIDE_LEFT | Speakers::SIDE_RIGHT).unwrap(),
+        ];
+        let initial = AudioSpec::new(layouts[0], rate);
+        let mut decode = active_decode(&pools, generation(initial), GaplessMode::MediaOnly);
+        decode.active.gapless = crate::pipeline::gapless::GaplessStage::build(
+            kithara_decode::GaplessProfile::new(
+                initial,
+                Some(kithara_decode::GaplessInfo::new(0, 2)),
+                None,
+            ),
+            GaplessMode::MediaOnly,
+            None,
+        );
+        if joining {
+            assert!(decode.blender.prepare_join(|tail| {
+                tail.fill(0.875);
+                true
+            }));
+            decode.blender.commit_join();
+        }
+        let mut cursor = ResumeCursor::default();
+        let mut emitted = Vec::new();
+        for (index, layout) in layouts.into_iter().map(Some).chain([None]).enumerate() {
+            if let Some(layout) = layout {
+                let spec = AudioSpec::new(layout, rate);
+                let start = u64::try_from(index).unwrap() * 3;
+                decode
+                    .push(AudioChunk::new(
+                        AudioChunkInfo {
+                            spec,
+                            frame_offset: start,
+                            frames: 3,
+                            timestamp: spec.duration_for(start).unwrap(),
+                            end_timestamp: spec.duration_for(start + 3).unwrap(),
+                            ..AudioChunkInfo::default()
+                        },
+                        sample_buffer(&pools, &[0.25, 0.5, 0.25, 0.5, 0.25, 0.5]),
+                    ))
+                    .unwrap();
+            } else {
+                decode.finish_active().unwrap();
+            }
+            emit.flush_map::<crate::AudioEvent, _>(|_| panic!("format announced before output"));
+            while let Some(chunk) = decode.next_output(&mut cursor, None, Some(&emit)).unwrap() {
+                let mut events = Vec::new();
+                emit.flush_map::<crate::AudioEvent, _>(|event| {
+                    let AudioLaneEvent::Audio(event) = event else {
+                        panic!("audio event")
+                    };
+                    match event {
+                        crate::AudioEvent::FormatDetected { spec } => events.push((None, spec)),
+                        crate::AudioEvent::FormatChanged { old, new } => {
+                            events.push((Some(old), new));
+                        }
+                        _ => panic!("format event"),
+                    }
+                    event
+                });
+                if previous == Some(chunk.spec()) {
+                    assert!(events.is_empty());
+                } else {
+                    assert_eq!(events, [(previous, chunk.spec())]);
+                }
+                previous = Some(chunk.spec());
+                assert_eq!(decode.output_spec(), chunk.spec());
+                if chunk.spec().layout != layouts[0] {
+                    assert!(decode.blender.is_steady());
+                    let frames = chunk.samples.as_chunks::<2>().0;
+                    assert!(frames.iter().all(|frame| *frame == [0.25, 0.5]));
+                }
+                emitted.push((chunk.spec().layout, chunk.frames()));
+            }
+        }
+        assert_eq!(emitted, [(layouts[0], 3), (layouts[1], 3), (layouts[2], 1)]);
+    }
+
+    #[kithara::test]
     fn configured_container_selects_the_incoming_reader_profile() {
         let factory = DecoderFactory::new(
             |_reader, _media_info, _rate| -> Result<Box<dyn Decoder>, DecodeError> {
@@ -610,7 +699,7 @@ mod tests {
         assert!(decode.active().staged_span().is_none());
         assert!(
             decode
-                .next_output(&mut cursor, None)
+                .next_output(&mut cursor, None, None)
                 .expect("steady output remains valid")
                 .is_some()
         );
@@ -655,7 +744,7 @@ mod tests {
         let mut cursor = ResumeCursor::default();
 
         let output = decode
-            .next_output(&mut cursor, None)
+            .next_output(&mut cursor, None, None)
             .expect("observer saturation does not fail playback")
             .expect("observer saturation does not consume playback PCM");
 
@@ -896,18 +985,18 @@ mod tests {
 
         assert!(
             decode
-                .next_output(&mut cursor, None)
+                .next_output(&mut cursor, None, None)
                 .expect("held output remains valid")
                 .is_none()
         );
         let output = decode
-            .next_output_unheld(&mut cursor, None)
+            .next_output_unheld(&mut cursor, None, None)
             .expect("unheld output remains valid")
             .expect("EOF drain must release the held outgoing tail");
         assert_eq!(output.meta.frames, 128);
         assert!(
             decode
-                .next_output_unheld(&mut cursor, None)
+                .next_output_unheld(&mut cursor, None, None)
                 .expect("drained output remains valid")
                 .is_none()
         );
@@ -995,7 +1084,7 @@ mod tests {
                 .expect("the join is still pending");
             for (frame, marker) in [(first_frame, 0.125), (first_frame + 1, 0.25)] {
                 let output = decode
-                    .next_output(&mut cursor, None)
+                    .next_output(&mut cursor, None, None)
                     .expect("cancelled promotion keeps resumed PCM valid")
                     .expect("cancelled promotion must retain the predecessor");
                 assert_eq!(output.meta.frame_offset, frame);
@@ -1050,7 +1139,7 @@ mod tests {
             assert_eq!(first.samples.as_ref(), &incoming_samples[trimmed..]);
             let _retired = decode.commit_prepared_promotion(&ResumeCursor::default(), prepared);
             let output = decode
-                .next_output_unheld(&mut ResumeCursor::default(), None)
+                .next_output_unheld(&mut ResumeCursor::default(), None, None)
                 .expect("committed native join remains valid")
                 .expect("committed native join produces audio");
             assert_eq!(output.meta.frame_offset, incoming_cut);
@@ -1107,7 +1196,14 @@ mod tests {
                 rate: spec.sample_rate.get(),
             },
         });
+        let stale = AudioSpec::new(
+            kithara_signal::ChannelLayout::unspecified(2),
+            NonZeroU32::new(22_050).unwrap(),
+        );
+        decode.blender = GaplessBlender::new(stale, &pools).unwrap();
         decode.prepare_incoming_profile(spec);
+        assert_eq!(decode.active.holdback.as_ref().unwrap().join_frames, 1_764);
+        decode.blender.sync_active(spec).unwrap();
         let capacity = decode.active().staged_capacity();
         for (offset, frames) in [(0, 64), (64, OUTGOING_FRAMES - 64)] {
             decode
@@ -1155,7 +1251,7 @@ mod tests {
         let _retired = decode.commit_prepared_promotion(&ResumeCursor::default(), prepared);
         let mut cursor = ResumeCursor::default();
         let output = decode
-            .next_output_unheld(&mut cursor, None)
+            .next_output_unheld(&mut cursor, None, None)
             .expect("promoted PCM remains valid")
             .expect("promotion must produce audio");
         assert_eq!(output.samples[0], 0.25);
@@ -1379,7 +1475,8 @@ mod tests {
             VariantIndex::new(1),
         );
         let mut decode = active_decode(&pools, generation(spec), GaplessMode::Disabled);
-        let frames = u32::try_from(decode.blender.join_frame_count()).expect("test join fits u32");
+        let frames = u32::try_from(GaplessBlender::join_frame_count(decode.blender.spec()))
+            .expect("test join fits u32");
         let samples = usize::try_from(frames)
             .expect("test join fits usize")
             .saturating_mul(usize::from(spec.channels()));
@@ -1468,7 +1565,7 @@ mod tests {
             "the follow-up transition must not freeze an active join"
         );
         let output = decode
-            .next_output(&mut cursor, None)
+            .next_output(&mut cursor, None, None)
             .expect("active join remains decodable");
 
         assert!(output.is_some(), "the prior join must keep consuming PCM");
@@ -1481,7 +1578,7 @@ mod tests {
             .expect("the follow-up transition can promote after the prior join");
         let _retired = decode.commit_prepared_promotion(&cursor, prepared);
         let promoted = decode
-            .next_output(&mut cursor, None)
+            .next_output(&mut cursor, None, None)
             .expect("promoted PCM remains valid")
             .expect("the follow-up transition produces its staged PCM");
         assert_eq!(promoted.samples.as_ref(), active_samples.as_slice());
@@ -1684,7 +1781,7 @@ mod tests {
         let mut decode = active_decode(&pools, outgoing, GaplessMode::Disabled);
         let mut cursor = ResumeCursor::default();
         let emitted = decode
-            .next_output(&mut cursor, None)
+            .next_output(&mut cursor, None, None)
             .expect("outgoing output succeeds")
             .expect("outgoing chunk emitted");
         let initial = decode.discontinuity().revision();
@@ -1720,7 +1817,7 @@ mod tests {
             assert_ne!(decode.discontinuity().revision(), initial);
         }
         let next = decode
-            .next_output(&mut cursor, None)
+            .next_output(&mut cursor, None, None)
             .expect("incoming output succeeds")
             .expect("incoming chunk emitted");
         assert_eq!(next.meta.source_revision, decode.discontinuity().revision());
@@ -1763,7 +1860,7 @@ mod tests {
 
         assert!(!decode.transition_holds_output());
         let output = decode
-            .next_output(&mut cursor, None)
+            .next_output(&mut cursor, None, None)
             .expect("preparing transition keeps active output valid");
 
         assert!(

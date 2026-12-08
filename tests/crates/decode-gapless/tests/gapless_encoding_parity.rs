@@ -235,7 +235,7 @@ async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
         }
     };
     let spec = AudioSpec::new(
-        ChannelLayout::unspecified(2),
+        ChannelLayout::STEREO,
         NonZeroU32::new(48_000).expect("output rate"),
     );
     assert_eq!(first.spec(), spec);

@@ -48,3 +48,9 @@ fn init_android(
 ## Integration
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-android).
+
+`OutputChannelMask` distinguishes positional, index and absent output declarations.
+Zero and default masks carry no roles, including the initial Codec2 AAC output format.
+`OutputFormat::read` validates mask cardinality against channel count before handing the
+complete snapshot to decode, including output-format changes. Speaker translation is owned
+by decode; malformed masks remain typed errors.

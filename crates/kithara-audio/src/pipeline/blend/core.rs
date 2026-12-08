@@ -99,8 +99,8 @@ impl GaplessBlender {
         matches!(self.join, JoinState::Steady)
     }
 
-    pub(crate) fn join_frame_count(&self) -> u64 {
-        u64::from(join_frames(self.active))
+    pub(crate) fn join_frame_count(spec: AudioSpec) -> u64 {
+        u64::from(join_frames(spec))
     }
 
     pub(crate) fn prepare_active(&mut self, active: AudioSpec) -> Result<(), PoolError> {
@@ -115,6 +115,23 @@ impl GaplessBlender {
             return false;
         }
         copy_outgoing(&mut self.prepared_outgoing)
+    }
+
+    delegate::delegate! {
+        to self {
+            #[expr(self.active)]
+            pub(crate) const fn spec(&self) -> AudioSpec;
+        }
+    }
+
+    pub(crate) fn sync_active(&mut self, active: AudioSpec) -> Result<(), PoolError> {
+        if self.active != active {
+            self.outgoing.clear();
+            self.outgoing.ensure_len(join_samples(active))?;
+            self.active = active;
+            self.join = JoinState::Steady;
+        }
+        Ok(())
     }
 
     pub(crate) fn process_active(&mut self, mut chunk: AudioChunk) -> AudioChunk {
@@ -156,4 +173,53 @@ fn join_frames(spec: AudioSpec) -> u16 {
 
 fn join_samples(spec: AudioSpec) -> usize {
     usize::from(join_frames(spec)).saturating_mul(usize::from(spec.channels().max(1)))
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use std::num::NonZeroU32;
+
+    use kithara_signal::ChannelLayout;
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::test_pools::pools;
+
+    #[kithara::test]
+    #[case::blend(false)]
+    #[case::hard_cut(true)]
+    fn channel_layout_sync_preserves_prepared_promotion(#[case] hard_cut: bool) {
+        let pools = pools();
+        let initial = AudioSpec::new(
+            ChannelLayout::unspecified(2),
+            NonZeroU32::new(22_050).unwrap(),
+        );
+        let active = AudioSpec::stereo(NonZeroU32::new(44_100).unwrap());
+        let incoming = if hard_cut {
+            AudioSpec::new(ChannelLayout::MONO, NonZeroU32::new(48_000).unwrap())
+        } else {
+            active
+        };
+        let mut blender = GaplessBlender::new(initial, &pools).unwrap();
+        blender.prepare_active(incoming).unwrap();
+        blender.prepared_outgoing.fill(0.25);
+        blender.sync_active(active).unwrap();
+        assert_eq!(blender.prepared, incoming);
+        assert_eq!(blender.prepared_outgoing.len(), join_samples(incoming));
+        assert!(
+            blender
+                .prepared_outgoing
+                .iter()
+                .all(|sample| *sample == 0.25)
+        );
+        assert_eq!(blender.outgoing.len(), join_samples(active));
+        if hard_cut {
+            blender.replace_active(incoming);
+        } else {
+            assert!(blender.prepare_join(|tail| tail.iter().all(|sample| *sample == 0.25)));
+            blender.commit_join();
+        }
+        assert_eq!(blender.spec(), incoming);
+        assert_eq!(blender.outgoing.len(), join_samples(incoming));
+    }
 }
