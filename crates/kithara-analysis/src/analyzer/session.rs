@@ -31,7 +31,6 @@ pub(crate) enum Ingest {
     Deferred,
     ForeignRate,
     ForeignClock,
-    #[cfg(feature = "analysis-energy")]
     ForeignLayout,
 }
 
@@ -129,8 +128,7 @@ where
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
-        #[cfg(feature = "analysis-energy")]
-        if !self.waveform.admit_layout(layout) {
+        if !waveform::admit_layout(&mut self.waveform, layout) {
             warn!(
                 ?layout,
                 ?range,
