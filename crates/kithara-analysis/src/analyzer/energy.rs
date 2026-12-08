@@ -1,15 +1,21 @@
 use std::{collections::BTreeMap, num::NonZeroU32, ops::Range};
 
+use kithara_signal::ChannelLayout;
 use kithara_waveform::BandPower;
 use num_traits::ToPrimitive;
 
 use crate::{
-    ActiveBounds, BlobError, EnergyMap, RangeSet, blob::Writer, consts, progress::EnergyResume,
+    ActiveBounds, BlobError, EnergyMap, RangeSet,
+    blob::{Writer, energy::write_layout},
+    consts,
+    progress::EnergyResume,
 };
 
 /// Native-window measurements from the waveform owner's single LR4 pass.
+/// The first admitted range fixes the pass's source layout.
 pub(crate) struct EnergyAnalyzer {
     rate: NonZeroU32,
+    layout: Option<ChannelLayout>,
     body: NonZeroU32,
     step: NonZeroU32,
     windows: BTreeMap<u64, (u32, [f64; 5])>,
@@ -24,13 +30,23 @@ impl EnergyAnalyzer {
         let step = body.checked_mul(windows).ok_or(BlobError::TooLarge)?;
         Ok(Self {
             rate,
+            layout: None,
             body,
             step,
             windows: BTreeMap::new(),
         })
     }
 
+    /// Fix the layout on the first range; a range in any other layout is foreign.
+    pub(crate) fn admit(&mut self, layout: ChannelLayout) -> bool {
+        *self.layout.get_or_insert(layout) == layout
+    }
+
+    /// Record a window of a natively measured layout; others stay uncovered.
     pub(crate) fn record(&mut self, span: Range<u64>, power: BandPower) {
+        if !self.layout.is_some_and(EnergyMap::measures) {
+            return;
+        }
         let mean = power.mean_square();
         let mean = std::array::from_fn(|channel| 0.5 * (mean[0][channel] + mean[1][channel]));
         self.windows
@@ -76,7 +92,14 @@ impl EnergyAnalyzer {
                     .ok_or(BlobError::Corrupt)?;
             }
         }
-        EnergyMap::new(self.rate, self.step, -72.0..0.0, values, coverage)
+        EnergyMap::new(
+            self.rate,
+            self.layout,
+            self.step,
+            -72.0..0.0,
+            values,
+            coverage,
+        )
     }
 
     pub(crate) fn active_bounds(
@@ -102,6 +125,7 @@ impl EnergyAnalyzer {
     pub(crate) fn write_resume(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut writer = Writer::new(&mut bytes);
+        write_layout(&mut writer, self.layout);
         writer.write_u32(self.body.get());
         writer.write_u32(self.step.get());
         writer.write_len(self.windows.len());
@@ -119,6 +143,7 @@ impl EnergyAnalyzer {
         if resume.body != self.body || resume.step != self.step {
             return Err(BlobError::Corrupt);
         }
+        self.layout = resume.layout;
         self.windows = resume
             .windows
             .into_iter()

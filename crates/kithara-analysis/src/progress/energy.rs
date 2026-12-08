@@ -1,14 +1,19 @@
 use std::num::NonZeroU32;
 
+use kithara_signal::ChannelLayout;
 #[cfg(feature = "analysis-energy")]
 use kithara_signal::FrameCoverage;
 
-use crate::{BlobError, blob::Reader};
+use crate::{
+    BlobError, EnergyMap,
+    blob::{Reader, energy::read_layout},
+};
 #[cfg(feature = "analysis-energy")]
 use crate::{RangeSet, TrackAnalysis};
 
 /// Source-window powers, kept at native precision so resumed coarse bins do not drift.
 pub(crate) struct EnergyResume {
+    pub(crate) layout: Option<ChannelLayout>,
     pub(crate) body: NonZeroU32,
     pub(crate) step: NonZeroU32,
     pub(crate) windows: Vec<(u64, u32, [f64; 5])>,
@@ -16,6 +21,7 @@ pub(crate) struct EnergyResume {
 
 impl EnergyResume {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
+        let layout = read_layout(reader)?;
         let body = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let step = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let count = reader.read_count(52)?;
@@ -33,6 +39,7 @@ impl EnergyResume {
             windows.push((at, frames, mean));
         }
         let resume = Self {
+            layout,
             body,
             step,
             windows,
@@ -57,7 +64,10 @@ impl EnergyResume {
             }
             measured.insert(span);
         }
-        if self.step != energy.step_frames() || measured != *energy.coverage() {
+        if self.step != energy.step_frames()
+            || self.layout != energy.channel_layout()
+            || measured != *energy.coverage()
+        {
             return Err(BlobError::Corrupt);
         }
         Ok(())
@@ -65,6 +75,7 @@ impl EnergyResume {
 
     fn validate(&self) -> Result<(), BlobError> {
         if !self.step.get().is_multiple_of(self.body.get())
+            || (!self.windows.is_empty() && !self.layout.is_some_and(EnergyMap::measures))
             || self.windows.iter().any(|(at, frames, mean)| {
                 *frames == 0
                     || *frames > self.body.get()

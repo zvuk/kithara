@@ -88,9 +88,12 @@ Check the engine-free dependency guarantee in a separate consumer's normal/build
   waveform, and key estimate
   (`KeyEstimate` from `kithara-key`, final once the snapshot is settled).
 - `Waveform` / `BeatArtifact` — analysis artifacts with versioned byte codecs.
-- `EnergyMap` — five quantized stereo-power channels with measured source coverage.
-  Channel zero is broadband; channels `1 + Band::idx()` follow the four waveform
-  bands. `mean_db_in_range` averages linear power over covered source time.
+- `EnergyMap` — five quantized raw-power channels with measured source coverage
+  and the native source `ChannelLayout`. An energy pass fixes the layout on its
+  first admitted range and refuses ranges in another layout; mono and stereo
+  sources are measured per channel, other layouts stay unmeasured. Channel zero
+  is broadband; channels `1 + Band::idx()` follow the four waveform bands.
+  `mean_db_in_range` averages linear power over covered source time.
   `energy_per_bar` explicitly takes the track's `media_origin` to join media-time
   bars to the raw source axis. These queries need no analysis engine.
 - `LoudnessSummary` / `ActiveBounds` — finite loudness/true-peak values and inclusive

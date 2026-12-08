@@ -6,9 +6,9 @@ use std::{
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::time::Duration;
 use kithara_resampler::ResamplerBackend;
-use kithara_signal::{AudioChunk, FrameCoverage};
 #[cfg(feature = "analysis-beat")]
-use kithara_signal::{AudioSpec, ChannelLayout};
+use kithara_signal::AudioSpec;
+use kithara_signal::{AudioChunk, ChannelLayout, FrameCoverage};
 use num_traits::cast::ToPrimitive;
 use rangemap::RangeSet;
 use tracing::warn;
@@ -31,6 +31,8 @@ pub(crate) enum Ingest {
     Deferred,
     ForeignRate,
     ForeignClock,
+    #[cfg(feature = "analysis-energy")]
+    ForeignLayout,
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -121,12 +123,23 @@ where
     fn ingest(
         &mut self,
         pcm: &[f32],
-        channels: NonZeroUsize,
+        layout: ChannelLayout,
         range: Range<u64>,
         opens: Opens,
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
+        #[cfg(feature = "analysis-energy")]
+        if !self.waveform.admit_layout(layout) {
+            warn!(
+                ?layout,
+                ?range,
+                "analysis: range layout differs from the energy pass layout; range dropped"
+            );
+            return Ok(Ingest::ForeignLayout);
+        }
+        let channels =
+            NonZeroUsize::new(usize::from(layout.channels())).unwrap_or(NonZeroUsize::MIN);
         extent.deliver(&range);
         let seen = self.coverage.covers(&range);
         if !seen {
@@ -218,12 +231,10 @@ where
         if !self.take_origins(chunk.meta.media_origin, chunk.meta.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
-        let channels =
-            NonZeroUsize::new(usize::from(chunk.spec().channels())).unwrap_or(NonZeroUsize::MIN);
         let range = chunk.meta.frame_range();
         self.ingest(
             &chunk.samples[..],
-            channels,
+            chunk.spec().layout,
             range,
             Opens::Run,
             extent,
@@ -245,7 +256,7 @@ where
         let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
         self.ingest(
             pcm,
-            NonZeroUsize::new(channels).unwrap_or(NonZeroUsize::MIN),
+            span.spec.layout,
             span.start..span.start + frames,
             Opens::Extends,
             extent,

@@ -5,7 +5,7 @@ use std::{
 
 use kithara_platform::time::Duration;
 use kithara_resampler::NoResamplerBackend;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout, FrameCoverage};
 use kithara_test_fixtures::{
     analysis_fixtures::{analysis_pcm, analysis_silence, waveform_peak_tones},
     assets, reference,
@@ -18,10 +18,10 @@ use num_traits::ToPrimitive;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::fixtures::chunk;
+use super::fixtures::{chunk, info, spec};
 use crate::{
-    AnalysisDemand, AnalysisFingerprint, AnalyzerBuilder, BlobError, TrackAnalysis,
-    analyzer::Extent,
+    AnalysisDemand, AnalysisFingerprint, AnalyzerBuilder, BlobError, RangeSet, TrackAnalysis,
+    analyzer::{Extent, Ingest},
 };
 
 #[kithara::test]
@@ -195,26 +195,26 @@ fn energy_sine_bands_match_in_mono_stereo_and_antiphase(waveform_peak_tones: [Ve
     let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
     for (band, index) in [0, 2, 3, 4].into_iter().enumerate() {
         let mono = &waveform_peak_tones[index];
-        let sources: [(u16, Vec<f32>); 3] = [
-            (1, mono.clone()),
+        let sources: [(ChannelLayout, Vec<f32>); 3] = [
+            (ChannelLayout::MONO, mono.clone()),
             (
-                2,
+                ChannelLayout::STEREO,
                 mono.iter().flat_map(|sample| [*sample, *sample]).collect(),
             ),
             (
-                2,
+                ChannelLayout::STEREO,
                 mono.iter().flat_map(|sample| [*sample, -*sample]).collect(),
             ),
         ];
-        let mut expected = None;
-        for (channels, pcm) in sources {
+        let mut expected: Option<(Vec<[u8; 5]>, RangeSet<u64>)> = None;
+        for (layout, pcm) in sources {
             let mut pass = builder
                 .build(rate, "bands".into(), 0, AnalysisDemand::ALL)
                 .expect("pass");
             let chunk = AudioChunk::new(
                 AudioChunkInfo {
                     frames: u32::try_from(mono.len()).expect("frames"),
-                    spec: AudioSpec::new(ChannelLayout::unspecified(channels), rate),
+                    spec: AudioSpec::new(layout, rate),
                     ..Default::default()
                 },
                 sample_buffer(&pools, &pcm),
@@ -225,10 +225,12 @@ fn energy_sine_bands_match_in_mono_stereo_and_antiphase(waveform_peak_tones: [Ve
                 .snapshot(None, false, Some(mono.len().to_u64().expect("frames")))
                 .expect("snapshot");
             let map = snapshot.energy().expect("energy");
-            if let Some(expected) = &expected {
-                assert_eq!(map, expected);
+            assert_eq!(map.channel_layout(), Some(layout));
+            if let Some((samples, coverage)) = &expected {
+                assert_eq!(map.samples(), samples.as_slice());
+                assert_eq!(map.coverage(), coverage);
             } else {
-                expected = Some(map.clone());
+                expected = Some((map.samples().to_vec(), map.coverage().clone()));
             }
             let levels = map.mean_db_in_range(0.0..2.0).expect("measured tone");
             let dominant = levels[1..]
@@ -281,6 +283,171 @@ fn energy_active_bounds_trim_leading_and_trailing_silence(
     snapshot.write_to(&mut bytes).expect("bounds section");
     let read = TrackAnalysis::try_from(bytes.as_slice()).expect("reader");
     assert_eq!(read.active_bounds(), Some(bounds));
+}
+
+#[kithara::test]
+fn energy_demand_fixes_the_source_layout_before_admission(analysis_pcm: &'static [f32]) {
+    let pools = pools();
+    let frames = 8192;
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
+        .with_waveform(NonZeroU32::MIN)
+        .with_energy();
+    let mono = AudioChunk::new(
+        AudioChunkInfo {
+            frames: u32::try_from(frames).expect("frames"),
+            spec: AudioSpec::new(ChannelLayout::MONO, spec().sample_rate),
+            ..info(frames.to_u64().expect("frames"))
+        },
+        sample_buffer(&pools, &analysis_pcm[..frames]),
+    );
+    let stereo = chunk(&pools, &analysis_pcm[..frames * 2], 0);
+    let extent = Some(2 * frames.to_u64().expect("frames"));
+
+    let mut waveform = builder
+        .build(
+            spec().sample_rate,
+            "layout".into(),
+            0,
+            AnalysisDemand::WAVEFORM,
+        )
+        .expect("waveform-only pass");
+    for offered in [&stereo, &mono] {
+        assert_eq!(
+            waveform
+                .push(offered, &mut Extent::default(), None)
+                .expect("ingest"),
+            Ingest::Accepted
+        );
+    }
+
+    let mut energy = builder
+        .build(spec().sample_rate, "layout".into(), 0, AnalysisDemand::ALL)
+        .expect("energy pass");
+    assert_eq!(
+        energy
+            .push(&stereo, &mut Extent::default(), None)
+            .expect("ingest"),
+        Ingest::Accepted
+    );
+    assert_eq!(
+        energy
+            .push(&mono, &mut Extent::default(), None)
+            .expect("ingest"),
+        Ingest::ForeignLayout
+    );
+    let snapshot = energy.snapshot(None, false, extent).expect("snapshot");
+    assert_eq!(
+        snapshot.coverage().iter().collect::<Vec<_>>(),
+        vec![&(0..frames.to_u64().expect("frames"))]
+    );
+    let map = snapshot.energy().expect("energy");
+    assert_eq!(map.channel_layout(), Some(ChannelLayout::STEREO));
+    assert!(!map.coverage().is_empty());
+    assert!(
+        map.coverage()
+            .iter()
+            .all(|span| snapshot.coverage().covers(span))
+    );
+    let progress = energy
+        .progress(None, false, NonZeroU64::MIN, extent)
+        .expect("checkpoint");
+    let mut resumed = builder
+        .restore(&progress, NonZeroU64::MIN)
+        .expect("restore");
+    assert_eq!(
+        resumed
+            .push(&mono, &mut Extent::default(), None)
+            .expect("ingest"),
+        Ingest::ForeignLayout
+    );
+}
+
+#[kithara::test]
+fn energy_leaves_a_multichannel_source_unmeasured(analysis_pcm: &'static [f32]) {
+    let pools = pools();
+    let frames = 8192;
+    let six: Vec<f32> = analysis_pcm[..frames * 2]
+        .chunks_exact(2)
+        .flat_map(|frame| [frame[0], frame[1], frame[0], frame[1], frame[0], frame[1]])
+        .collect();
+    let layout = ChannelLayout::unspecified(6);
+    let chunk = AudioChunk::new(
+        AudioChunkInfo {
+            frames: u32::try_from(frames).expect("frames"),
+            spec: AudioSpec::new(layout, spec().sample_rate),
+            ..info(0)
+        },
+        sample_buffer(&pools, &six),
+    );
+    let mut pass = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
+        .with_waveform(NonZeroU32::MIN)
+        .with_energy()
+        .build(spec().sample_rate, "six".into(), 0, AnalysisDemand::ALL)
+        .expect("pass");
+    assert_eq!(
+        pass.push(&chunk, &mut Extent::default(), None)
+            .expect("ingest"),
+        Ingest::Accepted
+    );
+    let snapshot = pass
+        .snapshot(None, false, Some(frames.to_u64().expect("frames")))
+        .expect("snapshot");
+    assert!(snapshot.waveform().is_some());
+    let map = snapshot.energy().expect("energy requested");
+    assert_eq!(map.channel_layout(), Some(layout));
+    assert!(map.coverage().is_empty());
+    assert_eq!(map.mean_db_in_range(0.0..1.0), None);
+    assert_eq!(snapshot.active_bounds(), None);
+}
+
+#[kithara::test]
+fn equal_raw_rms_keeps_distinct_band_labels(waveform_peak_tones: [Vec<f32>; 5]) {
+    let pools = pools();
+    let rate = NonZeroU32::new(44_100).expect("rate");
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
+    let rms = |pcm: &[f32]| {
+        (pcm.iter()
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum::<f64>()
+            / pcm.len().to_f64().expect("length"))
+        .sqrt()
+    };
+    let [low, _, _, _, high] = waveform_peak_tones;
+    let gain = rms(low.as_slice()) / rms(high.as_slice());
+    let high: Vec<f32> = high
+        .iter()
+        .map(|sample| (f64::from(*sample) * gain).to_f32().expect("sample"))
+        .collect();
+    let levels = [low, high].map(|pcm| {
+        let mut pass = builder
+            .build(rate, "balance".into(), 0, AnalysisDemand::ENERGY)
+            .expect("energy-only pass");
+        let chunk = AudioChunk::new(
+            AudioChunkInfo {
+                frames: u32::try_from(pcm.len()).expect("frames"),
+                spec: AudioSpec::new(ChannelLayout::MONO, rate),
+                ..Default::default()
+            },
+            sample_buffer(&pools, &pcm),
+        );
+        pass.push(&chunk, &mut Extent::default(), None)
+            .expect("PCM");
+        let snapshot = pass
+            .snapshot(None, false, Some(pcm.len().to_u64().expect("frames")))
+            .expect("snapshot");
+        assert_eq!(snapshot.fingerprint().energy(), Some("energy:lr4:w4:v2"));
+        assert_eq!(snapshot.fingerprint().loudness(), None);
+        assert_eq!(snapshot.loudness(), None);
+        snapshot
+            .energy()
+            .expect("energy")
+            .mean_db_in_range(0.0..pcm.len().to_f64().expect("frames") / f64::from(rate.get()))
+            .expect("measured tone")
+    });
+    let [low, high] = levels;
+    assert!((low[0] - high[0]).abs() < 0.5, "{low:?} {high:?}");
+    assert!(low[1] - high[1] > 12.0, "{low:?} {high:?}");
+    assert!(high[4] - low[4] > 12.0, "{low:?} {high:?}");
 }
 
 #[derive(Deserialize)]

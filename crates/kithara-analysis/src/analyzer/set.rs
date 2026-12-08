@@ -138,7 +138,7 @@ where
             .maybe_energy(
                 self.energy
                     .filter(|_| demand.energy())
-                    .map(|windows| format!("energy:lr4:w{windows}:v1")),
+                    .map(|windows| format!("energy:lr4:w{windows}:v2")),
             )
             .maybe_bounds(
                 self.energy

@@ -7,12 +7,14 @@ use rangemap::RangeSet;
 
 use crate::{BeatGridModel, BlobError, consts};
 
-/// Quantized source-addressed stereo-power energy, independent of analysis engines.
+/// Quantized source-addressed raw power, independent of analysis engines.
+/// Each value is the mean per-channel power of the native mono or stereo source.
 /// Channels are broadband followed by the four bands in waveform frequency order.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct EnergyMap {
     rate: NonZeroU32,
+    layout: Option<ChannelLayout>,
     step: NonZeroU32,
     db: Range<f32>,
     values: Vec<[u8; 5]>,
@@ -21,11 +23,14 @@ pub struct EnergyMap {
 
 impl EnergyMap {
     /// Validate frame geometry, finite increasing dB limits and measured source ranges.
+    /// `layout` is the pass's source layout, unknown until a range was admitted.
     ///
     /// # Errors
-    /// Returns corruption for invalid geometry or coverage, or an oversized value array.
+    /// Returns corruption for invalid geometry or coverage, measured ranges without a
+    /// natively measured layout, or an oversized value array.
     pub fn new(
         rate: NonZeroU32,
+        layout: Option<ChannelLayout>,
         step: NonZeroU32,
         db: Range<f32>,
         values: Vec<[u8; 5]>,
@@ -43,11 +48,14 @@ impl EnergyMap {
             || db.start >= db.end
             || !(db.end - db.start).is_finite()
             || coverage.iter().any(|span| span.end > horizon)
+            || layout.is_some_and(|layout| layout.channels() == 0)
+            || (!coverage.is_empty() && !layout.is_some_and(Self::measures))
         {
             return Err(BlobError::Corrupt);
         }
         Ok(Self {
             rate,
+            layout,
             step,
             db,
             values,
@@ -55,9 +63,19 @@ impl EnergyMap {
         })
     }
 
+    /// Whether the shared stereo window pass measures every channel of `layout`.
+    pub(crate) const fn measures(layout: ChannelLayout) -> bool {
+        matches!(layout.channels(), 1 | 2)
+    }
+
     #[must_use]
     pub const fn sample_rate(&self) -> NonZeroU32 {
         self.rate
+    }
+    /// Native source layout the powers describe, or `None` before any admitted range.
+    #[must_use]
+    pub const fn channel_layout(&self) -> Option<ChannelLayout> {
+        self.layout
     }
     #[must_use]
     pub const fn step_frames(&self) -> NonZeroU32 {

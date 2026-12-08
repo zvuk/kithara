@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, PoolRegion};
+#[cfg(feature = "analysis-energy")]
+use kithara_signal::ChannelLayout;
 use kithara_waveform::{AnalyzerError, WaveformResume};
 use rangemap::RangeSet;
 
@@ -135,6 +137,13 @@ impl Slot {
             }
         }
         Ok(self)
+    }
+
+    /// Whether a requested energy map admits a range in `layout`.
+    pub(crate) fn admit_layout(&mut self, layout: ChannelLayout) -> bool {
+        self.energy
+            .as_mut()
+            .is_none_or(|energy| energy.admit(layout))
     }
 
     pub(crate) fn energy(&self, extent: Option<u64>) -> Result<Option<EnergyMap>, BlobError> {
