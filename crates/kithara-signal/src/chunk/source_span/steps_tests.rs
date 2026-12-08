@@ -1192,11 +1192,8 @@ fn assert_composed_span_matches_oracle(span: SourceSpan, split: u64) {
     assert_span_matches_oracle(second, 2, "shrinking slice");
     let nested = second.for_output_range(0..1).expect("nested slice");
     assert_span_matches_oracle(nested, 2, "shrinking nested");
-    if let Some(scaled) = span.scaled_from(
-        (0, NonZeroU128::MIN),
-        (3, nz128(5)),
-        (147, nz128(160)),
-    ) {
+    if let Some(scaled) = span.scaled_from((0, NonZeroU128::MIN), (3, nz128(5)), (147, nz128(160)))
+    {
         assert_span_matches_oracle(scaled, 2, "shrinking affine");
     }
 }
@@ -1294,7 +1291,10 @@ fn approach_shrinking_property_parity() {
         (16u32..241, 16u32..241, 0u32..48_001),
         0u64..513,
         prop_oneof![0u64..10_000, Just((1u64 << 53) + 3), Just(u64::MAX / 2)],
-        (0u128..10_000, proptest::sample::select(vec![1u128, 3, 160, 1 << 32, 1 << 90])),
+        (
+            0u128..10_000,
+            proptest::sample::select(vec![1u128, 3, 160, 1 << 32, 1 << 90]),
+        ),
         2u64..33,
         any::<u64>(),
     );
@@ -1304,26 +1304,29 @@ fn approach_shrinking_property_parity() {
         ..Config::default()
     });
     runner
-        .run(&strategy, |((initial, target, tau), phase, elapsed, (origin, den), frames, split)| {
-            let curve = ExponentialApproach::new(
-                f64::from(initial) / 64.0,
-                f64::from(target) / 64.0,
-                f64::from(tau),
-            )
-            .expect("curve")
-            .resumed(phase)
-            .expect("resumed");
-            if let Some(span) = SourceSpan::approaching(
-                origin * den + 1,
-                nz128(den),
-                curve,
-                elapsed,
-                rate_48k(),
-                frames,
-            ) {
-                assert_composed_span_matches_oracle(span, split % frames);
-            }
-            Ok(())
-        })
+        .run(
+            &strategy,
+            |((initial, target, tau), phase, elapsed, (origin, den), frames, split)| {
+                let curve = ExponentialApproach::new(
+                    f64::from(initial) / 64.0,
+                    f64::from(target) / 64.0,
+                    f64::from(tau),
+                )
+                .expect("curve")
+                .resumed(phase)
+                .expect("resumed");
+                if let Some(span) = SourceSpan::approaching(
+                    origin * den + 1,
+                    nz128(den),
+                    curve,
+                    elapsed,
+                    rate_48k(),
+                    frames,
+                ) {
+                    assert_composed_span_matches_oracle(span, split % frames);
+                }
+                Ok(())
+            },
+        )
         .expect("shrinking approach parity");
 }
