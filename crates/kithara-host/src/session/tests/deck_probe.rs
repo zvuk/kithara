@@ -52,10 +52,6 @@ impl HostedDeck<TestPools> for Probe {
         DeckMixerConfig::default()
     }
 
-    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
-        Vec::new()
-    }
-
     fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
 
     fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {

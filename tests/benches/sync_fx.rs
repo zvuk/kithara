@@ -10,7 +10,7 @@ use kithara::{
     analysis::BeatGridModel,
     effects::{
         Ceiling, LimiterConfig,
-        delay::{DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass},
+        delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
     },
     host::{HostConfig, HostSettings, api::Tempo},
     link::{
@@ -90,8 +90,17 @@ impl Prepared {
             .tempo(Tempo::new(140.0).expect("host tempo"))
             .build();
         let trajectory = settings.trajectory();
+        let delay_config = FeedbackDelayConfig::builder()
+            .capacity(NonZeroUsize::new(512).expect("delay capacity"))
+            .time(DelayTime::checked(128.0).expect("delay frames"))
+            .feedback(Feedback::checked(0.5).expect("feedback"))
+            .high_pass(FeedbackHighPass::MIN)
+            .build()
+            .expect("initial delay fits its capacity");
+        let delay = Arc::new(delay_config);
         let host = OfflineHostHarness::layered(
             HostConfig::offline(pools.clone())
+                .fx_rack(vec![delay])
                 .settings(settings)
                 .limiter(
                     LimiterConfig::builder()
@@ -114,17 +123,6 @@ impl Prepared {
                 mixer: Some(DeckSnapshot::default()),
                 ..LinkObservation::default()
             }));
-            let delay = FeedbackDelay::new(
-                FeedbackDelayConfig::builder()
-                    .sample_rate(rate)
-                    .capacity(NonZeroUsize::new(512).expect("delay capacity"))
-                    .time(DelayTime::checked(128.0).expect("delay frames"))
-                    .feedback(Feedback::checked(0.5).expect("feedback"))
-                    .high_pass(FeedbackHighPass::MIN)
-                    .build(),
-                &pools,
-            )
-            .expect("delay");
             let queue = Queue::new(
                 QueueConfig::with_factory(LinkedFactory::new(
                     LinkedConfig::builder()
@@ -138,7 +136,6 @@ impl Prepared {
                         .eq_bands(1)
                         .build(),
                 )
-                .fx(vec![Box::new(delay)])
                 .track(
                     TrackSettings::builder()
                         .controls(WarpControls::builder().pitch(Pitch::HELD).build())

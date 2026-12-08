@@ -11,8 +11,7 @@ use crate::host::{
 };
 use crate::{
     HostCore, HostOwner, HostSettings, PlayError, RealtimeOutput,
-    host::RealtimeStreamConfig,
-    rt::SessionOutput,
+    host::{RealtimeStreamConfig, SessionAudioConfig},
     session::{HostDispatcher, HostProtocol, HostRoot, RootView, web::WebSessionState},
     wasm::{HostReceiver, HostRoute, HostSender},
 };
@@ -34,7 +33,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
         view: RootView,
         stream: RealtimeStreamConfig,
         channel_config: ScopedConfig,
-        output: SessionOutput<S>,
+        audio: SessionAudioConfig<S>,
         settings: Live<HostSettings, HostProtocol>,
         layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     ) -> Result<StartedPlatform<S, O>, PlayError>
@@ -46,14 +45,8 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
                 "device-free null realtime output is not supported on wasm32".to_owned(),
             ));
         }
-        let (dispatcher, state, route) = crate::session::web::spawn::<S, O>(
-            root,
-            view,
-            channel_config,
-            output,
-            settings,
-            layer,
-        )?;
+        let (dispatcher, state, route) =
+            crate::session::web::spawn::<S, O>(root, view, channel_config, audio, settings, layer)?;
         Ok((
             dispatcher,
             Self {
@@ -230,10 +223,6 @@ mod tests {
             DeckMixerConfig::default()
         }
 
-        fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
-            Vec::new()
-        }
-
         fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
             self.close.result()?;
             self.detach.result()
@@ -308,7 +297,11 @@ mod tests {
         let id = session.root.id();
         let (postbox, mailbox) = kithara_command::mailbox();
         let route = Arc::new(HostRoute::new(postbox.clone(), mailbox));
-        let state = Arc::new(Mutex::new(Some(HostCore::new(session, route.wake.clone()))));
+        let state = Arc::new(Mutex::new(Some(HostCore::new(
+            session,
+            Vec::new(),
+            route.wake.clone(),
+        ))));
         let owner = Arc::new(Dispatcher {
             postbox: postbox.clone(),
             state: state.clone(),

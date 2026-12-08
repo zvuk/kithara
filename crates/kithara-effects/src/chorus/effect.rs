@@ -11,7 +11,7 @@ use super::{BaseDelay, ChorusConfig, Depth, Rate, StereoPhase, math};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, consts};
 
 /// Why a chorus could not be prepared or a buffer shape or parameter was refused.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChorusError {
     #[error(transparent)]
@@ -43,6 +43,17 @@ pub struct Chorus {
     phase_step: f64,
     parameters: [FxParamDescriptor; 4],
     tail_age: u64,
+}
+
+impl<S: HasPool<f32>> crate::FxSlot<S> for ChorusConfig {
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect>, crate::FxPrepareError> {
+        Ok(Box::new(Chorus::new(rate, max_rate, *self, pools)?))
+    }
 }
 
 impl Chorus {

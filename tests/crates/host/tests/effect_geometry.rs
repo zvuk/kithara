@@ -3,15 +3,16 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use kithara::{
     dsp::param::DEFAULT_SMOOTH_SECONDS,
     effects::{
-        DeckEffect,
-        delay::{DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass},
-        reverb::{Decay, Reverb, ReverbConfig},
+        delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
+        reverb::{Decay, ReverbConfig},
     },
     platform::time::Duration,
     queue::QueueControl,
 };
 use kithara_command::When;
-use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, asset_source};
+use kithara_integration_tests::offline::{
+    OfflinePlayer, OfflinePlayerOptions, asset_source, host::FxSlot,
+};
 use kithara_test_fixtures::assets;
 use kithara_test_utils::bufpool::pools;
 
@@ -28,39 +29,23 @@ enum Effects {
     ReverbDelay,
 }
 
-fn units(kind: Effects, sample_rate: u32) -> Vec<Box<dyn DeckEffect>> {
-    let rate = NonZeroU32::new(sample_rate).expect("sample rate");
-    let delay = || {
-        Box::new(
-            FeedbackDelay::new(
-                FeedbackDelayConfig::builder()
-                    .sample_rate(rate)
-                    .capacity(NonZeroUsize::new(1024).expect("delay capacity"))
-                    .time(DelayTime::checked(256.0).expect("delay time"))
-                    .feedback(Feedback::checked(0.5).expect("feedback"))
-                    .high_pass(FeedbackHighPass::MIN)
-                    .build(),
-                &pools(),
-            )
-            .expect("prepared delay"),
-        ) as Box<dyn DeckEffect>
-    };
-    let reverb = || {
-        Box::new(
-            Reverb::new(
-                rate,
-                rate,
-                ReverbConfig::builder().decay(Decay::MIN).build(),
-                &pools(),
-            )
-            .expect("prepared reverb"),
-        ) as Box<dyn DeckEffect>
-    };
+fn units(kind: Effects) -> Vec<FxSlot> {
+    let delay: FxSlot = kithara::platform::sync::Arc::new(
+        FeedbackDelayConfig::builder()
+            .capacity(NonZeroUsize::new(1024).expect("delay capacity"))
+            .time(DelayTime::checked(256.0).expect("delay time"))
+            .feedback(Feedback::checked(0.5).expect("feedback"))
+            .high_pass(FeedbackHighPass::MIN)
+            .build()
+            .expect("initial delay fits its capacity"),
+    );
+    let reverb: FxSlot =
+        kithara::platform::sync::Arc::new(ReverbConfig::builder().decay(Decay::MIN).build());
     match kind {
-        Effects::Delay => vec![delay()],
-        Effects::Reverb => vec![reverb()],
-        Effects::DelayReverb => vec![delay(), reverb()],
-        Effects::ReverbDelay => vec![reverb(), delay()],
+        Effects::Delay => vec![delay],
+        Effects::Reverb => vec![reverb],
+        Effects::DelayReverb => vec![delay, reverb],
+        Effects::ReverbDelay => vec![reverb, delay],
     }
 }
 
@@ -85,13 +70,13 @@ fn settle_blocks(rate: u32, block: usize) -> usize {
 }
 
 async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
-    let effects = kind.map_or_else(Vec::new, |kind| units(kind, rate));
+    let effects = kind.map_or_else(Vec::new, units);
     let installed = effects.len();
-    let player = OfflinePlayer::with_sample_rate(
+    let player = OfflinePlayer::with_fx_rack(
+        effects,
         OfflinePlayerOptions::builder()
             .block_on_underrun(true)
             .crossfade_duration(0.0)
-            .fx(effects)
             .output_block_frames(
                 NonZeroU32::new(u32::try_from(block).expect("block size"))
                     .expect("nonzero callback"),
@@ -147,7 +132,11 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
 }
 
 fn expected(mut pcm: Vec<f32>, kind: Effects, rate: u32, block: usize) -> Vec<f32> {
-    for mut effect in units(kind, rate) {
+    let rate = NonZeroU32::new(rate).expect("reference rate");
+    for slot in units(kind) {
+        let mut effect = slot
+            .prepare(rate, rate, &pools())
+            .expect("prepare reference effect");
         let mut wet = Vec::with_capacity(pcm.len());
         for input in pcm.chunks(block * 2) {
             let left: Vec<f32> = input

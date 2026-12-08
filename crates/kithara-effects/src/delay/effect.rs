@@ -3,13 +3,14 @@ use std::{
     num::{NonZeroU32, NonZeroUsize},
 };
 
-use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_dsp::filter::{Response, SvfDesign};
+use kithara_bufpool::{HasPool, PoolError, PoolRegion};
+use kithara_dsp::{
+    delay::DelayLine,
+    filter::{Response, SvfDesign},
+};
 use num_traits::{AsPrimitive, ToPrimitive};
 
-use super::{
-    CombError, DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass, comb::FeedbackComb,
-};
+use super::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass, comb::FeedbackComb};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
 
 /// Stereo deck FX delay: unfiltered first echo, then a Butterworth high-pass on each repeat.
@@ -23,20 +24,31 @@ pub struct FeedbackDelay {
     sample_rate: NonZeroU32,
 }
 
+impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        _: NonZeroU32,
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect>, crate::FxPrepareError> {
+        Ok(Box::new(FeedbackDelay::new(rate, *self, pools)?))
+    }
+}
+
 impl FeedbackDelay {
     /// Prepares the delay `config` asks for, its history taken from `pools`.
     ///
     /// # Errors
-    /// [`CombError::Delay`] when the starting time exceeds the capacity,
-    /// [`CombError::Pool`] when the history does not fit `pools`.
+    /// [`PoolError`] when the history does not fit `pools`.
     ///
     /// # Panics
-    /// If an internally declared parameter domain violates its checked bounds.
+    /// If an internally declared parameter domain violates its checked bounds, or
+    /// `config` was not built through its validating builder.
     pub fn new<S: HasPool<f32>>(
+        sample_rate: NonZeroU32,
         config: FeedbackDelayConfig,
         pools: &PoolRegion<S>,
-    ) -> Result<Self, CombError> {
-        let sample_rate = config.sample_rate();
+    ) -> Result<Self, PoolError> {
         let capacity: f64 = config.capacity().get().as_();
         let parameters = [
             (
@@ -61,14 +73,17 @@ impl FeedbackDelay {
             FxParamDescriptor::checked(range, unit, Some(mapping))
                 .expect("prepared parameter domain")
         });
+        let line = DelayLine::new(consts::STEREO, config.capacity(), pools)?;
+        let tap = line
+            .tap(f64::from(config.time()))
+            .expect("config validates time against capacity");
         let comb = FeedbackComb::new(
-            config.capacity(),
-            f64::from(config.time()),
+            line,
+            tap,
             cross_frames(sample_rate),
             high_pass(sample_rate, config.high_pass()),
             f32::from(config.feedback()),
-            pools,
-        )?;
+        );
         Ok(Self {
             comb,
             parameters,

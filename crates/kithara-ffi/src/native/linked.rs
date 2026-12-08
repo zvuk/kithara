@@ -1,7 +1,6 @@
 use std::task::Waker;
 
 use kithara::{
-    effects::DeckEffect,
     link::{GridAnswer, GridRefusal, LinkedPlayer, SyncStatus, TempoTrajectory},
     platform::{
         sync::{Arc, Mutex},
@@ -164,7 +163,6 @@ impl HostedDeck<FfiPools> for PreparedQueue {
             fn worker(&self) -> Option<&PlayWorker<FfiPools>>;
             fn resource_prep(&self) -> Option<&ResourcePrep<FfiPools>>;
             fn mixer_config(&self) -> DeckMixerConfig;
-            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);

@@ -66,6 +66,7 @@ impl<S> HostConfig<S> {
         #[builder(default = crate::consts::MAX_DECKS)] max_decks: NonZeroU16,
         #[builder(default = crate::consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
+        #[builder(default)] fx_rack: crate::host::FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
         #[builder(default)] settings: HostSettings,
         #[builder(default = WorkerConfig::new())] worker: WorkerConfig,
@@ -80,6 +81,7 @@ impl<S> HostConfig<S> {
             max_decks,
             deck_capacity,
             max_deck_slots,
+            fx_rack,
             limiter,
             settings,
             worker,
@@ -129,6 +131,7 @@ where
             worker,
             dispatcher,
             task,
+            fx_rack,
             ..
         } = config
         else {
@@ -144,6 +147,7 @@ where
             root_view,
             OfflineTaskConfig::builder()
                 .declared_latency(declared_latency)
+                .fx_rack(fx_rack)
                 .output(SessionOutput::new(limiter, pools.clone()))
                 .settings(settings)
                 .channel_config(channel_config)

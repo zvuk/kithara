@@ -14,9 +14,9 @@ use kithara::{
         tokio::sync::broadcast::{self, error::TryRecvError},
     },
     play::{
-        CrossfadeLength::Seconds, CrossfadeSettings, DeckEffect, DeckMixSettings,
-        DeckMixSettingsChange, DeckMixerConfig, HostedDeck, PlayWorker, PlayWorkerConfig,
-        PlayerEvent, PlayerFactory, Resource, ResourcePrep, TrackFactory, TrackSettings,
+        CrossfadeLength::Seconds, CrossfadeSettings, DeckMixSettings, DeckMixSettingsChange,
+        DeckMixerConfig, HostedDeck, PlayWorker, PlayWorkerConfig, PlayerEvent, PlayerFactory,
+        Resource, ResourcePrep, TrackFactory, TrackSettings,
     },
     queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     warp::WarpConfig,
@@ -65,9 +65,6 @@ pub struct OfflinePlayerOptions {
     gapless_mode: GaplessMode,
     #[builder(default)]
     mix: DeckMixSettings,
-    /// The deck's prepared effects, one per FX unit in unit order.
-    #[builder(default)]
-    fx: Vec<Box<dyn DeckEffect>>,
     /// Await producer PCM during offline preparation, before graph processing.
     /// PCM suites opt in so decoder underruns cannot appear as rendered silence.
     /// Decoder stalls still fail the existing no-progress watchdog.
@@ -107,9 +104,19 @@ impl OfflinePlayer {
 
     /// `options` on a default offline Host at `sample_rate`.
     pub async fn with_sample_rate(options: OfflinePlayerOptions, sample_rate: u32) -> Self {
+        Self::with_fx_rack(Vec::new(), options, sample_rate).await
+    }
+
+    /// Builds the offline session with the supplied FX rack before attaching its queue.
+    pub async fn with_fx_rack(
+        rack: Vec<crate::offline::host::FxSlot>,
+        options: OfflinePlayerOptions,
+        sample_rate: u32,
+    ) -> Self {
         let sample_rate =
             NonZeroU32::new(sample_rate).expect("offline player sample rate must be non-zero");
         let session = HostConfig::offline(pools())
+            .fx_rack(rack)
             .settings(HostSettings::builder().sample_rate(sample_rate).build())
             .maybe_max_block_frames(options.output_block_frames)
             .build();
@@ -169,7 +176,6 @@ where
                 .prep(prep.clone())
                 .track(track)
                 .mixer(DeckMixerConfig::builder().mix(options.mix).build())
-                .fx(options.fx)
                 .settings(settings)
                 .store(memory_asset_store())
                 .maybe_downloader(options.downloader)

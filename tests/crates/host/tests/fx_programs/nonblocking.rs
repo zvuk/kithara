@@ -67,10 +67,10 @@ async fn false_mode(
             server.register_segment_gate(hls.token(), 0, segment),
         )
     });
-    let harness = OfflinePlayer::with_sample_rate(
+    let harness = OfflinePlayer::with_fx_rack(
+        unit.iter().map(|(effect, _)| fx_slot(*effect)).collect(),
         OfflinePlayerOptions::builder()
             .block_on_underrun(false)
-            .fx(unit.iter().map(|(effect, _)| effect()).collect())
             .build(),
         44_100,
     )

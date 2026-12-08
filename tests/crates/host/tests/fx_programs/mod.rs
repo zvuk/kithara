@@ -13,7 +13,9 @@ use kithara::{
     warp::WarpConfig,
 };
 use kithara_command::When;
-use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, asset_source};
+use kithara_integration_tests::offline::{
+    OfflinePlayer, OfflinePlayerOptions, asset_source, fx_slot,
+};
 use kithara_test_fixtures::assets;
 use num_traits::ToPrimitive;
 

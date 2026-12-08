@@ -4,7 +4,6 @@ use std::{
     ops::{Deref, DerefMut, Range},
 };
 
-use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_dsp::{
     add, crossfade_linear,
     delay::{DelayError, DelayLine, Tap},
@@ -38,17 +37,13 @@ struct Cross {
 }
 
 impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
-    pub(super) fn new<S: HasPool<f32>>(
-        capacity: NonZeroUsize,
-        delay: f64,
+    pub(super) fn new(
+        line: DelayLine,
+        delay: Tap,
         cross: NonZeroUsize,
         design: SvfDesign,
         gain: f32,
-        pools: &PoolRegion<S>,
-    ) -> Result<Self, CombError> {
-        let channels = NonZeroUsize::new(CHANNELS).ok_or(DelayError::Shape)?;
-        let line = DelayLine::new(channels, capacity, pools)?;
-        let delay = line.tap(delay)?;
+    ) -> Self {
         let mut comb = Self {
             line,
             gain,
@@ -62,7 +57,7 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
             quiet: usize::MAX,
         };
         comb.retune(design);
-        Ok(comb)
+        comb
     }
 
     pub(super) fn tap(&self, frames: f64) -> Result<Tap, DelayError> {

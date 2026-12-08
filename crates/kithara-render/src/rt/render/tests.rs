@@ -1,7 +1,6 @@
 use std::num::NonZeroU32;
 
 use kithara_effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit};
-use kithara_platform::sync::Arc;
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
@@ -32,20 +31,39 @@ struct Echo {
     heard: Heard,
 }
 
+struct EchoConfig {
+    delay: usize,
+    heard: Heard,
+}
+
 impl Echo {
     fn boxed(delay: usize, heard: &Heard) -> Box<dyn DeckEffect> {
+        crate::rt::test_effects::prepare(&EchoConfig {
+            delay,
+            heard: heard.clone(),
+        })
+    }
+}
+
+impl kithara_effects::FxSlot<crate::test_pools::TestPools> for EchoConfig {
+    fn prepare(
+        &self,
+        _: NonZeroU32,
+        _: NonZeroU32,
+        _: &crate::test_pools::Pools,
+    ) -> Result<Box<dyn DeckEffect>, kithara_effects::FxPrepareError> {
         let frames = f64::from(u32::try_from(LINE - 1).expect("a test line fits u32"));
-        Box::new(Self {
+        Ok(Box::new(Echo {
             parameters: [
                 FxParamDescriptor::checked(0.0..=frames, FxParamUnit::Frames, None)
                     .expect("a stepped test domain"),
             ],
             line: vec![[0.0; 2]; LINE],
             cursor: 0,
-            delay,
+            delay: self.delay,
             quiet: LINE,
-            heard: Arc::clone(heard),
-        })
+            heard: self.heard.clone(),
+        }))
     }
 }
 

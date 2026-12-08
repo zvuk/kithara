@@ -14,6 +14,8 @@ use crate::{
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PlayError {
+    #[error(transparent)]
+    Fx(#[from] kithara_effects::FxPrepareError),
     #[error("player is closed")]
     Closed,
 

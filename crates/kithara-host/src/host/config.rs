@@ -2,7 +2,8 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::PoolRegion;
 use kithara_command::{ChannelConfig, ScopedConfig};
-use kithara_effects::LimiterConfig;
+use kithara_effects::{FxSlot, LimiterConfig};
+use kithara_platform::sync::Arc;
 use kithara_render::rt::DeckMixerConfig;
 #[cfg(feature = "offline")]
 use {
@@ -10,7 +11,16 @@ use {
     kithara_worker::{DispatcherConfig, TaskConfig, WorkerConfig},
 };
 
-use crate::{HostSettings, consts};
+use crate::{HostSettings, consts, rt::SessionOutput};
+
+/// The effects every deck gets, in signal order.
+pub(crate) type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
+
+/// What a session needs to build its audio path and equip attaching decks.
+pub(crate) struct SessionAudioConfig<S> {
+    pub(crate) output: SessionOutput<S>,
+    pub(crate) fx_rack: FxRack<S>,
+}
 
 /// Output backend selected for a realtime `Host` session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -48,6 +58,8 @@ pub enum HostConfig<S> {
         deck_capacity: NonZeroUsize,
         /// Maximum slots an opened deck scope can address.
         max_deck_slots: NonZeroUsize,
+        /// Effects installed on each deck, in signal order.
+        fx_rack: FxRack<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
         /// Settings the Host starts with; they change while it runs.
@@ -71,6 +83,8 @@ pub enum HostConfig<S> {
         deck_capacity: NonZeroUsize,
         /// Maximum slots an opened deck scope can address.
         max_deck_slots: NonZeroUsize,
+        /// Effects installed on each deck, in signal order.
+        fx_rack: FxRack<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
         /// Settings the Host starts with; they change while it runs.
@@ -99,6 +113,7 @@ impl<S> HostConfig<S> {
         #[builder(default = consts::MAX_DECKS)] max_decks: NonZeroU16,
         #[builder(default = consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
+        #[builder(default)] fx_rack: FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
         #[builder(default)] settings: HostSettings,
     ) -> Self {
@@ -109,6 +124,7 @@ impl<S> HostConfig<S> {
             max_decks,
             deck_capacity,
             max_deck_slots,
+            fx_rack,
             limiter,
             settings,
         }

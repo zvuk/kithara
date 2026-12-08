@@ -1341,7 +1341,6 @@ where
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn resource_prep(&self) -> Option<&ResourcePrep<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
-            fn take_fx(&mut self) -> Vec<Box<dyn kithara::play::DeckEffect>>;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn release(&mut self);
         }

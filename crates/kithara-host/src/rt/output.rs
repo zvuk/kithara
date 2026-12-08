@@ -10,7 +10,7 @@ use crate::consts;
 #[derive_where::derive_where(Debug)]
 pub(crate) struct SessionOutput<S> {
     limiter: LimiterConfig,
-    pools: PoolRegion<S>,
+    pub(crate) pools: PoolRegion<S>,
 }
 
 impl<S> SessionOutput<S> {

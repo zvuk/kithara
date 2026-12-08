@@ -31,7 +31,7 @@ pub use error::PlayError;
 pub use kithara_assets::{AssetLayout, DefaultLayout};
 pub use kithara_audio::SeekOutcome;
 pub use kithara_effects::{
-    DeckEffect, GainDb,
+    GainDb,
     eq::EqBandConfig,
     filter::{Cutoff, FilterKnob, FilterSettings, Q},
 };

@@ -1,12 +1,10 @@
 use kithara_dsp::{delay::DelayError, filter::FilterError};
 
-/// Why a feedback delay could not be prepared or run.
+/// Why the feedback comb could not process its planes.
 #[derive(Debug, thiserror::Error)]
-pub enum CombError {
+pub(super) enum CombError {
     #[error("the history refused the comb: {0}")]
     Delay(#[from] DelayError),
-    #[error("the history does not fit the pools: {0}")]
-    Pool(#[from] kithara_bufpool::PoolError),
-    #[error("the loop section could not be built: {0}")]
+    #[error("the loop filter refused the planes: {0}")]
     Filter(#[from] FilterError),
 }

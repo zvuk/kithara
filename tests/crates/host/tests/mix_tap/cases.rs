@@ -1,15 +1,17 @@
 #![cfg(not(target_arch = "wasm32"))]
-
 use kithara::{
     self,
-    effects::{DeckEffect, FxParamChange},
+    effects::FxParamChange,
     events::TrackId,
     host::Tap,
+    platform::sync::Arc,
     play::{DeckFxChange, PlayError, RouteKnob, SessionError},
     queue::TrackSource,
 };
 use kithara_command::When;
-use kithara_integration_tests::offline::{OfflinePlayer, OfflinePlayerOptions, asset_source};
+use kithara_integration_tests::offline::{
+    OfflinePlayer, OfflinePlayerOptions, asset_source, host::FxSlot,
+};
 pub(crate) use kithara_integration_tests::offline::{
     ROOMY_CAPACITY, load_source, play_source, playing_harness, render_blocks,
 };
@@ -441,12 +443,12 @@ async fn set_fx(harness: &OfflinePlayer, changes: Vec<DeckFxChange>, what: &str)
 
 /// A deck blocking on underrun that plays the constant through `effect` in
 /// unit 0, closed, after its first block.
-async fn constant_deck(effect: Box<dyn DeckEffect>) -> OfflinePlayer {
+async fn constant_deck(effect: FxSlot) -> OfflinePlayer {
     play_source(
-        OfflinePlayer::with_sample_rate(
+        OfflinePlayer::with_fx_rack(
+            vec![effect],
             OfflinePlayerOptions::builder()
                 .block_on_underrun(true)
-                .fx(vec![effect])
                 .build(),
             SAMPLE_RATE,
         )
@@ -475,10 +477,10 @@ async fn close_and_assert_dry(harness: OfflinePlayer) {
 async fn deck_fx_delay_open_change_retarget_and_close_during_playback() {
     use kithara::effects::delay::{Feedback, FeedbackHighPass};
 
-    use crate::deck_fx::{delay_time, feedback_delay};
+    use crate::deck_fx::{delay_config, delay_time};
 
     const ECHO: usize = 16 * BLOCK_FRAMES;
-    let harness = constant_deck(Box::new(feedback_delay(ECHO))).await;
+    let harness = constant_deck(Arc::new(delay_config(ECHO))).await;
     assert!(steady(&render_blocks(&harness, 2).await), "the dry deck");
 
     set_fx(&harness, route_to(0, RouteKnob::MAX), "open the delay").await;
@@ -524,15 +526,10 @@ async fn deck_fx_delay_open_change_retarget_and_close_during_playback() {
 /// sanitizer the callback must neither allocate nor free.
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_reverb_open_change_and_close_during_playback() {
-    use std::num::NonZeroU32;
+    use kithara::effects::reverb::{Damping, Decay, ReverbConfig};
 
-    use kithara::effects::reverb::{Damping, Decay, Reverb, ReverbConfig};
-    use kithara_test_utils::bufpool::pools;
-
-    let rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture rate");
-    let reverb = Reverb::new(rate, rate, ReverbConfig::default(), &pools())
-        .expect("the reverb fits the test pools");
-    let harness = constant_deck(Box::new(reverb)).await;
+    let reverb = Arc::new(ReverbConfig::default());
+    let harness = constant_deck(reverb).await;
     assert!(steady(&render_blocks(&harness, 2).await), "the dry deck");
 
     set_fx(&harness, route_to(0, RouteKnob::MAX), "open the reverb").await;
@@ -566,16 +563,13 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     use std::num::{NonZeroU32, NonZeroUsize};
 
     use kithara::{
-        effects::chorus::{Chorus, ChorusConfig, Depth, Rate},
+        effects::chorus::{ChorusConfig, Depth, Rate},
         warp::WarpConfig,
     };
-    use kithara_test_utils::bufpool::pools;
 
-    let rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture rate");
-    let max_rate = NonZeroU32::new(96_000).expect("max rate");
-    let chorus = Chorus::new(rate, max_rate, ChorusConfig::default(), &pools())
-        .expect("the chorus fits the test pools");
-    let harness = OfflinePlayer::with_sample_rate(
+    let chorus = Arc::new(ChorusConfig::default());
+    let harness = OfflinePlayer::with_fx_rack(
+        vec![chorus],
         OfflinePlayerOptions::builder()
             .block_on_underrun(false)
             .output_block_frames(NonZeroU32::new(64).expect("nonzero callback size"))
@@ -584,7 +578,6 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
                     .render_quantum_frames(NonZeroUsize::new(64).expect("nonzero quantum"))
                     .build(),
             )
-            .fx(vec![Box::new(chorus)])
             .build(),
         SAMPLE_RATE,
     )

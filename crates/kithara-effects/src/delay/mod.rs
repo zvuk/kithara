@@ -8,5 +8,5 @@ mod param;
 
 pub use config::FeedbackDelayConfig;
 pub use effect::FeedbackDelay;
-pub use error::CombError;
+use error::CombError;
 pub use param::{DelayTime, Feedback, FeedbackHighPass};

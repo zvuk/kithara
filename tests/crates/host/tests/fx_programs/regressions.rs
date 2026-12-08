@@ -78,7 +78,6 @@ impl HostedDeck<TestPools> for EqInbox {
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;
             fn mixer_config(&self) -> DeckMixerConfig;
-            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: std::task::Waker);
             fn release(&mut self);
@@ -98,7 +97,6 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
         let queue = Queue::new(
             QueueConfig::builder()
                 .store(memory_asset_store())
-                .fx(vec![tone()])
                 .prep(
                     ResourcePrep::builder()
                         .worker(harness.worker().clone())
@@ -309,4 +307,77 @@ async fn finite_extreme_program_values_stay_inside_the_effect_descriptor() {
         1.0e308_f64.to_bits()
     );
     harness.close().await;
+}
+
+#[kithara::test(tokio, platform = all)]
+async fn session_rack_supplies_deck_slots_in_order() {
+    use kithara::host::HostConfig;
+    use kithara_integration_tests::bufpool_ext::pools;
+    let empty = OfflinePlayer::new(HostConfig::offline(pools()).build()).await;
+    empty.render(64).await;
+    assert!(empty.deck_snapshot().fx.is_empty());
+    empty.close().await;
+
+    let player = OfflinePlayer::with_fx_rack(
+        vec![fx_slot(tone), fx_slot(|| Box::new(Curve(|x| x * x)))],
+        OfflinePlayerOptions::builder()
+            .block_on_underrun(true)
+            .build(),
+        SAMPLE_RATE,
+    )
+    .await;
+    let player = load_source(
+        player,
+        asset_source(&assets::fixed_constant_wav_cd_half_44100()).into(),
+    )
+    .await;
+    let gain = |value| kithara::play::DeckFxChange::Param {
+        unit: 0,
+        change: FxParamChange { index: 0, value },
+    };
+    player
+        .with_queue(move |queue| {
+            let mut changes = crate::deck_fx::wet_units(2);
+            changes.push(gain(0.5));
+            queue.fx(When::Next, changes)
+        })
+        .await
+        .expect("open both inserts and halve the first unit's gain");
+    let expected = (INPUT * 0.5).powi(2);
+    let warm = render(&player, WARM, 64).await;
+    assert!((warm[warm.len() - 1] - expected).abs() <= f32::EPSILON);
+    let queue = Queue::new(
+        QueueConfig::builder()
+            .prep(
+                ResourcePrep::builder()
+                    .worker(player.worker().clone())
+                    .build(),
+            )
+            .build(),
+    );
+    let (later, observed) = player
+        .host()
+        .insert_observed(queue)
+        .await
+        .expect("later deck");
+    player
+        .run(later.control(), move |queue| {
+            queue.fx(When::Next, vec![gain(1.5)])
+        })
+        .await
+        .expect("later deck configures its own tone");
+    let pcm = render(&player, WARM, 64).await;
+    assert!(
+        (pcm[pcm.len() - 1] - expected).abs() <= f32::EPSILON,
+        "the later deck's gain must not change the first processor"
+    );
+    assert_eq!(
+        observed
+            .lock()
+            .parameter(fx(0, FxTarget::Param(0)))
+            .expect("later tone")
+            .value(),
+        Some(1.5)
+    );
+    player.close().await;
 }

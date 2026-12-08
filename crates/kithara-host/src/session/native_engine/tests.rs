@@ -194,7 +194,11 @@ fn deck_session() -> (Arc<SessionClient<Command>>, JoinHandle<()>, RootView) {
             |ctx, rate, decks, _previous| crate::session::offline::mock::start(ctx, rate, decks),
         );
         ready.send(view).expect("owner thread publishes its view");
-        engine_thread(&cmd_rx, mailbox, RigOwner(HostCore::new(state, inbox)));
+        engine_thread(
+            &cmd_rx,
+            mailbox,
+            RigOwner(HostCore::new(state, Vec::new(), inbox)),
+        );
     });
     let view = receive(&started, "owner startup").expect("owner thread starts");
     (client, worker, view)
@@ -243,7 +247,10 @@ fn device_output_without_cpal_is_refused_without_activating_output() {
             output_block_frames: None,
         },
         config.channel_config(),
-        SessionOutput::new(LimiterConfig::default(), pools),
+        crate::host::SessionAudioConfig {
+            output: SessionOutput::new(LimiterConfig::default(), pools),
+            fx_rack: Vec::new(),
+        },
         Live::new(HostSettings::builder().sample_rate(rate).build()).expect("settings"),
         RigOwner,
     );

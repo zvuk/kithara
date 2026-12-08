@@ -92,7 +92,6 @@ impl HostedDeck<TestPools> for ObservedDeck {
             fn prepare_tempo(&mut self, proposal: &mut kithara_play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;
             fn mixer_config(&self) -> DeckMixerConfig;
-            fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>>;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);

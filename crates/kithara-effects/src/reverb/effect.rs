@@ -13,7 +13,7 @@ use super::{Damping, Decay, ReverbConfig, Width};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
 
 /// Why a reverb could not be prepared or a buffer shape was refused.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReverbError {
     #[error(transparent)]
@@ -248,6 +248,17 @@ pub struct Reverb {
     tail_bound: u64,
     tail_age: u64,
     is_decay_epoch_pending: bool,
+}
+
+impl<S: HasPool<f32>> crate::FxSlot<S> for ReverbConfig {
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect>, crate::FxPrepareError> {
+        Ok(Box::new(Reverb::new(rate, max_rate, *self, pools)?))
+    }
 }
 
 impl Reverb {

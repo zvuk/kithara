@@ -7,9 +7,9 @@ use kithara_derive::Patch;
 use kithara_download::Downloader;
 use kithara_platform::{CancelToken, time::Duration, tokio::runtime::Handle as RuntimeHandle};
 use kithara_play::{
-    CrossfadeSettings, CrossfadeSettingsPatch, CrossfadeSettingsPatchError, DeckEffect,
-    DeckMixerConfig, DeckMixerConfigPatch, DeckMixerConfigPatchError, PlayerFactory, ResourcePrep,
-    TrackFactory, TrackSettings, TrackSettingsPatch, TrackSettingsPatchError, WarpControls,
+    CrossfadeSettings, CrossfadeSettingsPatch, CrossfadeSettingsPatchError, DeckMixerConfig,
+    DeckMixerConfigPatch, DeckMixerConfigPatchError, PlayerFactory, ResourcePrep, TrackFactory,
+    TrackSettings, TrackSettingsPatch, TrackSettingsPatchError, WarpControls,
 };
 
 use crate::{ActionAtItemEnd, PlaybackOrder, consts};
@@ -56,16 +56,6 @@ where
     /// queue; the queue reads its slot count and fade lengths here.
     #[config(builder(default), patch(nested, fallible), debug(skip))]
     pub(crate) mixer: DeckMixerConfig,
-
-    /// The deck's prepared effects, one per FX unit in unit order, handed to
-    /// its mixer when the owner registers the queue.
-    #[config(
-        skip = "injected prepared effects",
-        builder(default),
-        patch(skip),
-        debug(skip)
-    )]
-    pub(crate) fx: Vec<Box<dyn DeckEffect>>,
 
     /// The live fields the queue executes itself.
     #[config(builder(default), patch(nested, fallible), debug(skip))]

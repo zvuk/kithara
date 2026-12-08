@@ -300,6 +300,7 @@ where
                 pools,
                 output,
                 output_block_frames,
+                fx_rack,
                 limiter,
                 settings,
                 ..
@@ -314,7 +315,10 @@ where
                         output_block_frames,
                     },
                     channel_config,
-                    crate::rt::SessionOutput::new(limiter, pools),
+                    crate::host::SessionAudioConfig {
+                        output: crate::rt::SessionOutput::new(limiter, pools),
+                        fx_rack,
+                    },
                     settings,
                     layer,
                 )
