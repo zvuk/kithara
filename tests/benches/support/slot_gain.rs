@@ -9,13 +9,14 @@ use kithara::{
     audio::mock::TestPcmReader,
     events::TrackId,
     play::{
-        CrossfadeLength::Seconds, CrossfadeSettings, CurveShape, ParameterKnot, ResourceConfig,
-        ResourceSrc, SlotGainProgram,
+        CrossfadeLength::Seconds, CrossfadeSettings, CurveShape, DeckMixSettingsChange,
+        ParameterKnot, PlayError, ResourceConfig, ResourceSrc, SlotGainProgram,
     },
-    queue::{Queue, QueueConfig, QueueControl, QueueSettings, TrackSource, Transition},
+    queue::{Queue, QueueConfig, QueueControl, QueueError, QueueSettings, TrackSource, Transition},
     signal::{AudioSpec, SessionFrame},
     warp::WarpConfig,
 };
+use kithara_command::When;
 use kithara_integration_tests::{
     bufpool_ext::TestPools,
     offline::{OfflinePlayer, OfflinePlayerOptions, append_source_loaded},
@@ -106,54 +107,79 @@ impl Decks {
             )
             .await;
             harness
-                .run(&control, move |queue| {
-                    queue
-                        .select(item, Transition::None)
-                        .expect("select fixture deck");
-                    queue.play();
-                })
-                .await;
+                .run(&control, move |queue| queue.select(item, Transition::None))
+                .await
+                .expect("select fixture deck");
             slots.push((control, item));
         }
-        let levels = if count == 1 {
-            SINGLE_LEVELS
-        } else {
-            MANY_LEVELS
-        };
         let decks = Self {
             harness,
             slots,
-            levels,
+            levels: if count == 1 {
+                SINGLE_LEVELS
+            } else {
+                MANY_LEVELS
+            },
         };
-        let start = decks.harness.host().position();
-        decks.submit(start, 1, CurveShape::HOLD).await;
+        // Inserted decks start paused and muted and take their level before
+        // they sound, so the summed decks never reach the session limiter.
+        let mute = |muted| {
+            move |queue: &QueueControl<TestPools>| {
+                queue.mix(When::Next, DeckMixSettingsChange::Muted(muted))
+            }
+        };
+        for (control, _) in decks.slots.iter().skip(1) {
+            decks.until_ready(control, mute(true)).await;
+        }
+        let start = decks.harness.host().position() + u64::try_from(PRELUDE).expect("prelude");
+        for (control, item) in &decks.slots {
+            let (item, levels) = (*item, decks.levels);
+            decks
+                .until_ready(control, move |queue| {
+                    queue.gain_program(item, program(levels, start, 1, CurveShape::HOLD))
+                })
+                .await;
+        }
+        for (control, _) in decks.slots.iter().skip(1) {
+            decks.harness.run(control, QueueControl::play).await;
+        }
+        let _ = decks.harness.render(WARM_FRAMES).await;
+        for (control, _) in decks.slots.iter().skip(1) {
+            decks.until_ready(control, mute(false)).await;
+        }
         let warm = decks.harness.render(WARM_FRAMES).await;
-        let level = decks.sample(levels[1].to_f32().expect("bounded level"));
+        let level = decks.sample(decks.levels[1].to_f32().expect("bounded level"));
+        let tail = &warm[warm.len() - 128..];
         assert!(
-            warm[warm.len() - 128..]
-                .iter()
-                .all(|sample| *sample == level)
+            tail.iter().all(|sample| *sample == level),
+            "warm tail {:?} is not {level}",
+            &tail[tail.len() - 4..]
         );
         decks
     }
 
-    /// Submit one program from `levels[0]` to `levels[1]` to every deck.
+    /// Retry a control call across rendered blocks until the deck has published.
+    async fn until_ready(
+        &self,
+        control: &QueueControl<TestPools>,
+        call: impl Fn(&QueueControl<TestPools>) -> Result<(), QueueError> + Copy + Send + 'static,
+    ) {
+        for _ in 0..64 {
+            match self.harness.run(control, move |queue| call(queue)).await {
+                Ok(()) => return,
+                Err(QueueError::Play(PlayError::NotReady)) => {
+                    let _ = self.harness.render(64).await;
+                }
+                Err(error) => panic!("deck control refused: {error}"),
+            }
+        }
+        panic!("deck never published");
+    }
+
+    /// Submit the same program to every deck.
     pub(crate) async fn submit(&self, start: u64, frames: usize, shape: CurveShape) {
-        let end = start + u64::try_from(frames).expect("curve length");
-        let knot = |at: u64, value, shape| {
-            ParameterKnot::new(
-                SessionFrame::new(i64::try_from(at).expect("gain frame")),
-                value,
-                shape,
-            )
-            .expect("gain knot")
-        };
         for (control, item) in &self.slots {
-            let program = SlotGainProgram::new(vec![
-                knot(start, self.levels[0], shape),
-                knot(end, self.levels[1], CurveShape::HOLD),
-            ])
-            .expect("prepared gain program");
+            let program = program(self.levels, start, frames, shape);
             let item = *item;
             self.harness
                 .run(control, move |queue| queue.gain_program(item, program))
@@ -189,6 +215,24 @@ impl Decks {
         assert_eq!(output, expected);
         assert_eq!(self.harness.metrics().underruns(), 0);
     }
+}
+
+/// One program from `levels[0]` at `start` to `levels[1]` after `frames`.
+fn program(levels: [f64; 2], start: u64, frames: usize, shape: CurveShape) -> SlotGainProgram {
+    let end = start + u64::try_from(frames).expect("curve length");
+    let knot = |at: u64, value, shape| {
+        ParameterKnot::new(
+            SessionFrame::new(i64::try_from(at).expect("gain frame")),
+            value,
+            shape,
+        )
+        .expect("gain knot")
+    };
+    SlotGainProgram::new(vec![
+        knot(start, levels[0], shape),
+        knot(end, levels[1], CurveShape::HOLD),
+    ])
+    .expect("prepared gain program")
 }
 
 /// Shape matrix shared by the Criterion and native registrations.
