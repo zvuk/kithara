@@ -354,13 +354,23 @@ fn flatten_decrypts_the_widest_variant_in_playlist_order() {
         #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n\
         #EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\none.m4s\n\
         #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\ntwo.m4s\n#EXT-X-ENDLIST\n";
+    // OpenSSL AES-128-CBC/PKCS7 vectors keep the inputs independent of aes_cbc.
     let srv = LoopbackServer::vod(vec![
         ("/master.m3u8", master.to_vec()),
         ("/high.m3u8", high.to_vec()),
         ("/key.bin", KEY1.to_vec()),
-        ("/init.mp4", aes_cbc(KEY1, IV1, b"init")),
-        ("/one.m4s", aes_cbc(KEY1, IV1, b"one")),
-        ("/two.m4s", aes_cbc(KEY1, 8_u128.to_be_bytes(), b"two")),
+        (
+            "/init.mp4",
+            b"\x48\xab\x79\x2e\x23\x31\xa7\x05\x0d\xbc\x55\xca\x73\x67\x05\x0b".to_vec(),
+        ),
+        (
+            "/one.m4s",
+            b"\x36\x20\xcd\x73\xdc\x2c\xac\xe0\xe8\x81\xb1\xf2\xe2\xd5\x7c\x63".to_vec(),
+        ),
+        (
+            "/two.m4s",
+            b"\xec\x84\xc1\x8b\xdb\x4d\xd0\x41\xef\x43\x55\xaa\xe7\x79\xf1\xc4".to_vec(),
+        ),
     ]);
     let bytes = flatten(&srv.url("master.m3u8"), &opts()).expect("flatten VOD");
     let reqs = srv.finish();
@@ -880,27 +890,24 @@ fn downloads_rewrites_and_deduplicates_a_complete_vod() {
         std::fs::read_to_string(temp.path().join(resource_file(&m, MASTER_ROUTE))).expect("master");
     assert_eq!(stored_master, expected_master);
 
-    // Complete rewritten variant bytes: key, map and segment URIs become routes.
     let stored_v1 = std::fs::read_to_string(temp.path().join(resource_file(&m, &route_v1)))
         .expect("v1 playlist");
-    assert!(stored_v1.contains(&route_key), "{stored_v1}");
-    assert!(stored_v1.contains(&route_init), "{stored_v1}");
-    assert!(stored_v1.contains(&route_one), "{stored_v1}");
-    assert!(stored_v1.contains("#EXT-X-BYTERANGE:16@0"), "{stored_v1}");
-    assert!(
-        !stored_v1.contains("127.0.0.1") && !stored_v1.contains("key.bin"),
-        "{stored_v1}"
+    let expected_v1 = format!(
+        "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n\
+         #EXT-X-KEY:METHOD=AES-128,URI=\"{route_key}\",IV=0x00000000000000000000000000000001\n\
+         #EXT-X-MAP:URI=\"{route_init}\"\n#EXT-X-BYTERANGE:16@0\n\
+         #EXTINF:4,\n{route_one}\n#EXT-X-ENDLIST\n"
     );
+    assert_eq!(stored_v1, expected_v1);
 
     let stored_v2 = std::fs::read_to_string(temp.path().join(resource_file(&m, &route_v2)))
         .expect("v2 playlist");
-    assert!(stored_v2.contains(&route_key), "{stored_v2}");
-    assert!(stored_v2.contains(&route_init), "{stored_v2}");
-    assert!(stored_v2.contains(&route_two), "{stored_v2}");
-    assert!(
-        !stored_v2.contains("127.0.0.1") && !stored_v2.contains("key.bin"),
-        "{stored_v2}"
+    let expected_v2 = format!(
+        "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n\
+         #EXT-X-KEY:METHOD=AES-128,URI=\"{route_key}\",IV=0x00000000000000000000000000000001\n\
+         #EXT-X-MAP:URI=\"{route_init}\"\n#EXTINF:4,\n{route_two}\n#EXT-X-ENDLIST\n"
     );
+    assert_eq!(stored_v2, expected_v2);
 
     // Stored key and media bytes are the exact fetched payloads.
     assert_eq!(
