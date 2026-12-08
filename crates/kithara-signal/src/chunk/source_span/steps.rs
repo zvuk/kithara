@@ -195,7 +195,7 @@ impl RationalSteps {
     }
 
     /// A ramp changes the step by a constant every frame.
-    #[inline(never)]
+    #[inline(always)]
     fn accelerate(&mut self) -> Option<()> {
         let change = self.change.unsigned_abs();
         if self.change < 0 {
@@ -321,7 +321,7 @@ impl ApproachSteps {
         Some(q32 >> (consts::Q32_SHIFT - self.q_shift))
     }
 
-    #[inline(never)]
+    #[inline(always)]
     fn next_step(&mut self) -> Option<SourceStep> {
         let next_q = self.next_q()?;
         let delta_q = next_q.checked_sub(self.current_q)?;
