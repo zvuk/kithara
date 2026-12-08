@@ -371,6 +371,38 @@ mod tests {
     }
 
     #[test]
+    fn transfer_history_preserves_kache_failure_outcomes_and_omitted_demand_outcomes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("transfers.jsonl");
+        let events = [
+            json!({"ok": false, "direction": "download", "outcome": "validation_error"}),
+            json!({"ok": false, "direction": "download", "outcome": "timeout"}),
+            json!({"ok": false, "direction": "download", "outcome": "remote_timeout"}),
+            json!({"ok": false, "direction": "download", "outcome": "degraded"}),
+            json!({"ok": false, "direction": "download"}),
+            json!({"ok": false, "direction": "upload", "outcome": ""}),
+            json!({"ok": false, "direction": "download", "outcome": "secret"}),
+        ];
+        let body = events
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, body).unwrap();
+
+        let retained = cache_report::transfer_history(root.path()).unwrap();
+        let records = retained["records"].as_array().unwrap();
+        assert_eq!(records[0]["outcome"], "validation_error");
+        assert_eq!(records[1]["outcome"], "timeout");
+        assert_eq!(records[2]["outcome"], "remote_timeout");
+        assert_eq!(records[3]["outcome"], "degraded");
+        assert_eq!(records[4]["outcome"], "download_error");
+        assert_eq!(records[5]["outcome"], "upload_error");
+        assert!(records[6]["outcome"].is_null());
+        assert!(!retained.to_string().contains("secret"));
+    }
+
+    #[test]
     fn runtime_history_survives_cleanup_without_raw_inputs() {
         let directory = tempfile::tempdir().unwrap();
         let job =

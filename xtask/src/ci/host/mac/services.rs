@@ -430,7 +430,16 @@ impl<'a> ServiceInstaller<'a> {
         let cleanup = launchd(
             "com.zvuk.kithara-ci.cleanup",
             &[
-                &binary, "ci", "host", "mac", "--config", &config, "--pins", &pins, "cleanup",
+                "/usr/bin/env",
+                &binary,
+                "ci",
+                "host",
+                "mac",
+                "--config",
+                &config,
+                "--pins",
+                &pins,
+                "cleanup",
             ],
             &logs.join("cleanup.log"),
             &path,
@@ -448,7 +457,16 @@ impl<'a> ServiceInstaller<'a> {
         let health = launchd(
             "com.zvuk.kithara-ci.health",
             &[
-                &binary, "ci", "host", "mac", "--config", &config, "--pins", &pins, "health",
+                "/usr/bin/env",
+                &binary,
+                "ci",
+                "host",
+                "mac",
+                "--config",
+                &config,
+                "--pins",
+                &pins,
+                "health",
             ],
             &logs.join("health.log"),
             &path,
@@ -968,7 +986,10 @@ mod tests {
                 .iter()
                 .map(|value| value.as_string().context("string command argument"))
                 .collect::<Result<Vec<_>>>()?;
-            Cli::try_parse_from(arguments)?;
+            let expected_binary = services.replaceable_binary().display().to_string();
+            assert_eq!(arguments.first().copied(), Some("/usr/bin/env"));
+            assert_eq!(arguments.get(1).copied(), Some(expected_binary.as_str()));
+            Cli::try_parse_from(arguments.get(1..).context("agent binary command")?)?;
         }
         Ok(())
     }
