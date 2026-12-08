@@ -103,6 +103,11 @@ async fn a_synthetic_load_opens_the_decoded_fixture_facts(#[by_ref] worker_owner
         let loaded = crate::mock::loaded_request(&queue, &mut rig, seq, source).await;
         let pcm = &loaded.opened.pcm;
         assert_eq!(
+            pcm.spec().layout,
+            kithara_signal::ChannelLayout::STEREO,
+            "{source:?} preserves the authored stereo WAV roles"
+        );
+        assert_eq!(
             *loaded.opened.src,
             *fixture_uri(dir.path(), "entry.wav"),
             "{source:?} opens the requested source"
