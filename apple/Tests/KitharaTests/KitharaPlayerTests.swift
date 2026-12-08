@@ -364,8 +364,8 @@ struct KitharaPlayerTests {
         #expect(player.currentAudioItem == nil)
     }
 
-    @Test("first inserted item becomes current before playback")
-    func firstInsertedItemBecomesCurrentBeforePlayback() async throws {
+    @Test("first inserted or appended item becomes current before playback", arguments: [false, true])
+    func firstInsertedOrAppendedItemBecomesCurrentBeforePlayback(appends: Bool) async throws {
         let player = KitharaPlayer()
         player.isMuted = true
         let delivery = AsyncStream<Int64?>.makeStream()
@@ -380,12 +380,63 @@ struct KitharaPlayerTests {
             uuid: 123
         )
 
-        try player.insert(item)
+        if appends { try player.append(item) } else { try player.insert(item) }
 
-        #expect(player.currentAudioItem?.uuid == item.uuid)
+        #expect(player.currentAudioItem === item)
         var observed: [Int64?] = []
         for await id in delivery.stream.prefix(2) { observed.append(id) }
         #expect(observed == [nil, item.uuid])
+    }
+
+    @Test("insert without anchor adds at the head while append adds at the tail")
+    func insertAndAppendPreserveOrderAndIdentity() throws {
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let middle = KitharaPlayerItem(url: "https://example.com/middle.mp3", audioId: 1, uuid: 1)
+        let head = KitharaPlayerItem(url: "https://example.com/head.mp3", audioId: 2, uuid: 2)
+        let tail = KitharaPlayerItem(url: "https://example.com/tail.mp3", audioId: 3, uuid: 3)
+        defer { player.removeAllItems() }
+
+        try player.append(middle)
+        try player.insert(head)
+        try player.append(tail)
+
+        let items = player.items()
+        #expect(items.map(ObjectIdentifier.init) == [head, middle, tail].map(ObjectIdentifier.init))
+    }
+
+    @Test("insert after an absent item reports one error and leaves no registration")
+    func insertAfterAbsentItemIsRefused() throws {
+        let player = KitharaPlayer()
+        player.isMuted = true
+        let queued = KitharaPlayerItem(url: "https://example.com/queued.mp3", audioId: 1, uuid: 1)
+        let absent = KitharaPlayerItem(url: "https://example.com/absent.mp3", audioId: 2, uuid: 2)
+        let attempted = KitharaPlayerItem(url: "https://example.com/attempted.mp3", audioId: 3, uuid: 3)
+        defer { player.removeAllItems() }
+        try player.append(queued)
+        var observed: [KitharaPlayerError] = []
+        let cancellable = player.contextualError.sink { observed.append($0) }
+        defer { cancellable.cancel() }
+
+        #expect(throws: KitharaError.self) {
+            try player.insert(attempted, after: absent)
+        }
+
+        #expect(observed.count == 1)
+        guard case let .command(_, itemId) = observed.first else {
+            Issue.record("expected command error")
+            return
+        }
+        #expect(itemId == attempted.audioId)
+        #expect(player.items().count == 1)
+        #expect(player.items().first === queued)
+        #expect(player.currentAudioItem === queued)
+        let lateFailure = player.playerError(
+            from: .trackLoadFailed(itemId: attempted.ffiTrackId, reason: "late", autoSkipped: false)
+        )
+        // Pins public attribution: the refused track id must not resolve to an audio id,
+        // independent of reconcile retiring orphaned native entries after the mutation.
+        #expect(lateFailure?.itemId == nil, "a refused insertion leaves no wrapper to attribute")
     }
 
     @Test("advanceToNextItem is a non-throwing no-op on the last item")
