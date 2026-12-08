@@ -406,7 +406,7 @@ mod tests {
 
     #[kithara::test(native, tokio, timeout(Duration::from_secs(5)))]
     async fn timeout_reads_console_output_instead_of_expiring_on_output_poll() {
-        let (console_tx, mut console_rx) = unbounded_channel();
+        let (reads_tx, mut reads_rx) = unbounded_channel();
         for limit in [
             Duration::from_millis(60),
             crate::POLL + Duration::from_millis(15),
@@ -415,8 +415,9 @@ mod tests {
             // Exercise the report clock without spending its 20 ms margin on
             // loopback HTTP scheduling; stalled HTTP is covered separately.
             let error = crate::report(limit, |target, _, deadline| {
-                let console_tx = console_tx.clone();
+                let reads_tx = reads_tx.clone();
                 async move {
+                    reads_tx.send(target).unwrap();
                     match target {
                         "output" => {
                             assert!(deadline >= started + crate::POLL);
@@ -424,7 +425,7 @@ mod tests {
                             Ok((String::new(), 0))
                         }
                         "console_output" => {
-                            console_tx.send(true).unwrap();
+                            assert!(deadline >= started + crate::CONSOLE_READ);
                             Ok(("uncaught error\n".to_owned(), 15))
                         }
                         other => panic!("unexpected element id: {other}"),
@@ -439,10 +440,13 @@ mod tests {
                     .contains("the page never reported a result"),
                 "{error:#}"
             );
-            assert!(
-                console_rx.try_recv().is_ok(),
+            assert_eq!(reads_rx.try_recv().unwrap(), "output");
+            assert_eq!(
+                reads_rx.try_recv().unwrap(),
+                "console_output",
                 "timeout after {limit:?} must still fetch #console_output"
             );
+            assert!(reads_rx.try_recv().is_err(), "each element is read once");
         }
     }
 

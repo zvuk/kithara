@@ -152,9 +152,9 @@ async fn playing_deck(
 }
 
 /// Plays the deck at the device cadence and sends each change before its
-/// block. The pacing sleep shares the clock of the worker's park, so a block
-/// period starts at the engine callback, so time spent waiting for dispatch
-/// cannot shorten the interval between callbacks.
+/// block. The pacing sleep shares the clock of the worker's park. A block
+/// period starts at the engine callback, so waiting for dispatch cannot shorten
+/// the interval between callbacks.
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Take {
