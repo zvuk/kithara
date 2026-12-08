@@ -20,3 +20,27 @@ pub(crate) fn registry() -> PluginRegistry {
     registry.set_platform_targets(KitharaTargets);
     registry
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeSet, fs};
+
+    use super::*;
+
+    #[test]
+    fn project_resolver_keeps_platform_syntax_with_its_owner() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("tests.rs");
+        fs::write(
+            &source,
+            "#[kithara::test(platform = android)] fn contract() {}",
+        )?;
+        let resolver = KitharaTargets;
+        assert_eq!(
+            (resolver.test_targets())(&[&source], "android")?,
+            BTreeSet::from([source.clone()])
+        );
+        assert!((resolver.apple_cfg_targets())(&[&source])?.is_empty());
+        Ok(())
+    }
+}

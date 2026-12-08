@@ -9,40 +9,67 @@ repository = "https://github.com/zvuk/kithara"
 
 [features]
 default = ["lint", "viz"]
+# Enables the command facade and its shared parsing/runtime dependencies.
+commands = [
+    "dep:kithara-devtools-context",
+    "dep:kithara-devtools-perf",
+    "dep:kithara-devtools-quality",
+    "dep:kithara-devtools-ratchet",
+    "dep:kithara-devtools-similarity",
+    "dep:kithara-devtools-stress",
+    "dep:kithara-devtools-test",
+    "dep:anyhow",
+    "dep:cargo_metadata",
+    "dep:clap",
+    "dep:derive_more",
+    "dep:fieldwork",
+    "dep:glob",
+    "dep:regex",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:serde_yaml_ng",
+    "dep:syn",
+    "dep:toml",
+    "dep:tracing",
+]
 # Enables the arch/style/idioms lint command family.
-lint = ["dep:kithara-devtools-arch", "dep:kithara-devtools-idioms", "dep:kithara-devtools-style"]
+lint = [
+    "commands",
+    "dep:kithara-devtools-arch",
+    "dep:kithara-devtools-idioms",
+    "dep:kithara-devtools-style",
+]
 # Enables architecture visualization commands.
-viz = ["dep:kithara-devtools-viz"]
+viz = ["commands", "dep:kithara-devtools-viz"]
 
 [dependencies]
 kithara-devtools-arch = { workspace = true, optional = true }
-kithara-devtools-context = { workspace = true }
+kithara-devtools-context = { workspace = true, optional = true }
 kithara-devtools-idioms = { workspace = true, optional = true }
-kithara-devtools-perf = { workspace = true }
-kithara-devtools-quality = { workspace = true }
-kithara-devtools-ratchet = { workspace = true }
-kithara-devtools-similarity = { workspace = true }
-kithara-devtools-stress = { workspace = true }
+kithara-devtools-perf = { workspace = true, optional = true }
+kithara-devtools-quality = { workspace = true, optional = true }
+kithara-devtools-ratchet = { workspace = true, optional = true }
+kithara-devtools-similarity = { workspace = true, optional = true }
+kithara-devtools-stress = { workspace = true, optional = true }
 kithara-devtools-style = { workspace = true, optional = true }
-kithara-devtools-test = { workspace = true }
+kithara-devtools-test = { workspace = true, optional = true }
 kithara-devtools-viz = { workspace = true, optional = true }
 
-anyhow = { workspace = true }
-cargo_metadata = { workspace = true }
-clap = { workspace = true }
-derive_more = { workspace = true }
-fieldwork = { workspace = true }
-glob = { workspace = true }
-regex = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-serde_yaml_ng = { workspace = true }
-syn = { workspace = true, features = ["full", "extra-traits", "visit"] }
-toml = { workspace = true }
-tracing = { workspace = true }
+anyhow = { workspace = true, optional = true }
+cargo_metadata = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+derive_more = { workspace = true, optional = true }
+fieldwork = { workspace = true, optional = true }
+glob = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+serde_yaml_ng = { workspace = true, optional = true }
+syn = { workspace = true, features = ["full", "extra-traits", "visit"], optional = true }
+toml = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
-kithara-test-args = { workspace = true, features = ["discovery"] }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 

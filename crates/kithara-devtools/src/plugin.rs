@@ -75,19 +75,17 @@ fn missing_apple_targets(_roots: &[&Path]) -> Result<BTreeSet<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     struct Targets;
 
     impl PlatformTargetResolver for Targets {
         fn test_targets(&self) -> PlatformScan {
-            kithara_test_args::discovery::test_targets_for_platform
+            |roots, platform| Ok(roots.iter().map(|root| root.join(platform)).collect())
         }
 
         fn apple_cfg_targets(&self) -> AppleCfgScan {
-            kithara_test_args::discovery::apple_cfg_targets
+            |roots| Ok(roots.iter().map(|root| root.join("apple")).collect())
         }
     }
 
@@ -96,18 +94,16 @@ mod tests {
         let mut registry = PluginRegistry::default();
         assert!((registry.test_targets())(&[], "android").is_err());
         assert!((registry.apple_cfg_targets())(&[]).is_err());
-        let dir = tempfile::tempdir()?;
-        let source = dir.path().join("tests.rs");
-        fs::write(
-            &source,
-            "#[kithara::test(platform = android)] fn contract() {}",
-        )?;
+        let root = Path::new("workspace");
         registry.set_platform_targets(Targets);
         assert_eq!(
-            (registry.test_targets())(&[&source], "android")?,
-            BTreeSet::from([source.clone()])
+            (registry.test_targets())(&[root], "android")?,
+            BTreeSet::from([root.join("android")])
         );
-        assert!((registry.apple_cfg_targets())(&[&source])?.is_empty());
+        assert_eq!(
+            (registry.apple_cfg_targets())(&[root])?,
+            BTreeSet::from([root.join("apple")])
+        );
         Ok(())
     }
 }

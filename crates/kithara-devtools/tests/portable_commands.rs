@@ -1,3 +1,4 @@
+#![cfg(feature = "commands")]
 #![cfg(unix)]
 
 //! Public command dispatch from an unrelated workspace with isolated child tools.

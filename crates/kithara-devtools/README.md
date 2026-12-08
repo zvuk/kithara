@@ -89,7 +89,8 @@ test-attribute and Apple cfg syntax. Platform-specific selection without a
 resolver returns a configuration error. Ordinary test commands need none.
 Kithara registers its resolver in `xtask`; its syntax discovery lives with
 `kithara-test-args` behind the `discovery` feature. Disabling `lint` excludes
-`kithara-devtools-arch`; other analysis commands still depend on `syn`.
+`kithara-devtools-arch`. Disabling all default features excludes the command
+facade and its parsing dependencies, including `syn`.
 
 ### Test selection
 
@@ -145,6 +146,8 @@ crate's docs; `just tooling xtask --help` lists the current surface.
 
 ## Features
 
+- `commands` (default through `lint` and `viz`) - the shared command facade,
+  context, plugin registry and command-family re-exports. These APIs use derive-based parsing dependencies.
 - `lint` (default) — the syn-based `arch` / `style` / `idioms` lint family.
 - `viz` (default) - architecture visualization.
 
@@ -152,5 +155,11 @@ Architecture runtime scenarios use `kithara-devtools-trace-format` for versioned
 JSONL writing. Importing, correlation, source matching, and graph rendering remain
 in devtools.
 
-`--no-default-features` drops those command families for a project that only
-wants format, test, health, and friends.
+`lint` and `viz` imply `commands`. Default builds retain the complete command
+surface. `--no-default-features --features commands` selects the shared commands
+without the lint or visualization families.
+
+With all features disabled, this facade exports no command APIs and its dependency
+tree contains neither `kithara-devtools-arch` nor `syn`. Consumers selecting the
+reduced command surface must enable `commands` explicitly; the shared context and
+CLI derives require syntax-parser dependencies even for non-analysis commands.

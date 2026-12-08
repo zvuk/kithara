@@ -1,3 +1,5 @@
+#![cfg(feature = "commands")]
+
 //! Caller-owned AST configurations retain their policy after relocation.
 
 use std::{

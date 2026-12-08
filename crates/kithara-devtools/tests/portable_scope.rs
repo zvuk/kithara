@@ -1,3 +1,5 @@
+#![cfg(feature = "commands")]
+
 //! External Cargo membership, manifest identity, and selected README contracts.
 
 use std::{fs, path::Path, process::Command};
