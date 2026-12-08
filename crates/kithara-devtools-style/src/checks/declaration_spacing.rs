@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use anyhow::Result;
 use kithara_devtools_ratchet::{fix::FixOutcome, violation::Violation, walker::relative_to};
 use syn::{
@@ -12,12 +14,18 @@ pub(crate) mod consts {
     pub(crate) const ID: &str = "declaration_spacing";
 }
 
+/// Blank lines between neighbouring declarations in one item list or block.
+///
 /// One-line `const`, `static` or `type` declarations of one kind, set apart
-/// by a blank line after every single one. A blank line between neighbours
-/// that are otherwise alike marks no group, so the run is written solid. Runs
-/// where some neighbours already touch are grouped on purpose and stay as they
-/// are, as does anything with a doc comment, an attribute or a comment of its
-/// own.
+/// by a blank line after every single one, are written solid: a blank line
+/// between neighbours that are otherwise alike marks no group. Runs where some
+/// neighbours already touch are grouped on purpose and stay as they are, as
+/// does anything with a doc comment, an attribute or a comment of its own.
+///
+/// Two neighbouring items with no blank line between them get one when either
+/// spans more than one line, attributes and doc comments included. Module
+/// headers (`use`, `mod name;`, `extern crate`) stay grouped among themselves,
+/// and so do `const`, `static` and `type` declarations.
 pub(crate) struct DeclarationSpacing;
 
 impl DeclarationSpacing {
@@ -27,11 +35,11 @@ impl DeclarationSpacing {
             let (Some(src), Ok(file)) = (ctx.scan.source(path), ctx.scan.parse_file(path)) else {
                 continue;
             };
-            let runs = spaced_runs(&src, &file);
-            if runs.is_empty() {
+            let spacing = Spacing::of(&src, &file);
+            if spacing.is_empty() {
                 continue;
             }
-            ctx.scan.write(path, close_up(&src, &runs))?;
+            ctx.scan.write(path, spacing.apply(&src))?;
             outcome.writes += 1;
         }
         Ok(outcome)
@@ -60,7 +68,8 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
             let rel = relative_to(ctx.workspace_root, path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            for run in spaced_runs(&src, &file) {
+            let spacing = Spacing::of(&src, &file);
+            for run in &spacing.runs {
                 violations.push(Violation::deny(
                     consts::ID,
                     format!("{rel}:{}", run.first_line),
@@ -69,6 +78,17 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
                          write them solid",
                         run.len,
                         run.kind.keyword()
+                    ),
+                ));
+            }
+            for glue in &spacing.glued {
+                violations.push(Violation::deny(
+                    consts::ID,
+                    format!("{rel}:{}", glue.line),
+                    format!(
+                        "item touches the item ending on line {} and one of them spans \
+                         several lines; set them apart with a blank line",
+                        glue.after
                     ),
                 ));
             }
@@ -100,6 +120,19 @@ impl Kind {
     }
 }
 
+/// What a declaration is to the blank lines around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// `use`, `mod name;` or `extern crate`, which stay grouped together.
+    Header,
+    /// Any other item, associated item or item inside a block.
+    Item,
+    /// A block statement that declares no item.
+    Statement,
+    /// A `const`, `static` or `type`, which stay grouped together.
+    Value,
+}
+
 /// A declaration in an item list or block, with 1-based lines. `kind` is set
 /// only for a one-line `const`, `static` or `type` that carries no attribute,
 /// doc comments included.
@@ -107,7 +140,14 @@ impl Kind {
 struct Entry {
     end: usize,
     kind: Option<Kind>,
+    shape: Shape,
     start: usize,
+}
+
+impl Entry {
+    const fn one_line(&self) -> bool {
+        self.start == self.end
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -119,14 +159,84 @@ struct Run {
     len: usize,
 }
 
-fn spaced_runs(src: &str, file: &File) -> Vec<Run> {
-    let lines: Vec<&str> = src.lines().collect();
-    let mut sequences = Sequences::default();
-    sequences.visit_file(file);
-    sequences
-        .lists
-        .iter()
-        .flat_map(|entries| runs_in(&lines, entries))
+/// Two neighbouring items with nothing but comments between them.
+#[derive(Debug, PartialEq, Eq)]
+struct Glue {
+    /// Last line of the first item; the blank line goes after it.
+    after: usize,
+    /// First line of the second item.
+    line: usize,
+}
+
+/// Every blank line a file has too many or too few between declarations.
+struct Spacing {
+    glued: Vec<Glue>,
+    runs: Vec<Run>,
+}
+
+impl Spacing {
+    fn of(src: &str, file: &File) -> Self {
+        let lines: Vec<&str> = src.lines().collect();
+        let mut sequences = Sequences::default();
+        sequences.visit_file(file);
+        let mut glued: Vec<Glue> = sequences
+            .lists
+            .iter()
+            .flat_map(|entries| glued_in(&lines, entries))
+            .collect();
+        glued.sort_by_key(|glue| glue.line);
+        Self {
+            glued,
+            runs: sequences
+                .lists
+                .iter()
+                .flat_map(|entries| runs_in(&lines, entries))
+                .collect(),
+        }
+    }
+
+    fn apply(&self, src: &str) -> String {
+        let dropped: HashSet<usize> = self
+            .runs
+            .iter()
+            .flat_map(|run| run.blank_lines.iter().copied())
+            .collect();
+        let opened: HashSet<usize> = self.glued.iter().map(|glue| glue.after).collect();
+        let mut out = String::with_capacity(src.len() + opened.len());
+        for (number, line) in (1..).zip(src.split_inclusive('\n')) {
+            if dropped.contains(&number) {
+                continue;
+            }
+            out.push_str(line);
+            if opened.contains(&number) {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    fn is_empty(&self) -> bool {
+        self.glued.is_empty() && self.runs.is_empty()
+    }
+}
+
+fn glued_in(lines: &[&str], entries: &[Entry]) -> Vec<Glue> {
+    entries
+        .windows(2)
+        .filter(|pair| {
+            let (before, after) = (&pair[0], &pair[1]);
+            let items = before.shape != Shape::Statement && after.shape != Shape::Statement;
+            let grouped = before.shape == after.shape && before.shape != Shape::Item;
+            items
+                && !grouped
+                && !(before.one_line() && after.one_line())
+                && before.end < after.start
+                && gap(lines, before, after).all(|line| !line.trim().is_empty())
+        })
+        .map(|pair| Glue {
+            after: pair[0].end,
+            line: pair[1].start,
+        })
         .collect()
 }
 
@@ -176,18 +286,6 @@ fn gap<'a>(lines: &'a [&'a str], before: &Entry, after: &Entry) -> impl Iterator
         .copied()
 }
 
-fn close_up(src: &str, runs: &[Run]) -> String {
-    let dropped: std::collections::HashSet<usize> = runs
-        .iter()
-        .flat_map(|run| run.blank_lines.iter().copied())
-        .collect();
-    src.split_inclusive('\n')
-        .enumerate()
-        .filter(|(index, _)| !dropped.contains(&(index + 1)))
-        .map(|(_, line)| line)
-        .collect()
-}
-
 /// Every item list and block in a file, as the declarations it holds.
 #[derive(Default)]
 struct Sequences {
@@ -202,7 +300,7 @@ impl<'ast> Visit<'ast> for Sequences {
                 .iter()
                 .map(|stmt| match stmt {
                     Stmt::Item(item) => item_entry(item),
-                    other => entry(other, None, false),
+                    other => entry(other, None, false, Shape::Statement),
                 })
                 .collect(),
         );
@@ -220,9 +318,13 @@ impl<'ast> Visit<'ast> for Sequences {
                 .items
                 .iter()
                 .map(|item| match item {
-                    ImplItem::Const(c) => entry(item, Some(Kind::Const), c.attrs.is_empty()),
-                    ImplItem::Type(t) => entry(item, Some(Kind::Type), t.attrs.is_empty()),
-                    other => entry(other, None, false),
+                    ImplItem::Const(c) => {
+                        entry(item, Some(Kind::Const), c.attrs.is_empty(), Shape::Value)
+                    }
+                    ImplItem::Type(t) => {
+                        entry(item, Some(Kind::Type), t.attrs.is_empty(), Shape::Value)
+                    }
+                    other => entry(other, None, false, Shape::Item),
                 })
                 .collect(),
         );
@@ -242,9 +344,13 @@ impl<'ast> Visit<'ast> for Sequences {
                 .items
                 .iter()
                 .map(|item| match item {
-                    TraitItem::Const(c) => entry(item, Some(Kind::Const), c.attrs.is_empty()),
-                    TraitItem::Type(t) => entry(item, Some(Kind::Type), t.attrs.is_empty()),
-                    other => entry(other, None, false),
+                    TraitItem::Const(c) => {
+                        entry(item, Some(Kind::Const), c.attrs.is_empty(), Shape::Value)
+                    }
+                    TraitItem::Type(t) => {
+                        entry(item, Some(Kind::Type), t.attrs.is_empty(), Shape::Value)
+                    }
+                    other => entry(other, None, false, Shape::Item),
                 })
                 .collect(),
         );
@@ -254,19 +360,22 @@ impl<'ast> Visit<'ast> for Sequences {
 
 fn item_entry(item: &Item) -> Entry {
     match item {
-        Item::Const(c) => entry(item, Some(Kind::Const), c.attrs.is_empty()),
-        Item::Static(s) => entry(item, Some(Kind::Static), s.attrs.is_empty()),
-        Item::Type(t) => entry(item, Some(Kind::Type), t.attrs.is_empty()),
-        other => entry(other, None, false),
+        Item::Const(c) => entry(item, Some(Kind::Const), c.attrs.is_empty(), Shape::Value),
+        Item::Static(s) => entry(item, Some(Kind::Static), s.attrs.is_empty(), Shape::Value),
+        Item::Type(t) => entry(item, Some(Kind::Type), t.attrs.is_empty(), Shape::Value),
+        Item::Use(_) | Item::ExternCrate(_) => entry(item, None, false, Shape::Header),
+        Item::Mod(m) if m.content.is_none() => entry(item, None, false, Shape::Header),
+        other => entry(other, None, false, Shape::Item),
     }
 }
 
-fn entry(node: &impl Spanned, kind: Option<Kind>, bare: bool) -> Entry {
+fn entry(node: &impl Spanned, kind: Option<Kind>, bare: bool, shape: Shape) -> Entry {
     let span = node.span();
     let (start, end) = (span.start().line, span.end().line);
     Entry {
         end,
         kind: kind.filter(|_| bare && start == end),
+        shape,
         start,
     }
 }
@@ -275,12 +384,20 @@ fn entry(node: &impl Spanned, kind: Option<Kind>, bare: bool) -> Entry {
 mod tests {
     use super::*;
 
+    fn spacing(src: &str) -> Spacing {
+        Spacing::of(src, &syn::parse_file(src).expect("fixture parses"))
+    }
+
     fn runs(src: &str) -> Vec<Run> {
-        spaced_runs(src, &syn::parse_file(src).expect("fixture parses"))
+        spacing(src).runs
+    }
+
+    fn glued(src: &str) -> Vec<Glue> {
+        spacing(src).glued
     }
 
     fn fixed(src: &str) -> String {
-        close_up(src, &runs(src))
+        spacing(src).apply(src)
     }
 
     #[test]
@@ -333,5 +450,81 @@ mod tests {
         ] {
             assert!(runs(src).is_empty(), "{src}");
         }
+    }
+
+    #[test]
+    fn touching_multi_line_items_get_a_blank_line_between_them() {
+        let src = "impl S {\n    fn a(&self) -> u8 {\n        0\n    }\n    fn b(&self) {}\n}\nfn c() {\n}\n#[cfg(test)]\nmod tests {}\n";
+
+        assert_eq!(
+            glued(src),
+            [
+                Glue { after: 4, line: 5 },
+                Glue { after: 6, line: 7 },
+                Glue { after: 8, line: 9 },
+            ]
+        );
+        let once = fixed(src);
+        assert_eq!(
+            once,
+            "impl S {\n    fn a(&self) -> u8 {\n        0\n    }\n\n    fn b(&self) {}\n}\n\nfn c() {\n}\n\n#[cfg(test)]\nmod tests {}\n"
+        );
+        assert!(spacing(&once).is_empty(), "{once}");
+    }
+
+    #[test]
+    fn a_removal_that_left_a_header_touching_an_item_is_respaced() {
+        let src = "use a::B;\nfn area() -> usize {\n    const W: usize = 4;\n\n    W\n}\n";
+
+        assert_eq!(glued(src), [Glue { after: 1, line: 2 }]);
+        assert_eq!(
+            fixed(src),
+            "use a::B;\n\nfn area() -> usize {\n    const W: usize = 4;\n\n    W\n}\n"
+        );
+    }
+
+    #[test]
+    fn the_blank_line_goes_above_comments_attached_to_the_next_item() {
+        let src = "fn a() {\n}\n// why b\nfn b() {}\n";
+
+        assert_eq!(fixed(src), "fn a() {\n}\n\n// why b\nfn b() {}\n");
+    }
+
+    #[test]
+    fn items_inside_a_block_are_spaced_but_statements_are_not() {
+        let src = "fn t() {\n    struct S;\n    impl S {\n        fn f() {}\n    }\n    let _ = S;\n    let _ = 1;\n}\n";
+
+        assert_eq!(glued(src), [Glue { after: 2, line: 3 }]);
+        assert_eq!(
+            fixed(src),
+            "fn t() {\n    struct S;\n\n    impl S {\n        fn f() {}\n    }\n    let _ = S;\n    let _ = 1;\n}\n"
+        );
+    }
+
+    #[test]
+    fn one_liners_module_headers_and_value_declarations_stay_grouped() {
+        for src in [
+            "trait T {\n    fn a(&self);\n    fn b(&self);\n    const C: u8;\n}\n",
+            "use a::{\n    b,\n    c,\n};\nuse d;\nmod e;\n#[cfg(test)]\nmod tests;\nextern crate f;\n",
+            "struct A;\nstruct B(u8);\nfn f() {}\n",
+            "fn a() {\n}\n\nfn b() {\n}\n",
+            "fn a() {\n}\n\n// floating\nfn b() {\n}\n",
+            "const A: u8 = 0;\n/// Why B.\nconst B: [u8; 2] =\n    [0, 1];\n#[cfg(test)]\nstatic C: u8 = 0;\ntype D = u8;\n",
+        ] {
+            assert!(glued(src).is_empty(), "{src}");
+        }
+    }
+
+    #[test]
+    fn spacing_runs_and_glued_items_are_fixed_together_to_a_fixpoint() {
+        let src = "const A: u8 = 0;\n\nconst B: u8 = 0;\nfn f() {\n}\nfn g() {\n}\n";
+
+        let once = fixed(src);
+        assert_eq!(
+            once,
+            "const A: u8 = 0;\nconst B: u8 = 0;\n\nfn f() {\n}\n\nfn g() {\n}\n"
+        );
+        assert!(spacing(&once).is_empty(), "{once}");
+        assert_eq!(fixed(&once), once);
     }
 }
