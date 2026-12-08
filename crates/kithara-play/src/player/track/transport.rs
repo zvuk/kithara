@@ -1,7 +1,9 @@
 use std::{num::NonZeroUsize, task::Context};
 
 use kithara_audio::TrackFailureKind;
-use kithara_command::{Batch, Outcome, Publication, PublicationState, Rejection, Seq, When};
+use kithara_command::{
+    Batch, Outcome, Publication, PublicationState, Rejection, Seq, Target, When,
+};
 use kithara_config::{ConfigOwner, LiveConfig};
 use kithara_render::{
     LaneApplied, LaneCommand, LaneFrame, LaneProtocol, LaneTarget,
@@ -80,6 +82,9 @@ impl PlayerImpl {
         participant: Option<kithara_command::Participant>,
     ) -> Result<Option<Seq>, PlayError> {
         let target = check_curve(&mut speed)?;
+        if stopping_or_fading_out(self, participant.as_ref().map(|_| at), out) {
+            return Err(PlayError::NotReady);
+        }
         let when = When::At(at);
         speed_admission(self, when, out)?;
         let When::At(at) = self.lane_when(when, out)? else {
@@ -225,10 +230,7 @@ impl PlayerImpl {
         out: &Outbox<'_>,
         shared: Option<kithara_command::Participant>,
     ) -> Result<Seq, PlayError> {
-        if self.adoptions.cancelling()
-            || self.lane_commands.admission.is_some()
-            || stopping_or_fading_out(self)
-        {
+        if self.adoptions.cancelling() || self.lane_commands.admission.is_some() {
             return Err(PlayError::NotReady);
         }
         let lane = self.lane.sender_mut().ok_or(PlayError::NotReady)?;
@@ -285,7 +287,7 @@ impl PlayerImpl {
             || candidate.epoch != out.pass().and_then(|pass| pass.deck.epoch)
             || !matches!(self.status, TrackStatus::Playing { .. })
             || self.preparation_closed()
-            || stopping_or_fading_out(self)
+            || (candidate.owner.is_some() && stopping_or_fading_out(self, None, out))
         {
             drop(candidate);
             notify_lane(self);
@@ -579,8 +581,16 @@ fn notify_lane(track: &PlayerImpl) {
     }
 }
 
-fn stopping_or_fading_out(track: &PlayerImpl) -> bool {
-    track.fading_out
+fn stopping_or_fading_out(track: &PlayerImpl, at: Option<SessionFrame>, out: &Outbox<'_>) -> bool {
+    let reachable = at.zip(out.pass()).is_some_and(|(at, pass)| {
+        track
+            .seat
+            .slot()
+            .and_then(|slot| pass.deck.slots.get(slot.index()))
+            .and_then(|slot| slot.fade_end)
+            .is_some_and(|end| end.is_after(at, pass.planned_tempo))
+    });
+    (track.fading_out && !reachable)
         || track.playback_commands.iter().any(|operation| {
             matches!(
                 operation.action,

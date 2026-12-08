@@ -27,15 +27,10 @@ pub trait HostedDeck<S>: Send + 'static {
 
     /// Bounds of this deck's affected tempo participants; ordinary decks have none.
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> super::TempoBounds {
-        super::TempoBounds {
-            participants: 0,
-            earliest: pass.earliest(),
-            ready: true,
-        }
+        super::TempoBounds::empty_at(pass.earliest())
     }
 
     /// Submits proposals without changing accepted track programmes.
-    ///
     /// # Errors
     /// Returns the admission refusal from an affected track.
     fn prepare_tempo(

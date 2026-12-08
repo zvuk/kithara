@@ -3,6 +3,21 @@ use kithara_sync::{SessionAnchor, SessionBeat, TempoTrajectory};
 
 use crate::{CrossfadeLength, CrossfadeSettings};
 
+/// The actual outgoing envelope's terminal frame or beat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FadeEnd {
+    Frame(SessionFrame),
+    Beat(SessionBeat),
+}
+impl FadeEnd {
+    #[must_use]
+    pub fn is_after(self, at: SessionFrame, tempo: &TempoTrajectory) -> bool {
+        match self {
+            Self::Frame(end) => at < end,
+            Self::Beat(end) => tempo.anchor_at(at).beat_at(at).is_ok_and(|at| at < end),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MusicalInterval {
     start: SessionBeat,

@@ -16,7 +16,6 @@ pub(super) struct SpeedCandidate {
     pub(super) decision: PublicationGuard,
     pub(super) owner: Option<Publication>,
 }
-
 impl Drop for SpeedCandidate {
     fn drop(&mut self) {
         self.decision.abort();

@@ -1,23 +1,27 @@
 use kithara_command::Participant;
 use kithara_signal::SessionFrame;
 use kithara_sync::TempoTrajectory;
-
-/// A pass-local summary of the lanes affected by a tempo edit.
 #[derive(Clone, Copy, Debug)]
 pub struct TempoBounds {
     pub participants: usize,
     pub earliest: SessionFrame,
     pub ready: bool,
 }
-
 impl TempoBounds {
+    #[must_use]
+    pub const fn empty_at(earliest: SessionFrame) -> Self {
+        Self {
+            participants: 0,
+            earliest,
+            ready: true,
+        }
+    }
     pub fn include(&mut self, other: Self) {
         self.participants += other.participants;
         self.earliest = self.earliest.max(other.earliest);
         self.ready &= other.ready;
     }
 }
-
 /// Candidate metadata and unique votes lent to the affected track owners.
 pub struct TempoProposal<'a> {
     pub trajectory: &'a TempoTrajectory,

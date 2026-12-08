@@ -127,6 +127,10 @@ impl PlayerTrack {
     }
 
     delegate::delegate! {
+        to self.fade {
+            #[call(end)]
+            pub(in crate::rt) fn fade_end(&self, at: SessionFrame) -> Option<crate::FadeEnd>;
+        }
         to self.resource {
             pub(in crate::rt) fn packets(&self) -> impl Iterator<Item = (&crate::PcmPacket, usize)>;
             pub(in crate::rt) fn trim_cut(&mut self, frames: usize, budget: &mut usize) -> bool;

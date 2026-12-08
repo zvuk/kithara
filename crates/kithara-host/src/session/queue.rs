@@ -32,7 +32,6 @@ pub(crate) enum HostPart {
         epoch: SessionEpoch,
     },
 }
-
 impl From<HostPart> for HostSettingsChange {
     fn from(part: HostPart) -> Self {
         match part {
@@ -41,7 +40,6 @@ impl From<HostPart> for HostSettingsChange {
         }
     }
 }
-
 impl HostPart {
     pub(crate) fn validate_epoch(self, actual: SessionEpoch) -> Result<(), TransportProcessError> {
         if matches!(self, Self::TempoProposal { epoch, .. } if epoch != actual) {
@@ -66,17 +64,15 @@ impl Protocol for HostProtocol {
         proposal: &kithara_command::Batch<Self>,
         retained: &kithara_command::Batch<Self>,
     ) -> bool {
-        let tempo = |batch: &kithara_command::Batch<Self>| {
+        [proposal, retained].into_iter().all(|batch| {
             batch.commands.iter().any(|part| {
                 matches!(
                     HostSettingsChange::from(*part),
                     HostSettingsChange::Tempo(_)
                 )
             })
-        };
-        tempo(proposal) && tempo(retained)
+        })
     }
-
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {
         at.frames_since(start)
     }

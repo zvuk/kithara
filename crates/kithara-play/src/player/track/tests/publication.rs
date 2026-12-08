@@ -836,6 +836,7 @@ fn terminal_deck_events_cancel_preparation_before_another_owner_tick(#[case] end
 fn a_queued_or_active_fade_out_refuses_speed_admission_and_never_strands_faded_controls(
     #[case] active_envelope: bool,
 ) {
+    use kithara_command::{Publication, PublicationState};
     let (mut track, mut inbox) = sounding();
     let mut rig = rig();
     let credits = track.lane.available();
@@ -854,16 +855,22 @@ fn a_queued_or_active_fade_out_refuses_speed_admission_and_never_strands_faded_c
         assert!(track.playback_commands.is_empty());
         assert!(matches!(track.status, TrackStatus::Playing { .. }));
     }
-    let result = in_pass(&mut rig, frame(0), |out| {
-        track.apply(
-            TrackCommand::AdmitSpeed {
-                speed: SpeedCurve::Constant(2.0),
-                at: frame(TARGET),
-            },
-            out,
-        )
-    });
-    assert!(matches!(result, Err(PlayError::NotReady)));
+    let (mut owner, mut participants) = Publication::new(std::num::NonZeroUsize::MIN);
+    for command in [
+        TrackCommand::AdmitSpeed {
+            speed: SpeedCurve::Constant(2.0),
+            at: frame(TARGET),
+        },
+        TrackCommand::ProposeSpeed {
+            speed: SpeedCurve::Constant(2.0),
+            at: frame(TARGET),
+            participant: participants.pop().expect("vote"),
+        },
+    ] {
+        let result = in_pass(&mut rig, frame(0), |out| track.apply(command, out));
+        assert!(matches!(result, Err(PlayError::NotReady)));
+    }
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
     assert!(track.lane_commands.admission.is_none());
     assert!(!track.speed_unanswered());
     assert!(!inbox.has_proposals());

@@ -17,22 +17,13 @@ use crate::{
         timeline::Placement,
     },
 };
-
-enum Progress {
-    Waiting,
-    Prepare,
-    Publish(Prepared),
-}
-
 pub(super) struct Prepared {
     pub(super) seq: Seq,
     pub(super) at: SessionFrame,
-    pub(super) epoch: SessionEpoch,
     pub(super) participants: usize,
     pub(super) decision: Publication,
     pub(super) placement: Placement,
 }
-
 pub(crate) struct Request {
     pub(super) caller: Seq,
     pub(super) value: Tempo,
@@ -41,28 +32,13 @@ pub(crate) struct Request {
     pub(super) reserved: Option<RootReservation<HostProtocol>>,
     pub(super) prepared: Option<Prepared>,
 }
-
 #[derive(Default)]
 pub(crate) struct TempoAdmission {
-    pending: Option<Request>,
-    pub(super) retired: Vec<Seq>,
-    answers: Vec<HostSettled>,
+    pub(super) pending: Option<Request>,
+    pub(super) answers: Vec<HostSettled>,
 }
-
 impl TempoAdmission {
-    pub(crate) fn pending(&self) -> bool {
-        self.pending.is_some() || !self.retired.is_empty()
-    }
-
-    pub(crate) fn drain_answers(&mut self, target: &mut Vec<HostSettled>) {
-        target.append(&mut self.answers);
-    }
-
     pub(crate) fn receipt(&mut self, receipt: &Receipt<HostProtocol>) -> bool {
-        if let Some(index) = self.retired.iter().position(|seq| *seq == receipt.seq()) {
-            self.retired.remove(index);
-            return true;
-        }
         let Some(mut request) = self.pending.take_if(|request| {
             request
                 .prepared
@@ -85,7 +61,6 @@ impl TempoAdmission {
         }
         true
     }
-
     fn answer(&mut self, request: &Request, outcome: Result<SessionFrame, Rejection<PlayError>>) {
         self.answers.push(HostSettled::Settings {
             seq: request.caller,
@@ -93,7 +68,6 @@ impl TempoAdmission {
             outcome,
         });
     }
-
     pub(crate) fn replay(
         &mut self,
         caller: Seq,
@@ -109,7 +83,6 @@ impl TempoAdmission {
             prepared: None,
         })
     }
-
     pub(crate) fn retire(
         &mut self,
         mut request: Request,
@@ -123,14 +96,10 @@ impl TempoAdmission {
         {
             channel.cancel_root(reserved);
         }
-        if let Some(prepared) = request.prepared.take() {
-            self.retired.push(prepared.seq);
-            drop(prepared);
-        }
+        request.prepared = None;
         self.answer(&request, Err(reason));
     }
 }
-
 impl<S, D> HostCore<S, D>
 where
     S: HasPool<f32> + Send + Sync + 'static,
@@ -142,18 +111,12 @@ where
             .as_mut()
             .map(|view| view.read().session_grid().epoch())
     }
-
     pub(super) fn tempo_bounds(&mut self) -> Option<TempoBounds> {
         let clock = self.clock()?;
-        let mut bounds = TempoBounds {
-            participants: 0,
-            earliest: clock.now + clock.delivery,
-            ready: true,
-        };
+        let mut bounds = TempoBounds::empty_at(clock.now + clock.delivery);
         self.each_deck(&mut |_, deck, _, pass| bounds.include(deck.tempo_bounds(pass)));
         Some(bounds)
     }
-
     pub(super) fn request_tempo(
         &mut self,
         value: Tempo,
@@ -202,7 +165,6 @@ where
         self.poll_tempo();
         Ok(Some(caller))
     }
-
     fn exec_unaffected_tempo(
         &mut self,
         value: Tempo,
@@ -215,7 +177,6 @@ where
         });
         Ok(sent)
     }
-
     fn reserve_tempo(
         &mut self,
         value: Tempo,
@@ -237,19 +198,16 @@ where
                 }
             })
     }
-
     pub(super) fn retire_tempo(&mut self, request: Request, reason: Rejection<PlayError>) {
         self.session
             .tempo_admission
             .retire(request, reason, &mut self.session.channel);
     }
-
     pub(super) fn cancel_tempo(&mut self, reason: Rejection<PlayError>) {
         if let Some(request) = self.session.tempo_admission.pending.take() {
             self.retire_tempo(request, reason);
         }
     }
-
     pub(super) fn close_tempo_member(&mut self, id: crate::DeckId) -> Result<(), PlayError> {
         let mut result = Ok(());
         let mut affected = false;
@@ -262,94 +220,77 @@ where
         }
         result
     }
-
     pub(super) fn poll_tempo(&mut self) {
         let Some(mut request) = self.session.tempo_admission.pending.take() else {
             return;
         };
+        match self.advance_tempo(&mut request) {
+            Ok(Some(prepared)) => self.accept_tempo(request, prepared),
+            Ok(None) => self.session.tempo_admission.pending = Some(request),
+            Err(reason) => self.retire_tempo(request, reason),
+        }
+    }
+    fn advance_tempo(
+        &mut self,
+        request: &mut Request,
+    ) -> Result<Option<Prepared>, Rejection<PlayError>> {
         if self
             .session
             .channel
             .as_ref()
             .is_none_or(kithara_command::ScopedSender::is_closed)
         {
-            self.retire_tempo(request, Rejection::Unanswered);
-            return;
+            return Err(Rejection::Unanswered);
         }
         let Some(epoch) = self.tempo_epoch() else {
-            self.session.tempo_admission.pending = Some(request);
-            return;
+            return Ok(None);
         };
-        match self.observe_prepared(&mut request, epoch) {
-            Ok(Progress::Waiting) => self.session.tempo_admission.pending = Some(request),
-            Ok(Progress::Publish(prepared)) => self.accept_tempo(request, prepared),
-            Ok(Progress::Prepare) => self.place_tempo(request, epoch),
-            Err(reason) => self.retire_tempo(request, reason),
-        }
-    }
-
-    fn observe_prepared(
-        &mut self,
-        request: &mut Request,
-        epoch: SessionEpoch,
-    ) -> Result<Progress, Rejection<PlayError>> {
-        let Some(prepared) = request.prepared.take() else {
-            return Ok(Progress::Prepare);
-        };
-        if prepared.epoch != epoch {
-            self.session.tempo_admission.retired.push(prepared.seq);
+        if let Some(prepared) = request.prepared.take() {
+            if request.epoch == epoch {
+                let waker = DeckWake::waker(&self.inbox, DeckMsg::Receipts);
+                return match prepared
+                    .decision
+                    .poll_ready(&mut Context::from_waker(&waker))
+                {
+                    Poll::Ready(PublicationState::Ready) => Ok(Some(prepared)),
+                    Poll::Ready(PublicationState::Aborted) => Err(Rejection::Aborted),
+                    _ => {
+                        request.prepared = Some(prepared);
+                        Ok(None)
+                    }
+                };
+            }
             drop(prepared);
             if request.when != When::Next {
                 return Err(Rejection::Stale);
             }
             request.epoch = epoch;
-            return Ok(Progress::Prepare);
         }
-        let waker = DeckWake::waker(&self.inbox, DeckMsg::Receipts);
-        match prepared
-            .decision
-            .poll_ready(&mut Context::from_waker(&waker))
-        {
-            Poll::Ready(PublicationState::Ready) => Ok(Progress::Publish(prepared)),
-            Poll::Ready(PublicationState::Aborted) => {
-                self.session.tempo_admission.retired.push(prepared.seq);
-                Err(Rejection::Aborted)
-            }
-            _ => {
-                request.prepared = Some(prepared);
-                Ok(Progress::Waiting)
-            }
-        }
+        self.place_tempo(request, epoch)?;
+        Ok(None)
     }
-
-    fn place_tempo(&mut self, mut request: Request, epoch: SessionEpoch) {
+    fn place_tempo(
+        &mut self,
+        request: &mut Request,
+        epoch: SessionEpoch,
+    ) -> Result<(), Rejection<PlayError>> {
         if !self.session.timeline.confirms(Some(epoch)) {
-            self.session.tempo_admission.pending = Some(request);
-            return;
+            return Ok(());
         }
         let Some(bounds) = self.tempo_bounds() else {
-            self.session.tempo_admission.pending = Some(request);
-            return;
+            return Ok(());
         };
         let at = match request.when {
-            When::At(at) if at < bounds.earliest => {
-                self.retire_tempo(request, Rejection::Late);
-                return;
-            }
+            When::At(at) if at < bounds.earliest => return Err(Rejection::Late),
             When::At(at) => at,
             When::Next => bounds.earliest,
-            When::Deferred => {
-                self.retire_tempo(request, Rejection::Aborted);
-                return;
-            }
+            When::Deferred => return Err(Rejection::Aborted),
         };
         if self.session.timeline.has_tempo(request.value, at) {
-            self.retire_tempo(request, Rejection::Refused(PlayError::Superseded));
-            return;
+            return Err(Rejection::Refused(PlayError::Superseded));
         }
-        if !bounds.ready {
-            self.session.tempo_admission.pending = Some(request);
-            return;
+        if !bounds.ready || self.session.timeline.has_pending_tempo() {
+            return Ok(());
         }
         if request.epoch != epoch {
             if let Some(reserved) = request.reserved.take()
@@ -362,23 +303,14 @@ where
         if request.reserved.is_none() {
             match self.reserve_tempo(request.value, epoch) {
                 Ok((_, reserved)) => request.reserved = Some(reserved),
-                Err(PlayError::Full(_)) => {
-                    self.session.tempo_admission.pending = Some(request);
-                    return;
-                }
-                Err(_) => {
-                    self.retire_tempo(request, Rejection::Unanswered);
-                    return;
-                }
+                Err(PlayError::Full(_)) => return Ok(()),
+                Err(_) => return Err(Rejection::Unanswered),
             }
         }
-        let result = self.prepare_tempo(&mut request, bounds, at, epoch);
-        match result {
-            Ok(prepared) => {
-                request.prepared = Some(prepared);
-                self.session.tempo_admission.pending = Some(request);
-            }
-            Err(_) => self.retire_tempo(request, Rejection::Aborted),
-        }
+        request.prepared = Some(
+            self.prepare_tempo(request, bounds, at, epoch)
+                .map_err(|_| Rejection::Aborted)?,
+        );
+        Ok(())
     }
 }

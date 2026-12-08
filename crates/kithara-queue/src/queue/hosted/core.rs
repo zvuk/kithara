@@ -428,11 +428,7 @@ where
     }
 
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds {
-        let mut bounds = kithara_play::TempoBounds {
-            participants: 0,
-            earliest: pass.earliest(),
-            ready: true,
-        };
+        let mut bounds = kithara_play::TempoBounds::empty_at(pass.earliest());
         for track in self.tracks_active() {
             bounds.include(track.tempo_bounds(pass));
         }

@@ -251,7 +251,6 @@ where
             fn exec_sample_rate(&mut self, value: NonZeroU32, at: Self::At, cx: &mut ()) -> Self::Output;
         }
     }
-
     fn exec_tempo(&mut self, value: crate::api::Tempo, at: Self::At, _cx: &mut ()) -> Self::Output {
         self.request_tempo(value, at)
     }
@@ -547,17 +546,23 @@ where
         self.route_receipts(self.clock());
         self.poll_tempo();
         self.session
-            .tempo_admission
-            .drain_answers(&mut self.session.settled);
+            .settled
+            .append(&mut self.session.tempo_admission.answers);
         self.session.publish_staged();
+        let root_pending = self.session.tempo_admission.pending.is_some()
+            || self
+                .session
+                .channel
+                .as_ref()
+                .is_some_and(kithara_command::ScopedSender::has_root_pending);
         if self.session.stream.is_none()
             && self.decks.0.is_empty()
-            && !self.session.tempo_admission.pending()
+            && !root_pending
             && let Err(error) = graph::drop_idle_context(&mut self.session)
         {
             tracing::warn!(%error, "empty stopped host context could not retire");
         }
-        let deck_demand = self.session.tempo_admission.pending()
+        let deck_demand = root_pending
             || !self.retired_dispatches.is_empty()
             || !self.retired_lanes.is_empty()
             || self

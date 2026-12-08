@@ -125,7 +125,6 @@ impl<P: Protocol> Book<P> {
         self.credits += 1;
         self.pending.retain(|pending| pending.seq != seq);
     }
-
     pub(super) fn reset(&mut self, targets: usize) {
         self.targets = targets;
         self.applied.fill(None);

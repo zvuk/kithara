@@ -54,7 +54,6 @@ pub(super) fn prepare_root(
         });
     }
 }
-
 #[cfg(feature = "offline")]
 impl OfflineInbox {
     pub(crate) fn new(inbox: HostInbox) -> (Self, InboxExchange) {
@@ -91,7 +90,6 @@ impl OfflineInbox {
         prepare_root(self.inbox.as_mut(), start, epoch, Ok(()));
         Ok(())
     }
-
     pub(crate) fn begin_render(&mut self, frames: usize) -> Result<(), TransportProcessError> {
         let inbox = self
             .inbox

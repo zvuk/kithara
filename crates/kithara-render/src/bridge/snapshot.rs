@@ -238,4 +238,5 @@ pub struct SlotSnapshot {
     pub frontier: f64,
     /// The slot's envelope gain on its last mixed frame.
     pub gain: f32,
+    pub fade_end: Option<crate::FadeEnd>,
 }

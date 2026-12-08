@@ -10,7 +10,6 @@ use super::{
     Linked, LinkedPlayer,
     state::{Cause, CorrectionState, RunningCorrection, SpeedOperation},
 };
-
 pub(super) struct PendingTempo {
     seq: Seq,
     at: SessionFrame,
@@ -19,13 +18,11 @@ pub(super) struct PendingTempo {
     mark: SlotMark,
     decision: PublicationGuard,
 }
-
 impl Drop for PendingTempo {
     fn drop(&mut self) {
         self.decision.abort();
     }
 }
-
 impl<P: Track> Linked<P> {
     pub(super) fn tempo_inputs(&self, pass: DeckPass<'_>) -> TempoBounds {
         let track = self.inner.snapshot();
@@ -35,11 +32,10 @@ impl<P: Track> Linked<P> {
         TempoBounds {
             participants: usize::from(sounding),
             earliest: pass.admission_frame() + self.lead(pass.delivery).unwrap_or(pass.delivery),
-            ready: !self.synced()
+            ready: !sounding
                 || (self.start.is_none() && self.tempo.is_none() && !track.as_ref().pending_lane),
         }
     }
-
     pub(super) fn submit_tempo(
         &mut self,
         proposal: &mut TempoProposal<'_>,
@@ -88,33 +84,30 @@ impl<P: Track> Linked<P> {
         });
         Ok(())
     }
-
     pub(super) fn adopt_tempo(&mut self) {
-        let Some(pending) = &self.tempo else {
+        let Some(pending) = self.tempo.take() else {
             return;
         };
         match pending.decision.state() {
             PublicationState::Published => {
-                if let Some(pending) = self.tempo.take() {
-                    self.speeds.push((
-                        pending.seq,
-                        SpeedOperation::Correction {
-                            cause: Cause::Commanded,
-                            state: CorrectionState::Pending(
-                                RunningCorrection {
-                                    at: pending.at,
-                                    frames: pending.frames,
-                                    segment: pending.mark.lane.segment,
-                                },
-                                pending.mark,
-                            ),
-                        },
-                    ));
-                    self.plan_sent(pending.at, pending.coverage);
-                }
+                self.speeds.push((
+                    pending.seq,
+                    SpeedOperation::Correction {
+                        cause: Cause::Commanded,
+                        state: CorrectionState::Pending(
+                            RunningCorrection {
+                                at: pending.at,
+                                frames: pending.frames,
+                                segment: pending.mark.lane.segment,
+                            },
+                            pending.mark,
+                        ),
+                    },
+                ));
+                self.plan_sent(pending.at, pending.coverage);
             }
-            PublicationState::Aborted => self.tempo = None,
-            _ => {}
+            PublicationState::Aborted => {}
+            _ => self.tempo = Some(pending),
         }
     }
 }

@@ -13,7 +13,6 @@ use crate::{
     HostSettingsChange,
     session::decks::{DeckMsg, DeckWake},
 };
-
 impl<S, D> HostCore<S, D>
 where
     S: HasPool<f32> + Send + Sync + 'static,
@@ -43,16 +42,11 @@ where
         let When::At(at) = placement.when() else {
             return Err(PlayError::Untimed);
         };
-        let count = bounds
-            .participants
-            .checked_add(1)
-            .and_then(NonZeroUsize::new)
+        let count = NonZeroUsize::MIN
+            .checked_add(bounds.participants)
             .ok_or(PlayError::Full("tempo participants"))?;
         let (decision, mut participants) = Publication::new(count);
-        let root = participants
-            .pop()
-            .ok_or(PlayError::NotReady)?
-            .without_notifications();
+        let root = participants.swap_remove(0).without_notifications();
         let reserved = request.reserved.take().ok_or(PlayError::NotReady)?;
         let seq = self
             .session
@@ -73,13 +67,8 @@ where
                 error = deck.prepare_tempo(&mut proposal, out).err();
             }
         });
-        if let Some(error) = error {
-            self.session.tempo_admission.retired.push(seq);
-            return Err(error);
-        }
-        if !participants.is_empty() {
-            self.session.tempo_admission.retired.push(seq);
-            return Err(PlayError::NotReady);
+        if error.is_some() || !participants.is_empty() {
+            return Err(error.unwrap_or(PlayError::NotReady));
         }
         let waker = DeckWake::waker(&self.inbox, DeckMsg::Receipts);
         if decision
@@ -98,20 +87,15 @@ where
         Ok(Prepared {
             seq,
             at,
-            epoch,
             participants: bounds.participants,
             decision,
             placement,
         })
     }
-
     pub(super) fn accept_tempo(&mut self, request: Request, mut prepared: Prepared) {
-        if self
-            .tempo_bounds()
-            .is_none_or(|bounds| bounds.participants != prepared.participants)
+        if self.tempo_bounds().map(|bounds| bounds.participants) != Some(prepared.participants)
             || prepared.decision.publish().is_err()
         {
-            self.session.tempo_admission.retired.push(prepared.seq);
             self.retire_tempo(request, Rejection::Aborted);
             return;
         }
@@ -124,7 +108,7 @@ where
             prepared.seq,
             change,
             request.when == When::Next,
-            Some(prepared.epoch),
+            Some(request.epoch),
             &prepared.placement,
         );
         self.each_deck(&mut |_, deck, out, pass| {

@@ -16,15 +16,10 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
     fn accept_tempo(&mut self, _trajectory: &kithara_sync::TempoTrajectory) {}
 
     fn tempo_bounds(&self, pass: super::DeckPass<'_>) -> super::TempoBounds {
-        super::TempoBounds {
-            participants: 0,
-            earliest: pass.earliest(),
-            ready: true,
-        }
+        super::TempoBounds::empty_at(pass.earliest())
     }
 
     /// Submits the track's candidate without changing its accepted programme.
-    ///
     /// # Errors
     /// Returns why the track could not retain its proposal.
     fn prepare_tempo(

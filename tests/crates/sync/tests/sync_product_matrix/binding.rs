@@ -115,7 +115,12 @@ fn binding_speed(
         + (grid_beat_at(host, MapPosition::Session(next))? - reference.host_beat);
     let rate = source.axis().sample_rate();
     let start = source_media_for_beat(source, from, rate)?;
-    if ordinary_span_is_local(source, from, to, rate, false)? {
+    let (_, end) = source_regions(source)?
+        .pop()
+        .ok_or_else(|| "source binding has no bounded interval".to_owned())?;
+    // Classify slope changes only inside the supplied source domain.
+    let through = to.min(grid_beat_at(source, end)?);
+    if ordinary_span_is_local(source, from, through, rate, false)? {
         return Ok((grid_tempo(host, MapPosition::Session(at))?
             / grid_tempo(source, media_seconds_position(start, rate)?)?)
         .as_());
@@ -3478,6 +3483,14 @@ fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
             binding_speed(&source, &host, frame, reference).expect("one-frame speed"),
             0.909125_f32,
             "source beat {source_beat:.17}",
+        );
+        let tail = SelectedBinding {
+            source_beat: 98.99999,
+            ..reference
+        };
+        assert_eq!(
+            binding_speed(&source, &host, frame, tail).expect("charted tail"),
+            0.9090833_f32
         );
     }
 }

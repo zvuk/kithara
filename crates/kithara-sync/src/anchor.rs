@@ -267,10 +267,19 @@ impl SessionAnchor {
         if !error_frames.is_finite() || error_frames > 0.5 {
             return Err(CoordinateError::NonFinite);
         }
-        (elapsed * rate)
+        let mut frames = (elapsed * rate)
             .round()
             .to_i64()
-            .and_then(|frames| i64::from(self.frame).checked_add(frames))
+            .ok_or(CoordinateError::NonFinite)?;
+        let nearest = frames.to_f64().ok_or(CoordinateError::NonFinite)?;
+        // Sample-clock midpoint ties select the preceding frame.
+        if frames > 0 && beats <= self.advanced_beats((nearest - 0.5) / rate)? {
+            frames -= 1;
+        } else if beats > self.advanced_beats((nearest + 0.5) / rate)? {
+            frames = frames.checked_add(1).ok_or(CoordinateError::NonFinite)?;
+        }
+        i64::from(self.frame)
+            .checked_add(frames)
             .map(SessionFrame::new)
             .ok_or(CoordinateError::NonFinite)
     }
@@ -330,6 +339,29 @@ mod tests {
             rate(),
         )
         .expect("invariant: the fixture tempo is a positive rate")
+    }
+
+    #[kithara::test]
+    fn a_settled_retarget_keeps_one_frame_steps_near_a_half_frame() {
+        let anchor = SessionAnchor::new(
+            SessionFrame::new(0),
+            beat(0.0),
+            100.0 / 60.0,
+            NonZeroU32::new(48_000).expect("rate"),
+        )
+        .expect("anchor")
+        .retarget_tempo(SessionFrame::new(1_159_167), 2.0)
+        .expect("retarget");
+        let first = anchor.frame_at(beat(60.0)).expect("entry");
+        for offset in [1, 1537, 2047, 2561, 8191, 24_000] {
+            assert_eq!(
+                anchor
+                    .frame_at(beat(60.0 + f64::from(offset) / 24_000.0))
+                    .expect("position"),
+                SessionFrame::new(i64::from(first) + i64::from(offset)),
+                "offset {offset}"
+            );
+        }
     }
 
     #[kithara::test]

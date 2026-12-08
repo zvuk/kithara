@@ -1,6 +1,5 @@
 use super::LevelInbox;
 use crate::{Protocol, PublicationState, Rejection, When};
-
 impl<P: Protocol> LevelInbox<'_, P> {
     /// Confirms bounded proposal safety without executing it or changing its ledger.
     /// Validators must not allocate or block when this is called on a render executor.
@@ -68,30 +67,22 @@ impl<P: Protocol> LevelInbox<'_, P> {
         }
         changed
     }
-
     fn take_conflicting(
         &mut self,
         candidate: &crate::Batch<P>,
     ) -> Option<super::super::sender::Sent<P>> {
-        self.docket
-            .schedule
-            .take_if(|other| P::conflicts(candidate, &other.batch))
-            .or_else(|| {
-                self.docket
-                    .arrived
-                    .iter()
-                    .rposition(|other| P::conflicts(candidate, &other.batch))
-                    .map(|index| self.docket.arrived.remove(index))
-            })
-            .or_else(|| {
-                self.docket
-                    .parked
-                    .iter()
-                    .rposition(|other| P::conflicts(candidate, &other.batch))
-                    .map(|index| self.docket.parked.remove(index))
-            })
+        let matches = |other: &super::super::sender::Sent<P>| P::conflicts(candidate, &other.batch);
+        self.docket.schedule.take_if(matches).or_else(|| {
+            [&mut self.docket.arrived, &mut self.docket.parked]
+                .into_iter()
+                .find_map(|entries| {
+                    entries
+                        .iter()
+                        .rposition(matches)
+                        .map(|index| entries.remove(index))
+                })
+        })
     }
-
     fn reject_aborted_proposals(&mut self) -> bool {
         let mut changed = false;
         while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {

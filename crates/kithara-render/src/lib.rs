@@ -27,7 +27,7 @@ pub use dispatcher::{
     Dispatched, DispatcherCommand, DispatcherProtocol, LaneId, LaneStart, LaneTask, LoadRequest,
     Loaded, Open, OpenResult, dispatch,
 };
-pub use envelope::CrossfadeEnvelope;
+pub use envelope::{CrossfadeEnvelope, FadeEnd};
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use lane::{LaneApplied, LaneCommand, LaneFrame, LaneProtocol, LaneSetup, LaneTarget};

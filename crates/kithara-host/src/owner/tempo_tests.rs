@@ -1,7 +1,7 @@
 use std::task::Waker;
 
 use kithara_command::{Batch, ChannelConfig, Inbox, Outcome, Rejection, Sender, When, channel};
-use kithara_config::ConfigOwner;
+use kithara_config::{Config, ConfigOwner};
 use kithara_play::{
     DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PlayWorkerConfig, TempoBounds,
     TempoProposal, TrackReceipt,
@@ -16,13 +16,11 @@ use kithara_test_utils::{
 use kithara_warp::BeatGridId;
 
 use crate::{HostOwner, HostSettingsExec, api::Tempo, mock::TestState};
-
 struct Member {
     lane: Sender<LaneProtocol>,
     worker: PlayWorker<TestPools>,
     ready: bool,
 }
-
 impl HostedDeck<TestPools> for Member {
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {
         TempoBounds {
@@ -75,7 +73,6 @@ impl HostedDeck<TestPools> for Member {
     fn hold(&mut self, _waker: Waker) {}
     fn release(&mut self) {}
 }
-
 fn member() -> (Member, Inbox<LaneProtocol>) {
     let (lane, inbox) = channel(ChannelConfig::builder().build());
     (
@@ -87,14 +84,13 @@ fn member() -> (Member, Inbox<LaneProtocol>) {
         inbox,
     )
 }
-
 #[kithara::test]
 fn a_second_member_refusal_preserves_the_root_and_first_lane() {
     let (mut state, [mut ai, mut bi]) = pair();
     let at = SessionFrame::new(16_384);
     let before = state.owner.session.timeline.trajectory().anchor_at(at);
     assert_eq!(before.target_beats_per_second(), 2.0);
-    let seq = request(&mut state, When::At(at));
+    let seq = tempo(&mut state, 180.0, When::At(at)).expect("root");
     assert_eq!(
         state.owner.session.timeline.trajectory().anchor_at(at),
         before,
@@ -132,7 +128,6 @@ fn a_second_member_refusal_preserves_the_root_and_first_lane() {
         assert!(member.lane.receipts().next().is_none());
     });
 }
-
 fn pair() -> (TestState<Member>, [Inbox<LaneProtocol>; 2]) {
     let mut state = TestState::<Member>::new(crate::session::offline::mock::start);
     let (a, ai) = member();
@@ -147,7 +142,6 @@ fn pair() -> (TestState<Member>, [Inbox<LaneProtocol>; 2]) {
     through(&mut state, 0, 128);
     (state, [ai, bi])
 }
-
 fn ready(lanes: &mut [Inbox<LaneProtocol>; 2]) -> LaneFrame {
     let start = LaneFrame {
         segment: SegmentId::FIRST,
@@ -160,25 +154,24 @@ fn ready(lanes: &mut [Inbox<LaneProtocol>; 2]) -> LaneFrame {
     assert_eq!(lanes[1].next_timed().expect("peer").at(), at);
     at
 }
-
 fn applied_tempo(state: &TestState<Member>) -> f64 {
     state.settings.config().tempo().beats_per_minute()
 }
-
 fn accepted_target(state: &TestState<Member>, at: SessionFrame) -> f64 {
     let timeline = &state.timeline;
     let anchor = timeline.trajectory().anchor_at(at);
     anchor.target_beats_per_second()
 }
-
-fn request(state: &mut TestState<Member>, when: When<SessionFrame>) -> kithara_command::Seq {
+fn tempo(
+    state: &mut TestState<Member>,
+    bpm: f64,
+    when: When<SessionFrame>,
+) -> Option<kithara_command::Seq> {
     state
         .owner
-        .exec_tempo(Tempo::new(180.0).expect("tempo"), when, &mut ())
+        .exec_tempo(Tempo::new(bpm).expect("tempo"), when, &mut ())
         .expect("request admitted")
-        .expect("root identity")
 }
-
 fn through(state: &mut TestState<Member>, from: u64, to: u64) {
     let frames = usize::try_from(to - from).expect("frames");
     let owner = &mut state.owner;
@@ -187,17 +180,25 @@ fn through(state: &mut TestState<Member>, from: u64, to: u64) {
         .expect("render");
     owner.begin_pass();
 }
-
 #[kithara::test]
 fn accepted_tempo_has_one_frame_and_one_terminal_root_receipt() {
     let (mut state, mut lanes) = pair();
     let target = SessionFrame::new(16_384);
-    let seq = request(&mut state, When::At(target));
+    let seq = tempo(&mut state, 180.0, When::At(target)).expect("root");
     let at = ready(&mut lanes);
     assert_eq!(at.frame, 16_384);
     state.owner.pass();
     assert_eq!(accepted_target(&state, target), 3.0);
     assert_eq!(applied_tempo(&state), 120.0);
+    let capacity = ChannelConfig::builder().build().values().capacity.get();
+    tempo(&mut state, 179.0, When::Next).expect("bounded next intent");
+    state.owner.each_deck(&mut |_, member, _, _| {
+        assert_eq!(
+            member.lane.available(),
+            capacity - 1,
+            "the next intent cannot stage children before the accepted root answers"
+        );
+    });
     for lane in &mut lanes {
         let due = lane.next_due(at, 1).expect("shared native frame");
         assert_eq!(due.at(), at);
@@ -213,12 +214,11 @@ fn accepted_tempo_has_one_frame_and_one_terminal_root_receipt() {
     assert_eq!(applied_tempo(&state), 180.0);
     assert!(state.owner.pass().is_empty());
 }
-
 #[kithara::test]
 fn a_late_owner_cannot_publish_after_root_expiry() {
     let (mut state, mut lanes) = pair();
     let target = SessionFrame::new(16_384);
-    let seq = request(&mut state, When::At(target));
+    let seq = tempo(&mut state, 180.0, When::At(target)).expect("root");
     let at = ready(&mut lanes);
     through(&mut state, 128, 16_512);
     let answers = state.owner.pass();
@@ -230,36 +230,21 @@ fn a_late_owner_cannot_publish_after_root_expiry() {
     }
     assert!(state.owner.pass().is_empty());
 }
-
 #[kithara::test]
 fn unaccepted_earliest_tempo_coalesces_without_projecting_or_staging_lanes() {
     let (mut state, mut lanes) = pair();
     let clock = state.owner.session.iteration_clock.take();
-    let noop = state
-        .owner
-        .exec_tempo(Tempo::new(120.0).expect("tempo"), When::Next, &mut ())
-        .expect("intent")
-        .expect("identity before a frame is known");
+    let noop = tempo(&mut state, 120.0, When::Next).expect("unplaced identity");
     state.owner.session.iteration_clock = clock;
     assert!(
         matches!(state.owner.pass().as_slice(), [crate::HostSettled::Settings { seq, outcome: Err(Rejection::Refused(PlayError::Superseded)), .. }] if *seq == noop)
     );
-    assert!(
-        state
-            .owner
-            .exec_tempo(Tempo::new(120.0).expect("tempo"), When::Next, &mut ())
-            .expect("no change")
-            .is_none()
-    );
+    assert!(tempo(&mut state, 120.0, When::Next).is_none());
     state.owner.each_deck(&mut |_, member, _, _| {
         member.ready = false;
     });
-    let old = state
-        .owner
-        .exec_tempo(Tempo::new(150.0).expect("tempo"), When::Next, &mut ())
-        .expect("wait")
-        .expect("old identity");
-    let new = request(&mut state, When::Next);
+    let old = tempo(&mut state, 150.0, When::Next).expect("old identity");
+    let new = tempo(&mut state, 180.0, When::Next).expect("root");
     assert_ne!(old, new);
     for lane in &mut lanes {
         lane.drain();
@@ -281,7 +266,6 @@ fn unaccepted_earliest_tempo_coalesces_without_projecting_or_staging_lanes() {
         3.0
     );
 }
-
 #[kithara::test]
 #[case::exact(true)]
 #[case::earliest(false)]
@@ -292,7 +276,7 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
     } else {
         When::Next
     };
-    let seq = request(&mut state, when);
+    let seq = tempo(&mut state, 180.0, when).expect("root");
     ready(&mut lanes);
     state.owner.pass();
     let before = state.owner.transport().expect("axis").session_epoch();
@@ -328,11 +312,10 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
         assert_eq!(applied_tempo(&state), 180.0);
     }
 }
-
 #[kithara::test]
 fn closing_an_affected_scope_cancels_the_unaccepted_group() {
     let (mut state, mut lanes) = pair();
-    let seq = request(&mut state, When::At(SessionFrame::new(16_384)));
+    let seq = tempo(&mut state, 180.0, When::At(SessionFrame::new(16_384))).expect("root");
     let at = ready(&mut lanes);
     let mut id = None;
     state.owner.each_deck(&mut |deck, _, _, _| {
