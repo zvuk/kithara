@@ -11,6 +11,7 @@ use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioSpec, ChannelLayout, Speakers};
 use kithara_stream::AudioCodec;
+use kithara_test_fixtures::signal::goertzel_magnitude;
 use kithara_test_utils::kithara;
 
 use super::{AndroidCodec, DrainState, consts};
@@ -21,14 +22,13 @@ use crate::{
     test_pools::pools,
 };
 
-const FIXTURE_FRAMES: u64 = 12_000;
 const FIXTURE_RATE: u32 = 48_000;
 
 #[kithara::test(platform = android)]
-#[case::mono(include_bytes!("../../../tests/decode/fixtures/layout-1.flac").as_slice(), Speakers::FRONT_CENTER)]
-#[case::stereo(include_bytes!("../../../tests/decode/fixtures/layout-2.flac").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT)]
-#[case::surround_5_1(include_bytes!("../../../tests/decode/fixtures/layout-6.flac").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER | Speakers::LFE | Speakers::BACK_LEFT | Speakers::BACK_RIGHT)]
-#[case::surround_7_1(include_bytes!("../../../tests/decode/fixtures/layout-8.flac").as_slice(), Speakers::all())]
+#[case::mono(include_bytes!("../../../tests/decode/fixtures/android-layout-1.aac").as_slice(), Speakers::FRONT_CENTER)]
+#[case::stereo(include_bytes!("../../../tests/decode/fixtures/android-layout-2.aac").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT)]
+#[case::surround_5_1(include_bytes!("../../../tests/decode/fixtures/android-layout-6.aac").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER | Speakers::LFE | Speakers::BACK_LEFT | Speakers::BACK_RIGHT)]
+#[case::surround_7_1(include_bytes!("../../../tests/decode/fixtures/android-layout-8.aac").as_slice(), Speakers::all())]
 fn channel_layout_mediacodec_roles_and_output_format_change(
     #[case] bytes: &[u8],
     #[case] roles: Speakers,
@@ -36,18 +36,20 @@ fn channel_layout_mediacodec_roles_and_output_format_change(
     let expected = ChannelLayout::try_from(roles).unwrap();
     let (mut demuxer, format) = AndroidMediaExtractorDemuxer::open(
         Box::new(Cursor::new(bytes.to_vec())),
-        AudioCodec::Flac,
+        AudioCodec::AacLc,
         None,
         None,
     )
-    .expect("FLAC extractor");
+    .expect("AAC extractor");
     let mut codec =
         AndroidCodec::open_with_format(demuxer.track_info(), &format).expect("MediaCodec open");
     let configured = codec.spec();
     let packets = read_packets(&mut demuxer);
     let pool = pools();
     let mut pcm = pool.get::<f32>();
+    let expected_frames = u64::try_from(packets.len()).unwrap() * 1024;
     let mut frames = 0;
+    let mut samples = Vec::new();
     let mut published = configured;
     let mut transitions = 0;
     for (data, pts) in &packets {
@@ -62,7 +64,8 @@ fn channel_layout_mediacodec_roles_and_output_format_change(
                 PacketMetadata::default(),
                 &mut pcm,
             )
-            .expect("decode FLAC packet");
+            .expect("decode AAC packet");
+        samples.extend_from_slice(&pcm);
         check_output(
             &codec,
             &pcm,
@@ -84,7 +87,8 @@ fn channel_layout_mediacodec_roles_and_output_format_change(
                 PacketMetadata::default(),
                 &mut pcm,
             )
-            .expect("drain FLAC output");
+            .expect("drain AAC output");
+        samples.extend_from_slice(&pcm);
         check_output(
             &codec,
             &pcm,
@@ -101,8 +105,10 @@ fn channel_layout_mediacodec_roles_and_output_format_change(
         matches!(codec.drain, DrainState::Finished),
         "MediaCodec must reach native EOS"
     );
-    assert_eq!(frames, FIXTURE_FRAMES, "MediaCodec FLAC frame count");
+    assert_eq!(frames, expected_frames, "MediaCodec AAC packet span");
+    check_signals(&samples, usize::from(expected.channels()));
     assert_eq!(codec.spec().layout, expected);
+    assert!(transitions > 0, "native output format must be observed");
     tracing::info!(
         configured = ?configured.layout,
         published = ?codec.spec().layout,
@@ -113,7 +119,7 @@ fn channel_layout_mediacodec_roles_and_output_format_change(
 
 #[kithara::test(platform = android)]
 fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
-    let bytes = include_bytes!("../../../tests/decode/fixtures/layout-6.flac").as_slice();
+    let bytes = include_bytes!("../../../tests/decode/fixtures/android-layout-6.aac").as_slice();
     let expected = ChannelLayout::try_from(
         Speakers::FRONT_LEFT
             | Speakers::FRONT_RIGHT
@@ -125,11 +131,11 @@ fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
     .unwrap();
     let (mut demuxer, format) = AndroidMediaExtractorDemuxer::open(
         Box::new(Cursor::new(bytes.to_vec())),
-        AudioCodec::Flac,
+        AudioCodec::AacLc,
         None,
         None,
     )
-    .expect("FLAC extractor");
+    .expect("AAC extractor");
     let mut codec =
         AndroidCodec::open_with_format(demuxer.track_info(), &format).expect("MediaCodec open");
     let packets = read_packets(&mut demuxer);
@@ -137,7 +143,9 @@ fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
     let mut pcm = pool.get::<f32>();
     let mut published = codec.spec();
     let mut transitions = 0;
+    let mut samples = Vec::new();
     let mut blocked = false;
+    let mut queued_frames = 0;
     for (index, (data, _)) in packets.iter().cycle().take(4096).enumerate() {
         let Some(mut input) = codec.codec.dequeue_input_buffer(100_000).unwrap() else {
             blocked = true;
@@ -145,7 +153,7 @@ fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
         };
         assert!(
             data.len() <= input.data_mut().len(),
-            "FLAC packet must fit the native input buffer"
+            "AAC packet must fit the native input buffer"
         );
         input.data_mut()[..data.len()].copy_from_slice(data);
         codec
@@ -157,6 +165,7 @@ fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
                 flags: 0,
             })
             .unwrap();
+        queued_frames += 1024;
     }
     assert!(
         blocked,
@@ -166,6 +175,7 @@ fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
         .await_input_buffer(&mut pcm)
         .expect("backpressure must drain native output instead of failing");
     let mut frames = 0;
+    samples.extend_from_slice(&pcm);
     check_output(
         &codec,
         &pcm,
@@ -189,6 +199,7 @@ fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
         codec
             .read_output(&mut pcm, consts::DRAIN_DEQUEUE_TIMEOUT_US)
             .expect("drain after backpressure");
+        samples.extend_from_slice(&pcm);
         check_output(
             &codec,
             &pcm,
@@ -205,8 +216,33 @@ fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
         matches!(codec.drain, DrainState::Finished),
         "backpressure must not strand native output"
     );
-    assert!(frames > 0, "backpressure drain must deliver PCM");
+    assert_eq!(
+        frames, queued_frames,
+        "backpressure must retain every frame"
+    );
+    check_signals(&samples, usize::from(expected.channels()));
     assert_eq!(codec.spec().layout, expected);
+}
+
+#[kithara::test(platform = android)]
+fn channel_layout_flac_extractor_keeps_large_pcm_packets() {
+    let bytes = include_bytes!("../../../tests/decode/fixtures/layout-8.flac");
+    let (mut demuxer, _) = AndroidMediaExtractorDemuxer::open(
+        Box::new(Cursor::new(bytes.to_vec())),
+        AudioCodec::Flac,
+        None,
+        None,
+    )
+    .expect("FLAC extractor");
+    let packets = read_packets(&mut demuxer);
+    assert!(packets.iter().any(|(data, _)| data.len() > 64 * 1024));
+    assert_eq!(
+        packets
+            .iter()
+            .map(|(data, _)| data.len() / 16)
+            .sum::<usize>(),
+        12000
+    );
 }
 
 fn read_packets(demuxer: &mut AndroidMediaExtractorDemuxer) -> Vec<(Vec<u8>, Duration)> {
@@ -245,16 +281,28 @@ fn check_output(
     assert_eq!(spec.sample_rate.get(), FIXTURE_RATE);
     let channels = usize::from(spec.channels());
     assert_eq!(pcm.len() % channels, 0, "PCM must be whole frames");
-    for frame in pcm.chunks_exact(channels) {
-        if *frames > 1024 && *frames + 1024 < FIXTURE_FRAMES {
-            for (channel, sample) in frame.iter().enumerate() {
-                let want = f32::from(u16::try_from(channel + 1).unwrap()) / 32.0;
+    *frames += u64::try_from(pcm.len() / channels).unwrap();
+}
+
+fn check_signals(samples: &[f32], channels: usize) {
+    let frequencies = &[160.0, 240.0, 320.0, 80.0, 400.0, 480.0, 560.0, 640.0][..channels];
+    for (channel, &expected) in frequencies.iter().enumerate() {
+        let plane: Vec<_> = samples
+            .chunks_exact(channels)
+            .skip(1024)
+            .take(4096)
+            .map(|frame| frame[channel])
+            .collect();
+        assert_eq!(plane.len(), 4096);
+        let magnitude = goertzel_magnitude(&plane, expected, FIXTURE_RATE);
+        assert!(magnitude > 0.01, "channel {channel}: missing {expected} Hz");
+        for &other in frequencies {
+            if other != expected {
                 assert!(
-                    (*sample - want).abs() < 0.0003,
-                    "channel {channel}, frame {frames}: {sample} vs {want}"
+                    magnitude > 4.0 * goertzel_magnitude(&plane, other, FIXTURE_RATE),
+                    "channel {channel}: expected {expected} Hz vs {other} Hz"
                 );
             }
         }
-        *frames += 1;
     }
 }
