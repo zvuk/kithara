@@ -40,7 +40,7 @@ pub mod mock;
 
 #[cfg(android_backend)]
 mod android;
-#[cfg(all(test, feature = "android", not(android_backend)))]
+#[cfg(all(test, symphonia_demuxer, not(android_backend)))]
 #[path = "android/layout.rs"]
 mod android_contract;
 #[cfg(apple_backend)]

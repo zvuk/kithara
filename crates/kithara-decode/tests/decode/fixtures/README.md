@@ -15,8 +15,9 @@ warm-up, independently of its reported layout.
 
 `kithara-fdk/tests/fixtures/layout-8-wide.aac` adds 560/640 Hz in WAVE-wide slots,
 remapped for ffmpeg cfg7 by `channelmap=map=6|7|2|3|4|5|0|1:channel_layout=7.1`
-and AAC 768k/ADTS encoded. Native tests disable downmix and assert eight WAVE
-slots/types/sub-indices; production retains FDK's existing six-channel limit.
+and AAC 768k/ADTS encoded. The production decoder disables native downmix. Tests assert eight WAVE
+slots/types/sub-indices and channel-specific signals through the decoder factory.
+The front-wide roles remain explicitly unspecified in the public layout.
 
 `layout-{1,2,6,8}.wav` freeze the existing PCM test inputs: 4096 frames,
 WAVEEXT masks 4, 3, 0x3f and 0x63f, with the same per-channel signed-16 values.

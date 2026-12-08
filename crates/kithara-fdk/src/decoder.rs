@@ -53,6 +53,14 @@ impl Decoder {
         let length = u32::try_from(extra.len()).map_err(|_| Error::LengthOverflow)?;
         // SAFETY: the handle is live and ConfigRaw reads the supplied initialized configuration.
         check(unsafe { sys::aacDecoder_ConfigRaw(decoder.handle.as_ptr(), &mut bytes, &length) })?;
+        // SAFETY: this live handle is exclusively owned; zero preserves the encoded channel count.
+        check(unsafe {
+            sys::aacDecoder_SetParam(
+                decoder.handle.as_ptr(),
+                sys::AACDEC_PARAM_AAC_PCM_MAX_OUTPUT_CHANNELS,
+                0,
+            )
+        })?;
         Ok(decoder)
     }
 
@@ -142,15 +150,6 @@ mod layout_tests {
     #[kithara::test]
     fn channel_layout_cfg7_native_wave_slots() {
         let mut decoder = Decoder::new(&[0x11, 0xb8]).unwrap();
-        // SAFETY: this test exclusively owns the live handle; zero selects native channel count.
-        check(unsafe {
-            sys::aacDecoder_SetParam(
-                decoder.handle.as_ptr(),
-                sys::AACDEC_PARAM_AAC_PCM_MAX_OUTPUT_CHANNELS,
-                0,
-            )
-        })
-        .unwrap();
         let mut bytes = include_bytes!("../tests/fixtures/layout-8-wide.aac").as_slice();
         let mut pcm = [0i16; 8192];
         let mut samples = Vec::new();

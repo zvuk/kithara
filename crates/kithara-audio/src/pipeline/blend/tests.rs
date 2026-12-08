@@ -111,7 +111,7 @@ fn high_rate_join_uses_the_full_forty_milliseconds() {
     let spec = spec(2, 384_000);
     let blender = blender(&pools, spec);
 
-    assert_eq!(blender.join_frame_count(), 15_360);
+    assert_eq!(GaplessBlender::join_frame_count(blender.spec()), 15_360);
 }
 
 #[kithara::test]
@@ -130,7 +130,10 @@ fn a_frame_100224_join_can_look_descending_before_the_blend_finishes() {
         .collect();
     let mut blender = blender(&pools, spec);
     blender.prepare_active(spec).expect("matching profile");
-    assert_eq!(blender.join_frame_count(), JOIN as u64);
+    assert_eq!(
+        GaplessBlender::join_frame_count(blender.spec()),
+        JOIN as u64
+    );
     assert!(blender.prepare_join(|tail| {
         tail.copy_from_slice(&outgoing);
         true
@@ -282,7 +285,7 @@ fn reset_cancels_an_active_join(
         .into_iter()
         .cycle()
         .take(
-            usize::try_from(blender.join_frame_count())
+            usize::try_from(GaplessBlender::join_frame_count(blender.spec()))
                 .expect("join frame count fits usize")
                 .saturating_mul(usize::from(spec.channels())),
         )

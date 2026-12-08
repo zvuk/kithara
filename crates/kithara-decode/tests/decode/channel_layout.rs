@@ -122,6 +122,7 @@ fn channel_layout_native_flac(#[case] bytes: &[u8], #[case] roles: Speakers) {
 #[cfg(feature = "fdk-aac")]
 #[kithara::test]
 #[case::fdk_5_1(DecoderBackend::Symphonia, include_bytes!("fixtures/layout-6.aac").as_slice(), 6)]
+#[case::fdk_7_1_wide(DecoderBackend::Symphonia, include_bytes!("../../../kithara-fdk/tests/fixtures/layout-8-wide.aac").as_slice(), 8)]
 #[case::apple_5_1(platform = apple, DecoderBackend::Apple, include_bytes!("fixtures/layout-6.aac").as_slice(), 6)]
 fn channel_layout_native_aac_speaker_signals(
     #[case] backend: DecoderBackend,
@@ -136,7 +137,11 @@ fn channel_layout_native_aac_speaker_signals(
         DecoderFactory::create_with_probe(Cursor::new(bytes.to_vec()), Some("aac"), config)
             .unwrap();
     let roles = Speakers::all() - Speakers::SIDE_LEFT - Speakers::SIDE_RIGHT;
-    let layout = ChannelLayout::try_from(roles).unwrap();
+    let layout = if channels == 8 {
+        ChannelLayout::unspecified(8)
+    } else {
+        ChannelLayout::try_from(roles).unwrap()
+    };
     let mut samples = Vec::new();
     loop {
         match decoder.next_chunk().unwrap() {

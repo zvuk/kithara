@@ -173,19 +173,26 @@ where
     }
 
     pub(super) fn prepare_staging(&mut self) {
-        if self.quantum_failed || self.lane.output_limit() == 0 {
+        if self.quantum_failed
+            || self.lane.output_limit() == 0
+            || matches!(self.drain_state, DrainState::Cut)
+        {
             return;
         }
-        let pending_span = self.pending_input.as_ref().and_then(|pending| {
-            let remaining = pending
-                .chunk
-                .frames()
-                .checked_sub(pending.consumed_frames)?;
-            Some((
-                Self::span_meta(pending.chunk.meta, pending.consumed_frames, remaining)?,
-                remaining,
-            ))
-        });
+        let pending_span = self
+            .pending_input
+            .as_ref()
+            .filter(|pending| pending.chunk.spec() == self.spec)
+            .and_then(|pending| {
+                let remaining = pending
+                    .chunk
+                    .frames()
+                    .checked_sub(pending.consumed_frames)?;
+                Some((
+                    Self::span_meta(pending.chunk.meta, pending.consumed_frames, remaining)?,
+                    remaining,
+                ))
+            });
         let staged = self.staged_frames();
         let span = self.staged_meta.map_or(pending_span, |meta| {
             Some((
@@ -949,14 +956,16 @@ mod tests {
     use super::*;
 
     #[kithara::test]
-    #[case::drained(false, false, false)]
-    #[case::failed_during_the_cut(true, false, false)]
-    #[case::same_revision_layout(false, true, false)]
-    #[case::new_layout_pending(false, true, true)]
+    #[case::drained(false, false, false, 1.0)]
+    #[case::failed_during_the_cut(true, false, false, 1.0)]
+    #[case::same_revision_layout(false, true, false, 1.0)]
+    #[case::new_layout_pending(false, true, true, 1.0)]
+    #[case::non_unity_new_layout_pending(false, true, true, 0.5)]
     fn decoder_discontinuity_drains_the_staged_outgoing_quantum(
         #[case] failed: bool,
         #[case] layout_change: bool,
         #[case] pending_new: bool,
+        #[case] speed: f32,
     ) {
         let pools = pools();
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"));
@@ -972,13 +981,21 @@ mod tests {
             spec
         };
         let next = SourceDiscontinuity::new(u64::from(!layout_change), next_spec);
-        let decoded = Unimock::new(
-            AudioSourceMock::discontinuity
-                .each_call(unimock::matching!())
-                .returns(Some(next)),
-        );
+        let stamp = AudioSourceMock::discontinuity
+            .each_call(unimock::matching!())
+            .returns(Some(next));
+        let decoded = if failed || pending_new {
+            Unimock::new(stamp)
+        } else {
+            Unimock::new((
+                stamp,
+                AudioSourceMock::step_track
+                    .each_call(unimock::matching!())
+                    .answers(&|_| TrackStep::Eof),
+            ))
+        };
         let (_sender, inbox) = channel(ChannelConfig::builder().build());
-        let config = kithara_warp::WarpConfig::builder().build();
+        let config = kithara_warp::WarpConfig::builder().speed(speed).build();
         let mut source = WarpSource::new(
             decoded,
             kithara_warp::Warp::new((), &config).renderer(spec, pools.clone()),
@@ -1028,11 +1045,18 @@ mod tests {
             data.frames(),
             if layout_change && !pending_new {
                 1024
-            } else {
+            } else if speed == 1.0 {
                 512
+            } else {
+                1024
             }
         );
-        assert!(data.samples.iter().all(|sample| *sample == 0.25));
+        assert_eq!(data.spec(), spec);
+        if speed == 1.0 {
+            assert!(data.samples.iter().all(|sample| *sample == 0.25));
+        } else {
+            assert_eq!(data.meta.source_span.unwrap().end(), 512);
+        }
         assert_eq!(source.discontinuity.expect("outgoing stamp").revision(), 0);
         assert!(!source.sync_discontinuity());
         if failed {
@@ -1047,15 +1071,40 @@ mod tests {
             ));
             return;
         }
-        let adopted = source.step_cut();
+        let mut adopted = source.step_track();
+        for _ in 0..64 {
+            if source.discontinuity == Some(next) {
+                break;
+            }
+            match adopted {
+                TrackStep::Produced(Fetch::Data { ref data, .. }) => {
+                    assert_eq!(data.spec(), spec);
+                    assert!(data.meta.source_span.unwrap().end() <= 512);
+                }
+                TrackStep::StateChanged => {}
+                _ => panic!("outgoing Warp tail must drain cleanly"),
+            }
+            adopted = source.step_track();
+        }
+        assert_eq!(source.discontinuity, Some(next));
         if pending_new {
-            let Some(TrackStep::Produced(Fetch::Data { data, .. })) = adopted else {
+            for _ in 0..64 {
+                if matches!(adopted, TrackStep::Produced(Fetch::Data { .. })) {
+                    break;
+                }
+                assert!(matches!(adopted, TrackStep::StateChanged));
+                adopted = source.step_track();
+            }
+            let TrackStep::Produced(Fetch::Data { data, .. }) = adopted else {
                 panic!("held new-format PCM")
             };
             assert_eq!(data.spec(), next_spec);
             assert_eq!(data.frames(), 512);
+            let span = data.meta.source_span.unwrap();
+            assert_eq!(span.start(), 512);
+            assert_eq!(span.end(), if speed == 1.0 { 1024 } else { 768 });
         } else {
-            assert!(adopted.is_none());
+            assert!(matches!(adopted, TrackStep::StateChanged));
         }
         assert_eq!(source.discontinuity, Some(next));
     }

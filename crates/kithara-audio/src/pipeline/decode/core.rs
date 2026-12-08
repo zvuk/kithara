@@ -399,7 +399,7 @@ impl ActiveDecode {
         }
         let result = self
             .active
-            .prepare_holdback(profile, self.blender.join_frame_count());
+            .prepare_holdback(profile, GaplessBlender::join_frame_count(profile));
         if let StageResult::Invalid(failure) = result {
             let error = Self::reject_stage(*failure);
             self.stage_error = Some(error);
@@ -1196,7 +1196,14 @@ mod tests {
                 rate: spec.sample_rate.get(),
             },
         });
+        let stale = AudioSpec::new(
+            kithara_signal::ChannelLayout::unspecified(2),
+            NonZeroU32::new(22_050).unwrap(),
+        );
+        decode.blender = GaplessBlender::new(stale, &pools).unwrap();
         decode.prepare_incoming_profile(spec);
+        assert_eq!(decode.active.holdback.as_ref().unwrap().join_frames, 1_764);
+        decode.blender.sync_active(spec).unwrap();
         let capacity = decode.active().staged_capacity();
         for (offset, frames) in [(0, 64), (64, OUTGOING_FRAMES - 64)] {
             decode
@@ -1468,7 +1475,8 @@ mod tests {
             VariantIndex::new(1),
         );
         let mut decode = active_decode(&pools, generation(spec), GaplessMode::Disabled);
-        let frames = u32::try_from(decode.blender.join_frame_count()).expect("test join fits u32");
+        let frames = u32::try_from(GaplessBlender::join_frame_count(decode.blender.spec()))
+            .expect("test join fits u32");
         let samples = usize::try_from(frames)
             .expect("test join fits usize")
             .saturating_mul(usize::from(spec.channels()));

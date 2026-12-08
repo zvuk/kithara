@@ -28,9 +28,8 @@ mod consts {
         8_000, 7_350,
     ];
 
-    /// Pre-allocated per-frame PCM buffer. AAC frames are at most
-    /// 2048 samples × 2 channels for HE-AAC v2.
-    pub(super) const MAX_SAMPLES: usize = 8192;
+    /// Pre-allocated PCM for up to eight channels of 2048-frame HE-AAC output.
+    pub(super) const MAX_SAMPLES: usize = 2048 * 8;
 }
 
 fn decoded_profile(info: &StreamInfo) -> CodecProfile {
