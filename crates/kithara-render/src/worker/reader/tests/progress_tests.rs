@@ -247,6 +247,11 @@ async fn a_delayed_registration_wake_does_not_release_the_parked_producer_withou
         "a delayed registration wake must not satisfy consumer demand"
     );
 
-    fixture.producer = Some(worker.join().expect("producer thread joins"));
+    fixture.producer = Some(
+        kithara_platform::tokio::task::spawn_sync(move || worker.join())
+            .await
+            .expect("off-RT producer join")
+            .expect("producer thread joins"),
+    );
     fixture.receiver = Some(receiver);
 }
