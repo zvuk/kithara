@@ -70,6 +70,84 @@ fn load_metadata_with(all_features: bool) -> Result<Metadata, cargo_metadata::Er
     cmd.exec()
 }
 
+fn minimal_metadata(extra_dev_dependency: Option<&str>) -> Metadata {
+    let root = workspace_root().canonicalize().expect("workspace root");
+    let facade = root.join("crates/kithara-devtools");
+    let mut manifest: toml::Value =
+        toml::from_str(&fs::read_to_string(facade.join("Cargo.toml")).expect("facade manifest"))
+            .expect("valid facade manifest");
+    let workspace_manifest: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest"))
+            .expect("valid workspace manifest");
+    let mut workspace = workspace_manifest["workspace"].clone();
+    let table = workspace.as_table_mut().expect("workspace table");
+    table.insert("members".into(), toml::Value::Array(Vec::new()));
+    table.remove("default-members");
+    for (_, dependency) in table["dependencies"]
+        .as_table_mut()
+        .expect("workspace dependencies")
+        .iter_mut()
+    {
+        if let Some(dependency) = dependency.as_table_mut()
+            && let Some(path) = dependency.get("path").and_then(toml::Value::as_str)
+        {
+            let path = root
+                .join(path)
+                .to_str()
+                .expect("UTF-8 workspace path")
+                .to_owned();
+            dependency.insert("path".into(), toml::Value::String(path));
+        }
+    }
+    manifest
+        .as_table_mut()
+        .expect("facade table")
+        .insert("workspace".into(), workspace);
+    manifest.as_table_mut().expect("facade table").insert(
+        "lib".into(),
+        toml::Value::try_from(BTreeMap::from([(
+            "path",
+            facade
+                .join("src/lib.rs")
+                .to_str()
+                .expect("UTF-8 library path")
+                .to_owned(),
+        )]))
+        .expect("library target"),
+    );
+    if let Some(name) = extra_dev_dependency {
+        manifest["dev-dependencies"]
+            .as_table_mut()
+            .expect("facade dev dependencies")
+            .insert(
+                name.into(),
+                toml::Value::try_from(BTreeMap::from([("workspace", true)]))
+                    .expect("workspace dependency"),
+            );
+    }
+    let directory = tempfile::tempdir().expect("isolated facade workspace");
+    fs::write(
+        directory.path().join("Cargo.toml"),
+        toml::to_string(&manifest).expect("fixture manifest"),
+    )
+    .expect("write fixture manifest");
+    fs::copy(root.join("Cargo.lock"), directory.path().join("Cargo.lock"))
+        .expect("seed pinned dependencies");
+    let mut command = MetadataCommand::new();
+    command
+        .current_dir(directory.path())
+        .manifest_path(directory.path().join("Cargo.toml"))
+        .features(CargoOpt::NoDefaultFeatures);
+    command
+        .other_options(["--offline".into()])
+        .exec()
+        .expect("prepare isolated lockfile");
+    command
+        .other_options(["--locked".into(), "--offline".into()])
+        .exec()
+        .expect("resolve locked minimal facade graph")
+}
+
 fn load_direction() -> DirectionFile {
     let raw = fs::read_to_string(workspace_root().join(".config/arch/direction.toml"))
         .expect("read direction config");
@@ -404,4 +482,44 @@ fn root_all_scope_follows_dev_and_build_root_edges_and_skips_transitive_dev_edge
         DepScope::NormalOnly,
         true
     ));
+}
+
+#[test]
+fn no_default_feature_graph_excludes_syntax_and_architecture() {
+    let metadata = minimal_metadata(None);
+    let dependencies = transitive_deps(
+        "kithara-devtools",
+        &metadata,
+        DepScope::RootAllThenNormalAndBuild,
+        false,
+    )
+    .expect("complete minimal facade graph");
+    for forbidden in ["syn", "kithara-devtools-arch"] {
+        assert!(
+            !dependencies.contains(forbidden),
+            "minimal facade depends on {forbidden}: {dependencies:?}"
+        );
+    }
+}
+
+#[test]
+fn minimal_graph_validation_detects_forbidden_dev_dependencies() {
+    for forbidden in ["syn", "kithara-devtools-arch"] {
+        let metadata = minimal_metadata(Some(forbidden));
+        let dependencies = transitive_deps(
+            "kithara-devtools",
+            &metadata,
+            DepScope::RootAllThenNormalAndBuild,
+            false,
+        )
+        .expect("complete fixture graph");
+        assert!(
+            dependencies.contains(forbidden),
+            "forbidden dev dependency was not traversed: {dependencies:?}"
+        );
+        assert!(
+            dependencies.contains("syn"),
+            "syntax dependency was not traversed: {dependencies:?}"
+        );
+    }
 }
