@@ -6,9 +6,9 @@ use std::{
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::time::Duration;
 use kithara_resampler::ResamplerBackend;
-use kithara_signal::{AudioChunk, FrameCoverage};
 #[cfg(feature = "analysis-beat")]
-use kithara_signal::{AudioSpec, ChannelLayout};
+use kithara_signal::ChannelLayout;
+use kithara_signal::{AudioChunk, AudioSpec, FrameCoverage};
 use num_traits::cast::ToPrimitive;
 use rangemap::RangeSet;
 use tracing::warn;
@@ -20,7 +20,7 @@ use crate::{
     slots::{
         Intake, Opens,
         beat::{self, Slot},
-        key, waveform,
+        key, loudness, waveform,
     },
 };
 
@@ -51,6 +51,7 @@ where
     pub(super) beat: Slot<B>,
     pub(super) waveform: waveform::Slot,
     pub(super) key: key::Slot,
+    pub(super) loudness: loudness::Slot,
     pub(super) settled: bool,
     pub(super) revision: u64,
 }
@@ -121,15 +122,18 @@ where
     fn ingest(
         &mut self,
         pcm: &[f32],
-        channels: NonZeroUsize,
+        spec: AudioSpec,
         range: Range<u64>,
         opens: Opens,
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
         extent.deliver(&range);
+        let channels = NonZeroUsize::new(usize::from(spec.channels())).unwrap_or(NonZeroUsize::MIN);
         let seen = self.coverage.covers(&range);
         if !seen {
+            self.loudness
+                .push(&self.pools, pcm, spec.layout, range.clone(), &self.coverage)?;
             self.coverage.insert(range.clone());
             waveform::push(
                 &mut self.waveform,
@@ -188,12 +192,14 @@ where
             let energy = self.waveform.write_energy_resume();
             #[cfg(not(feature = "analysis-energy"))]
             let energy: Option<Vec<u8>> = None;
+            let loudness = self.loudness.write_resume();
             Some(AnalysisResume::capture(
                 chunk_frames,
                 waveform.as_deref(),
                 beat.as_deref(),
                 key.as_deref(),
                 energy.as_deref(),
+                loudness.as_deref(),
             ))
         };
         Ok(AnalysisProgress::new(analysis, resume))
@@ -218,12 +224,10 @@ where
         if !self.take_origins(chunk.meta.media_origin, chunk.meta.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
-        let channels =
-            NonZeroUsize::new(usize::from(chunk.spec().channels())).unwrap_or(NonZeroUsize::MIN);
         let range = chunk.meta.frame_range();
         self.ingest(
             &chunk.samples[..],
-            channels,
+            chunk.spec(),
             range,
             Opens::Run,
             extent,
@@ -245,7 +249,7 @@ where
         let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
         self.ingest(
             pcm,
-            NonZeroUsize::new(channels).unwrap_or(NonZeroUsize::MIN),
+            span.spec,
             span.start..span.start + frames,
             Opens::Extends,
             extent,
@@ -287,6 +291,7 @@ where
         if resume.energy.is_some() {
             return Err(BlobError::Corrupt);
         }
+        self.loudness.restore(resume.loudness, analysis)?;
         self.coverage = analysis.coverage().clone();
         self.media_origin = analysis.media_origin();
         self.settled = false;
@@ -311,6 +316,7 @@ where
         let (energy, bounds) = (self.waveform.energy(extent)?, self.waveform.bounds(extent)?);
         #[cfg(not(feature = "analysis-energy"))]
         let (energy, bounds) = (None, None);
+        let loudness = self.loudness.snapshot(&self.pools)?;
         let state = self.beat_state();
         let beat = self
             .beat
@@ -330,6 +336,7 @@ where
             .maybe_key(key)
             .maybe_energy(energy)
             .maybe_active_bounds(bounds)
+            .maybe_loudness(loudness)
             .maybe_beat(beat)
             .build())
     }

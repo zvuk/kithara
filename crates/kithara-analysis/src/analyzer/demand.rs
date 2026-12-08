@@ -17,6 +17,8 @@ bitflags! {
         const KEY = 1 << 2;
         /// A source-addressed energy map is asked for.
         const ENERGY = 1 << 3;
+        /// A gated loudness summary is asked for.
+        const LOUDNESS = 1 << 4;
     }
 }
 
@@ -40,6 +42,12 @@ impl AnalysisDemand {
     #[must_use]
     pub const fn energy(self) -> bool {
         self.contains(Self::ENERGY)
+    }
+
+    /// Whether a loudness summary is asked for.
+    #[must_use]
+    pub const fn loudness(self) -> bool {
+        self.contains(Self::LOUDNESS)
     }
 
     /// Whether a key estimate is asked for.

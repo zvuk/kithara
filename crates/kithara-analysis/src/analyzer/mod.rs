@@ -3,6 +3,8 @@ mod demand;
 #[cfg(feature = "analysis-energy")]
 pub(crate) mod energy;
 mod extent;
+#[cfg(feature = "analysis-loudness")]
+pub(crate) mod loudness;
 mod session;
 mod set;
 

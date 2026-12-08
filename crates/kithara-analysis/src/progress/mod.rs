@@ -1,5 +1,7 @@
 mod energy;
+mod loudness;
 pub(crate) use energy::EnergyResume;
+pub(crate) use loudness::LoudnessResume;
 mod core;
 mod resume;
 
