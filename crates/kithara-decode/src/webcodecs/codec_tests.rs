@@ -11,6 +11,9 @@ fn codec() -> (WebCodecsCodec<TestPools>, mpsc::Sender<HostOut>) {
     (
         WebCodecsCodec {
             spec,
+            pools,
+            out,
+            cmd,
             input_spec: spec,
             input_codec: AudioCodec::AacLc,
             config: CodecConfig {
@@ -22,9 +25,6 @@ fn codec() -> (WebCodecsCodec<TestPools>, mpsc::Sender<HostOut>) {
             track_info: DecoderTrackInfo::default(),
             declared_gapless: None,
             decoded_pts: Duration::ZERO,
-            pools,
-            out,
-            cmd,
             eof_draining: false,
             eof_flushed: false,
             decoder_id: 1,

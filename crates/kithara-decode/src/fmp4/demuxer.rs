@@ -484,17 +484,17 @@ fn compute_preroll_byte(
 fn build_track_info(init: &Fmp4InitInfo, duration: Option<Duration>) -> DecodeResult<TrackInfo> {
     let extra_data = init.config.as_ref().to_vec();
     Ok(TrackInfo {
+        extra_data,
+        codec: init.codec,
         packet_tick: Duration::from_secs(1).checked_div(init.timescale).ok_or(
             DecodeError::InvalidData {
                 detail: "fMP4 track has a zero timescale",
             },
         )?,
-        extra_data,
         duration: duration.map(crate::DecoderDuration::MediaEnd),
-        codec: init.codec,
-        sample_rate: init.sample_rate,
-        channels: init.channels,
         gapless: init.gapless,
+        channels: init.channels,
+        sample_rate: init.sample_rate,
     })
 }
 
@@ -538,12 +538,12 @@ mod tests {
     #[case::invalid_clock(0)]
     fn track_packet_tick_uses_the_container_timescale(#[case] timescale: u32) {
         let init = Fmp4InitInfo {
+            timescale,
             codec: AudioCodec::AacLc,
             config: CodecConfig::Aac(Vec::new()),
             gapless: None,
             channels: 2,
             sample_rate: 44_100,
-            timescale,
             track_id: 1,
         };
         let track = build_track_info(&init, None);

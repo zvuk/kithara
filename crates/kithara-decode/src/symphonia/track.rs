@@ -25,7 +25,7 @@ use symphonia_core::{
         FormatId, Track,
         well_known::{FORMAT_ID_ADTS, FORMAT_ID_MP3, FORMAT_ID_OGG},
     },
-    units::{Time, Timestamp},
+    units::{Duration as SymphoniaDuration, Time, Timestamp},
 };
 
 use crate::{DecodeError, DecodeResult, demuxer::TrackInfo};
@@ -62,18 +62,18 @@ pub(super) fn build_track_info(
     });
 
     Ok(TrackInfo {
-        packet_tick: track
-            .time_base
-            .and_then(|base| base.calc_duration(symphonia_core::units::Duration::new(1)))
-            .and_then(time_to_duration)
-            .ok_or(DecodeError::InvalidData {
-                detail: "audio track has no representable packet tick",
-            })?,
         codec,
         duration,
         extra_data,
         channels,
         sample_rate,
+        packet_tick: track
+            .time_base
+            .and_then(|base| base.calc_duration(SymphoniaDuration::new(1)))
+            .and_then(time_to_duration)
+            .ok_or(DecodeError::InvalidData {
+                detail: "audio track has no representable packet tick",
+            })?,
         gapless: (codec == AudioCodec::Opus)
             .then(|| {
                 Some(crate::gapless::DeclaredGapless {
@@ -117,7 +117,7 @@ fn calculate_track_duration(
             .checked_add(u64::from(track.padding.unwrap_or(0)))?;
     }
     let time_base = track.time_base?;
-    let time = time_base.calc_duration(symphonia_core::units::Duration::new(num_frames))?;
+    let time = time_base.calc_duration(SymphoniaDuration::new(num_frames))?;
     time_to_duration(time)
 }
 

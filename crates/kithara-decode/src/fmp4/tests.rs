@@ -1074,13 +1074,13 @@ fn aac_codec_and_frames(aac_init: &[u8], aac_segment: &[u8]) -> AacFrameHarness 
     let init = parse_init(init_bytes, &pools()).expect("BUG: parse AAC init");
     let extra_data = init.config.as_ref().to_vec();
     let track = TrackInfo {
-        packet_tick: Duration::ZERO,
         extra_data,
         codec: init.codec,
-        sample_rate: init.sample_rate,
-        channels: init.channels,
+        packet_tick: Duration::ZERO,
         duration: None,
         gapless: init.gapless,
+        channels: init.channels,
+        sample_rate: init.sample_rate,
     };
     let codec = SymphoniaCodec::open_with_config(&track, &SymphoniaConfig::default())
         .expect("BUG: open AAC codec");
