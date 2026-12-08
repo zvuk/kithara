@@ -273,12 +273,18 @@ fn run_checks(
         .collect()
 }
 
+/// Runs every selected fixer in registry order, then the whole chain again
+/// while any of them still rewrote a file: a fixer can leave work for one that
+/// ran before it, as a reorder that moves associated consts ahead of spaced
+/// methods leaves those methods touching for `declaration_spacing`.
 fn run_fix(
     registry: &[Box<dyn Check<StyleConfig> + '_>],
     filter: &Option<HashSet<&str>>,
     ctx: &Context<'_>,
     allow_dirty: bool,
 ) -> Result<()> {
+    const MAX_PASSES: usize = 4;
+
     kithara_devtools_context::util::ensure_clean_tree(
         ctx.workspace_root,
         allow_dirty,
@@ -286,34 +292,47 @@ fn run_fix(
     )?;
     let mut total_writes = 0_usize;
     let mut all_skipped: Vec<String> = Vec::new();
-    for check in registry {
-        if let Some(filter) = filter
-            && !filter.contains(check.id())
-        {
-            continue;
+    for pass in 1..=MAX_PASSES {
+        all_skipped.clear();
+        let mut pass_writes = 0_usize;
+        for check in registry {
+            if let Some(filter) = filter
+                && !filter.contains(check.id())
+            {
+                continue;
+            }
+            if !check.is_fixable() {
+                all_skipped.push(format!(
+                    "style/{}: check '{}' has no autofix",
+                    check.id(),
+                    check.id()
+                ));
+                continue;
+            }
+            let effective = check.policy().scope(ctx.scope);
+            let outcome = check.fix(
+                &Context {
+                    scope: &effective,
+                    ..*ctx
+                },
+                true,
+            )?;
+            if outcome.writes > 0 {
+                println!("style/{}: patched {} file(s)", check.id(), outcome.writes);
+                pass_writes += outcome.writes;
+            }
+            for r in outcome.skipped {
+                all_skipped.push(format!("style/{}: {}", check.id(), r));
+            }
         }
-        if !check.is_fixable() {
+        total_writes += pass_writes;
+        if pass_writes == 0 {
+            break;
+        }
+        if pass == MAX_PASSES {
             all_skipped.push(format!(
-                "style/{}: check '{}' has no autofix",
-                check.id(),
-                check.id()
+                "style fix: the fixers still rewrote files after {MAX_PASSES} passes"
             ));
-            continue;
-        }
-        let effective = check.policy().scope(ctx.scope);
-        let outcome = check.fix(
-            &Context {
-                scope: &effective,
-                ..*ctx
-            },
-            true,
-        )?;
-        if outcome.writes > 0 {
-            println!("style/{}: patched {} file(s)", check.id(), outcome.writes);
-            total_writes += outcome.writes;
-        }
-        for r in outcome.skipped {
-            all_skipped.push(format!("style/{}: {}", check.id(), r));
         }
     }
     println!("style fix: wrote {total_writes} file(s)");
@@ -337,8 +356,7 @@ fn validate(args: &StyleArgs) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_fix_edits_the_text_the_previous_fix_left() {
+    fn fixed_lib(source: &str, checks: [&str; 2]) -> String {
         let dir = tempfile::tempdir().expect("tempdir");
         let src = dir.path().join("crates/demo/src");
         fs::create_dir_all(&src).expect("mkdir");
@@ -349,11 +367,7 @@ mod tests {
         )
         .expect("write manifest");
         let path = src.join("lib.rs");
-        fs::write(
-            &path,
-            "pub struct S {\n    b: u8,\n    a: u8,\n}\n\nimpl S {\n    fn b(&self) {}\n\n    fn a(&self) {}\n}\n",
-        )
-        .expect("write");
+        fs::write(&path, source).expect("write");
         let metadata = MetadataCommand::new()
             .manifest_path(&manifest)
             .no_deps()
@@ -371,12 +385,27 @@ mod tests {
             scope: &scope,
             config: &config,
         };
-        let filter = Some(HashSet::from(["struct_field_order", "trait_item_order"]));
 
-        run_fix(&registry(), &filter, &ctx, true).expect("fix");
+        run_fix(&registry(), &Some(HashSet::from(checks)), &ctx, true).expect("fix");
+        fs::read_to_string(&path).expect("read")
+    }
+
+    #[test]
+    fn the_chain_reruns_until_a_later_fix_leaves_no_work_for_an_earlier_one() {
+        let src = "pub struct S;\n\nimpl S {\n    fn post(&self) {\n        let _ = self;\n    }\n\n    fn take(&self) {\n        let _ = self;\n    }\n    const A: u8 = 0;\n    const B: u8 = 1;\n}\n";
 
         assert_eq!(
-            fs::read_to_string(&path).expect("read"),
+            fixed_lib(src, ["declaration_spacing", "trait_item_order"]),
+            "pub struct S;\n\nimpl S {\n    const A: u8 = 0;\n    const B: u8 = 1;\n\n    fn post(&self) {\n        let _ = self;\n    }\n\n    fn take(&self) {\n        let _ = self;\n    }\n}\n",
+        );
+    }
+
+    #[test]
+    fn every_fix_edits_the_text_the_previous_fix_left() {
+        let src = "pub struct S {\n    b: u8,\n    a: u8,\n}\n\nimpl S {\n    fn b(&self) {}\n\n    fn a(&self) {}\n}\n";
+
+        assert_eq!(
+            fixed_lib(src, ["struct_field_order", "trait_item_order"]),
             "pub struct S {\n    a: u8,\n    b: u8,\n}\n\nimpl S {\n    fn a(&self) {}\n\n    fn b(&self) {}\n}\n",
         );
     }
