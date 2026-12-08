@@ -49,18 +49,24 @@ impl Task for ProducerTask {
 
 struct DemandObserver {
     wake: std::sync::Arc<std::sync::OnceLock<Wake>>,
-    parked: Option<std::sync::mpsc::Sender<()>>,
+    parked: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<u64>)>,
+}
+
+impl DemandObserver {
+    fn park_until_demand(&mut self) {
+        if let Some((parked, baseline)) = self.parked.take() {
+            let wake = self.wake.get().expect("dispatcher wake installed");
+            parked.send(()).expect("producer is empty and parked");
+            let baseline = receive_notice(&baseline);
+            wait_for_demand(wake, baseline);
+        }
+    }
 }
 
 impl Observer for DemandObserver {
     fn on_event(&mut self, event: Event) {
-        if matches!(event, Event::Backpressured(_))
-            && let Some(parked) = self.parked.take()
-        {
-            let wake = self.wake.get().expect("dispatcher wake installed");
-            let baseline = kithara_worker::mock::wake_state(wake).0;
-            parked.send(()).expect("producer is empty and parked");
-            wait_for_demand(wake, baseline);
+        if matches!(event, Event::Backpressured(_)) {
+            self.park_until_demand();
         }
     }
 }
@@ -90,6 +96,7 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
 
     let wake_slot = std::sync::Arc::new(std::sync::OnceLock::new());
     let (parked, empty) = std::sync::mpsc::channel();
+    let (arm_demand, armed) = std::sync::mpsc::channel();
     let (produced, output) = std::sync::mpsc::channel();
     let worker = Worker::new(WorkerConfig::new());
     let dispatcher = worker.dispatcher(
@@ -97,7 +104,7 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
             .name("consumer-progress")
             .observer(DemandObserver {
                 wake: std::sync::Arc::clone(&wake_slot),
-                parked: Some(parked),
+                parked: Some((parked, armed)),
             })
             .build(),
     );
@@ -115,6 +122,9 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
         .expect("register live producer");
     receive_notice(&empty);
     let baseline = kithara_worker::mock::wake_state(&wake).0;
+    arm_demand
+        .send(baseline)
+        .expect("arm observer with post-registration wake baseline");
     let mut receiver = fixture.receiver.take().expect("receiver");
     if blocking {
         receiver = kithara_platform::tokio::task::spawn_sync(move || {
@@ -167,4 +177,76 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
     assert_eq!(underruns, 0, "paced callbacks never wait for PCM");
     fixture.receiver = Some(receiver);
     dispatcher.shutdown();
+}
+
+#[kithara::test(native, tokio)]
+#[case::blocking_offline(true)]
+#[case::paced_nonblocking(false)]
+async fn a_delayed_registration_wake_does_not_release_the_parked_producer_without_demand(
+    #[case] blocking: bool,
+) {
+    let wake = Wake::default();
+    let wake_slot = std::sync::Arc::new(std::sync::OnceLock::new());
+    assert!(wake_slot.set(wake.clone()).is_ok());
+    let (parked, empty) = std::sync::mpsc::channel();
+    let (arm_demand, armed) = std::sync::mpsc::channel();
+    let (produced, output) = std::sync::mpsc::channel();
+    let mut fixture = PcmFixture::with_wake(4, blocking, wake.clone()).await;
+    let mut producer = fixture.producer.take().expect("producer owner");
+    let mut observer = DemandObserver {
+        wake: std::sync::Arc::clone(&wake_slot),
+        parked: Some((parked, armed)),
+    };
+    let worker = kithara_platform::thread::spawn(move || {
+        observer.park_until_demand();
+        let samples = vec![0.0_f32; 480];
+        producer
+            .push(PcmPacket::Chunk(Box::new(chunk(
+                kithara_signal::SegmentId::FIRST,
+                &samples,
+            ))))
+            .expect("first packet fits");
+        producer.signal();
+        producer.flush();
+        produced.send(()).expect("output notice");
+        producer
+    });
+
+    receive_notice(&empty);
+    wake.wake();
+    let baseline = kithara_worker::mock::wake_state(&wake).0;
+    arm_demand
+        .send(baseline)
+        .expect("arm observer with post-registration wake baseline");
+    let (output, early) = kithara_platform::tokio::task::spawn_sync(move || {
+        let early = output.recv_timeout(Duration::from_millis(2));
+        (output, early)
+    })
+    .await
+    .expect("pre-demand window completes");
+    assert!(
+        early.is_err(),
+        "producer must stay parked until consumer demand"
+    );
+
+    let mut receiver = fixture.receiver.take().expect("receiver");
+    if blocking {
+        receiver = kithara_platform::tokio::task::spawn_sync(move || {
+            wait_for_packet(&receiver);
+            receiver
+        })
+        .await
+        .expect("off-RT packet wait");
+    } else {
+        assert!(receiver.pop().is_none(), "the first poll states demand");
+    }
+    receive_notice(&output);
+    assert_eq!(
+        kithara_worker::mock::wake_state(&wake).0,
+        baseline + u64::from(blocking),
+        "a delayed registration wake must not satisfy consumer demand"
+    );
+
+    fixture.producer = Some(worker.join().expect("producer thread joins"));
+    fixture.receiver = Some(receiver);
 }
