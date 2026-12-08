@@ -65,6 +65,8 @@ pub struct SessionAnchor {
 impl SessionAnchor {
     const INVERSION_EPSILON: f64 = 1e-15;
     const INVERSION_STEPS: usize = 64;
+    /// Beat arithmetic noise, in frames, that still lands on a midpoint tie.
+    const MIDPOINT_NOISE_FRAMES: f64 = 1e-6;
 
     /// Pins `beat` to `frame` at `beats_per_second`.
     ///
@@ -273,9 +275,10 @@ impl SessionAnchor {
             .ok_or(CoordinateError::NonFinite)?;
         let nearest = frames.to_f64().ok_or(CoordinateError::NonFinite)?;
         // Sample-clock midpoint ties select the preceding frame.
-        if frames > 0 && beats <= self.advanced_beats((nearest - 0.5) / rate)? {
+        let noise = Self::MIDPOINT_NOISE_FRAMES * tempo / rate;
+        if frames > 0 && beats <= self.advanced_beats((nearest - 0.5) / rate)? + noise {
             frames -= 1;
-        } else if beats > self.advanced_beats((nearest + 0.5) / rate)? {
+        } else if beats > self.advanced_beats((nearest + 0.5) / rate)? + noise {
             frames = frames.checked_add(1).ok_or(CoordinateError::NonFinite)?;
         }
         i64::from(self.frame)
@@ -353,14 +356,13 @@ mod tests {
         .retarget_tempo(SessionFrame::new(1_159_167), 2.0)
         .expect("retarget");
         let first = anchor.frame_at(beat(60.0)).expect("entry");
-        for offset in [1, 1537, 2047, 2561, 8191, 24_000] {
-            assert_eq!(
-                anchor
-                    .frame_at(beat(60.0 + f64::from(offset) / 24_000.0))
-                    .expect("position"),
-                SessionFrame::new(i64::from(first) + i64::from(offset)),
-                "offset {offset}"
-            );
+        for offset in [0, 1, 1537, 2047, 2561, 8191, 24_000] {
+            let expected = SessionFrame::new(i64::from(first) + i64::from(offset));
+            for noise in [-1e-12, 0.0, 1e-12] {
+                let at = beat(60.0 + f64::from(offset) / 24_000.0 + noise);
+                let frame = anchor.frame_at(at).expect("position");
+                assert_eq!(frame, expected, "offset {offset}, noise {noise}");
+            }
         }
     }
 
