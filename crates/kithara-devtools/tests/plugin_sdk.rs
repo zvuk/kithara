@@ -126,15 +126,19 @@ impl Check for FixScope {
     fn id(&self) -> &'static str {
         "fix_scope"
     }
+
     fn policy(&self) -> ScanPolicy {
         ScanPolicy::WorkspaceSources
     }
+
     fn is_fixable(&self) -> bool {
         true
     }
+
     fn run(&self, _ctx: &CheckContext<'_>) -> Result<Vec<Violation>> {
         Ok(Vec::new())
     }
+
     fn fix(&self, ctx: &CheckContext<'_>, apply: bool) -> Result<FixOutcome> {
         let path = ctx.workspace_root.join("tests/policy.rs");
         ensure!(

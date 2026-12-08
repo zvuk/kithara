@@ -52,6 +52,7 @@ impl GridProjection {
     pub const fn consumed_frame(&self) -> SessionFrame {
         self.mark.session
     }
+
     /// Raw projection facts retained with the diagnostic result.
     pub fn evidence(&self) -> serde_json::Value {
         serde_json::json!({"source_beat": self.source_beat, "host_beat": self.host_beat, "expected_frame": i64::from(self.expected_frame), "consumed_session_frame": i64::from(self.mark.session), "consumed_lane": format!("{:?}", self.mark.lane), "consumed_raw_ns": self.mark.position.as_nanos().to_string(), "media_origin_ns": self.media_origin.as_nanos().to_string()})

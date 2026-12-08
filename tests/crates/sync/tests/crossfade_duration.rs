@@ -62,6 +62,7 @@ impl CapturedQueue {
 
 impl DeckControl for CapturedQueue {
     type Control = QueueControl<TestPools>;
+
     fn control(&self) -> Self::Control {
         self.inner.control()
     }

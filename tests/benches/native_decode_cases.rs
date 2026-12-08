@@ -19,6 +19,7 @@ fn prepare(work: Workload) -> (Workload, NamedTempFile) {
         .expect("prepared WAV");
     (work, input)
 }
+
 #[cfg(all(unix, not(target_os = "android")))]
 fn action(work: Workload, path: &Path) -> serde_json::Value {
     workload::execute(work, path, None).expect("complete native decode")
@@ -53,6 +54,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     }
     group.finish();
 }
+
 #[cfg(all(unix, not(target_os = "android")))]
 metabench::main!(
     criterion = criterion_benchmarks,

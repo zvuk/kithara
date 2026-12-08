@@ -229,6 +229,7 @@ impl TestArgs {
 
         Ok(())
     }
+
     fn parse_parameter(&mut self, ident: &Ident, input: ParseStream<'_>) -> syn::Result<()> {
         match ident.to_string().as_str() {
             "timeout" => {

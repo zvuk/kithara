@@ -58,6 +58,7 @@ impl Abr for MockPeer {
         self.cancel.clone()
     }
 }
+
 impl Peer for MockPeer {}
 
 struct ScheduledAbrPeer {
@@ -383,6 +384,7 @@ impl Abr for QueuedPeer {
         self.cancel.clone()
     }
 }
+
 impl Peer for QueuedPeer {
     fn poll_next(&self, _cx: &mut Context<'_>, _budget: usize) -> Poll<Option<Vec<FetchCmd>>> {
         let Some(cmds) = self.cmds.lock().take() else {
@@ -1318,6 +1320,7 @@ async fn poll_next_respects_max_concurrent() {
             self.cancel.clone()
         }
     }
+
     impl Peer for FloodPeer {
         fn priority(&self) -> RequestPriority {
             RequestPriority::Low
@@ -1641,6 +1644,7 @@ impl Abr for TaggedPriorityPeer {
         self.cancel.clone()
     }
 }
+
 impl Peer for TaggedPriorityPeer {
     fn poll_next(&self, cx: &mut Context<'_>, budget: usize) -> Poll<Option<Vec<FetchCmd>>> {
         let (take, more) = {
@@ -2264,11 +2268,13 @@ async fn peer_handle_execute_respects_either_peer_priority() {
         cancel: CancelToken,
         active: Arc<AtomicBool>,
     }
+
     impl Abr for FlippablePeer {
         fn cancel(&self) -> CancelToken {
             self.cancel.clone()
         }
     }
+
     impl Peer for FlippablePeer {
         fn priority(&self) -> RequestPriority {
             if self.active.load(Ordering::Acquire) {

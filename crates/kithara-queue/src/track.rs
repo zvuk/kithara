@@ -697,6 +697,7 @@ where
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_assets::AssetStore;

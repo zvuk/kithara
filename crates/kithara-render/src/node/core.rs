@@ -270,6 +270,7 @@ mod tests {
     };
 
     struct TestInbox(ScopedInbox<DeckProtocol, DeckProtocol>);
+
     impl SessionInbox for TestInbox {
         fn scope(&mut self, id: ScopeId) -> Option<LevelInbox<'_, DeckProtocol>> {
             self.0.scope(id)

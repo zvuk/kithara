@@ -309,6 +309,7 @@ mod tests {
 
         assert!(findings.is_empty(), "the derive is the fix: {findings:?}");
     }
+
     #[test]
     fn constructor_detection_obeys_the_declared_shapes() {
         for (body, expected) in [

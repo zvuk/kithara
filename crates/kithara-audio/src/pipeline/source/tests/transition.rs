@@ -1809,6 +1809,7 @@ async fn exact_promotion_emits_variant_switch_decoder_event(route_pcm: RoutePcm)
     }
     assert!(changed);
 }
+
 #[kithara::test(tokio)]
 async fn failed_seek_commits_its_epoch_for_the_terminal_marker(route_pcm: RoutePcm) {
     let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;

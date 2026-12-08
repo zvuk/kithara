@@ -569,6 +569,7 @@ impl HostedLayout {
         targets
     }
 }
+
 pub(super) fn tree_input_layouts(
     layout: Layout<'_>,
     searched: bool,
@@ -629,6 +630,7 @@ pub(super) fn clipped(cursor: Cursor, bounds: Rectangle) -> Cursor {
         Some(_) | None => Cursor::Unavailable,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

@@ -119,6 +119,7 @@ impl NodeControl for mount::Vis {
         host.vis_leaf(preset, value, cx.declared)
     }
 }
+
 impl NodeControl for mount::panel::shader::host::Shader<'_> {
     fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
     where
@@ -129,6 +130,7 @@ impl NodeControl for mount::panel::shader::host::Shader<'_> {
         output
     }
 }
+
 impl NodeControl for mount::panel::custom::host::Custom {
     fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
     where
@@ -176,6 +178,7 @@ hosted_controls!(
     mount::Search => Search, SearchLeaf, "Search mount is incomplete";
     mount::panel::tree::host::Tree<'_> => Tree, TreeLeaf, "Tree mount is incomplete";
 );
+
 impl NodeControl for mount::label::text::host::Text<'_> {
     fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
     where

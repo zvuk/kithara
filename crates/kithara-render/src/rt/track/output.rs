@@ -243,6 +243,7 @@ mod tests {
             assert_eq!(output.gain(), 0.0);
         }
     }
+
     #[kithara::test]
     fn long_output_curves_use_integer_frames_across_callback_boundaries() {
         let origin = (1_i64 << 40) + 19;

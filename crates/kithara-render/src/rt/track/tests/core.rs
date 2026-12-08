@@ -175,6 +175,7 @@ fn partial_source_frontier_is_independent_of_callback_partitions() {
     assert_eq!(actual.render_revision(), 7);
     assert_eq!(actual.mapping_revision(), mapping);
 }
+
 #[kithara::test]
 fn zero_source_advance_keeps_mapping_identity_until_pcm_is_consumed() {
     let rate = NonZeroU32::new(48_000).expect("rate");
@@ -202,6 +203,7 @@ fn zero_source_advance_keeps_mapping_identity_until_pcm_is_consumed() {
         0
     );
 }
+
 #[kithara::test]
 #[case::zero_origin(0)]
 #[case::nonzero_origin(100)]

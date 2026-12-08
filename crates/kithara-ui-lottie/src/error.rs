@@ -43,6 +43,7 @@ pub enum LottieError {
     #[error("layer {layer:?} blends with what is under it, which this list draws over instead")]
     Blend { layer: String },
 }
+
 /// Why caller-owned artwork could not be admitted before rendering.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

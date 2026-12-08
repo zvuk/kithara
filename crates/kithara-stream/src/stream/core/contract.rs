@@ -3,6 +3,7 @@ use std::future::Future;
 use kithara_platform::maybe_send::{MaybeSend, MaybeSync};
 
 use crate::{Source, SourceError};
+
 /// Defines a stream type and how to create it.
 ///
 /// This trait is implemented by marker types (`Hls`, `File`) in their respective crates.

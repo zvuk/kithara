@@ -32,6 +32,7 @@ const RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("rate");
 fn high_pass() -> Section {
     Section::new(Response::HighPass, 2300.0, 1.0)
 }
+
 fn low_pass() -> Section {
     Section::new(Response::LowPass, 1500.0, 0.25)
 }

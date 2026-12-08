@@ -448,6 +448,7 @@ impl Instant {
 
 impl Add<Duration> for Instant {
     type Output = Self;
+
     #[inline]
     fn add(self, rhs: Duration) -> Self {
         Self(self.0.saturating_add(duration_to_nanos(rhs)))
@@ -463,6 +464,7 @@ impl AddAssign<Duration> for Instant {
 
 impl Sub<Duration> for Instant {
     type Output = Self;
+
     #[inline]
     fn sub(self, rhs: Duration) -> Self {
         Self(self.0.saturating_sub(duration_to_nanos(rhs)))
@@ -471,6 +473,7 @@ impl Sub<Duration> for Instant {
 
 impl Sub<Self> for Instant {
     type Output = Duration;
+
     #[inline]
     fn sub(self, rhs: Self) -> Duration {
         self.saturating_duration_since(rhs)

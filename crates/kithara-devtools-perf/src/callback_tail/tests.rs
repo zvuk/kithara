@@ -38,6 +38,7 @@ mod callback_tail_verdict_controls {
     fn geom(ch: u64, fmt: u16) -> u64 {
         (ch << consts::CALLBACK_GEOMETRY_CHANNELS_SHIFT) | u64::from(fmt)
     }
+
     fn ev(ts: u64, op: u64, args: [u64; 5]) -> RawProbeEvent {
         RawProbeEvent { ts, op, args }
     }

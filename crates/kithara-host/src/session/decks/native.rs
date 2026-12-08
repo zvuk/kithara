@@ -42,6 +42,7 @@ pub(crate) trait DeckInbox:
     kithara_platform::maybe_send::MaybeSend + kithara_platform::maybe_send::MaybeSync + 'static
 {
     fn post(&self, message: DeckMsg) -> Result<(), PlayError>;
+
     #[cfg(target_arch = "wasm32")]
     fn waker(self: Arc<Self>, message: DeckMsg) -> Waker;
 }
@@ -60,6 +61,7 @@ impl DeckWake {
     pub(crate) fn waker(inbox: &Arc<dyn DeckInbox>, message: DeckMsg) -> Waker {
         inbox.clone().waker(message)
     }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn waker(inbox: &Arc<dyn DeckInbox>, message: DeckMsg) -> Waker {
         Waker::from(Arc::new(Self {
@@ -74,6 +76,7 @@ impl Wake for DeckWake {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
     }
+
     fn wake_by_ref(self: &Arc<Self>) {
         if let Some(inbox) = self.inbox.upgrade() {
             drop(inbox.post(self.message));

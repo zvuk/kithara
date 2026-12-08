@@ -30,6 +30,7 @@ pub enum BlobError {
 pub trait Blob: Sized {
     /// Wire/disk format version. Bump when the body encoding changes.
     const VERSION: u32;
+
     /// Read the body; the header version has already been validated.
     ///
     /// # Errors
@@ -37,6 +38,7 @@ pub trait Blob: Sized {
     /// Errors if the body is truncated, over-long, or holds a value this
     /// format rejects.
     fn decode(r: &mut Reader<'_>) -> Result<Self, BlobError>;
+
     /// Append the body after the version header.
     fn encode(&self, w: &mut Writer<'_>);
 }

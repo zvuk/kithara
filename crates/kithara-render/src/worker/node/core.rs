@@ -372,6 +372,7 @@ where
         self.source.finish_deferred();
         self.port.flush();
     }
+
     fn tick(&mut self) -> TickResult {
         if let Err(error) = self.synchronize() {
             self.fail(error);

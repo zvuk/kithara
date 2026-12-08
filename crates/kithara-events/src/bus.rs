@@ -410,6 +410,7 @@ mod typed_tests {
         Ping(Ping),
         Pong(Pong),
     }
+
     #[kithara::test]
     async fn a_publish_reaches_a_typed_subscriber() {
         let bus = EventBus::default();

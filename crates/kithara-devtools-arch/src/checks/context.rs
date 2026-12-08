@@ -12,6 +12,7 @@ use super::{
     single_impl_size, single_word_filenames, smoothing_primitive_sites, stray_rs_files,
     tokio_dep_quarantine, trait_impl_count,
 };
+
 pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, ArchConfig>;
 pub(crate) type Fixer = kithara_devtools_ratchet::Fixer<ArchConfig>;
 

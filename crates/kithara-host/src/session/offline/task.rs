@@ -34,6 +34,7 @@ use crate::{
         state::{HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream},
     },
 };
+
 pub(crate) mod consts {
     pub(crate) const CHANNELS: usize = 2;
 }
@@ -64,6 +65,7 @@ struct OfflineSessionTask<S, O: HostOwner<S>> {
     pools: PoolRegion<S>,
     marker: PhantomData<fn() -> S>,
 }
+
 #[derive(Config)]
 #[config(construction)]
 pub(crate) struct OfflineTaskConfig<S> {
@@ -226,6 +228,7 @@ where
         task.map_err(|error| PlayError::Internal(format!("offline session task start: {error}")))?;
     Ok((client, task))
 }
+
 #[derive(Debug, Error)]
 pub(crate) enum OfflineSessionError {
     #[error("offline channel count cannot be represented")]

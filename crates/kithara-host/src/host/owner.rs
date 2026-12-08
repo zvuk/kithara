@@ -35,6 +35,7 @@ pub struct HostOwned<D: DeckControl> {
 
 impl<D: DeckControl> Deref for HostOwned<D> {
     type Target = D::Control;
+
     fn deref(&self) -> &Self::Target {
         &self.control
     }
@@ -94,6 +95,7 @@ impl<S, O: HostOwner<S>> SessionRuntime<S, O> {
             Self::Realtime { .. } => None,
         }
     }
+
     #[cfg(target_arch = "wasm32")]
     pub(in crate::host) const fn platform(&self) -> &Platform<S, O> {
         match self {
@@ -363,11 +365,13 @@ impl<S, O: HostOwner<S>> Configure<HostSettingsChange> for Host<S, O> {
     type Config = HostSettings;
     type Error = PlayError;
     type Output = ();
+
     /// Answers after the owner accepts and sends the change.
     /// Settings remain confirmed state, published on the executor receipt.
     fn configure(&self, change: HostSettingsChange, at: Self::At) -> Result<(), PlayError> {
         self.ask(HostCommand::Configure(change, at))
     }
+
     fn settings(&self) -> HostSettings {
         self.root_view.settings()
     }
@@ -385,6 +389,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> BeatGrid for Host<S, O> {
     fn id(&self) -> BeatGridId {
         self.id
     }
+
     fn snapshot(&self) -> kithara_warp::BeatGridSnapshot {
         self.root_view.grid()
     }

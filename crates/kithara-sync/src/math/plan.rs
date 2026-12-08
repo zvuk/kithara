@@ -3,6 +3,7 @@ use std::num::NonZeroU32;
 use num_traits::ToPrimitive;
 
 use crate::{MIN_SPEED, consts::MAX_SPEED};
+
 /// One speed and its residence time in output seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CorrectionStep {

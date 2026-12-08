@@ -5,6 +5,7 @@ use crate::{DecodeResult, GaplessInfo, GaplessTailCompensation};
 
 /// Inline batch of chunks released by one `GaplessTrimmer` operation.
 pub type GaplessOutput = SmallVec<[AudioChunk; 2]>;
+
 use super::buffer::{BufferedChunks, chunk_frames, output_with, trim_leading, validate_geometry};
 
 /// Stateful PCM trimmer that applies one track's gapless contract.

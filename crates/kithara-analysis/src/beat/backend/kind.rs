@@ -7,6 +7,7 @@ pub(crate) mod consts {
     #[cfg(all(not(feature = "beat-nn"), feature = "beat-dsp"))]
     pub(crate) const SELECTED_DETECTOR: BeatDetectorKind = BeatDetectorKind::DspSpectral;
 }
+
 #[cfg(not(any(feature = "beat-nn", feature = "beat-dsp")))]
 compile_error!("the beat backend needs a detector: beat-nn or beat-dsp");
 

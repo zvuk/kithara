@@ -111,6 +111,7 @@ mod consts {
 fn unit_pcm(samples: Vec<f32>) -> Vec<u8> {
     samples.into_iter().flat_map(f32::to_le_bytes).collect()
 }
+
 fn deterministic_sample(index: usize, multiplier: usize, modulus: usize) -> f32 {
     let value = index.saturating_mul(multiplier) % modulus;
     let centered = i16::try_from(value).expect("sample residue below fixture modulus 257 fits i16")
@@ -239,6 +240,7 @@ fn encode_saw_i16() -> Vec<u8> {
         .flat_map(i16::to_le_bytes)
         .collect()
 }
+
 #[kithara::asset(ext = "pcm", content_type = "application/octet-stream", embed)]
 #[case::data()]
 fn encode_scale_i16() -> Vec<u8> {
@@ -247,6 +249,7 @@ fn encode_scale_i16() -> Vec<u8> {
         .flat_map(i16::to_le_bytes)
         .collect()
 }
+
 #[kithara::asset(ext = "pcm", content_type = "application/octet-stream", embed)]
 #[case::data()]
 fn encode_partial_i16() -> Vec<u8> {
@@ -310,6 +313,7 @@ fn warp_nominal_clicks() -> Vec<f32> {
 fn unit_f32(value: f64) -> f32 {
     num_traits::cast(value).expect("sine and click amplitudes bounded by one fit f32")
 }
+
 fn unit_f64(value: usize) -> f64 {
     num_traits::cast(value).expect("click window indices at most 256 fit f64 exactly")
 }

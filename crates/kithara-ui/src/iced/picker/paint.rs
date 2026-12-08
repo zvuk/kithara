@@ -41,12 +41,14 @@ impl<'a> PickerPaint<'a> {
         PickerMenu::new(self.skin).layer(text, anchor, self.items.iter().copied(), highlighted)
     }
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::{builtin, draw::DrawCmd, hosts::picker::picker_hits};
+
     #[kithara::test]
     fn popup_commands_are_a_separate_unclipped_frame_list() {
         let skin = builtin::skin();

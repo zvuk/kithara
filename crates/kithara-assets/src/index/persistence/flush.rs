@@ -24,11 +24,13 @@ use crate::error::AssetsResult;
 /// the same bytes.
 pub(crate) trait Flushable: Send + Sync {
     fn publication(&self) -> &PublicationState;
+
     /// Best-effort flush. Atomic at the directory-entry level (POSIX
     /// rename), but does NOT `sync_data` — payload pages may still be
     /// in the OS page cache when this returns. Used on the per-
     /// mutation hot path where throughput trumps strict durability.
     fn flush(&self) -> AssetsResult<()>;
+
     /// Durable flush. Forces payload pages to physical disk BEFORE
     /// the atomic rename, so any process that observes the canonical
     /// path post-return either sees no file or sees the fully durable
@@ -40,6 +42,7 @@ pub(crate) trait Flushable: Send + Sync {
     fn flush_durable(&self) -> AssetsResult<()> {
         self.flush()
     }
+
     fn name(&self) -> &'static str;
 }
 
@@ -351,6 +354,7 @@ mod tests {
         fn publication(&self) -> &PublicationState {
             &self.publication_state
         }
+
         fn flush(&self) -> AssetsResult<()> {
             self.flushes.fetch_add(1, Ordering::AcqRel);
             if let Some(flushed) = &self.flushed {
@@ -358,10 +362,12 @@ mod tests {
             }
             Ok(())
         }
+
         fn flush_durable(&self) -> AssetsResult<()> {
             self.durable_flushes.fetch_add(1, Ordering::AcqRel);
             Ok(())
         }
+
         fn name(&self) -> &'static str {
             self.name
         }
@@ -657,10 +663,12 @@ mod tests {
             release: Mutex<mpsc::Receiver<()>>,
             flushed: Sender<()>,
         }
+
         impl Flushable for Source {
             fn publication(&self) -> &PublicationState {
                 &self.publication_state
             }
+
             fn flush(&self) -> AssetsResult<()> {
                 let snapshot = self.current.load(Ordering::Acquire);
                 self.snapshot.send(()).unwrap();
@@ -669,12 +677,14 @@ mod tests {
                 self.flushed.send(()).unwrap();
                 Ok(())
             }
+
             fn flush_durable(&self) -> AssetsResult<()> {
                 self.persisted
                     .store(self.current.load(Ordering::Acquire), Ordering::Release);
                 self.durable.store(true, Ordering::Release);
                 Ok(())
             }
+
             fn name(&self) -> &'static str {
                 "stale-worker"
             }
@@ -1363,13 +1373,16 @@ mod tests {
             attempts: AtomicUsize,
             fail_first: AtomicBool,
         }
+
         impl Flushable for FailingSource {
             fn name(&self) -> &'static str {
                 "failing"
             }
+
             fn publication(&self) -> &PublicationState {
                 &self.publication_state
             }
+
             fn flush(&self) -> AssetsResult<()> {
                 self.attempts.fetch_add(1, Ordering::AcqRel);
                 if self.fail_first.swap(false, Ordering::AcqRel) {

@@ -238,6 +238,7 @@ impl EventBridge {
             }
         }));
     }
+
     /// Polling interval for time/duration updates (~10 Hz).
     const TIME_POLL_INTERVAL_MS: u64 = 100;
 
@@ -1096,11 +1097,13 @@ mod tests {
     }
 
     struct Discard;
+
     impl RenderSink for Discard {
         fn write(&mut self, _samples: &[f32]) -> Result<(), RenderSinkError> {
             Ok(())
         }
     }
+
     #[hang_watchdog(timeout = Duration::from_secs(1))]
     #[kithara::flash(io)]
     fn wait_for_host_event(
@@ -1178,6 +1181,7 @@ mod tests {
         completed(spawn_blocking(move || replay_consumed_track(runtime))).await;
         hang_reset!();
     }
+
     #[hang_watchdog]
     fn replay_consumed_track(runtime: tokio::runtime::Handle) {
         let pools = pools::build().expect("valid FFI pool policy");

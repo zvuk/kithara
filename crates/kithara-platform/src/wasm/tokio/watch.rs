@@ -12,6 +12,7 @@ pub use error::{RecvError, SendError};
 pub mod error {
     pub use super::super::errors::{RecvError, SendError};
 }
+
 use crate::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
 struct Meta {

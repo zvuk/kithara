@@ -184,6 +184,7 @@ fn collect_idents(expr: &Expr) -> HashSet<String> {
 }
 
 struct PathIdentCollector(HashSet<String>);
+
 impl<'ast> Visit<'ast> for PathIdentCollector {
     fn visit_expr_path(&mut self, ep: &'ast ExprPath) {
         if let Some(id) = ep.path.get_ident() {
@@ -194,6 +195,7 @@ impl<'ast> Visit<'ast> for PathIdentCollector {
 }
 
 struct PatIdentCollector(Vec<String>);
+
 impl<'ast> Visit<'ast> for PatIdentCollector {
     fn visit_pat_ident(&mut self, pi: &'ast PatIdent) {
         self.0.push(pi.ident.to_string());
@@ -209,6 +211,7 @@ mod tests {
         cfg: &'a GuardCascadeConfig,
         out: &'a mut Vec<Violation>,
     }
+
     impl<'ast> Visit<'ast> for V<'_> {
         fn visit_block(&mut self, b: &'ast Block) {
             scan_block(self.cfg, "fixture.rs", b, self.out);

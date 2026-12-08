@@ -1,4 +1,5 @@
 use crate::session::context::SessionGraph;
+
 pub(crate) fn start(
     context: &mut SessionGraph,
     sample_rate: u32,

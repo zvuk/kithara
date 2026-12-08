@@ -1081,6 +1081,7 @@ impl LaneOutcomes {
         }
         self.recorded = observation.placement_receipts.len();
     }
+
     fn settled(&mut self, o: &LinkObservation, now: SessionFrame) -> bool {
         self.observe(o);
         cue_preparations_settled(o)

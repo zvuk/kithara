@@ -43,6 +43,7 @@ impl Skin {
     pub(crate) fn rgba(&self, role: ColorRole) -> Rgba {
         self.palette[role]
     }
+
     /// The typography one document text style names, with the tone already
     /// selected.
     ///
@@ -65,6 +66,7 @@ impl Skin {
             ..role
         }
     }
+
     /// Resolves one state of a [`StateColors`]: a state naming no role paints
     /// nothing.
     pub(crate) fn tint(&self, role: Option<ColorRole>) -> Rgba {

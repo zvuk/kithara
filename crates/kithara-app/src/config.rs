@@ -34,6 +34,7 @@ use crate::{
 #[cfg(feature = "broadcast")]
 /// Feature-selected live broadcast configuration.
 pub type AppBroadcastConfig = kithara::broadcast::BroadcastConfig<AppPools>;
+
 #[cfg(not(feature = "broadcast"))]
 /// Empty broadcast configuration for builds without the service.
 #[derive(Clone, Debug, Default)]

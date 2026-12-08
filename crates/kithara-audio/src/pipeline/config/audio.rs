@@ -100,6 +100,7 @@ where
         self.media_info.as_ref()
     }
 }
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod document_tests {
     use kithara_decode::{DecoderBackend, GaplessMode};

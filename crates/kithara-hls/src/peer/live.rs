@@ -343,6 +343,7 @@ pub(super) mod tests {
         assert_eq!(outcome.seg_at_reader, expected);
         assert_eq!(reader.load(Ordering::Acquire), expected);
     }
+
     #[kithara::test(tokio)]
     #[case::independent_window(false, false)]
     #[case::inactive_failure(true, false)]

@@ -1,4 +1,5 @@
 use kithara_signal::ChannelLayout;
+
 #[derive(Clone, Copy)]
 enum LastLoudImplementation {
     Native,

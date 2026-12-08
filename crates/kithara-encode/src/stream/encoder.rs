@@ -43,6 +43,7 @@ pub(crate) trait AacStream: Send {
     fn encoder_delay_frames(&self) -> Option<u32> {
         None
     }
+
     fn finish(self: Box<Self>) -> EncodeResult<Vec<EncodedAccessUnit>>;
 
     fn push(&mut self, samples: &[f32]) -> EncodeResult<Vec<EncodedAccessUnit>>;

@@ -269,6 +269,7 @@ mod tests {
             assert_eq!(main_problem(&block.stmts).is_none(), valid, "{body}");
         }
     }
+
     #[test]
     fn duplicate_forbidden_inputs_have_one_diagnostic_key() {
         let (_directory, metadata) = workspace();

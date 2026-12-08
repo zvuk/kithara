@@ -508,10 +508,12 @@ async fn real_track_product_rows_reach_the_pcm_oracle(
 pub(crate) async fn synthetic_sources() -> PreparedSources {
     prepared_sources(Provider::Synthetic).await
 }
+
 #[kithara::fixture]
 pub(crate) async fn sweep_sources() -> PreparedSources {
     prepared_sources(Provider::Sweep).await
 }
+
 #[kithara::fixture]
 pub(crate) async fn mixed_sources() -> PreparedSources {
     prepared_sources(Provider::HlsMp3(HlsProtection::Plain)).await

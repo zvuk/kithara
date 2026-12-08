@@ -100,6 +100,7 @@ impl VariantTransition {
         self.outgoing_disposition
     }
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_abr::{AbrMode, AbrReason, AbrState, PendingAbrDecision, VariantIndex};

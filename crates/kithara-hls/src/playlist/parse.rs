@@ -809,6 +809,7 @@ mod tests {
         let media = result.unwrap();
         assert_eq!(media.segments.len(), expected_segments);
     }
+
     #[kithara::test]
     #[case::live(false)]
     #[case::vod(true)]

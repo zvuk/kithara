@@ -6,6 +6,7 @@ use super::{
     qualified_path_depth, readme_shape, split_module, struct_field_order, struct_init_order,
     thin_module_dir, trait_item_order,
 };
+
 pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, StyleConfig>;
 pub(crate) type Fixer = kithara_devtools_ratchet::Fixer<StyleConfig>;
 

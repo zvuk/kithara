@@ -59,18 +59,22 @@ impl EnergyMap {
     pub const fn sample_rate(&self) -> NonZeroU32 {
         self.rate
     }
+
     #[must_use]
     pub const fn step_frames(&self) -> NonZeroU32 {
         self.step
     }
+
     #[must_use]
     pub fn db_range(&self) -> Range<f32> {
         self.db.clone()
     }
+
     #[must_use]
     pub fn samples(&self) -> &[[u8; 5]] {
         &self.values
     }
+
     #[must_use]
     pub const fn coverage(&self) -> &RangeSet<u64> {
         &self.coverage

@@ -311,6 +311,7 @@ impl DecoderGeneration {
         self.holdback = None;
         self.staged.pop_front().or_else(|| self.gapless.next())
     }
+
     pub(crate) fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         if self.finished {
             return Ok(DecoderChunkOutcome::Eof);
@@ -1069,6 +1070,7 @@ mod tests {
 
         assert!(!generation.is_finished());
     }
+
     struct HeadSeekDecoder {
         spec: AudioSpec,
         origin: Option<Duration>,

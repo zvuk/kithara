@@ -584,6 +584,7 @@ mod tests {
         super::{declaration::Artifact, tests::declaration},
         *,
     };
+
     #[test]
     fn owner_guards_bind_sources_input_and_safety_before_measurement() {
         let mut d: Declaration = serde_json::from_value(declaration()).unwrap();

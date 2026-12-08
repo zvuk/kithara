@@ -115,6 +115,7 @@ pub fn audio_clock_pace<S>(config: &HostConfig<S>) -> Duration {
         f64::from(frames.get()) / f64::from(config.settings().sample_rate().get()),
     )
 }
+
 /// Progress publication quantum. Sampling the latest committed event between
 /// render blocks bounds each endpoint's reporting lag by this quantum.
 const PROGRESS_QUANTUM_SECS: f64 = 0.1;

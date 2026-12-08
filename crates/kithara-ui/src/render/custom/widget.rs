@@ -87,6 +87,7 @@ pub trait CustomWidget: 'static {
         Repaint::None
     }
 }
+
 pub(crate) struct MappedCustom<Widget, Map> {
     map: Map,
     widget: Widget,

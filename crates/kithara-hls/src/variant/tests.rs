@@ -4330,6 +4330,7 @@ async fn a_ready_gate_never_outruns_the_bytes() {
          gate={gate:?} read={read:?}"
     );
 }
+
 use crate::variant::PlaylistTail;
 
 fn build_live_variant(
@@ -4955,10 +4956,12 @@ mod alias_publication {
         state: AtomicU8,
         gate: Arc<Barrier>,
     }
+
     impl Subscriber for PauseLookup {
         fn enabled(&self, metadata: &Metadata<'_>) -> bool {
             metadata.target() == "kithara_hls_probe"
         }
+
         fn event(&self, event: &Event<'_>) {
             let fields = event.metadata().fields();
             if fields.field("found_seg").is_some() {
@@ -4974,14 +4977,17 @@ mod alias_publication {
                 self.gate.wait();
             }
         }
+
         fn new_span(&self, attrs: &Attributes<'_>) -> Id {
             NoSubscriber::new().new_span(attrs)
         }
+
         fn record(&self, _: &Id, _: &Record<'_>) {}
         fn record_follows_from(&self, _: &Id, _: &Id) {}
         fn enter(&self, _: &Id) {}
         fn exit(&self, _: &Id) {}
     }
+
     #[kithara::test(tokio)]
     #[case::read(false)]
     #[case::descriptor(true)]
@@ -5100,6 +5106,7 @@ async fn live_incoming_session_opens_after_prefix_retirement(#[case] container: 
     variant.rebuild_with_decoder_probe(&ctx, 1);
     assert!(queue_seg_indices(&variant).iter().all(|index| *index >= 1));
 }
+
 #[kithara::test(tokio)]
 #[case::grow(128)]
 #[case::shrink(32)]

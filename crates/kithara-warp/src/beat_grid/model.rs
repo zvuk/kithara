@@ -226,12 +226,15 @@ impl BeatGridView for ModelGridView {
     fn axis(&self) -> MapAxis {
         MapAxis::Asset(self.axis)
     }
+
     fn id(&self) -> BeatGridId {
         self.id
     }
+
     fn revision(&self) -> BeatGridRevision {
         self.revision
     }
+
     fn state(&self) -> BeatGridState {
         self.state
     }

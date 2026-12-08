@@ -223,6 +223,7 @@ impl TableFace {
         }
         list.clip(body, rows.finish());
     }
+
     fn paint_cell(
         &self,
         list: &mut DrawListBuilder,

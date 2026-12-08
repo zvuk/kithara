@@ -67,6 +67,7 @@ fn a_declick_stop_changes_its_first_frame_and_reaches_silence_on_its_last() {
     assert_eq!(fade.remaining(), 0);
     assert!(fade.settled());
 }
+
 use crate::CrossfadeCurve;
 
 #[kithara::test]

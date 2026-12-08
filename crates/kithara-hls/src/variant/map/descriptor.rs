@@ -176,18 +176,23 @@ where
     fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
         self.layout.published(|| self.descriptor(index as usize))
     }
+
     fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
         self.layout.published(|| self.descriptor_at_byte(byte))
     }
+
     fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {
         self.layout.published(|| self.descriptor_at_time(time))
     }
+
     fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
         self.layout.published(|| self.descriptor_after_byte(byte))
     }
+
     fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
         self.layout.poll_published(|| self.descriptor_at_byte(byte))
     }
+
     fn poll_segment_at_time(&self, time: Duration) -> Poll<Option<SegmentDescriptor>> {
         self.layout.poll_published(|| self.descriptor_at_time(time))
     }

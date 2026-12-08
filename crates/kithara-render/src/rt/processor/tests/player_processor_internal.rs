@@ -16,28 +16,36 @@ use crate::{
     bridge::{DeckPart, Fade, FadeDir, Returned, Slot, SlotState},
     rt::{DeckMixerConfig, track::PlayerTrack},
 };
+
 #[derive(Clone, Copy)]
 enum TrackCommandScenario {
     DuplicateLoad,
     LoadOnly,
     LoadThenUnload,
 }
+
 const MAX_BLOCK_FRAMES: u32 = 1024;
+
 fn make_processor() -> (TestMixer, Control) {
     legacy_fixture::processor(legacy_fixture::slots(3), MAX_BLOCK_FRAMES, RATE)
 }
+
 fn block(processor: &mut TestMixer) {
     render(processor, MAX_BLOCK_FRAMES as usize);
 }
+
 fn create_mock_player_resource(input: &'static [u8]) -> Resource {
     create_mock_player_resource_with_duration(input, 60.0)
 }
+
 fn create_mock_player_resource_with_duration(input: &'static [u8], seconds: f64) -> Resource {
     legacy_fixture::resource(input, seconds, AudioSpec::stereo(RATE))
 }
+
 fn create_duration_player_resource(duration: Duration) -> Resource {
     create_mock_player_resource_with_duration(&[0, 0, 0, 63], duration.as_secs_f64())
 }
+
 #[kithara::test]
 fn processor_renders_silence_when_no_tracks() {
     let (processor, _control) = make_processor();

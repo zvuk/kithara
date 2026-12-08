@@ -17,6 +17,7 @@ pub trait LinkedDeck<S>: HostedDeck<S> {
     /// # Errors
     /// Returns the refusal of an alignment batch.
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
+
     /// Delivers the planned Host trajectory to every active synchronized track.
     fn retime(
         &mut self,
@@ -24,16 +25,22 @@ pub trait LinkedDeck<S>: HostedDeck<S> {
         frames: &[SessionFrame],
         out: &mut Outbox<'_>,
     );
+
     /// Delivers analysis to the track owning the item.
     fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>);
+
     /// Whether this deck follows the Host's tempo.
     fn synced(&self) -> bool;
+
     /// Maximum lane lead among sounding synchronized tracks.
     fn lead(&self, delivery: FrameCount) -> Option<FrameCount>;
+
     /// Minimum available room among lanes that would receive a retime.
     fn lane_room(&self) -> usize;
+
     /// Scope batches needed to reopen silent tracks during a retime.
     fn scope_parts(&self) -> usize;
+
     /// Closes phase against the new trajectory without a commanded speed step.
     fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>);
 }

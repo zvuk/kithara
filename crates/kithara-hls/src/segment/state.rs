@@ -261,6 +261,7 @@ where
     bound = S: HasPool<u8> + Send + Sync + 'static
 )]
 pub(crate) struct Downloading;
+
 /// Committed on disk; carries the resolved `final_len`.
 #[derive(kithara_derive::Phase)]
 #[phase(
@@ -271,6 +272,7 @@ pub(crate) struct Downloading;
     bound = S: HasPool<u8> + Send + Sync + 'static
 )]
 pub(crate) struct Loaded;
+
 /// Returned to the dispatch pool (recoverable failure / cancel / evict).
 #[derive(kithara_derive::Phase)]
 #[phase(
@@ -281,6 +283,7 @@ pub(crate) struct Loaded;
     bound = S: HasPool<u8> + Send + Sync + 'static
 )]
 pub(crate) struct Missing;
+
 /// Announced live media whose body is not published yet; a newer playlist owns rearming it.
 #[derive(kithara_derive::Phase)]
 #[phase(
@@ -291,6 +294,7 @@ pub(crate) struct Missing;
     bound = S: HasPool<u8> + Send + Sync + 'static
 )]
 pub(crate) struct Unpublished;
+
 /// Terminal: the downloader exhausted its retry budget on this slot. Never
 /// re-dispatched (`try_claim` only CAS's from `Missing`) and surfaced to
 /// readers as a terminal error via [`SegmentSlotState::is_failed`].

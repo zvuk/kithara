@@ -1627,6 +1627,7 @@ mod tests {
         assert!(!item.state.lock().is_queue_loading());
         assert!(item.event_bridge.lock().bus.is_none());
     }
+
     #[kithara::test]
     fn duration_before_loaded_still_announces_ready_to_play_once() {
         let item = item_for("https://example.com/a.mp3");

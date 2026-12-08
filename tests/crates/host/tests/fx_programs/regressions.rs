@@ -246,9 +246,11 @@ impl DeckEffect for Extreme {
             }
         }
     }
+
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.domain
     }
+
     fn set(&mut self, change: FxParamChange) {
         assert!(
             self.domain[change.index].contains(change.value),
@@ -257,9 +259,11 @@ impl DeckEffect for Extreme {
         );
         self.value = change.value;
     }
+
     fn tail_exhausted(&self) -> bool {
         true
     }
+
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 

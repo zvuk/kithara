@@ -41,9 +41,11 @@ impl Dir {
     pub(super) fn gradle_log(&self) -> PathBuf {
         self.root.join("gradle.log")
     }
+
     pub(super) fn results(&self) -> PathBuf {
         self.root.join("test-results")
     }
+
     pub(super) fn report(&self) -> PathBuf {
         self.root.join("test-report")
     }

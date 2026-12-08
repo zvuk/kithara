@@ -105,6 +105,7 @@ fn all_cfg(values: impl Iterator<Item = Option<bool>>) -> Option<bool> {
     }
     result
 }
+
 /// Drop every violation the workspace's lint excludes cover: path globs,
 /// `#[cfg(test)]` code, and excluded inline modules.
 pub fn apply_lint_excludes(

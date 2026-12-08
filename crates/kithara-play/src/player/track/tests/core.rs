@@ -161,6 +161,7 @@ impl Rig {
             .collect()
     }
 }
+
 pub(super) type Track = PlayerImpl;
 
 pub(super) fn rig() -> Rig {

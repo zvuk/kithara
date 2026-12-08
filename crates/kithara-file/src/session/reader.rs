@@ -55,6 +55,7 @@ impl ReaderEventSink for FileReaderEventSink {
         });
     }
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_events::{BusEvent, DEFAULT_EVENT_BUS_CAPACITY, TryRecvError};

@@ -815,9 +815,11 @@ mod origin_tests {
                     .expect("small integer rate conversion"),
             })
         }
+
         fn capabilities(&self) -> ResamplerCapabilities {
             ResamplerCapabilities::FIXED_RATIO | ResamplerCapabilities::STANDALONE
         }
+
         fn name(&self) -> &'static str {
             "repeat-fixture"
         }
@@ -827,27 +829,35 @@ mod origin_tests {
         fn capabilities(&self) -> ResamplerCapabilities {
             ResamplerCapabilities::FIXED_RATIO | ResamplerCapabilities::STANDALONE
         }
+
         fn channels(&self) -> NonZeroUsize {
             NonZeroUsize::MIN
         }
+
         fn input_frames_max(&self) -> usize {
             4
         }
+
         fn input_frames_next(&self) -> usize {
             4
         }
+
         fn mode(&self) -> ResamplerMode {
             self.mode
         }
+
         fn output_frames_for_input(&self, frames: usize) -> usize {
             frames * self.factor
         }
+
         fn output_frames_max(&self) -> usize {
             4 * self.factor
         }
+
         fn output_frames_next(&self) -> usize {
             4 * self.factor
         }
+
         fn process_into_buffer(
             &mut self,
             input: &[&[f32]],
@@ -858,6 +868,7 @@ mod origin_tests {
             }
             Ok(ResamplerProcess::new(4, 4 * self.factor))
         }
+
         fn reset(&mut self) {}
     }
 
@@ -933,18 +944,23 @@ mod origin_tests {
                 Some(AudioSpec::mono(delay.sample_rate).duration_for(delay.frames)?);
             Ok(())
         }
+
         fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
             self.original
         }
+
         fn duration(&self) -> Option<crate::DecoderDuration> {
             Some(self.declared)
         }
+
         fn media_origin(&self) -> Option<Duration> {
             self.media_origin
         }
+
         fn spec(&self) -> AudioSpec {
             AudioSpec::mono(self.rate)
         }
+
         fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
             let end = self.origin + self.length;
             if self.next_frame == end {
@@ -976,12 +992,15 @@ mod origin_tests {
                 sample_buffer(&self.pools, &samples),
             ))))
         }
+
         fn seek(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
             self.seek_selected(position, false)
         }
+
         fn seek_prefix(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
             self.seek_selected(position, true)
         }
+
         fn update_byte_len(&self, _len: u64) {}
     }
 
@@ -1349,6 +1368,7 @@ mod origin_tests {
             assert_eq!(endpoint - original, Duration::from_secs(1));
         }
     }
+
     #[cfg(feature = "resample-rubato")]
     #[kithara::test]
     #[kithara::hang_watchdog]

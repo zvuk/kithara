@@ -220,6 +220,7 @@ fn rounded_endpoints_do_not_authorize_a_different_mapping_join() {
     let rounded = SourceSpan::new(1, 4, rate, 2).expect("same slope, wrong phase");
     assert!(first.followed_by(rounded).is_none());
 }
+
 #[kithara::test]
 fn source_span_requires_output_and_preserves_valid_source_boundaries() {
     let rate = NonZeroU32::new(48_000).expect("rate");

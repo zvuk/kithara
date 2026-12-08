@@ -103,6 +103,7 @@ where
     pub fn play(&self) {
         let _ = self.call(QueueCommand::Play { at: When::Next });
     }
+
     pub fn pause(&self) {
         let _ = self.call(QueueCommand::Pause { at: When::Next });
     }
@@ -241,9 +242,11 @@ where
     pub fn set_repeat(&self, mode: RepeatMode) {
         let _ = self.call(QueueCommand::SetRepeat(mode));
     }
+
     pub fn set_playback_order(&self, order: PlaybackOrder) {
         let _ = self.call(QueueCommand::SetPlaybackOrder(order));
     }
+
     pub fn set_action_at_item_end(&self, action: ActionAtItemEnd) {
         let _ = self.call(QueueCommand::SetActionAtItemEnd(action));
     }

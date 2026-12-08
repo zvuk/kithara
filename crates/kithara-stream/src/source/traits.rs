@@ -242,18 +242,23 @@ mod tests {
         fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
             None
         }
+
         fn len(&self) -> Option<u64> {
             self.len
         }
+
         fn phase(&self) -> SourcePhase {
             self.phase
         }
+
         fn phase_at(&self, _range: Range<u64>) -> SourcePhase {
             self.phase
         }
+
         fn position(&self) -> u64 {
             self.position.load(Ordering::Acquire)
         }
+
         fn set_position(&self, pos: u64) {
             self.position.store(pos, Ordering::Release);
         }
@@ -277,19 +282,24 @@ mod tests {
             playhead: Arc<PlayheadState>,
             position: Arc<AtomicU64>,
         }
+
         impl Source for ReadySource {
             fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
                 Arc::clone(&self.playhead) as Arc<dyn PlayheadRead>
             }
+
             fn playhead_write(&self) -> Arc<dyn PlayheadWrite> {
                 Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite>
             }
+
             fn activity(&self) -> Activity {
                 self.activity.clone()
             }
+
             fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
                 self.activity_writer.take()
             }
+
             fn wait_range(
                 &mut self,
                 _range: Range<u64>,
@@ -298,12 +308,15 @@ mod tests {
             ) -> StreamResult<WaitOutcome> {
                 Ok(WaitOutcome::Ready)
             }
+
             fn read_at(&mut self, _offset: u64, _buf: &mut [u8]) -> StreamResult<ReadOutcome> {
                 Ok(ReadOutcome::Eof)
             }
+
             fn phase_at(&self, _range: Range<u64>) -> SourcePhase {
                 SourcePhase::Ready
             }
+
             fn probe(&self) -> Arc<dyn SourceProbe> {
                 Arc::new(FixedPhase {
                     phase: SourcePhase::Ready,
@@ -311,15 +324,19 @@ mod tests {
                     position: Arc::clone(&self.position),
                 })
             }
+
             fn len(&self) -> Option<u64> {
                 Some(100)
             }
+
             fn position(&self) -> u64 {
                 self.position.load(Ordering::Acquire)
             }
+
             fn advance(&self, n: u64) {
                 self.position.fetch_add(n, Ordering::AcqRel);
             }
+
             fn set_position(&self, pos: u64) {
                 self.position.store(pos, Ordering::Release);
             }
@@ -343,19 +360,24 @@ mod tests {
             playhead: Arc<PlayheadState>,
             position: Arc<AtomicU64>,
         }
+
         impl Source for MinimalSource {
             fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
                 Arc::clone(&self.playhead) as Arc<dyn PlayheadRead>
             }
+
             fn playhead_write(&self) -> Arc<dyn PlayheadWrite> {
                 Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite>
             }
+
             fn activity(&self) -> Activity {
                 self.activity.clone()
             }
+
             fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
                 self.activity_writer.take()
             }
+
             fn wait_range(
                 &mut self,
                 _range: Range<u64>,
@@ -364,12 +386,15 @@ mod tests {
             ) -> StreamResult<WaitOutcome> {
                 Ok(WaitOutcome::Ready)
             }
+
             fn read_at(&mut self, _offset: u64, _buf: &mut [u8]) -> StreamResult<ReadOutcome> {
                 Ok(ReadOutcome::Eof)
             }
+
             fn phase_at(&self, _range: Range<u64>) -> SourcePhase {
                 SourcePhase::Waiting
             }
+
             fn probe(&self) -> Arc<dyn SourceProbe> {
                 Arc::new(FixedPhase {
                     phase: SourcePhase::Waiting,
@@ -377,15 +402,19 @@ mod tests {
                     position: Arc::clone(&self.position),
                 })
             }
+
             fn len(&self) -> Option<u64> {
                 None
             }
+
             fn position(&self) -> u64 {
                 self.position.load(Ordering::Acquire)
             }
+
             fn advance(&self, n: u64) {
                 self.position.fetch_add(n, Ordering::AcqRel);
             }
+
             fn set_position(&self, pos: u64) {
                 self.position.store(pos, Ordering::Release);
             }

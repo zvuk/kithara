@@ -7,6 +7,7 @@ use kithara_waveform::{AnalysisParams, WaveformAnalyzer};
 
 mod consts {
     use std::num::NonZeroU32;
+
     /// Native analysis windows per bucket.
     pub(super) const FOLD: NonZeroU32 = NonZeroU32::MIN;
     /// Interleaved channels of the excerpt.

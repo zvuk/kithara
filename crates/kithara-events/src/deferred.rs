@@ -189,6 +189,7 @@ mod tests {
             );
         }
     }
+
     #[kithara::test(tokio)]
     async fn flush_map_preserves_order_and_overflow_for_raw_observations() {
         let bus = EventBus::new(8);

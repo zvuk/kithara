@@ -153,6 +153,7 @@ mod tests {
         extent.prove_end(50_000);
         assert_eq!(extent.frames(), Some(50_000));
     }
+
     #[kithara::test]
     fn an_absolute_raw_endpoint_round_trips_a_subsecond_source_frame() {
         let mut extent = Extent::default();

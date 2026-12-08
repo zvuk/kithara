@@ -317,6 +317,7 @@ impl WaveformAnalyzer {
 pub(super) const fn selected(index: u64) -> bool {
     index == 0 || index % 3 == 2
 }
+
 pub(super) const fn body(index: u64) -> u64 {
     index / 3 + (index % 3 + 1) / 3
 }

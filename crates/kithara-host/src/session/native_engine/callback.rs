@@ -157,6 +157,7 @@ mod tests {
             );
         }
     }
+
     #[kithara::test]
     fn a_reopened_callback_starts_a_fresh_clock_without_underflow() {
         let rate = NonZeroU32::new(48_000).expect("rate");

@@ -33,6 +33,7 @@ impl OwnerPosts {
     pub(crate) fn new() -> Self {
         Self::default()
     }
+
     pub(crate) fn drain<S, O: HostOwner<S>>(
         &mut self,
         owner: &mut O,
@@ -98,6 +99,7 @@ impl OwnerPosts {
         }
     }
 }
+
 fn measured_stream_shape<T, S>(state: &SessionState<T, S>) -> Option<StreamShape> {
     if state.output_phase == OutputPhase::Starting {
         return None;

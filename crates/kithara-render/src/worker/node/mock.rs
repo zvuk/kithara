@@ -13,12 +13,14 @@ use crate::{
     test_pools::{TestPools, pools},
     worker::{PcmReceiver, reader::PcmLead},
 };
+
 pub(in crate::worker::node) struct NodeFixture {
     pub(in crate::worker::node) node: DecoderNode<ScriptedSource, TestPools>,
     pub(in crate::worker::node) receiver: PcmReceiver,
     pub(in crate::worker::node) activity: Activity,
     pub(in crate::worker::node) lane: Sender<crate::LaneProtocol>,
 }
+
 impl NodeFixture {
     pub(in crate::worker::node) async fn new(capacity: usize) -> Self {
         Self::with_steps(capacity, []).await
@@ -78,6 +80,7 @@ impl NodeFixture {
             lane,
         }
     }
+
     pub(in crate::worker::node) fn stage(&mut self, packet: crate::worker::PcmPacket) {
         assert!(self.node.pending.is_none(), "one pending owner");
         self.node.pending = Some(PendingPacket {

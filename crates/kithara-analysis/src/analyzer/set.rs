@@ -938,6 +938,7 @@ mod tests {
             "what a server stores is what a client without an analyzer gets back"
         );
     }
+
     #[kithara::test]
     fn direct_intake_and_restore_keep_origins_separate_from_raw_coverage(
         analysis_silence: Vec<f32>,

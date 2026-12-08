@@ -306,6 +306,7 @@ mod tests {
             "only the graph may answer the batch"
         );
     }
+
     #[kithara::test(native)]
     fn offline_tail_keeps_the_gain_law_across_a_delayed_packet() {
         use kithara_platform::thread;

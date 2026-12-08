@@ -252,6 +252,7 @@ async fn deterministic_once_lock_main_thread_enters_contended_acquisition() {
     assert_eq!(*value, 41);
     worker.join_async().await.expect("initializer joined");
 }
+
 #[wasm_bindgen_test]
 fn regression_receiver_drop_closes_queued_replies_with_live_senders() {
     init_main_thread();

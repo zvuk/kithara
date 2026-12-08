@@ -22,6 +22,7 @@ use support::{Test, resource, source};
 use tempfile::tempdir;
 
 const ROOT: &str = "processed-asset";
+
 /// Stream `data` through a Pending writer and commit it.
 fn write_commit<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8]) {
     let AcquisitionResult::Pending(w) = acq else {

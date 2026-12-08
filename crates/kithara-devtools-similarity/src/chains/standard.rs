@@ -77,12 +77,15 @@ fn iterator(inner: Vec<Ty>) -> Vec<Ty> {
 fn is_option(ty: &Ty) -> bool {
     ty.is(&["std", "option", "Option"])
 }
+
 fn is_result(ty: &Ty) -> bool {
     ty.is(&["std", "result", "Result"])
 }
+
 fn is_vec(ty: &Ty) -> bool {
     ty.is(&["std", "vec", "Vec"])
 }
+
 fn is_slice(ty: &Ty) -> bool {
     matches!(ty, Ty::Slice(_))
 }

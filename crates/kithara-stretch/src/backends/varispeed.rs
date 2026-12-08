@@ -176,6 +176,7 @@ mod tests {
     async fn wide_varispeed_reuses_prepared_storage_when_the_ratio_changes() {
         const CHANNELS: usize = 9;
         const FRAMES: usize = 64;
+
         #[kithara::allow_block]
         fn prepare() -> VarispeedElastic {
             let config = ElasticConfig::builder()
@@ -189,6 +190,7 @@ mod tests {
                 .expect("valid wide-channel preparation");
             VarispeedElastic::prepare(config).expect("prepared varispeed")
         }
+
         #[kithara::no_block(budget_ms = 1_000)]
         async fn process(
             engine: &mut VarispeedElastic,
@@ -198,6 +200,7 @@ mod tests {
         ) -> Result<(), ElasticError> {
             engine.process(request, source, output)
         }
+
         #[kithara::allow_block]
         fn release(engine: VarispeedElastic) {
             drop(engine);

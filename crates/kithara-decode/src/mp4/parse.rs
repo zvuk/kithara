@@ -156,6 +156,7 @@ fn read_be_i64(data: &[u8]) -> Option<i64> {
     let bytes: [u8; 8] = data.get(..8)?.try_into().ok()?;
     Some(i64::from_be_bytes(bytes))
 }
+
 fn parse_elst_v0(payload: &[u8], offset: &mut usize) -> Result<Mp4EditListEntry, Mp4MetadataError> {
     let segment_duration = u64::from(
         read_be_u32(slice(payload, *offset, 4, "elst v0 segment duration")?)

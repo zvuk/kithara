@@ -175,6 +175,7 @@ pub struct FfiItemState {
     pub error: Option<String>,
     pub loaded_ranges: Vec<FfiTimeRange>,
 }
+
 /// FFI-friendly mirror of [`ItemStatus`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, kithara_derive::Mirror)]
 #[mirror(from = ItemStatus)]

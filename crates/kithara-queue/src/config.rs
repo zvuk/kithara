@@ -158,6 +158,7 @@ where
         Self::with_factory(PlayerFactory)
     }
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_play::{PlayWorker, PlayWorkerConfig};

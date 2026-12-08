@@ -796,9 +796,11 @@ mod tests {
                 f64::from(frames) / f64::from(consts::SAMPLE_RATE),
             ))
         }
+
         fn event_bus(&self) -> &EventBus {
             &self.bus
         }
+
         fn metadata(&self) -> &TrackMetadata {
             &self.meta
         }
@@ -808,6 +810,7 @@ mod tests {
         fn position(&self) -> Duration {
             self.position_duration()
         }
+
         fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
             let Some(frames) = self.take_frames(buf.len() / 2) else {
                 return Ok(self.eof());
@@ -821,6 +824,7 @@ mod tests {
                 source_span: None,
             })
         }
+
         fn read_planar<'a>(
             &mut self,
             output: &'a mut [&'a mut [f32]],

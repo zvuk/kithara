@@ -329,6 +329,7 @@ where
             inner: Arc::clone(&self.inner),
         })
     }
+
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
         self.ensure_not_cancelled()?;
         let requested_end = offset.saturating_add(buf.len() as u64);
@@ -369,6 +370,7 @@ where
         );
         Some(Box::new(hooks))
     }
+
     fn wait_range(
         &mut self,
         range: Range<u64>,

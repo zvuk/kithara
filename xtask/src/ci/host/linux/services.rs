@@ -686,6 +686,7 @@ mod tests {
             pins: PathBuf::from("/etc/kithara-ci/pins.toml"),
         }
     }
+
     use clap::Parser;
 
     use super::*;
@@ -703,6 +704,7 @@ mod tests {
         }
         assert_eq!(worker_slice(), "[Slice]\nTasksMax=8192\n");
     }
+
     use crate::{
         Cli,
         ci::{config::fixture, host::linux::profile::tests::host_fixture, process::Recording},

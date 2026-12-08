@@ -404,6 +404,7 @@ mod tests {
 
         assert_eq!(judged, 1);
     }
+
     #[test]
     fn concurrent_publications_of_the_same_check_keep_a_complete_store() {
         let fixture = Fixture::new(&[("lib.rs", "fn main() {}")]);

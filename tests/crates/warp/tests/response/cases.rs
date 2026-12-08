@@ -9,6 +9,7 @@ pub(crate) const TONES_HZ: [f64; 4] = [440.0, 880.0, 1_760.0, 3_520.0];
 pub(crate) const TONE_DOMINANCE_RATIO: f64 = 4.0;
 pub(crate) const MIN_SIGNAL_RMS: f64 = 0.003;
 pub(crate) const WARMUP_BLOCK_BUDGET: usize = 200;
+
 pub(crate) fn response_backends() -> ElasticBackendConfig {
     ElasticBackendConfig::builder()
         .signalsmith(

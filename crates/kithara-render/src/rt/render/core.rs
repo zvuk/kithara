@@ -287,6 +287,7 @@ impl RenderPass {
         self.eq.update_sample_rate(sample_rate);
         self.filter.update_sample_rate(sample_rate);
     }
+
     pub(crate) fn set_mix(&mut self, change: DeckMixSettingsChange) {
         match change {
             DeckMixSettingsChange::Volume(_) => self.release_output(DeckParameter::VOLUME),
