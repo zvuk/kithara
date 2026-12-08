@@ -28,7 +28,7 @@ const FIXTURE_RATE: u32 = 48_000;
 #[case::mono(include_bytes!("../../../tests/decode/fixtures/android-layout-1.aac").as_slice(), Speakers::FRONT_CENTER)]
 #[case::stereo(include_bytes!("../../../tests/decode/fixtures/android-layout-2.aac").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT)]
 #[case::surround_5_1(include_bytes!("../../../tests/decode/fixtures/android-layout-6.aac").as_slice(), Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER | Speakers::LFE | Speakers::BACK_LEFT | Speakers::BACK_RIGHT)]
-#[case::surround_7_1(include_bytes!("../../../tests/decode/fixtures/android-layout-8.aac").as_slice(), Speakers::all())]
+#[case::surround_7_1(include_bytes!("../../../tests/decode/fixtures/android-layout-8.m4a").as_slice(), Speakers::all())]
 fn channel_layout_mediacodec_roles_and_output_format_change(
     #[case] bytes: &[u8],
     #[case] roles: Speakers,

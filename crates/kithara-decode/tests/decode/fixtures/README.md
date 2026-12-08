@@ -22,12 +22,18 @@ The front-wide roles remain explicitly unspecified in the public layout.
 `layout-{1,2,6,8}.wav` freeze the existing PCM test inputs: 4096 frames,
 WAVEEXT masks 4, 3, 0x3f and 0x63f, with the same per-channel signed-16 values.
 
-`android-layout-{1,2,6,8}.aac` contain 24000 authored frames at 48000 Hz,
-with the same channel tones and amplitude as `layout-6.aac`, adding 560/640 Hz
-for the last two 7.1 channels. Generated with ffmpeg@8 from s16le using
-`-c:a aac -b:a N*96000 -f adts` and explicit mono/stereo/5.1/7.1 layouts;
-7.1 additionally uses `-aac_pce 1` to declare back/side roles rather than the
-front-wide cfg7 arrangement. Android conformance verifies the native output
-mask, every packet's 1024-frame span, and each decoded channel's dominant tone.
-Standalone FLAC goes through Android's PCM-producing extractor without an
-output role declaration; it separately verifies all lossless samples and seeks.
+`android-layout-{1,2,6}.aac` and `android-layout-8.m4a` contain 24000
+authored frames at 48000 Hz, with the same channel tones and amplitude as
+`layout-6.aac`, adding 560/640 Hz for the last two 7.1 channels. Generated with
+ffmpeg@8 from s16le using `-c:a aac -b:a N*96000 -f adts` and explicit
+mono/stereo/5.1/7.1 layouts; 7.1 additionally uses `-aac_pce 1` to declare
+back/side roles rather than the front-wide cfg7 arrangement. The 7.1 packets
+are losslessly remuxed using `-c:a copy -movflags +faststart` into M4A to carry
+the complete PCE in AudioSpecificConfig: Android's ADTS extractor reports
+zero channels for an ADTS channel_configuration of zero and omits the PCE
+from its codec configuration. The M4A configuration declares eight channels;
+positioned roles still must come from the actual MediaCodec output mask.
+Android conformance verifies that mask, every packet's 1024-frame span, and
+each decoded channel's dominant tone. Standalone FLAC goes through Android's
+PCM-producing extractor without an output role declaration; it separately
+verifies all lossless samples and seeks.
