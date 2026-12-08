@@ -1,0 +1,137 @@
+id: arch.thread-spawn-owner
+message: |
+  Native thread and runtime creation belongs to the platform primitives,
+  worker dispatchers and compute pool, Host sessions, and process entry points.
+  Use the existing owner for the required work. The legacy admissions recorded
+  in this rule can only shrink. Creation hidden inside a macro body stays
+  outside this direct-creation check, and per-process instance counts remain an
+  ownership contract beyond it.
+severity: error
+language: Rust
+files:
+  - crates/*/src/**/*.rs
+ignores:
+  - "**/tests/**"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "**/*_tests/**"
+  - "**/test_*.rs"
+  - crates/kithara-test-utils/**
+  - crates/kithara-fixture-gen/**
+  - crates/kithara-devtools/**
+  - crates/kithara-devtools-*/**
+  # The parent module admits this shared rig only under cfg(test).
+  - crates/kithara-app/src/gui/rig.rs
+  - "**/wasm.rs"
+  - crates/kithara-app/src/web/**
+  - crates/kithara-decode/src/webcodecs/**
+  - crates/kithara-ffi/src/web/**
+  # Shared creation mechanisms and native session/output owners.
+  - crates/kithara-platform/**
+  - crates/kithara-worker/src/threads.rs
+  - crates/kithara-worker/src/compute/native.rs
+  - crates/kithara-host/src/session/native_engine/start.rs
+  - crates/kithara-host/src/session/native_engine/paced.rs
+  - crates/kithara-app/src/bin/kithara/desktop.rs
+  - crates/kithara-analyze/src/main.rs
+  - crates/kithara-ffi/src/native/runtime.rs
+  # Initially approved legacy sites, each with its retirement change.
+  # decode-native-parser-thread-owner
+  - crates/kithara-decode/src/symphonia/packets.rs
+  # audio-rebuild-thread-owner
+  - crates/kithara-audio/src/pipeline/source/change.rs
+  # app-engine-thread-owner
+  - crates/kithara-app/src/engine/thread.rs
+  # broadcast-origin-runtime-owner
+  - crates/kithara-broadcast/src/server.rs
+  # assets-flush-hub-dispatcher
+  - crates/kithara-assets/src/index/persistence/worker.rs
+  # ffi-time-observer-thread-owner
+  - crates/kithara-ffi/src/native/bridge/event.rs
+  # Dispatcher callers use the worker mechanism and need no raw-spawn admission:
+  # analysis-persistence-dispatcher-owner: kithara-app/src/wave_cache/persistence.rs
+  # broadcast-background-dispatcher-owner: kithara-broadcast/src/service/broadcast.rs
+  # record-background-dispatcher-owner: kithara-record/src/live/recorder.rs
+utils:
+  test-only-attribute:
+    any:
+      - pattern: '#[cfg(test)]'
+      - pattern: '#[cfg(all(test))]'
+      - pattern: '#[cfg(all($$$BEFORE, test, $$$AFTER))]'
+      - pattern: '#[cfg(all($$$BEFORE, test))]'
+  wasm-only-attribute:
+    any:
+      - pattern: '#[cfg(target_arch = "wasm32")]'
+      - pattern: '#[cfg(all(target_arch = "wasm32"))]'
+      - pattern: '#[cfg(all($$$BEFORE, target_arch = "wasm32", $$$AFTER))]'
+      - pattern: '#[cfg(all($$$BEFORE, target_arch = "wasm32"))]'
+rule:
+  all:
+    - any:
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(::)?([A-Za-z_][A-Za-z0-9_]*::)*thread::(spawn|spawn_named|spawn_pool_thread|scope)(::<[\s\S]*>)?$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(::)?([A-Za-z_][A-Za-z0-9_]*::)*thread::Builder::(new|default)$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(spawn_named|spawn_pool_thread)(::<[\s\S]*>)?$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(::)?([A-Za-z_][A-Za-z0-9_]*::)*ThreadPoolBuilder::(new|default)$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(::)?rayon::(spawn|spawn_fifo)$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(::)?([A-Za-z_][A-Za-z0-9_]*::)*runtime::(Builder::(new_current_thread|new_multi_thread)|Runtime::new)$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(Builder|RuntimeBuilder)::(new_current_thread|new_multi_thread)$|^Runtime::new$'
+        - kind: use_declaration
+          regex: '\b(std|kithara_platform|kithara)::[\s\S]*\bthread::(\{[^{}]*)?\b(spawn|spawn_named|spawn_pool_thread|Builder|scope)\b'
+        - kind: use_declaration
+          regex: '\b(std|kithara_platform|kithara)::[\s\S]*\bthread(::\{[^{}]*\bself)?\s+as\s+[A-Za-z_][A-Za-z0-9_]*'
+        - kind: use_declaration
+          regex: '\b(tokio|kithara_platform|kithara)::[\s\S]*\bruntime::(\{[^{}]*)?\b(Builder|Runtime)\b'
+        - kind: use_declaration
+          regex: '\b(tokio|kithara_platform|kithara)::[\s\S]*\bruntime(::\{[^{}]*\bself)?\s+as\s+[A-Za-z_][A-Za-z0-9_]*'
+        - kind: use_declaration
+          regex: '\brayon::(\{[^{}]*)?\b(ThreadPoolBuilder|spawn|spawn_fifo)\b'
+    - not:
+        follows:
+          any:
+            - matches: test-only-attribute
+            - matches: wasm-only-attribute
+          stopBy:
+            not:
+              kind: attribute_item
+    - not:
+        inside:
+          follows:
+            any:
+              - matches: test-only-attribute
+              - matches: wasm-only-attribute
+            stopBy:
+              not:
+                kind: attribute_item
+          stopBy: end
+    - not:
+        inside:
+          all:
+            - kind: function_item
+            - follows:
+                kind: attribute_item
+                regex: '^#\[test\]$|kithara::test'
+                stopBy:
+                  not:
+                    kind: attribute_item
+          stopBy: end
