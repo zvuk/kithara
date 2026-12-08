@@ -811,6 +811,146 @@ mod tests {
         )
     }
 
+    struct PrefixReadySource {
+        inner: Cursor<Vec<u8>>,
+        ready: Arc<AtomicU64>,
+        known_size: bool,
+    }
+
+    impl PrefixReadySource {
+        fn new(bytes: Vec<u8>, ready: u64, known_size: bool) -> Self {
+            Self {
+                inner: Cursor::new(bytes),
+                ready: Arc::new(AtomicU64::new(ready)),
+                known_size,
+            }
+        }
+    }
+
+    impl Read for PrefixReadySource {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let pos = self.inner.position();
+            let len = u64::try_from(self.inner.get_ref().len())
+                .map_err(|_| Error::other("PrefixReadySource length exceeds u64"))?;
+            let ready = self.ready.load(Ordering::Acquire).min(len);
+            if pos < ready {
+                let available = usize::try_from(ready - pos)
+                    .unwrap_or(usize::MAX)
+                    .min(buf.len());
+                return self.inner.read(&mut buf[..available]);
+            }
+            if ready >= len {
+                return Ok(0);
+            }
+            Err(not_ready_error(
+                pos,
+                buf.len(),
+                self.known_size.then_some(len),
+            ))
+        }
+    }
+
+    impl Seek for PrefixReadySource {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            if !self.known_size && matches!(pos, SeekFrom::End(_)) {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "unknown streaming extent",
+                ));
+            }
+            self.inner.seek(pos)
+        }
+    }
+
+    #[kithara::test(platform = apple, native)]
+    #[case::known_size(true)]
+    #[case::unknown_size(false)]
+    fn streaming_wav_partial_prefix_read_parks_instead_of_false_eof(
+        #[case] known_size: bool,
+        tone_wav: &'static [u8],
+    ) {
+        let mut complete = AppleAudioFileDemuxer::open_for_with_mode(
+            Box::new(Cursor::new(tone_wav.to_vec())),
+            AudioCodec::Pcm,
+            Some(ContainerFormat::Wav),
+            SourceOpenMode::Complete,
+        )
+        .expect("complete reference WAV open");
+        let mut expected_pcm = Vec::new();
+        loop {
+            match complete.next_frame().expect("reference WAV packet") {
+                DemuxOutcome::Frame(frame) => expected_pcm.extend_from_slice(frame.data),
+                DemuxOutcome::Eof => break,
+                outcome @ DemuxOutcome::Pending(_) => {
+                    panic!("complete reference WAV must not suspend: {outcome:?}")
+                }
+            }
+        }
+
+        let bytes = tone_wav.to_vec();
+        let total = u64::try_from(bytes.len()).expect("fixture length fits in u64");
+        let initial_ready = 44 + 4036 * 4 + 2;
+        assert!(total > initial_ready);
+
+        let source = PrefixReadySource::new(bytes, initial_ready, known_size);
+        let ready = Arc::clone(&source.ready);
+        let mut dx = AppleAudioFileDemuxer::open_for_with_mode(
+            Box::new(source),
+            AudioCodec::Pcm,
+            Some(ContainerFormat::Wav),
+            SourceOpenMode::Streaming,
+        )
+        .expect("streaming WAV open");
+
+        let steps = [1_u64, 2, 3, 5, 1000, 16_383];
+        let mut step_index = 0_usize;
+        let mut actual_pcm = Vec::new();
+        let mut pending_seen = false;
+        let mut last_pts = None;
+        let mut polls = 0_usize;
+        loop {
+            polls += 1;
+            assert!(polls < 20_000, "streamed WAV demuxer failed to progress");
+            match dx.next_frame().expect("streamed WAV outcome") {
+                DemuxOutcome::Frame(frame) => {
+                    assert!(!frame.data.is_empty());
+                    if let Some(prev) = last_pts {
+                        assert!(frame.pts >= prev);
+                    }
+                    last_pts = Some(frame.pts);
+                    actual_pcm.extend_from_slice(frame.data);
+                }
+                DemuxOutcome::Pending(PendingReason::NotReady(_)) => {
+                    let current = ready.load(Ordering::Acquire);
+                    assert!(
+                        current < total,
+                        "streamed WAV must not report NotReady after full fixture delivery"
+                    );
+                    let step = steps[step_index % steps.len()];
+                    step_index += 1;
+                    ready.store(current.saturating_add(step).min(total), Ordering::Release);
+                    pending_seen = true;
+                }
+                DemuxOutcome::Eof => {
+                    assert!(
+                        pending_seen,
+                        "fixture must observe NotReady across the initial prefix"
+                    );
+                    assert_eq!(
+                        ready.load(Ordering::Acquire),
+                        total,
+                        "partial prefix returned false natural EOF before remaining bytes landed"
+                    );
+                    break;
+                }
+                other @ DemuxOutcome::Pending(_) => {
+                    panic!("unexpected streamed WAV outcome: {other:?}")
+                }
+            }
+        }
+        assert_eq!(actual_pcm, expected_pcm);
+    }
+
     /// Contract pin (#110): "data not ready" from the source must surface
     /// as `DemuxOutcome::Pending`, never as `Err`. An `Err` here is
     /// classified `Interrupted` by the decode loop, which retries

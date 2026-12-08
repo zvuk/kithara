@@ -163,18 +163,13 @@ async fn slow_headers_endpoint() -> impl IntoResponse {
 }
 
 async fn slow_body_endpoint() -> impl IntoResponse {
-    let mut chunks = vec![
-        Ok::<_, axum::BoxError>(Bytes::from("Hello")),
-        Ok(Bytes::from(", ")),
-        Ok(Bytes::from("World")),
-        Ok(Bytes::from("!")),
-    ]
-    .into_iter();
-    let stream =
-        stream::iter(chunks.next()).chain(stream::unfold(chunks, |mut chunks| async move {
-            sleep(Duration::from_millis(200)).await;
-            chunks.next().map(|chunk| (chunk, chunks))
-        }));
+    let head = Ok::<_, axum::BoxError>(Bytes::from_static(b"Hello"));
+    let tail = [",", " ", "W", "o", "r", "l", "d", "!"].into_iter();
+    let stream = stream::iter([head]).chain(stream::unfold(tail, |mut chunks| async move {
+        let chunk = chunks.next()?;
+        sleep(Duration::from_millis(60)).await;
+        Some((Ok(Bytes::from_static(chunk.as_bytes())), chunks))
+    }));
 
     Response::builder()
         .status(StatusCode::OK)
@@ -800,7 +795,15 @@ async fn inactivity_timeout_bounds_silence_not_total_time(
 
     assert_eq!(arrivals.0.lock().len(), expected_heads);
     match (&result, &expected) {
-        (Ok(body), Ok(expected_body)) => assert_eq!(body.as_slice(), *expected_body),
+        (Ok(body), Ok(expected_body)) => {
+            assert_eq!(body.as_slice(), *expected_body);
+            assert!(
+                wall.elapsed() >= inactivity,
+                "slow alive transfer completed faster than inactivity timeout: {:?} < {:?}",
+                wall.elapsed(),
+                inactivity
+            );
+        }
         (Err(NetError::Timeout), Err(NetError::Timeout)) => {
             assert!(
                 wall.elapsed() >= inactivity,

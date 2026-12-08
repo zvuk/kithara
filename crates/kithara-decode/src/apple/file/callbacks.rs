@@ -96,7 +96,10 @@ impl CallbackCtx {
         let read = source
             .seek(SeekFrom::Start(start))
             .map_err(DecodeError::backend)
-            .and_then(|_| Self::fill_window(&mut source, &mut window.bytes[..limit]));
+            .and_then(|_| {
+                Self::read_full(&mut source, &mut window.bytes[..limit])
+                    .map_err(DecodeError::backend)
+            });
         if let Err(error) = &read
             && (error.classify() == ErrorClass::VariantChange
                 || matches!(
@@ -138,12 +141,10 @@ impl CallbackCtx {
         Ok(())
     }
 
-    fn fill_window(source: &mut BoxedSource, bytes: &mut [u8]) -> DecodeResult<usize> {
+    fn read_full(source: &mut BoxedSource, bytes: &mut [u8]) -> std::io::Result<usize> {
         let mut filled = 0;
         while filled < bytes.len() {
-            let count = source
-                .read(&mut bytes[filled..])
-                .map_err(DecodeError::backend)?;
+            let count = source.read(&mut bytes[filled..])?;
             if count == 0 {
                 break;
             }
@@ -164,7 +165,11 @@ impl CallbackCtx {
             .is_some_and(|window| window.active.is_some());
         if let Some(error) = self.last_error.take() {
             let error = DecodeError::backend(error);
-            if staged || error.pending_reason().is_some() {
+            if staged
+                || read.is_err()
+                || error.pending_reason().is_some()
+                || error.classify() == ErrorClass::VariantChange
+            {
                 return Err(error);
             }
         }
@@ -287,7 +292,7 @@ impl AudioFileCallbacks for CallbackCtx {
             self.last_error.set(Some(err));
             return Err(PARAM_ERR);
         }
-        let n = match self.source.get_mut().read(buffer) {
+        let n = match Self::read_full(self.source.get_mut(), buffer) {
             Ok(n) => n,
             Err(err) => {
                 self.terminal_short_read.set(None);
@@ -336,8 +341,10 @@ impl AudioFileCallbacks for CallbackCtx {
 mod tests {
     use std::io::{Cursor, Error, ErrorKind, Read, Seek, SeekFrom};
 
-    use kithara_apple::audio_toolbox::{AudioFileCallbacks, AudioFilePacketRead};
-    use kithara_stream::{NotReadyCause, PendingReason, VariantChangeError};
+    use kithara_apple::audio_toolbox::{AudioFileCallbacks, AudioFilePacketRead, PARAM_ERR};
+    use kithara_stream::{
+        NotReadyCause, PendingReason, SourcePhase, StreamPending, VariantChangeError,
+    };
     use kithara_test_utils::kithara;
 
     use super::{CallbackCtx, SizeMode};
@@ -467,14 +474,15 @@ mod tests {
         };
         let mut ctx = CallbackCtx::new(Box::new(source), SizeMode::Unknown);
         let mut output = [0; 8];
-        assert_eq!(ctx.read_at(8, &mut output), Ok(3));
-        assert_eq!(&output[..3], &[8, 9, 10]);
+        assert_eq!(ctx.read_at(8, &mut output), Ok(8));
+        assert_eq!(output, [8, 9, 10, 11, 12, 13, 14, 15]);
         assert_eq!(ctx.size(), i64::MAX);
-        assert_eq!(ctx.read_at(11, &mut output), Ok(3));
-        assert_eq!(&output[..3], &[11, 12, 13]);
+        assert_eq!(ctx.read_at(38, &mut output), Ok(2));
+        assert_eq!(&output[..2], &[38, 39]);
+        assert_eq!(ctx.size(), i64::MAX);
         assert_eq!(ctx.read_at(40, &mut output), Ok(0));
-        assert_eq!(ctx.read_at(11, &mut output), Ok(3));
-        assert_eq!(&output[..3], &[11, 12, 13]);
+        assert_eq!(ctx.read_at(11, &mut output), Ok(8));
+        assert_eq!(output, [11, 12, 13, 14, 15, 16, 17, 18]);
     }
 
     #[kithara::test(platform = apple)]
@@ -622,6 +630,71 @@ mod tests {
                 .expect("window")
                 .active
                 .is_none()
+        );
+    }
+
+    struct PartialThenPendingSource {
+        inner: Cursor<Vec<u8>>,
+        prefix_len: usize,
+        served_prefix: bool,
+    }
+
+    impl Read for PartialThenPendingSource {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if !self.served_prefix {
+                self.served_prefix = true;
+                let count = buffer.len().min(self.prefix_len);
+                return self.inner.read(&mut buffer[..count]);
+            }
+            let pos = self.inner.position();
+            Err(Error::new(
+                ErrorKind::Interrupted,
+                StreamPending::new(
+                    PendingReason::NotReady(NotReadyCause::WaitBudgetExhausted),
+                    pos,
+                    buffer.len(),
+                    Some(100),
+                    SourcePhase::Waiting,
+                ),
+            ))
+        }
+    }
+
+    impl Seek for PartialThenPendingSource {
+        fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(position)
+        }
+    }
+
+    #[kithara::test(platform = apple)]
+    fn partial_read_followed_by_not_ready_surfaces_pending_error() {
+        let source = PartialThenPendingSource {
+            inner: Cursor::new((0_u8..100).collect()),
+            prefix_len: 2,
+            served_prefix: false,
+        };
+        let mut ctx = CallbackCtx::new(Box::new(source), SizeMode::Snapshot(100));
+        let mut output = [0; 8];
+        assert_eq!(ctx.read_at(44, &mut output), Err(PARAM_ERR));
+        assert_eq!(
+            ctx.source
+                .borrow_mut()
+                .stream_position()
+                .expect("source cursor advances to missing byte"),
+            46
+        );
+        let error = ctx
+            .finish_read(
+                Ok(AudioFilePacketRead {
+                    bytes: 0,
+                    packets: 0,
+                }),
+                "AudioFileReadPacketData(cbr)",
+            )
+            .expect_err("not-ready after partial prefix must not surface as EOF");
+        assert_eq!(
+            error.pending_reason(),
+            Some(PendingReason::NotReady(NotReadyCause::WaitBudgetExhausted))
         );
     }
 }

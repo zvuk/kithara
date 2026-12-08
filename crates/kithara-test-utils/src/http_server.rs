@@ -2,7 +2,7 @@
 
 use std::{io, net};
 
-use axum::Router;
+use axum::{Router, serve::ListenerExt};
 use kithara_platform::{
     time::{Duration, sleep as tokio_sleep},
     tokio::{
@@ -81,6 +81,9 @@ impl TestHttpServer {
             .local_addr()
             .expect("read test listener local addr");
 
+        let listener = listener.tap_io(|stream| {
+            let _ = stream.set_nodelay(true);
+        });
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let (done_tx, done_rx) = watch::channel(false);
         let server = axum::serve(listener, router).with_graceful_shutdown(async {
