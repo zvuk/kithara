@@ -48,7 +48,8 @@ mod hls_timeline {
         tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),
         platform = all,
     )]
-    #[case::symphonia(DecoderBackend::Symphonia)]
+    #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+    #[case::android(platform = android, DecoderBackend::default())]
     #[case::apple(platform = apple, DecoderBackend::Apple)]
     async fn test_hls_timeline_segment_tracking(
         #[future(awt)] timeline_server: CreatedHls,
