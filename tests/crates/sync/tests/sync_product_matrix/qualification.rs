@@ -212,7 +212,6 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
         inputs,
     )
     .await;
-    let pcm = &primary[RATE as usize * 2..];
     assert_eq!(references.len(), if key_lock { decks } else { 0 });
     let dry_references: Vec<_> = tokio::task::spawn_blocking(move || {
         references
@@ -236,40 +235,45 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
     )
     .await;
     let bypass = pre_effect_reference(&stems, mix, Vec::new, |_| {}).await;
-    assert_eq!(primary.len(), wet.samples.len());
-    let expected = &wet.samples[RATE as usize * 2..];
-    let bypass = &bypass.samples[RATE as usize * 2..];
-    assert!(
-        pcm.iter()
-            .zip(expected)
-            .all(|(actual, expected)| (actual - expected).abs() <= 1e-6),
-        "wet PCM differs from the original owner chain beyond -120 dBFS"
-    );
-    assert!(
-        expected
-            .iter()
-            .zip(bypass)
-            .any(|(wet, dry)| (wet - dry).abs() > 1e-6),
-        "disabled FX must fail the wet output oracle"
-    );
-    assert!(
-        expected.iter().any(|sample| sample.abs() > 1e-6),
-        "silent output must fail the wet reference"
-    );
-    let failures = continuity_failures(
-        "actual mixed FX output",
-        &CochleaReport::measure(pcm, 2, RATE),
-        &CochleaReport::measure(expected, 2, RATE),
-    );
-    assert!(failures.is_empty(), "{failures:#?}");
-    if key_lock {
-        assert_eq!(dry_references.len(), stems.len());
-        for (stem, expected) in stems.iter().zip(&dry_references) {
-            let actual = &stem.samples[RATE as usize * 2..];
-            KeylockReference::check(actual, expected, RATE, HOST_TEMPO)
-                .expect("key-lock PCM matches exact source, curve and output frame reference");
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(primary.len(), wet.samples.len());
+        let pcm = &primary[RATE as usize * 2..];
+        let expected = &wet.samples[RATE as usize * 2..];
+        let bypass = &bypass.samples[RATE as usize * 2..];
+        assert!(
+            pcm.iter()
+                .zip(expected)
+                .all(|(actual, expected)| (actual - expected).abs() <= 1e-6),
+            "wet PCM differs from the original owner chain beyond -120 dBFS"
+        );
+        assert!(
+            expected
+                .iter()
+                .zip(bypass)
+                .any(|(wet, dry)| (wet - dry).abs() > 1e-6),
+            "disabled FX must fail the wet output oracle"
+        );
+        assert!(
+            expected.iter().any(|sample| sample.abs() > 1e-6),
+            "silent output must fail the wet reference"
+        );
+        let failures = continuity_failures(
+            "actual mixed FX output",
+            &CochleaReport::measure(pcm, 2, RATE),
+            &CochleaReport::measure(expected, 2, RATE),
+        );
+        assert!(failures.is_empty(), "{failures:#?}");
+        if key_lock {
+            assert_eq!(dry_references.len(), stems.len());
+            for (stem, expected) in stems.iter().zip(&dry_references) {
+                let actual = &stem.samples[RATE as usize * 2..];
+                KeylockReference::check(actual, expected, RATE, HOST_TEMPO)
+                    .expect("key-lock PCM matches exact source, curve and output frame reference");
+            }
         }
-    }
+    })
+    .await
+    .expect("qualification PCM analysis joins");
 }
 
 async fn sine_sources() -> PreparedSources {
@@ -385,7 +389,7 @@ async fn primary_capture(
         .captured_source_geometry(case, frames)
         .expect("the primary execution retains every native source law");
     assert_eq!(geometry.len(), case.decks);
-    let (events, overflowed) = usdt_trace::recorded();
+    let (mut events, overflowed) = usdt_trace::recorded();
     assert!(
         !overflowed,
         "the primary input window retains its native observations"
@@ -408,9 +412,16 @@ async fn primary_capture(
             "pre-effect-input",
         );
         saved.evidence("input_domain", serde_json::json!({"role":"actual installed DeckEffect input before gain and master", "deck":deck, "frames":frames, "rate":RATE}));
-        saved
-            .retain_native("primary-source", &events, overflowed)
-            .expect("retain primary source correspondence for pre-effect input");
+        let (returned_events, returned_saved) = tokio::task::spawn_blocking(move || {
+            saved
+                .retain_native("primary-source", &events, overflowed)
+                .expect("retain primary source correspondence for pre-effect input");
+            (events, saved)
+        })
+        .await
+        .expect("pre-effect native correspondence artifact joins");
+        events = returned_events;
+        let mut saved = returned_saved;
         saved.push(&pcm);
         if key_lock {
             let reference = rig

@@ -442,8 +442,8 @@ fn hydrate_sends_account_headers_only_to_keyserver_origin() {
     let cdn = LoopbackServer::vod_v1(
         &v1,
         vec![
-            ("/init.mp4", b"init-bytes".to_vec()),
-            ("/seg.m4s", b"seg-bytes".to_vec()),
+            ("/init.mp4", aes_cbc(KEY1, IV1, b"init-bytes")),
+            ("/seg.m4s", aes_cbc(KEY1, IV1, b"seg-bytes")),
         ],
     );
     let hdrs = [
@@ -604,6 +604,109 @@ enum MapReject {
     ConflictingCipher,
 }
 
+/// Hydration drives blocking loopback HTTP transfers on OS threads.
+#[kithara::test(native, flash(false))]
+#[case::segment_key(false, KEY2, false)]
+#[case::map_key(true, KEY2, false)]
+#[case::segment_padding(false, KEY1, true)]
+#[case::map_padding(true, KEY1, true)]
+fn hydrate_rejects_invalid_ciphertext_before_storing_any_resources(
+    #[case] invalid_map: bool,
+    #[case] fetched_key: [u8; 16],
+    #[case] corrupt_padding: bool,
+) {
+    let v1 = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n\
+        #EXT-X-KEY:METHOD=AES-128,URI=\"map.key\",IV=0x00000000000000000000000000000001\n\
+        #EXT-X-MAP:URI=\"init.mp4\"\n\
+        #EXT-X-KEY:METHOD=AES-128,URI=\"seg.key\",IV=0x00000000000000000000000000000002\n\
+        #EXTINF:4,\none.m4s\n#EXT-X-ENDLIST\n";
+    let mut init = aes_cbc(KEY1, IV1, b"sixteen-byte-map");
+    let mut segment = aes_cbc(KEY1, IV2, b"sixteen-byte-seg");
+    let (map_key, segment_key, invalid_url) = if invalid_map {
+        (fetched_key, KEY1, "init.mp4")
+    } else {
+        (KEY1, fetched_key, "one.m4s")
+    };
+    if corrupt_padding {
+        let bytes = if invalid_map { &mut init } else { &mut segment };
+        // Changing the preceding block makes the final PKCS7 byte zero.
+        bytes[15] ^= 16;
+    }
+    let srv = LoopbackServer::vod_v1(
+        v1,
+        vec![
+            ("/map.key", map_key.to_vec()),
+            ("/seg.key", segment_key.to_vec()),
+            ("/init.mp4", init),
+            ("/one.m4s", segment),
+        ],
+    );
+    let dir = TempDir::new().expect("temp");
+    let err = hydrate(
+        &BuildContext::new(dir.path(), "drm"),
+        &srv.url("master.m3u8"),
+        &opts(),
+    )
+    .expect_err("invalid ciphertext must not hydrate");
+    assert!(matches!(err, HydrateError::Decrypt { .. }), "{err}");
+    assert!(err.to_string().contains(invalid_url), "{err}");
+    assert_eq!(std::fs::read_dir(dir.path()).expect("store").count(), 0);
+}
+
+/// Hydration drives blocking loopback HTTP transfers on OS threads.
+#[kithara::test(native, flash(false))]
+#[case::segment_valid(false, "16@3", true)]
+#[case::map_valid(true, "16@3", true)]
+#[case::segment_unaligned(false, "15@3", false)]
+#[case::map_unaligned(true, "15@3", false)]
+#[case::segment_out_of_bounds(false, "16@20", false)]
+#[case::map_out_of_bounds(true, "16@20", false)]
+#[case::empty(false, "0@3", false)]
+fn hydrate_validates_encrypted_byte_ranges_before_storing(
+    #[case] map: bool,
+    #[case] range: &str,
+    #[case] valid: bool,
+) {
+    let extra = if map {
+        format!("#EXT-X-MAP:URI=\"part.mp4\",BYTERANGE=\"{range}\"\n")
+    } else {
+        format!("#EXT-X-BYTERANGE:{range}\n")
+    };
+    let v1 = key_v1("key.bin", &extra, if map { "one.m4s" } else { "part.mp4" });
+    let part = [
+        b"pre".to_vec(),
+        aes_cbc(KEY1, IV1, b"part"),
+        b"end".to_vec(),
+    ]
+    .concat();
+    let srv = LoopbackServer::vod_v1(
+        &v1,
+        vec![
+            ("/key.bin", KEY1.to_vec()),
+            ("/part.mp4", part.clone()),
+            ("/one.m4s", aes_cbc(KEY1, IV1, b"one")),
+        ],
+    );
+    let dir = TempDir::new().expect("temp");
+    let result = hydrate(
+        &BuildContext::new(dir.path(), "drm"),
+        &srv.url("master.m3u8"),
+        &opts(),
+    );
+    if valid {
+        let bundle = manifest(&result.expect("valid encrypted range hydrates"));
+        let route = hls_route(&srv.url("part.mp4"), "mp4");
+        assert_eq!(
+            std::fs::read(dir.path().join(resource_file(&bundle, &route))).expect("stored media"),
+            part
+        );
+    } else {
+        let err = result.expect_err("invalid encrypted range must not hydrate");
+        assert!(matches!(err, HydrateError::Decrypt { .. }), "{err}");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("store").count(), 0);
+    }
+}
+
 #[kithara::test(native, flash(false))]
 #[case::initial_missing_iv(
     b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:1\n\
@@ -636,13 +739,35 @@ fn decrypt_bundle_and_flatten_reject_invalid_map_cipher(
         vec![
             ("/k1.bin", KEY1.to_vec()),
             ("/k2.bin", KEY2.to_vec()),
-            ("/init.mp4", b"init".to_vec()),
-            ("/one.m4s", b"one".to_vec()),
-            ("/two.m4s", b"two".to_vec()),
+            ("/init.mp4", aes_cbc(KEY1, IV1, b"init")),
+            ("/one.m4s", aes_cbc(KEY1, IV1, b"one")),
+            ("/two.m4s", aes_cbc(KEY2, IV2, b"two")),
+            (
+                "/valid-master.m3u8",
+                b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nvalid.m3u8\n".to_vec(),
+            ),
+            (
+                "/valid.m3u8",
+                key_v1("k1.bin", "#EXT-X-MAP:URI=\"init.mp4\"\n", "one.m4s"),
+            ),
         ],
     );
     let url = srv.url("master.m3u8");
-    let (drm_dir, drm) = hydrate_ok("drm", &url, &opts());
+    let _ = hydrate_err("drm", &url, &opts());
+    let (drm_dir, drm) = hydrate_ok("drm", &srv.url("valid-master.m3u8"), &opts());
+    let parsed = hls_m3u8::MediaPlaylist::try_from(std::str::from_utf8(v1).expect("UTF-8"))
+        .expect("invalid cipher playlist still parses")
+        .into_owned();
+    let rewritten = super::render_media_playlist(&parsed, Some(&srv.url("v1.m3u8")))
+        .expect("rewrite malformed cipher metadata");
+    let variant_route = hls_route(&srv.url("valid.m3u8"), "m3u8");
+    std::fs::write(
+        drm_dir
+            .path()
+            .join(resource_file(&manifest(&drm), &variant_route)),
+        rewritten,
+    )
+    .expect("corrupt stored playlist to exercise the offline decoder");
     let flat_err = flatten(&url, &opts()).expect_err("flatten must fail");
     drop(srv.finish());
 
@@ -659,13 +784,20 @@ fn decrypt_bundle_and_flatten_reject_invalid_map_cipher(
 #[kithara::test(native, flash(false))]
 fn hydrate_drm_preserves_multi_byterange_segments_sharing_uri_and_decrypt_bundle_rejects_plain() {
     let v1 = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n\
-        #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXT-X-BYTERANGE:4@0\n#EXTINF:4,\nshared.m4s\n\
-        #EXT-X-BYTERANGE:4@4\n#EXTINF:4,\nshared.m4s\n#EXT-X-ENDLIST\n";
+        #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXT-X-BYTERANGE:16@0\n#EXTINF:4,\nshared.m4s\n\
+        #EXT-X-BYTERANGE:16\n#EXTINF:4,\nshared.m4s\n#EXT-X-ENDLIST\n";
     let srv = LoopbackServer::vod_v1(
         v1,
         vec![
             ("/key.bin", KEY1.to_vec()),
-            ("/shared.m4s", b"abcdefgh".to_vec()),
+            (
+                "/shared.m4s",
+                [
+                    aes_cbc(KEY1, 7_u128.to_be_bytes(), b"first"),
+                    aes_cbc(KEY1, 8_u128.to_be_bytes(), b"second"),
+                ]
+                .concat(),
+            ),
         ],
     );
     let (drm_dir, drm_bytes) = hydrate_ok("drm", &srv.url("master.m3u8"), &opts());
@@ -679,8 +811,8 @@ fn hydrate_drm_preserves_multi_byterange_segments_sharing_uri_and_decrypt_bundle
         .map(|r| std::fs::read_to_string(drm_dir.path().join(&r.file)).expect("variant"))
         .collect();
     assert_eq!(variants.len(), 1);
-    assert!(variants[0].contains("#EXT-X-BYTERANGE:4@0"));
-    assert!(variants[0].contains("#EXT-X-BYTERANGE:4@4"));
+    assert!(variants[0].contains("#EXT-X-BYTERANGE:16@0"));
+    assert!(variants[0].contains("#EXT-X-BYTERANGE:16@16"));
 
     let err = decrypt_err_unchanged(drm_dir.path(), &drm_bytes);
     assert!(
@@ -693,18 +825,21 @@ fn hydrate_drm_preserves_multi_byterange_segments_sharing_uri_and_decrypt_bundle
 fn downloads_rewrites_and_deduplicates_a_complete_vod() {
     let master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nv1.m3u8\n\
         #EXT-X-STREAM-INF:BANDWIDTH=128000\nv2.m3u8\n";
-    let v1 = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n\
-        #EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-BYTERANGE:4@0\n#EXTINF:4,\none.m4s\n#EXT-X-ENDLIST\n";
-    let v2 = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n\
+    let v1 = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n\
+        #EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-BYTERANGE:16@0\n#EXTINF:4,\none.m4s\n#EXT-X-ENDLIST\n";
+    let v2 = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n\
         #EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\ntwo.m4s\n#EXT-X-ENDLIST\n";
+    let init = aes_cbc(KEY1, IV1, b"init");
+    let one = [aes_cbc(KEY1, IV1, b"one"), b"-full-resource".to_vec()].concat();
+    let two = aes_cbc(KEY1, IV1, b"two");
     let srv = LoopbackServer::vod(vec![
         ("/master.m3u8", master.to_vec()),
         ("/v1.m3u8", v1.to_vec()),
         ("/v2.m3u8", v2.to_vec()),
-        ("/init.mp4", b"init".to_vec()),
+        ("/init.mp4", init.clone()),
         ("/key.bin", KEY1.to_vec()),
-        ("/one.m4s", b"one-full-resource".to_vec()),
-        ("/two.m4s", b"two".to_vec()),
+        ("/one.m4s", one.clone()),
+        ("/two.m4s", two.clone()),
     ]);
     let origin = srv.url("master.m3u8");
     // Route identities are computed from the same test origin URL, never read
@@ -751,7 +886,7 @@ fn downloads_rewrites_and_deduplicates_a_complete_vod() {
     assert!(stored_v1.contains(&route_key), "{stored_v1}");
     assert!(stored_v1.contains(&route_init), "{stored_v1}");
     assert!(stored_v1.contains(&route_one), "{stored_v1}");
-    assert!(stored_v1.contains("#EXT-X-BYTERANGE:4@0"), "{stored_v1}");
+    assert!(stored_v1.contains("#EXT-X-BYTERANGE:16@0"), "{stored_v1}");
     assert!(
         !stored_v1.contains("127.0.0.1") && !stored_v1.contains("key.bin"),
         "{stored_v1}"
@@ -782,11 +917,7 @@ fn downloads_rewrites_and_deduplicates_a_complete_vod() {
         })
         .collect();
     media.sort();
-    let mut expected_media = vec![
-        (route_init, b"init".to_vec()),
-        (route_one, b"one-full-resource".to_vec()),
-        (route_two, b"two".to_vec()),
-    ];
+    let mut expected_media = vec![(route_init, init), (route_one, one), (route_two, two)];
     expected_media.sort();
     assert_eq!(media, expected_media);
 

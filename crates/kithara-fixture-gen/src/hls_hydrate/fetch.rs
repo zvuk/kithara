@@ -6,8 +6,8 @@ use reqwest::header::HeaderMap;
 use url::Url;
 
 use super::{
-    HydrateError, KeyPolicy, Kind, Options, PlaylistOps, collect_drm_resources, decrypt_bytes,
-    playlist_urls, render_media_playlist, route,
+    HydrateError, KeyPolicy, Kind, Options, PlaylistOps, collect_drm_resources,
+    decrypt::validate_drm_media, decrypt_bytes, playlist_urls, render_media_playlist, route,
 };
 use crate::{
     context::BuildContext,
@@ -278,6 +278,7 @@ pub(crate) fn hydrate(
             })
             .collect::<Result<Vec<_>, _>>()
     })?;
+    validate_drm_media(&loaded.playlists, &keys, &media)?;
     store_drm_bundle(context, loaded, &keys, media, master_url)
 }
 

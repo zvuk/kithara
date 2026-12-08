@@ -1097,16 +1097,30 @@ mod tests {
             plain_id,
             store::asset_id("remote_hls_plain", "zvuk_112355726_1")
         );
+        let previous_drm_id = store::formatted_asset_id(
+            "remote_hls_bundle",
+            "zvuk_112355726_1_drm",
+            b"remote-hls-bundle-v2",
+        );
+        let previous_plain_id = store::formatted_asset_id(
+            "remote_hls_plain",
+            "zvuk_112355726_1",
+            b"remote-hls-plain-v2",
+        );
+        assert_ne!(drm_id, previous_drm_id);
+        assert_ne!(plain_id, previous_plain_id);
 
         let namespace = tempfile::tempdir().expect("isolated no-creds store");
         if preseed_legacy_drm {
-            store::write_entry(
-                namespace.path(),
-                &legacy_drm_id,
-                "toml",
-                b"master = \"/hls/master.m3u8\"\nresources = []\n",
-            )
-            .expect("seed legacy DRM cache entry");
+            for id in [&legacy_drm_id, &previous_drm_id, &previous_plain_id] {
+                store::write_entry(
+                    namespace.path(),
+                    id,
+                    "toml",
+                    b"master = \"/hls/master.m3u8\"\nresources = []\n",
+                )
+                .expect("seed legacy bundle cache entry");
+            }
         }
         let unavailable = super::materialize(namespace.path(), &resolved, &HashSet::new());
 
@@ -1132,7 +1146,10 @@ mod tests {
             .filter(|entry| {
                 let path = entry.path();
                 path.extension().and_then(std::ffi::OsStr::to_str) != Some("lock")
-                    && (!preseed_legacy_drm || path.file_stem() != Some(legacy_drm_id.as_ref()))
+                    && (!preseed_legacy_drm
+                        || ![&legacy_drm_id, &previous_drm_id, &previous_plain_id]
+                            .iter()
+                            .any(|id| path.file_stem() == Some(id.as_ref())))
             })
             .count();
         assert_eq!(

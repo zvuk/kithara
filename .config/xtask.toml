@@ -1413,6 +1413,7 @@ default_flash = true
 # The detector these tests were failing under. Declared here so two schedulers
 # cannot run the same lane under different rules.
 default_no_block = true
+env.NEXTEST_PROFILE = "fast"
 # `broadcast::state` runs in the gate against stand-in packagers; the live
 # packager in `broadcast::engine` and the on-air shutdown in `engine::owner`
 # need the feature.
@@ -1428,6 +1429,7 @@ runner.nextest.filter = "binary(broadcast) + package(=kithara-broadcast)"
 default_features = ["kithara-broadcast-tests/broadcast"]
 default_flash = true
 default_no_block = true
+env.NEXTEST_PROFILE = "fast"
 
 # Paced native I/O needs its process backstop independently of the virtual clock.
 [test.lanes.integration-regressions]
@@ -5436,6 +5438,10 @@ steps = [
     "test",
     "run",
     "--profile=fast",
+    "-p",
+    "kithara-test-fixtures",
+    "-p",
+    "kithara-sync-tests",
     "-E",
     "package(kithara-test-fixtures) | test(sync_fixture_census)",
   ], label = "Remote fixture contracts and provider census", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
