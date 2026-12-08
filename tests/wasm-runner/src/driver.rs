@@ -361,6 +361,27 @@ mod tests {
         assert_eq!(driver_arguments("--log-path='unclosed"), None);
     }
 
+    // Real loopback I/O requires the wall clock.
+    #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(5)))]
+    async fn text_since_reads_the_requested_element_and_offset() {
+        let server = TestHttpServer::new(Router::new().route(
+            "/session/test/execute/sync",
+            post(|body: String| async move {
+                let payload: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(payload["args"], json!(["output", 6]));
+                json!({ "value": { "chunk": "next\n", "next": 11 } }).to_string()
+            }),
+        ))
+        .await;
+        let session = test_session(&server);
+
+        let text = session
+            .text_since("output", 6, Instant::now() + crate::CONSOLE_READ)
+            .await
+            .unwrap();
+        assert_eq!(text, ("next\n".to_owned(), 11));
+    }
+
     #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(1)))]
     async fn report_deadline_bounds_a_stalled_script_call() {
         let server = TestHttpServer::new(Router::new().route(
@@ -370,9 +391,11 @@ mod tests {
         .await;
         let session = test_session(&server);
 
-        let error = crate::report(&session, Duration::from_millis(50))
-            .await
-            .unwrap_err();
+        let error = crate::report(Duration::from_millis(50), |id, offset, deadline| {
+            session.text_since(id, offset, deadline)
+        })
+        .await
+        .unwrap_err();
         assert!(
             error.to_string().contains(
                 "reading #output through WebDriver /session/test/execute/sync exceeded the report deadline"
@@ -381,45 +404,35 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(5)))]
+    #[kithara::test(native, tokio, timeout(Duration::from_secs(5)))]
     async fn timeout_reads_console_output_instead_of_expiring_on_output_poll() {
         let (console_tx, mut console_rx) = unbounded_channel();
-        let server = TestHttpServer::new(Router::new().route(
-            "/session/test/execute/sync",
-            post(move |body: String| {
-                let console_tx = console_tx.clone();
-                async move {
-                    let payload: Value = serde_json::from_str(&body).unwrap();
-                    let target = payload
-                        .pointer("/args/0")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    match target {
-                        "output" => {
-                            // Slower than the 60 ms report limit below yet
-                            // within a poll interval, so a healthy slow read is
-                            // not mistaken for a stalled script call.
-                            sleep(Duration::from_millis(80)).await;
-                            json!({ "value": { "chunk": "", "next": 0 } }).to_string()
-                        }
-                        "console_output" => {
-                            let _ = console_tx.send(true);
-                            json!({ "value": { "chunk": "uncaught error\n", "next": 15 } })
-                                .to_string()
-                        }
-                        other => panic!("unexpected element id: {other}"),
-                    }
-                }
-            }),
-        ))
-        .await;
-        let session = test_session(&server);
-
         for limit in [
             Duration::from_millis(60),
             crate::POLL + Duration::from_millis(15),
         ] {
-            let error = crate::report(&session, limit).await.unwrap_err();
+            let started = Instant::now();
+            // Exercise the report clock without spending its 20 ms margin on
+            // loopback HTTP scheduling; stalled HTTP is covered separately.
+            let error = crate::report(limit, |target, _, deadline| {
+                let console_tx = console_tx.clone();
+                async move {
+                    match target {
+                        "output" => {
+                            assert!(deadline >= started + crate::POLL);
+                            sleep(Duration::from_millis(80)).await;
+                            Ok((String::new(), 0))
+                        }
+                        "console_output" => {
+                            console_tx.send(true).unwrap();
+                            Ok(("uncaught error\n".to_owned(), 15))
+                        }
+                        other => panic!("unexpected element id: {other}"),
+                    }
+                }
+            })
+            .await
+            .unwrap_err();
             assert!(
                 error
                     .to_string()

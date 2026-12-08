@@ -8,7 +8,7 @@ use kithara::{
     host::{
         HostConfig, HostSettings, HostSettingsControl, MetronomeConfig, MetronomeConfigControl, Tap,
     },
-    platform::time::{self, Duration, Instant},
+    platform::time::{self, Duration},
     play::{ResourceConfig, ResourceSrc, TrackSettingsChange, WarpControls},
     queue::Transition,
     warp::{Pitch, StretchKind, WarpConfig},
@@ -153,8 +153,8 @@ async fn playing_deck(
 
 /// Plays the deck at the device cadence and sends each change before its
 /// block. The pacing sleep shares the clock of the worker's park, so a block
-/// period elapses only once the worker has rendered; an underrun is then the
-/// lane's, not the machine's.
+/// period starts at the engine callback, so time spent waiting for dispatch
+/// cannot shorten the interval between callbacks.
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Take {
@@ -206,8 +206,7 @@ async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Ta
             );
             warmed = Some(harness.metrics().underruns());
         }
-        let started = Instant::now();
-        let output = harness.render(BLOCK_FRAMES).await;
+        let (started, output) = harness.render_timed(BLOCK_FRAMES).await;
         if let Some(recording) = recording.as_mut() {
             recording.push(&output);
         }
