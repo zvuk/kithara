@@ -385,6 +385,9 @@ impl Process {
     }
 
     /// Capture a bounded report without retaining or printing the tool's stderr.
+    ///
+    /// The deadline covers a cache tool's statistics report on a loaded runner,
+    /// where starting the tool alone can take several seconds.
     pub(super) fn capture_bounded(
         &self,
         program: &str,
@@ -395,7 +398,7 @@ impl Process {
         self.capture_bounded_command(
             self.command(program).args(args),
             label,
-            Duration::from_secs(5),
+            Duration::from_secs(15),
             limit,
         )
     }
