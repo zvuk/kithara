@@ -522,6 +522,7 @@ mod tests {
     #[kithara::test(platform = android)]
     fn channel_layout_backpressure_keeps_the_old_pcm_format() {
         let track = TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: AudioCodec::AacLc,
             sample_rate: 48_000,
             channels: 2,
@@ -555,6 +556,7 @@ mod tests {
     #[kithara::test(platform = android)]
     fn channel_layout_staged_output_preserves_formats_timestamps_and_eos() {
         let track = TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: AudioCodec::AacLc,
             sample_rate: 48_000,
             channels: 2,
@@ -629,6 +631,7 @@ mod tests {
         let init = parse_init(&aac_init, &region).unwrap();
         let packets = parse_segment_frames(&init, &aac_segment).unwrap();
         let track = TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: init.codec,
             sample_rate: init.sample_rate,
             channels: init.channels,
@@ -715,6 +718,7 @@ mod tests {
         let packets = parse_segment_frames(&init, &aac_segment).expect("AAC-LC packets");
         assert!(!packets.is_empty());
         let track = TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: init.codec,
             sample_rate: init.sample_rate,
             channels: init.channels,
@@ -786,6 +790,7 @@ mod tests {
         let packets = parse_segment_frames(&init, bytes).expect("real HE packets");
         assert!(!packets.is_empty());
         let track = TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: init.codec,
             sample_rate: init.sample_rate,
             channels: init.channels,

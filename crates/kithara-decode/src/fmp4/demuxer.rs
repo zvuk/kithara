@@ -2,7 +2,7 @@ use std::task::Poll;
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_stream::{AudioCodec, ByteMap, ConstructionGate, PendingReason};
+use kithara_stream::{ByteMap, ConstructionGate, PendingReason};
 use kithara_test_utils::kithara;
 
 use super::{
@@ -198,7 +198,7 @@ where
         }
         let init = parse_init(&init_state.buffer, &pools)?;
         let duration = compute_duration(&segments, PrepareWait::Wait);
-        let track_info = build_track_info(&init, duration);
+        let track_info = build_track_info(&init, duration)?;
         let next_segment_index = segments
             .segment_after_byte(segments.init_segment_range().end)
             .map_or(0, |first| first.segment_index);
@@ -333,7 +333,7 @@ where
         wait: PrepareWait,
     ) -> DecodeResult<DemuxSeekOutcome> {
         let seek_target =
-            warmup_backoff(self.track_info.codec, self.track_info.sample_rate, &priming)
+            seek_preroll(self.track_info.codec, self.track_info.sample_rate, &priming)
                 .map_or(target, |backoff| target.saturating_sub(backoff));
         self.cursor = None;
         self.seek = Some(SegmentSeek {
@@ -382,12 +382,7 @@ where
             self.next_segment_index = desc.segment_index.saturating_add(1);
             return Ok(Some(DemuxSeekOutcome::PastEof { duration }));
         }
-        let skip_to = intra_segment_landing(
-            seek_target,
-            &priming,
-            self.track_info.codec,
-            self.track_info.sample_rate,
-        );
+        let skip_to = (priming == CodecPriming::default()).then_some(seek_target);
         self.next_segment_index = desc.segment_index.saturating_add(1);
         self.cursor = Some(SegmentCursor {
             read: SegmentReadState::new(desc.byte_range, self.pools.get::<u8>()),
@@ -461,28 +456,6 @@ impl<S: HasPool<u8>> Fmp4SegmentDemuxer<S> {
     }
 }
 
-/// Choose an intra-segment landing only when the codec declares no [`CodecPriming`].
-/// Declared pre-roll is already spent by landing in an earlier segment; an arbitrary frame
-/// would break it and cause HE-AAC phase drift. Self-priming codecs use generic warm-up units.
-fn intra_segment_landing(
-    seek_target: Duration,
-    priming: &CodecPriming,
-    codec: AudioCodec,
-    sample_rate: u32,
-) -> Option<Duration> {
-    if priming.packets != 0 || priming.byte_margin != 0 || priming.frames != 0 {
-        return None;
-    }
-    seek_preroll(codec, sample_rate, priming).map(|warmup| seek_target.saturating_sub(warmup))
-}
-
-fn warmup_backoff(codec: AudioCodec, sample_rate: u32, priming: &CodecPriming) -> Option<Duration> {
-    if priming.packets == 0 {
-        return None;
-    }
-    seek_preroll(codec, sample_rate, priming)
-}
-
 /// Where a seek landed relative to its target: the requested `target`
 /// time, the `landed_at` time actually reached, and the `segment_index`
 /// it landed in. Inputs to [`compute_preroll_byte`].
@@ -508,16 +481,21 @@ fn compute_preroll_byte(
     Some(prev.byte_range.start)
 }
 
-fn build_track_info(init: &Fmp4InitInfo, duration: Option<Duration>) -> TrackInfo {
+fn build_track_info(init: &Fmp4InitInfo, duration: Option<Duration>) -> DecodeResult<TrackInfo> {
     let extra_data = init.config.as_ref().to_vec();
-    TrackInfo {
+    Ok(TrackInfo {
+        packet_tick: Duration::from_secs(1).checked_div(init.timescale).ok_or(
+            DecodeError::InvalidData {
+                detail: "fMP4 track has a zero timescale",
+            },
+        )?,
         extra_data,
         duration: duration.map(crate::DecoderDuration::MediaEnd),
         codec: init.codec,
         sample_rate: init.sample_rate,
         channels: init.channels,
         gapless: init.gapless,
-    }
+    })
 }
 
 fn compute_duration(segments: &Arc<dyn ByteMap>, wait: PrepareWait) -> Option<Duration> {
@@ -545,4 +523,37 @@ fn frame_at_or_before(frames: &[Fmp4Frame], skip: Duration, init: &Fmp4InitInfo)
         .partition_point(started_by_skip)
         .saturating_sub(1)
         .min(frames.len().saturating_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_stream::AudioCodec;
+
+    use super::*;
+    use crate::fmp4::parsing::CodecConfig;
+
+    #[kithara::test]
+    #[case::milliseconds(1_000)]
+    #[case::mpeg_clock(90_000)]
+    #[case::invalid_clock(0)]
+    fn track_packet_tick_uses_the_container_timescale(#[case] timescale: u32) {
+        let init = Fmp4InitInfo {
+            codec: AudioCodec::AacLc,
+            config: CodecConfig::Aac(Vec::new()),
+            gapless: None,
+            channels: 2,
+            sample_rate: 44_100,
+            timescale,
+            track_id: 1,
+        };
+        let track = build_track_info(&init, None);
+        if timescale == 0 {
+            assert!(matches!(track, Err(DecodeError::InvalidData { .. })));
+        } else {
+            assert_eq!(
+                track.expect("track clock").packet_tick,
+                Duration::from_secs(1) / timescale
+            );
+        }
+    }
 }

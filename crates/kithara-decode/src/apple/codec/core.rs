@@ -763,6 +763,7 @@ mod output_rate_tests {
         let init = parse_init(init_bytes, &pools()).expect("BUG: parse AAC init");
         let extra_data = init.config.as_ref().to_vec();
         TrackInfo {
+            packet_tick: Duration::ZERO,
             extra_data,
             codec: AudioCodec::AacLc,
             sample_rate: init.sample_rate,
@@ -869,6 +870,7 @@ mod aac_lc_decode_tests {
     fn track_from_init(init: &Fmp4InitInfo) -> TrackInfo {
         let extra_data = init.config.as_ref().to_vec();
         TrackInfo {
+            packet_tick: Duration::ZERO,
             extra_data,
             codec: init.codec,
             sample_rate: init.sample_rate,

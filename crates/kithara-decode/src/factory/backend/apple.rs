@@ -466,6 +466,7 @@ mod apple_factory_tests {
 
     fn aac_track(sample_rate: u32, gapless: Option<GaplessInfo>) -> TrackInfo {
         TrackInfo {
+            packet_tick: Duration::ZERO,
             sample_rate,
             gapless: gapless.map(|info| crate::gapless::DeclaredGapless {
                 info,

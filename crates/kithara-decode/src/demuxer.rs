@@ -117,6 +117,8 @@ pub(crate) trait Demuxer: Send {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub(crate) struct TrackInfo {
+    /// One packet-clock tick; zero for exact frame-counted timestamps.
+    pub(crate) packet_tick: Duration,
     /// Audio codec carried by this track.
     pub(crate) codec: AudioCodec,
     /// Total track duration if available.

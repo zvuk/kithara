@@ -119,6 +119,7 @@ impl Demuxer for StubDemuxer {
 
 fn empty_track() -> TrackInfo {
     TrackInfo {
+        packet_tick: Duration::ZERO,
         codec: AudioCodec::Flac,
         sample_rate: 44_100,
         channels: 2,

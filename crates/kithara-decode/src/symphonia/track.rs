@@ -62,6 +62,13 @@ pub(super) fn build_track_info(
     });
 
     Ok(TrackInfo {
+        packet_tick: track
+            .time_base
+            .and_then(|base| base.calc_duration(symphonia_core::units::Duration::new(1)))
+            .and_then(time_to_duration)
+            .ok_or(DecodeError::InvalidData {
+                detail: "audio track has no representable packet tick",
+            })?,
         codec,
         duration,
         extra_data,

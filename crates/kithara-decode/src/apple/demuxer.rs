@@ -221,6 +221,7 @@ impl AppleAudioFileDemuxer {
         };
 
         let track_info = TrackInfo {
+            packet_tick: Duration::ZERO,
             codec,
             duration: duration.map(crate::DecoderDuration::RawLength),
             extra_data,

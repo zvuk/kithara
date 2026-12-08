@@ -1298,7 +1298,7 @@ mod tests {
     }
 
     #[kithara::test]
-    fn aac_seek_without_declared_priming_backs_off_by_warmup_access_units() {
+    fn seek_preroll_aac_without_declared_priming_backs_off_by_warmup_access_units() {
         use kithara_platform::time::Duration;
         use kithara_stream::AudioCodec;
         use kithara_test_fixtures::assets::signal_profile_m4a_aac_44100_2ch;

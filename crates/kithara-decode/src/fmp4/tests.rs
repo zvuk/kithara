@@ -1074,6 +1074,7 @@ fn aac_codec_and_frames(aac_init: &[u8], aac_segment: &[u8]) -> AacFrameHarness 
     let init = parse_init(init_bytes, &pools()).expect("BUG: parse AAC init");
     let extra_data = init.config.as_ref().to_vec();
     let track = TrackInfo {
+        packet_tick: Duration::ZERO,
         extra_data,
         codec: init.codec,
         sample_rate: init.sample_rate,
@@ -1512,4 +1513,40 @@ fn live_fmp4_lagging_cursor_fails_after_retirement(aac_three: (Vec<u8>, FakeSegm
             .expect("demuxer");
     *layout.publication.lock() = (2..3, true);
     assert_matches!(demuxer.next_frame(), Err(DecodeError::InvalidData { .. }));
+}
+
+#[kithara::test]
+#[case::default(CodecPriming::default(), 4_096)]
+#[case::frames(CodecPriming { frames: 1_105, ..CodecPriming::default() }, 1_105)]
+#[case::packets(CodecPriming { packets: 2, frames: 1_105, byte_margin: 0 }, 2_048)]
+fn seek_preroll_reaches_before_target_across_segment_boundaries(
+    aac_five: (Vec<u8>, FakeSegmented),
+    #[case] priming: CodecPriming,
+    #[case] frames: u32,
+) {
+    let (blob, segmented) = aac_five;
+    let source: BoxedSource = Box::new(Cursor::new(blob));
+    let layout: Arc<dyn ByteMap> = Arc::new(segmented);
+    let mut demuxer = Fmp4SegmentDemuxer::open(source, layout, pools(), None).expect("demuxer");
+    let backoff =
+        Duration::from_secs_f64(f64::from(frames) / f64::from(demuxer.track_info().sample_rate));
+    for target in [
+        Duration::ZERO,
+        Duration::from_millis(6_001),
+        Duration::from_secs(16),
+    ] {
+        let DemuxSeekOutcome::Landed { landed_at, .. } = demuxer
+            .seek_with_wait(target, priming, PrepareWait::Wait)
+            .expect("seek")
+        else {
+            panic!("resident seek must land");
+        };
+        assert!(
+            landed_at <= target.saturating_sub(backoff),
+            "pre-roll {priming:?}: landed at {landed_at:?}, target {target:?}, backoff {backoff:?}",
+        );
+        if target == Duration::ZERO {
+            assert_eq!(landed_at, Duration::ZERO);
+        }
+    }
 }

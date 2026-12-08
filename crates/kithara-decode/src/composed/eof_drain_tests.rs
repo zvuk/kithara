@@ -47,6 +47,7 @@ impl Demuxer for OneFrameDemuxer {
 
 fn empty_track() -> TrackInfo {
     TrackInfo {
+        packet_tick: Duration::ZERO,
         codec: AudioCodec::AacLc,
         sample_rate: 44_100,
         channels: 2,
