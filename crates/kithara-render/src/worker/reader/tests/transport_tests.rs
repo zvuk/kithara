@@ -75,16 +75,17 @@ async fn callback_consumption_defers_every_wake_even_when_offline_blocking_is_en
 #[cfg(not(target_arch = "wasm32"))]
 #[kithara::flash(io)]
 #[kithara::hang_watchdog]
-pub(super) fn receive_notice(receiver: &std::sync::mpsc::Receiver<()>) {
+pub(super) fn receive_notice<T>(receiver: &std::sync::mpsc::Receiver<T>) -> T {
     hang_tick!();
     let mut notice = None;
     hang_park!(|remaining| {
         notice = Some(receiver.recv_timeout(remaining));
     });
-    notice
+    let value = notice
         .expect("bounded observer wait")
         .expect("scheduler notice");
     hang_reset!();
+    value
 }
 
 #[kithara::test(tokio)]
