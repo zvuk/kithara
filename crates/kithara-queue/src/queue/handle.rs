@@ -262,8 +262,8 @@ where
             PlayError::Internal("position diagnostic cannot be represented as f32".into())
         })?;
         let to = Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
-            name: "position".into(),
             value,
+            name: "position".into(),
         })?;
         self.call(QueueCommand::Seek { to })
     }

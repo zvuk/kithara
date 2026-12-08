@@ -480,10 +480,10 @@ where
             .transpose()
             .map_err(|error| NodeError(Box::new(error)))?;
         let mut processor = MetronomeProcessor {
+            delay,
             shape: self.shape,
             metronome: Metronome::default(),
             limiter: self.limiter,
-            delay,
             latency: 0,
             unpaid: 0,
             muted: false,

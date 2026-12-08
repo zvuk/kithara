@@ -49,8 +49,8 @@ impl Segment {
         Self {
             id,
             origin,
-            load_entry: false,
             speed,
+            load_entry: false,
             ready: false,
             request: None,
         }

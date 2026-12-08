@@ -91,9 +91,9 @@ impl<'a> Outbox<'a> {
         dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
     ) -> Self {
         Self {
-            waker: Waker::noop().clone(),
             deck,
             dispatcher,
+            waker: Waker::noop().clone(),
             group: None,
             pass: None,
             dispatches: None,

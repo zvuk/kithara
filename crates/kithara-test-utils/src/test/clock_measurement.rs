@@ -118,10 +118,10 @@ export function captureClockReport(run) {
         let (flash, started) = clock_snapshot(true);
         assert!(!flash, "the browser has no virtual clock backend");
         let measurement = ClockMeasurement {
-            name: "browser-clock-report",
             started,
             wall_started,
             flash,
+            name: "browser-clock-report",
         };
         let wait_started = WallInstant::now();
         sleep(Duration::from_millis(5)).await;

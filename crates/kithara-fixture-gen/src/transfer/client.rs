@@ -156,9 +156,9 @@ async fn read_body_chunks(
             Ok(Some(chunk)) => chunk,
             Ok(None) => {
                 return ChunkRead::Done(BodyChunkResult {
+                    read_this_response,
                     body_error: None,
                     eof_clean: true,
-                    read_this_response,
                 });
             }
             Err(error) => {

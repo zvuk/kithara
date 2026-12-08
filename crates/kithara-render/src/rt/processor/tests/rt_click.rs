@@ -88,9 +88,9 @@ fn load(control: &mut ClickControl, input: &'static [u8]) -> Slot {
     push(
         control,
         DeckPart::Attach {
-            item_id: kithara_events::TrackId::allocate(),
             slot,
             pcm,
+            item_id: kithara_events::TrackId::allocate(),
             segment: SegmentId::FIRST,
         },
     );

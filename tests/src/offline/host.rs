@@ -1038,8 +1038,8 @@ mod capture_tests {
         let input = [0.0_f32, -0.0, 0.25, -0.5];
         assert_eq!(writer.push_slice(&input), input.len());
         let mut tap = TapProbe {
-            drops: Arc::new(AtomicU64::new(0)),
             pcm,
+            drops: Arc::new(AtomicU64::new(0)),
         };
         let mut captured = Vec::with_capacity(input.len());
         tap.drain_exact_into(&mut captured, 2, 2)

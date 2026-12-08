@@ -104,7 +104,7 @@ fn layout_revisions_leave_other_program_scopes_running_and_refuse_stale_batches(
     let eq = part(
         &mut ends,
         program(
-            DeckParameter::EqBand { band: 0, layout },
+            DeckParameter::EqBand { layout, band: 0 },
             BLOCK,
             BLOCK + 64,
             0.0,
@@ -120,7 +120,7 @@ fn layout_revisions_leave_other_program_scopes_running_and_refuse_stale_batches(
     let stale = part(
         &mut ends,
         program(
-            DeckParameter::EqBand { band: 0, layout },
+            DeckParameter::EqBand { layout, band: 0 },
             BLOCK + 20,
             BLOCK + 24,
             -24.0,

@@ -198,8 +198,8 @@ impl<S> Audio<S> {
             self.emit.flush();
             return ReadOutcome::Frames {
                 count,
-                position: self.position(),
                 source_span,
+                position: self.position(),
             };
         }
         if eof {

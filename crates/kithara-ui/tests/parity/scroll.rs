@@ -93,12 +93,12 @@ impl ScrollApp {
         .unwrap_or_else(|error| panic!("scroll test skin must resolve: {error}"));
         Self {
             skin,
-            bands: Cell::new(WaveBands::Three),
             buckets,
             beats,
             downbeats,
             cues,
             loop_region,
+            bands: Cell::new(WaveBands::Three),
             position: Cell::new(0.48),
             zoom: f64::from(ZOOM),
         }

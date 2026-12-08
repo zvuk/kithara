@@ -628,8 +628,8 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
     let playhead = Arc::clone(&metadata.playhead);
     let audio: Audio<()> = Audio::new(
         Box::new(StagedSource {
-            chunks: VecDeque::new(),
             spec,
+            chunks: VecDeque::new(),
             failure: None,
             pending_seek: false,
             preparations: None,

@@ -1552,8 +1552,8 @@ impl CoverageCollector {
             path,
             mod_dir,
             root_dir,
-            is_root: true,
             in_test,
+            is_root: true,
             scope: "",
             owner: None,
         };

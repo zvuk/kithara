@@ -39,9 +39,9 @@ impl ItemTracker {
 
     pub(crate) fn new(observer: Arc<dyn ItemObserver>, state: Arc<Mutex<ItemView>>) -> Self {
         Self {
-            duration_seconds: None,
             observer,
             state,
+            duration_seconds: None,
             variants: Vec::new(),
         }
     }

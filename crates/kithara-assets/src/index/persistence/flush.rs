@@ -990,9 +990,9 @@ mod tests {
             fn new(name: &'static str, path: PathBuf) -> Arc<Self> {
                 Arc::new(Self {
                     name,
+                    path,
                     publication_state: PublicationState::default(),
                     durable_writes: AtomicUsize::new(0),
-                    path,
                     durable_started: None,
                     durable_release: None,
                 })

@@ -55,8 +55,8 @@ where
             loaders,
             master,
             keys,
-            pending: None,
             delay,
+            pending: None,
         })
     }
 

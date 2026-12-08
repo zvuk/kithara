@@ -884,8 +884,8 @@ impl Track for ObservedTrack {
                 position,
                 curve,
                 before,
-                consumed: None,
                 host_input,
+                consumed: None,
                 native: None,
                 segment: None,
             });

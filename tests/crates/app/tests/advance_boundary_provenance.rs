@@ -176,12 +176,12 @@ impl CrossfadeAnalysis {
         current_index: Option<usize>,
     ) -> CrossfadeDumpContext<'_> {
         CrossfadeDumpContext {
+            expected_a_end_frame,
+            current_index,
             raw_runs: &self.raw_runs,
             collapsed_runs: &self.collapsed_runs,
             onset_window: Some(self.onset_window),
             b_onset_window: Some(self.b_onset_window),
-            expected_a_end_frame,
-            current_index,
         }
     }
 }

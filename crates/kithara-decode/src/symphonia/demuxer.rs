@@ -1081,9 +1081,9 @@ impl SymphoniaDemuxer {
             let pts = self.ts_to_duration(packet.pts)?;
             let duration = self.dur_to_duration(packet.dur)?;
             return Ok(DemuxOutcome::Frame(Frame {
-                data: self.format_reader.data(),
                 duration,
                 pts,
+                data: self.format_reader.data(),
                 packet_desc: &[],
             }));
         }

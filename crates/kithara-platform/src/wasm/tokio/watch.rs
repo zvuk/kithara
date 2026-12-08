@@ -57,9 +57,9 @@ pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
             shared: Arc::clone(&shared),
         },
         Receiver {
+            shared,
             pending_waiter: None,
             seen: 0,
-            shared,
         },
     )
 }
@@ -159,8 +159,8 @@ impl<T> Sender<T> {
         let seen = meta.version;
         drop(meta);
         Receiver {
-            pending_waiter: None,
             seen,
+            pending_waiter: None,
             shared: Arc::clone(&self.shared),
         }
     }

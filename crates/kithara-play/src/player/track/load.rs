@@ -161,10 +161,10 @@ impl PlayerImpl {
         };
         let seq = out.load(LoadRequest {
             item,
-            class: self.class,
             position,
-            start: self.settings.config().lane_start(),
             inbox,
+            class: self.class,
+            start: self.settings.config().lane_start(),
         })?;
         self.lane = Lane::Opening(lane);
         self.reset_segments();

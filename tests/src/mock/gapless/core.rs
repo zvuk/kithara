@@ -400,9 +400,9 @@ pub struct SyntheticPcmReader {
 impl SyntheticPcmReader {
     fn new(frames: Vec<f32>, duration_frames: usize) -> Self {
         Self {
-            bus: EventBus::default(),
             duration_frames,
             frames,
+            bus: EventBus::default(),
             metadata: TrackMetadata::default(),
             position_frames: 0,
             spec: AudioSpec::stereo(

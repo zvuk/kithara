@@ -46,9 +46,9 @@ impl Router {
 
     pub(crate) fn new(observer: Arc<dyn PlayerObserver>, items: Arc<Mutex<ItemRegistry>>) -> Self {
         Self {
-            current: Mutex::new(None),
             items,
             observer,
+            current: Mutex::new(None),
             queue: None,
         }
     }

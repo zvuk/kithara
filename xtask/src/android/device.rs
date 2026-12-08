@@ -915,8 +915,8 @@ mod tests {
                 ),
             );
             let device = Selected {
-                serial: "borrowed-phone".to_owned(),
                 adb,
+                serial: "borrowed-phone".to_owned(),
                 emulator: None,
             };
             let _signals = signals();

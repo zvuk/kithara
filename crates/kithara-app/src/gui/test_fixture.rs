@@ -199,9 +199,9 @@ impl Probe {
         );
         branch.label = worded(text, label, Self::ID)?;
         Ok(Self {
-            id: Self::ID,
             branch,
             calls,
+            id: Self::ID,
             query: String::new(),
             reason: None,
         })

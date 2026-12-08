@@ -70,14 +70,14 @@ impl PlayerResource {
         let position = observed.and_then(|info| info.source_span?.for_output_range(0..0));
         Self {
             receiver,
+            position,
+            observed,
             packet: None,
             offset: 0,
             lane: LaneFrame {
                 segment: SegmentId::FIRST,
                 frame: 0,
             },
-            position,
-            observed,
             mapped: false,
             awaiting_segment: false,
             eof: false,

@@ -949,8 +949,8 @@ async fn close_waits_for_an_admitted_operation(#[by_ref] worker_owner: &WorkerOw
     let postbox = queue.postbox.clone();
     let operation = postbox
         .post(QueueCommand::Append {
-            position: kithara_play::Position::ZERO,
             id,
+            position: kithara_play::Position::ZERO,
             source: TrackSource::Uri("memory://admitted".to_owned()),
         })
         .expect("admitted operation");

@@ -148,8 +148,8 @@ impl DedicatedSlot {
     pub(crate) fn reserve(origin: &'static Location<'static>) -> Self {
         FLASH.pre_count_dedicated();
         Self {
-            named: false,
             origin,
+            named: false,
             join: None,
         }
     }
@@ -160,8 +160,8 @@ impl DedicatedSlot {
         ACTIVE_NAMED_THREADS.fetch_add(1, Ordering::Release);
         FLASH.pre_count_dedicated();
         Self {
-            named: true,
             origin,
+            named: true,
             join: None,
         }
     }
@@ -622,9 +622,9 @@ impl FlashInner {
             let holder = Arc::new(SyncHolder {
                 name: current_thread_name(),
                 state: Mutex::new(SyncHolderState {
-                    running: true,
                     resumed_from,
                     resumed_at_real_ns,
+                    running: true,
                 }),
             });
             self.sync_holders
@@ -639,9 +639,9 @@ impl FlashInner {
             let holder = Arc::new(SyncHolder {
                 name: current_thread_name(),
                 state: Mutex::new(SyncHolderState {
-                    running: true,
                     resumed_from,
                     resumed_at_real_ns,
+                    running: true,
                 }),
             });
             self.sync_holders.lock().insert(key, holder);

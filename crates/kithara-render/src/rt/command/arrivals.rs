@@ -174,9 +174,9 @@ impl Deck {
                 self.armed[from.index()] = Some(Armed {
                     seq: due.defer(),
                     action: EndAction::ContinueSource {
-                        epoch: self.epoch,
                         checked,
                         prefix,
+                        epoch: self.epoch,
                     },
                 });
                 return;

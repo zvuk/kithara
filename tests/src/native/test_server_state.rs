@@ -353,8 +353,8 @@ impl TestServerState {
             token.clone(),
             Arc::new(BehaviorEntry {
                 behavior,
-                hits: AtomicU64::new(0),
                 body_gate,
+                hits: AtomicU64::new(0),
             }),
         );
         token

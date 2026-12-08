@@ -528,8 +528,8 @@ impl HandoverRig {
         let mut rig = Self {
             queue,
             deck,
-            loader: mock::DeckRig::new(DeckMixerConfig::default()).expect("fixture loader"),
             dir,
+            loader: mock::DeckRig::new(DeckMixerConfig::default()).expect("fixture loader"),
             ids: [
                 TrackId::allocate(),
                 TrackId::allocate(),

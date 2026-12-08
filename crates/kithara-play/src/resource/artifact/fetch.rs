@@ -402,8 +402,8 @@ fn checked<T: ArtifactDocument, F: FnOnce(&T) -> Result<(), String>>(
     check: F,
 ) -> Result<T, ArtifactLoadError> {
     check(&document).map_err(|reason| ArtifactLoadError::Decode {
-        kind: T::KIND,
         reason,
+        kind: T::KIND,
     })?;
     Ok(document)
 }

@@ -106,9 +106,9 @@ impl<P: Protocol> Drop for Due<'_, P> {
         };
         let applied = matches!(outcome, Outcome::Applied { .. });
         self.inbox.reply(Receipt {
+            outcome,
             publication: self.publication.take(),
             seq: self.seq,
-            outcome,
             batch: Batch {
                 basis: mem::take(&mut self.basis),
                 commands: mem::take(&mut self.commands),

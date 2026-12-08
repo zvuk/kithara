@@ -905,7 +905,7 @@ async fn a_next_pause_of_an_attached_track_settles_only_its_native_stop(
             let mut started = rig.block(frame(0), 0.0);
             settle(&mut track, &mut rig, &mut started);
             rig.with_outbox(|out| {
-                track.settle(TrackReceipt::Event(DeckEvent::Ended { slot: A, at }), out)
+                track.settle(TrackReceipt::Event(DeckEvent::Ended { at, slot: A }), out)
             })
             .expect("live deck scope");
         }
@@ -2934,7 +2934,7 @@ async fn an_evicting_track_takes_the_slot_over_on_its_frame() {
         let mut out = Outbox::new(&mut scope, &mut rig.deck.dispatcher).in_pass(pass);
         let at = When::At(frame(1_024));
         let result = out.together_owned(at, |out| {
-            new.apply(TrackCommand::Seat { slot: A, at }, out)?;
+            new.apply(TrackCommand::Seat { at, slot: A }, out)?;
             new.apply(
                 TrackCommand::Fade {
                     at,
@@ -3144,7 +3144,7 @@ async fn superseding_a_scheduled_batch_leaves_the_slot_sounding_as_it_was(
         let at = When::At(frame(1_024));
         let (_, seq) = out
             .together(at, |out| {
-                new.apply(TrackCommand::Seat { slot: A, at }, out)?;
+                new.apply(TrackCommand::Seat { at, slot: A }, out)?;
                 new.apply(
                     TrackCommand::Fade {
                         at,

@@ -146,9 +146,9 @@ impl IdleSession {
             .map_err(|error| error.to_string())?;
         Ok(PausableStream {
             processor,
+            sample_rate,
             suspension: Ok(true),
             frames: 0,
-            sample_rate,
             audible: false,
         })
     }

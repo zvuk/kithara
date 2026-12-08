@@ -22,8 +22,8 @@ impl<F> LinkedFactory<F> {
         Self {
             inner,
             config,
-            synced: false,
             host,
+            synced: false,
         }
     }
 

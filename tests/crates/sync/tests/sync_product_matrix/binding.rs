@@ -3469,10 +3469,10 @@ fn binding_speed_preserves_the_local_law_when_a_frame_ends_at_a_rounded_beat() {
         96.9999583333334,
     ] {
         let reference = SelectedBinding {
-            media: Duration::from_nanos(44_090_897_726),
             source_beat,
             host_beat,
             frame,
+            media: Duration::from_nanos(44_090_897_726),
         };
         assert_eq!(
             binding_speed(&source, &host, frame, reference).expect("one-frame speed"),

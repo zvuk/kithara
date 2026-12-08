@@ -30,8 +30,8 @@ impl Semaphore {
     pub const fn new(permits: usize) -> Self {
         Self {
             inner: Mutex::new(Inner {
-                next_waiter_id: 0,
                 permits,
+                next_waiter_id: 0,
                 waiters: VecDeque::new(),
             }),
         }

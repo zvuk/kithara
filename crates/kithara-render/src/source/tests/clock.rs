@@ -238,8 +238,8 @@ impl Lane {
 
     fn send_at(&mut self, frame: u64, command: LaneCommand) {
         let at = LaneFrame {
-            segment: self.source.cursor().segment,
             frame,
+            segment: self.source.cursor().segment,
         };
         self.sender
             .send(When::At(at), command_batch(command))
@@ -487,9 +487,9 @@ fn a_source_clock_change_emits_every_outgoing_sample_and_carries_its_phase(
         carries: false,
     };
     let incoming = Source {
+        step,
         start: NEXT,
         frames: None,
-        step,
         carries: true,
     };
     let expected = law(&[outgoing, incoming], outputs_of(outgoing) + quantum);
@@ -533,9 +533,9 @@ fn a_source_cut_renders_the_terminal_pcm_and_leaks_nothing_into_the_incoming_sou
             carries: false,
         };
         let next = Source {
+            step,
             start: NEXT,
             frames: None,
-            step,
             carries: true,
         };
         assert_law(
@@ -634,10 +634,10 @@ fn a_lane_change_between_the_tail_and_the_adoption_keeps_the_clock_law(#[case] b
     let outcome = tail.and_then(|()| run(&mut lane));
 
     let incoming = Source {
-        start: NEXT,
-        frames: None,
         step,
         carries,
+        start: NEXT,
+        frames: None,
     };
     let expected = law(&[outgoing, incoming], outputs_of(outgoing) + QUANTUM);
     assert_law(&lane, outcome, &expected);

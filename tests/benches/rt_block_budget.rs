@@ -278,8 +278,8 @@ async fn processor(
         .send(
             When::Next,
             Batch {
-                basis: Vec::new(),
                 commands,
+                basis: Vec::new(),
             },
         )
         .expect("bench deck channel capacity");
@@ -453,8 +453,8 @@ fn send_parts(mixer: &mut BenchMixer, at: When<SessionFrame>, commands: Vec<Deck
         .send(
             at,
             Batch {
-                basis: Vec::new(),
                 commands,
+                basis: Vec::new(),
             },
         )
         .expect("bench deck channel capacity");

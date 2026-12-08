@@ -57,10 +57,10 @@ impl Registry {
     /// Settle queued cancellations on the downloader's `lane`.
     pub(crate) fn new(lane: SerialLane) -> Self {
         Self {
+            lane,
             peers: Peers::default(),
             slots: Slots::default(),
             cancelled: CancelledBatch::default(),
-            lane,
             settling_cancellations: None,
         }
     }

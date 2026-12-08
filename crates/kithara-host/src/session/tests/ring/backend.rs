@@ -167,11 +167,11 @@ impl RingBackend {
                 .duration_for(clock_samples)
                 .map_err(|_| RingRenderError::FrameLedgerOverflow)?;
         let process_info = BackendProcessInfo {
+            duration_since_stream_start,
             frames: self.block_frames_usize,
             // Firewheel stamps a block with its own clock type, so the
             // platform clock cannot be handed over here.
             process_timestamp: Some(bevy_platform::time::Instant::now()),
-            duration_since_stream_start,
             input_stream_status: StreamStatus::empty(),
             output_stream_status: StreamStatus::empty(),
             dropped_frames: 0,

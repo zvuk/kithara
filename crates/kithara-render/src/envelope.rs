@@ -122,8 +122,8 @@ impl CrossfadeSettings {
             }
         };
         Some(CrossfadeEnvelope {
-            settings: self,
             interval,
+            settings: self,
         })
     }
 }

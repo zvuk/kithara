@@ -417,8 +417,8 @@ mod tests {
                 .send(
                     When::At(at),
                     Batch {
-                        basis: Vec::new(),
                         commands,
+                        basis: Vec::new(),
                     },
                 )
                 .expect("batch credit is returned after each block");

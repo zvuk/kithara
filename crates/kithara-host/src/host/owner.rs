@@ -168,9 +168,9 @@ impl<S, O: HostOwner<S>> Host<S, O> {
             deck: O::into_deck(deck),
         })?;
         Ok(HostOwned {
-            host_id: self.id,
             id,
             control,
+            host_id: self.id,
             marker: PhantomData,
         })
     }

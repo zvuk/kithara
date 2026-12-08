@@ -288,8 +288,8 @@ impl<P> Linked<P> {
         Self {
             inner,
             config,
-            grid: None,
             host,
+            grid: None,
             mode: SyncMode::Off,
             clock: TrackClock::Media,
             waiting: None,

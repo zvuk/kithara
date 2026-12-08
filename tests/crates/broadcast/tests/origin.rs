@@ -256,8 +256,8 @@ impl Origin {
             handle,
             output: Mutex::new(SignalOutput {
                 output,
-                produced: 0,
                 samples,
+                produced: 0,
             }),
             _worker: worker,
             scope,

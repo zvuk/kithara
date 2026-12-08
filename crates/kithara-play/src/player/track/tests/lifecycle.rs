@@ -199,7 +199,7 @@ async fn a_reserved_track_can_join_a_timed_start_in_a_vacated_slot(#[case] abort
                     SlotState::Empty
                 );
                 out.together_owned(at, |out| {
-                    track.apply(TrackCommand::Seat { slot: B, at }, out)?;
+                    track.apply(TrackCommand::Seat { at, slot: B }, out)?;
                     Err::<(), _>(PlayError::Full("deck"))
                 })
             })
@@ -227,7 +227,7 @@ async fn a_reserved_track_can_join_a_timed_start_in_a_vacated_slot(#[case] abort
                 SlotState::Empty
             );
             out.together_owned(at, |out| {
-                track.apply(TrackCommand::Seat { slot: B, at }, out)?;
+                track.apply(TrackCommand::Seat { at, slot: B }, out)?;
                 track.apply(
                     TrackCommand::Fade {
                         at,

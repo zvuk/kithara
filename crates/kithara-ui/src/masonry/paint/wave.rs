@@ -103,10 +103,10 @@ mod tests {
 
     fn view<'a>(buckets: &'a [WaveBucket], revision: u64, beats: &'a [f32]) -> WaveformView<'a> {
         WaveformView {
-            bands: WaveBands::Three,
             buckets,
             revision,
             beats,
+            bands: WaveBands::Three,
             cues: &[],
             downbeats: &[],
             unready: &[],

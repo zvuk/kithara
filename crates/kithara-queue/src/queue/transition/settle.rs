@@ -102,8 +102,8 @@ where
         if !source_changed {
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
             self.announce(QueueEvent::CurrentTrackAdvance {
-                id: self.current,
                 reason,
+                id: self.current,
             });
         }
         self.tracks.set_status(target.to, TrackStatus::Consumed);

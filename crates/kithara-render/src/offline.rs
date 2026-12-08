@@ -59,10 +59,10 @@ impl<E: SessionInbox> OfflineDeck<E> {
         (
             Self {
                 scope,
-                mixer: None,
-                prepared: None,
                 to_processor,
                 from_processor,
+                mixer: None,
+                prepared: None,
             },
             OfflineProcessor::new(to_owner, from_owner),
         )

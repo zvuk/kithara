@@ -289,10 +289,10 @@ impl PlayerImpl {
         } else {
             self.playback_commands.push(PlaybackOperation {
                 seq,
-                segment: self.segment.id,
                 basis,
                 action,
                 fade,
+                segment: self.segment.id,
                 obsolete: false,
                 transparent: None,
             });

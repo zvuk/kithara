@@ -180,8 +180,8 @@ async fn spawn_load_bad_url_emits_failed_status(#[by_ref] worker_owner: &WorkerO
         Player::apply(
             queue,
             QueueCommand::Append {
-                position: Position::ZERO,
                 id,
+                position: Position::ZERO,
                 source: TrackSource::Uri("not-a-url".into()),
             },
             out,

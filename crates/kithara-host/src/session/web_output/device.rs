@@ -77,9 +77,9 @@ impl WebOutput {
         .map_err(|error| format!("audio acquisition failed: {error:?}"))?;
         let mut acquired = Self {
             lease,
+            requested,
             clock: None,
             info: None,
-            requested,
         };
         let reported = acquired.lease.sample_rate();
         let rate = reported

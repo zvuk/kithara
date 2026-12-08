@@ -198,8 +198,8 @@ impl PlayerImpl {
         let caller = loading.seq;
         let part = DeckPart::Replace {
             slot,
-            item_id: self.item,
             pcm,
+            item_id: self.item,
             segment: self.segment.id,
         };
         let parts = self.seated_with_clock(slot, vec![part]);

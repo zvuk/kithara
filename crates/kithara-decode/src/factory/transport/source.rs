@@ -39,9 +39,9 @@ impl TransportAudio {
         Self {
             source,
             layout,
-            segment: None,
             demux,
             context,
+            segment: None,
             packet: [0; Packet::SIZE],
             filled: 0,
             consumed: 0,

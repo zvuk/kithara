@@ -50,13 +50,13 @@ fn ryabina_listening_grid() -> Vec<u8> {
         })
         .collect();
     let model = BeatGridModel::try_from(RawBeatGrid {
+        beats,
         schema_version: GRID_SCHEMA_VERSION,
         model_id: "manual-listening-score:ryabina:132bpm:4-4:origin0:v1".to_owned(),
         revision: 1,
         state: BeatGridState::Provisional,
         duration: None,
         bpm: 132.0,
-        beats,
         meter: Some(Meter {
             beats_per_bar: NonZeroU16::new(4).expect("four beats per candidate bar"),
             origin_beat_ordinal: 0,

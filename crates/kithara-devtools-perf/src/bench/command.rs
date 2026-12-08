@@ -816,8 +816,8 @@ fn host_identity() -> HostIdentity {
         })
         .unwrap_or_else(|| "unknown".to_owned());
     HostIdentity {
-        arch: std::env::consts::ARCH,
         host,
+        arch: std::env::consts::ARCH,
         os: std::env::consts::OS,
     }
 }

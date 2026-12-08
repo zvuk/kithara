@@ -216,8 +216,8 @@ where
     assert_requested_render_off_bus(
         LoadRequest {
             item,
-            class: kithara_render::ServiceClass::Warm,
             inbox,
+            class: kithara_render::ServiceClass::Warm,
             position: Duration::ZERO,
             start: TrackSettings::default().lane_start(),
         },

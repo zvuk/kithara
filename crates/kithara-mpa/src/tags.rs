@@ -115,10 +115,10 @@ fn read_xing_fields<B: ReadBytes>(reader: &mut B, is_cbr: bool) -> Result<XingIn
 
     Ok(XingInfoTag {
         is_cbr,
-        lame: None,
         num_frames,
         num_bytes,
         toc,
+        lame: None,
     })
 }
 

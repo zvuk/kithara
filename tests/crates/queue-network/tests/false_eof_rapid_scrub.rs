@@ -516,10 +516,10 @@ async fn rapid_scrub_does_not_silently_advance(#[case] backend: DecoderBackend) 
         event_log: &mut event_log,
         started_at,
         params: ScrubParams {
-            target_src: TARGET_TRACK,
             chunks_at_seek,
-            min_new_chunks: MIN_NEW_CHUNKS_AFTER_SEEK,
             initial_index,
+            target_src: TARGET_TRACK,
+            min_new_chunks: MIN_NEW_CHUNKS_AFTER_SEEK,
             seek_target_secs: SCRUB_TARGET_SECS,
             min_growth_secs: MIN_POST_SEEK_GROWTH_SECS,
             budget: OUTCOME_BUDGET,

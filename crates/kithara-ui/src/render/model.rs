@@ -225,8 +225,8 @@ impl<'a> TableRow<'a> {
     pub fn new(cells: Vec<TableCell<'a>>, selected: bool) -> Self {
         Self {
             cells,
-            drag: None,
             selected,
+            drag: None,
             muted: false,
         }
     }

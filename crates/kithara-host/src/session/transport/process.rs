@@ -173,8 +173,8 @@ impl TransportState {
             session_grid,
             closed: Vec::with_capacity(capacity),
             current: Span {
-                offset: 0,
                 settings,
+                offset: 0,
                 anchor: None,
             },
             boundary: None,

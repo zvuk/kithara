@@ -483,8 +483,8 @@ impl SeleniumHarness {
     async fn new_session(&self) -> Result<WasmPlayerSelenium, String> {
         let driver = build_webdriver(&self.config, &self.endpoints).await?;
         let session = WasmPlayerSelenium {
-            config: self.config.clone(),
             driver,
+            config: self.config.clone(),
             endpoints: self.endpoints.clone(),
         };
         // Installed once per session, before the first navigation: a boot

@@ -208,9 +208,9 @@ mod tests {
             64,
         ))));
         let target = Target {
+            bound,
             playing: true,
             to: TrackId(5),
-            bound,
             settings: CrossfadeSettings::default(),
             transition: Transition::Crossfade,
             reason: AdvanceReason::UserSelect,

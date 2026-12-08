@@ -274,12 +274,12 @@ where
         self.tracks.stage_source(id, source, position)?;
         let result = self.request_transition(
             TransitionRequest {
-                at: When::Next,
                 id,
+                playing,
+                at: When::Next,
                 transition: Transition::None,
                 reason: AdvanceReason::UserSelect,
                 auto: false,
-                playing,
             },
             output,
             out,

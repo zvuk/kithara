@@ -293,8 +293,8 @@ fn answer<T, S>(
                 publish_transport_event(
                     state,
                     &TransportEvent::Failed {
-                        revision: None,
                         reason,
+                        revision: None,
                     },
                 );
             }

@@ -85,7 +85,7 @@ impl AppleAudioFile {
         handle
             .callbacks()
             .set_packet_window(pools.get_with_len::<u8>(window_size)?);
-        Ok(FlacFrontier { packet: 0, byte })
+        Ok(FlacFrontier { byte, packet: 0 })
     }
 
     pub(crate) fn magic_cookie(&self) -> Option<Vec<u8>> {

@@ -247,8 +247,8 @@ impl<'s> MpaReader<'s> {
         let byte_len = self.reader.byte_len()?;
         let len = byte_len.checked_sub(self.first_packet_pos)?;
         (len > 0).then_some(MpegSeekIndex {
-            start: self.first_packet_pos,
             len,
+            start: self.first_packet_pos,
             toc: None,
         })
     }

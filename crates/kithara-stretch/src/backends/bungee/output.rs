@@ -164,10 +164,10 @@ mod tests {
 
     fn cursor(begin: f64, end: f64, frames: usize) -> OutputCursor {
         OutputCursor::new(NativeOutput {
-            valid: true,
             begin,
             end,
             frames,
+            valid: true,
         })
     }
 

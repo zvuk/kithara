@@ -57,8 +57,8 @@ pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
             shared: Arc::clone(&shared),
         },
         receiver::Receiver(ReceiverCore {
-            pending_waiter: None,
             shared,
+            pending_waiter: None,
         }),
     )
 }
@@ -72,8 +72,8 @@ pub fn unbounded_channel<T>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
             shared: Arc::clone(&shared),
         },
         receiver::Receiver(ReceiverCore {
-            pending_waiter: None,
             shared,
+            pending_waiter: None,
         }),
     )
 }

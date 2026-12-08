@@ -70,5 +70,5 @@ fn write_pins(
         .filter(|r| r.value().durable > 0)
         .map(|r| (r.key().clone(), true))
         .collect();
-    write_record(file, &PinsIndexFile { version: 1, pinned }, durable)
+    write_record(file, &PinsIndexFile { pinned, version: 1 }, durable)
 }

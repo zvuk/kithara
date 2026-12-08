@@ -19,8 +19,8 @@ use crate::{
 
 fn info(frames: usize) -> ProcInfo {
     ProcInfo {
-        sample_rate: NonZeroU32::new(48_000).expect("rate"),
         frames,
+        sample_rate: NonZeroU32::new(48_000).expect("rate"),
         in_silence_mask: SilenceMask::NONE_SILENT,
         out_silence_mask: SilenceMask::NONE_SILENT,
         in_constant_mask: ConstantMask::default(),

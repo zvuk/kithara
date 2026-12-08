@@ -1196,13 +1196,13 @@ esac
 
     fn client(program: PathBuf) -> Client {
         Client {
+            program,
             bucket: "kithara-review".to_owned(),
             endpoint: "http://cache:9000".to_owned(),
             environment: BTreeMap::from([
                 ("AWS_ACCESS_KEY_ID".to_owned(), "key".to_owned()),
                 ("AWS_SECRET_ACCESS_KEY".to_owned(), "secret".to_owned()),
             ]),
-            program,
             configuration: tempfile::tempdir().expect("private snapshot client configuration"),
         }
     }

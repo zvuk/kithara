@@ -293,8 +293,8 @@ impl Stroke {
         };
         Input::KeyPressed {
             key,
-            modifiers: Modifiers::new(false, false, false, false),
             text,
+            modifiers: Modifiers::new(false, false, false, false),
         }
     }
 }

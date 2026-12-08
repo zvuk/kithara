@@ -196,8 +196,8 @@ impl Collector<'_> {
                         &item.sig,
                         &item.block,
                         FunctionScope {
-                            owner: None,
                             function,
+                            owner: None,
                             inherited: None,
                         },
                     );

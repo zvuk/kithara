@@ -58,8 +58,8 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
         let mut session = Self {
             state,
             id,
-            frame: 0,
             source,
+            frame: 0,
         };
         session.step();
         session
@@ -161,8 +161,8 @@ impl HostedIdle<Queue<TestPools>> {
     fn append(&mut self) -> TrackId {
         let id = TrackId::allocate();
         self.command(QueueCommand::Append {
-            position: Position::ZERO,
             id,
+            position: Position::ZERO,
             source: TrackSource::Uri(
                 self.source
                     .path()

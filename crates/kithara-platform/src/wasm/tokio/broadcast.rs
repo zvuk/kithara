@@ -81,9 +81,9 @@ pub fn channel<T: Clone>(capacity: usize) -> (Sender<T>, Receiver<T>) {
             shared: Arc::clone(&shared),
         },
         Receiver {
+            shared,
             next: 0,
             pending_waiter: None,
-            shared,
         },
     )
 }

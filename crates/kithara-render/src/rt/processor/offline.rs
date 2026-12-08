@@ -27,9 +27,9 @@ impl<E: SessionInbox> OfflineProcessor<E> {
         from_owner: HeapCons<(Box<DeckMixer<E>>, usize)>,
     ) -> Self {
         Self {
-            mixer: None,
             to_owner,
             from_owner,
+            mixer: None,
             remaining: 0,
             sample_rate: None,
         }

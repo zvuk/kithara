@@ -111,7 +111,7 @@ impl Library {
         }
         if let Some(leaf) = path.pop() {
             for key in path.into_iter().skip(1) {
-                library.open(NodeAt { source: 0, key });
+                library.open(NodeAt { key, source: 0 });
             }
             library.select_at(NodeAt {
                 source: 0,

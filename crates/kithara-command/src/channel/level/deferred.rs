@@ -64,9 +64,9 @@ impl<P: Protocol> Drop for Deferred<'_, P> {
             return;
         };
         self.inbox.reply(Receipt {
+            outcome,
             publication: None,
             seq: self.seq,
-            outcome,
             batch: Batch {
                 basis: mem::take(&mut self.basis),
                 commands: mem::take(&mut self.commands),

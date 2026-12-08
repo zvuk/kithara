@@ -446,12 +446,12 @@ impl CapturedEvent {
         Self {
             level,
             target,
+            key,
             spans: ArrayVec::new(),
             overflow_spans: None,
             fields: ArrayVec::new(),
             overflow_fields: None,
             text: ArrayString::new(),
-            key,
         }
     }
 

@@ -279,9 +279,9 @@ pub(crate) mod host {
             let data = glyph
                 .data(Reading {
                     ctx,
+                    skin,
                     scope: "",
                     value: None,
-                    skin,
                 })
                 .expect("play icon");
             let mut list = DrawListBuilder::default();

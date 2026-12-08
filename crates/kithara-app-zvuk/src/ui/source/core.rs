@@ -208,6 +208,11 @@ impl<N: Net + Clone + 'static> Source<N> {
             client,
             runtime,
             cancel,
+            account,
+            section,
+            streaming,
+            has_token,
+            not_connected,
             catalogue: Catalogue::default(),
             load: Load::Idle,
             suggestions: None,
@@ -215,11 +220,6 @@ impl<N: Net + Clone + 'static> Source<N> {
             listing: None,
             likes: HashMap::new(),
             faults: Faults::default(),
-            account,
-            section,
-            streaming,
-            has_token,
-            not_connected,
         })
     }
 }

@@ -60,8 +60,8 @@ impl Ramp {
             *self = Self {
                 from,
                 to,
-                step: 0,
                 steps,
+                step: 0,
             };
         }
     }
@@ -70,10 +70,10 @@ impl Ramp {
     fn retune(&mut self, steps: usize) {
         if !self.settled() {
             *self = Self {
+                steps,
                 from: self.value(),
                 to: self.to,
                 step: 0,
-                steps,
             };
         }
     }

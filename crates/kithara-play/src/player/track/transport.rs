@@ -235,8 +235,8 @@ impl PlayerImpl {
         submit_lane_batch(
             self,
             Batch {
-                basis: Vec::new(),
                 commands,
+                basis: Vec::new(),
             },
             when,
         )

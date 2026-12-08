@@ -382,7 +382,7 @@ async fn a_timed_seat_survives_an_earlier_attachment_missing_from_the_snapshot()
     let at = When::At(frame(128));
     let first = with_mixer(&mut mixer, &mut source.dispatcher, frame(0), |out| {
         assert!(out.deck_basis(A, at).is_some(), "the predecessor is queued");
-        selected.apply(TrackCommand::Seat { slot: A, at }, out)
+        selected.apply(TrackCommand::Seat { at, slot: A }, out)
     });
 
     let mut pcm = [[0.0; 64]; 2];

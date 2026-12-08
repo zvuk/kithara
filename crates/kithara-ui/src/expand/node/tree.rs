@@ -629,9 +629,9 @@ impl<'a> ControlSite<'a> {
     pub(crate) fn new(control: &'a ControlNode, path: &'a str) -> Self {
         Self {
             control,
+            path,
             #[cfg(feature = "render")]
             artworks: [None, None],
-            path,
             columns: &[],
             active: None,
             color_read: None,

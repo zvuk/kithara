@@ -207,11 +207,11 @@ impl Lane {
         Self {
             inbox,
             state: LaneState {
+                preload_chunks,
+                declick,
                 cursor: LaneFrame::default(),
                 position: None,
                 input_basis: None,
-                preload_chunks,
-                declick,
                 preload: Preload::Filling(0),
                 pending: None,
                 deferred: None,
@@ -863,15 +863,15 @@ mod tests {
                         lane.state.cursor.frame = at;
                         lane.state.jump = Some(if up {
                             Jump::Up {
-                                to: None,
                                 start,
                                 frames,
+                                to: None,
                             }
                         } else {
                             Jump::Down {
-                                to: Duration::ZERO,
                                 start,
                                 frames,
+                                to: Duration::ZERO,
                                 gain: 0.75,
                             }
                         });

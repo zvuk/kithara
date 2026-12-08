@@ -636,9 +636,9 @@ impl Packets {
         submit(
             self,
             Request::Seek {
-                generation: self.generation,
                 mode,
                 to,
+                generation: self.generation,
             },
             Operation::Seeking,
         )?;

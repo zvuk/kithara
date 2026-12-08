@@ -261,9 +261,9 @@ fn plan(
         source,
         0.0,
         Span {
+            horizon,
             start: SessionFrame::new(0),
             landing: None,
-            horizon,
         },
         &[(0, 0.0)],
         correction,

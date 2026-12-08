@@ -2348,8 +2348,8 @@ fn collect_token_stream_observations(
             && group.delimiter() == Delimiter::Bracket
         {
             let context = ObservationContext {
-                is_ignored: false,
                 allows_network,
+                is_ignored: false,
             };
             let attr_tokens = group.stream();
             collect_timeout_meta(&attr_tokens, context, sink);

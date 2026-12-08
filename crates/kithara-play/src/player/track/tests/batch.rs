@@ -668,7 +668,7 @@ async fn assert_failed_replacement_keeps_incumbent(
     let group = with_mixer(&mut mixer, &mut support.dispatcher, frame(64), |out| {
         let at = When::At(frame(256));
         out.together_owned(at, |out| {
-            newcomer.apply(TrackCommand::Seat { slot: A, at }, out)?;
+            newcomer.apply(TrackCommand::Seat { at, slot: A }, out)?;
             newcomer.apply(
                 TrackCommand::Fade {
                     at,
@@ -1189,8 +1189,8 @@ fn a_sounding_seek_waits_for_its_own_lane_receipt(#[case] align: bool, #[case] a
     let command = if align {
         TrackCommand::Align {
             to,
-            speed: SpeedCurve::Constant(1.5),
             at,
+            speed: SpeedCurve::Constant(1.5),
         }
     } else {
         TrackCommand::Jump { to, at }

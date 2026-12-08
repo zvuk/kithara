@@ -94,9 +94,9 @@ fn eq_kill_is_timed_and_preserves_the_running_program_and_authority(#[case] offs
     let off = on + 8;
     let kill = |on| {
         DeckPart::Eq(DeckEqChange::Kill {
-            band: 0,
             layout,
             on,
+            band: 0,
         })
     };
     let killed = send(&mut ends, at(on), vec![kill(true)]);

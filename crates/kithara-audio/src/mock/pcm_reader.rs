@@ -60,13 +60,13 @@ impl TestPcmReader {
         Self {
             spec,
             total_frames,
+            source,
             metadata: TrackMetadata {
                 title: Some("Mock".to_owned()),
                 ..TrackMetadata::default()
             },
             position_frames: 0,
             bus: EventBus::default(),
-            source,
         }
     }
 

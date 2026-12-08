@@ -31,10 +31,10 @@ impl OutputCallback {
         rate: NonZeroU32,
     ) -> Self {
         Self {
-            processor: None,
             incoming,
             channels,
             rate,
+            processor: None,
             processed_frames: 0,
             previous: None,
             predicted: Duration::ZERO,
