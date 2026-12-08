@@ -82,7 +82,7 @@ impl SourceSteps {
 
     /// The next output frame's coordinate, or `None` when it is not
     /// representable.
-    #[inline]
+    #[inline(always)]
     pub fn next_step(&mut self) -> Option<SourceStep> {
         match &mut self.0 {
             State::Rational(steps) => steps.next_step(),
