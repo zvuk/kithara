@@ -1167,8 +1167,8 @@ impl AppliedCurve<'_> {
             projected_media(observation, item, &curves[..index], before, self.at, rate)?;
         let predecessor = predecessor_rate(observation, item, curves, index)?;
         let planned = self.planned_input()?;
-        if (planned.0.as_secs_f64() * f64::from(rate.get())).round()
-            != (replayed_media.as_secs_f64() * f64::from(rate.get())).round()
+        if ((planned.0.as_secs_f64() - replayed_media.as_secs_f64()) * f64::from(rate.get())).abs()
+            >= 0.5
         {
             failures.push(format!(
                 "Applied {:?} planned(C) position {:?} differs from prior Applied replay {:?}",
