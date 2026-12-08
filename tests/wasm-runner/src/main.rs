@@ -155,7 +155,10 @@ async fn drive(session: &Session, url: &str, watchdog: Instant) -> Result<bool> 
             .saturating_duration_since(Instant::now())
             .saturating_sub(CONSOLE_READ + POLL),
     );
-    report(session, limit).await
+    report(limit, |id, offset, deadline| {
+        session.text_since(id, offset, deadline)
+    })
+    .await
 }
 
 async fn wait_for_flag(session: &Session, name: &str, limit: Duration) -> Result<bool> {
@@ -185,7 +188,11 @@ async fn activate(session: &Session) -> Result<()> {
 }
 
 /// Streams the page's output until the summary appears or `limit` passes.
-async fn report(session: &Session, limit: Duration) -> Result<bool> {
+async fn report<F, R>(limit: Duration, mut text_since: F) -> Result<bool>
+where
+    F: FnMut(&'static str, usize, Instant) -> R,
+    R: Future<Output = Result<(String, usize)>>,
+{
     let deadline = Instant::now() + limit;
     let mut output = String::new();
     let mut offset = 0;
@@ -194,7 +201,7 @@ async fn report(session: &Session, limit: Duration) -> Result<bool> {
         // is nearer, so a slow-but-healthy read is not cut off and misread as
         // a stalled script call; the report deadline still bounds the loop.
         let read_deadline = deadline.max(Instant::now() + POLL);
-        let (chunk, next) = session.text_since("output", offset, read_deadline).await?;
+        let (chunk, next) = text_since("output", offset, read_deadline).await?;
         offset = next;
         io::stdout().write_all(chunk.as_bytes())?;
         output.push_str(&chunk);
@@ -218,9 +225,7 @@ async fn report(session: &Session, limit: Duration) -> Result<bool> {
         );
     }
     let console_deadline = Instant::now() + CONSOLE_READ;
-    let (console, _) = session
-        .text_since("console_output", 0, console_deadline)
-        .await?;
+    let (console, _) = text_since("console_output", 0, console_deadline).await?;
     if !console.is_empty() {
         println!("console output:");
         for line in console.lines() {
