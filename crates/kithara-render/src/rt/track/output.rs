@@ -444,18 +444,13 @@ mod tests {
         assert_eq!(output.replace(new), Some(old));
         output.apply(
             Some(&second),
-            SessionFrame::new(origin + 13),
+            SessionFrame::new(origin),
             &mut [&mut samples],
             13..40,
         );
         assert_eq!(output.program(), Some(new));
         assert_eq!(output.cancel(), Some(new));
-        output.apply(
-            None,
-            SessionFrame::new(origin + 40),
-            &mut [&mut samples],
-            40..64,
-        );
+        output.apply(None, SessionFrame::new(origin), &mut [&mut samples], 40..64);
         assert_eq!((output.program(), output.active()), (None, None));
         assert_eq!(output.gain(), 0.75);
         for (frame, sample) in samples.iter().enumerate() {
