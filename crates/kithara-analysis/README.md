@@ -73,30 +73,28 @@ order; `None` means no covered energy. Bar profiles require both a stored grid
 and a known media origin. The energy-only writer does not invent a grid, so bar
 queries use documents delivered by passes that also measured beats.
 
-These are source examples, not dependency-graph qualification: Cargo includes
-this crate's existing analyzer-enabled dev-dependencies when building examples.
-Check the engine-free dependency guarantee in a separate consumer's normal/build graph.
+Examples build with this crate's analyzer-enabled dev-dependencies; check the
+engine-free dependency guarantee in a separate consumer's normal/build graph.
 
 ## Key Types
 
-- `AnalyzerBuilder` / `AnalysisWorkerConfig` / `AnalysisWorker` — configure
+- `AnalyzerBuilder` / `AnalysisWorkerConfig` / `AnalysisWorker` - configure
   analysis and run progressive per-track passes on a domain dispatcher.
   `with_key()` turns on the key estimate.
-- `AnalysisProducer` — non-blocking decoded-chunk ingress for an open pass.
-- `TrackAnalysis` — self-contained published snapshot: token, revision, source
+- `AnalysisProducer` - non-blocking decoded-chunk ingress for an open pass.
+- `TrackAnalysis` - self-contained published snapshot: token, revision, source
   axis, coverage, fingerprint, stored beat grid with optional raw markers,
   waveform, and key estimate
   (`KeyEstimate` from `kithara-key`, final once the snapshot is settled).
-- `Waveform` / `BeatArtifact` — analysis artifacts with versioned byte codecs.
+- `Waveform` / `BeatArtifact` - analysis artifacts with versioned byte codecs.
 - `EnergyMap` - five quantized raw-power channels with measured source coverage
-  and the native source `ChannelLayout`. An energy pass fixes the layout on its
-  first admitted range and refuses ranges in another layout; mono and stereo
-  sources are measured per channel, other layouts stay unmeasured. Channel zero
-  is broadband; channels `1 + Band::idx()` follow the four waveform bands.
+  and the native `ChannelLayout`: the first admitted range fixes it, other
+  layouts are refused, and only mono or stereo is measured. Channel zero is
+  broadband; channels `1 + Band::idx()` follow the four waveform bands.
   `mean_db_in_range` averages linear power over covered source time.
   `energy_per_bar` explicitly takes the track's `media_origin` to join media-time
   bars to the raw source axis. These queries need no analysis engine.
-- `LoudnessSummary` / `ActiveBounds` — finite loudness/true-peak values and inclusive
+- `LoudnessSummary` / `ActiveBounds` - finite loudness/true-peak values and inclusive
   active source-frame bounds with engine-free binary codecs. Energy analysis
   derives bounds from native broadband windows at -48 dBFS. Loudness generation
   requires the separate decoded channel-layout prerequisite; these reader values
@@ -106,21 +104,21 @@ Check the engine-free dependency guarantee in a separate consumer's normal/build
 
 ## Features
 
-- `analysis-waveform` (default) — four-band waveform analyzer.
-- `analysis-energy` (opt-in) — source-addressed energy using the waveform owner's
+- `analysis-waveform` (default) - four-band waveform analyzer.
+- `analysis-energy` (opt-in) - source-addressed energy using the waveform owner's
   shared LR4 window pass. `with_energy()` enables four windows per energy frame
-  (256 ms at 48 kHz); `with_energy_windows(...)` selects an integer window count,
-  including one or two for finer resolution. A combined waveform/energy pass
-  filters each window once; energy-only passes allocate no peak columns.
-- `analysis-beat` (default) — beat-analysis pass; pick a detector with
+  (256 ms at 48 kHz); `with_energy_windows(...)` selects another integer count.
+  A combined waveform/energy pass filters each window once; energy-only passes
+  allocate no peak columns.
+- `analysis-beat` (default) - beat-analysis pass; pick a detector with
   `beat-dsp` (no model) or `beat-nn` (neural network). `beat-nn-small`,
   `beat-nn-full`, `beat-nn-full-int8` embed a model; `beat-cuda` runs it on
   CUDA.
-- `symphonia` (default), `apple`, `android`, `webcodecs`, `fdk-aac` — decoder
+- `symphonia` (default), `apple`, `android`, `webcodecs`, `fdk-aac` - decoder
   for the reader this crate opens.
 - `client-reqwest` (default), `client-wreq`, `tls-rustls` (default),
-  `tls-native` — HTTP and TLS.
-- `mock`, `usdt` — test mocks and USDT probes.
+  `tls-native` - HTTP and TLS.
+- `mock`, `usdt` - test mocks and USDT probes.
 
 Either analyzer feature compiles the analysis engine: the worker, analyzers,
 resume state, `AnalysisFile` and the key estimator. A build without both
@@ -145,13 +143,13 @@ confidence uses normalized u16 values. Waveform v1 transposes wrapping deltas
 into eight band planes before document compression. Archives carry only their
 variable-length tags. Older document and checkpoint versions are refused.
 
-Energy section `0x03` holds a u32 source-frame step, two f32 dB limits, a u32
-frame count, five wrapping-delta byte planes, and measured source ranges.
+Energy section `0x03` holds the source layout (u8 tag: 0 absent, 1 speaker
+bits, 2 unspecified count; then a u16), a u32 source-frame step, two f32 dB
+limits, a u32 frame count, five wrapping-delta byte planes, and measured ranges.
 Quantized values span -72 to 0 dBFS; uncovered ranges remain missing even when
 their stored byte is zero. Native window powers and partial PCM survive resume,
-so coarse bins can continue without quantization drift. The 3 KiB document
-qualification applies to the fixed six-case synthetic PCM corpus; other valid
-maps remain lossless under the ordinary decoded-size ceiling.
+so coarse bins continue without quantization drift. The 3 KiB document budget
+is qualified on a fixed six-case synthetic PCM corpus.
 Loudness section `0x04` stores two f32 levels plus an optional f32 loudness range;
 active-bounds section `0x05` stores two u64 source frames and its f32 threshold.
 

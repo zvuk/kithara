@@ -66,6 +66,11 @@ fn energy_resume_rejects_uncovered_native_windows(analysis_pcm: &'static [f32]) 
     let energy = resume.energy.as_mut().expect("energy state");
     energy.windows.clear();
     expect_corrupt(resume);
+    let mut resume = progress.decode_resume().expect("decode").expect("resume");
+    let energy = resume.energy.as_mut().expect("energy state");
+    assert_eq!(energy.layout, Some(ChannelLayout::STEREO));
+    energy.layout = Some(ChannelLayout::MONO);
+    expect_corrupt(resume);
     let mut encoded = Vec::new();
     progress
         .resume()
@@ -360,6 +365,88 @@ fn energy_demand_fixes_the_source_layout_before_admission(analysis_pcm: &'static
             .expect("ingest"),
         Ingest::ForeignLayout
     );
+}
+
+#[kithara::test]
+fn a_refused_layout_changes_neither_clock_nor_layout(analysis_pcm: &'static [f32]) {
+    let pools = pools();
+    let rate = spec().sample_rate;
+    let frames = 4096;
+    let stereo = &analysis_pcm[..frames * 2];
+    let offer = |layout, at: usize, origin: Option<Duration>| AudioChunkInfo {
+        frames: u32::try_from(frames).expect("frames"),
+        frame_offset: at.to_u64().expect("offset"),
+        spec: AudioSpec::new(layout, rate),
+        media_origin: origin,
+        visible_origin: origin,
+        ..Default::default()
+    };
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
+    let mut pass = builder
+        .build(rate, "provenance".into(), 0, AnalysisDemand::ENERGY)
+        .expect("energy pass");
+    let mut extent = Extent::default();
+
+    let silent = AudioChunk::new(
+        AudioChunkInfo {
+            frames: 0,
+            ..offer(ChannelLayout::unspecified(0), 0, None)
+        },
+        sample_buffer(&pools, &[]),
+    );
+    assert_eq!(
+        pass.push(&silent, &mut extent, None).expect("ingest"),
+        Ingest::ForeignLayout
+    );
+    let first = AudioChunk::new(
+        offer(ChannelLayout::STEREO, 0, None),
+        sample_buffer(&pools, stereo),
+    );
+    assert_eq!(
+        pass.push(&first, &mut extent, None).expect("ingest"),
+        Ingest::Accepted
+    );
+
+    let (mut tx, mut rx) = crate::producer::ring::open(&pools, frames * 4, 4).expect("ring");
+    let mut out = pools.get::<f32>();
+    let same_count = offer(
+        ChannelLayout::unspecified(2),
+        frames,
+        Some(Duration::from_secs(1)),
+    );
+    assert!(tx.push(&same_count, stereo));
+    let span = rx.pop(&mut out).expect("offered range");
+    assert_eq!(
+        pass.push_ingest(&out[..], span, &mut extent, None)
+            .expect("ingest"),
+        Ingest::ForeignLayout
+    );
+    let native = offer(ChannelLayout::STEREO, frames, Some(Duration::from_secs(2)));
+    assert!(tx.push(&native, stereo));
+    let span = rx.pop(&mut out).expect("offered range");
+    assert_eq!(
+        pass.push_ingest(&out[..], span, &mut extent, None)
+            .expect("ingest"),
+        Ingest::Accepted,
+        "a refused range must not have fixed the unknown source clock"
+    );
+
+    let extent = Some(2 * frames.to_u64().expect("frames"));
+    let snapshot = pass.snapshot(None, false, extent).expect("snapshot");
+    assert_eq!(
+        snapshot.coverage().iter().collect::<Vec<_>>(),
+        vec![&(0..2 * frames.to_u64().expect("frames"))]
+    );
+    assert_eq!(snapshot.media_origin(), Some(Duration::from_secs(2)));
+    let map = snapshot.energy().expect("energy");
+    assert_eq!(map.channel_layout(), Some(ChannelLayout::STEREO));
+    assert!(!map.coverage().is_empty());
+    let progress = pass
+        .progress(None, false, NonZeroU64::MIN, extent)
+        .expect("checkpoint");
+    builder
+        .restore(&progress, NonZeroU64::MIN)
+        .expect("restore");
 }
 
 #[kithara::test]

@@ -10,6 +10,10 @@ use kithara_test_utils::{Xorshift64, kithara};
 use crate::{
     AnalysisFingerprint, BeatGridModel, BeatGridState, EnergyMap, GridBeat, Meter, RangeSet,
     RawBeatGrid, TrackAnalysis,
+    blob::{
+        Reader, Writer,
+        energy::{read_layout, write_layout},
+    },
 };
 
 #[kithara::test]
@@ -190,6 +194,21 @@ fn energy_layout_provenance_round_trips_and_gates_measured_ranges() {
             Err(crate::BlobError::Corrupt)
         ));
     }
+    let pending = map(None, &RangeSet::new()).expect("nothing admitted yet");
+    let track = TrackAnalysis::builder()
+        .token("pending".into())
+        .source_sample_rate(rate)
+        .extent(300)
+        .revision(1)
+        .settled(false)
+        .coverage(RangeSet::new())
+        .energy(pending.clone())
+        .build();
+    let mut bytes = Vec::new();
+    track.write_to(&mut bytes).expect("document");
+    let read = TrackAnalysis::try_from(bytes.as_slice()).expect("reader");
+    assert_eq!(read.energy(), Some(&pending));
+    assert_eq!(pending.channel_layout(), None);
     let unmeasured = map(Some(surround), &RangeSet::new()).expect("refused source");
     assert_eq!(unmeasured.channel_layout(), Some(surround));
     assert_eq!(unmeasured.mean_db_in_range(0.0..3.0), None);
@@ -197,4 +216,35 @@ fn energy_layout_provenance_round_trips_and_gates_measured_ranges() {
         map(Some(ChannelLayout::unspecified(0)), &RangeSet::new()),
         Err(crate::BlobError::Corrupt)
     ));
+}
+
+#[kithara::test]
+fn energy_layout_wire_rejects_empty_unknown_and_foreign_tags() {
+    let surround = ChannelLayout::from_speakers([
+        Speakers::FRONT_LEFT | Speakers::FRONT_RIGHT | Speakers::FRONT_CENTER,
+        Speakers::LFE | Speakers::BACK_LEFT | Speakers::BACK_RIGHT,
+    ])
+    .expect("5.1");
+    for layout in [
+        None,
+        Some(ChannelLayout::MONO),
+        Some(ChannelLayout::unspecified(6)),
+        Some(surround),
+    ] {
+        let mut bytes = Vec::new();
+        write_layout(&mut Writer::new(&mut bytes), layout);
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(read_layout(&mut reader).expect("layout"), layout);
+        assert_eq!(reader.remaining(), 0);
+    }
+    for (tag, value) in [(1, 0), (1, 1 << 8), (2, 0), (3, 2)] {
+        let mut bytes = Vec::new();
+        let mut writer = Writer::new(&mut bytes);
+        writer.write_u8(tag);
+        writer.write_u16(value);
+        assert!(matches!(
+            read_layout(&mut Reader::new(&bytes)),
+            Err(crate::BlobError::Corrupt)
+        ));
+    }
 }

@@ -37,6 +37,11 @@ impl EnergyAnalyzer {
         })
     }
 
+    /// Whether a range in `layout` fits the pass: it has channels and matches a fixed layout.
+    pub(crate) fn accepts(&self, layout: ChannelLayout) -> bool {
+        layout.channels() > 0 && self.layout.is_none_or(|fixed| fixed == layout)
+    }
+
     pub(crate) fn active_bounds(
         &self,
         extent: Option<u64>,
@@ -57,9 +62,9 @@ impl EnergyAnalyzer {
             .transpose()
     }
 
-    /// Fix the layout on the first range; a range in any other layout is foreign.
-    pub(crate) fn admit(&mut self, layout: ChannelLayout) -> bool {
-        *self.layout.get_or_insert(layout) == layout
+    /// Fix the pass layout once a range in it was admitted.
+    pub(crate) fn latch(&mut self, layout: ChannelLayout) {
+        self.layout.get_or_insert(layout);
     }
 
     /// Record a window of a natively measured layout; others stay uncovered.

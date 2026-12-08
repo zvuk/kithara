@@ -119,6 +119,19 @@ where
         self.coverage.frames()
     }
 
+    /// Whether a layout-sensitive artifact refuses `layout`, decided before any state changes.
+    fn foreign_layout(&self, layout: ChannelLayout, range: &Range<u64>) -> bool {
+        let foreign = !waveform::accepts_layout(&self.waveform, layout);
+        if foreign {
+            warn!(
+                ?layout,
+                ?range,
+                "analysis: range layout differs from the energy pass layout; range dropped"
+            );
+        }
+        foreign
+    }
+
     fn ingest(
         &mut self,
         pcm: &[f32],
@@ -128,13 +141,8 @@ where
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
-        if !waveform::admit_layout(&mut self.waveform, layout) {
-            warn!(
-                ?layout,
-                ?range,
-                "analysis: range layout differs from the energy pass layout; range dropped"
-            );
-            return Ok(Ingest::ForeignLayout);
+        if !range.is_empty() {
+            waveform::latch_layout(&mut self.waveform, layout);
         }
         let channels =
             NonZeroUsize::new(usize::from(layout.channels())).unwrap_or(NonZeroUsize::MIN);
@@ -225,14 +233,17 @@ where
             );
             return Ok(Ingest::ForeignRate);
         }
-
+        let layout = chunk.spec().layout;
+        let range = chunk.meta.frame_range();
+        if self.foreign_layout(layout, &range) {
+            return Ok(Ingest::ForeignLayout);
+        }
         if !self.take_origins(chunk.meta.media_origin, chunk.meta.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
-        let range = chunk.meta.frame_range();
         self.ingest(
             &chunk.samples[..],
-            chunk.spec().layout,
+            layout,
             range,
             Opens::Run,
             extent,
@@ -247,15 +258,19 @@ where
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
+        let channels = usize::from(span.spec.channels());
+        let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
+        let range = span.start..span.start + frames;
+        if self.foreign_layout(span.spec.layout, &range) {
+            return Ok(Ingest::ForeignLayout);
+        }
         if !self.take_origins(span.media_origin, span.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
-        let channels = usize::from(span.spec.channels());
-        let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
         self.ingest(
             pcm,
             span.spec.layout,
-            span.start..span.start + frames,
+            range,
             Opens::Extends,
             extent,
             detector,
