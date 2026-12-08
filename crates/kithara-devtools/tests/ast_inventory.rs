@@ -1,5 +1,3 @@
-#![cfg(feature = "commands")]
-
 //! Every maintained AST rule belongs to the repository rule library.
 
 use std::{

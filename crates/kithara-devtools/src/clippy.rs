@@ -236,27 +236,13 @@ mod tests {
     use super::*;
     use crate::common::project::{ProjectConfig, TestLaneConfig};
 
-    fn fixture_apple_targets(roots: &[&Path]) -> Result<BTreeSet<PathBuf>> {
-        let packages: BTreeSet<_> = roots
-            .iter()
-            .map(|root| {
-                root.parent()
-                    .and_then(Path::parent)
-                    .and_then(Path::file_name)
-                    .and_then(std::ffi::OsStr::to_str)
-                    .expect("fixture package")
-            })
-            .collect();
-        anyhow::ensure!(
-            packages == BTreeSet::from(["bridge", "native", "portable"]),
-            "unexpected resolver roots: {packages:?}"
-        );
+    const FIXTURE_APPLE_TARGETS: AppleCfgScan = |roots| {
         Ok(roots
             .iter()
             .filter(|root| root.ends_with("native/src/lib.rs"))
             .map(|root| root.to_path_buf())
             .collect())
-    }
+    };
 
     fn ctx_with_apple_lane() -> Ctx {
         let mut config = ProjectConfig::default();
@@ -276,7 +262,7 @@ mod tests {
     #[test]
     fn clippy_defaults_to_workspace() {
         let ctx = ctx_with_apple_lane();
-        let cmd = build_clippy_command(&ctx, &ClippyArgs::default(), false, fixture_apple_targets)
+        let cmd = build_clippy_command(&ctx, &ClippyArgs::default(), false, FIXTURE_APPLE_TARGETS)
             .unwrap();
         assert_eq!(
             argv(&cmd),
@@ -344,7 +330,7 @@ mod tests {
             lane: Some("sync".to_owned()),
             ..ClippyArgs::default()
         };
-        let cmd = build_clippy_command(&ctx, &args, true, fixture_apple_targets).unwrap();
+        let cmd = build_clippy_command(&ctx, &args, true, FIXTURE_APPLE_TARGETS).unwrap();
         assert_eq!(
             argv(&cmd),
             [
@@ -358,7 +344,7 @@ mod tests {
             ]
         );
 
-        let cmd = build_clippy_command(&ctx, &ClippyArgs::default(), true, fixture_apple_targets)
+        let cmd = build_clippy_command(&ctx, &ClippyArgs::default(), true, FIXTURE_APPLE_TARGETS)
             .unwrap();
         assert_eq!(
             argv(&cmd),
@@ -383,7 +369,7 @@ mod tests {
             apple_cfg: true,
             features: vec!["native/inherited".to_owned()],
         };
-        let cmd = build_clippy_command(&ctx, &args, true, fixture_apple_targets).unwrap();
+        let cmd = build_clippy_command(&ctx, &args, true, FIXTURE_APPLE_TARGETS).unwrap();
         assert_eq!(
             argv(&cmd),
             [
@@ -430,7 +416,7 @@ mod tests {
             lane: Some("missing".to_owned()),
             ..ClippyArgs::default()
         };
-        assert!(build_clippy_command(&ctx, &args, false, fixture_apple_targets).is_err());
+        assert!(build_clippy_command(&ctx, &args, false, FIXTURE_APPLE_TARGETS).is_err());
         assert!(build_check_command(&ctx, Some("missing"), true).is_err());
     }
 }

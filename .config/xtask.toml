@@ -5380,7 +5380,16 @@ steps = [
     "-p",
     "kithara-devtools",
     "--no-default-features",
-  ], label = "Check facade without lint and visualization" },
+  ], label = "Check empty facade with all features off" },
+  { program = "cargo", args = [
+    "check",
+    "--locked",
+    "-p",
+    "kithara-devtools",
+    "--no-default-features",
+    "--features",
+    "commands",
+  ], label = "Check command facade without lint and visualization" },
   { args = [
     "test",
     "run",

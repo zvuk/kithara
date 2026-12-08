@@ -146,8 +146,8 @@ crate's docs; `just tooling xtask --help` lists the current surface.
 
 ## Features
 
-- `commands` (default) - the shared command facade, context, plugin registry and
-  command-family re-exports. These APIs use derive-based parsing dependencies.
+- `commands` (default through `lint` and `viz`) - the shared command facade,
+  context, plugin registry and command-family re-exports. These APIs use derive-based parsing dependencies.
 - `lint` (default) — the syn-based `arch` / `style` / `idioms` lint family.
 - `viz` (default) - architecture visualization.
 

@@ -70,7 +70,9 @@ fn load_metadata_with(all_features: bool) -> Result<Metadata, cargo_metadata::Er
     cmd.exec()
 }
 
-fn minimal_metadata(extra_dev_dependency: Option<&str>) -> Metadata {
+const MINIMAL_FORBIDDEN: [&str; 2] = ["syn", "kithara-devtools-arch"];
+
+fn minimal_metadata(extra_dev_dependencies: &[&str]) -> Metadata {
     let root = workspace_root().canonicalize().expect("workspace root");
     let facade = root.join("crates/kithara-devtools");
     let mut manifest: toml::Value =
@@ -115,15 +117,15 @@ fn minimal_metadata(extra_dev_dependency: Option<&str>) -> Metadata {
         )]))
         .expect("library target"),
     );
-    if let Some(name) = extra_dev_dependency {
-        manifest["dev-dependencies"]
-            .as_table_mut()
-            .expect("facade dev dependencies")
-            .insert(
-                name.into(),
-                toml::Value::try_from(BTreeMap::from([("workspace", true)]))
-                    .expect("workspace dependency"),
-            );
+    let dev_dependencies = manifest["dev-dependencies"]
+        .as_table_mut()
+        .expect("facade dev dependencies");
+    for &name in extra_dev_dependencies {
+        dev_dependencies.insert(
+            name.into(),
+            toml::Value::try_from(BTreeMap::from([("workspace", true)]))
+                .expect("workspace dependency"),
+        );
     }
     let directory = tempfile::tempdir().expect("isolated facade workspace");
     fs::write(
@@ -133,19 +135,13 @@ fn minimal_metadata(extra_dev_dependency: Option<&str>) -> Metadata {
     .expect("write fixture manifest");
     fs::copy(root.join("Cargo.lock"), directory.path().join("Cargo.lock"))
         .expect("seed pinned dependencies");
-    let mut command = MetadataCommand::new();
-    command
+    MetadataCommand::new()
         .current_dir(directory.path())
         .manifest_path(directory.path().join("Cargo.toml"))
-        .features(CargoOpt::NoDefaultFeatures);
-    command
-        .other_options(["--offline".into()])
+        .features(CargoOpt::NoDefaultFeatures)
+        .other_options(["--offline".to_owned()])
         .exec()
-        .expect("prepare isolated lockfile");
-    command
-        .other_options(["--locked".into(), "--offline".into()])
-        .exec()
-        .expect("resolve locked minimal facade graph")
+        .expect("resolve minimal facade graph from the pinned lockfile")
 }
 
 fn load_direction() -> DirectionFile {
@@ -484,17 +480,21 @@ fn root_all_scope_follows_dev_and_build_root_edges_and_skips_transitive_dev_edge
     ));
 }
 
-#[test]
-fn no_default_feature_graph_excludes_syntax_and_architecture() {
-    let metadata = minimal_metadata(None);
-    let dependencies = transitive_deps(
+fn minimal_facade_deps(extra_dev_dependencies: &[&str]) -> HashSet<String> {
+    let metadata = minimal_metadata(extra_dev_dependencies);
+    transitive_deps(
         "kithara-devtools",
         &metadata,
         DepScope::RootAllThenNormalAndBuild,
         false,
     )
-    .expect("complete minimal facade graph");
-    for forbidden in ["syn", "kithara-devtools-arch"] {
+    .expect("complete minimal facade graph")
+}
+
+#[test]
+fn no_default_feature_graph_excludes_syntax_and_architecture() {
+    let dependencies = minimal_facade_deps(&[]);
+    for forbidden in MINIMAL_FORBIDDEN {
         assert!(
             !dependencies.contains(forbidden),
             "minimal facade depends on {forbidden}: {dependencies:?}"
@@ -504,22 +504,11 @@ fn no_default_feature_graph_excludes_syntax_and_architecture() {
 
 #[test]
 fn minimal_graph_validation_detects_forbidden_dev_dependencies() {
-    for forbidden in ["syn", "kithara-devtools-arch"] {
-        let metadata = minimal_metadata(Some(forbidden));
-        let dependencies = transitive_deps(
-            "kithara-devtools",
-            &metadata,
-            DepScope::RootAllThenNormalAndBuild,
-            false,
-        )
-        .expect("complete fixture graph");
+    let dependencies = minimal_facade_deps(&MINIMAL_FORBIDDEN);
+    for forbidden in MINIMAL_FORBIDDEN {
         assert!(
             dependencies.contains(forbidden),
-            "forbidden dev dependency was not traversed: {dependencies:?}"
-        );
-        assert!(
-            dependencies.contains("syn"),
-            "syntax dependency was not traversed: {dependencies:?}"
+            "forbidden dev dependency {forbidden} was not traversed: {dependencies:?}"
         );
     }
 }

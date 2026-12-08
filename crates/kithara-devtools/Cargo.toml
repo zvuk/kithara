@@ -8,7 +8,7 @@ description = "Reusable, config-driven xtask command core (lint, format, test, h
 repository = "https://github.com/zvuk/kithara"
 
 [features]
-default = ["commands", "lint", "viz"]
+default = ["lint", "viz"]
 # Enables the command facade and its shared parsing/runtime dependencies.
 commands = [
     "dep:kithara-devtools-context",
