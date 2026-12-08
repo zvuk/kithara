@@ -275,7 +275,8 @@ pub(crate) mod preparation {
     #[cfg(not(target_arch = "wasm32"))]
     use kithara_decode::DecodeError;
     use kithara_decode::{
-        DecodeResult, DecoderChunkOutcome, GaplessMode, GaplessProfile, InputState, PrepareWait,
+        DecodeResult, DecoderChunkOutcome, DecoderSeekOutcome, GaplessMode, GaplessProfile,
+        InputState, PrepareWait,
     };
     use kithara_platform::sync::mpsc;
     #[cfg(target_arch = "wasm32")]
@@ -487,9 +488,10 @@ pub(crate) mod preparation {
             }
             let preparation = generation.prepare_deferred_with_wait(true, self.gapless_mode, wait);
             if let Some(outcome) = classify_incoming_preparation(&preparation) {
+                let seek_pending = matches!(preparation, Ok(Some(DecoderSeekOutcome::Pending(_))));
                 return Ok(Self::pending_seek_outcome(
                     outcome,
-                    Self::input_busy(generation, wait),
+                    seek_pending && Self::input_busy(generation, wait),
                 ));
             }
             match generation.next_chunk() {

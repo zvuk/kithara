@@ -40,6 +40,7 @@ use crate::{
             transition::{IncomingPrime, OutgoingFrontier},
             transition_promotion::preparation::IncomingPreparationRequest,
         },
+        seek::ResumeTarget,
         source::core::OwnerPhase,
     },
     test_pools::pools,
@@ -50,6 +51,62 @@ struct GatedInput {
     blocked: Arc<AtomicBool>,
     dropped: Arc<Notify>,
     pending: PendingReason,
+}
+
+#[kithara::test(native, tokio)]
+#[case::read_ahead_in_flight(InputState::Busy)]
+#[case::idle(InputState::Idle)]
+async fn incoming_completed_seek_prepares_output_without_another_parser_notification(
+    #[case] input_state: InputState,
+) {
+    let mut fixture = test_source(1).await;
+    let frontier = OutgoingFrontier::Exact { frame: 0, rate: 1 };
+    assert!(
+        fixture
+            .source
+            .decode
+            .begin_incoming(incoming_plan().transition(), frontier)
+            .is_none()
+    );
+    let target = fixture
+        .source
+        .decode
+        .incoming_preparation(frontier)
+        .expect("incoming target");
+    let drops = Arc::new(Mutex::new(Vec::new()));
+    let mut decoder = TestDecoder::new(99, drops.clone());
+    let landed = decoder.seek(Duration::ZERO).expect("settled seek result");
+    decoder.defer_seek = true;
+    *decoder.input_state.lock() = input_state;
+    let settlement = decoder.settlement.clone();
+    let preparations = decoder.preparations.clone();
+    let mut generation = DecoderGeneration::new(
+        Box::new(decoder),
+        None,
+        0,
+        None,
+        None,
+        GaplessMode::Disabled,
+    );
+    assert!(matches!(
+        generation.seek(Duration::ZERO, GaplessMode::Disabled),
+        Ok(DecoderSeekOutcome::Pending(_))
+    ));
+    generation.trim_to(ResumeTarget::Position(Duration::ZERO));
+    *settlement.lock() = Some(Ok(landed));
+
+    let prepared = IncomingPreparationRequest { generation, target }.prepare(PrepareWait::Poll);
+    assert_eq!(
+        prepared.outcome.expect("settled seek advances"),
+        IncomingPrime::Pending
+    );
+    assert!(
+        prepared.generation.is_finished(),
+        "the ready EOF must be consumed"
+    );
+    assert_eq!(preparations.load(Ordering::Acquire), 1);
+    drop(prepared.generation);
+    assert_eq!(drops.lock().as_slice(), &[99]);
 }
 
 impl Read for GatedInput {
