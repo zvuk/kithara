@@ -88,7 +88,7 @@ Check the engine-free dependency guarantee in a separate consumer's normal/build
   waveform, and key estimate
   (`KeyEstimate` from `kithara-key`, final once the snapshot is settled).
 - `Waveform` / `BeatArtifact` — analysis artifacts with versioned byte codecs.
-- `EnergyMap` — five quantized raw-power channels with measured source coverage
+- `EnergyMap` - five quantized raw-power channels with measured source coverage
   and the native source `ChannelLayout`. An energy pass fixes the layout on its
   first admitted range and refuses ranges in another layout; mono and stereo
   sources are measured per channel, other layouts stay unmeasured. Channel zero

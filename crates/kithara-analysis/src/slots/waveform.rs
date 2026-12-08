@@ -42,12 +42,16 @@ where
 }
 
 /// Whether a requested energy map admits a range in `layout`; other artifacts take any.
+#[cfg(feature = "analysis-energy")]
 pub(crate) fn admit_layout(slot: &mut Slot, layout: ChannelLayout) -> bool {
-    #[cfg(feature = "analysis-energy")]
-    if let Some(energy) = &mut slot.energy {
-        return energy.admit(layout);
-    }
-    let _ = (slot, layout);
+    slot.energy
+        .as_mut()
+        .is_none_or(|energy| energy.admit(layout))
+}
+
+/// Without energy analysis no artifact is layout-sensitive.
+#[cfg(not(feature = "analysis-energy"))]
+pub(crate) const fn admit_layout(_slot: &mut Slot, _layout: ChannelLayout) -> bool {
     true
 }
 

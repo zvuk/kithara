@@ -13,9 +13,9 @@ use crate::{RangeSet, TrackAnalysis};
 
 /// Source-window powers, kept at native precision so resumed coarse bins do not drift.
 pub(crate) struct EnergyResume {
-    pub(crate) layout: Option<ChannelLayout>,
     pub(crate) body: NonZeroU32,
     pub(crate) step: NonZeroU32,
+    pub(crate) layout: Option<ChannelLayout>,
     pub(crate) windows: Vec<(u64, u32, [f64; 5])>,
 }
 
@@ -39,9 +39,9 @@ impl EnergyResume {
             windows.push((at, frames, mean));
         }
         let resume = Self {
-            layout,
             body,
             step,
+            layout,
             windows,
         };
         resume.validate()?;
