@@ -340,8 +340,7 @@ fn transfer_outcome(event: &Value) -> Option<&str> {
     match event["outcome"].as_str() {
         Some(
             outcome @ ("error" | "import_error" | "download_error" | "upload_error"
-            | "validation_error" | "timeout" | "remote_timeout" | "transient_error"
-            | "permanent_error" | "auth_error" | "degraded"),
+            | "validation_error"),
         ) => Some(outcome),
         Some("") | None if event["ok"].as_bool() == Some(false) => {
             match event["direction"].as_str() {

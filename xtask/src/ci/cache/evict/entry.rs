@@ -16,6 +16,11 @@ use crate::consts;
 pub(super) struct Entry([u8; 32]);
 
 impl Entry {
+    const KACHE_VERSION: &str = "v3";
+    const KACHE_MANIFESTS: &str = "manifests";
+    const KACHE_PACKS: &str = "packs";
+    const KACHE_PREDICTIONS: &str = "predictions";
+
     pub(super) fn parse(object: &str) -> Option<Self> {
         let (prefix, path) = object.split_once('/')?;
         let hash = match prefix {
@@ -30,6 +35,34 @@ impl Entry {
             _ => return None,
         };
         Some(Self(hash_bytes(hash)?))
+    }
+
+    /// Whether a directory prefix fans out across many crate or compile-key
+    /// leaves and should be traversed non-recursively shard by shard.
+    pub(super) fn is_sharded_prefix(prefix: &str) -> bool {
+        let Some(trimmed) = prefix.strip_suffix('/') else {
+            return false;
+        };
+        if trimmed == consts::SCCACHE_PREFIX || trimmed == consts::KACHE_PREFIX {
+            return true;
+        }
+        let Some(rest) = trimmed
+            .strip_prefix(consts::KACHE_PREFIX)
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            return false;
+        };
+        let mut parts = rest.split('/');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(Self::KACHE_VERSION), None, None) => true,
+            (Some(Self::KACHE_VERSION), Some(kind), None) => {
+                matches!(
+                    kind,
+                    Self::KACHE_MANIFESTS | Self::KACHE_PACKS | Self::KACHE_PREDICTIONS
+                )
+            }
+            _ => false,
+        }
     }
 }
 
@@ -62,12 +95,12 @@ fn kache_hash(path: &str) -> Option<&str> {
     let mut parts = path.split('/');
     let (version, kind, _crate, file) =
         (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if version != "v3" || parts.next().is_some() {
+    if version != Entry::KACHE_VERSION || parts.next().is_some() {
         return None;
     }
     match kind {
-        "manifests" => file.strip_suffix(".json"),
-        "packs" => file.strip_suffix(".tar.zst"),
+        Entry::KACHE_MANIFESTS => file.strip_suffix(".json"),
+        Entry::KACHE_PACKS => file.strip_suffix(".tar.zst"),
         _ => None,
     }
 }
@@ -149,5 +182,28 @@ mod tests {
         assert_ne!(target, source);
         assert_ne!(target, other);
         assert_ne!(target, Entry::from(hash_bytes(ENTRY_HASH).unwrap()));
+    }
+
+    #[test]
+    fn sharded_prefixes_match_compiler_cache_layouts() {
+        for sharded in [
+            "sccache/",
+            "kache/",
+            "kache/v3/",
+            "kache/v3/manifests/",
+            "kache/v3/packs/",
+            "kache/v3/predictions/",
+        ] {
+            assert!(Entry::is_sharded_prefix(sharded), "{sharded}");
+        }
+        for leaf in [
+            "kache",
+            "kache/_manifests/",
+            "kache/v3/manifests/serde/",
+            "kache/v3/packs/serde/",
+            "target-snapshots/",
+        ] {
+            assert!(!Entry::is_sharded_prefix(leaf), "{leaf}");
+        }
     }
 }

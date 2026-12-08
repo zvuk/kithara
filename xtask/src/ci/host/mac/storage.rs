@@ -23,7 +23,7 @@ use crate::{
         build_cache,
         config::CiConfig,
         environment::{CacheTrust, scratch_root},
-        kache,
+        kache, log_rotation,
         process::Process,
     },
     consts,
@@ -672,58 +672,36 @@ impl<'a> HostStorage<'a> {
         if !directory.is_dir() {
             return Ok(());
         }
-        let mut first_error = None;
+        let mut paths = Vec::new();
         for entry in fs::read_dir(&directory)
             .with_context(|| format!("reading log directory {}", directory.display()))?
         {
-            let path = entry?.path();
-            if let Err(error) = self.rotate_log(&path) {
-                warn!(
-                    path = %path.display(),
-                    error = %format_args!("{error:#}"),
-                    "log rotation failed; continuing with remaining logs"
-                );
+            let entry = entry.with_context(|| {
+                format!("reading log directory entry in {}", directory.display())
+            })?;
+            paths.push(entry.path());
+        }
+        paths.sort();
+
+        let mut first_error = None;
+        for path in paths {
+            if let Err(error) =
+                log_rotation::rotate_log(&path, self.config.host.log_limit_bytes, |oldest| {
+                    self.remove_path(oldest)
+                })
+            {
                 if first_error.is_none() {
                     first_error = Some(error);
+                } else {
+                    warn!(
+                        path = %path.display(),
+                        error = %format_args!("{error:#}"),
+                        "additional log rotation failed"
+                    );
                 }
             }
         }
         first_error.map_or(Ok(()), Err)
-    }
-
-    fn rotate_log(&self, path: &Path) -> Result<()> {
-        if path.extension().and_then(|extension| extension.to_str()) != Some("log") {
-            return Ok(());
-        }
-        let metadata = fs::symlink_metadata(path)?;
-        if metadata.len() <= self.config.host.log_limit_bytes
-            || is_sync_owned_bridge_log(
-                path,
-                &metadata,
-                self.config.host.sync_uid,
-                self.config.host.ci_uid,
-            )
-        {
-            return Ok(());
-        }
-        let log = OpenOptions::new()
-            .write(true)
-            .open(path)
-            .with_context(|| format!("opening log for rotation {}", path.display()))?;
-        let numbered = |number| PathBuf::from(format!("{}.{number}", path.display()));
-        self.remove_path(&numbered(5))?;
-        for number in (1..=4).rev() {
-            let source = numbered(number);
-            if source.exists() {
-                fs::rename(&source, numbered(number + 1))
-                    .with_context(|| format!("rotating log {}", source.display()))?;
-            }
-        }
-        fs::copy(path, numbered(1))
-            .with_context(|| format!("copying rotated log {}", path.display()))?;
-        log.set_len(0)
-            .with_context(|| format!("truncating rotated log {}", path.display()))?;
-        Ok(())
     }
 
     fn active(&self, path: &Path) -> bool {
@@ -1279,28 +1257,6 @@ fn unix_time() -> Result<u64> {
         .duration_since(UNIX_EPOCH)
         .context("system clock is before Unix epoch")?
         .as_secs())
-}
-
-fn is_sync_owned_bridge_log(
-    path: &Path,
-    metadata: &fs::Metadata,
-    sync_uid: u32,
-    ci_uid: u32,
-) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-
-        sync_uid != ci_uid
-            && metadata.is_file()
-            && path.file_name().and_then(|name| name.to_str()) == Some("bridge.log")
-            && metadata.uid() == sync_uid
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, metadata, sync_uid, ci_uid);
-        false
-    }
 }
 
 /// `lsof -t` can report owners and still exit with a search error. Those PIDs
@@ -2298,47 +2254,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn bridge_log_owned_by_sync_user_is_skipped_while_ci_logs_rotate() {
-        use std::os::unix::fs::MetadataExt;
-
-        let directory = tempfile::tempdir().unwrap();
-        let logs = directory.path().join("logs");
-        fs::create_dir_all(&logs).unwrap();
-        let bridge_log = logs.join("bridge.log");
-        let cache_log = logs.join("cache.log");
-        fs::write(&bridge_log, b"sync-owned bridge log").unwrap();
-        fs::write(&cache_log, b"ci-owned cache log").unwrap();
-
-        let owner_uid = fs::symlink_metadata(&bridge_log).unwrap().uid();
-        let mut cfg = config(directory.path());
-        cfg.host.log_limit_bytes = 0;
-        cfg.host.sync_uid = owner_uid;
-        cfg.host.ci_uid = owner_uid.saturating_add(1);
-        let process = Process::recording(directory.path(), Recording::default());
-        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
-        storage.set_available_sequence([consts::FREE_NORMAL, consts::FREE_NORMAL]);
-
-        storage.cleanup().unwrap();
-
-        assert_eq!(fs::read(&bridge_log).unwrap(), b"sync-owned bridge log");
-        assert!(!logs.join("bridge.log.1").exists());
-        assert_eq!(fs::read(&cache_log).unwrap(), b"");
-        assert_eq!(
-            fs::read(logs.join("cache.log.1")).unwrap(),
-            b"ci-owned cache log"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn a_rotation_error_on_one_log_still_rotates_other_logs() {
         let directory = tempfile::tempdir().unwrap();
         let mut cfg = config(directory.path());
         cfg.host.log_limit_bytes = 0;
         let logs = directory.path().join("logs");
-        fs::create_dir_all(logs.join("bridge.log")).unwrap();
-        fs::write(logs.join("bridge.log/current"), b"current log").unwrap();
-        fs::write(logs.join("cache.log"), b"ci-owned cache log").unwrap();
+        fs::create_dir_all(&logs).unwrap();
+        let first_log = logs.join("a-first.log");
+        let broken_log = logs.join("b-broken.log");
+        let last_log = logs.join("c-last.log");
+        fs::write(&first_log, b"first ci log").unwrap();
+        fs::create_dir_all(&broken_log).unwrap();
+        fs::write(broken_log.join("current"), b"current log").unwrap();
+        fs::write(&last_log, b"last ci log").unwrap();
         let process = Process::recording(directory.path(), Recording::default());
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
         storage.set_available_sequence([consts::FREE_NORMAL, consts::FREE_NORMAL]);
@@ -2346,11 +2274,13 @@ mod tests {
         let error = storage.cleanup().unwrap_err();
 
         assert!(error.to_string().contains("opening log for rotation"));
-        assert_eq!(fs::read(logs.join("cache.log")).unwrap(), b"");
-        assert_eq!(
-            fs::read(logs.join("cache.log.1")).unwrap(),
-            b"ci-owned cache log"
-        );
+        for (path, expected) in [
+            (first_log, b"first ci log".as_slice()),
+            (last_log, b"last ci log".as_slice()),
+        ] {
+            assert_eq!(fs::read(&path).unwrap(), b"");
+            assert_eq!(fs::read(format!("{}.1", path.display())).unwrap(), expected);
+        }
     }
 
     /// The hourly pass this host ran for a day: two checkouts held 88 and 95 GB

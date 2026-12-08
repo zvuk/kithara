@@ -376,9 +376,9 @@ mod tests {
         let path = root.path().join("transfers.jsonl");
         let events = [
             json!({"ok": false, "direction": "download", "outcome": "validation_error"}),
-            json!({"ok": false, "direction": "download", "outcome": "timeout"}),
-            json!({"ok": false, "direction": "download", "outcome": "remote_timeout"}),
-            json!({"ok": false, "direction": "download", "outcome": "degraded"}),
+            json!({"ok": false, "direction": "download", "outcome": "import_error"}),
+            json!({"ok": false, "direction": "upload", "outcome": "upload_error"}),
+            json!({"ok": false, "direction": "download", "outcome": "download_error"}),
             json!({"ok": false, "direction": "download"}),
             json!({"ok": false, "direction": "upload", "outcome": ""}),
             json!({"ok": false, "direction": "download", "outcome": "secret"}),
@@ -393,9 +393,9 @@ mod tests {
         let retained = cache_report::transfer_history(root.path()).unwrap();
         let records = retained["records"].as_array().unwrap();
         assert_eq!(records[0]["outcome"], "validation_error");
-        assert_eq!(records[1]["outcome"], "timeout");
-        assert_eq!(records[2]["outcome"], "remote_timeout");
-        assert_eq!(records[3]["outcome"], "degraded");
+        assert_eq!(records[1]["outcome"], "import_error");
+        assert_eq!(records[2]["outcome"], "upload_error");
+        assert_eq!(records[3]["outcome"], "download_error");
         assert_eq!(records[4]["outcome"], "download_error");
         assert_eq!(records[5]["outcome"], "upload_error");
         assert!(records[6]["outcome"].is_null());

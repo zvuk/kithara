@@ -244,27 +244,11 @@ impl Owner {
                 listing.insert(&object.key, object.size, object.written_s);
             }
             pending.extend(page.prefixes.into_iter().map(|child| {
-                let recursive = !Self::sharded_prefix(&child);
+                let recursive = !Entry::is_sharded_prefix(&child);
                 (child, recursive)
             }));
         }
         Ok(listing)
-    }
-
-    fn sharded_prefix(prefix: &str) -> bool {
-        let Some(trimmed) = prefix.strip_suffix('/') else {
-            return false;
-        };
-        if trimmed == consts::SCCACHE_PREFIX || trimmed == consts::KACHE_PREFIX {
-            return true;
-        }
-        let Some(rest) = trimmed
-            .strip_prefix(consts::KACHE_PREFIX)
-            .and_then(|rest| rest.strip_prefix('/'))
-        else {
-            return false;
-        };
-        matches!(rest, "v3" | "v3/manifests" | "v3/packs" | "v3/predictions")
     }
 
     /// Removes the chosen entries, every object of each, a chunk at a time,

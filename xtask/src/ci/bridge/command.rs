@@ -15,6 +15,7 @@ use super::{
     model::{regular_file, simple_branch, simple_repository, validate_sha},
     reconcile::Bridge,
 };
+use crate::ci::config::default_log_limit_bytes;
 
 #[derive(Debug, Args)]
 pub(crate) struct BridgeArgs {
@@ -35,6 +36,12 @@ enum BridgeCommand {
         /// Bridge configuration file.
         #[arg(long, env = "KITHARA_BRIDGE_CONFIG")]
         config: PathBuf,
+        /// Optional bridge log file rotated in place before reconciliation.
+        #[arg(long)]
+        log_file: Option<PathBuf>,
+        /// Maximum log file size in bytes before rotation.
+        #[arg(long, default_value_t = default_log_limit_bytes())]
+        log_limit_bytes: u64,
     },
     /// Retry one terminal verification identified by its exact head and base.
     Retry {
@@ -269,9 +276,12 @@ pub(crate) fn run(args: &BridgeArgs) -> Result<()> {
             BridgeConfig::load(config)?;
             Ok(())
         }
-        BridgeCommand::Reconcile { config } => {
-            Bridge::new(BridgeConfig::load(config)?)?.reconcile_once()
-        }
+        BridgeCommand::Reconcile {
+            config,
+            log_file,
+            log_limit_bytes,
+        } => Bridge::new(BridgeConfig::load(config)?)?
+            .reconcile_once(log_file.as_deref().map(|path| (path, *log_limit_bytes))),
         BridgeCommand::Retry {
             config,
             github_sha,
@@ -500,6 +510,21 @@ mod tests {
                 "reconcile",
                 "--config",
                 "bridge.toml"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "xtask",
+                "ci",
+                "bridge",
+                "reconcile",
+                "--config",
+                "bridge.toml",
+                "--log-file",
+                "/Volumes/CI/services/bridge/logs/bridge.log",
+                "--log-limit-bytes",
+                "20000000",
             ])
             .is_ok()
         );

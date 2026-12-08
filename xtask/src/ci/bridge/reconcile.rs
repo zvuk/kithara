@@ -20,7 +20,7 @@ use super::{
         direction_for, simple_repository, validate_sha,
     },
 };
-use crate::ci::run::PipelineKind;
+use crate::ci::{log_rotation, run::PipelineKind};
 
 pub(super) struct Bridge {
     config: BridgeConfig,
@@ -306,23 +306,26 @@ impl Bridge {
         })
     }
 
-    pub(super) fn reconcile_once(&self) -> Result<()> {
-        let _lock = ReconcileLock::acquire(&self.config.state_dir)?;
-        reconcile_main_first(
-            || self.reconcile_main(),
-            |base_sha| {
-                let ledger = Ledger::new(&self.config.state_dir)?;
-                report_default_branch(
-                    base_sha,
-                    &self.config,
-                    &ledger,
-                    |sha| self.gitlab.default_branch_pipeline(sha),
-                    |id| self.gitlab.pipeline_observation(id, PipelineKind::Main),
-                    |sha, state, detail, url| self.github.report_status(sha, state, detail, url),
-                )
-            },
-            |base_sha| self.verify_open_pulls(base_sha),
-        )
+    pub(super) fn reconcile_once(&self, log: Option<(&Path, u64)>) -> Result<()> {
+        run_with_log_rotation(&self.config.state_dir, log, || {
+            reconcile_main_first(
+                || self.reconcile_main(),
+                |base_sha| {
+                    let ledger = Ledger::new(&self.config.state_dir)?;
+                    report_default_branch(
+                        base_sha,
+                        &self.config,
+                        &ledger,
+                        |sha| self.gitlab.default_branch_pipeline(sha),
+                        |id| self.gitlab.pipeline_observation(id, PipelineKind::Main),
+                        |sha, state, detail, url| {
+                            self.github.report_status(sha, state, detail, url)
+                        },
+                    )
+                },
+                |base_sha| self.verify_open_pulls(base_sha),
+            )
+        })
     }
 
     fn reconcile_main(&self) -> Result<Option<String>> {
@@ -396,6 +399,29 @@ impl Bridge {
         let ledger = Ledger::new(&self.config.state_dir)?;
         verify_open_pulls_with(self, &ledger, base_sha)
     }
+}
+
+fn run_with_log_rotation(
+    state_dir: &Path,
+    log: Option<(&Path, u64)>,
+    reconcile: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let _lock = ReconcileLock::acquire(state_dir)?;
+    let rotation = log.map(|(path, limit_bytes)| {
+        log_rotation::rotate_log(path, limit_bytes, log_rotation::remove_file_if_exists)
+            .inspect_err(|error| {
+                warn!(
+                    path = %path.display(),
+                    error = %format_args!("{error:#}"),
+                    "bridge log rotation failed; continuing reconciliation"
+                );
+            })
+    });
+    reconcile()?;
+    if let Some(result) = rotation {
+        result?;
+    }
+    Ok(())
 }
 
 fn is_trusted_pull(pull: &PullRequest, trusted: &TrustedAuthors, target_repo: &str) -> bool {
@@ -4531,5 +4557,47 @@ mod tests {
             url.as_deref(),
             Some(bridge.config.gitlab_pipeline_url(43).as_str())
         );
+    }
+
+    #[test]
+    fn reconcile_rotates_oversized_bridge_log_under_state_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let log = directory.path().join("bridge.log");
+        fs::write(&log, b"previous bridge tick output").unwrap();
+
+        let mut reconciled = false;
+        run_with_log_rotation(&state, Some((&log, 8)), || {
+            assert_eq!(fs::read(&log).unwrap(), b"");
+            assert_eq!(
+                fs::read(directory.path().join("bridge.log.1")).unwrap(),
+                b"previous bridge tick output"
+            );
+            reconciled = true;
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(reconciled);
+    }
+
+    #[test]
+    fn reconcile_continues_when_bridge_log_rotation_fails_then_surfaces_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let log = directory.path().join("bridge.log");
+        fs::create_dir_all(log.join("current")).unwrap();
+
+        let mut reconciled = false;
+        let error = run_with_log_rotation(&state, Some((&log, 0)), || {
+            reconciled = true;
+            Ok(())
+        })
+        .unwrap_err();
+
+        assert!(reconciled);
+        assert!(error.to_string().contains("opening log for rotation"));
     }
 }

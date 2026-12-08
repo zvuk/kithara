@@ -441,7 +441,7 @@ fn default_always_on_agents() -> Vec<String> {
     .to_vec()
 }
 
-const fn default_log_limit_bytes() -> u64 {
+pub(crate) const fn default_log_limit_bytes() -> u64 {
     20_000_000
 }
 
