@@ -207,9 +207,12 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
             windows::renew(&process, &host, &pins, &root)
         }
         LinuxCommand::Health => {
-            registration::restart_unregistered(&process, &host)?;
+            // A forge that cannot be read must not cost the journal the
+            // service and guest report, so reconciliation answers last.
+            let reconciled = registration::restart_unregistered(&process, &host);
             services::health(&process, &host)?;
-            windows::health(&process, &host)
+            windows::health(&process, &host)?;
+            reconciled
         }
     }
 }

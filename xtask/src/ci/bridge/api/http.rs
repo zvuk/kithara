@@ -125,7 +125,7 @@ fn send_optional_json(
     }
 }
 
-pub(super) fn paginated(
+pub(in crate::ci) fn paginated(
     mut fetch: impl FnMut(usize) -> Result<Value>,
     field: Option<&str>,
 ) -> Result<Vec<Value>> {

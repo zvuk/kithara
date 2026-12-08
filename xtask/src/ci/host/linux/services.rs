@@ -621,7 +621,11 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
         if !matches!(runner.target, RunnerTarget::Github { .. }) {
             continue;
         }
-        let (state, result) = service_state(process, &runner.service())
+        let ServiceState {
+            active: state,
+            result,
+            ..
+        } = service_state(process, &runner.service())
             .with_context(|| format!("reading service state for {}", runner.name))?;
         info!(
             runner = runner.name,
@@ -637,8 +641,11 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
         }
     }
     if let Some(manager) = &host.gitlab {
-        let (state, result) =
-            service_state(process, &manager.service).context("reading native manager health")?;
+        let ServiceState {
+            active: state,
+            result,
+            ..
+        } = service_state(process, &manager.service).context("reading native manager health")?;
         if state != "active" || result != "success" {
             unavailable.push(format!("{} ({state}, {result})", manager.service));
         }
@@ -655,11 +662,22 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
     Ok(())
 }
 
-/// A service's `ActiveState` and `Result`, as systemd reports them.
-pub(super) fn service_state(process: &Process, service: &str) -> Result<(String, String)> {
+/// What systemd reports for a service.
+pub(super) struct ServiceState {
+    pub(super) active: String,
+    pub(super) result: String,
+    /// The current run of the service; empty while it has none.
+    pub(super) invocation: String,
+}
+
+pub(super) fn service_state(process: &Process, service: &str) -> Result<ServiceState> {
     let properties = process.capture(
         "systemctl",
-        &["show", "--property=ActiveState,Result", service],
+        &[
+            "show",
+            "--property=ActiveState,Result,InvocationID",
+            service,
+        ],
         "read a service state",
     )?;
     let property = |name: &str| {
@@ -667,9 +685,15 @@ pub(super) fn service_state(process: &Process, service: &str) -> Result<(String,
             .lines()
             .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
             .map(str::to_owned)
-            .with_context(|| format!("systemd reported no {name} for {service}"))
     };
-    Ok((property("ActiveState")?, property("Result")?))
+    let required = |name: &str| {
+        property(name).with_context(|| format!("systemd reported no {name} for {service}"))
+    };
+    Ok(ServiceState {
+        active: required("ActiveState")?,
+        result: required("Result")?,
+        invocation: property("InvocationID").unwrap_or_default(),
+    })
 }
 
 #[cfg(test)]
