@@ -1144,6 +1144,28 @@ impl AudioObserver for DecodedObserver {
 }
 
 impl DecodedCapture {
+    fn chunk_covering(
+        &self,
+        info: consumed::SourceIdentity,
+        frame: u64,
+    ) -> Result<(&DecodedChunk, std::ops::Range<u64>), String> {
+        let chunk = self.chunk(info, frame)?;
+        let mut range = chunk.0.frame_range();
+        if let Some((&(revision, start), _)) = self
+            .chunks
+            .range((
+                std::ops::Bound::Excluded((info.source_revision, range.start)),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            && revision == info.source_revision
+        {
+            // A later chunk wins the floor lookup from its first frame.
+            range.end = range.end.min(start);
+        }
+        Ok((chunk, range))
+    }
+
     /// Read finite PCM through revision, spec, origin and coverage checks.
     pub(super) fn sampler(
         &self,
@@ -1158,20 +1180,7 @@ impl DecodedCapture {
                 return Self::read(chunk, frame, channel);
             }
 
-            let chunk = self.chunk(info, frame)?;
-            let mut range = chunk.0.frame_range();
-            if let Some((&(revision, start), _)) = self
-                .chunks
-                .range((
-                    std::ops::Bound::Excluded((info.source_revision, range.start)),
-                    std::ops::Bound::Unbounded,
-                ))
-                .next()
-                && revision == info.source_revision
-            {
-                // A later chunk wins the floor lookup from its first frame.
-                range.end = range.end.min(start);
-            }
+            let (chunk, range) = self.chunk_covering(info, frame)?;
             covering = Some((chunk, range));
             Self::read(chunk, frame, channel)
         }
@@ -1591,6 +1600,29 @@ impl DecodedCapture {
         sample(position, speed)
     }
 
+    fn read_frame<const N: usize>(
+        (decoded, samples): &DecodedChunk,
+        frame: u64,
+        channels: [usize; N],
+    ) -> Result<[f32; N], String> {
+        let offset =
+            usize::try_from(frame - decoded.frame_offset).map_err(|error| error.to_string())?;
+        let base = offset * usize::from(decoded.spec.channels());
+        let mut out = [0.0; N];
+        for (dst, channel) in out.iter_mut().zip(channels) {
+            let sample = *samples.get(base + channel).ok_or_else(|| {
+                format!("decoder observer has no finite PCM at frame {frame}, channel {channel}")
+            })?;
+            if !sample.is_finite() {
+                return Err(format!(
+                    "decoder observer has no finite PCM at frame {frame}, channel {channel}"
+                ));
+            }
+            *dst = sample;
+        }
+        Ok(out)
+    }
+
     pub(in super::super) fn sampler_at_domain<const N: usize>(
         &self,
         info: consumed::SourceIdentity,
@@ -1602,12 +1634,38 @@ impl DecodedCapture {
         }
         let first = i64::try_from(domain.start).map_err(|error| error.to_string())?;
         let last = i64::try_from(domain.end - 1).map_err(|error| error.to_string())?;
-        let mut read = self.sampler(info);
+        let mut covering: Option<(&DecodedChunk, std::ops::Range<u64>)> = None;
         let mut window = [None::<(i64, [f32; N])>; (2 * SINC_RADIUS + 1) as usize];
         Ok(move |position: SourcePosition, speed: f64| {
             let source =
                 i64::try_from(position.0 / position.1).map_err(|error| error.to_string())?;
-            mapped_samples((position.0, position.1.get()), speed, |offset| {
+            let kernel = sampling::SampleKernel::new((position.0, position.1.get()), speed)?;
+            let (tap_min, tap_max) = kernel.tap_bounds();
+            if let (Some(min_pos), Some(max_pos)) =
+                (source.checked_add(tap_min), source.checked_add(tap_max))
+                && min_pos >= first
+                && max_pos <= last
+            {
+                let min_u = u64::try_from(min_pos).expect("nonnegative bounded frame");
+                let max_u = u64::try_from(max_pos).expect("nonnegative bounded frame");
+                if covering
+                    .as_ref()
+                    .is_none_or(|(_, range)| !range.contains(&min_u))
+                {
+                    covering = Some(self.chunk_covering(info, min_u)?);
+                }
+                if let Some((chunk, range)) = covering.as_ref()
+                    && range.contains(&min_u)
+                    && range.contains(&max_u)
+                {
+                    return kernel.samples(|offset| {
+                        let frame = u64::try_from(source + offset)
+                            .expect("checked interior frame fits u64");
+                        Self::read_frame(chunk, frame, channels)
+                    });
+                }
+            }
+            kernel.samples(|offset| {
                 let frame = source
                     .checked_add(offset)
                     .ok_or_else(|| "fixture sample coordinate overflows".to_owned())?
@@ -1617,10 +1675,15 @@ impl DecodedCapture {
                 if let Some((_, samples)) = window[index].filter(|(cached, _)| *cached == frame) {
                     return Ok(samples);
                 }
-                let mut samples = [0.0; N];
-                for (sample, channel) in samples.iter_mut().zip(channels) {
-                    *sample = read(frame, channel)?;
+                let frame_u64 = u64::try_from(frame).map_err(|error| error.to_string())?;
+                if covering
+                    .as_ref()
+                    .is_none_or(|(_, range)| !range.contains(&frame_u64))
+                {
+                    covering = Some(self.chunk_covering(info, frame_u64)?);
                 }
+                let (chunk, _) = covering.as_ref().expect("resolved covering chunk");
+                let samples = Self::read_frame(chunk, frame_u64, channels)?;
                 window[index] = Some((frame, samples));
                 Ok(samples)
             })

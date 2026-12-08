@@ -31,6 +31,17 @@ impl SampleKernel {
         Ok(Self { fraction, sinc })
     }
 
+    #[must_use]
+    pub(super) fn tap_bounds(&self) -> (i64, i64) {
+        if self.sinc.is_some() {
+            (-i64::from(SINC_RADIUS), i64::from(SINC_RADIUS))
+        } else if self.fraction == 0.0 {
+            (0, 0)
+        } else {
+            (0, 1)
+        }
+    }
+
     pub(super) fn samples<const N: usize>(
         &self,
         mut sample: impl FnMut(i64) -> Result<[f32; N], String>,
