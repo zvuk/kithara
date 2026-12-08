@@ -6,6 +6,8 @@ mod processor;
 mod render;
 mod slots;
 mod tail;
+#[cfg(test)]
+mod test_effects;
 pub mod track;
 
 pub(crate) use command::RenderClock;

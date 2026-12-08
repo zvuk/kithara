@@ -7,7 +7,7 @@ use kithara::{
 use kithara_command::Outcome;
 use kithara_integration_tests::{bufpool_ext::TestPools, memory_asset_store};
 use kithara_render::{
-    bridge::{DeckPart, Returned, SlotState},
+    bridge::{DeckPart, Returned},
     rt::DeckMixerConfig,
 };
 
@@ -87,10 +87,10 @@ impl HostedDeck<TestPools> for EqInbox {
 }
 
 #[kithara::test(tokio, platform = all)]
-#[case::mix(FxTarget::Mix)]
+#[case::route(FxTarget::Route)]
 #[case::parameter(FxTarget::Param(0))]
 async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: FxTarget) {
-    let harness = prepared_with(64, tone, FxMix::MIN).await;
+    let harness = prepared_with(64, tone, RouteKnob::DEFAULT).await;
     let mut decks = Vec::new();
     for _ in 0..2 {
         let (changes, inbox) = unbounded_channel();
@@ -118,10 +118,10 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
         let control = member.control().clone();
         harness
             .run(&control, |queue| {
-                queue.fx(When::Next, vec![DeckFxChange::Power { unit: 0, on: true }])
+                queue.fx(When::Next, route_to(0, RouteKnob::MAX))
             })
             .await
-            .expect("power on the declared effect");
+            .expect("open the declared effect");
         decks.push((member, snapshot, changes, receipts));
     }
     let _ = render(&harness, 64, 64).await;
@@ -130,7 +130,7 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
     for (member, snapshot, _, _) in &decks {
         let snapshot = snapshot.lock().clone();
         let parameters = vec![
-            (fx(0, FxTarget::Mix), [0.25, 0.75]),
+            (fx(0, FxTarget::Route), [0.25, 0.75]),
             (fx(0, FxTarget::Param(0)), [0.5, 1.0]),
             (
                 DeckParameter::EqBand {
@@ -171,8 +171,8 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
                 .collect::<Vec<_>>()
         })
         .collect();
-    // Past the EQ bands lie the deck's one unit's dry/wet, then its parameters.
-    let band = DeckMixerConfig::default().eq_bands() + usize::from(target != FxTarget::Mix);
+    // Past the EQ bands lie the deck's one unit's route, then its parameters.
+    let band = DeckMixerConfig::default().eq_bands() + usize::from(target != FxTarget::Route);
     decks[0]
         .2
         .send(DeckEqChange::Gain {
@@ -231,150 +231,6 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
     harness.close().await;
 }
 
-struct Tail {
-    value: [f32; 2],
-    remaining: usize,
-}
-
-impl DeckEffect for Tail {
-    fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let [left, right] = output;
-        for frame in 0..left.len() {
-            let next = [input[0][frame], input[1][frame]];
-            if next != [0.0; 2] {
-                self.value = next;
-                self.remaining = 64;
-            }
-            let value = if self.remaining > 0 {
-                self.value
-            } else {
-                [0.0; 2]
-            };
-            (left[frame], right[frame]) = (value[0], value[1]);
-            self.remaining = self.remaining.saturating_sub(usize::from(next == [0.0; 2]));
-        }
-    }
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &[]
-    }
-    fn set(&mut self, _: FxParamChange) {}
-    fn reset(&mut self) {
-        self.value = [0.0; 2];
-        self.remaining = 0;
-    }
-    fn tail_exhausted(&self) -> bool {
-        self.remaining == 0
-    }
-    fn update_sample_rate(&mut self, _: NonZeroU32) {}
-}
-
-fn tail() -> Box<dyn DeckEffect> {
-    Box::new(Tail {
-        value: [0.0; 2],
-        remaining: 0,
-    })
-}
-
-async fn tail_take(callback: usize) -> Vec<f32> {
-    let harness = prepared_with(callback, tail, FxMix::MAX).await;
-    harness
-        .with_queue(|queue| {
-            queue.fx(
-                When::Next,
-                vec![
-                    DeckFxChange::Mix {
-                        unit: 0,
-                        value: FxMix::MIN,
-                    },
-                    DeckFxChange::Mix {
-                        unit: 1,
-                        value: FxMix::MIN,
-                    },
-                ],
-            )
-        })
-        .await
-        .expect("turn dry");
-    let _ = render(&harness, WARM, callback).await;
-    harness
-        .with_queue(kithara::queue::QueueControl::pause)
-        .await;
-    let silent = render(&harness, WARM, callback).await;
-    assert!(
-        silent[silent.len() - 128..]
-            .iter()
-            .all(|sample| *sample == 0.0)
-    );
-    assert!(
-        harness
-            .deck_snapshot()
-            .slots
-            .iter()
-            .all(|slot| slot.state != SlotState::Playing)
-    );
-    let parameter = mix(0);
-    assert_eq!(
-        harness
-            .deck_snapshot()
-            .parameter(parameter)
-            .expect("dry mix")
-            .value(),
-        Some(0.0)
-    );
-    let first = frame(harness.host().position() + u64::try_from(FIRST).expect("offset"));
-    let program = DeckProgram::new(
-        parameter,
-        vec![
-            ParameterKnot::new(first, 0.0, CurveShape::LINEAR).expect("first knot"),
-            ParameterKnot::new(
-                after(first, i64::try_from(SEGMENT).expect("duration")),
-                1.0,
-                CurveShape::HOLD,
-            )
-            .expect("last knot"),
-        ],
-    )
-    .expect("wet program");
-    harness
-        .with_queue(move |queue| queue.deck_programs(vec![program]))
-        .await
-        .expect("raise the frozen tail");
-    let take = render(&harness, CAPTURE, callback).await;
-    for (frame, channels) in take.as_chunks::<CHANNELS>().0.iter().enumerate() {
-        let expected = if (FIRST + 1..FIRST + 65).contains(&frame) {
-            INPUT * (frame - FIRST).to_f32().expect("frame") / SEGMENT.to_f32().expect("duration")
-        } else {
-            0.0
-        };
-        assert!(
-            channels
-                .iter()
-                .all(|sample| sample.to_bits() == expected.to_bits()),
-            "tail frame {frame}, callback {callback}: {channels:?} vs {expected}"
-        );
-    }
-    let field = harness
-        .deck_snapshot()
-        .parameter(parameter)
-        .expect("held mix");
-    assert_eq!(field.value(), Some(1.0));
-    assert!(field.program().is_some());
-    harness.close().await;
-    take
-}
-
-#[kithara::test(tokio, platform = all)]
-async fn a_mix_program_wakes_a_frozen_tail_on_the_same_frames_for_two_partitions() {
-    let regular = tail_take(64).await;
-    let prime = tail_take(13).await;
-    assert!(
-        regular
-            .iter()
-            .map(|sample| sample.to_bits())
-            .eq(prime.iter().map(|sample| sample.to_bits()))
-    );
-}
-
 struct Extreme {
     domain: [FxParamDescriptor; 1],
     value: f64,
@@ -401,7 +257,6 @@ impl DeckEffect for Extreme {
         );
         self.value = change.value;
     }
-    fn reset(&mut self) {}
     fn tail_exhausted(&self) -> bool {
         true
     }
@@ -422,7 +277,7 @@ fn extreme() -> Box<dyn DeckEffect> {
 
 #[kithara::test(tokio, platform = all)]
 async fn finite_extreme_program_values_stay_inside_the_effect_descriptor() {
-    let harness = prepared_with(64, extreme, FxMix::MAX).await;
+    let harness = prepared_with(64, extreme, RouteKnob::MAX).await;
     let parameter = fx(0, FxTarget::Param(0));
     let start = after(harness.deck_snapshot().at, 64);
     let program = DeckProgram::new(

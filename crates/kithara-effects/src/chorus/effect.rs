@@ -189,13 +189,6 @@ impl Chorus {
         Ok(())
     }
 
-    /// Clears delay history and phase while keeping current parameter values.
-    pub fn reset(&mut self) {
-        self.line.reset();
-        self.phase = 0.0;
-        self.tail_age = self.geometry.tail_bound;
-    }
-
     /// Whether the delayed tail has completely drained since the last loud input.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
@@ -251,10 +244,6 @@ impl DeckEffect for Chorus {
     /// Keeps the current value when `change` lies outside the declared domains.
     fn set(&mut self, change: FxParamChange) {
         let _ = Self::set(self, change);
-    }
-
-    fn reset(&mut self) {
-        Self::reset(self);
     }
 
     fn tail_exhausted(&self) -> bool {

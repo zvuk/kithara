@@ -254,6 +254,38 @@ fn eq_curves_apply_each_frame_without_second_smoothing_or_partition_drift() {
 }
 
 #[kithara::test]
+fn manual_eq_starts_from_the_final_knot_after_a_program_ends() {
+    let (mut mixer, mut ends) = prepared(1);
+    let knots = vec![
+        ParameterKnot::new(frame_at(BLOCK), -12.0, CurveShape::HOLD).expect("start"),
+        ParameterKnot::new(frame_at(BLOCK + 4), -6.0, CurveShape::HOLD).expect("end"),
+    ];
+    let program = part(&mut ends, eq_program(0, knots));
+    send(&mut ends, at(BLOCK), vec![program]);
+    send(
+        &mut ends,
+        at(BLOCK + 5),
+        vec![DeckPart::Eq(DeckEqChange::Gain {
+            band: 0,
+            gain: GainDb::MAX,
+        })],
+    );
+    let pcm = render_frames(&mut mixer, BLOCK, 6);
+    assert_eq!(pcm[3], amplitude(GainDb::checked(-12.0).expect("gain")));
+    let last = amplitude(GainDb::checked(-6.0).expect("final gain"));
+    assert_eq!(pcm[4], last);
+    let smoothing = EqConfig::builder(pools()).build().smoothing();
+    let coefficient = kithara_dsp::param::SmoothingFilterCoeff::new(
+        shape().sample_rate,
+        smoothing.smooth_seconds,
+        smoothing.settle_ratio,
+    );
+    let mut reference = kithara_dsp::param::SmoothingFilter::new(last);
+    reference.process(amplitude(GainDb::MAX), coefficient);
+    assert_eq!(pcm[5], reference.z1);
+}
+
+#[kithara::test]
 fn same_frame_manual_control_does_not_start_from_an_unrendered_replacement() {
     let mut outputs = Vec::new();
     for manual_first in [false, true] {

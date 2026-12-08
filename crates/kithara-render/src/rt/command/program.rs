@@ -13,7 +13,7 @@ use crate::bridge::{
 };
 
 /// Where each parameter of a deck keeps its program state: the fixed
-/// controls, then each EQ band the deck has room for, then each unit's dry/wet,
+/// controls, then each EQ band the deck has room for, then each unit's route,
 /// then each unit's effect parameters, each unit as wide as the effect
 /// declaring the most.
 #[derive(Clone, Copy)]
@@ -40,7 +40,7 @@ impl Slots {
         index >= DeckParameter::EQ_START && index < self.fx_start()
     }
 
-    fn mix(self, unit: usize) -> Option<usize> {
+    fn route(self, unit: usize) -> Option<usize> {
         (unit < self.units).then(|| self.fx_start() + unit)
     }
 
@@ -56,9 +56,9 @@ impl Slots {
             }
             DeckParameter::Fx {
                 unit,
-                target: FxTarget::Mix,
+                target: FxTarget::Route,
                 ..
-            } => self.mix(unit),
+            } => self.route(unit),
             DeckParameter::Fx {
                 unit,
                 target: FxTarget::Param(index),
@@ -194,10 +194,10 @@ impl DeckPrograms {
             .unwrap_or_default()
     }
 
-    /// The dry/wet a program prepared for `unit` over the next `frames` frames.
-    pub(in crate::rt) fn mix_values(&self, unit: usize, frames: usize) -> Option<&[f64]> {
+    /// The route a program prepared for `unit` over the next `frames` frames.
+    pub(in crate::rt) fn route_values(&self, unit: usize, frames: usize) -> Option<&[f64]> {
         self.slots
-            .mix(unit)
+            .route(unit)
             .and_then(|index| self.values(index, frames))
     }
 
@@ -220,7 +220,7 @@ impl DeckPrograms {
         epoch: Option<SessionEpoch>,
         channels: [f64; DeckParameter::CHANNELS],
         knob: f64,
-        mut mixes: impl Iterator<Item = f64>,
+        mut routes: impl Iterator<Item = f64>,
         delivered: impl Fn(usize, usize) -> Option<f64>,
     ) {
         snapshot.epoch = epoch;
@@ -237,11 +237,11 @@ impl DeckPrograms {
                 let band = index - DeckParameter::EQ_START;
                 snapshot.eq.publish_program(band, program, authority);
             } else if index < self.slots.params_start() {
-                if let (Some(unit), Some(mix)) = (
+                if let (Some(unit), Some(route)) = (
                     snapshot.fx.get_mut(index - self.slots.fx_start()),
-                    mixes.next(),
+                    routes.next(),
                 ) {
-                    unit.mix = ParameterSnapshot::new(Some(mix), program, authority);
+                    unit.route = ParameterSnapshot::new(Some(route), program, authority);
                 }
             } else {
                 let offset = index - self.slots.params_start();
@@ -277,7 +277,7 @@ fn cancels(slots: Slots, part: &DeckPart, index: usize) -> bool {
         DeckPart::Eq(DeckEqChange::Gain { band, .. }) => {
             return slots.eq(index) && index == DeckParameter::eq_index(*band);
         }
-        DeckPart::Fx(DeckFxChange::Mix { unit, .. }) => return slots.mix(*unit) == Some(index),
+        DeckPart::Fx(DeckFxChange::Route { unit, .. }) => return slots.route(*unit) == Some(index),
         DeckPart::Fx(DeckFxChange::Param { unit, change }) => {
             return slots.param(*unit, change.index) == Some(index);
         }

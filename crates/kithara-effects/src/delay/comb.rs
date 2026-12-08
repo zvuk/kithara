@@ -130,19 +130,8 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
         Ok(())
     }
 
-    /// Clears delay/filter history, landing pending time and retaining controls.
-    pub(super) fn reset(&mut self) {
-        self.line.reset();
-        self.filter.reset();
-        self.cross = None;
-        if let Some(delay) = self.pending.take() {
-            self.delay = delay;
-        }
-        self.quiet = usize::MAX;
-    }
-
     /// Whether nothing above -120 dBFS has entered the history over the
-    /// ring-out window; a fresh or reset comb has rung out.
+    /// ring-out window; a fresh comb has rung out.
     #[must_use]
     pub(super) const fn rung_out(&self) -> bool {
         self.quiet >= self.window

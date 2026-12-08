@@ -59,19 +59,28 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{CrossfaderGain, Trim};
-    use crate::bridge::FxMix;
+    use crate::bridge::RouteKnob;
 
     #[kithara::test]
     fn deck_controls_hold_only_finite_amplitudes_from_silence_to_unity() {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.5, -0.1] {
             assert_eq!(Trim::checked(bad), None, "trim {bad}");
             assert_eq!(CrossfaderGain::checked(bad), None, "crossfader {bad}");
-            assert_eq!(FxMix::checked(bad), None, "dry/wet {bad}");
         }
         for edge in [0.0, 1.0] {
             assert_eq!(Trim::checked(edge).map(f32::from), Some(edge));
             assert_eq!(CrossfaderGain::checked(edge).map(f32::from), Some(edge));
-            assert_eq!(FxMix::checked(edge).map(f32::from), Some(edge));
         }
+    }
+
+    #[kithara::test]
+    fn a_route_knob_holds_only_finite_values_from_send_to_insert() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.25, -1.25] {
+            assert_eq!(RouteKnob::checked(bad), None, "route {bad}");
+        }
+        for edge in [-1.0, 0.0, 1.0] {
+            assert_eq!(RouteKnob::checked(edge).map(f32::from), Some(edge));
+        }
+        assert_eq!(f32::from(RouteKnob::default()), 0.0, "a slot starts closed");
     }
 }

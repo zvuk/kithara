@@ -336,15 +336,6 @@ fn chorus_is_bit_identical_across_partitions_with_timed_rate_and_depth_changes()
     assert!(chorus.tail_exhausted());
     let re_out = process_stereo(&mut chorus, &vec![0.25_f32; 1024], &vec![-0.125_f32; 1024]);
     assert!(!chorus.tail_exhausted() && re_out.iter().flatten().any(|s| s.abs() > 1e-6));
-
-    let mut used = Chorus::new(rate, rate, config, &pools()).unwrap();
-    let _ = process_stereo(&mut used, &input[0][..1024], &input[1][..1024]);
-    used.reset();
-    assert!(used.tail_exhausted());
-    let mut fresh = Chorus::new(rate, rate, config, &pools()).unwrap();
-    let expected = process_stereo(&mut fresh, &input[0][..1024], &input[1][..1024]);
-    let actual = process_stereo(&mut used, &input[0][..1024], &input[1][..1024]);
-    assert_stereo_bits(&actual, &expected);
 }
 
 #[kithara::test]
@@ -439,15 +430,6 @@ fn chorus_retune_preserves_history_and_active_tail() {
     let silence = vec![0.0_f32; 2048];
     let tail = process_stereo(&mut retuned, &silence, &silence);
     assert!(tail.iter().flatten().any(|sample| sample.abs() > 1e-6));
-
-    retuned.reset();
-    let mut fresh = Chorus::new(target, target, config, &pools()).unwrap();
-    let mut check = [vec![0.0_f32; 2048], vec![0.0_f32; 2048]];
-    (check[0][0], check[1][7]) = (1.0, -0.5);
-    let expected = process_stereo(&mut fresh, &check[0], &check[1]);
-    let actual = process_stereo(&mut retuned, &check[0], &check[1]);
-    assert!(expected.iter().flatten().any(|sample| sample.abs() > 1e-6));
-    assert_stereo_bits(&actual, &expected);
 
     let mut chorus = Chorus::new(low, high, config, &pools()).unwrap();
     let age = 147;

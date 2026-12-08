@@ -8,19 +8,31 @@ use super::super::processor::Deck;
 use crate::bridge::DeckProtocol;
 
 impl Deck {
+    /// Finish the range under the prepared deck controls.
+    ///
+    /// An FX transition can keep an otherwise idle deck rendering. Snap trim
+    /// and output to their targets as on an idle range, so the first sourced
+    /// frame uses the same gain in any block partition.
     pub(in crate::rt) fn finish_range(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
         start: SessionFrame,
         range: Range<usize>,
-        input: Option<[&mut [f32]; 2]>,
-    ) -> Result<(), GainShapeError> {
-        if let Some([left, right]) = input {
-            if self.programs.any_applied() {
-                self.render.finish_curves(left, right, &self.programs)?;
-            } else {
-                self.render.finish(left, right)?;
+        [left, right]: [&mut [f32]; 2],
+        sourced: bool,
+    ) -> Result<bool, GainShapeError> {
+        let at = SessionFrame::new(
+            i64::from(start).saturating_add(i64::try_from(range.start).unwrap_or(i64::MAX)),
+        );
+        self.programs.write(level, at, range.len());
+        let programs = self.programs.any_applied().then_some(&self.programs);
+        let tail = !sourced && self.render.has_tail();
+        let sounded = sourced || tail || self.render.route_transition(programs, range.len());
+        if sounded {
+            if !sourced && !tail {
+                self.render.idle();
             }
+            self.render.run(left, right, programs)?;
         } else {
             self.render.advance(range.len(), &self.programs)?;
             self.render.idle();
@@ -33,6 +45,6 @@ impl Deck {
                 ),
             );
         }
-        Ok(())
+        Ok(sounded)
     }
 }

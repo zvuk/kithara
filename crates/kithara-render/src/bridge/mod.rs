@@ -23,7 +23,7 @@ pub use program::{
 };
 pub use protocol::{
     DeckEqChange, DeckEvent, DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Fade, FadeDir,
-    FxMix, PlaybackFault, Returned, Slot, SlotState, TrackClock,
+    PlaybackFault, Returned, RouteKnob, Slot, SlotState, TrackClock,
 };
 pub use snapshot::{
     DeckSnapshot, EqSnapshot, FxSnapshot, OutputMeterReport, ParameterSnapshot, SlotSnapshot,

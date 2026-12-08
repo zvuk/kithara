@@ -134,9 +134,6 @@ impl DeckEffect for FeedbackDelay {
 
     delegate::delegate! {
         to self.comb {
-            /// Silences the history and the filter and lands any time change; the
-            /// parameters set so far stay.
-            fn reset(&mut self);
             #[call(rung_out)]
             fn tail_exhausted(&self) -> bool;
         }

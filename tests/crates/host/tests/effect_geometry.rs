@@ -3,12 +3,11 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use kithara::{
     dsp::param::DEFAULT_SMOOTH_SECONDS,
     effects::{
-        DeckEffect, FxParamChange, FxParamDescriptor,
+        DeckEffect,
         delay::{DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass},
         reverb::{Decay, Reverb, ReverbConfig},
     },
     platform::time::Duration,
-    play::DeckFxChange,
     queue::QueueControl,
 };
 use kithara_command::When;
@@ -27,29 +26,6 @@ enum Effects {
     Reverb,
     DelayReverb,
     ReverbDelay,
-}
-
-#[derive(Clone, Copy)]
-enum ResetMode {
-    Control,
-    PowerCycle,
-    Ignored,
-}
-
-struct IgnoredReset(Box<dyn DeckEffect>);
-
-impl DeckEffect for IgnoredReset {
-    fn reset(&mut self) {}
-
-    delegate::delegate! {
-        to self.0 {
-            fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
-            fn parameters(&self) -> &[FxParamDescriptor];
-            fn set(&mut self, change: FxParamChange);
-            fn tail_exhausted(&self) -> bool;
-            fn update_sample_rate(&mut self, sample_rate: NonZeroU32);
-        }
-    }
 }
 
 fn units(kind: Effects, sample_rate: u32) -> Vec<Box<dyn DeckEffect>> {
@@ -108,18 +84,8 @@ fn settle_blocks(rate: u32, block: usize) -> usize {
     frames.div_ceil(block) + 1
 }
 
-async fn take(rate: u32, block: usize, kind: Option<Effects>, reset: ResetMode) -> Vec<f32> {
-    let effects: Vec<Box<dyn DeckEffect>> = kind
-        .map_or_else(Vec::new, |kind| units(kind, rate))
-        .into_iter()
-        .map(|effect| {
-            if matches!(reset, ResetMode::Ignored) {
-                Box::new(IgnoredReset(effect)) as Box<dyn DeckEffect>
-            } else {
-                effect
-            }
-        })
-        .collect();
+async fn take(rate: u32, block: usize, kind: Option<Effects>) -> Vec<f32> {
+    let effects = kind.map_or_else(Vec::new, |kind| units(kind, rate));
     let installed = effects.len();
     let player = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
@@ -152,7 +118,7 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>, reset: ResetMode) 
     let snapshot = player.deck_snapshot();
     assert_eq!(snapshot.fx.len(), installed, "one unit per deck effect");
     assert!(
-        snapshot.fx.iter().all(|fx| fx.mix.value() == Some(1.0)),
+        snapshot.fx.iter().all(|fx| fx.route.value() == Some(1.0)),
         "every unit reports the requested wet target"
     );
     let player = load_source(
@@ -164,27 +130,7 @@ async fn take(rate: u32, block: usize, kind: Option<Effects>, reset: ResetMode) 
     let mut pcm = render(&player, lead, block).await;
     player.with_queue(QueueControl::pause).await;
     let tail = usize::try_from(rate).expect("sample rate") * 4;
-    let pause_settle = settle_blocks * block;
-    let ringing = render(&player, pause_settle, block).await;
-    if !matches!(reset, ResetMode::Control) {
-        assert!(
-            ringing[ringing.len() - block * 2..]
-                .iter()
-                .any(|sample| sample.abs() > FLOOR),
-            "power cycle starts while the actual effect tail is still audible"
-        );
-        let mut changes = Vec::new();
-        for unit in 0..installed {
-            changes.push(DeckFxChange::Power { unit, on: false });
-            changes.push(DeckFxChange::Power { unit, on: true });
-        }
-        player
-            .with_queue(move |queue| queue.fx(When::Next, changes))
-            .await
-            .expect("reset installed units through real power controls");
-    }
-    pcm.extend(ringing);
-    pcm.extend(render(&player, tail - pause_settle, block).await);
+    pcm.extend(render(&player, tail, block).await);
     assert_eq!(
         player.metrics().underruns(),
         0,
@@ -240,33 +186,13 @@ fn expected(mut pcm: Vec<f32>, kind: Effects, rate: u32, block: usize) -> Vec<f3
 #[case::delay_reverb_render_large(Effects::DelayReverb, 48_000, 512)]
 #[case::reverb_delay_cd_large(Effects::ReverbDelay, 44_100, 512)]
 #[case::reverb_delay_render_small(Effects::ReverbDelay, 48_000, 64)]
-async fn owner_effects_preserve_their_response_tails_and_reset_across_geometry(
+async fn owner_effects_preserve_their_response_tails_across_geometry(
     #[case] kind: Effects,
     #[case] rate: u32,
     #[case] block: usize,
 ) {
-    let dry = take(rate, block, None, ResetMode::Control).await;
-    let wet = take(rate, block, Some(kind), ResetMode::Control).await;
-    let reset = take(rate, block, Some(kind), ResetMode::PowerCycle).await;
-    let broken = take(rate, block, Some(kind), ResetMode::Ignored).await;
-    let first = (block * 32 + settle_blocks(rate, block) * block) * 2;
-    let end = first + block * 8 * 2;
-    assert!(
-        dry[first..end].iter().all(|sample| *sample == 0.0),
-        "reset witness starts after the dry pause fade has completed"
-    );
-    assert!(
-        wet[first..end].iter().any(|sample| sample.abs() > FLOOR),
-        "the un-cycled control still rings during the reset window"
-    );
-    assert!(
-        reset[first..end].iter().all(|sample| *sample == 0.0),
-        "power cycling an enabled ringing unit clears its actual tail"
-    );
-    assert!(
-        broken[first..end].iter().any(|sample| sample.abs() > FLOOR),
-        "the reset witness rejects an effect whose reset operation is broken"
-    );
+    let dry = take(rate, block, None).await;
+    let wet = take(rate, block, Some(kind)).await;
     let model = expected(dry.clone(), kind, rate, block);
     assert_eq!(wet.len(), model.len());
     let mismatch = wet

@@ -215,11 +215,10 @@ fn output_meter_reads_the_effect_tail_after_the_source_ends() {
         &mut ends,
         When::Next,
         vec![
-            DeckPart::Fx(crate::bridge::DeckFxChange::Mix {
+            DeckPart::Fx(crate::bridge::DeckFxChange::Route {
                 unit: 0,
-                value: crate::bridge::FxMix::MAX,
+                value: crate::bridge::RouteKnob::MAX,
             }),
-            DeckPart::Fx(crate::bridge::DeckFxChange::Power { unit: 0, on: true }),
             DeckPart::Attach {
                 slot: A,
                 item_id: kithara_events::TrackId::allocate(),

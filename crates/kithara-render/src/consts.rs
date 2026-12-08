@@ -69,5 +69,8 @@ pub(crate) const EVENTS_PER_SLOT: usize = 16;
 /// stay within the real-time stack budget.
 pub(crate) const FADE_CHUNK: usize = 256;
 
-/// Every gain and dry/wet of a deck runs from silence to unity.
+/// Duration of an FX route transition in milliseconds.
+pub(crate) const ROUTE_TRANSITION_MS: u64 = 5;
+
+/// Every gain of a deck runs from silence to unity.
 pub(crate) const GAIN_SPAN: f32 = 1.0;
