@@ -501,6 +501,10 @@ fn append_pcm_float(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {
 }
 
 #[cfg(test)]
+#[path = "codec/layout_tests.rs"]
+mod channel_layout_tests;
+
+#[cfg(test)]
 mod tests {
     use kithara_test_fixtures::{
         assets::{he_aac_implicit_declared, he_aac_implicit_undeclared},
