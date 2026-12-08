@@ -87,6 +87,21 @@ impl Scalar {
         }
     }
 
+    #[inline(always)]
+    fn filter_sample(&mut self, mut high: f32) {
+        let (high_band, lower) = self.frame.split_last_mut().expect("legacy high band");
+        for (split, low) in self.splits.iter_mut().zip(lower) {
+            *low = split.low[0].run(high);
+            *low = split.low[1].run(*low);
+            high = split.high[0].run(high);
+            high = split.high[1].run(high);
+            for section in &mut split.allpass {
+                *low = section.run(*low);
+            }
+        }
+        *high_band = high;
+    }
+
     fn sum<P: Deref<Target = [f32]>>(&mut self, samples: &mut [f32], gains: &[P]) {
         let count = samples.len();
         for (chunk, start) in samples
@@ -112,21 +127,6 @@ impl Scalar {
                     value.mul_add(gain[frame], output)
                 });
         }
-    }
-
-    #[inline(always)]
-    fn filter_sample(&mut self, mut high: f32) {
-        let (high_band, lower) = self.frame.split_last_mut().expect("legacy high band");
-        for (split, low) in self.splits.iter_mut().zip(lower) {
-            *low = split.low[0].run(high);
-            *low = split.low[1].run(*low);
-            high = split.high[0].run(high);
-            high = split.high[1].run(high);
-            for section in &mut split.allpass {
-                *low = section.run(*low);
-            }
-        }
-        *high_band = high;
     }
 }
 

@@ -65,19 +65,6 @@ impl Registry {
         }
     }
 
-    fn reschedule(&mut self) {
-        self.slots
-            .reschedule(|peer| self.peers.priority(peer), &mut self.cancelled);
-    }
-
-    async fn process_batch(&mut self, batch: BatchGroup, inner: &DownloaderInner) -> usize {
-        let result = batch.process(inner, &mut self.cancelled);
-        self.slots
-            .requeue_pending(result.pending, |peer| self.peers.priority(peer));
-        self.finish_cancellations().await;
-        result.dispatched
-    }
-
     async fn finish_cancellations(&mut self) {
         if self.settling_cancellations.is_none() {
             self.settling_cancellations = mem::take(&mut self.cancelled).spawn(&self.lane);
@@ -89,6 +76,19 @@ impl Registry {
                 tracing::error!(%error, "queued streaming cancellation failed");
             }
         }
+    }
+
+    async fn process_batch(&mut self, batch: BatchGroup, inner: &DownloaderInner) -> usize {
+        let result = batch.process(inner, &mut self.cancelled);
+        self.slots
+            .requeue_pending(result.pending, |peer| self.peers.priority(peer));
+        self.finish_cancellations().await;
+        result.dispatched
+    }
+
+    fn reschedule(&mut self) {
+        self.slots
+            .reschedule(|peer| self.peers.priority(peer), &mut self.cancelled);
     }
 
     pub(crate) async fn shutdown(&mut self) {

@@ -219,14 +219,20 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         self.release_seek_abr();
     }
 
-    delegate::delegate! {
-        to self.decode.active() {
-            fn native_pcm_basis(&self) -> Option<kithara_signal::AudioChunkInfo>;
-            fn visible_origin(&self) -> Option<Duration>;
+    fn discontinuity(&self) -> Option<crate::SourceDiscontinuity> {
+        Some(self.decode.discontinuity())
+    }
+
+    fn finish_deferred(&mut self) {
+        self.finish_failure_diagnostic();
+        if let Some(wake) = self.shared_stream.peer_wake() {
+            wake.flush();
         }
-        to self.decode {
-            fn media_origin(&self) -> Option<Duration>;
-        }
+        self.emit.flush();
+    }
+
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        self.host_rate
     }
 
     fn media_end(&self) -> Option<Duration> {
@@ -243,8 +249,26 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         )
     }
 
-    fn discontinuity(&self) -> Option<crate::SourceDiscontinuity> {
-        Some(self.decode.discontinuity())
+    fn prepare_deferred(&mut self) -> Option<kithara_signal::AudioSpec> {
+        if matches!(
+            self.phase,
+            OwnerPhase::Decoding | OwnerPhase::Seeking { .. } | OwnerPhase::Changing(_)
+        ) && self.shared_stream.phase() == SourcePhase::Cancelled
+        {
+            self.fail(TrackFailureKind::SourceCancelled, None);
+        }
+        self.progress_variant_transition();
+        if matches!(
+            self.phase,
+            OwnerPhase::Decoding | OwnerPhase::Seeking { .. } | OwnerPhase::Changing(_)
+        ) {
+            if let Err((failure, error)) = self.prepare_active() {
+                self.fail(failure, Some(error));
+            } else {
+                self.refresh_visible_duration();
+            }
+        }
+        Some(self.decode.output_spec())
     }
 
     fn seek(&mut self, position: Duration) -> Result<SeekOutcome, crate::AudioReadError> {
@@ -256,10 +280,6 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         position: Duration,
     ) -> Result<SeekOutcome, crate::AudioReadError> {
         self.seek_selected(position, true)
-    }
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        self.host_rate
     }
 
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
@@ -292,36 +312,6 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
             };
             self.fail(failure, Some(error));
         }
-    }
-
-    fn finish_deferred(&mut self) {
-        self.finish_failure_diagnostic();
-        if let Some(wake) = self.shared_stream.peer_wake() {
-            wake.flush();
-        }
-        self.emit.flush();
-    }
-
-    fn prepare_deferred(&mut self) -> Option<kithara_signal::AudioSpec> {
-        if matches!(
-            self.phase,
-            OwnerPhase::Decoding | OwnerPhase::Seeking { .. } | OwnerPhase::Changing(_)
-        ) && self.shared_stream.phase() == SourcePhase::Cancelled
-        {
-            self.fail(TrackFailureKind::SourceCancelled, None);
-        }
-        self.progress_variant_transition();
-        if matches!(
-            self.phase,
-            OwnerPhase::Decoding | OwnerPhase::Seeking { .. } | OwnerPhase::Changing(_)
-        ) {
-            if let Err((failure, error)) = self.prepare_active() {
-                self.fail(failure, Some(error));
-            } else {
-                self.refresh_visible_duration();
-            }
-        }
-        Some(self.decode.output_spec())
     }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
@@ -366,6 +356,16 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
     fn warm_up(&mut self) {
         let _ = self.shared_stream.len();
     }
+
+    delegate::delegate! {
+        to self.decode.active() {
+            fn native_pcm_basis(&self) -> Option<kithara_signal::AudioChunkInfo>;
+            fn visible_origin(&self) -> Option<Duration>;
+        }
+        to self.decode {
+            fn media_origin(&self) -> Option<Duration>;
+        }
+    }
 }
 
 impl<T: StreamType> Drop for StreamAudioSource<T> {
@@ -408,40 +408,27 @@ impl<T: StreamType> StreamAudioSource<T> {
         }
     }
 
-    fn refresh_visible_duration(&self) {
-        if !matches!(self.duration_state, DurationState::Reconciled) {
-            let active = self.decode.active();
-            if let Some(duration) = active.visible_duration(self.decode.gapless_mode())
-                && (matches!(self.duration_state, DurationState::Preparing)
-                    || Some(duration) > self.playhead.duration())
-            {
-                self.playhead.set_duration(Some(duration));
-            }
-        }
-    }
-
-    fn source_wait_reason(&self) -> Option<WaitingReason> {
-        let active = self.decode.active();
-        if !self.waiting_for_source || active.has_output() || active.decoder().has_prepared_result()
+    pub(super) fn abandon_incoming(&mut self) {
+        if let Some(transition) = self.decode.incoming_transition()
+            && let Some(control) = self.variant_control.clone()
         {
-            return None;
-        }
-        match self.shared_stream.phase() {
-            SourcePhase::Waiting => Some(WaitingReason::Waiting),
-            SourcePhase::WaitingDemand => Some(WaitingReason::WaitingDemand),
-            SourcePhase::WaitingMetadata => Some(WaitingReason::WaitingMetadata),
-            _ => None,
+            self.abort_local_incoming(control.as_ref(), transition);
+        } else {
+            self.discard_local_incoming();
         }
     }
 
-    pub(super) fn pending_seek_target(&self) -> Option<ResumeTarget> {
-        match &self.phase {
-            OwnerPhase::Seeking { target, .. } => Some(*target),
-            OwnerPhase::Changing(change) if change.command.applies_seek() => {
-                change.command.target()
-            }
-            _ => None,
-        }
+    pub(super) fn abort_local_incoming(
+        &mut self,
+        control: &dyn VariantControl,
+        transition: VariantTransition,
+    ) {
+        let _ = control.abort_variant(transition);
+        self.discard_local_incoming();
+    }
+
+    pub(super) fn discard_local_incoming(&mut self) {
+        drop(self.decode.discard_incoming());
     }
 
     pub(super) fn fail(
@@ -479,26 +466,78 @@ impl<T: StreamType> StreamAudioSource<T> {
         self.failure_logged = true;
     }
 
-    pub(super) fn discard_local_incoming(&mut self) {
-        drop(self.decode.discard_incoming());
-    }
-
-    pub(super) fn abort_local_incoming(
+    pub(super) fn install_replacement(
         &mut self,
-        control: &dyn VariantControl,
-        transition: VariantTransition,
-    ) {
-        let _ = control.abort_variant(transition);
-        self.discard_local_incoming();
+        recreate: RecreateState,
+        landing: Option<ResumeTarget>,
+    ) -> Result<Option<DecoderSeekOutcome>, DecodeError> {
+        self.decode.seal_visible_origin();
+        self.abandon_incoming();
+        let apply_seek = matches!(self.phase, OwnerPhase::Seeking { .. });
+        self.request_source_change(SourceCommand::Recreate {
+            recreate,
+            landing,
+            apply_seek,
+        })?;
+        Ok(landing.map(|_| DecoderSeekOutcome::Pending(PendingReason::Retry)))
     }
 
-    pub(super) fn abandon_incoming(&mut self) {
-        if let Some(transition) = self.decode.incoming_transition()
-            && let Some(control) = self.variant_control.clone()
+    pub(super) fn pending_seek_target(&self) -> Option<ResumeTarget> {
+        match &self.phase {
+            OwnerPhase::Seeking { target, .. } => Some(*target),
+            OwnerPhase::Changing(change) if change.command.applies_seek() => {
+                change.command.target()
+            }
+            _ => None,
+        }
+    }
+
+    fn pending_wait_reason(&self) -> WaitingReason {
+        match self.shared_stream.phase() {
+            SourcePhase::WaitingDemand => WaitingReason::WaitingDemand,
+            SourcePhase::WaitingMetadata => WaitingReason::WaitingMetadata,
+            _ => WaitingReason::Waiting,
+        }
+    }
+
+    pub(super) fn publish_generation(&self, cause: DecoderChangeCause) {
+        enqueue_generation_installed(
+            &self.emit,
+            &GenerationInstalled {
+                backend: self.decoder_backend,
+                cause,
+                generation: self.decode.active(),
+                gapless_mode: self.decode.gapless_mode(),
+                host_sample_rate: self.host_rate.map_or(0, NonZeroU32::get),
+                playback_resampler_backend: self.playback_resampler_backend,
+                recreates_on_route: true,
+            },
+        );
+    }
+
+    fn refresh_visible_duration(&self) {
+        if !matches!(self.duration_state, DurationState::Reconciled) {
+            let active = self.decode.active();
+            if let Some(duration) = active.visible_duration(self.decode.gapless_mode())
+                && (matches!(self.duration_state, DurationState::Preparing)
+                    || Some(duration) > self.playhead.duration())
+            {
+                self.playhead.set_duration(Some(duration));
+            }
+        }
+    }
+
+    fn source_wait_reason(&self) -> Option<WaitingReason> {
+        let active = self.decode.active();
+        if !self.waiting_for_source || active.has_output() || active.decoder().has_prepared_result()
         {
-            self.abort_local_incoming(control.as_ref(), transition);
-        } else {
-            self.discard_local_incoming();
+            return None;
+        }
+        match self.shared_stream.phase() {
+            SourcePhase::Waiting => Some(WaitingReason::Waiting),
+            SourcePhase::WaitingDemand => Some(WaitingReason::WaitingDemand),
+            SourcePhase::WaitingMetadata => Some(WaitingReason::WaitingMetadata),
+            _ => None,
         }
     }
 
@@ -603,44 +642,5 @@ impl<T: StreamType> StreamAudioSource<T> {
                 wake.wake();
             }
         }));
-    }
-
-    pub(super) fn install_replacement(
-        &mut self,
-        recreate: RecreateState,
-        landing: Option<ResumeTarget>,
-    ) -> Result<Option<DecoderSeekOutcome>, DecodeError> {
-        self.decode.seal_visible_origin();
-        self.abandon_incoming();
-        let apply_seek = matches!(self.phase, OwnerPhase::Seeking { .. });
-        self.request_source_change(SourceCommand::Recreate {
-            recreate,
-            landing,
-            apply_seek,
-        })?;
-        Ok(landing.map(|_| DecoderSeekOutcome::Pending(PendingReason::Retry)))
-    }
-
-    pub(super) fn publish_generation(&self, cause: DecoderChangeCause) {
-        enqueue_generation_installed(
-            &self.emit,
-            &GenerationInstalled {
-                backend: self.decoder_backend,
-                cause,
-                generation: self.decode.active(),
-                gapless_mode: self.decode.gapless_mode(),
-                host_sample_rate: self.host_rate.map_or(0, NonZeroU32::get),
-                playback_resampler_backend: self.playback_resampler_backend,
-                recreates_on_route: true,
-            },
-        );
-    }
-
-    fn pending_wait_reason(&self) -> WaitingReason {
-        match self.shared_stream.phase() {
-            SourcePhase::WaitingDemand => WaitingReason::WaitingDemand,
-            SourcePhase::WaitingMetadata => WaitingReason::WaitingMetadata,
-            _ => WaitingReason::Waiting,
-        }
     }
 }

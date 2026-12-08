@@ -35,10 +35,6 @@ pub trait HostOwner<S>:
     /// The deck objects held by this owner.
     type Deck: ?Sized + HostedDeck<S>;
 
-    /// Pending during an already-started asynchronous output preparation; otherwise Ready(Ok).
-    /// Ready(Err) carries the original startup refusal.
-    fn poll_output(&mut self) -> Poll<Result<(), PlayError>>;
-
     /// Runs a command and returns the batch it sent, if any.
     ///
     /// # Errors
@@ -52,6 +48,32 @@ pub trait HostOwner<S>:
     /// [`PlayError::Closed`] for a retired command channel.
     fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError>;
 
+    /// Reads the iteration clock and settles receipts before handling posts.
+    fn begin_pass(&mut self);
+
+    /// The current pass's clock, absent before a render graph exists or while suspended.
+    fn clock(&self) -> Option<PassClock>;
+
+    /// Lends each deck its outbox and current pass.
+    fn each_deck(&mut self, visit: EachDeckVisit<'_, Self::Deck>);
+
+    /// Available batches in the host ring.
+    fn host_room(&self) -> usize;
+
+    /// Settles executor receipts and publishes the owner snapshot.
+    fn pass(&mut self) -> Vec<HostSettled>;
+
+    /// Pending during an already-started asynchronous output preparation; otherwise Ready(Ok).
+    /// Ready(Err) carries the original startup refusal.
+    fn poll_output(&mut self) -> Poll<Result<(), PlayError>>;
+
+    /// Prepares the offline stream before the block's owner publication.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::Session`] on graph or backend startup failure, or
+    /// [`PlayError::Internal`] when offline support is absent or the host is realtime.
+    fn prepare_offline(&mut self) -> Result<(), PlayError>;
+
     /// Builds and holds a deck's mixer and owner record.
     ///
     /// # Errors
@@ -62,29 +84,8 @@ pub trait HostOwner<S>:
     /// [`PlayError::Closed`] for a retired channel or deck scope.
     fn register(&mut self, id: DeckId, deck: Box<Self::Deck>) -> Result<(), PlayError>;
 
-    /// Lends each deck its outbox and current pass.
-    fn each_deck(&mut self, visit: EachDeckVisit<'_, Self::Deck>);
-
-    /// Lends the named deck its outbox and current pass.
-    ///
-    /// # Errors
-    /// Returns [`PlayError::Session`] with
-    /// [`SessionError::DeckNotFound`](crate::session::SessionError::DeckNotFound) if the
-    /// deck is absent, or [`PlayError::Closed`] if its channel or scope is retired.
-    fn with_deck(&mut self, id: DeckId, visit: DeckVisit<'_, Self::Deck>) -> Result<(), PlayError>;
-
-    /// Keeps the session clock advancing even when its output is silent.
-    fn require_continuous_output(&mut self);
-
-    /// The current pass's clock, absent before a render graph exists or while suspended.
-    fn clock(&self) -> Option<PassClock>;
-
-    /// Prepares the offline stream before the block's owner publication.
-    ///
-    /// # Errors
-    /// Returns [`PlayError::Session`] on graph or backend startup failure, or
-    /// [`PlayError::Internal`] when offline support is absent or the host is realtime.
-    fn prepare_offline(&mut self) -> Result<(), PlayError>;
+    /// A release post waits for this deck's scope retirement.
+    fn release_id(command: &Self::Command) -> Option<DeckId>;
 
     /// Processes one offline block after the owner has published its commands.
     ///
@@ -98,20 +99,19 @@ pub trait HostOwner<S>:
         output: &mut [f32],
     ) -> Result<(), PlayError>;
 
+    /// Keeps the session clock advancing even when its output is silent.
+    fn require_continuous_output(&mut self);
+
     /// Reads the latest applied transport anchor from its processor observation.
     fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot>;
 
-    /// Available batches in the host ring.
-    fn host_room(&self) -> usize;
-
-    /// Reads the iteration clock and settles receipts before handling posts.
-    fn begin_pass(&mut self);
-
-    /// A release post waits for this deck's scope retirement.
-    fn release_id(command: &Self::Command) -> Option<DeckId>;
-
-    /// Settles executor receipts and publishes the owner snapshot.
-    fn pass(&mut self) -> Vec<HostSettled>;
+    /// Lends the named deck its outbox and current pass.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::Session`] with
+    /// [`SessionError::DeckNotFound`](crate::session::SessionError::DeckNotFound) if the
+    /// deck is absent, or [`PlayError::Closed`] if its channel or scope is retired.
+    fn with_deck(&mut self, id: DeckId, visit: DeckVisit<'_, Self::Deck>) -> Result<(), PlayError>;
 }
 
 /// Converts a concrete control-bearing deck into the owning layer's held face.

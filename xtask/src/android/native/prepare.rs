@@ -109,6 +109,39 @@ pub(crate) fn run_binary(session: &Path, binary: &Path, args: &[String]) -> Resu
 }
 
 impl Prepared {
+    fn nextest(&self, action: NextestAction, batch: &Batch) -> Result<Command> {
+        let executable = std::env::current_exe()?;
+        let runner = serde_json::to_string(&[
+            executable.display().to_string(),
+            "android".into(),
+            "native-runner".into(),
+            "--session".into(),
+            self.evidence.join("session.json").display().to_string(),
+        ])?;
+        let mut command = inventory_nextest_command(
+            action,
+            &self.target,
+            &batch.evidence.join("binaries.json"),
+            &self.evidence.join("cargo-metadata.json"),
+            &runner,
+        );
+        command
+            .current_dir(&self.root)
+            .envs(&self.environment)
+            .env_remove("FFMPEG_DIR")
+            .env("CARGO_TARGET_DIR", &self.cargo_target);
+        if let Some(filter) = &batch.runner.filter {
+            command.args(["-E", filter]);
+        }
+        if batch.runner.ignore_default_filter {
+            command.arg("--ignore-default-filter");
+        }
+        if let (NextestAction::Run, Some(threads)) = (action, batch.runner.test_threads) {
+            command.args(["--test-threads", &threads.to_string()]);
+        }
+        Ok(command)
+    }
+
     pub(crate) fn run(&self, device_url: &str, cancel: &child::Cancel) -> Result<()> {
         let result = self.run_inner(device_url, cancel);
         let _ = write_cache_stats(&self.session, &self.evidence);
@@ -131,6 +164,28 @@ impl Prepared {
             (result, Ok(())) => result,
             (Ok(()), Err(error)) => Err(error),
         }
+    }
+
+    fn run_batch(&self, batch: &Batch, cancel: &child::Cancel) -> Result<()> {
+        let junit = inventory_junit(&self.root);
+        if junit.exists() {
+            fs::remove_file(&junit)?;
+        }
+        let mut run = self.nextest(NextestAction::Run, batch)?;
+        let result = logged(
+            &mut run,
+            &batch.evidence.join("run.stdout.log"),
+            &batch.evidence.join("run.log"),
+            cancel,
+        );
+        if junit.is_file() {
+            fs::copy(&junit, batch.evidence.join("junit.xml"))?;
+        }
+        result?;
+        if !batch.evidence.join("junit.xml").is_file() {
+            bail!("Android nextest run did not produce JUnit");
+        }
+        Ok(())
     }
 
     fn run_inner(&self, device_url: &str, cancel: &child::Cancel) -> Result<()> {
@@ -200,28 +255,6 @@ impl Prepared {
         child::check(Some(cancel))
     }
 
-    fn run_batch(&self, batch: &Batch, cancel: &child::Cancel) -> Result<()> {
-        let junit = inventory_junit(&self.root);
-        if junit.exists() {
-            fs::remove_file(&junit)?;
-        }
-        let mut run = self.nextest(NextestAction::Run, batch)?;
-        let result = logged(
-            &mut run,
-            &batch.evidence.join("run.stdout.log"),
-            &batch.evidence.join("run.log"),
-            cancel,
-        );
-        if junit.is_file() {
-            fs::copy(&junit, batch.evidence.join("junit.xml"))?;
-        }
-        result?;
-        if !batch.evidence.join("junit.xml").is_file() {
-            bail!("Android nextest run did not produce JUnit");
-        }
-        Ok(())
-    }
-
     fn stage_beat_fixtures(&self, session: &runner::Session, cancel: &child::Cancel) -> Result<()> {
         let archive = self.evidence.join("beat-fixtures.tar");
         logged(
@@ -258,39 +291,6 @@ impl Prepared {
             &self.evidence.join("beat-fixtures-install.log"),
             cancel,
         )
-    }
-
-    fn nextest(&self, action: NextestAction, batch: &Batch) -> Result<Command> {
-        let executable = std::env::current_exe()?;
-        let runner = serde_json::to_string(&[
-            executable.display().to_string(),
-            "android".into(),
-            "native-runner".into(),
-            "--session".into(),
-            self.evidence.join("session.json").display().to_string(),
-        ])?;
-        let mut command = inventory_nextest_command(
-            action,
-            &self.target,
-            &batch.evidence.join("binaries.json"),
-            &self.evidence.join("cargo-metadata.json"),
-            &runner,
-        );
-        command
-            .current_dir(&self.root)
-            .envs(&self.environment)
-            .env_remove("FFMPEG_DIR")
-            .env("CARGO_TARGET_DIR", &self.cargo_target);
-        if let Some(filter) = &batch.runner.filter {
-            command.args(["-E", filter]);
-        }
-        if batch.runner.ignore_default_filter {
-            command.arg("--ignore-default-filter");
-        }
-        if let (NextestAction::Run, Some(threads)) = (action, batch.runner.test_threads) {
-            command.args(["--test-threads", &threads.to_string()]);
-        }
-        Ok(command)
     }
 }
 

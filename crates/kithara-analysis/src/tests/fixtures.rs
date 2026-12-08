@@ -198,12 +198,6 @@ impl FakeReader {
     }
 
     #[cfg(feature = "analysis-waveform")]
-    pub(super) fn pending_with_wake(mut self, wake: kithara_worker::Wake) -> Self {
-        self.wake = Some(wake);
-        self
-    }
-
-    #[cfg(feature = "analysis-waveform")]
     pub(super) fn chunked_with_pending(pools: &Pools, samples: &[f32], parts: usize) -> Self {
         let mut with_pending = VecDeque::new();
         for outcome in Self::chunked(pools, samples, parts).outcomes {
@@ -223,6 +217,12 @@ impl FakeReader {
         Self::new(VecDeque::from([Err(DecodeError::InvalidData {
             detail: "scripted failure",
         })]))
+    }
+
+    #[cfg(feature = "analysis-waveform")]
+    pub(super) fn pending_with_wake(mut self, wake: kithara_worker::Wake) -> Self {
+        self.wake = Some(wake);
+        self
     }
 
     #[cfg(feature = "analysis-waveform")]

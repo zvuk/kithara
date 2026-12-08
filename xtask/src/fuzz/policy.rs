@@ -115,6 +115,10 @@ pub(crate) struct Inventory {
 }
 
 impl Inventory {
+    pub(crate) fn campaign(&self) -> Vec<&Target> {
+        self.targets.values().filter(|t| t.campaign).collect()
+    }
+
     pub(crate) fn load(root: &Path) -> Result<Self> {
         let text = fs::read_to_string(root.join(consts::FUZZ_MANIFEST))
             .with_context(|| format!("reading {}", consts::FUZZ_MANIFEST))?;
@@ -155,10 +159,6 @@ impl Inventory {
             record_version: fuzz.record_version,
             targets,
         })
-    }
-
-    pub(crate) fn campaign(&self) -> Vec<&Target> {
-        self.targets.values().filter(|t| t.campaign).collect()
     }
 
     pub(crate) fn target(&self, name: &str) -> Result<&Target> {

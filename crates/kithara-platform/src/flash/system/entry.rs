@@ -97,16 +97,6 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    /// A timed waiter whose deadline means `role`.
-    pub(super) fn with_role(kind: WaitKind, wake: Wake, role: ParkRole) -> Self {
-        Self {
-            kind,
-            wake,
-            role,
-            parked: None,
-        }
-    }
-
     /// A waiter with NO deadline: only a matching signal frees it, so when one
     /// of these pins quiescence its parking site IS the diagnosis.
     pub(super) fn indef(kind: WaitKind, wake: Wake, parked: Parked) -> Self {
@@ -125,6 +115,16 @@ impl Entry {
             kind,
             wake,
             role: ParkRole::Deadline,
+            parked: None,
+        }
+    }
+
+    /// A timed waiter whose deadline means `role`.
+    pub(super) fn with_role(kind: WaitKind, wake: Wake, role: ParkRole) -> Self {
+        Self {
+            kind,
+            wake,
+            role,
             parked: None,
         }
     }

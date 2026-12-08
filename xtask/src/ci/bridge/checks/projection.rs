@@ -31,10 +31,6 @@ pub(in crate::ci::bridge) enum GitlabTarget {
 pub(in crate::ci::bridge) struct SourceCi(Result<Snapshot>);
 
 impl SourceCi {
-    pub(in crate::ci::bridge) fn observe(github: &Github, pull: &PullRequest) -> Self {
-        Self(github::observe(github, pull))
-    }
-
     /// Whether the finished GitHub CI of the head is red. A run still going or
     /// one that could not be read says nothing yet.
     pub(in crate::ci::bridge) fn failed(&self) -> bool {
@@ -44,6 +40,10 @@ impl SourceCi {
                 .iter()
                 .any(|status| status.context == "kithara/github-ci" && status.state == "failure")
         })
+    }
+
+    pub(in crate::ci::bridge) fn observe(github: &Github, pull: &PullRequest) -> Self {
+        Self(github::observe(github, pull))
     }
 }
 

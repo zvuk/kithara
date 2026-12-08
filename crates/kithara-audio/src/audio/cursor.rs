@@ -26,20 +26,9 @@ impl ChunkCursor {
         }
     }
 
-    pub(super) const fn set_spec(&mut self, spec: AudioSpec) {
-        self.spec = spec;
-    }
-
     pub(super) const fn begin_chunk(&mut self, chunk: &AudioChunk) {
         self.spec = chunk.spec();
         self.current_chunk_consumed_frames = 0;
-    }
-
-    delegate::delegate! {
-        to self {
-            #[expr(self.current_chunk_consumed_frames)]
-            pub(super) const fn consumed_frames(&self) -> u64;
-        }
     }
 
     pub(super) const fn clear(&mut self) {
@@ -116,6 +105,17 @@ impl ChunkCursor {
             source_span,
             output_frames: take_frames,
         })
+    }
+
+    pub(super) const fn set_spec(&mut self, spec: AudioSpec) {
+        self.spec = spec;
+    }
+
+    delegate::delegate! {
+        to self {
+            #[expr(self.current_chunk_consumed_frames)]
+            pub(super) const fn consumed_frames(&self) -> u64;
+        }
     }
 }
 

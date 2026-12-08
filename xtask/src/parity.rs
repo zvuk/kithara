@@ -106,12 +106,6 @@ impl Gallery<'_> {
         command
     }
 
-    fn shoot(&self, what: &str, dir: &Path, host: &[&str]) -> Result<()> {
-        let mut command = self.command();
-        command.args(host).arg("--shoot").arg(dir);
-        finish(command, what)
-    }
-
     fn compare(&self, what: &str, sets: [&Path; 3], budget: &Path) -> Result<()> {
         let mut command = self.command();
         command
@@ -135,6 +129,12 @@ impl Gallery<'_> {
                 consts::ELEMENT_PATH,
             ]);
         finish(command, "one control of one gallery page")
+    }
+
+    fn shoot(&self, what: &str, dir: &Path, host: &[&str]) -> Result<()> {
+        let mut command = self.command();
+        command.args(host).arg("--shoot").arg(dir);
+        finish(command, what)
     }
 }
 

@@ -41,22 +41,6 @@ impl MixerState {
     const MID: usize = 1;
     const XONE_LO: usize = 3;
 
-    pub(crate) fn write(&mut self, id: &str, value: &WriteValue) {
-        match value {
-            WriteValue::Trigger => {
-                if let Some(flag) = self.flag(id) {
-                    *flag = !*flag;
-                }
-            }
-            WriteValue::Scalar(value) => {
-                if let Some(scalar) = self.scalar(id) {
-                    *scalar = value.clamp(0.0, 1.0);
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn flag(&mut self, id: &str) -> Option<&mut bool> {
         Some(match id {
             "mixer.channel.a.toggle_cue" => &mut self.cue[Self::A],
@@ -139,6 +123,22 @@ impl MixerState {
             "mixer.xfade" => &mut self.crossfader,
             _ => return None,
         })
+    }
+
+    pub(crate) fn write(&mut self, id: &str, value: &WriteValue) {
+        match value {
+            WriteValue::Trigger => {
+                if let Some(flag) = self.flag(id) {
+                    *flag = !*flag;
+                }
+            }
+            WriteValue::Scalar(value) => {
+                if let Some(scalar) = self.scalar(id) {
+                    *scalar = value.clamp(0.0, 1.0);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

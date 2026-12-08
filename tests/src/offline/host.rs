@@ -169,12 +169,12 @@ impl<S, O: Owner<S>> HostState<S, O>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    pub(super) fn render(&mut self, frames: usize) -> Vec<f32> {
-        render_on(self, frames)
-    }
-
     pub(super) fn position(&self) -> u64 {
         self.position.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn render(&mut self, frames: usize) -> Vec<f32> {
+        render_on(self, frames)
     }
 }
 
@@ -205,15 +205,6 @@ impl<S, O: Owner<S>> OfflineHostRender<'_, S, O>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    delegate::delegate! {
-        to self.state {
-            #[field(&mut host)]
-            pub fn host(&mut self) -> &mut Host<S, RenderClock<O>>;
-            #[must_use]
-            pub fn position(&self) -> u64;
-        }
-    }
-
     /// Render one callback directly into `out`, returning the engine start timestamp.
     pub fn render_into(&mut self, frames: usize, out: &mut Vec<f32>) -> Instant {
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
@@ -226,6 +217,15 @@ where
             "timestamp belongs to the requested callback"
         );
         started
+    }
+
+    delegate::delegate! {
+        to self.state {
+            #[field(&mut host)]
+            pub fn host(&mut self) -> &mut Host<S, RenderClock<O>>;
+            #[must_use]
+            pub fn position(&self) -> u64;
+        }
     }
 }
 
@@ -251,71 +251,6 @@ where
         Self::open(OfflineHostHarness::new(config).await?, player).await
     }
 
-    /// Like [`Self::new`], with the Host rendering itself at `interval` so the
-    /// playhead advances while the test waits on state rather than on renders.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn paced(
-        config: HostConfig<S>,
-        player: P,
-        interval: Duration,
-    ) -> Result<Self, PlayError> {
-        Self::open(OfflineHostHarness::paced(config, interval).await?, player).await
-    }
-
-    async fn open(host: OfflineHostHarness<S>, player: P) -> Result<Self, PlayError> {
-        let (underruns, _) = broadcast::channel(kithara::events::DEFAULT_EVENT_BUS_CAPACITY);
-        let (member, snapshot) = host
-            .insert_observed_with_underruns(player, Some(underruns.clone()))
-            .await?;
-        Ok(Self {
-            host,
-            member,
-            snapshot,
-            underruns,
-        })
-    }
-
-    pub async fn render(&self, frames: usize) -> Vec<f32> {
-        self.host.render(frames).await
-    }
-
-    pub fn deck_snapshot(&self) -> DeckSnapshot {
-        self.snapshot.lock().clone()
-    }
-
-    /// Observes complete mixer underrun edges before facade event translation.
-    pub fn subscribe_underruns(&self) -> broadcast::Receiver<DeckEvent> {
-        self.underruns.subscribe()
-    }
-
-    pub fn metrics(&self) -> RtMetricsSnapshot {
-        self.snapshot.lock().metrics
-    }
-
-    pub fn control(&self) -> P::Control
-    where
-        P::Control: Clone,
-    {
-        self.member.control().clone()
-    }
-
-    /// Awaits a blocking control call outside the session executor.
-    pub async fn run<R>(&self, f: impl FnOnce(&P::Control) -> R + Send + 'static) -> R
-    where
-        P::Control: Clone + Send + 'static,
-        R: Send + 'static,
-    {
-        let control = self.control();
-        self.host.run(move || f(&control)).await
-    }
-
-    delegate::delegate! {
-        to self {
-            #[field(&host)]
-            pub const fn host(&self) -> &OfflineHostHarness<S>;
-        }
-    }
-
     /// Drops the resident before waiting for Host session teardown.
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     pub async fn close(self) {
@@ -335,6 +270,71 @@ where
             .expect("offline resident teardown completes within its liveness budget");
         hang_tick!("resident close: Host teardown completed".to_owned());
         hang_reset!();
+    }
+
+    pub fn control(&self) -> P::Control
+    where
+        P::Control: Clone,
+    {
+        self.member.control().clone()
+    }
+
+    pub fn deck_snapshot(&self) -> DeckSnapshot {
+        self.snapshot.lock().clone()
+    }
+
+    pub fn metrics(&self) -> RtMetricsSnapshot {
+        self.snapshot.lock().metrics
+    }
+
+    async fn open(host: OfflineHostHarness<S>, player: P) -> Result<Self, PlayError> {
+        let (underruns, _) = broadcast::channel(kithara::events::DEFAULT_EVENT_BUS_CAPACITY);
+        let (member, snapshot) = host
+            .insert_observed_with_underruns(player, Some(underruns.clone()))
+            .await?;
+        Ok(Self {
+            host,
+            member,
+            snapshot,
+            underruns,
+        })
+    }
+
+    /// Like [`Self::new`], with the Host rendering itself at `interval` so the
+    /// playhead advances while the test waits on state rather than on renders.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn paced(
+        config: HostConfig<S>,
+        player: P,
+        interval: Duration,
+    ) -> Result<Self, PlayError> {
+        Self::open(OfflineHostHarness::paced(config, interval).await?, player).await
+    }
+
+    pub async fn render(&self, frames: usize) -> Vec<f32> {
+        self.host.render(frames).await
+    }
+
+    /// Awaits a blocking control call outside the session executor.
+    pub async fn run<R>(&self, f: impl FnOnce(&P::Control) -> R + Send + 'static) -> R
+    where
+        P::Control: Clone + Send + 'static,
+        R: Send + 'static,
+    {
+        let control = self.control();
+        self.host.run(move || f(&control)).await
+    }
+
+    /// Observes complete mixer underrun edges before facade event translation.
+    pub fn subscribe_underruns(&self) -> broadcast::Receiver<DeckEvent> {
+        self.underruns.subscribe()
+    }
+
+    delegate::delegate! {
+        to self {
+            #[field(&host)]
+            pub const fn host(&self) -> &OfflineHostHarness<S>;
+        }
     }
 }
 
@@ -367,16 +367,6 @@ where
         Self::open(config, None).await
     }
 
-    /// Like [`Self::new`], plus one render block per `interval` of the clock,
-    /// however long a render or a call takes. This is the audio-device tick
-    /// an offline session has no device to receive: it lets a test wait on
-    /// playback state the way an app does, instead of pulling every block
-    /// itself.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn paced(config: HostConfig<S>, interval: Duration) -> Result<Self, PlayError> {
-        Self::open(config, Some(interval)).await
-    }
-
     async fn open(
         config: HostConfig<S>,
         #[cfg(not(target_arch = "wasm32"))] pacing: Option<Duration>,
@@ -389,6 +379,16 @@ where
         )
         .await
     }
+
+    /// Like [`Self::new`], plus one render block per `interval` of the clock,
+    /// however long a render or a call takes. This is the audio-device tick
+    /// an offline session has no device to receive: it lets a test wait on
+    /// playback state the way an app does, instead of pulling every block
+    /// itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn paced(config: HostConfig<S>, interval: Duration) -> Result<Self, PlayError> {
+        Self::open(config, Some(interval)).await
+    }
 }
 
 impl<S, O> OfflineHostHarness<S, O>
@@ -396,73 +396,17 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     O: Owner<S> + 'static,
 {
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    pub async fn layered<L>(
-        config: HostConfig<S>,
-        #[cfg(not(target_arch = "wasm32"))] pacing: Option<Duration>,
-        layer: L,
-    ) -> Result<Self, PlayError>
-    where
-        L: FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
-    {
-        let max_block_frames = config
-            .max_block_frames()
-            .expect("offline Host config must have a render block size");
-        #[cfg(not(target_arch = "wasm32"))]
-        let block = u64::from(max_block_frames.get());
-        let position = Arc::new(AtomicU64::new(0));
-        let owned = Arc::clone(&position);
-        let (progress_tx, progress_rx) = watch::channel(RenderProgress::INITIAL);
-        let (started, render_started) = watch::channel(None);
-        let start = move || {
-            Host::layered(config, move |core| RenderClock::new(layer(core), started)).map(|host| {
-                HostState {
-                    host,
-                    position: owned,
-                    progress: progress_tx,
-                    render_started,
-                }
-            })
-        };
-        hang_tick!("layered: awaiting Host owner initialization".to_owned());
-        let _real_io = kithara::platform::flash::real_io();
-        let off = kithara::platform::time::timeout(__hang_detector.remaining(), async {
-            #[cfg(target_arch = "wasm32")]
-            let off = HostOwner::spawn("offline-host", start).await?;
-            #[cfg(not(target_arch = "wasm32"))]
-            let off = match pacing {
-                None => HostOwner::spawn("offline-host", start).await?,
-                Some(interval) => {
-                    HostOwner::spawn_paced("offline-host", start, interval, move |state| {
-                        render_forward_on(state, block, block);
-                    })
-                    .await?
-                }
-            };
-            Ok::<_, PlayError>(off)
-        })
-        .await;
-        hang_tick!("layered: awaiting Host owner initialization".to_owned());
-        let off = off.expect("offline Host initializes within its liveness budget")?;
-        hang_reset!();
-        Ok(Self {
-            off,
-            position,
-            progress: progress_rx,
-            max_block_frames,
-        })
+    pub async fn attach_outputs(&self, tap: Tap, outputs: OutputGroup) -> Result<(), PlayError> {
+        self.call(move |state| state.host.attach_outputs(tap, outputs))
+            .await
     }
 
-    /// Waits until the owner drops Host and session teardown completes.
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    pub async fn close(self) {
-        hang_tick!("Host close: awaiting owner and session teardown".to_owned());
-        let _real_io = kithara::platform::flash::real_io();
-        let completed =
-            kithara::platform::time::timeout(__hang_detector.remaining(), self.off.close()).await;
-        hang_tick!("Host close: checking owner teardown answer".to_owned());
-        completed.expect("offline Host teardown completes within its liveness budget");
-        hang_reset!();
+    pub async fn attach_tap(&self, tap: Tap, capacity: usize) -> Result<TapProbe, PlayError> {
+        let (writer, probe) = TapProbe::channel(capacity);
+        let mut outputs = OutputGroup::new();
+        outputs.push(writer);
+        self.attach_outputs(tap, outputs).await?;
+        Ok(probe)
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
@@ -525,16 +469,99 @@ where
         }
     }
 
-    /// Runs a render sequence supervised by the per-block progress liveness watchdog.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) async fn sequence<R>(
-        &self,
-        job: impl FnOnce(&mut HostState<S, O>) -> R + Send + 'static,
-    ) -> R
+    /// Waits until the owner drops Host and session teardown completes.
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    pub async fn close(self) {
+        hang_tick!("Host close: awaiting owner and session teardown".to_owned());
+        let _real_io = kithara::platform::flash::real_io();
+        let completed =
+            kithara::platform::time::timeout(__hang_detector.remaining(), self.off.close()).await;
+        hang_tick!("Host close: checking owner teardown answer".to_owned());
+        completed.expect("offline Host teardown completes within its liveness budget");
+        hang_reset!();
+    }
+
+    pub async fn detach_tap(&self, tap: Tap) -> Result<(), PlayError> {
+        self.call(move |state| state.host.detach_outputs(tap)).await
+    }
+
+    pub async fn invalidate_audio_route(&self, reason: impl Into<String>) -> Result<(), PlayError> {
+        let reason = reason.into();
+        self.call(move |state| state.host.invalidate_audio_route(reason))
+            .await
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    pub async fn layered<L>(
+        config: HostConfig<S>,
+        #[cfg(not(target_arch = "wasm32"))] pacing: Option<Duration>,
+        layer: L,
+    ) -> Result<Self, PlayError>
     where
-        R: Send + 'static,
+        L: FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     {
-        self.call_progress(job).await
+        let max_block_frames = config
+            .max_block_frames()
+            .expect("offline Host config must have a render block size");
+        #[cfg(not(target_arch = "wasm32"))]
+        let block = u64::from(max_block_frames.get());
+        let position = Arc::new(AtomicU64::new(0));
+        let owned = Arc::clone(&position);
+        let (progress_tx, progress_rx) = watch::channel(RenderProgress::INITIAL);
+        let (started, render_started) = watch::channel(None);
+        let start = move || {
+            Host::layered(config, move |core| RenderClock::new(layer(core), started)).map(|host| {
+                HostState {
+                    host,
+                    position: owned,
+                    progress: progress_tx,
+                    render_started,
+                }
+            })
+        };
+        hang_tick!("layered: awaiting Host owner initialization".to_owned());
+        let _real_io = kithara::platform::flash::real_io();
+        let off = kithara::platform::time::timeout(__hang_detector.remaining(), async {
+            #[cfg(target_arch = "wasm32")]
+            let off = HostOwner::spawn("offline-host", start).await?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let off = match pacing {
+                None => HostOwner::spawn("offline-host", start).await?,
+                Some(interval) => {
+                    HostOwner::spawn_paced("offline-host", start, interval, move |state| {
+                        render_forward_on(state, block, block);
+                    })
+                    .await?
+                }
+            };
+            Ok::<_, PlayError>(off)
+        })
+        .await;
+        hang_tick!("layered: awaiting Host owner initialization".to_owned());
+        let off = off.expect("offline Host initializes within its liveness budget")?;
+        hang_reset!();
+        Ok(Self {
+            off,
+            position,
+            progress: progress_rx,
+            max_block_frames,
+        })
+    }
+
+    /// Configured product render quantum.
+    #[must_use]
+    pub const fn max_block_frames(&self) -> NonZeroU32 {
+        self.max_block_frames
+    }
+
+    /// Samples an observation and the render cursor between completed blocks.
+    /// The renderer cannot advance while `sample` reads its committed events.
+    pub async fn observe<R>(&self, sample: impl FnOnce() -> R + MaybeSend + 'static) -> (R, u64)
+    where
+        R: MaybeSend + 'static,
+    {
+        self.call(move |state| (sample(), state.position.load(Ordering::Relaxed)))
+            .await
     }
 
     /// Runs an owner-thread render sequence supervised by the per-block progress liveness watchdog.
@@ -556,62 +583,10 @@ where
         .await
     }
 
-    /// Runs an arbitrary Host operation on the owner thread.
-    pub async fn with<R>(
-        &self,
-        f: impl FnOnce(&mut Host<S, RenderClock<O>>) -> R + MaybeSend + 'static,
-    ) -> R
-    where
-        R: MaybeSend + 'static,
-    {
-        self.call(move |state| f(&mut state.host)).await
-    }
-
-    /// Posts a command and observes the canonical owner's answer.
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    pub async fn send(&self, command: O::Command) -> Result<(), PlayError>
-    where
-        O::Command: 'static,
-    {
-        hang_tick!("Host send: awaiting owner admission".to_owned());
-        let remaining = __hang_detector.remaining();
-        let answer = self
-            .with(move |host| {
-                host.send(command)?
-                    .wait_until(Instant::now() + remaining)
-                    .ok()
-                    .expect("Host admission completes within its liveness budget")
-                    .map_err(|refused| match refused {
-                        Refused::Owner(error) => error,
-                        Refused::Unanswered => PlayError::SessionGone {
-                            reason: "the owner dropped a command unanswered",
-                        },
-                    })
-            })
-            .await;
-        hang_reset!();
-        answer
-    }
-
-    /// Runs controls on the native owner or the harness's persistent browser control worker.
-    pub async fn run<R>(&self, f: impl FnOnce() -> R + Send + 'static) -> R
-    where
-        R: Send + 'static,
-    {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.call(move |_| f()).await;
-        #[cfg(target_arch = "wasm32")]
-        self.off.run(f).await
-    }
-
-    /// Samples an observation and the render cursor between completed blocks.
-    /// The renderer cannot advance while `sample` reads its committed events.
-    pub async fn observe<R>(&self, sample: impl FnOnce() -> R + MaybeSend + 'static) -> (R, u64)
-    where
-        R: MaybeSend + 'static,
-    {
-        self.call(move |state| (sample(), state.position.load(Ordering::Relaxed)))
-            .await
+    /// Current finite-render cursor maintained by this harness.
+    #[must_use]
+    pub fn position(&self) -> u64 {
+        self.position.load(Ordering::Relaxed)
     }
 
     /// Render the next finite block through the product offline protocol.
@@ -620,21 +595,24 @@ where
             .await
     }
 
-    /// Render and apply `then` before another owner operation can run.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) async fn render_then<R>(
-        &self,
-        frames: usize,
-        then: impl FnOnce() -> R + MaybeSend + 'static,
-    ) -> (Vec<f32>, R)
-    where
-        R: MaybeSend + 'static,
-    {
-        self.call_progress(move |state| {
-            let samples = render_on(state, frames);
-            (samples, then())
-        })
-        .await
+    /// Render `frames` forward from the renderer's own cursor through the
+    /// product offline protocol, at the speed the decoder sustains. Returns
+    /// the frames the timeline advanced.
+    pub async fn render_forward(&self, frames: u64) -> u64 {
+        self.render_forward_with_block(frames, self.max_block_frames)
+            .await
+    }
+
+    /// Render forward using finite requests of at most `block` frames, in one
+    /// owner turn. Attached taps retain every rendered sample.
+    pub async fn render_forward_with_block(&self, frames: u64, block: NonZeroU32) -> u64 {
+        assert!(
+            block <= self.max_block_frames,
+            "request fits the output quantum"
+        );
+        let block = u64::from(block.get());
+        self.call_progress(move |state| render_forward_on(state, block, frames))
+            .await
     }
 
     /// Render the next finite block with `observe` run on the owner thread
@@ -652,6 +630,23 @@ where
             let samples = render_on(state, frames);
             let after = observe(&mut state.host);
             (before, samples, after)
+        })
+        .await
+    }
+
+    /// Render and apply `then` before another owner operation can run.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) async fn render_then<R>(
+        &self,
+        frames: usize,
+        then: impl FnOnce() -> R + MaybeSend + 'static,
+    ) -> (Vec<f32>, R)
+    where
+        R: MaybeSend + 'static,
+    {
+        self.call_progress(move |state| {
+            let samples = render_on(state, frames);
+            (samples, then())
         })
         .await
     }
@@ -682,58 +677,68 @@ where
         .await
     }
 
-    /// Render `frames` forward from the renderer's own cursor through the
-    /// product offline protocol, at the speed the decoder sustains. Returns
-    /// the frames the timeline advanced.
-    pub async fn render_forward(&self, frames: u64) -> u64 {
-        self.render_forward_with_block(frames, self.max_block_frames)
-            .await
+    /// Runs controls on the native owner or the harness's persistent browser control worker.
+    pub async fn run<R>(&self, f: impl FnOnce() -> R + Send + 'static) -> R
+    where
+        R: Send + 'static,
+    {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.call(move |_| f()).await;
+        #[cfg(target_arch = "wasm32")]
+        self.off.run(f).await
     }
 
-    /// Render forward using finite requests of at most `block` frames, in one
-    /// owner turn. Attached taps retain every rendered sample.
-    pub async fn render_forward_with_block(&self, frames: u64, block: NonZeroU32) -> u64 {
-        assert!(
-            block <= self.max_block_frames,
-            "request fits the output quantum"
-        );
-        let block = u64::from(block.get());
-        self.call_progress(move |state| render_forward_on(state, block, frames))
-            .await
+    /// Posts a command and observes the canonical owner's answer.
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    pub async fn send(&self, command: O::Command) -> Result<(), PlayError>
+    where
+        O::Command: 'static,
+    {
+        hang_tick!("Host send: awaiting owner admission".to_owned());
+        let remaining = __hang_detector.remaining();
+        let answer = self
+            .with(move |host| {
+                host.send(command)?
+                    .wait_until(Instant::now() + remaining)
+                    .ok()
+                    .expect("Host admission completes within its liveness budget")
+                    .map_err(|refused| match refused {
+                        Refused::Owner(error) => error,
+                        Refused::Unanswered => PlayError::SessionGone {
+                            reason: "the owner dropped a command unanswered",
+                        },
+                    })
+            })
+            .await;
+        hang_reset!();
+        answer
     }
 
-    /// Current finite-render cursor maintained by this harness.
-    #[must_use]
-    pub fn position(&self) -> u64 {
-        self.position.load(Ordering::Relaxed)
+    /// Runs a render sequence supervised by the per-block progress liveness watchdog.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) async fn sequence<R>(
+        &self,
+        job: impl FnOnce(&mut HostState<S, O>) -> R + Send + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
+        self.call_progress(job).await
+    }
+
+    /// The session grid the Host publishes as its own beat grid.
+    pub async fn session_grid(&self) -> BeatGridSnapshot {
+        self.call(|state| state.host.snapshot()).await
+    }
+
+    pub async fn set_sample_rate(&self, sample_rate: NonZeroU32) -> Result<(), PlayError> {
+        self.call(move |state| state.host.set_sample_rate(sample_rate))
+            .await
     }
 
     /// Product offline output format at the rate the session renders now.
     pub async fn spec(&self) -> AudioSpec {
         self.call(|state| output_spec(&state.host)).await
-    }
-
-    /// Configured product render quantum.
-    #[must_use]
-    pub const fn max_block_frames(&self) -> NonZeroU32 {
-        self.max_block_frames
-    }
-
-    pub async fn attach_tap(&self, tap: Tap, capacity: usize) -> Result<TapProbe, PlayError> {
-        let (writer, probe) = TapProbe::channel(capacity);
-        let mut outputs = OutputGroup::new();
-        outputs.push(writer);
-        self.attach_outputs(tap, outputs).await?;
-        Ok(probe)
-    }
-
-    pub async fn attach_outputs(&self, tap: Tap, outputs: OutputGroup) -> Result<(), PlayError> {
-        self.call(move |state| state.host.attach_outputs(tap, outputs))
-            .await
-    }
-
-    pub async fn detach_tap(&self, tap: Tap) -> Result<(), PlayError> {
-        self.call(move |state| state.host.detach_outputs(tap)).await
     }
 
     /// The transport revision the callback last presented PCM under.
@@ -746,20 +751,15 @@ where
             .ok_or(PlayError::Session(SessionError::TransportNotProcessed))
     }
 
-    pub async fn set_sample_rate(&self, sample_rate: NonZeroU32) -> Result<(), PlayError> {
-        self.call(move |state| state.host.set_sample_rate(sample_rate))
-            .await
-    }
-
-    /// The session grid the Host publishes as its own beat grid.
-    pub async fn session_grid(&self) -> BeatGridSnapshot {
-        self.call(|state| state.host.snapshot()).await
-    }
-
-    pub async fn invalidate_audio_route(&self, reason: impl Into<String>) -> Result<(), PlayError> {
-        let reason = reason.into();
-        self.call(move |state| state.host.invalidate_audio_route(reason))
-            .await
+    /// Runs an arbitrary Host operation on the owner thread.
+    pub async fn with<R>(
+        &self,
+        f: impl FnOnce(&mut Host<S, RenderClock<O>>) -> R + MaybeSend + 'static,
+    ) -> R
+    where
+        R: MaybeSend + 'static,
+    {
+        self.call(move |state| f(&mut state.host)).await
     }
 }
 
@@ -883,12 +883,6 @@ impl TapProbe {
         self.pcm.pop_iter().collect()
     }
 
-    pub fn drain_into(&mut self, samples: &mut Vec<f32>) -> usize {
-        let before = samples.len();
-        samples.extend(self.pcm.pop_iter());
-        samples.len() - before
-    }
-
     /// Drains a delivered batch into preallocated storage, rejecting incomplete PCM.
     pub(crate) fn drain_exact_into(
         &mut self,
@@ -919,6 +913,12 @@ impl TapProbe {
             return Err("non-finite Output PCM".to_owned());
         }
         Ok(())
+    }
+
+    pub fn drain_into(&mut self, samples: &mut Vec<f32>) -> usize {
+        let before = samples.len();
+        samples.extend(self.pcm.pop_iter());
+        samples.len() - before
     }
 
     #[must_use]
@@ -984,6 +984,16 @@ where
         self.call(move |state| state.host.insert(player)).await
     }
 
+    pub async fn insert_control<P>(&self, player: P) -> Result<P::Control, PlayError>
+    where
+        P: DeckControl + HostedDeck<S> + MaybeSend + 'static,
+        P::Control: Clone + MaybeSend,
+    {
+        self.insert(player)
+            .await
+            .map(|owned| owned.control().clone())
+    }
+
     pub async fn insert_observed<P>(
         &self,
         player: P,
@@ -1013,16 +1023,6 @@ where
             })
             .await?;
         Ok((member, snapshot))
-    }
-
-    pub async fn insert_control<P>(&self, player: P) -> Result<P::Control, PlayError>
-    where
-        P: DeckControl + HostedDeck<S> + MaybeSend + 'static,
-        P::Control: Clone + MaybeSend,
-    {
-        self.insert(player)
-            .await
-            .map(|owned| owned.control().clone())
     }
 }
 

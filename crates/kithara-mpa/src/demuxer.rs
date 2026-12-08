@@ -240,6 +240,19 @@ impl FormatReader for MpaReader<'_> {
 }
 
 impl<'s> MpaReader<'s> {
+    fn coarse_seek_index(&self) -> Option<MpegSeekIndex> {
+        if let Some(index) = self.seek_index {
+            return Some(index);
+        }
+        let byte_len = self.reader.byte_len()?;
+        let len = byte_len.checked_sub(self.first_packet_pos)?;
+        (len > 0).then_some(MpegSeekIndex {
+            start: self.first_packet_pos,
+            len,
+            toc: None,
+        })
+    }
+
     /// Reads a packet into caller-provided bounded storage.
     ///
     /// # Errors
@@ -317,19 +330,6 @@ impl<'s> MpaReader<'s> {
         }
 
         Ok(())
-    }
-
-    fn coarse_seek_index(&self) -> Option<MpegSeekIndex> {
-        if let Some(index) = self.seek_index {
-            return Some(index);
-        }
-        let byte_len = self.reader.byte_len()?;
-        let len = byte_len.checked_sub(self.first_packet_pos)?;
-        (len > 0).then_some(MpegSeekIndex {
-            start: self.first_packet_pos,
-            len,
-            toc: None,
-        })
     }
 
     fn preseek_coarse(

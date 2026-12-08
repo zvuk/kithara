@@ -65,21 +65,6 @@ pub(crate) struct Selected {
 }
 
 impl Selected {
-    pub(crate) fn lease(&self) -> Result<FileLock> {
-        let home = PathBuf::from(
-            env::var_os("HOME").context("HOME is required for Android device leases")?,
-        );
-        if !home.is_absolute() || !home.is_dir() {
-            bail!("HOME must be an existing absolute directory for Android device leases");
-        }
-        let locks = home.join(".cache/kithara/android-device-locks");
-        device_lease(&locks, &self.serial)
-    }
-
-    pub(crate) const fn owns_emulator(&self) -> bool {
-        self.emulator.is_some()
-    }
-
     pub(crate) fn adb(&self) -> Command {
         let mut command = Command::new(&self.adb);
         command.args(["-s", &self.serial]);
@@ -103,11 +88,26 @@ impl Selected {
         Ok(())
     }
 
+    pub(crate) fn lease(&self) -> Result<FileLock> {
+        let home = PathBuf::from(
+            env::var_os("HOME").context("HOME is required for Android device leases")?,
+        );
+        if !home.is_absolute() || !home.is_dir() {
+            bail!("HOME must be an existing absolute directory for Android device leases");
+        }
+        let locks = home.join(".cache/kithara/android-device-locks");
+        device_lease(&locks, &self.serial)
+    }
+
     /// Keep the emulator this run booted running, and stop owning it.
     pub(crate) fn leave_running(&mut self) {
         if self.emulator.take().is_some() {
             println!("==> Emulator {} is left running", self.serial);
         }
+    }
+
+    pub(crate) const fn owns_emulator(&self) -> bool {
+        self.emulator.is_some()
     }
 
     /// Stop the emulator this run booted, and leave every other device alone.
@@ -186,16 +186,6 @@ impl Reverse {
         })
     }
 
-    delegate::delegate! {
-        to self {
-            #[field(device_port)]
-            pub(crate) const fn device_port(&self) -> u16;
-            /// Remove this run's mapping, and only this one.
-            #[call(take_down)]
-            pub(crate) fn remove(mut self) -> Result<()>;
-        }
-    }
-
     fn take_down(&mut self) -> Result<()> {
         if self.device_port == 0 {
             return Ok(());
@@ -216,6 +206,16 @@ impl Reverse {
             .success()
             .then_some(())
             .context("adb reverse --remove failed")
+    }
+
+    delegate::delegate! {
+        to self {
+            #[field(device_port)]
+            pub(crate) const fn device_port(&self) -> u16;
+            /// Remove this run's mapping, and only this one.
+            #[call(take_down)]
+            pub(crate) fn remove(mut self) -> Result<()>;
+        }
     }
 }
 

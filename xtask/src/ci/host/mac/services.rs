@@ -29,116 +29,6 @@ impl<'a> ServiceInstaller<'a> {
         Self { config, process }
     }
 
-    pub(super) fn install(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
-        require_macos()?;
-        self.require_root()?;
-        self.ensure_sync_user()?;
-        self.ensure_layout()?;
-        Self::validate_inputs(config_path, pins_path)?;
-        self.install_artifacts_with_rollback()?;
-        info!(
-            binary = %self.installed_binary().display(),
-            "root-owned CI services installed"
-        );
-        Ok(())
-    }
-
-    fn install_artifacts_with_rollback(&self) -> Result<()> {
-        let mut committed = Vec::new();
-        let outcome = (|| -> Result<()> {
-            backup_for_rollback(&mut committed, self.installed_binary())?;
-            self.install_binary()?;
-
-            for name in ["cleanup", "health"] {
-                backup_for_rollback(
-                    &mut committed,
-                    self.agent_root()
-                        .join(format!("com.zvuk.kithara-ci.{name}.plist")),
-                )?;
-            }
-            self.install_maintenance_agents()?;
-
-            backup_for_rollback(
-                &mut committed,
-                self.service_root()
-                    .join("bridge/com.zvuk.kithara-ci.bridge.plist.pending"),
-            )?;
-            self.stage_bridge_agent()?;
-
-            self.publish_config_and_pins()
-        })();
-        match outcome {
-            Ok(()) => {
-                remove_backups_best_effort(committed.into_iter().filter_map(|(_, backup)| backup));
-                Ok(())
-            }
-            Err(error) => Err(rollback_committed(committed, error)),
-        }
-    }
-
-    /// Puts this executable where control jobs and the periodic agents run it
-    /// from, so they run the default branch's code rather than the code of the
-    /// last provisioning pass.
-    pub(super) fn replace_binary(&self) -> Result<()> {
-        require_macos()?;
-        let source = std::env::current_exe().context("resolving current CI executable")?;
-        let target = self.replaceable_binary();
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-        }
-        replace_executable(&source, &target)?;
-        info!(binary = %target.display(), "replaceable CI executable updated");
-        Ok(())
-    }
-
-    /// Replace the shared CI executable and run `publish` to install its
-    /// matching host config, pins, and services. If `publish` fails, restore
-    /// the previous shared executable atomically and surface any rollback
-    /// failure in the returned error. On the success path there is a brief
-    /// window between updating the shared executable and `publish` committing
-    /// the matching host config and pins.
-    pub(super) fn replace_binary_with_rollback<F>(&self, publish: F) -> Result<()>
-    where
-        F: FnOnce(&Path) -> Result<()>,
-    {
-        require_macos()?;
-        let target = self.replaceable_binary();
-        let backup = backup_existing_file(&target)?;
-        if let Err(error) = self.replace_binary() {
-            if let Some(backup) = backup
-                && let Err(cleanup) = remove_file_if_exists(&backup)
-            {
-                return Err(error.context(format!(
-                    "cleanup of backup {} also failed: {cleanup:#}",
-                    backup.display()
-                )));
-            }
-            return Err(error);
-        }
-        match publish(&target) {
-            Ok(()) => {
-                remove_backups_best_effort(backup);
-                Ok(())
-            }
-            Err(error) => {
-                if let Err(rollback) = rollback_file(&target, backup.as_deref()) {
-                    return Err(anyhow::anyhow!("{error:#}; {rollback:#}"));
-                }
-                Err(error)
-            }
-        }
-    }
-
-    pub(super) fn install_cache(&self, binary_directory: &Path) -> Result<()> {
-        require_macos()?;
-        let root = self.service_root().join("ci-cache");
-        fs::create_dir_all(root.join("admin-home/.config"))?;
-        let settings = fs::read_to_string(root.join("macos.env"))
-            .context("read native cache scopes and budgets")?;
-        let definition = super::cache::launchd(self.config, binary_directory, &settings)?;
-        self.write_agent("cache", &definition)
-    }
-
     pub(super) fn activate_bridge(&self) -> Result<()> {
         require_macos()?;
         self.require_root()?;
@@ -188,12 +78,45 @@ impl<'a> ServiceInstaller<'a> {
         Ok(())
     }
 
-    fn require_root(&self) -> Result<()> {
-        let uid = self
-            .process
-            .capture("/usr/bin/id", &["-u"], "current user id")?;
-        if uid != "0" {
-            bail!("run this command with sudo");
+    fn ci_home(&self) -> PathBuf {
+        self.config
+            .host
+            .host_root
+            .join("home")
+            .join(&self.config.host.ci_user)
+    }
+
+    fn ensure_layout(&self) -> Result<()> {
+        for (path, mode, owner) in [
+            (self.service_root().join("bin"), "0755", "root"),
+            (self.service_root().join("bridge"), "0755", "root"),
+            (
+                self.service_root().join("bridge/logs"),
+                "0750",
+                self.config.host.sync_user.as_str(),
+            ),
+            (
+                self.service_root().join("bridge/secrets"),
+                "0700",
+                self.config.host.sync_user.as_str(),
+            ),
+            (
+                self.service_root().join("bridge/state"),
+                "0700",
+                self.config.host.sync_user.as_str(),
+            ),
+            (
+                self.sync_home(),
+                "0700",
+                self.config.host.sync_user.as_str(),
+            ),
+            (self.agent_root(), "0755", self.config.host.ci_user.as_str()),
+        ] {
+            self.install_directory(&path, mode, owner)?;
+        }
+        let log = self.service_root().join("bridge/logs/bridge.log");
+        if !log.exists() {
+            self.install_empty_file(&log, "0640", &self.config.host.sync_user)?;
         }
         Ok(())
     }
@@ -257,39 +180,51 @@ impl<'a> ServiceInstaller<'a> {
         Ok(())
     }
 
-    fn ensure_layout(&self) -> Result<()> {
-        for (path, mode, owner) in [
-            (self.service_root().join("bin"), "0755", "root"),
-            (self.service_root().join("bridge"), "0755", "root"),
-            (
-                self.service_root().join("bridge/logs"),
-                "0750",
-                self.config.host.sync_user.as_str(),
-            ),
-            (
-                self.service_root().join("bridge/secrets"),
-                "0700",
-                self.config.host.sync_user.as_str(),
-            ),
-            (
-                self.service_root().join("bridge/state"),
-                "0700",
-                self.config.host.sync_user.as_str(),
-            ),
-            (
-                self.sync_home(),
-                "0700",
-                self.config.host.sync_user.as_str(),
-            ),
-            (self.agent_root(), "0755", self.config.host.ci_user.as_str()),
-        ] {
-            self.install_directory(&path, mode, owner)?;
-        }
-        let log = self.service_root().join("bridge/logs/bridge.log");
-        if !log.exists() {
-            self.install_empty_file(&log, "0640", &self.config.host.sync_user)?;
-        }
+    pub(super) fn install(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
+        require_macos()?;
+        self.require_root()?;
+        self.ensure_sync_user()?;
+        self.ensure_layout()?;
+        Self::validate_inputs(config_path, pins_path)?;
+        self.install_artifacts_with_rollback()?;
+        info!(
+            binary = %self.installed_binary().display(),
+            "root-owned CI services installed"
+        );
         Ok(())
+    }
+
+    fn install_artifacts_with_rollback(&self) -> Result<()> {
+        let mut committed = Vec::new();
+        let outcome = (|| -> Result<()> {
+            backup_for_rollback(&mut committed, self.installed_binary())?;
+            self.install_binary()?;
+
+            for name in ["cleanup", "health"] {
+                backup_for_rollback(
+                    &mut committed,
+                    self.agent_root()
+                        .join(format!("com.zvuk.kithara-ci.{name}.plist")),
+                )?;
+            }
+            self.install_maintenance_agents()?;
+
+            backup_for_rollback(
+                &mut committed,
+                self.service_root()
+                    .join("bridge/com.zvuk.kithara-ci.bridge.plist.pending"),
+            )?;
+            self.stage_bridge_agent()?;
+
+            self.publish_config_and_pins()
+        })();
+        match outcome {
+            Ok(()) => {
+                remove_backups_best_effort(committed.into_iter().filter_map(|(_, backup)| backup));
+                Ok(())
+            }
+            Err(error) => Err(rollback_committed(committed, error)),
+        }
     }
 
     fn install_binary(&self) -> Result<()> {
@@ -332,98 +267,52 @@ impl<'a> ServiceInstaller<'a> {
         }
     }
 
-    fn validate_inputs(config_path: &Path, pins_path: &Path) -> Result<()> {
-        for (label, path) in [
-            ("CI host profile", config_path),
-            ("CI build pins", pins_path),
-        ] {
-            if !path.is_file() {
-                bail!("missing {label}: {}", path.display());
-            }
-        }
-        Ok(())
+    pub(super) fn install_cache(&self, binary_directory: &Path) -> Result<()> {
+        require_macos()?;
+        let root = self.service_root().join("ci-cache");
+        fs::create_dir_all(root.join("admin-home/.config"))?;
+        let settings = fs::read_to_string(root.join("macos.env"))
+            .context("read native cache scopes and budgets")?;
+        let definition = super::cache::launchd(self.config, binary_directory, &settings)?;
+        self.write_agent("cache", &definition)
     }
 
-    fn stage_config_and_pins(&self) -> Result<Vec<StagedToml>> {
-        let shared = self.config.host.host_root.join("toolchains/shared-bin");
-        let ci_owner = format!("{}:staff", self.config.host.ci_user);
-        let staged_entries = vec![
-            (
-                self.config.host.stage(&self.installed_config())?,
-                "root:wheel",
-                "set installed CI config ownership",
-                "set installed CI config permissions",
-            ),
-            (
-                self.config
-                    .host
-                    .stage(&shared.join(Self::HOST_CONFIG_NAME))?,
-                ci_owner.as_str(),
-                "set shared CI config ownership",
-                "set shared CI config permissions",
-            ),
-            (
-                self.config.pins.stage(&self.installed_pins())?,
-                "root:wheel",
-                "set installed CI pins ownership",
-                "set installed CI pins permissions",
-            ),
-            (
-                self.config.pins.stage(&shared.join(Self::PINS_NAME))?,
-                ci_owner.as_str(),
-                "set shared CI pins ownership",
-                "set shared CI pins permissions",
-            ),
-        ];
-
-        for (staged, owner, chown_step, chmod_step) in &staged_entries {
-            let staged_path = path_text(staged.path())?;
-            self.process
-                .run("/usr/sbin/chown", &[owner, staged_path], chown_step)?;
-            self.process
-                .run("/bin/chmod", &["0644", staged_path], chmod_step)?;
-        }
-
-        Ok(staged_entries
-            .into_iter()
-            .map(|(file, _, _, _)| file)
-            .collect())
+    fn install_directory(&self, path: &Path, mode: &str, owner: &str) -> Result<()> {
+        self.process.run(
+            "/usr/bin/install",
+            &[
+                "-d",
+                "-m",
+                mode,
+                "-o",
+                owner,
+                "-g",
+                if owner == "root" { "wheel" } else { "staff" },
+                path_text(path)?,
+            ],
+            "install service directory",
+        )
     }
 
-    /// Stage and publish all host-config and pins files together as the final
-    /// operation of root service installation. Every file is staged and
-    /// permissioned before any live target is touched; if any persist or the
-    /// final `/etc/kithara-ci/mac-host.toml` move fails, every already-committed
-    /// file under `host_root` is rolled back from its same-directory backup so
-    /// binary rollback sees a consistent previous tuple.
-    fn publish_config_and_pins(&self) -> Result<()> {
-        let files = self.stage_config_and_pins()?;
-        let lane_config = Path::new(consts::MAC_CONFIG_PATH);
-        let lane_staged = staged_path_for(lane_config)?;
-        self.install_directory(Path::new(consts::LANE_CONFIG_DIR), "0755", "root")?;
+    fn install_empty_file(&self, target: &Path, mode: &str, owner: &str) -> Result<()> {
+        self.install_file(Path::new("/dev/null"), target, mode, owner)
+    }
 
-        let lane_staged_text = path_text(&lane_staged)?.to_owned();
-        let lane_config_text = path_text(lane_config)?;
-        let outcome = (|| -> Result<()> {
-            self.install_file(files[0].path(), &lane_staged, "0644", "root")?;
-            commit_staged_files(files, || {
-                self.process.run(
-                    "/bin/mv",
-                    &["-f", &lane_staged_text, lane_config_text],
-                    "publish lane CI host config",
-                )
-            })
-        })();
-        if let Err(error) = outcome {
-            if let Err(cleanup) = remove_file_if_exists(&lane_staged) {
-                return Err(anyhow::anyhow!(
-                    "{error:#}; cleanup of staged lane config {} also failed: {cleanup:#}",
-                    lane_staged.display()
-                ));
-            }
-            return Err(error);
-        }
-        Ok(())
+    fn install_file(&self, source: &Path, target: &Path, mode: &str, owner: &str) -> Result<()> {
+        self.process.run(
+            "/usr/bin/install",
+            &[
+                "-m",
+                mode,
+                "-o",
+                owner,
+                "-g",
+                if owner == "root" { "wheel" } else { "staff" },
+                path_text(source)?,
+                path_text(target)?,
+            ],
+            "install service file",
+        )
     }
 
     fn install_maintenance_agents(&self) -> Result<()> {
@@ -488,6 +377,150 @@ impl<'a> ServiceInstaller<'a> {
         Ok(())
     }
 
+    /// Stage and publish all host-config and pins files together as the final
+    /// operation of root service installation. Every file is staged and
+    /// permissioned before any live target is touched; if any persist or the
+    /// final `/etc/kithara-ci/mac-host.toml` move fails, every already-committed
+    /// file under `host_root` is rolled back from its same-directory backup so
+    /// binary rollback sees a consistent previous tuple.
+    fn publish_config_and_pins(&self) -> Result<()> {
+        let files = self.stage_config_and_pins()?;
+        let lane_config = Path::new(consts::MAC_CONFIG_PATH);
+        let lane_staged = staged_path_for(lane_config)?;
+        self.install_directory(Path::new(consts::LANE_CONFIG_DIR), "0755", "root")?;
+
+        let lane_staged_text = path_text(&lane_staged)?.to_owned();
+        let lane_config_text = path_text(lane_config)?;
+        let outcome = (|| -> Result<()> {
+            self.install_file(files[0].path(), &lane_staged, "0644", "root")?;
+            commit_staged_files(files, || {
+                self.process.run(
+                    "/bin/mv",
+                    &["-f", &lane_staged_text, lane_config_text],
+                    "publish lane CI host config",
+                )
+            })
+        })();
+        if let Err(error) = outcome {
+            if let Err(cleanup) = remove_file_if_exists(&lane_staged) {
+                return Err(anyhow::anyhow!(
+                    "{error:#}; cleanup of staged lane config {} also failed: {cleanup:#}",
+                    lane_staged.display()
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Puts this executable where control jobs and the periodic agents run it
+    /// from, so they run the default branch's code rather than the code of the
+    /// last provisioning pass.
+    pub(super) fn replace_binary(&self) -> Result<()> {
+        require_macos()?;
+        let source = std::env::current_exe().context("resolving current CI executable")?;
+        let target = self.replaceable_binary();
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        replace_executable(&source, &target)?;
+        info!(binary = %target.display(), "replaceable CI executable updated");
+        Ok(())
+    }
+
+    /// Replace the shared CI executable and run `publish` to install its
+    /// matching host config, pins, and services. If `publish` fails, restore
+    /// the previous shared executable atomically and surface any rollback
+    /// failure in the returned error. On the success path there is a brief
+    /// window between updating the shared executable and `publish` committing
+    /// the matching host config and pins.
+    pub(super) fn replace_binary_with_rollback<F>(&self, publish: F) -> Result<()>
+    where
+        F: FnOnce(&Path) -> Result<()>,
+    {
+        require_macos()?;
+        let target = self.replaceable_binary();
+        let backup = backup_existing_file(&target)?;
+        if let Err(error) = self.replace_binary() {
+            if let Some(backup) = backup
+                && let Err(cleanup) = remove_file_if_exists(&backup)
+            {
+                return Err(error.context(format!(
+                    "cleanup of backup {} also failed: {cleanup:#}",
+                    backup.display()
+                )));
+            }
+            return Err(error);
+        }
+        match publish(&target) {
+            Ok(()) => {
+                remove_backups_best_effort(backup);
+                Ok(())
+            }
+            Err(error) => {
+                if let Err(rollback) = rollback_file(&target, backup.as_deref()) {
+                    return Err(anyhow::anyhow!("{error:#}; {rollback:#}"));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// The copy the CI user can replace, which is what the periodic agents run.
+    ///
+    /// `services/bin` is `root:wheel`, so a fix to cleanup or health reaches
+    /// the host only through an operator with a password. That is how a broken
+    /// cleanup stayed broken: the repository had the fix and the mac kept
+    /// running the binary from before it. The bridge daemon already runs from
+    /// here for exactly this reason.
+    pub(super) fn replaceable_binary(&self) -> PathBuf {
+        self.config
+            .host
+            .host_root
+            .join("toolchains/shared-bin")
+            .join(Self::BINARY_NAME)
+    }
+
+    #[cfg(unix)]
+    fn require_private_sync_file(&self, path: &Path) -> Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let metadata = fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+        if metadata.uid() != self.config.host.sync_uid {
+            bail!(
+                "{} must be owned by UID {}",
+                path.display(),
+                self.config.host.sync_uid
+            );
+        }
+        if metadata.permissions().mode() & 0o077 != 0 {
+            bail!(
+                "{} must not be accessible by group or others",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn require_private_sync_file(&self, _path: &Path) -> Result<()> {
+        bail!("bridge activation requires Unix ownership metadata")
+    }
+
+    fn require_root(&self) -> Result<()> {
+        let uid = self
+            .process
+            .capture("/usr/bin/id", &["-u"], "current user id")?;
+        if uid != "0" {
+            bail!("run this command with sudo");
+        }
+        Ok(())
+    }
+
+    fn service_root(&self) -> PathBuf {
+        self.config.host.host_root.join("services")
+    }
+
     /// The daemon runs the copy under `toolchains/shared-bin`, the one the CI
     /// user can replace, for the same reason the maintenance agents do: every
     /// fix to the bridge otherwise needs a password, and the bridge is the part
@@ -530,30 +563,70 @@ impl<'a> ServiceInstaller<'a> {
         })
     }
 
-    #[cfg(unix)]
-    fn require_private_sync_file(&self, path: &Path) -> Result<()> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    fn stage_config_and_pins(&self) -> Result<Vec<StagedToml>> {
+        let shared = self.config.host.host_root.join("toolchains/shared-bin");
+        let ci_owner = format!("{}:staff", self.config.host.ci_user);
+        let staged_entries = vec![
+            (
+                self.config.host.stage(&self.installed_config())?,
+                "root:wheel",
+                "set installed CI config ownership",
+                "set installed CI config permissions",
+            ),
+            (
+                self.config
+                    .host
+                    .stage(&shared.join(Self::HOST_CONFIG_NAME))?,
+                ci_owner.as_str(),
+                "set shared CI config ownership",
+                "set shared CI config permissions",
+            ),
+            (
+                self.config.pins.stage(&self.installed_pins())?,
+                "root:wheel",
+                "set installed CI pins ownership",
+                "set installed CI pins permissions",
+            ),
+            (
+                self.config.pins.stage(&shared.join(Self::PINS_NAME))?,
+                ci_owner.as_str(),
+                "set shared CI pins ownership",
+                "set shared CI pins permissions",
+            ),
+        ];
 
-        let metadata = fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
-        if metadata.uid() != self.config.host.sync_uid {
-            bail!(
-                "{} must be owned by UID {}",
-                path.display(),
-                self.config.host.sync_uid
-            );
+        for (staged, owner, chown_step, chmod_step) in &staged_entries {
+            let staged_path = path_text(staged.path())?;
+            self.process
+                .run("/usr/sbin/chown", &[owner, staged_path], chown_step)?;
+            self.process
+                .run("/bin/chmod", &["0644", staged_path], chmod_step)?;
         }
-        if metadata.permissions().mode() & 0o077 != 0 {
-            bail!(
-                "{} must not be accessible by group or others",
-                path.display()
-            );
-        }
-        Ok(())
+
+        Ok(staged_entries
+            .into_iter()
+            .map(|(file, _, _, _)| file)
+            .collect())
     }
 
-    #[cfg(not(unix))]
-    fn require_private_sync_file(&self, _path: &Path) -> Result<()> {
-        bail!("bridge activation requires Unix ownership metadata")
+    fn sync_home(&self) -> PathBuf {
+        self.config
+            .host
+            .host_root
+            .join("home")
+            .join(&self.config.host.sync_user)
+    }
+
+    fn validate_inputs(config_path: &Path, pins_path: &Path) -> Result<()> {
+        for (label, path) in [
+            ("CI host profile", config_path),
+            ("CI build pins", pins_path),
+        ] {
+            if !path.is_file() {
+                bail!("missing {label}: {}", path.display());
+            }
+        }
+        Ok(())
     }
 
     fn write_agent(&self, name: &str, contents: &str) -> Result<()> {
@@ -577,48 +650,6 @@ impl<'a> ServiceInstaller<'a> {
         })
     }
 
-    fn install_directory(&self, path: &Path, mode: &str, owner: &str) -> Result<()> {
-        self.process.run(
-            "/usr/bin/install",
-            &[
-                "-d",
-                "-m",
-                mode,
-                "-o",
-                owner,
-                "-g",
-                if owner == "root" { "wheel" } else { "staff" },
-                path_text(path)?,
-            ],
-            "install service directory",
-        )
-    }
-
-    fn install_file(&self, source: &Path, target: &Path, mode: &str, owner: &str) -> Result<()> {
-        self.process.run(
-            "/usr/bin/install",
-            &[
-                "-m",
-                mode,
-                "-o",
-                owner,
-                "-g",
-                if owner == "root" { "wheel" } else { "staff" },
-                path_text(source)?,
-                path_text(target)?,
-            ],
-            "install service file",
-        )
-    }
-
-    fn install_empty_file(&self, target: &Path, mode: &str, owner: &str) -> Result<()> {
-        self.install_file(Path::new("/dev/null"), target, mode, owner)
-    }
-
-    fn service_root(&self) -> PathBuf {
-        self.config.host.host_root.join("services")
-    }
-
     delegate::delegate! {
         to self {
             #[expr($.join("bin").join(Self::BINARY_NAME))]
@@ -634,37 +665,6 @@ impl<'a> ServiceInstaller<'a> {
             #[call(ci_home)]
             fn agent_root(&self) -> PathBuf;
         }
-    }
-
-    /// The copy the CI user can replace, which is what the periodic agents run.
-    ///
-    /// `services/bin` is `root:wheel`, so a fix to cleanup or health reaches
-    /// the host only through an operator with a password. That is how a broken
-    /// cleanup stayed broken: the repository had the fix and the mac kept
-    /// running the binary from before it. The bridge daemon already runs from
-    /// here for exactly this reason.
-    pub(super) fn replaceable_binary(&self) -> PathBuf {
-        self.config
-            .host
-            .host_root
-            .join("toolchains/shared-bin")
-            .join(Self::BINARY_NAME)
-    }
-
-    fn ci_home(&self) -> PathBuf {
-        self.config
-            .host
-            .host_root
-            .join("home")
-            .join(&self.config.host.ci_user)
-    }
-
-    fn sync_home(&self) -> PathBuf {
-        self.config
-            .host
-            .host_root
-            .join("home")
-            .join(&self.config.host.sync_user)
     }
 }
 

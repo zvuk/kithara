@@ -35,6 +35,15 @@ pub(crate) enum ImageCommand {
 }
 
 impl ImageCommand {
+    pub(crate) fn build_args(self, pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
+        match self {
+            Self::Toolchain => linux_build_args(pins),
+            Self::Runner => Ok(runner_build_args(pins, &pins.linux_image)),
+            Self::Android => android_build_args(pins),
+            Self::AndroidRunner => Ok(runner_build_args(pins, &pins.linux_android_image)),
+        }
+    }
+
     pub(crate) const fn dockerfile(self) -> &'static str {
         match self {
             Self::Toolchain => "docker/ci.Dockerfile",
@@ -51,15 +60,6 @@ impl ImageCommand {
             Self::Runner => &pins.linux_runner_image,
             Self::Android => &pins.linux_android_image,
             Self::AndroidRunner => &pins.linux_android_runner_image,
-        }
-    }
-
-    pub(crate) fn build_args(self, pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
-        match self {
-            Self::Toolchain => linux_build_args(pins),
-            Self::Runner => Ok(runner_build_args(pins, &pins.linux_image)),
-            Self::Android => android_build_args(pins),
-            Self::AndroidRunner => Ok(runner_build_args(pins, &pins.linux_android_image)),
         }
     }
 }

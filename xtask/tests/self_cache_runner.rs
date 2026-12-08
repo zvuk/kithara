@@ -182,20 +182,24 @@ exit 98
         })
     }
 
-    fn use_git_checkout(&self) -> Result<()> {
-        fs::remove_file(self.fake_bin.join("git"))?;
-        fs::write(self.root.join(".gitignore"), "/target/\n/.ci-bootstrap/\n")?;
-        for args in [["init", "--quiet"], ["add", "--all"]] {
-            let output = Command::new("git")
-                .current_dir(&self.root)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_INDEX_FILE")
-                .env_remove("GIT_WORK_TREE")
-                .args(args)
-                .output()?;
-            assert_success(&output);
-        }
-        Ok(())
+    fn active_binary(&self) -> Result<PathBuf> {
+        Ok(self.active_generation()?.join("xtask"))
+    }
+
+    fn active_generation(&self) -> Result<PathBuf> {
+        let body = fs::read_to_string(locator(&self.root)?)?;
+        Ok(PathBuf::from(body.trim()))
+    }
+
+    fn assert_no_tool_process(&self) {
+        assert!(!self.cargo_log.exists(), "self-cache invoked Cargo");
+        assert!(!self.git_log.exists(), "self-cache invoked Git");
+    }
+
+    fn bootstrap(&self) -> Result<Output> {
+        self.bootstrap_command()
+            .output()
+            .context("bootstrap self-cache fixture")
     }
 
     fn bootstrap_command(&self) -> Command {
@@ -227,23 +231,43 @@ exit 98
         command
     }
 
-    fn bootstrap(&self) -> Result<Output> {
-        self.bootstrap_command()
-            .output()
-            .context("bootstrap self-cache fixture")
-    }
-
-    fn active_generation(&self) -> Result<PathBuf> {
-        let body = fs::read_to_string(locator(&self.root)?)?;
-        Ok(PathBuf::from(body.trim()))
-    }
-
-    fn active_binary(&self) -> Result<PathBuf> {
-        Ok(self.active_generation()?.join("xtask"))
-    }
-
     fn cached(&self, args: &[&str]) -> Result<Output> {
         self.cached_from(&self.root, args)
+    }
+
+    fn cached_command(&self, root: &Path, args: &[&str], target: Option<&Path>) -> Result<Command> {
+        let fake_cargo = self.fake_bin.join("cargo");
+        let mut command = Command::new(self.active_binary()?);
+        command
+            .args(args)
+            .current_dir(root)
+            .env("CI", "")
+            .env("CI_JOB_ID", "")
+            .env("GITHUB_RUN_ID", "")
+            .env("CARGO", env!("CARGO"))
+            .env("CARGO_HOME", &self.cargo_home)
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env("XTASK_SELF_CACHE_CARGO", &fake_cargo)
+            .env("PATH", self.fake_path()?)
+            .env("SELF_CACHE_CARGO_LOG", &self.cargo_log)
+            .env("SELF_CACHE_GIT_LOG", &self.git_log)
+            .stdin(Stdio::null());
+        match target {
+            Some(target) => command.env("CARGO_TARGET_DIR", target),
+            None => command.env_remove("CARGO_TARGET_DIR"),
+        };
+        Ok(command)
+    }
+
+    fn cached_from(&self, root: &Path, args: &[&str]) -> Result<Output> {
+        self.cached_in(root, args, Some(&self.target))
+    }
+
+    fn cached_in(&self, root: &Path, args: &[&str], target: Option<&Path>) -> Result<Output> {
+        self.cached_command(root, args, target)?
+            .output()
+            .context("run cached xtask")
     }
 
     fn cached_with_input(&self, args: &[&str], input: &[u8]) -> Result<Output> {
@@ -273,104 +297,25 @@ exit 98
         child.wait_with_output().context("run cached xtask")
     }
 
-    fn cached_from(&self, root: &Path, args: &[&str]) -> Result<Output> {
-        self.cached_in(root, args, Some(&self.target))
-    }
-
-    fn cached_in(&self, root: &Path, args: &[&str], target: Option<&Path>) -> Result<Output> {
-        self.cached_command(root, args, target)?
-            .output()
-            .context("run cached xtask")
-    }
-
-    fn cached_command(&self, root: &Path, args: &[&str], target: Option<&Path>) -> Result<Command> {
-        let fake_cargo = self.fake_bin.join("cargo");
-        let mut command = Command::new(self.active_binary()?);
-        command
-            .args(args)
-            .current_dir(root)
-            .env("CI", "")
-            .env("CI_JOB_ID", "")
-            .env("GITHUB_RUN_ID", "")
-            .env("CARGO", env!("CARGO"))
-            .env("CARGO_HOME", &self.cargo_home)
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
-            .env("XTASK_SELF_CACHE_CARGO", &fake_cargo)
-            .env("PATH", self.fake_path()?)
-            .env("SELF_CACHE_CARGO_LOG", &self.cargo_log)
-            .env("SELF_CACHE_GIT_LOG", &self.git_log)
-            .stdin(Stdio::null());
-        match target {
-            Some(target) => command.env("CARGO_TARGET_DIR", target),
-            None => command.env_remove("CARGO_TARGET_DIR"),
-        };
-        Ok(command)
-    }
-
-    fn transport(&self, root: &Path) -> Result<Output> {
-        self.just(
-            root,
-            &["_xtask-cached", "strict", "self-cache", "probe"],
-            None,
-        )
-    }
-
-    fn just(&self, root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
-        let mut command = self.just_command(root, args)?;
-        command
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().context("start Just self-cache transport")?;
-        if let Some(input) = input {
-            let mut stdin = child.stdin.take().context("open Just transport stdin")?;
-            let written = stdin.write_all(input);
-            drop(stdin);
-            accept_a_refused_payload(written)?;
+    fn fake_path(&self) -> Result<std::ffi::OsString> {
+        let mut paths = vec![self.fake_bin.clone()];
+        if let Some(path) = env::var_os("PATH") {
+            paths.extend(env::split_paths(&path));
         }
-        child
-            .wait_with_output()
-            .context("run Just self-cache transport")
+        env::join_paths(paths).context("construct fixture PATH")
     }
 
-    fn just_command(&self, root: &Path, args: &[&str]) -> Result<Command> {
-        let mut command = Command::new("just");
-        command
-            .arg("--justfile")
-            .arg(&self.justfile)
-            .arg("--working-directory")
-            .arg(root)
-            .args(args)
-            .env("CI", "")
-            .env("CI_JOB_ID", "")
-            .env("GITHUB_RUN_ID", "")
-            .env_remove("KITHARA_XTASK_TARGET")
-            .env_remove("KITHARA_BOOTSTRAP_TARGET")
-            .env(
-                "KACHE_HOST_CONFIG",
-                self._temp.path().join("kache-host.toml"),
-            )
-            .env("BOOTSTRAP_FAKE_KACHE", env!("CARGO_BIN_EXE_fake-tool"))
-            .env("KITHARA_TEST_STDOUT", r#"{"remote":"s3://fixture/kache","daemon_connected":true,"daemon_remote_readonly":false}"#)
-            .env("SCCACHE_BUCKET", "fixture")
-            .env("SCCACHE_ENDPOINT", "http://cache:9000")
-            .env("CARGO_TARGET_DIR", &self.target)
-            .env("CARGO", env!("CARGO"))
-            .env("CARGO_HOME", &self.cargo_home)
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
-            .env("PATH", self.fake_path()?)
-            .env("SELF_CACHE_CARGO_LOG", &self.cargo_log)
-            .env("SELF_CACHE_GIT_LOG", &self.git_log)
-            .env("SELF_CACHE_TEST_XTASK", env!("CARGO_BIN_EXE_xtask"))
-            .env("XTASK_SELF_CACHE_CARGO", &self.bootstrap_cargo)
-            .env("SELF_CACHE_BOOTSTRAP_ARTIFACT", &self.bootstrap_artifact);
-        Ok(command)
+    fn generation_count(&self) -> Result<usize> {
+        let cache = self.root.join(".git/xtask-cache");
+        Ok(fs::read_dir(cache)?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("generation-"))
+            })
+            .count())
     }
 
     fn install_fake_transport(&self) -> Result<()> {
@@ -448,25 +393,85 @@ exec "$SELF_CACHE_TEST_XTASK" "$@"
         )
     }
 
-    fn fake_path(&self) -> Result<std::ffi::OsString> {
-        let mut paths = vec![self.fake_bin.clone()];
-        if let Some(path) = env::var_os("PATH") {
-            paths.extend(env::split_paths(&path));
+    fn just(&self, root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        let mut command = self.just_command(root, args)?;
+        command
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().context("start Just self-cache transport")?;
+        if let Some(input) = input {
+            let mut stdin = child.stdin.take().context("open Just transport stdin")?;
+            let written = stdin.write_all(input);
+            drop(stdin);
+            accept_a_refused_payload(written)?;
         }
-        env::join_paths(paths).context("construct fixture PATH")
+        child
+            .wait_with_output()
+            .context("run Just self-cache transport")
     }
 
-    fn generation_count(&self) -> Result<usize> {
-        let cache = self.root.join(".git/xtask-cache");
-        Ok(fs::read_dir(cache)?
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("generation-"))
-            })
-            .count())
+    fn just_command(&self, root: &Path, args: &[&str]) -> Result<Command> {
+        let mut command = Command::new("just");
+        command
+            .arg("--justfile")
+            .arg(&self.justfile)
+            .arg("--working-directory")
+            .arg(root)
+            .args(args)
+            .env("CI", "")
+            .env("CI_JOB_ID", "")
+            .env("GITHUB_RUN_ID", "")
+            .env_remove("KITHARA_XTASK_TARGET")
+            .env_remove("KITHARA_BOOTSTRAP_TARGET")
+            .env(
+                "KACHE_HOST_CONFIG",
+                self._temp.path().join("kache-host.toml"),
+            )
+            .env("BOOTSTRAP_FAKE_KACHE", env!("CARGO_BIN_EXE_fake-tool"))
+            .env("KITHARA_TEST_STDOUT", r#"{"remote":"s3://fixture/kache","daemon_connected":true,"daemon_remote_readonly":false}"#)
+            .env("SCCACHE_BUCKET", "fixture")
+            .env("SCCACHE_ENDPOINT", "http://cache:9000")
+            .env("CARGO_TARGET_DIR", &self.target)
+            .env("CARGO", env!("CARGO"))
+            .env("CARGO_HOME", &self.cargo_home)
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env("PATH", self.fake_path()?)
+            .env("SELF_CACHE_CARGO_LOG", &self.cargo_log)
+            .env("SELF_CACHE_GIT_LOG", &self.git_log)
+            .env("SELF_CACHE_TEST_XTASK", env!("CARGO_BIN_EXE_xtask"))
+            .env("XTASK_SELF_CACHE_CARGO", &self.bootstrap_cargo)
+            .env("SELF_CACHE_BOOTSTRAP_ARTIFACT", &self.bootstrap_artifact);
+        Ok(command)
+    }
+
+    fn transport(&self, root: &Path) -> Result<Output> {
+        self.just(
+            root,
+            &["_xtask-cached", "strict", "self-cache", "probe"],
+            None,
+        )
+    }
+
+    fn use_git_checkout(&self) -> Result<()> {
+        fs::remove_file(self.fake_bin.join("git"))?;
+        fs::write(self.root.join(".gitignore"), "/target/\n/.ci-bootstrap/\n")?;
+        for args in [["init", "--quiet"], ["add", "--all"]] {
+            let output = Command::new("git")
+                .current_dir(&self.root)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_WORK_TREE")
+                .args(args)
+                .output()?;
+            assert_success(&output);
+        }
+        Ok(())
     }
 
     fn use_linked_git_dir(&self, git_dir: &Path) -> Result<()> {
@@ -477,11 +482,6 @@ exec "$SELF_CACHE_TEST_XTASK" "$@"
             format!("gitdir: {}\n", git_dir.display()),
         )?;
         Ok(())
-    }
-
-    fn assert_no_tool_process(&self) {
-        assert!(!self.cargo_log.exists(), "self-cache invoked Cargo");
-        assert!(!self.git_log.exists(), "self-cache invoked Git");
     }
 }
 

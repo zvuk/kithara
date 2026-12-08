@@ -44,22 +44,9 @@ pub(crate) struct Decision {
 }
 
 impl Decision {
-    pub(crate) fn is_published(&self) -> bool {
-        self.remaining.load(Ordering::SeqCst) == Self::PUBLISHED
-    }
-
-    const PUBLISHED: usize = usize::MAX;
     const ABORTED: usize = usize::MAX - 1;
 
-    fn state(value: usize) -> PublicationState {
-        match value {
-            Self::PUBLISHED => PublicationState::Published,
-            Self::ABORTED => PublicationState::Aborted,
-            0 => PublicationState::Ready,
-            _ => PublicationState::Preparing,
-        }
-    }
-
+    const PUBLISHED: usize = usize::MAX;
     fn abort(&self) -> bool {
         let mut current = self.remaining.load(Ordering::SeqCst);
         while current < Self::ABORTED {
@@ -77,6 +64,19 @@ impl Decision {
             }
         }
         current == Self::ABORTED
+    }
+
+    pub(crate) fn is_published(&self) -> bool {
+        self.remaining.load(Ordering::SeqCst) == Self::PUBLISHED
+    }
+
+    fn state(value: usize) -> PublicationState {
+        match value {
+            Self::PUBLISHED => PublicationState::Published,
+            Self::ABORTED => PublicationState::Aborted,
+            0 => PublicationState::Ready,
+            _ => PublicationState::Preparing,
+        }
     }
 }
 
@@ -104,12 +104,6 @@ impl Publication {
         (Self(decision), participants)
     }
 
-    /// Admission state, independent of the participants' applied receipts.
-    #[must_use]
-    pub fn state(&self) -> PublicationState {
-        Decision::state(self.0.remaining.load(Ordering::SeqCst))
-    }
-
     /// Waits for readiness or a terminal decision; no worker waits for this owner.
     pub fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<PublicationState> {
         self.0.ready.register(cx.waker());
@@ -131,6 +125,12 @@ impl Publication {
             .map(|_| ())
             .map_err(Decision::state)
     }
+
+    /// Admission state, independent of the participants' applied receipts.
+    #[must_use]
+    pub fn state(&self) -> PublicationState {
+        Decision::state(self.0.remaining.load(Ordering::SeqCst))
+    }
 }
 
 impl Drop for Publication {
@@ -140,8 +140,8 @@ impl Drop for Publication {
 }
 
 impl Participant {
-    pub(crate) fn state(&self) -> PublicationState {
-        Decision::state(self.decision.remaining.load(Ordering::SeqCst))
+    pub(crate) fn abort(&self) -> bool {
+        self.decision.abort()
     }
 
     pub(crate) fn prepare(&mut self) {
@@ -168,8 +168,8 @@ impl Participant {
         }
     }
 
-    pub(crate) fn abort(&self) -> bool {
-        self.decision.abort()
+    pub(crate) fn state(&self) -> PublicationState {
+        Decision::state(self.decision.remaining.load(Ordering::SeqCst))
     }
 }
 

@@ -72,59 +72,6 @@ impl Workspace {
         })
     }
 
-    /// Index the module trees of Cargo units actually used by this configuration.
-    fn index(
-        &mut self,
-        package: &str,
-        source: &FsPath,
-        env: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        if !source.starts_with(&self.root) {
-            return Ok(());
-        }
-        let modules = self.modules.entry(env.clone()).or_default();
-        if modules.contains_key(source) {
-            return Ok(());
-        }
-        let mut env = env.clone();
-        if let Some(member) = self.members.get(package) {
-            env.insert(
-                "CARGO_MANIFEST_DIR".to_owned(),
-                member.directory.display().to_string(),
-            );
-        }
-        let paths = module_inputs::inputs(&self.root, source, &env)?;
-        modules.insert(source.to_owned(), paths);
-        Ok(())
-    }
-
-    pub(super) fn validate_graph(&self, graph: &UnitGraph) -> Result<()> {
-        for (package, source) in graph.inputs() {
-            ensure!(
-                !package.starts_with("path+file:") || self.members.contains_key(package),
-                "Cargo unit for {} belongs to {package}, outside workspace metadata",
-                source.display(),
-            );
-        }
-        Ok(())
-    }
-
-    pub(super) fn index_graph(
-        &mut self,
-        graph: &UnitGraph,
-        environment: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        self.validate_graph(graph)?;
-        for (package, source) in graph.inputs() {
-            self.index(package, source, environment)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn name(&self, package: &str) -> Option<&str> {
-        self.members.get(package).map(|member| member.name.as_str())
-    }
-
     pub(super) fn attribute(
         &self,
         paths: &BTreeSet<String>,
@@ -219,9 +166,70 @@ impl Workspace {
         }
         Ok(Attribution::Changes(inputs))
     }
+
+    /// Index the module trees of Cargo units actually used by this configuration.
+    fn index(
+        &mut self,
+        package: &str,
+        source: &FsPath,
+        env: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        if !source.starts_with(&self.root) {
+            return Ok(());
+        }
+        let modules = self.modules.entry(env.clone()).or_default();
+        if modules.contains_key(source) {
+            return Ok(());
+        }
+        let mut env = env.clone();
+        if let Some(member) = self.members.get(package) {
+            env.insert(
+                "CARGO_MANIFEST_DIR".to_owned(),
+                member.directory.display().to_string(),
+            );
+        }
+        let paths = module_inputs::inputs(&self.root, source, &env)?;
+        modules.insert(source.to_owned(), paths);
+        Ok(())
+    }
+
+    pub(super) fn index_graph(
+        &mut self,
+        graph: &UnitGraph,
+        environment: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        self.validate_graph(graph)?;
+        for (package, source) in graph.inputs() {
+            self.index(package, source, environment)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn name(&self, package: &str) -> Option<&str> {
+        self.members.get(package).map(|member| member.name.as_str())
+    }
+
+    pub(super) fn validate_graph(&self, graph: &UnitGraph) -> Result<()> {
+        for (package, source) in graph.inputs() {
+            ensure!(
+                !package.starts_with("path+file:") || self.members.contains_key(package),
+                "Cargo unit for {} belongs to {package}, outside workspace metadata",
+                source.display(),
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Inputs {
+    pub(super) fn compiled(&self, source: &FsPath, env: &BTreeMap<String, String>) -> Option<&str> {
+        self.unit_paths
+            .get(env)?
+            .get(source)?
+            .first()
+            .map(String::as_str)
+    }
+
     pub(super) fn configuration(&self, name: &str) -> Option<&str> {
         self.config_paths.get(name)?.first().map(String::as_str)
     }
@@ -238,14 +246,6 @@ impl Inputs {
                 .first()
                 .map(String::as_str)
         })
-    }
-
-    pub(super) fn compiled(&self, source: &FsPath, env: &BTreeMap<String, String>) -> Option<&str> {
-        self.unit_paths
-            .get(env)?
-            .get(source)?
-            .first()
-            .map(String::as_str)
     }
 }
 

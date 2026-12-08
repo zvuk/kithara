@@ -363,6 +363,24 @@ struct Simulator<'a> {
 }
 
 impl<'a> Simulator<'a> {
+    fn boot(&self, cancel: &child::Cancel) -> Result<()> {
+        run_owned(
+            self.process,
+            self.process
+                .command(self.xcrun)
+                .args(["simctl", "bootstatus", &self.uuid, "-b"]),
+            "boot the run's iOS simulator",
+            cancel,
+        )?;
+        let runtime = self.process.capture(
+            self.xcrun,
+            &["simctl", "getenv", &self.uuid, "SIMULATOR_RUNTIME_VERSION"],
+            "read the iOS simulator runtime",
+        )?;
+        info!(uuid = %self.uuid, runtime = runtime.trim(), target = consts::IOS_SIMULATOR_TARGET, "iOS simulator selected");
+        Ok(())
+    }
+
     fn create(process: &'a Process, xcrun: &'a str, name: &str, device_type: &str) -> Result<Self> {
         process.ensure(
             xcrun,
@@ -383,33 +401,15 @@ impl<'a> Simulator<'a> {
         })
     }
 
-    /// The `xcodebuild` destination naming this device and no other.
-    fn destination(&self) -> String {
-        format!("platform=iOS Simulator,id={}", self.uuid)
-    }
-
-    fn boot(&self, cancel: &child::Cancel) -> Result<()> {
-        run_owned(
-            self.process,
-            self.process
-                .command(self.xcrun)
-                .args(["simctl", "bootstatus", &self.uuid, "-b"]),
-            "boot the run's iOS simulator",
-            cancel,
-        )?;
-        let runtime = self.process.capture(
-            self.xcrun,
-            &["simctl", "getenv", &self.uuid, "SIMULATOR_RUNTIME_VERSION"],
-            "read the iOS simulator runtime",
-        )?;
-        info!(uuid = %self.uuid, runtime = runtime.trim(), target = consts::IOS_SIMULATOR_TARGET, "iOS simulator selected");
-        Ok(())
-    }
-
     /// [`Drop`] does the same, logging rather than returning, for a run that
     /// leaves early.
     fn delete(mut self) -> Result<()> {
         self.take_down()
+    }
+
+    /// The `xcodebuild` destination naming this device and no other.
+    fn destination(&self) -> String {
+        format!("platform=iOS Simulator,id={}", self.uuid)
     }
 
     fn take_down(&mut self) -> Result<()> {

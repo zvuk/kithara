@@ -37,6 +37,12 @@ struct Gauge {
 }
 
 impl Gauge {
+    fn paints(&self) -> Vec<u32> {
+        let painted = self.painted.take();
+        self.painted.set(painted.clone());
+        painted
+    }
+
     fn share(&self) -> Self {
         Self {
             level: Rc::clone(&self.level),
@@ -44,12 +50,6 @@ impl Gauge {
             painted: Rc::clone(&self.painted),
             framed: Rc::clone(&self.framed),
         }
-    }
-
-    fn paints(&self) -> Vec<u32> {
-        let painted = self.painted.take();
-        self.painted.set(painted.clone());
-        painted
     }
 }
 

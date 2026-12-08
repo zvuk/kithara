@@ -19,21 +19,29 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Step 6: outgoing tracks keep their original tails until RT stops them.
-    pub(in crate::queue) fn release_tails(
+    pub(in crate::queue) fn cancel_auto(&mut self, out: &mut Outbox<'_>) -> Result<(), QueueError> {
+        if self.target.is_some_and(|target| target.auto) {
+            self.cancel_target(out)?;
+        }
+        for index in self.active.indices(|active| active.role == Role::Preloaded) {
+            let id = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
+            self.release_track(index, out)?;
+            self.tracks.set_status(id, TrackStatus::Consumed);
+        }
+        self.reap_released();
+        Ok(())
+    }
+
+    pub(in crate::queue) fn cancel_repeat(
         &mut self,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
-        let ended = self.active.indices(|active| {
-            active.role == Role::Outgoing
-                && !matches!(
-                    active.track.snapshot().as_ref().status,
-                    PlayingStatus::Playing { .. }
-                )
-        });
-        for index in ended {
-            self.release_track(index, out)?;
-        }
+        let index = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NoActiveSlot)?
+            .track
+            .apply(TrackCommand::Supersede, out)?;
         Ok(())
     }
 
@@ -110,17 +118,97 @@ where
         }
     }
 
-    pub(in crate::queue) fn cancel_auto(&mut self, out: &mut Outbox<'_>) -> Result<(), QueueError> {
-        if self.target.is_some_and(|target| target.auto) {
-            self.cancel_target(out)?;
+    pub(in crate::queue) fn incoming_index(&self, id: TrackId) -> Option<usize> {
+        self.active
+            .position(|active| active.item == id && matches!(active.role, Role::Incoming))
+    }
+
+    pub(in crate::queue) fn loaded_tracks(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        let ready = self.active.indices(|active| {
+            matches!(active.load, Some(LoadState::Attaching(_)))
+                && matches!(
+                    active.track.snapshot().as_ref().status,
+                    PlayingStatus::Loaded | PlayingStatus::Paused { .. }
+                )
+        });
+        for index in ready {
+            if self.finish_load(index)? {
+                self.transition_loaded(out)?;
+            } else {
+                self.cancel_target(out).map_err(play_error)?;
+            }
         }
-        for index in self.active.indices(|active| active.role == Role::Preloaded) {
-            let id = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-            self.release_track(index, out)?;
-            self.tracks.set_status(id, TrackStatus::Consumed);
-        }
-        self.reap_released();
         Ok(())
+    }
+
+    /// Step 6: outgoing tracks keep their original tails until RT stops them.
+    pub(in crate::queue) fn release_tails(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        let ended = self.active.indices(|active| {
+            active.role == Role::Outgoing
+                && !matches!(
+                    active.track.snapshot().as_ref().status,
+                    PlayingStatus::Playing { .. }
+                )
+        });
+        for index in ended {
+            self.release_track(index, out)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::queue) fn repeat_one(
+        &mut self,
+        end: SessionFrame,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        if out.deck_available() == 0 {
+            return Err(PlayError::Full("deck"));
+        }
+        let seq = self.repeat_segment(out)?;
+        let to = self.current.ok_or(PlayError::NoActiveSlot)?;
+        self.target = Some(Target {
+            playing: true,
+            to,
+            bound: Some(TargetBound::Flexible(Bound::AtOrBefore(end))),
+            settings: Transition::None.settings(self.config.settings.crossfade()),
+            transition: Transition::None,
+            reason: AdvanceReason::NaturalEof,
+            auto: true,
+            stale: None,
+            continued: None,
+            repeat: Some(seq),
+            chained: false,
+        });
+        Ok(())
+    }
+
+    pub(in crate::queue) fn repeat_segment(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<Seq, PlayError> {
+        let index = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
+        let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+        if active.track.snapshot().as_ref().lane_room == 0 {
+            return Err(PlayError::Full("lane"));
+        }
+        active
+            .track
+            .apply(TrackCommand::PlayAfter { track: active.slot }, out)?
+            .ok_or_else(|| {
+                PlayError::Internal("a repeated segment must name its Adopt batch".into())
+            })
+    }
+
+    pub(in crate::queue) fn single_slot_repeat(&self, id: TrackId) -> bool {
+        self.config.mixer.slots().get() == 1
+            && self.navigation.repeat_mode() == RepeatMode::One
+            && self.current == Some(id)
     }
 
     pub(in crate::queue) fn withdraw_auto(
@@ -170,94 +258,6 @@ where
         } else {
             let settings = target.transition.settings(self.config.settings.crossfade());
             self.target.as_mut().ok_or(PlayError::NotReady)?.settings = settings;
-        }
-        Ok(())
-    }
-
-    pub(in crate::queue) fn incoming_index(&self, id: TrackId) -> Option<usize> {
-        self.active
-            .position(|active| active.item == id && matches!(active.role, Role::Incoming))
-    }
-
-    pub(in crate::queue) fn single_slot_repeat(&self, id: TrackId) -> bool {
-        self.config.mixer.slots().get() == 1
-            && self.navigation.repeat_mode() == RepeatMode::One
-            && self.current == Some(id)
-    }
-
-    pub(in crate::queue) fn repeat_one(
-        &mut self,
-        end: SessionFrame,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        if out.deck_available() == 0 {
-            return Err(PlayError::Full("deck"));
-        }
-        let seq = self.repeat_segment(out)?;
-        let to = self.current.ok_or(PlayError::NoActiveSlot)?;
-        self.target = Some(Target {
-            playing: true,
-            to,
-            bound: Some(TargetBound::Flexible(Bound::AtOrBefore(end))),
-            settings: Transition::None.settings(self.config.settings.crossfade()),
-            transition: Transition::None,
-            reason: AdvanceReason::NaturalEof,
-            auto: true,
-            stale: None,
-            continued: None,
-            repeat: Some(seq),
-            chained: false,
-        });
-        Ok(())
-    }
-
-    pub(in crate::queue) fn repeat_segment(
-        &mut self,
-        out: &mut Outbox<'_>,
-    ) -> Result<Seq, PlayError> {
-        let index = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
-        let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
-        if active.track.snapshot().as_ref().lane_room == 0 {
-            return Err(PlayError::Full("lane"));
-        }
-        active
-            .track
-            .apply(TrackCommand::PlayAfter { track: active.slot }, out)?
-            .ok_or_else(|| {
-                PlayError::Internal("a repeated segment must name its Adopt batch".into())
-            })
-    }
-
-    pub(in crate::queue) fn cancel_repeat(
-        &mut self,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        let index = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
-        self.active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
-            .track
-            .apply(TrackCommand::Supersede, out)?;
-        Ok(())
-    }
-
-    pub(in crate::queue) fn loaded_tracks(
-        &mut self,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        let ready = self.active.indices(|active| {
-            matches!(active.load, Some(LoadState::Attaching(_)))
-                && matches!(
-                    active.track.snapshot().as_ref().status,
-                    PlayingStatus::Loaded | PlayingStatus::Paused { .. }
-                )
-        });
-        for index in ready {
-            if self.finish_load(index)? {
-                self.transition_loaded(out)?;
-            } else {
-                self.cancel_target(out).map_err(play_error)?;
-            }
         }
         Ok(())
     }

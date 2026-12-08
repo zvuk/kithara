@@ -28,7 +28,6 @@ enum LaunchdServiceState {
 }
 
 impl<'a> RunnerManager<'a> {
-    const LEGACY_MACOS_RUNNER_LABEL: &'static str = "com.zvuk.kithara-ci.macos-runner";
     /// Every CI user agent `activate` (re)loads, by the name in its label.
     const AGENTS: [&'static str; 6] = [
         "cleanup",
@@ -38,6 +37,9 @@ impl<'a> RunnerManager<'a> {
         "gitlab-runner-device",
         "gitlab-runner-measured",
     ];
+    const LEGACY_MACOS_RUNNER_LABEL: &'static str = "com.zvuk.kithara-ci.macos-runner";
+    /// Longest timeout among jobs admitted by Mac runners (`release:publish`, 240m).
+    const MAX_RUNNER_JOB_TIMEOUT_SECS: u64 = 240 * 60;
     /// Runner agents that automatically reload their configuration and
     /// only require a launchd restart when their `.plist` definition changes.
     const RUNNER_AGENTS: [&'static str; 4] = [
@@ -46,8 +48,6 @@ impl<'a> RunnerManager<'a> {
         "gitlab-runner-device",
         "gitlab-runner-measured",
     ];
-    /// Longest timeout among jobs admitted by Mac runners (`release:publish`, 240m).
-    const MAX_RUNNER_JOB_TIMEOUT_SECS: u64 = 240 * 60;
     /// Environment variables `gitlab-runner verify` binds to selector flags.
     /// Inside a GitLab CI job (`host:provision`), `CI_SERVER_URL` is exported
     /// with an empty `CI_SERVER_TOKEN`, turning `verify` into a selector that
@@ -60,6 +60,128 @@ impl<'a> RunnerManager<'a> {
         "CI_SERVER_TLS_KEY_FILE",
         "CONFIG_FILE",
     ];
+
+    pub(super) const fn new(config: &'a CiConfig, process: &'a Process) -> Self {
+        Self { config, process }
+    }
+
+    pub(super) fn activate(&self) -> Result<()> {
+        self.activate_agents(None)
+    }
+
+    fn activate_agents(&self, changed_runners: Option<&BTreeSet<&'static str>>) -> Result<()> {
+        require_macos()?;
+        self.require_ci_user()?;
+        let uid = self.process.capture("/usr/bin/id", &["-u"], "CI user id")?;
+        let domain = format!("gui/{uid}");
+        let launchctl = Path::new("/bin/launchctl");
+        if !self.launchctl_knows_with(launchctl, &domain) {
+            bail!(
+                "the {} GUI session is not active; log in locally first",
+                self.config.host.ci_user
+            );
+        }
+        self.activate_with(&domain, launchctl, changed_runners)
+    }
+
+    pub(super) fn activate_provisioned(
+        &self,
+        changed_runners: &BTreeSet<&'static str>,
+    ) -> Result<()> {
+        self.activate_agents(Some(changed_runners))
+    }
+
+    fn activate_with(
+        &self,
+        domain: &str,
+        launchctl: &Path,
+        changed_runners: Option<&BTreeSet<&'static str>>,
+    ) -> Result<()> {
+        let launchctl_text = path_text(launchctl)?;
+        for name in Self::AGENTS {
+            let label = format!("com.zvuk.kithara-ci.{name}");
+            let plist = self.agent_root().join(format!("{label}.plist"));
+            if !plist.is_file() {
+                continue;
+            }
+            let service = format!("{domain}/{label}");
+            if Self::RUNNER_AGENTS.contains(&name) {
+                let plist_changed = changed_runners.is_none_or(|changed| changed.contains(name));
+                if !plist_changed
+                    && self.service_state(launchctl, &service, &label)?
+                        == LaunchdServiceState::Loaded
+                {
+                    info!(
+                        %service,
+                        "runner agent plist unchanged; gitlab-runner reloads config in place"
+                    );
+                    continue;
+                }
+                self.schedule_detached_reload(domain, launchctl, name, &label, &plist)?;
+                continue;
+            }
+            self.bootout_if_loaded(launchctl, &service, "unload CI launch agent")?;
+            self.await_unload_with(launchctl, &service)?;
+            self.process.run(
+                launchctl_text,
+                &["bootstrap", domain, path_text(&plist)?],
+                "load CI launch agent",
+            )?;
+            self.process.run(
+                launchctl_text,
+                &["enable", &service],
+                "enable CI launch agent",
+            )?;
+            self.process.run(
+                launchctl_text,
+                &["kickstart", "-k", &service],
+                "start CI launch agent",
+            )?;
+        }
+        info!("CI user services activated");
+        Ok(())
+    }
+
+    fn agent_root(&self) -> PathBuf {
+        self.ci_home().join("Library/LaunchAgents")
+    }
+
+    /// launchd tears a service down asynchronously, and bootstrapping one
+    /// that is still on its way out fails with `EIO` — which would leave the
+    /// service unloaded and its process stopped.
+    fn await_unload_with(&self, launchctl: &Path, service: &str) -> Result<()> {
+        const ATTEMPTS: u32 = 120;
+        const POLL: Duration = Duration::from_millis(500);
+        for _ in 0..ATTEMPTS {
+            if !self.launchctl_knows_with(launchctl, service) {
+                return Ok(());
+            }
+            thread::sleep(POLL);
+        }
+        bail!("{service} is still loaded after being booted out")
+    }
+
+    fn bootout_if_loaded(&self, launchctl: &Path, service: &str, context: &str) -> Result<()> {
+        let output = self
+            .process
+            .command(launchctl)
+            .args(["bootout", service])
+            .output()
+            .with_context(|| format!("starting {context}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        match self.service_state(launchctl, service, context)? {
+            LaunchdServiceState::Absent => Ok(()),
+            LaunchdServiceState::Loaded => {
+                bail!(
+                    "{context} failed with exit code {}: {}",
+                    output.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )
+            }
+        }
+    }
 
     /// Cargo workers one admitted job may occupy.
     ///
@@ -79,8 +201,12 @@ impl<'a> RunnerManager<'a> {
         format!("CARGO_BUILD_JOBS={}", self.cargo_build_jobs())
     }
 
-    pub(super) const fn new(config: &'a CiConfig, process: &'a Process) -> Self {
-        Self { config, process }
+    pub(super) fn ci_home(&self) -> PathBuf {
+        self.config
+            .host
+            .host_root
+            .join("home")
+            .join(&self.config.host.ci_user)
     }
 
     pub(super) fn configure(&self) -> Result<BTreeSet<&'static str>> {
@@ -167,368 +293,6 @@ impl<'a> RunnerManager<'a> {
         Ok(changed)
     }
 
-    fn verify_command(&self, config: &Path) -> Result<Command> {
-        let mut command = self
-            .process
-            .command(path_text(&self.config.host.brew_tool("gitlab-runner"))?);
-        command.args(["verify", "--config", path_text(config)?]);
-        for name in Self::VERIFY_CLEARED_ENV {
-            command.env_remove(name);
-        }
-        Ok(command)
-    }
-
-    fn retire_legacy_macos_runner(&self, domain: &str, launchctl: &Path) -> Result<()> {
-        let service = format!("{domain}/{}", Self::LEGACY_MACOS_RUNNER_LABEL);
-        self.bootout_if_loaded(launchctl, &service, "retiring legacy macOS runner")?;
-        let plist = self
-            .agent_root()
-            .join(format!("{}.plist", Self::LEGACY_MACOS_RUNNER_LABEL));
-        match fs::remove_file(&plist) {
-            Ok(()) => info!(path = %plist.display(), "removed legacy macOS runner agent"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("removing legacy runner agent {}", plist.display()));
-            }
-        }
-        Ok(())
-    }
-
-    fn bootout_if_loaded(&self, launchctl: &Path, service: &str, context: &str) -> Result<()> {
-        let output = self
-            .process
-            .command(launchctl)
-            .args(["bootout", service])
-            .output()
-            .with_context(|| format!("starting {context}"))?;
-        if output.status.success() {
-            return Ok(());
-        }
-        match self.service_state(launchctl, service, context)? {
-            LaunchdServiceState::Absent => Ok(()),
-            LaunchdServiceState::Loaded => {
-                bail!(
-                    "{context} failed with exit code {}: {}",
-                    output.status.code().unwrap_or(-1),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )
-            }
-        }
-    }
-
-    fn service_state(
-        &self,
-        launchctl: &Path,
-        service: &str,
-        context: &str,
-    ) -> Result<LaunchdServiceState> {
-        let output = self
-            .process
-            .command(launchctl)
-            .args(["print", service])
-            .output()
-            .with_context(|| format!("starting probe for {context}"))?;
-        if output.status.success() {
-            return Ok(LaunchdServiceState::Loaded);
-        }
-        if launchctl_reports_absent(
-            service,
-            output.status.code(),
-            &output.stdout,
-            &output.stderr,
-        ) {
-            return Ok(LaunchdServiceState::Absent);
-        }
-        bail!(
-            "probe {context} failed with exit code {}: {}",
-            output.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
-    }
-
-    pub(super) fn activate(&self) -> Result<()> {
-        self.activate_agents(None)
-    }
-
-    pub(super) fn activate_provisioned(
-        &self,
-        changed_runners: &BTreeSet<&'static str>,
-    ) -> Result<()> {
-        self.activate_agents(Some(changed_runners))
-    }
-
-    fn activate_agents(&self, changed_runners: Option<&BTreeSet<&'static str>>) -> Result<()> {
-        require_macos()?;
-        self.require_ci_user()?;
-        let uid = self.process.capture("/usr/bin/id", &["-u"], "CI user id")?;
-        let domain = format!("gui/{uid}");
-        let launchctl = Path::new("/bin/launchctl");
-        if !self.launchctl_knows_with(launchctl, &domain) {
-            bail!(
-                "the {} GUI session is not active; log in locally first",
-                self.config.host.ci_user
-            );
-        }
-        self.activate_with(&domain, launchctl, changed_runners)
-    }
-
-    fn activate_with(
-        &self,
-        domain: &str,
-        launchctl: &Path,
-        changed_runners: Option<&BTreeSet<&'static str>>,
-    ) -> Result<()> {
-        let launchctl_text = path_text(launchctl)?;
-        for name in Self::AGENTS {
-            let label = format!("com.zvuk.kithara-ci.{name}");
-            let plist = self.agent_root().join(format!("{label}.plist"));
-            if !plist.is_file() {
-                continue;
-            }
-            let service = format!("{domain}/{label}");
-            if Self::RUNNER_AGENTS.contains(&name) {
-                let plist_changed = changed_runners.is_none_or(|changed| changed.contains(name));
-                if !plist_changed
-                    && self.service_state(launchctl, &service, &label)?
-                        == LaunchdServiceState::Loaded
-                {
-                    info!(
-                        %service,
-                        "runner agent plist unchanged; gitlab-runner reloads config in place"
-                    );
-                    continue;
-                }
-                self.schedule_detached_reload(domain, launchctl, name, &label, &plist)?;
-                continue;
-            }
-            self.bootout_if_loaded(launchctl, &service, "unload CI launch agent")?;
-            self.await_unload_with(launchctl, &service)?;
-            self.process.run(
-                launchctl_text,
-                &["bootstrap", domain, path_text(&plist)?],
-                "load CI launch agent",
-            )?;
-            self.process.run(
-                launchctl_text,
-                &["enable", &service],
-                "enable CI launch agent",
-            )?;
-            self.process.run(
-                launchctl_text,
-                &["kickstart", "-k", &service],
-                "start CI launch agent",
-            )?;
-        }
-        info!("CI user services activated");
-        Ok(())
-    }
-
-    /// Schedules a one-shot launchd agent that gracefully drains `gitlab-runner`
-    /// with `SIGQUIT`, waits for all in-flight jobs to finish, and reloads the
-    /// runner agent with its updated plist.
-    fn schedule_detached_reload(
-        &self,
-        domain: &str,
-        launchctl: &Path,
-        name: &str,
-        label: &str,
-        plist: &Path,
-    ) -> Result<()> {
-        let launchctl_text = path_text(launchctl)?;
-        let reload_label = format!("com.zvuk.kithara-ci.reload-{name}");
-        let reload_service = format!("{domain}/{reload_label}");
-        let reload_plist = self.agent_root().join(format!("{reload_label}.plist"));
-        let target_service = format!("{domain}/{label}");
-        let script = detached_reload_script(&DetachedReloadSpec {
-            launchctl: launchctl_text,
-            domain,
-            target_service: &target_service,
-            target_plist: path_text(plist)?,
-            reload_service: &reload_service,
-            reload_plist: path_text(&reload_plist)?,
-            drain_timeout_secs: Self::MAX_RUNNER_JOB_TIMEOUT_SECS,
-        });
-        let definition = launchd(
-            &reload_label,
-            &["/bin/sh", "-c", &script],
-            &self
-                .config
-                .host
-                .host_root
-                .join(format!("logs/reload-{name}.log")),
-            "/usr/bin:/bin:/usr/sbin:/sbin",
-            "",
-        );
-        fs::write(&reload_plist, definition)
-            .with_context(|| format!("writing detached reload agent {}", reload_plist.display()))?;
-        self.bootout_if_loaded(
-            launchctl,
-            &reload_service,
-            "unload previous detached runner reload agent",
-        )?;
-        self.await_unload_with(launchctl, &reload_service)?;
-        self.process.run(
-            launchctl_text,
-            &["bootstrap", domain, path_text(&reload_plist)?],
-            "load detached runner reload agent",
-        )?;
-        self.process.run(
-            launchctl_text,
-            &["enable", &reload_service],
-            "enable detached runner reload agent",
-        )?;
-        self.process.run(
-            launchctl_text,
-            &["kickstart", "-k", &reload_service],
-            "start detached runner reload agent",
-        )?;
-        info!(
-            %target_service,
-            %reload_label,
-            drain_timeout_secs = Self::MAX_RUNNER_JOB_TIMEOUT_SECS,
-            "scheduled detached graceful runner reload"
-        );
-        Ok(())
-    }
-
-    /// `launchctl print` answers for a domain or a loaded service and fails
-    /// otherwise. Its output is enormous, so keep it off the console.
-    fn launchctl_knows_with(&self, launchctl: &Path, target: &str) -> bool {
-        self.process
-            .command(launchctl)
-            .args(["print", target])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    }
-
-    /// launchd tears a service down asynchronously, and bootstrapping one
-    /// that is still on its way out fails with `EIO` — which would leave the
-    /// service unloaded and its process stopped.
-    fn await_unload_with(&self, launchctl: &Path, service: &str) -> Result<()> {
-        const ATTEMPTS: u32 = 120;
-        const POLL: Duration = Duration::from_millis(500);
-        for _ in 0..ATTEMPTS {
-            if !self.launchctl_knows_with(launchctl, service) {
-                return Ok(());
-            }
-            thread::sleep(POLL);
-        }
-        bail!("{service} is still loaded after being booted out")
-    }
-
-    /// General build registrations leave one slot to the independent device process.
-    fn runner_config(&self, tokens: &Tokens) -> Result<String> {
-        let registrations = tokens
-            .macos
-            .iter()
-            .enumerate()
-            .map(|(index, token)| {
-                (
-                    format!("kithara-mac-mini-macos-{}", index + 1),
-                    token.as_str(),
-                    1,
-                )
-            })
-            .chain([
-                (
-                    "kithara-mac-mini-android".to_owned(),
-                    tokens.android.as_str(),
-                    0,
-                ),
-                (
-                    "kithara-mac-mini-release".to_owned(),
-                    tokens.release.as_str(),
-                    0,
-                ),
-            ]);
-        self.shell_config(self.config.host.job_concurrency - 1, registrations)
-    }
-
-    fn device_config(&self, token: &str) -> Result<String> {
-        self.shell_config(1, [(consts::MAC_DEVICE_DESCRIPTION.to_owned(), token, 1)])
-    }
-
-    fn measurement_config(&self, token: &str) -> Result<String> {
-        self.shell_config(1, [(consts::MAC_MEASURE_DESCRIPTION.to_owned(), token, 1)])
-    }
-
-    fn shell_config<'b>(
-        &self,
-        concurrency: usize,
-        registrations: impl IntoIterator<Item = (String, &'b str, usize)>,
-    ) -> Result<String> {
-        let cargo_build_jobs = self.cargo_build_jobs_env();
-        let root = self.config.host.host_root.display();
-        let preflight = toml::Value::String(
-            [
-                format!("{root}/toolchains/shared-bin/kithara-ci"),
-                "ci".to_owned(),
-                "host".to_owned(),
-                "mac".to_owned(),
-                "--config".to_owned(),
-                format!("{root}/services/mac-host.toml"),
-                "--pins".to_owned(),
-                format!("{root}/services/pins.toml"),
-                "preflight".to_owned(),
-            ]
-            .into_iter()
-            .map(|argument| format!("'{}'", argument.replace('\'', "'\\''")))
-            .collect::<Vec<_>>()
-            .join(" "),
-        );
-        let builds = self.config.host.build_root().display();
-        let url = self.config.host.gitlab_origin();
-        let lane_config = consts::MAC_CONFIG_PATH;
-        let cargo_home = consts::CARGO_HOME_DIR;
-        let sccache_environment = self.store_environment()?;
-        let kache = |file: PathBuf| {
-            sccache_environment
-                .as_ref()
-                .map(|_| ("KACHE_HOST_CONFIG".to_owned(), file.display().to_string()))
-        };
-        let shell_kache = kache(self.kache_root().join(consts::KACHE_HOST_FILE));
-        let sccache_s3 = sccache_environment
-            .into_iter()
-            .flatten()
-            .chain(shell_kache)
-            .chain([
-                (
-                    consts::KACHE_LOCAL_ROOT_ENV.to_owned(),
-                    self.config
-                        .host
-                        .host_root
-                        .join("cache")
-                        .display()
-                        .to_string(),
-                ),
-                (
-                    "RUSTUP_TOOLCHAIN".to_owned(),
-                    self.config.pins.stable_toolchain.clone(),
-                ),
-                (
-                    "NEXTEST_TEST_THREADS".to_owned(),
-                    self.cargo_build_jobs().to_string(),
-                ),
-                (
-                    "SCCACHE_CACHE_SIZE".to_owned(),
-                    self.config.host.sccache_size.clone(),
-                ),
-            ])
-            .map(|(name, value)| format!(", \"{name}={value}\""))
-            .collect::<String>();
-        let registrations = registrations.into_iter().map(|(name, token, limit)| {
-                format!(
-                    "[[runners]]\n  name = \"{name}\"\n  url = \"{url}\"\n  token = \"{token}\"\n  limit = {limit}\n  executor = \"shell\"\n  shell = \"bash\"\n  pre_get_sources_script = {preflight}\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\", \"SCCACHE_SERVER_UDS=/tmp/{name}-sccache.sock\", \"{cargo_build_jobs}\"{sccache_s3}]\n\n"
-                )
-        }).collect::<String>();
-        Ok(format!(
-            "concurrent = {concurrency}\ncheck_interval = 3\nshutdown_timeout = 30\n\n{registrations}"
-        ))
-    }
-
     /// The control registration takes one job at a time, in a runner process
     /// of its own so the build registrations' `concurrent` never holds it. It
     /// carries no compiler cache and no host preflight: a control job compiles
@@ -545,6 +309,23 @@ impl<'a> RunnerManager<'a> {
             "concurrent = 1\ncheck_interval = 3\nshutdown_timeout = 30\n\n\
              [[runners]]\n  name = \"{name}\"\n  url = \"{url}\"\n  token = \"{token}\"\n  limit = 1\n  executor = \"shell\"\n  shell = \"bash\"\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\"]\n"
         )
+    }
+
+    fn copy_shared_tool(&self, name: &str) -> Result<()> {
+        replace_file(
+            &self.config.host.brew_tool(name),
+            &self
+                .config
+                .host
+                .host_root
+                .join("toolchains/shared-bin")
+                .join(name),
+        )
+        .with_context(|| format!("installing shared {name}"))
+    }
+
+    fn device_config(&self, token: &str) -> Result<String> {
+        self.shell_config(1, [(consts::MAC_DEVICE_DESCRIPTION.to_owned(), token, 1)])
     }
 
     /// Issues service registrations before provisioning changes installed host state.
@@ -644,19 +425,6 @@ impl<'a> RunnerManager<'a> {
         Ok(changed)
     }
 
-    fn copy_shared_tool(&self, name: &str) -> Result<()> {
-        replace_file(
-            &self.config.host.brew_tool(name),
-            &self
-                .config
-                .host
-                .host_root
-                .join("toolchains/shared-bin")
-                .join(name),
-        )
-        .with_context(|| format!("installing shared {name}"))
-    }
-
     /// Native bootstrap configuration shared by runners; each job selects its trust scope.
     pub(super) fn kache_host_files(&self) -> Result<Vec<(PathBuf, String)>> {
         let Some(environment) = self.store_environment()? else {
@@ -688,13 +456,20 @@ impl<'a> RunnerManager<'a> {
             .join(consts::KACHE_DIR)
     }
 
-    pub(super) fn store_environment(&self) -> Result<Option<BTreeMap<String, String>>> {
-        self.config
-            .host
-            .sccache_s3_env_file
-            .as_deref()
-            .map(client_environment)
-            .transpose()
+    /// `launchctl print` answers for a domain or a loaded service and fails
+    /// otherwise. Its output is enormous, so keep it off the console.
+    fn launchctl_knows_with(&self, launchctl: &Path, target: &str) -> bool {
+        self.process
+            .command(launchctl)
+            .args(["print", target])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    fn measurement_config(&self, token: &str) -> Result<String> {
+        self.shell_config(1, [(consts::MAC_MEASURE_DESCRIPTION.to_owned(), token, 1)])
     }
 
     pub(super) fn require_ci_user(&self) -> Result<()> {
@@ -710,16 +485,241 @@ impl<'a> RunnerManager<'a> {
         Ok(())
     }
 
-    pub(super) fn ci_home(&self) -> PathBuf {
-        self.config
-            .host
-            .host_root
-            .join("home")
-            .join(&self.config.host.ci_user)
+    fn retire_legacy_macos_runner(&self, domain: &str, launchctl: &Path) -> Result<()> {
+        let service = format!("{domain}/{}", Self::LEGACY_MACOS_RUNNER_LABEL);
+        self.bootout_if_loaded(launchctl, &service, "retiring legacy macOS runner")?;
+        let plist = self
+            .agent_root()
+            .join(format!("{}.plist", Self::LEGACY_MACOS_RUNNER_LABEL));
+        match fs::remove_file(&plist) {
+            Ok(()) => info!(path = %plist.display(), "removed legacy macOS runner agent"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("removing legacy runner agent {}", plist.display()));
+            }
+        }
+        Ok(())
     }
 
-    fn agent_root(&self) -> PathBuf {
-        self.ci_home().join("Library/LaunchAgents")
+    /// General build registrations leave one slot to the independent device process.
+    fn runner_config(&self, tokens: &Tokens) -> Result<String> {
+        let registrations = tokens
+            .macos
+            .iter()
+            .enumerate()
+            .map(|(index, token)| {
+                (
+                    format!("kithara-mac-mini-macos-{}", index + 1),
+                    token.as_str(),
+                    1,
+                )
+            })
+            .chain([
+                (
+                    "kithara-mac-mini-android".to_owned(),
+                    tokens.android.as_str(),
+                    0,
+                ),
+                (
+                    "kithara-mac-mini-release".to_owned(),
+                    tokens.release.as_str(),
+                    0,
+                ),
+            ]);
+        self.shell_config(self.config.host.job_concurrency - 1, registrations)
+    }
+
+    /// Schedules a one-shot launchd agent that gracefully drains `gitlab-runner`
+    /// with `SIGQUIT`, waits for all in-flight jobs to finish, and reloads the
+    /// runner agent with its updated plist.
+    fn schedule_detached_reload(
+        &self,
+        domain: &str,
+        launchctl: &Path,
+        name: &str,
+        label: &str,
+        plist: &Path,
+    ) -> Result<()> {
+        let launchctl_text = path_text(launchctl)?;
+        let reload_label = format!("com.zvuk.kithara-ci.reload-{name}");
+        let reload_service = format!("{domain}/{reload_label}");
+        let reload_plist = self.agent_root().join(format!("{reload_label}.plist"));
+        let target_service = format!("{domain}/{label}");
+        let script = detached_reload_script(&DetachedReloadSpec {
+            launchctl: launchctl_text,
+            domain,
+            target_service: &target_service,
+            target_plist: path_text(plist)?,
+            reload_service: &reload_service,
+            reload_plist: path_text(&reload_plist)?,
+            drain_timeout_secs: Self::MAX_RUNNER_JOB_TIMEOUT_SECS,
+        });
+        let definition = launchd(
+            &reload_label,
+            &["/bin/sh", "-c", &script],
+            &self
+                .config
+                .host
+                .host_root
+                .join(format!("logs/reload-{name}.log")),
+            "/usr/bin:/bin:/usr/sbin:/sbin",
+            "",
+        );
+        fs::write(&reload_plist, definition)
+            .with_context(|| format!("writing detached reload agent {}", reload_plist.display()))?;
+        self.bootout_if_loaded(
+            launchctl,
+            &reload_service,
+            "unload previous detached runner reload agent",
+        )?;
+        self.await_unload_with(launchctl, &reload_service)?;
+        self.process.run(
+            launchctl_text,
+            &["bootstrap", domain, path_text(&reload_plist)?],
+            "load detached runner reload agent",
+        )?;
+        self.process.run(
+            launchctl_text,
+            &["enable", &reload_service],
+            "enable detached runner reload agent",
+        )?;
+        self.process.run(
+            launchctl_text,
+            &["kickstart", "-k", &reload_service],
+            "start detached runner reload agent",
+        )?;
+        info!(
+            %target_service,
+            %reload_label,
+            drain_timeout_secs = Self::MAX_RUNNER_JOB_TIMEOUT_SECS,
+            "scheduled detached graceful runner reload"
+        );
+        Ok(())
+    }
+
+    fn service_state(
+        &self,
+        launchctl: &Path,
+        service: &str,
+        context: &str,
+    ) -> Result<LaunchdServiceState> {
+        let output = self
+            .process
+            .command(launchctl)
+            .args(["print", service])
+            .output()
+            .with_context(|| format!("starting probe for {context}"))?;
+        if output.status.success() {
+            return Ok(LaunchdServiceState::Loaded);
+        }
+        if launchctl_reports_absent(
+            service,
+            output.status.code(),
+            &output.stdout,
+            &output.stderr,
+        ) {
+            return Ok(LaunchdServiceState::Absent);
+        }
+        bail!(
+            "probe {context} failed with exit code {}: {}",
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    fn shell_config<'b>(
+        &self,
+        concurrency: usize,
+        registrations: impl IntoIterator<Item = (String, &'b str, usize)>,
+    ) -> Result<String> {
+        let cargo_build_jobs = self.cargo_build_jobs_env();
+        let root = self.config.host.host_root.display();
+        let preflight = toml::Value::String(
+            [
+                format!("{root}/toolchains/shared-bin/kithara-ci"),
+                "ci".to_owned(),
+                "host".to_owned(),
+                "mac".to_owned(),
+                "--config".to_owned(),
+                format!("{root}/services/mac-host.toml"),
+                "--pins".to_owned(),
+                format!("{root}/services/pins.toml"),
+                "preflight".to_owned(),
+            ]
+            .into_iter()
+            .map(|argument| format!("'{}'", argument.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join(" "),
+        );
+        let builds = self.config.host.build_root().display();
+        let url = self.config.host.gitlab_origin();
+        let lane_config = consts::MAC_CONFIG_PATH;
+        let cargo_home = consts::CARGO_HOME_DIR;
+        let sccache_environment = self.store_environment()?;
+        let kache = |file: PathBuf| {
+            sccache_environment
+                .as_ref()
+                .map(|_| ("KACHE_HOST_CONFIG".to_owned(), file.display().to_string()))
+        };
+        let shell_kache = kache(self.kache_root().join(consts::KACHE_HOST_FILE));
+        let sccache_s3 = sccache_environment
+            .into_iter()
+            .flatten()
+            .chain(shell_kache)
+            .chain([
+                (
+                    consts::KACHE_LOCAL_ROOT_ENV.to_owned(),
+                    self.config
+                        .host
+                        .host_root
+                        .join("cache")
+                        .display()
+                        .to_string(),
+                ),
+                (
+                    "RUSTUP_TOOLCHAIN".to_owned(),
+                    self.config.pins.stable_toolchain.clone(),
+                ),
+                (
+                    "NEXTEST_TEST_THREADS".to_owned(),
+                    self.cargo_build_jobs().to_string(),
+                ),
+                (
+                    "SCCACHE_CACHE_SIZE".to_owned(),
+                    self.config.host.sccache_size.clone(),
+                ),
+            ])
+            .map(|(name, value)| format!(", \"{name}={value}\""))
+            .collect::<String>();
+        let registrations = registrations.into_iter().map(|(name, token, limit)| {
+                format!(
+                    "[[runners]]\n  name = \"{name}\"\n  url = \"{url}\"\n  token = \"{token}\"\n  limit = {limit}\n  executor = \"shell\"\n  shell = \"bash\"\n  pre_get_sources_script = {preflight}\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\", \"SCCACHE_SERVER_UDS=/tmp/{name}-sccache.sock\", \"{cargo_build_jobs}\"{sccache_s3}]\n\n"
+                )
+        }).collect::<String>();
+        Ok(format!(
+            "concurrent = {concurrency}\ncheck_interval = 3\nshutdown_timeout = 30\n\n{registrations}"
+        ))
+    }
+
+    pub(super) fn store_environment(&self) -> Result<Option<BTreeMap<String, String>>> {
+        self.config
+            .host
+            .sccache_s3_env_file
+            .as_deref()
+            .map(client_environment)
+            .transpose()
+    }
+
+    fn verify_command(&self, config: &Path) -> Result<Command> {
+        let mut command = self
+            .process
+            .command(path_text(&self.config.host.brew_tool("gitlab-runner"))?);
+        command.args(["verify", "--config", path_text(config)?]);
+        for name in Self::VERIFY_CLEARED_ENV {
+            command.env_remove(name);
+        }
+        Ok(command)
     }
 }
 

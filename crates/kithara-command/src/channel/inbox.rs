@@ -73,13 +73,25 @@ impl<P: Protocol> Inbox<P> {
         }
     }
 
-    fn level(&mut self) -> LevelInbox<'_, P> {
-        LevelInbox {
-            docket: &mut self.docket,
-            sink: Sink::Plain(&mut self.answers),
-            answered: &self.answered,
-            lifecycle: None,
+    /// Aborts unpublished proposals, leaving accepted execution untouched.
+    pub fn abort_proposals(&mut self) {
+        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
+            sent.publication
+                .as_ref()
+                .is_some_and(|participant| participant.state() != PublicationState::Published)
+        }) {
+            if sent.publication.as_ref().is_some_and(Participant::abort) {
+                self.level().reject(sent, Rejection::Aborted);
+            } else {
+                self.docket.schedule.insert(sent);
+            }
         }
+    }
+
+    /// Answers a committed batch at its original moment, without judging its basis again.
+    /// Returns false if the inbox no longer holds the committed batch.
+    pub fn complete(&mut self, seq: Seq, data: P::Applied) -> bool {
+        self.level().complete(seq, data)
     }
 
     /// Drains arrivals without judging them; Deferred batches bypass the timed schedule.
@@ -89,17 +101,31 @@ impl<P: Protocol> Inbox<P> {
         }
     }
 
-    /// Registers `cx` for arrivals or sender teardown and drains without judging.
-    /// Retained scheduled work, including unpublished proposals, keeps this ready.
-    pub fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        self.wake.register(cx.waker());
-        let closed = self.is_closed();
-        self.drain();
-        if closed || self.docket.schedule.peek().is_some() || !self.docket.arrived.is_empty() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
+    /// Expires unpublished proposals before rendering through `frontier` frames
+    /// past `start`. Returns whether expiry changed the schedule.
+    pub fn expire_proposals(&mut self, start: P::Clock, frontier: u64) -> bool {
+        let mut expired = false;
+        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
+            sent.publication.as_ref().is_some_and(|participant| participant.state() != PublicationState::Published)
+                && matches!(sent.when, When::At(at) if P::frames_since(at, start).is_none_or(|lead| lead < frontier))
+        }) {
+            if sent.publication.as_ref().is_some_and(Participant::abort) {
+                expired = true;
+                self.level().reject(sent, Rejection::Aborted);
+            } else {
+                self.docket.schedule.insert(sent);
+            }
         }
+        expired
+    }
+
+    /// Whether a timed proposal still owns this level.
+    #[must_use]
+    pub fn has_proposals(&self) -> bool {
+        self.docket
+            .schedule
+            .iter()
+            .any(|sent| sent.publication.is_some())
     }
 
     /// Whether the sender is gone and no more batches can arrive.
@@ -108,17 +134,23 @@ impl<P: Protocol> Inbox<P> {
         !self.pending.write_is_held()
     }
 
-    delegate::delegate! {
-        to self.docket {
-            /// Frames until the earliest timed batch, excluding arrivals and parked batches.
-            #[must_use]
-            pub fn frames_until_due(&self, start: P::Clock) -> Option<u64>;
-            /// Whether the batch remains parked in this level.
-            #[must_use]
-            pub fn is_parked(&self, seq: Seq) -> bool;
-            /// Edits a committed batch in place while the inbox retains it and its credit.
-            pub fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]>;
+    fn level(&mut self) -> LevelInbox<'_, P> {
+        LevelInbox {
+            docket: &mut self.docket,
+            sink: Sink::Plain(&mut self.answers),
+            answered: &self.answered,
+            lifecycle: None,
         }
+    }
+
+    /// A deferred arrival, with no verdict until the executor parks or refuses it.
+    pub fn next_deferred(&mut self) -> Option<Deferred<'_, P>> {
+        self.level().take_deferred()
+    }
+
+    /// The next due batch, in time then send order, with Late and Stale answered on the way.
+    pub fn next_due(&mut self, start: P::Clock, frames: usize) -> Option<Due<'_, P>> {
+        self.level().take_due(start, frames)
     }
 
     /// The batch that runs next when it waits for a frame of the clock, without
@@ -136,6 +168,19 @@ impl<P: Protocol> Inbox<P> {
                     .is_none_or(|participant| participant.state() == PublicationState::Published),
             }),
             When::Next | When::Deferred => None,
+        }
+    }
+
+    /// Registers `cx` for arrivals or sender teardown and drains without judging.
+    /// Retained scheduled work, including unpublished proposals, keeps this ready.
+    pub fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.wake.register(cx.waker());
+        let closed = self.is_closed();
+        self.drain();
+        if closed || self.docket.schedule.peek().is_some() || !self.docket.arrived.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
     }
 
@@ -214,61 +259,6 @@ impl<P: Protocol> Inbox<P> {
         changed
     }
 
-    fn reject_aborted_proposals(&mut self) -> bool {
-        let mut changed = false;
-        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
-            sent.publication
-                .as_ref()
-                .is_some_and(|participant| participant.state() == PublicationState::Aborted)
-        }) {
-            changed = true;
-            self.level().reject(sent, Rejection::Aborted);
-        }
-        changed
-    }
-
-    /// Whether a timed proposal still owns this level.
-    #[must_use]
-    pub fn has_proposals(&self) -> bool {
-        self.docket
-            .schedule
-            .iter()
-            .any(|sent| sent.publication.is_some())
-    }
-
-    /// Aborts unpublished proposals, leaving accepted execution untouched.
-    pub fn abort_proposals(&mut self) {
-        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
-            sent.publication
-                .as_ref()
-                .is_some_and(|participant| participant.state() != PublicationState::Published)
-        }) {
-            if sent.publication.as_ref().is_some_and(Participant::abort) {
-                self.level().reject(sent, Rejection::Aborted);
-            } else {
-                self.docket.schedule.insert(sent);
-            }
-        }
-    }
-
-    /// Expires unpublished proposals before rendering through `frontier` frames
-    /// past `start`. Returns whether expiry changed the schedule.
-    pub fn expire_proposals(&mut self, start: P::Clock, frontier: u64) -> bool {
-        let mut expired = false;
-        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
-            sent.publication.as_ref().is_some_and(|participant| participant.state() != PublicationState::Published)
-                && matches!(sent.when, When::At(at) if P::frames_since(at, start).is_none_or(|lead| lead < frontier))
-        }) {
-            if sent.publication.as_ref().is_some_and(Participant::abort) {
-                expired = true;
-                self.level().reject(sent, Rejection::Aborted);
-            } else {
-                self.docket.schedule.insert(sent);
-            }
-        }
-        expired
-    }
-
     /// Refuses all proposals before an executor invalidates their prepared basis.
     /// Returns whether publication had already won; refusal is then an execution fault.
     pub fn refuse_proposals(&mut self, refusal: P::Refusal) -> bool
@@ -287,25 +277,31 @@ impl<P: Protocol> Inbox<P> {
         accepted
     }
 
-    /// The next due batch, in time then send order, with Late and Stale answered on the way.
-    pub fn next_due(&mut self, start: P::Clock, frames: usize) -> Option<Due<'_, P>> {
-        self.level().take_due(start, frames)
+    /// Drains and refuses every At batch, leaving Next, Deferred and parked batches untouched.
+    pub fn refuse_timed(&mut self, refusal: P::Refusal)
+    where
+        P::Refusal: Clone,
+    {
+        self.drain();
+        self.level().refuse_timed(refusal);
     }
 
-    /// A deferred arrival, with no verdict until the executor parks or refuses it.
-    pub fn next_deferred(&mut self) -> Option<Deferred<'_, P>> {
-        self.level().take_deferred()
+    fn reject_aborted_proposals(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
+            sent.publication
+                .as_ref()
+                .is_some_and(|participant| participant.state() == PublicationState::Aborted)
+        }) {
+            changed = true;
+            self.level().reject(sent, Rejection::Aborted);
+        }
+        changed
     }
 
     /// Resumes a parked batch at `at`, judging its basis and measuring its offset from `start`.
     pub fn resume(&mut self, seq: Seq, start: P::Clock, at: P::Clock) -> Option<Due<'_, P>> {
         self.level().take_parked(seq, start, at)
-    }
-
-    /// Answers a committed batch at its original moment, without judging its basis again.
-    /// Returns false if the inbox no longer holds the committed batch.
-    pub fn complete(&mut self, seq: Seq, data: P::Applied) -> bool {
-        self.level().complete(seq, data)
     }
 
     /// Drains and walks one block, handing each uninterrupted stretch and due batch to `step`.
@@ -330,13 +326,17 @@ impl<P: Protocol> Inbox<P> {
         }
     }
 
-    /// Drains and refuses every At batch, leaving Next, Deferred and parked batches untouched.
-    pub fn refuse_timed(&mut self, refusal: P::Refusal)
-    where
-        P::Refusal: Clone,
-    {
-        self.drain();
-        self.level().refuse_timed(refusal);
+    delegate::delegate! {
+        to self.docket {
+            /// Frames until the earliest timed batch, excluding arrivals and parked batches.
+            #[must_use]
+            pub fn frames_until_due(&self, start: P::Clock) -> Option<u64>;
+            /// Whether the batch remains parked in this level.
+            #[must_use]
+            pub fn is_parked(&self, seq: Seq) -> bool;
+            /// Edits a committed batch in place while the inbox retains it and its credit.
+            pub fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]>;
+        }
     }
 }
 

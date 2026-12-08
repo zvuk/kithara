@@ -31,42 +31,6 @@ impl Fraction {
 }
 
 impl Trajectory {
-    /// Aligns an observed source phase while preserving the retained analytic basis.
-    ///
-    /// # Errors
-    /// Returns an error if translating the source basis is unrepresentable.
-    pub fn reanchor(
-        &mut self,
-        start: u64,
-        rate: NonZeroU32,
-        position: (u128, NonZeroU128),
-    ) -> Result<(), ElasticError> {
-        let position =
-            Fraction::new(position.0, position.1.get()).ok_or(ElasticError::SampleCountOverflow)?;
-        let previous = self.at_offset(start, rate, 0)?;
-        let previous = Fraction {
-            numerator: previous.0,
-            denominator: previous.1,
-        };
-        let origin = self
-            .curve_origin
-            .map(|(origin, elapsed)| {
-                let translated = match position.compare(previous) {
-                    Ordering::Less => previous.sub(position).and_then(|offset| origin.sub(offset)),
-                    Ordering::Equal | Ordering::Greater => {
-                        position.sub(previous).and_then(|offset| origin.add(offset))
-                    }
-                };
-                translated
-                    .map(|origin| (origin, elapsed))
-                    .ok_or(ElasticError::SampleCountOverflow)
-            })
-            .transpose()?;
-        self.position = Some(Phase::Exact(position));
-        self.curve_origin = origin;
-        Ok(())
-    }
-
     /// Finds the first output boundary reaching an exact source endpoint.
     ///
     /// An inclusive limit bounds the search before the next accepted command.
@@ -138,5 +102,41 @@ impl Trajectory {
             hang_reset!();
         }
         Ok(None)
+    }
+
+    /// Aligns an observed source phase while preserving the retained analytic basis.
+    ///
+    /// # Errors
+    /// Returns an error if translating the source basis is unrepresentable.
+    pub fn reanchor(
+        &mut self,
+        start: u64,
+        rate: NonZeroU32,
+        position: (u128, NonZeroU128),
+    ) -> Result<(), ElasticError> {
+        let position =
+            Fraction::new(position.0, position.1.get()).ok_or(ElasticError::SampleCountOverflow)?;
+        let previous = self.at_offset(start, rate, 0)?;
+        let previous = Fraction {
+            numerator: previous.0,
+            denominator: previous.1,
+        };
+        let origin = self
+            .curve_origin
+            .map(|(origin, elapsed)| {
+                let translated = match position.compare(previous) {
+                    Ordering::Less => previous.sub(position).and_then(|offset| origin.sub(offset)),
+                    Ordering::Equal | Ordering::Greater => {
+                        position.sub(previous).and_then(|offset| origin.add(offset))
+                    }
+                };
+                translated
+                    .map(|origin| (origin, elapsed))
+                    .ok_or(ElasticError::SampleCountOverflow)
+            })
+            .transpose()?;
+        self.position = Some(Phase::Exact(position));
+        self.curve_origin = origin;
+        Ok(())
     }
 }

@@ -154,10 +154,6 @@ struct Decoded {
 }
 
 impl Decoded {
-    fn end(&self) -> usize {
-        self.start + self.mono.len()
-    }
-
     /// RMS of each whole beat, centred on its pulse so a sub-beat offset between decoders
     /// cannot move a pulse into the neighbouring window.
     fn beat_energy(&self, from: usize, to: usize) -> Vec<f64> {
@@ -168,6 +164,10 @@ impl Decoded {
             .take_while(|window| window + consts::BEAT_FRAMES <= to)
             .map(|window| f64::from(rms(&self.mono[window - self.start..][..consts::BEAT_FRAMES])))
             .collect()
+    }
+
+    fn end(&self) -> usize {
+        self.start + self.mono.len()
     }
 
     /// Absolute frames where the pulse train rises above half its peak level.

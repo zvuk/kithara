@@ -30,10 +30,6 @@ pub(super) struct TransportAudio {
 }
 
 impl TransportAudio {
-    fn invalid_data(detail: &'static str) -> io::Error {
-        io::Error::new(io::ErrorKind::InvalidData, detail)
-    }
-
     pub(super) fn new(
         source: ReadSeekAdapter<BoxedSource>,
         layout: Option<Arc<dyn ByteMap>>,
@@ -51,6 +47,53 @@ impl TransportAudio {
             consumed: 0,
             position: 0,
         }
+    }
+
+    pub(super) fn configuration(&mut self) -> DecodeResult<[u8; 2]> {
+        let mut packets = 0;
+        while self.context.payload_len < 7 {
+            if packets == consts::MAX_CONFIGURATION_PACKETS || !self.fill()? {
+                return Err(DecodeError::InvalidData {
+                    detail: "MPEG-TS input has no complete AAC configuration",
+                });
+            }
+            packets += 1;
+        }
+        let mut header = [0; 7];
+        header.copy_from_slice(&self.context.payload[..7]);
+        super::super::probe::audio_specific_config(header)
+    }
+
+    fn enter_segment(&mut self) -> io::Result<()> {
+        let Some(layout) = &self.layout else {
+            return Ok(());
+        };
+        let end = self.source.byte_pos_handle().load(Ordering::Acquire);
+        let start = end
+            .checked_sub(Packet::SIZE as u64)
+            .ok_or_else(|| Self::invalid_data("invalid MPEG-TS source position"))?;
+        if let Some(segment) = &self.segment
+            && segment.byte_range.contains(&start)
+        {
+            return if end <= segment.byte_range.end {
+                Ok(())
+            } else {
+                Err(Self::invalid_data(
+                    "MPEG-TS packet crosses a segment boundary",
+                ))
+            };
+        }
+        let segment = layout
+            .segment_at_byte(start)
+            .filter(|segment| end <= segment.byte_range.end)
+            .ok_or_else(|| Self::invalid_data("MPEG-TS packet has no source segment"))?;
+        if self.segment.is_some() {
+            // PES continuity belongs to one TS segment; ADTS framing spans the byte stream.
+            self.context.reset_program();
+            self.demux = Demultiplex::new(&mut self.context);
+        }
+        self.segment = Some(segment);
+        Ok(())
     }
 
     fn fill(&mut self) -> io::Result<bool> {
@@ -100,51 +143,8 @@ impl TransportAudio {
         Ok(true)
     }
 
-    fn enter_segment(&mut self) -> io::Result<()> {
-        let Some(layout) = &self.layout else {
-            return Ok(());
-        };
-        let end = self.source.byte_pos_handle().load(Ordering::Acquire);
-        let start = end
-            .checked_sub(Packet::SIZE as u64)
-            .ok_or_else(|| Self::invalid_data("invalid MPEG-TS source position"))?;
-        if let Some(segment) = &self.segment
-            && segment.byte_range.contains(&start)
-        {
-            return if end <= segment.byte_range.end {
-                Ok(())
-            } else {
-                Err(Self::invalid_data(
-                    "MPEG-TS packet crosses a segment boundary",
-                ))
-            };
-        }
-        let segment = layout
-            .segment_at_byte(start)
-            .filter(|segment| end <= segment.byte_range.end)
-            .ok_or_else(|| Self::invalid_data("MPEG-TS packet has no source segment"))?;
-        if self.segment.is_some() {
-            // PES continuity belongs to one TS segment; ADTS framing spans the byte stream.
-            self.context.reset_program();
-            self.demux = Demultiplex::new(&mut self.context);
-        }
-        self.segment = Some(segment);
-        Ok(())
-    }
-
-    pub(super) fn configuration(&mut self) -> DecodeResult<[u8; 2]> {
-        let mut packets = 0;
-        while self.context.payload_len < 7 {
-            if packets == consts::MAX_CONFIGURATION_PACKETS || !self.fill()? {
-                return Err(DecodeError::InvalidData {
-                    detail: "MPEG-TS input has no complete AAC configuration",
-                });
-            }
-            packets += 1;
-        }
-        let mut header = [0; 7];
-        header.copy_from_slice(&self.context.payload[..7]);
-        super::super::probe::audio_specific_config(header)
+    fn invalid_data(detail: &'static str) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, detail)
     }
 }
 
@@ -180,12 +180,12 @@ impl Seek for TransportAudio {
 }
 
 impl MediaSource for TransportAudio {
-    fn is_seekable(&self) -> bool {
-        false
-    }
-
     fn byte_len(&self) -> Option<u64> {
         None
+    }
+
+    fn is_seekable(&self) -> bool {
+        false
     }
 }
 

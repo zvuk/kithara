@@ -45,6 +45,30 @@ impl Probe {
         })
     }
 
+    fn build(&self, index: usize, name: &str) -> Result<()> {
+        let output = self
+            .client(index)
+            .args([
+                "rustc",
+                "--crate-name",
+                name,
+                "--crate-type",
+                "lib",
+                "--emit=dep-info,metadata,link",
+                "--out-dir",
+            ])
+            .arg(self.root.path().join(format!("out-{index}")))
+            .arg(self.root.path().join("probe.rs"))
+            .output()
+            .context("run independent kache compiler probe")?;
+        ensure!(
+            output.status.success(),
+            "kache compiler probe failed: {}",
+            output.status
+        );
+        Ok(())
+    }
+
     fn client(&self, index: usize) -> Command {
         let mut command = Command::new("kache");
         command.env_clear();
@@ -84,30 +108,6 @@ impl Probe {
             output.status
         );
         serde_json::from_slice(&output.stdout).context("read kache statistics JSON")
-    }
-
-    fn build(&self, index: usize, name: &str) -> Result<()> {
-        let output = self
-            .client(index)
-            .args([
-                "rustc",
-                "--crate-name",
-                name,
-                "--crate-type",
-                "lib",
-                "--emit=dep-info,metadata,link",
-                "--out-dir",
-            ])
-            .arg(self.root.path().join(format!("out-{index}")))
-            .arg(self.root.path().join("probe.rs"))
-            .output()
-            .context("run independent kache compiler probe")?;
-        ensure!(
-            output.status.success(),
-            "kache compiler probe failed: {}",
-            output.status
-        );
-        Ok(())
     }
 
     fn stop(&self, index: usize) -> Result<()> {

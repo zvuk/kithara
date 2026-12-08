@@ -63,18 +63,6 @@ impl ChildLayout {
         self
     }
 
-    pub(crate) fn natural(natural: &Natural, main_minimum: Option<f32>) -> Self {
-        Self {
-            natural: natural.clone(),
-            main_minimum,
-            band: Band::ALWAYS,
-            block: None,
-            floats: false,
-            declared: None,
-            main_weight: None,
-        }
-    }
-
     pub(crate) const fn cell(axis: Axis, size: SizeSpec, main_weight: f32) -> Self {
         let declared = match axis {
             Axis::Horizontal => Size::new(main_length(size.w), solve::Length::Fill),
@@ -97,6 +85,18 @@ impl ChildLayout {
         self
     }
 
+    pub(crate) fn natural(natural: &Natural, main_minimum: Option<f32>) -> Self {
+        Self {
+            natural: natural.clone(),
+            main_minimum,
+            band: Band::ALWAYS,
+            block: None,
+            floats: false,
+            declared: None,
+            main_weight: None,
+        }
+    }
+
     /// The band of room this child stands in.
     pub(crate) const fn within(mut self, band: Band) -> Self {
         self.band = band;
@@ -105,18 +105,6 @@ impl ChildLayout {
 }
 
 impl Flex {
-    pub(crate) fn split(axis: Axis, children: Vec<ChildLayout>) -> Self {
-        Self::new(
-            axis,
-            solve::Length::Fill,
-            solve::Length::Fill,
-            Padding::default(),
-            0.0,
-            Alignment::Start,
-            children,
-        )
-    }
-
     pub(crate) const fn new(
         axis: Axis,
         width: solve::Length,
@@ -259,6 +247,18 @@ impl Flex {
     pub(crate) const fn measure(mut self, axis: Option<MeasureAxis>) -> Self {
         self.measure = axis;
         self
+    }
+
+    pub(crate) fn split(axis: Axis, children: Vec<ChildLayout>) -> Self {
+        Self::new(
+            axis,
+            solve::Length::Fill,
+            solve::Length::Fill,
+            Padding::default(),
+            0.0,
+            Alignment::Start,
+            children,
+        )
     }
 
     /// Records which children stand: the ones the room reached and the

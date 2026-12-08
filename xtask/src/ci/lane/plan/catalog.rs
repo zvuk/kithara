@@ -43,6 +43,10 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
+    pub(super) fn fingerprint(&self) -> Result<String> {
+        canonical_digest(self)
+    }
+
     pub(super) fn load(root: &Path, config: &CiProjectConfig) -> Result<Self> {
         let mut checks = BTreeMap::new();
         for (name, lane) in &config.lanes {
@@ -175,10 +179,6 @@ impl Catalog {
             build_and_test: project,
             pins,
         })
-    }
-
-    pub(super) fn fingerprint(&self) -> Result<String> {
-        canonical_digest(self)
     }
 }
 

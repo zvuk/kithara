@@ -96,6 +96,13 @@ struct Owner {
 }
 
 impl Owner {
+    /// Deliveries the receiver holds for the owner while a listing runs.
+    const CHANNEL: usize = 65_536;
+
+    /// Entries removed per request. The log is read between requests, so an
+    /// entry a build reads while a pass runs is spared.
+    const CHUNK: usize = 500;
+
     /// How often each bucket is listed and brought back under its budget.
     const PASS_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
@@ -103,12 +110,116 @@ impl Owner {
     /// clocks.
     const TICK: Duration = Duration::from_secs(1);
 
-    /// Entries removed per request. The log is read between requests, so an
-    /// entry a build reads while a pass runs is spared.
-    const CHUNK: usize = 500;
+    fn absorb(&mut self, delivery: Delivery) {
+        self.dropped = self.dropped.saturating_add(delivery.dropped);
+        for Event { scope, entry, at_s } in delivery.events {
+            self.scopes[scope]
+                .reads
+                .entry(entry)
+                .and_modify(|read| *read = (*read).max(at_s))
+                .or_insert(at_s);
+        }
+    }
 
-    /// Deliveries the receiver holds for the owner while a listing runs.
-    const CHANNEL: usize = 65_536;
+    fn drain(&mut self) {
+        while let Ok(delivery) = self.deliveries.try_recv() {
+            self.absorb(delivery);
+        }
+    }
+
+    /// Removes the chosen entries, every object of each, a chunk at a time,
+    /// sparing any the log has seen used since they were chosen.
+    fn evict(&mut self, index: usize, listing: &Listing, chosen: &[Victim]) -> Result<Vec<Victim>> {
+        let mut evicted = Vec::new();
+        for chunk in chosen.chunks(Self::CHUNK) {
+            self.drain();
+            let scope = &self.scopes[index];
+            let unused = plan::still_unused(chunk, &scope.reads);
+            if unused.is_empty() {
+                continue;
+            }
+            let objects = unused
+                .iter()
+                .filter_map(|victim| listing.entries.get(&victim.entry))
+                .flat_map(|stored| stored.objects.iter().cloned())
+                .collect::<Vec<_>>();
+            self.store.remove(&scope.bucket, &objects)?;
+            evicted.extend(unused);
+        }
+        Ok(evicted)
+    }
+
+    /// Lists the whole bucket. Sharded compiler caches (`sccache/` and `kache/`)
+    /// are listed one shard at a time, so no one listing holds it all, and the
+    /// log is read between listings, so a long pass does not leave the receiver
+    /// dropping events.
+    fn listing(&mut self, bucket: &str) -> Result<Listing> {
+        let mut listing = Listing::default();
+        let mut pending = VecDeque::from([(String::new(), false)]);
+        while let Some((prefix, recursive)) = pending.pop_front() {
+            let page = self.store.list(bucket, &prefix, recursive)?;
+            self.drain();
+            for object in page.objects {
+                listing.insert(&object.key, object.size, object.written_s);
+            }
+            pending.extend(page.prefixes.into_iter().map(|child| {
+                let recursive = !Entry::is_sharded_prefix(&child);
+                (child, recursive)
+            }));
+        }
+        Ok(listing)
+    }
+
+    /// Lists the bucket, evicts what the budget does not hold, and stores the
+    /// record of reads. A listing that fails evicts nothing: a partial one
+    /// would undercount the bucket and forget the reads of what it missed.
+    fn pass(&mut self, index: usize) -> Result<()> {
+        self.drain();
+        let bucket = self.scopes[index].bucket.clone();
+        let quota = self.scopes[index].quota;
+        let started = Instant::now();
+        let listing = self.listing(&bucket)?;
+        let listing_ms = started.elapsed().as_millis();
+        let scope = &mut self.scopes[index];
+        plan::prune(&mut scope.reads, &listing);
+        let chosen = plan::victims(&listing, &scope.reads, quota);
+        let evicted = self.evict(index, &listing, &chosen)?;
+        let scope = &self.scopes[index];
+        self.store.put(
+            consts::RECENCY_BUCKET,
+            &bucket,
+            &record::encode(&scope.reads),
+        )?;
+        info!(
+            %bucket,
+            entries = listing.entries.len(),
+            used = listing.used(),
+            quota,
+            listing_ms,
+            evicted = evicted.len(),
+            evicted_bytes = evicted.iter().map(|victim| victim.size).fold(0, u64::saturating_add),
+            evicted_unread = evicted.iter().filter(|victim| !victim.read).count(),
+            horizon_s = evicted.last().map(|victim| victim.used_s),
+            reads = scope.reads.len(),
+            dropped_events = self.dropped,
+            "eviction pass"
+        );
+        self.dropped = 0;
+        Ok(())
+    }
+
+    fn serve(mut self) -> Result<Infallible> {
+        loop {
+            match self.deliveries.recv_timeout(Self::TICK) {
+                Ok(delivery) => self.absorb(delivery),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => bail!("the audit log receiver stopped"),
+            }
+            for index in 0..self.scopes.len() {
+                self.tick(index);
+            }
+        }
+    }
 
     /// Reads each scope's record back. A record that does not read back
     /// whole is set aside, which only ages its entries; a store that cannot
@@ -151,19 +262,6 @@ impl Owner {
         })
     }
 
-    fn serve(mut self) -> Result<Infallible> {
-        loop {
-            match self.deliveries.recv_timeout(Self::TICK) {
-                Ok(delivery) => self.absorb(delivery),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => bail!("the audit log receiver stopped"),
-            }
-            for index in 0..self.scopes.len() {
-                self.tick(index);
-            }
-        }
-    }
-
     fn tick(&mut self, index: usize) {
         let now = Instant::now();
         let scope = &mut self.scopes[index];
@@ -173,104 +271,6 @@ impl Owner {
                 warn!(bucket = %self.scopes[index].bucket, error = format!("{error:#}"), "eviction pass failed");
             }
         }
-    }
-
-    fn drain(&mut self) {
-        while let Ok(delivery) = self.deliveries.try_recv() {
-            self.absorb(delivery);
-        }
-    }
-
-    fn absorb(&mut self, delivery: Delivery) {
-        self.dropped = self.dropped.saturating_add(delivery.dropped);
-        for Event { scope, entry, at_s } in delivery.events {
-            self.scopes[scope]
-                .reads
-                .entry(entry)
-                .and_modify(|read| *read = (*read).max(at_s))
-                .or_insert(at_s);
-        }
-    }
-
-    /// Lists the bucket, evicts what the budget does not hold, and stores the
-    /// record of reads. A listing that fails evicts nothing: a partial one
-    /// would undercount the bucket and forget the reads of what it missed.
-    fn pass(&mut self, index: usize) -> Result<()> {
-        self.drain();
-        let bucket = self.scopes[index].bucket.clone();
-        let quota = self.scopes[index].quota;
-        let started = Instant::now();
-        let listing = self.listing(&bucket)?;
-        let listing_ms = started.elapsed().as_millis();
-        let scope = &mut self.scopes[index];
-        plan::prune(&mut scope.reads, &listing);
-        let chosen = plan::victims(&listing, &scope.reads, quota);
-        let evicted = self.evict(index, &listing, &chosen)?;
-        let scope = &self.scopes[index];
-        self.store.put(
-            consts::RECENCY_BUCKET,
-            &bucket,
-            &record::encode(&scope.reads),
-        )?;
-        info!(
-            %bucket,
-            entries = listing.entries.len(),
-            used = listing.used(),
-            quota,
-            listing_ms,
-            evicted = evicted.len(),
-            evicted_bytes = evicted.iter().map(|victim| victim.size).fold(0, u64::saturating_add),
-            evicted_unread = evicted.iter().filter(|victim| !victim.read).count(),
-            horizon_s = evicted.last().map(|victim| victim.used_s),
-            reads = scope.reads.len(),
-            dropped_events = self.dropped,
-            "eviction pass"
-        );
-        self.dropped = 0;
-        Ok(())
-    }
-
-    /// Lists the whole bucket. Sharded compiler caches (`sccache/` and `kache/`)
-    /// are listed one shard at a time, so no one listing holds it all, and the
-    /// log is read between listings, so a long pass does not leave the receiver
-    /// dropping events.
-    fn listing(&mut self, bucket: &str) -> Result<Listing> {
-        let mut listing = Listing::default();
-        let mut pending = VecDeque::from([(String::new(), false)]);
-        while let Some((prefix, recursive)) = pending.pop_front() {
-            let page = self.store.list(bucket, &prefix, recursive)?;
-            self.drain();
-            for object in page.objects {
-                listing.insert(&object.key, object.size, object.written_s);
-            }
-            pending.extend(page.prefixes.into_iter().map(|child| {
-                let recursive = !Entry::is_sharded_prefix(&child);
-                (child, recursive)
-            }));
-        }
-        Ok(listing)
-    }
-
-    /// Removes the chosen entries, every object of each, a chunk at a time,
-    /// sparing any the log has seen used since they were chosen.
-    fn evict(&mut self, index: usize, listing: &Listing, chosen: &[Victim]) -> Result<Vec<Victim>> {
-        let mut evicted = Vec::new();
-        for chunk in chosen.chunks(Self::CHUNK) {
-            self.drain();
-            let scope = &self.scopes[index];
-            let unused = plan::still_unused(chunk, &scope.reads);
-            if unused.is_empty() {
-                continue;
-            }
-            let objects = unused
-                .iter()
-                .filter_map(|victim| listing.entries.get(&victim.entry))
-                .flat_map(|stored| stored.objects.iter().cloned())
-                .collect::<Vec<_>>();
-            self.store.remove(&scope.bucket, &objects)?;
-            evicted.extend(unused);
-        }
-        Ok(evicted)
     }
 }
 

@@ -63,6 +63,22 @@ pub(crate) struct Suite {
 }
 
 impl Suite {
+    pub(crate) fn exports(&self) -> Vec<&str> {
+        self.tests.iter().map(|test| test.export.as_str()).collect()
+    }
+
+    /// Generates the ES-module bindings into `dir`.
+    pub(crate) fn generate(&mut self, dir: &Path) -> Result<()> {
+        let module = std::mem::take(&mut self.module);
+        Bindgen::new()
+            .web(true)?
+            .debug(true)
+            .input_module(MODULE, module)
+            .emit_start(false)
+            .generate(dir)
+            .context("generating wasm-bindgen glue")
+    }
+
     pub(crate) fn read(path: &Path, filter: &Filter) -> Result<Self> {
         let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let mut module = walrus::ModuleConfig::new()
@@ -78,22 +94,6 @@ impl Suite {
             filtered,
             module,
         })
-    }
-
-    pub(crate) fn exports(&self) -> Vec<&str> {
-        self.tests.iter().map(|test| test.export.as_str()).collect()
-    }
-
-    /// Generates the ES-module bindings into `dir`.
-    pub(crate) fn generate(&mut self, dir: &Path) -> Result<()> {
-        let module = std::mem::take(&mut self.module);
-        Bindgen::new()
-            .web(true)?
-            .debug(true)
-            .input_module(MODULE, module)
-            .emit_start(false)
-            .generate(dir)
-            .context("generating wasm-bindgen glue")
     }
 }
 

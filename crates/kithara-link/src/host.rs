@@ -37,6 +37,14 @@ impl TempoOperation {
         matches!(self.state, TempoState::Sent { seq, .. } if seq == answer)
     }
 
+    fn settled(&self, outcome: Result<SessionFrame, Rejection<PlayError>>) -> HostSettled {
+        HostSettled::Settings {
+            seq: self.caller,
+            change: HostSettingsChange::Tempo(self.value),
+            outcome,
+        }
+    }
+
     /// The step of a `When::Next` tempo that the commit bound has not passed.
     fn unreached_step(
         &self,
@@ -50,14 +58,6 @@ impl TempoOperation {
                 Some(frame)
             }
             _ => None,
-        }
-    }
-
-    fn settled(&self, outcome: Result<SessionFrame, Rejection<PlayError>>) -> HostSettled {
-        HostSettled::Settings {
-            seq: self.caller,
-            change: HostSettingsChange::Tempo(self.value),
-            outcome,
         }
     }
 }
@@ -120,53 +120,6 @@ impl<S: 'static, H: HostOwner<S>> LinkedHost<S, H> {
 }
 
 impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
-    fn observe_axis(&mut self) {
-        let Some(transport) = self.inner.transport() else {
-            return;
-        };
-        let epoch = transport.session_epoch();
-        if self.epoch == Some(epoch) {
-            return;
-        }
-        self.epoch = Some(epoch);
-        if let Some(PassClock { now, delivery, .. }) = self.inner.clock() {
-            let at = now + self.lead(delivery);
-            self.inner.each_deck(&mut |_id, deck, out, pass| {
-                if let LinkedHostDeck::Linked(deck) = deck {
-                    deck.realign(pass.planned_tempo, at, out);
-                }
-            });
-        }
-    }
-
-    fn lead(&mut self, delivery: FrameCount) -> FrameCount {
-        let mut lead = delivery;
-        self.inner.each_deck(&mut |_id, deck, _out, _pass| {
-            if let LinkedHostDeck::Linked(deck) = deck
-                && deck.synced()
-                && let Some(lane) = deck.lead(delivery)
-            {
-                lead = lead.max(lane);
-            }
-        });
-        lead
-    }
-
-    fn retime(&mut self, frame: SessionFrame) {
-        let mut frames: Vec<SessionFrame> = Vec::new();
-        self.inner.each_deck(&mut |_id, deck, out, pass| {
-            if let LinkedHostDeck::Linked(deck) = deck
-                && deck.synced()
-            {
-                if frames.is_empty() {
-                    frames.push(frame);
-                    frames.extend(pass.planned_tempo.changes_after(frame));
-                }
-                deck.retime(pass.planned_tempo, &frames, out);
-            }
-        });
-    }
-
     fn admit_tempo(
         &mut self,
         bound: SessionFrame,
@@ -206,22 +159,36 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
         Ok(frame)
     }
 
-    /// Sends `value` to the Host for `frame` and retimes the synced decks on
-    /// the map the Host accepted it on.
-    fn send_step(
-        &mut self,
-        value: Tempo,
-        frame: SessionFrame,
-        cx: &mut (),
-    ) -> Result<Seq, PlayError> {
-        let seq = self
-            .inner
-            .exec_tempo(value, When::At(frame), cx)?
-            .ok_or_else(|| {
-                PlayError::Internal("a timed tempo did not produce an executor receipt".into())
-            })?;
-        self.retime(frame);
-        Ok(seq)
+    fn lead(&mut self, delivery: FrameCount) -> FrameCount {
+        let mut lead = delivery;
+        self.inner.each_deck(&mut |_id, deck, _out, _pass| {
+            if let LinkedHostDeck::Linked(deck) = deck
+                && deck.synced()
+                && let Some(lane) = deck.lead(delivery)
+            {
+                lead = lead.max(lane);
+            }
+        });
+        lead
+    }
+
+    fn observe_axis(&mut self) {
+        let Some(transport) = self.inner.transport() else {
+            return;
+        };
+        let epoch = transport.session_epoch();
+        if self.epoch == Some(epoch) {
+            return;
+        }
+        self.epoch = Some(epoch);
+        if let Some(PassClock { now, delivery, .. }) = self.inner.clock() {
+            let at = now + self.lead(delivery);
+            self.inner.each_deck(&mut |_id, deck, out, pass| {
+                if let LinkedHostDeck::Linked(deck) = deck {
+                    deck.realign(pass.planned_tempo, at, out);
+                }
+            });
+        }
     }
 
     fn reschedule_tempo(&mut self, index: usize) -> Result<(), PlayError> {
@@ -241,6 +208,56 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
             epoch: self.epoch,
         };
         Ok(())
+    }
+
+    /// Admission retires a parked tempo, so at most one waits, and it is the newest.
+    fn resume_tempos(&mut self) {
+        let Some(index) = self
+            .tempo
+            .iter()
+            .position(|op| matches!(op.state, TempoState::Parked))
+        else {
+            return;
+        };
+        if let Err(error) = self.reschedule_tempo(index) {
+            let operation = self.tempo.remove(index);
+            tracing::warn!(%error, seq = ?operation.caller, "tempo replan refused");
+            self.answers
+                .push(operation.settled(Err(Rejection::Refused(error))));
+        }
+    }
+
+    fn retime(&mut self, frame: SessionFrame) {
+        let mut frames: Vec<SessionFrame> = Vec::new();
+        self.inner.each_deck(&mut |_id, deck, out, pass| {
+            if let LinkedHostDeck::Linked(deck) = deck
+                && deck.synced()
+            {
+                if frames.is_empty() {
+                    frames.push(frame);
+                    frames.extend(pass.planned_tempo.changes_after(frame));
+                }
+                deck.retime(pass.planned_tempo, &frames, out);
+            }
+        });
+    }
+
+    /// Sends `value` to the Host for `frame` and retimes the synced decks on
+    /// the map the Host accepted it on.
+    fn send_step(
+        &mut self,
+        value: Tempo,
+        frame: SessionFrame,
+        cx: &mut (),
+    ) -> Result<Seq, PlayError> {
+        let seq = self
+            .inner
+            .exec_tempo(value, When::At(frame), cx)?
+            .ok_or_else(|| {
+                PlayError::Internal("a timed tempo did not produce an executor receipt".into())
+            })?;
+        self.retime(frame);
+        Ok(seq)
     }
 
     fn settle_tempos(&mut self, settled: Vec<HostSettled>) -> Vec<HostSettled> {
@@ -319,23 +336,6 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
         })?;
         sent
     }
-
-    /// Admission retires a parked tempo, so at most one waits, and it is the newest.
-    fn resume_tempos(&mut self) {
-        let Some(index) = self
-            .tempo
-            .iter()
-            .position(|op| matches!(op.state, TempoState::Parked))
-        else {
-            return;
-        };
-        if let Err(error) = self.reschedule_tempo(index) {
-            let operation = self.tempo.remove(index);
-            tracing::warn!(%error, seq = ?operation.caller, "tempo replan refused");
-            self.answers
-                .push(operation.settled(Err(Rejection::Refused(error))));
-        }
-    }
 }
 
 impl<S, H, D> HostRegistration<S, D, dyn LinkedDeck<S>> for LinkedHost<S, H>
@@ -392,6 +392,31 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
         }
     }
 
+    fn begin_pass(&mut self) {
+        self.inner.begin_pass();
+        self.observe_axis();
+        let settled = std::mem::take(&mut self.settled);
+        let answers = self.settle_tempos(settled);
+        self.answers.extend(answers);
+        self.resume_tempos();
+    }
+
+    fn pass(&mut self) -> Vec<HostSettled> {
+        let settled = self.inner.pass();
+        let mut answers = std::mem::take(&mut self.answers);
+        for answer in settled {
+            if matches!(&answer, HostSettled::Settings {
+                seq, change: HostSettingsChange::Tempo(_), ..
+            } if self.tempo.iter().any(|op| op.answers(*seq)))
+            {
+                self.settled.push(answer);
+            } else {
+                answers.push(answer);
+            }
+        }
+        answers
+    }
+
     fn register(&mut self, id: DeckId, deck: Box<Self::Deck>) -> Result<(), PlayError> {
         let linked = matches!(&*deck, LinkedHostDeck::Linked(_));
         self.inner.register(id, deck)?;
@@ -403,6 +428,13 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
                 deck.retime(pass.planned_tempo, &[pass.now], out);
             }
         })
+    }
+
+    fn release_id(command: &Self::Command) -> Option<DeckId> {
+        match command {
+            LinkedHostCommand::Host(HostCommand::Release(deck)) => Some(*deck),
+            _ => None,
+        }
     }
 
     delegate::delegate! {
@@ -430,38 +462,6 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
             fn host_room(&self) -> usize;
         }
     }
-
-    fn begin_pass(&mut self) {
-        self.inner.begin_pass();
-        self.observe_axis();
-        let settled = std::mem::take(&mut self.settled);
-        let answers = self.settle_tempos(settled);
-        self.answers.extend(answers);
-        self.resume_tempos();
-    }
-
-    fn release_id(command: &Self::Command) -> Option<DeckId> {
-        match command {
-            LinkedHostCommand::Host(HostCommand::Release(deck)) => Some(*deck),
-            _ => None,
-        }
-    }
-
-    fn pass(&mut self) -> Vec<HostSettled> {
-        let settled = self.inner.pass();
-        let mut answers = std::mem::take(&mut self.answers);
-        for answer in settled {
-            if matches!(&answer, HostSettled::Settings {
-                seq, change: HostSettingsChange::Tempo(_), ..
-            } if self.tempo.iter().any(|op| op.answers(*seq)))
-            {
-                self.settled.push(answer);
-            } else {
-                answers.push(answer);
-            }
-        }
-        answers
-    }
 }
 
 impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostSettingsExec<()>
@@ -469,13 +469,6 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostSettingsExec<()>
 {
     type At = When<SessionFrame>;
     type Output = Result<Option<Seq>, PlayError>;
-
-    delegate::delegate! {
-        to self.inner {
-            fn exec_sample_rate(&mut self, value: NonZeroU32, at: Self::At, cx: &mut ()) -> Self::Output;
-            fn exec_live(&mut self, change: HostSettingsChange, at: Self::At, cx: &mut ()) -> Self::Output;
-        }
-    }
 
     fn exec_tempo(&mut self, value: Tempo, at: Self::At, cx: &mut ()) -> Self::Output {
         if at == When::Deferred {
@@ -521,5 +514,12 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostSettingsExec<()>
             },
         });
         Ok(Some(seq))
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn exec_sample_rate(&mut self, value: NonZeroU32, at: Self::At, cx: &mut ()) -> Self::Output;
+            fn exec_live(&mut self, change: HostSettingsChange, at: Self::At, cx: &mut ()) -> Self::Output;
+        }
     }
 }

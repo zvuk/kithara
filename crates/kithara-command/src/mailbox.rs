@@ -68,6 +68,12 @@ impl<C, R> Clone for Postbox<C, R> {
 }
 
 impl<C, R> Postbox<C, R> {
+    /// Whether the owner dropped its mailbox, so a post reaches no one.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        matches!(self.state.lock().holder, Holder::Gone)
+    }
+
     /// Queues `command` for the owner, wakes the executor that holds it, and
     /// returns the ticket its answer comes to. A post made while no executor
     /// holds the owner waits for the next one. Posts are numbered as they are
@@ -96,12 +102,6 @@ impl<C, R> Postbox<C, R> {
             waker.wake();
         }
         Ok(Ticket { seq, answered })
-    }
-
-    /// Whether the owner dropped its mailbox, so a post reaches no one.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        matches!(self.state.lock().holder, Holder::Gone)
     }
 }
 
@@ -182,10 +182,9 @@ pub struct Mailbox<C, R> {
 }
 
 impl<C, R> Mailbox<C, R> {
-    /// Whether the mailbox has no queued posts.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.state.lock().posts.is_empty()
+    /// Takes every post queued so far, in the order they were posted.
+    pub fn drain(&mut self) -> impl Iterator<Item = Post<C, R>> + use<C, R> {
+        mem::take(&mut self.state.lock().posts).into_iter()
     }
 
     /// Wakes `waker` after each post from now on, so the executor behind it
@@ -195,14 +194,15 @@ impl<C, R> Mailbox<C, R> {
         self.state.lock().holder = Holder::Executor(waker);
     }
 
+    /// Whether the mailbox has no queued posts.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.state.lock().posts.is_empty()
+    }
+
     /// Stops waking the executor; posts wait for the next holder.
     pub fn release(&mut self) {
         self.state.lock().holder = Holder::Nobody;
-    }
-
-    /// Takes every post queued so far, in the order they were posted.
-    pub fn drain(&mut self) -> impl Iterator<Item = Post<C, R>> + use<C, R> {
-        mem::take(&mut self.state.lock().posts).into_iter()
     }
 }
 

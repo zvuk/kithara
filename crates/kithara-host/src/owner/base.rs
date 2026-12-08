@@ -75,6 +75,78 @@ where
         }
     }
 
+    fn close(&mut self, id: DeckId) -> Result<(), PlayError> {
+        let index = self.decks.index(id)?;
+        if self.decks.0[index].1.releasing {
+            return Ok(());
+        }
+        let mut result = Ok(());
+        self.with_deck(id, &mut |deck, out, _pass| {
+            result = deck.close(out);
+        })?;
+        if let Err(error @ PlayError::SessionGone { .. }) = result {
+            let (_, mut record) = self.decks.0.remove(index);
+            if let Some(channel) = &mut self.session.channel
+                && let Err(error) = channel.close(record.scope)
+            {
+                tracing::warn!(%error, ?id, "gone session scope could not close");
+            }
+            if let Err(error) = graph::remove_deck(&mut self.session, id) {
+                tracing::warn!(%error, ?id, "gone session deck node could not retire");
+            }
+            self.retired_dispatches.append(&mut record.dispatches);
+            record.deck.release();
+            drop(record);
+            self.session.settled.push(HostSettled::Closed { deck: id });
+            if self.decks.0.is_empty()
+                && let Err(error) = graph::idle(&mut self.session)
+            {
+                tracing::warn!(%error, "gone session could not idle");
+            }
+            self.publish_root();
+            return Err(error);
+        }
+        result?;
+        let record = &mut self.decks.0[index].1;
+        self.session
+            .channel
+            .as_mut()
+            .ok_or(PlayError::Closed)?
+            .close(record.scope)
+            .map_err(|error| PlayError::Internal(error.to_string()))?;
+        record.releasing = true;
+        if self.decks.0.iter().all(|(_, record)| record.releasing) {
+            graph::idle(&mut self.session)?;
+        }
+        Ok(())
+    }
+
+    fn open_deck_scope(&mut self, slots: usize) -> Result<kithara_command::ScopeId, PlayError> {
+        let scope = self
+            .session
+            .channel
+            .as_mut()
+            .ok_or(PlayError::Closed)?
+            .open(slots);
+        match scope {
+            Ok(scope) => Ok(scope),
+            Err(error) => {
+                if self.decks.0.is_empty() {
+                    graph::idle(&mut self.session)?;
+                    graph::drop_idle_context(&mut self.session)?;
+                }
+                Err(PlayError::Internal(error.to_string()))
+            }
+        }
+    }
+
+    fn publish_root(&self) {
+        self.session
+            .root_view
+            .publish_decks(self.decks.0.iter().map(|(id, _)| *id));
+        self.session.publish_root();
+    }
+
     fn register_deck(&mut self, id: DeckId, deck: Box<D>) -> Result<(), PlayError> {
         tracing::debug!(?id, "host received deck registration");
         if self.decks.0.iter().any(|(held, _)| *held == id) {
@@ -133,23 +205,13 @@ where
         Ok(())
     }
 
-    fn open_deck_scope(&mut self, slots: usize) -> Result<kithara_command::ScopeId, PlayError> {
-        let scope = self
-            .session
-            .channel
-            .as_mut()
-            .ok_or(PlayError::Closed)?
-            .open(slots);
-        match scope {
-            Ok(scope) => Ok(scope),
-            Err(error) => {
-                if self.decks.0.is_empty() {
-                    graph::idle(&mut self.session)?;
-                    graph::drop_idle_context(&mut self.session)?;
-                }
-                Err(PlayError::Internal(error.to_string()))
-            }
-        }
+    fn release(&mut self, id: DeckId) -> Result<(), PlayError> {
+        self.close(id)
+    }
+
+    fn restart(&mut self) -> Result<(), PlayError> {
+        crate::session::dispatch::invalidate_audio_route(&mut self.session, "host restart")
+            .map_err(Into::into)
     }
 
     fn validate_deck_buffers(
@@ -175,68 +237,6 @@ where
             }
         }
         Ok(())
-    }
-
-    fn close(&mut self, id: DeckId) -> Result<(), PlayError> {
-        let index = self.decks.index(id)?;
-        if self.decks.0[index].1.releasing {
-            return Ok(());
-        }
-        let mut result = Ok(());
-        self.with_deck(id, &mut |deck, out, _pass| {
-            result = deck.close(out);
-        })?;
-        if let Err(error @ PlayError::SessionGone { .. }) = result {
-            let (_, mut record) = self.decks.0.remove(index);
-            if let Some(channel) = &mut self.session.channel
-                && let Err(error) = channel.close(record.scope)
-            {
-                tracing::warn!(%error, ?id, "gone session scope could not close");
-            }
-            if let Err(error) = graph::remove_deck(&mut self.session, id) {
-                tracing::warn!(%error, ?id, "gone session deck node could not retire");
-            }
-            self.retired_dispatches.append(&mut record.dispatches);
-            record.deck.release();
-            drop(record);
-            self.session.settled.push(HostSettled::Closed { deck: id });
-            if self.decks.0.is_empty()
-                && let Err(error) = graph::idle(&mut self.session)
-            {
-                tracing::warn!(%error, "gone session could not idle");
-            }
-            self.publish_root();
-            return Err(error);
-        }
-        result?;
-        let record = &mut self.decks.0[index].1;
-        self.session
-            .channel
-            .as_mut()
-            .ok_or(PlayError::Closed)?
-            .close(record.scope)
-            .map_err(|error| PlayError::Internal(error.to_string()))?;
-        record.releasing = true;
-        if self.decks.0.iter().all(|(_, record)| record.releasing) {
-            graph::idle(&mut self.session)?;
-        }
-        Ok(())
-    }
-
-    fn release(&mut self, id: DeckId) -> Result<(), PlayError> {
-        self.close(id)
-    }
-
-    fn restart(&mut self) -> Result<(), PlayError> {
-        crate::session::dispatch::invalidate_audio_route(&mut self.session, "host restart")
-            .map_err(Into::into)
-    }
-
-    fn publish_root(&self) {
-        self.session
-            .root_view
-            .publish_decks(self.decks.0.iter().map(|(id, _)| *id));
-        self.session.publish_root();
     }
 }
 
@@ -265,19 +265,6 @@ where
     type Command = HostCommand<D>;
     type Deck = D;
 
-    fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>> {
-        if !matches!(self.session.ctx.as_ref(), Some(ctx) if ctx.output_starting()) {
-            return std::task::Poll::Ready(Ok(()));
-        }
-        if let Err(error) = crate::session::state::ensure_ctx(&mut self.session) {
-            return std::task::Poll::Ready(Err(error.into()));
-        }
-        match self.session.ctx.as_ref() {
-            Some(ctx) if ctx.output_starting() => std::task::Poll::Pending,
-            _ => std::task::Poll::Ready(Ok(())),
-        }
-    }
-
     fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError> {
         match command {
             HostCommand::Register { id, deck } => self.register(id, deck).map(|()| None),
@@ -294,158 +281,6 @@ where
                 Ok(None)
             }
             HostCommand::Restart => self.restart().map(|()| None),
-        }
-    }
-
-    fn register(&mut self, id: DeckId, deck: Box<D>) -> Result<(), PlayError> {
-        self.register_deck(id, deck)
-    }
-
-    fn each_deck(&mut self, visit: &mut dyn FnMut(DeckId, &mut D, &mut Outbox<'_>, DeckPass<'_>)) {
-        let timed = self.clock();
-        let output = self.session.root_view.output.get();
-        let planned_tempo = self.session.timeline.trajectory();
-        let Some(channel) = &mut self.session.channel else {
-            return;
-        };
-        for (id, record) in &mut self.decks.0 {
-            let Some(mut port) = channel.scope(record.scope) else {
-                continue;
-            };
-            let mut deck = DeckVisit::open(
-                record,
-                &mut port,
-                &mut self.dispatcher,
-                timed,
-                &output,
-                planned_tempo,
-            );
-            visit(*id, deck.deck, &mut deck.out, deck.pass);
-        }
-    }
-
-    fn with_deck(
-        &mut self,
-        id: DeckId,
-        visit: &mut dyn FnMut(&mut D, &mut Outbox<'_>, DeckPass<'_>),
-    ) -> Result<(), PlayError> {
-        let index = self.decks.index(id)?;
-        let timed = self.clock();
-        let output = self.session.root_view.output.get();
-        let record = &mut self.decks.0[index].1;
-        let mut port = self
-            .session
-            .channel
-            .as_mut()
-            .ok_or(PlayError::Closed)?
-            .scope(record.scope)
-            .ok_or(PlayError::Closed)?;
-        let mut deck = DeckVisit::open(
-            record,
-            &mut port,
-            &mut self.dispatcher,
-            timed,
-            &output,
-            self.session.timeline.trajectory(),
-        );
-        visit(deck.deck, &mut deck.out, deck.pass);
-        Ok(())
-    }
-
-    fn clock(&self) -> Option<PassClock> {
-        self.session.iteration_clock
-    }
-
-    #[cfg(feature = "offline")]
-    fn prepare_offline(&mut self) -> Result<(), PlayError> {
-        crate::session::state::ensure_ctx(&mut self.session)?;
-        if matches!(self.session.stream, Some(SessionStream::Offline(_))) {
-            Ok(())
-        } else {
-            Err(PlayError::Internal(
-                "host is not configured for offline rendering".to_owned(),
-            ))
-        }
-    }
-
-    #[cfg(not(feature = "offline"))]
-    fn prepare_offline(&mut self) -> Result<(), PlayError> {
-        Err(PlayError::Internal(
-            "offline rendering requires the offline feature".to_owned(),
-        ))
-    }
-
-    #[cfg(feature = "offline")]
-    fn render_offline(
-        &mut self,
-        position: u64,
-        frames: usize,
-        output: &mut [f32],
-    ) -> Result<(), PlayError> {
-        let clock = self
-            .session
-            .ctx
-            .as_ref()
-            .ok_or_else(|| PlayError::Internal("offline context is not prepared".to_owned()))?
-            .audio_clock()
-            .samples
-            .0;
-        let Some(SessionStream::Offline(stream)) = &mut self.session.stream else {
-            return Err(PlayError::Internal(
-                "offline stream is not prepared".to_owned(),
-            ));
-        };
-        let result = stream
-            .render(
-                position,
-                SessionFrame::new(clock),
-                frames,
-                output,
-                &mut self.session.deck_nodes,
-            )
-            .map_err(|error| PlayError::Internal(error.to_string()));
-        if let Some((task, _)) = &self.dispatcher_task {
-            task.control().wake();
-        }
-        result
-    }
-
-    #[cfg(not(feature = "offline"))]
-    fn render_offline(
-        &mut self,
-        _position: u64,
-        _frames: usize,
-        _output: &mut [f32],
-    ) -> Result<(), PlayError> {
-        Err(PlayError::Internal(
-            "offline rendering requires the offline feature".to_owned(),
-        ))
-    }
-
-    fn require_continuous_output(&mut self) {
-        self.session.stream_activity.continuous = true;
-    }
-
-    fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot> {
-        if self.session.output_phase == crate::session::state::OutputPhase::Suspended {
-            return None;
-        }
-        self.session
-            .transport_observation
-            .as_mut()?
-            .read()
-            .snapshot()
-    }
-
-    fn host_room(&self) -> usize {
-        self.session.channel.as_ref().map_or(0, Port::available)
-    }
-
-    fn release_id(command: &Self::Command) -> Option<DeckId> {
-        if let HostCommand::Release(id) = command {
-            Some(*id)
-        } else {
-            None
         }
     }
 
@@ -531,6 +366,37 @@ where
         self.poll_events();
     }
 
+    fn clock(&self) -> Option<PassClock> {
+        self.session.iteration_clock
+    }
+
+    fn each_deck(&mut self, visit: &mut dyn FnMut(DeckId, &mut D, &mut Outbox<'_>, DeckPass<'_>)) {
+        let timed = self.clock();
+        let output = self.session.root_view.output.get();
+        let planned_tempo = self.session.timeline.trajectory();
+        let Some(channel) = &mut self.session.channel else {
+            return;
+        };
+        for (id, record) in &mut self.decks.0 {
+            let Some(mut port) = channel.scope(record.scope) else {
+                continue;
+            };
+            let mut deck = DeckVisit::open(
+                record,
+                &mut port,
+                &mut self.dispatcher,
+                timed,
+                &output,
+                planned_tempo,
+            );
+            visit(*id, deck.deck, &mut deck.out, deck.pass);
+        }
+    }
+
+    fn host_room(&self) -> usize {
+        self.session.channel.as_ref().map_or(0, Port::available)
+    }
+
     fn pass(&mut self) -> Vec<HostSettled> {
         if let Err(error) = tick_session(&mut self.session) {
             tracing::warn!(%error, "host graph pass failed");
@@ -560,12 +426,177 @@ where
         self.publish_root();
         std::mem::take(&mut self.session.settled)
     }
+
+    fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>> {
+        if !matches!(self.session.ctx.as_ref(), Some(ctx) if ctx.output_starting()) {
+            return std::task::Poll::Ready(Ok(()));
+        }
+        if let Err(error) = crate::session::state::ensure_ctx(&mut self.session) {
+            return std::task::Poll::Ready(Err(error.into()));
+        }
+        match self.session.ctx.as_ref() {
+            Some(ctx) if ctx.output_starting() => std::task::Poll::Pending,
+            _ => std::task::Poll::Ready(Ok(())),
+        }
+    }
+
+    #[cfg(feature = "offline")]
+    fn prepare_offline(&mut self) -> Result<(), PlayError> {
+        crate::session::state::ensure_ctx(&mut self.session)?;
+        if matches!(self.session.stream, Some(SessionStream::Offline(_))) {
+            Ok(())
+        } else {
+            Err(PlayError::Internal(
+                "host is not configured for offline rendering".to_owned(),
+            ))
+        }
+    }
+
+    #[cfg(not(feature = "offline"))]
+    fn prepare_offline(&mut self) -> Result<(), PlayError> {
+        Err(PlayError::Internal(
+            "offline rendering requires the offline feature".to_owned(),
+        ))
+    }
+
+    fn register(&mut self, id: DeckId, deck: Box<D>) -> Result<(), PlayError> {
+        self.register_deck(id, deck)
+    }
+
+    fn release_id(command: &Self::Command) -> Option<DeckId> {
+        if let HostCommand::Release(id) = command {
+            Some(*id)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(feature = "offline")]
+    fn render_offline(
+        &mut self,
+        position: u64,
+        frames: usize,
+        output: &mut [f32],
+    ) -> Result<(), PlayError> {
+        let clock = self
+            .session
+            .ctx
+            .as_ref()
+            .ok_or_else(|| PlayError::Internal("offline context is not prepared".to_owned()))?
+            .audio_clock()
+            .samples
+            .0;
+        let Some(SessionStream::Offline(stream)) = &mut self.session.stream else {
+            return Err(PlayError::Internal(
+                "offline stream is not prepared".to_owned(),
+            ));
+        };
+        let result = stream
+            .render(
+                position,
+                SessionFrame::new(clock),
+                frames,
+                output,
+                &mut self.session.deck_nodes,
+            )
+            .map_err(|error| PlayError::Internal(error.to_string()));
+        if let Some((task, _)) = &self.dispatcher_task {
+            task.control().wake();
+        }
+        result
+    }
+
+    #[cfg(not(feature = "offline"))]
+    fn render_offline(
+        &mut self,
+        _position: u64,
+        _frames: usize,
+        _output: &mut [f32],
+    ) -> Result<(), PlayError> {
+        Err(PlayError::Internal(
+            "offline rendering requires the offline feature".to_owned(),
+        ))
+    }
+
+    fn require_continuous_output(&mut self) {
+        self.session.stream_activity.continuous = true;
+    }
+
+    fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot> {
+        if self.session.output_phase == crate::session::state::OutputPhase::Suspended {
+            return None;
+        }
+        self.session
+            .transport_observation
+            .as_mut()?
+            .read()
+            .snapshot()
+    }
+
+    fn with_deck(
+        &mut self,
+        id: DeckId,
+        visit: &mut dyn FnMut(&mut D, &mut Outbox<'_>, DeckPass<'_>),
+    ) -> Result<(), PlayError> {
+        let index = self.decks.index(id)?;
+        let timed = self.clock();
+        let output = self.session.root_view.output.get();
+        let record = &mut self.decks.0[index].1;
+        let mut port = self
+            .session
+            .channel
+            .as_mut()
+            .ok_or(PlayError::Closed)?
+            .scope(record.scope)
+            .ok_or(PlayError::Closed)?;
+        let mut deck = DeckVisit::open(
+            record,
+            &mut port,
+            &mut self.dispatcher,
+            timed,
+            &output,
+            self.session.timeline.trajectory(),
+        );
+        visit(deck.deck, &mut deck.out, deck.pass);
+        Ok(())
+    }
 }
 
 impl<S, D> HostCore<S, D>
 where
     D: ?Sized + HostedDeck<S>,
 {
+    fn poll_events(&mut self) {
+        let output = self.session.root_view.output.get();
+        let planned_tempo = self.session.timeline.trajectory();
+        if let Some(clock) = self.session.iteration_clock
+            && let Some(channel) = &mut self.session.channel
+        {
+            for (_, record) in &mut self.decks.0 {
+                let Some(mut port) = channel.scope(record.scope) else {
+                    continue;
+                };
+                let deck = DeckVisit::open(
+                    record,
+                    &mut port,
+                    &mut self.dispatcher,
+                    Some(clock),
+                    &output,
+                    planned_tempo,
+                );
+                let DeckVisit {
+                    deck,
+                    receipts,
+                    mut out,
+                    pass,
+                } = deck;
+                for event in receipts.drain() {
+                    deck.settle(TrackReceipt::Event(event), pass, &mut out);
+                }
+            }
+        }
+    }
+
     fn retire_stopped_scopes(&mut self) {
         #[cfg(feature = "offline")]
         if let Some(SessionStream::Offline(stream)) = &mut self.session.stream {
@@ -687,37 +718,6 @@ where
             }
         }
         crate::session::queue::place_moved(&mut self.session, moved);
-    }
-
-    fn poll_events(&mut self) {
-        let output = self.session.root_view.output.get();
-        let planned_tempo = self.session.timeline.trajectory();
-        if let Some(clock) = self.session.iteration_clock
-            && let Some(channel) = &mut self.session.channel
-        {
-            for (_, record) in &mut self.decks.0 {
-                let Some(mut port) = channel.scope(record.scope) else {
-                    continue;
-                };
-                let deck = DeckVisit::open(
-                    record,
-                    &mut port,
-                    &mut self.dispatcher,
-                    Some(clock),
-                    &output,
-                    planned_tempo,
-                );
-                let DeckVisit {
-                    deck,
-                    receipts,
-                    mut out,
-                    pass,
-                } = deck;
-                for event in receipts.drain() {
-                    deck.settle(TrackReceipt::Event(event), pass, &mut out);
-                }
-            }
-        }
     }
 }
 

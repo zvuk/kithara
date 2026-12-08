@@ -33,6 +33,14 @@ impl CacheTrust {
     /// root covers everything that can appear in it.
     pub(super) const ALL: [Self; 3] = [Self::Quarantine, Self::Review, Self::Trusted];
 
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quarantine => "quarantine",
+            Self::Review => "review",
+            Self::Trusted => "trusted",
+        }
+    }
+
     pub(super) fn from_environment() -> Result<Self> {
         Self::read(&process_var)
     }
@@ -50,14 +58,6 @@ impl CacheTrust {
                 "unsupported KITHARA_CACHE_TRUST value: {}",
                 value.to_string_lossy()
             ),
-        }
-    }
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Quarantine => "quarantine",
-            Self::Review => "review",
-            Self::Trusted => "trusted",
         }
     }
 }

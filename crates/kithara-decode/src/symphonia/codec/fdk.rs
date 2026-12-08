@@ -358,26 +358,6 @@ impl AacDecoder {
         Ok(frame_size)
     }
 
-    fn validate_metadata(
-        &self,
-        config: AacStreamConfig,
-        spec: &AudioSpec,
-        frame_size: u32,
-        output_delay: u32,
-    ) -> Result<()> {
-        if config.sample_rate != self.config.sample_rate
-            || config.channels != self.config.channels
-            || config.object_type != self.config.object_type
-            || self.buf.spec().rate() != spec.rate()
-            || self.buf.num_planes() != spec.channels().count()
-            || self.codec_params.max_frames_per_packet != Some(u64::from(frame_size))
-            || self.output_delay != Some(output_delay)
-        {
-            return decode_error("aac: decoded stream geometry changed");
-        }
-        Ok(())
-    }
-
     fn render_decoded(&mut self, info: &StreamInfo, draining: bool) -> Result<()> {
         self.buf.clear();
         let frame_size = self.configure_metadata(info)?;
@@ -460,6 +440,26 @@ impl AacDecoder {
             output_delay: None,
             reset_error: None,
         })
+    }
+
+    fn validate_metadata(
+        &self,
+        config: AacStreamConfig,
+        spec: &AudioSpec,
+        frame_size: u32,
+        output_delay: u32,
+    ) -> Result<()> {
+        if config.sample_rate != self.config.sample_rate
+            || config.channels != self.config.channels
+            || config.object_type != self.config.object_type
+            || self.buf.spec().rate() != spec.rate()
+            || self.buf.num_planes() != spec.channels().count()
+            || self.codec_params.max_frames_per_packet != Some(u64::from(frame_size))
+            || self.output_delay != Some(output_delay)
+        {
+            return decode_error("aac: decoded stream geometry changed");
+        }
+        Ok(())
     }
 }
 

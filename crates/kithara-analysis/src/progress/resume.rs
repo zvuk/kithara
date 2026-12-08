@@ -33,10 +33,6 @@ pub(crate) struct AnalysisResume {
 }
 
 impl AnalysisResume {
-    pub(super) const fn meta(&self) -> (NonZeroU64, ResumeShape) {
-        (self.chunk_frames, self.shape)
-    }
-
     pub(crate) fn capture(
         chunk_frames: NonZeroU64,
         waveform: Option<&[u8]>,
@@ -63,10 +59,6 @@ impl AnalysisResume {
         }
     }
 
-    pub(crate) fn write_to(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
-        write_frame(out, *b"KAR\0", &self.bytes)
-    }
-
     pub(crate) fn decode(&self) -> Result<ResumeState, BlobError> {
         decode_resume(&self.bytes)
     }
@@ -85,6 +77,14 @@ impl AnalysisResume {
                 energy: state.energy.is_some(),
             },
         })
+    }
+
+    pub(super) const fn meta(&self) -> (NonZeroU64, ResumeShape) {
+        (self.chunk_frames, self.shape)
+    }
+
+    pub(crate) fn write_to(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
+        write_frame(out, *b"KAR\0", &self.bytes)
     }
 }
 
@@ -162,6 +162,19 @@ impl BeatResume {
         Ok(runs)
     }
 
+    fn read_short(reader: &mut Reader<'_>) -> Result<BTreeSet<usize>, BlobError> {
+        let short_count = reader.read_count(8)?;
+        let mut short = BTreeSet::new();
+        let mut previous = None;
+        for _ in 0..short_count {
+            let raw = reader.read_ordered(previous)?;
+            let index = usize::try_from(raw).map_err(|_| BlobError::Corrupt)?;
+            previous = Some(raw);
+            short.insert(index);
+        }
+        Ok(short)
+    }
+
     fn read_windows(reader: &mut Reader<'_>) -> Result<Vec<(usize, RawBeatsResume)>, BlobError> {
         let window_count = reader.read_count(24)?;
         let mut windows: Vec<(usize, RawBeatsResume)> =
@@ -180,19 +193,6 @@ impl BeatResume {
             ));
         }
         Ok(windows)
-    }
-
-    fn read_short(reader: &mut Reader<'_>) -> Result<BTreeSet<usize>, BlobError> {
-        let short_count = reader.read_count(8)?;
-        let mut short = BTreeSet::new();
-        let mut previous = None;
-        for _ in 0..short_count {
-            let raw = reader.read_ordered(previous)?;
-            let index = usize::try_from(raw).map_err(|_| BlobError::Corrupt)?;
-            previous = Some(raw);
-            short.insert(index);
-        }
-        Ok(short)
     }
 
     fn validate(&self) -> Result<(), BlobError> {

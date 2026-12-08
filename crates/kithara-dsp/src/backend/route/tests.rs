@@ -628,6 +628,13 @@ impl StatefulProbeRunner {
         "platform"
     }
 
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn run_platform_entry(&mut self) -> &'static str {
+        let form = stateful_platform_probe::Target::FORM;
+        self.executed = Some(form);
+        form
+    }
+
     fn run_simd(&mut self) -> &'static str {
         self.executed = Some("simd");
         "simd"
@@ -635,13 +642,6 @@ impl StatefulProbeRunner {
 
     fn run_simd_entry(&mut self) -> &'static str {
         let form = stateful_simd_probe::Target::FORM;
-        self.executed = Some(form);
-        form
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    fn run_platform_entry(&mut self) -> &'static str {
-        let form = stateful_platform_probe::Target::FORM;
         self.executed = Some(form);
         form
     }

@@ -45,12 +45,6 @@ impl CacheManifest {
         Self::from_roots(root, config, package_roots)
     }
 
-    pub(super) fn read(path: &Path) -> Result<Self> {
-        let bytes = layout::read_bounded(path, "self-cache manifest", consts::MANIFEST_LIMIT)?;
-        serde_json::from_slice(&bytes)
-            .with_context(|| format!("parse self-cache manifest {}", path.display()))
-    }
-
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec_pretty(self).context("serialize self-cache manifest")?;
         bytes.push(b'\n');
@@ -62,8 +56,73 @@ impl CacheManifest {
         Ok(bytes)
     }
 
+    pub(super) fn freshness(&self, root: &Path, config: &XtaskCacheConfig) -> Result<Freshness> {
+        let normalized = normalize_config(config)?;
+        for relative in &self.package_roots {
+            if let Err(error) = checked_input(root, relative) {
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == ErrorKind::NotFound)
+                {
+                    return Ok(Freshness::Stale);
+                }
+                return Err(error);
+            }
+        }
+        let source_stamp = source_stamp(
+            root,
+            &self.package_roots,
+            &normalized.extra_inputs,
+            &normalized.digest,
+        )?;
+        Ok(if source_stamp == self.source_stamp {
+            Freshness::Current
+        } else {
+            Freshness::Stale
+        })
+    }
+
+    pub(super) fn from_roots(
+        root: &Path,
+        config: &XtaskCacheConfig,
+        mut package_roots: Vec<PathBuf>,
+    ) -> Result<Self> {
+        package_roots.sort();
+        package_roots.dedup();
+        ensure!(!package_roots.is_empty(), "xtask package closure is empty");
+        let normalized = normalize_config(config)?;
+        let git_dir = layout::git_dir(root)?;
+        let source_stamp = source_stamp(
+            root,
+            &package_roots,
+            &normalized.extra_inputs,
+            &normalized.digest,
+        )?;
+        Ok(Self {
+            architecture: env::consts::ARCH.to_owned(),
+            build_profile: build_profile().to_owned(),
+            build_recipe: consts::BUILD_RECIPE,
+            cache_config_digest: normalized.digest,
+            cache_schema: consts::CACHE_SCHEMA,
+            extra_inputs: normalized.extra_inputs,
+            generation_grace_secs: config.generation_grace_secs,
+            git_dir,
+            keep_generations: config.keep_generations,
+            operating_system: env::consts::OS.to_owned(),
+            package_roots,
+            root: root.to_path_buf(),
+            source_stamp,
+        })
+    }
+
     pub(super) fn is_release(&self) -> bool {
         self.build_profile == "release"
+    }
+
+    pub(super) fn read(path: &Path) -> Result<Self> {
+        let bytes = layout::read_bounded(path, "self-cache manifest", consts::MANIFEST_LIMIT)?;
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("parse self-cache manifest {}", path.display()))
     }
 
     pub(super) fn validate(&self, root: &Path, cache: &Path) -> Result<()> {
@@ -144,65 +203,6 @@ impl CacheManifest {
             "self-cache manifest policy digest does not match"
         );
         Ok(())
-    }
-
-    pub(super) fn freshness(&self, root: &Path, config: &XtaskCacheConfig) -> Result<Freshness> {
-        let normalized = normalize_config(config)?;
-        for relative in &self.package_roots {
-            if let Err(error) = checked_input(root, relative) {
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == ErrorKind::NotFound)
-                {
-                    return Ok(Freshness::Stale);
-                }
-                return Err(error);
-            }
-        }
-        let source_stamp = source_stamp(
-            root,
-            &self.package_roots,
-            &normalized.extra_inputs,
-            &normalized.digest,
-        )?;
-        Ok(if source_stamp == self.source_stamp {
-            Freshness::Current
-        } else {
-            Freshness::Stale
-        })
-    }
-
-    pub(super) fn from_roots(
-        root: &Path,
-        config: &XtaskCacheConfig,
-        mut package_roots: Vec<PathBuf>,
-    ) -> Result<Self> {
-        package_roots.sort();
-        package_roots.dedup();
-        ensure!(!package_roots.is_empty(), "xtask package closure is empty");
-        let normalized = normalize_config(config)?;
-        let git_dir = layout::git_dir(root)?;
-        let source_stamp = source_stamp(
-            root,
-            &package_roots,
-            &normalized.extra_inputs,
-            &normalized.digest,
-        )?;
-        Ok(Self {
-            architecture: env::consts::ARCH.to_owned(),
-            build_profile: build_profile().to_owned(),
-            build_recipe: consts::BUILD_RECIPE,
-            cache_config_digest: normalized.digest,
-            cache_schema: consts::CACHE_SCHEMA,
-            extra_inputs: normalized.extra_inputs,
-            generation_grace_secs: config.generation_grace_secs,
-            git_dir,
-            keep_generations: config.keep_generations,
-            operating_system: env::consts::OS.to_owned(),
-            package_roots,
-            root: root.to_path_buf(),
-            source_stamp,
-        })
     }
 }
 

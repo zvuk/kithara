@@ -97,21 +97,6 @@ impl ClockState {
             .or_else(|| self.read_deck_key(id))
     }
 
-    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
-        if let ("clock.tempo", WriteValue::Step(steps)) = (id, value) {
-            self.step(f64::from(*steps) * 0.01);
-            return;
-        }
-        let WriteValue::Trigger = value else {
-            return;
-        };
-        if id == "clock.source.select" {
-            self.select_source(scope);
-        } else if !self.write_clock(id) && !self.write_grid_and_sync(id) {
-            self.write_deck_key(id);
-        }
-    }
-
     fn read_clock(&self, id: &str) -> Option<ReadValue<'_>> {
         let value = match id {
             "clock.bpm" => ReadValue::Text(&self.bpm_label),
@@ -218,6 +203,21 @@ impl ClockState {
             up if up > 0 => format!("+{up}"),
             down => format!("{MINUS_SIGN}{}", down.unsigned_abs()),
         };
+    }
+
+    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+        if let ("clock.tempo", WriteValue::Step(steps)) = (id, value) {
+            self.step(f64::from(*steps) * 0.01);
+            return;
+        }
+        let WriteValue::Trigger = value else {
+            return;
+        };
+        if id == "clock.source.select" {
+            self.select_source(scope);
+        } else if !self.write_clock(id) && !self.write_grid_and_sync(id) {
+            self.write_deck_key(id);
+        }
     }
 
     fn write_clock(&mut self, id: &str) -> bool {

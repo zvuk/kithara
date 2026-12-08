@@ -84,6 +84,10 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
         self.track_info.duration
     }
 
+    fn media_origin(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
         self.prepare_frame()?;
         self.next_frame_prepared()
@@ -101,6 +105,19 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
             Some(PreparedPacket::Eof) => DemuxOutcome::Eof,
             None => DemuxOutcome::Pending(kithara_stream::PendingReason::Retry),
         })
+    }
+
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        if let (Some(map), Some(PreparedPacket::Frame { pts, .. })) =
+            (&self.byte_map, &self.prepared)
+        {
+            self.segment = std::task::ready!(map.poll_segment_at_time(*pts));
+        }
+        Poll::Ready(
+            self.segment
+                .clone()
+                .map_or_else(PacketMetadata::default, PacketMetadata::from),
+        )
     }
 
     fn prepare_frame(&mut self) -> DecodeResult<()> {
@@ -158,24 +175,7 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
         })
     }
 
-    fn media_origin(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
-    }
-
     fn track_info(&self) -> &TrackInfo {
         &self.track_info
-    }
-
-    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
-        if let (Some(map), Some(PreparedPacket::Frame { pts, .. })) =
-            (&self.byte_map, &self.prepared)
-        {
-            self.segment = std::task::ready!(map.poll_segment_at_time(*pts));
-        }
-        Poll::Ready(
-            self.segment
-                .clone()
-                .map_or_else(PacketMetadata::default, PacketMetadata::from),
-        )
     }
 }

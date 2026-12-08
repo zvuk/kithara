@@ -39,6 +39,68 @@ impl Github {
         })
     }
 
+    fn branch_head(&self, repository: &str, branch: &str) -> Result<String> {
+        if !simple_repository(repository) || !safe_branch_path(branch) {
+            bail!("invalid GitHub branch reference {repository}:{branch}");
+        }
+        let response = self.request(
+            &Method::GET,
+            &format!("/repos/{repository}/git/ref/heads/{branch}"),
+            None,
+        )?;
+        string_field(&response, &["object", "sha"], "GitHub branch head SHA")
+    }
+
+    fn cancel_workflow_run(&self, repository: &str, run_id: u64) -> Result<()> {
+        if !simple_repository(repository) {
+            bail!("invalid GitHub repository {repository}");
+        }
+        self.request(
+            &Method::POST,
+            &format!("/repos/{repository}/actions/runs/{run_id}/cancel"),
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Starts the `CI` workflow of the repository a pull request's head lives
+    /// in on `branch`, verifying before and after dispatch that the branch
+    /// resolves to `expected_sha` and cancelling any active mismatched dispatch
+    /// runs on that branch.
+    pub(in crate::ci::bridge) fn dispatch_ci(
+        &self,
+        repository: &str,
+        branch: &str,
+        expected_sha: &str,
+    ) -> Result<()> {
+        dispatch_verified_ci(
+            DispatchTarget {
+                repository,
+                branch,
+                expected_sha,
+            },
+            || self.branch_head(repository, branch),
+            |payload| {
+                if !simple_repository(repository) || !safe_branch_path(branch) {
+                    bail!("invalid GitHub workflow dispatch target {repository}:{branch}");
+                }
+                self.request(
+                    &Method::POST,
+                    &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
+                    Some(payload),
+                )
+                .map(drop)
+            },
+            || self.workflow_dispatch_runs(repository, branch),
+            |run_id| self.cancel_workflow_run(repository, run_id),
+        )
+    }
+
+    pub(in crate::ci::bridge) fn git_header(&self) -> String {
+        let basic = STANDARD.encode(format!("x-access-token:{}", self.token));
+        format!("Authorization: Basic {basic}")
+    }
+
     pub(in crate::ci::bridge) fn head(&self) -> Result<String> {
         let response = self.request(
             &Method::GET,
@@ -93,74 +155,6 @@ impl Github {
         }
     }
 
-    /// Starts the `CI` workflow of the repository a pull request's head lives
-    /// in on `branch`, verifying before and after dispatch that the branch
-    /// resolves to `expected_sha` and cancelling any active mismatched dispatch
-    /// runs on that branch.
-    pub(in crate::ci::bridge) fn dispatch_ci(
-        &self,
-        repository: &str,
-        branch: &str,
-        expected_sha: &str,
-    ) -> Result<()> {
-        dispatch_verified_ci(
-            DispatchTarget {
-                repository,
-                branch,
-                expected_sha,
-            },
-            || self.branch_head(repository, branch),
-            |payload| {
-                if !simple_repository(repository) || !safe_branch_path(branch) {
-                    bail!("invalid GitHub workflow dispatch target {repository}:{branch}");
-                }
-                self.request(
-                    &Method::POST,
-                    &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
-                    Some(payload),
-                )
-                .map(drop)
-            },
-            || self.workflow_dispatch_runs(repository, branch),
-            |run_id| self.cancel_workflow_run(repository, run_id),
-        )
-    }
-
-    fn branch_head(&self, repository: &str, branch: &str) -> Result<String> {
-        if !simple_repository(repository) || !safe_branch_path(branch) {
-            bail!("invalid GitHub branch reference {repository}:{branch}");
-        }
-        let response = self.request(
-            &Method::GET,
-            &format!("/repos/{repository}/git/ref/heads/{branch}"),
-            None,
-        )?;
-        string_field(&response, &["object", "sha"], "GitHub branch head SHA")
-    }
-
-    fn workflow_dispatch_runs(&self, repository: &str, branch: &str) -> Result<Vec<Value>> {
-        workflow_dispatch_runs_pages(repository, branch, |url| {
-            self.request_url(&Method::GET, url, None)
-        })
-    }
-
-    fn cancel_workflow_run(&self, repository: &str, run_id: u64) -> Result<()> {
-        if !simple_repository(repository) {
-            bail!("invalid GitHub repository {repository}");
-        }
-        self.request(
-            &Method::POST,
-            &format!("/repos/{repository}/actions/runs/{run_id}/cancel"),
-            None,
-        )
-        .map(drop)
-    }
-
-    pub(in crate::ci::bridge) fn git_header(&self) -> String {
-        let basic = STANDARD.encode(format!("x-access-token:{}", self.token));
-        format!("Authorization: Basic {basic}")
-    }
-
     pub(super) fn request(
         &self,
         method: &Method,
@@ -181,6 +175,12 @@ impl Github {
             payload.as_ref(),
         )
     }
+
+    fn workflow_dispatch_runs(&self, repository: &str, branch: &str) -> Result<Vec<Value>> {
+        workflow_dispatch_runs_pages(repository, branch, |url| {
+            self.request_url(&Method::GET, url, None)
+        })
+    }
 }
 
 pub(in crate::ci::bridge) struct Gitlab {
@@ -199,13 +199,34 @@ impl Gitlab {
         })
     }
 
-    pub(in crate::ci::bridge) fn head(&self) -> Result<String> {
-        let response = self.request(
-            &Method::GET,
-            &format!("repository/branches/{}", self.config.gitlab_branch),
-            None,
-        )?;
-        string_field(&response, &["commit", "id"], "GitLab branch SHA")
+    /// Stop every run still holding a slot on `reference`.
+    ///
+    /// Deleting the branch does not stop its pipeline: a queued run keeps its
+    /// place in the resource group after the ref it names is gone, and on a
+    /// runner that takes one job at a time that slot is the whole cost. A
+    /// finished pipeline refuses the cancel, so only the unfinished are asked.
+    pub(in crate::ci::bridge) fn cancel_pipelines(&self, reference: &str) -> Result<()> {
+        let mut url = self.project_url("pipelines")?;
+        url.query_pairs_mut().append_pair("ref", reference);
+        let response =
+            self.api
+                .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
+        let pipelines = response
+            .as_array()
+            .context("GitLab pipeline list response was not an array")?;
+        for pipeline in pipelines {
+            let status = pipeline["status"]
+                .as_str()
+                .context("GitLab pipeline list entry has no status")?;
+            if finished(status) {
+                continue;
+            }
+            let id = pipeline["id"]
+                .as_u64()
+                .context("GitLab pipeline list entry has no numeric id")?;
+            self.request(&Method::POST, &format!("pipelines/{id}/cancel"), None)?;
+        }
+        Ok(())
     }
 
     pub(in crate::ci::bridge) fn create_pipeline(
@@ -221,43 +242,6 @@ impl Gitlab {
         response["id"]
             .as_u64()
             .context("GitLab pipeline response has no numeric id")
-    }
-
-    pub(in crate::ci::bridge) fn verification_pipelines(
-        &self,
-        reference: &str,
-        head_sha: &str,
-        base_sha: &str,
-    ) -> Result<Vec<u64>> {
-        let mut url = self.project_url("pipelines")?;
-        url.query_pairs_mut()
-            .append_pair("ref", reference)
-            .append_pair("per_page", "2");
-        let response =
-            self.api
-                .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
-        let pipelines = response
-            .as_array()
-            .context("GitLab pipeline list response was not an array")?;
-        let mut ids = Vec::with_capacity(pipelines.len());
-        for pipeline in pipelines {
-            let pipeline_ref = pipeline["ref"]
-                .as_str()
-                .context("GitLab pipeline list entry has no ref")?;
-            if pipeline_ref != reference {
-                bail!(
-                    "GitLab pipeline query for {reference} returned unexpected ref {pipeline_ref}"
-                );
-            }
-            let id = pipeline["id"]
-                .as_u64()
-                .context("GitLab pipeline list entry has no numeric id")?;
-            let variables =
-                self.request(&Method::GET, &format!("pipelines/{id}/variables"), None)?;
-            verification_variables(&variables, head_sha, base_sha)?;
-            ids.push(id);
-        }
-        Ok(ids)
     }
 
     pub(in crate::ci::bridge) fn default_branch_pipeline(&self, sha: &str) -> Result<Option<u64>> {
@@ -298,34 +282,44 @@ impl Gitlab {
         ))
     }
 
-    /// Stop every run still holding a slot on `reference`.
-    ///
-    /// Deleting the branch does not stop its pipeline: a queued run keeps its
-    /// place in the resource group after the ref it names is gone, and on a
-    /// runner that takes one job at a time that slot is the whole cost. A
-    /// finished pipeline refuses the cancel, so only the unfinished are asked.
-    pub(in crate::ci::bridge) fn cancel_pipelines(&self, reference: &str) -> Result<()> {
-        let mut url = self.project_url("pipelines")?;
-        url.query_pairs_mut().append_pair("ref", reference);
-        let response =
-            self.api
-                .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
-        let pipelines = response
+    pub(in crate::ci::bridge) fn ensure_issue(&self, title: &str, description: &str) -> Result<()> {
+        let mut url = self.project_url("issues")?;
+        url.query_pairs_mut()
+            .append_pair("state", "opened")
+            .append_pair("search", title);
+        let issues = self
+            .api
+            .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
+        if issues
             .as_array()
-            .context("GitLab pipeline list response was not an array")?;
-        for pipeline in pipelines {
-            let status = pipeline["status"]
-                .as_str()
-                .context("GitLab pipeline list entry has no status")?;
-            if finished(status) {
-                continue;
-            }
-            let id = pipeline["id"]
-                .as_u64()
-                .context("GitLab pipeline list entry has no numeric id")?;
-            self.request(&Method::POST, &format!("pipelines/{id}/cancel"), None)?;
+            .into_iter()
+            .flatten()
+            .any(|issue| issue["title"].as_str() == Some(title))
+        {
+            return Ok(());
         }
+        let form = vec![
+            ("title".into(), title.into()),
+            ("description".into(), description.into()),
+            ("labels".into(), "ci-sync,incident".into()),
+        ];
+        let payload = Payload::Form(&form);
+        self.request(&Method::POST, "issues", Some(&payload))?;
         Ok(())
+    }
+
+    pub(in crate::ci::bridge) fn git_header(&self) -> String {
+        let basic = STANDARD.encode(format!("{}:{}", self.config.gitlab_username, self.token));
+        format!("Authorization: Basic {basic}")
+    }
+
+    pub(in crate::ci::bridge) fn head(&self) -> Result<String> {
+        let response = self.request(
+            &Method::GET,
+            &format!("repository/branches/{}", self.config.gitlab_branch),
+            None,
+        )?;
+        string_field(&response, &["commit", "id"], "GitLab branch SHA")
     }
 
     pub(in crate::ci::bridge) fn pipeline_observation(
@@ -358,30 +352,14 @@ impl Gitlab {
         Ok(pipeline_observation(kind, parent_status, &children))
     }
 
-    pub(in crate::ci::bridge) fn ensure_issue(&self, title: &str, description: &str) -> Result<()> {
-        let mut url = self.project_url("issues")?;
-        url.query_pairs_mut()
-            .append_pair("state", "opened")
-            .append_pair("search", title);
-        let issues = self
-            .api
-            .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
-        if issues
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|issue| issue["title"].as_str() == Some(title))
-        {
-            return Ok(());
-        }
-        let form = vec![
-            ("title".into(), title.into()),
-            ("description".into(), description.into()),
-            ("labels".into(), "ci-sync,incident".into()),
-        ];
-        let payload = Payload::Form(&form);
-        self.request(&Method::POST, "issues", Some(&payload))?;
-        Ok(())
+    fn project_url(&self, path: &str) -> Result<Url> {
+        Url::parse(&format!(
+            "{}/api/v4/projects/{}/{}",
+            self.config.gitlab_origin(),
+            self.config.gitlab_project_id,
+            path.trim_start_matches('/')
+        ))
+        .with_context(|| format!("building GitLab project API URL for {path}"))
     }
 
     pub(in crate::ci::bridge) fn project_variable(&self, key: &str) -> Result<Option<String>> {
@@ -390,11 +368,6 @@ impl Gitlab {
             self.api
                 .request_optional(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
         parse_project_variable(response, key)
-    }
-
-    pub(in crate::ci::bridge) fn git_header(&self) -> String {
-        let basic = STANDARD.encode(format!("{}:{}", self.config.gitlab_username, self.token));
-        format!("Authorization: Basic {basic}")
     }
 
     pub(super) fn request(
@@ -408,14 +381,41 @@ impl Gitlab {
             .request(method, &url, ("PRIVATE-TOKEN", &self.token), payload)
     }
 
-    fn project_url(&self, path: &str) -> Result<Url> {
-        Url::parse(&format!(
-            "{}/api/v4/projects/{}/{}",
-            self.config.gitlab_origin(),
-            self.config.gitlab_project_id,
-            path.trim_start_matches('/')
-        ))
-        .with_context(|| format!("building GitLab project API URL for {path}"))
+    pub(in crate::ci::bridge) fn verification_pipelines(
+        &self,
+        reference: &str,
+        head_sha: &str,
+        base_sha: &str,
+    ) -> Result<Vec<u64>> {
+        let mut url = self.project_url("pipelines")?;
+        url.query_pairs_mut()
+            .append_pair("ref", reference)
+            .append_pair("per_page", "2");
+        let response =
+            self.api
+                .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
+        let pipelines = response
+            .as_array()
+            .context("GitLab pipeline list response was not an array")?;
+        let mut ids = Vec::with_capacity(pipelines.len());
+        for pipeline in pipelines {
+            let pipeline_ref = pipeline["ref"]
+                .as_str()
+                .context("GitLab pipeline list entry has no ref")?;
+            if pipeline_ref != reference {
+                bail!(
+                    "GitLab pipeline query for {reference} returned unexpected ref {pipeline_ref}"
+                );
+            }
+            let id = pipeline["id"]
+                .as_u64()
+                .context("GitLab pipeline list entry has no numeric id")?;
+            let variables =
+                self.request(&Method::GET, &format!("pipelines/{id}/variables"), None)?;
+            verification_variables(&variables, head_sha, base_sha)?;
+            ids.push(id);
+        }
+        Ok(ids)
     }
 }
 

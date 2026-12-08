@@ -65,37 +65,6 @@ impl Window {
         }
     }
 
-    fn press(&mut self, button: Button, at: Point) -> Vec<Published> {
-        let published = self.press_once(button, at);
-        for event in &published {
-            drop(app::update(&mut self.gallery, Message::Ui(event.clone())));
-        }
-        published
-    }
-
-    fn find<const N: usize>(
-        &mut self,
-        button: Button,
-        action: &ControlAction,
-        paths: [&str; N],
-    ) -> [Vec<Point>; N] {
-        let mut found = [const { Vec::new() }; N];
-        self.each_press(button, |at, published| {
-            for (path, points) in paths.iter().zip(&mut found) {
-                if published.iter().any(|event| {
-                    matches!(event, Published::Gesture { path: on, action: done }
-                        if on == path && done == action)
-                }) {
-                    points.push(at);
-                }
-            }
-        });
-        for (path, points) in paths.iter().zip(&found) {
-            assert!(!points.is_empty(), "no point of the window presses {path}");
-        }
-        found
-    }
-
     fn each_press(&mut self, button: Button, mut visit: impl FnMut(Point, &[Published])) {
         let logical = Size::from(crate::cli::WINDOW);
         let mut interface = UserInterface::build(
@@ -121,6 +90,43 @@ impl Window {
         self.cache = interface.into_cache();
     }
 
+    fn find<const N: usize>(
+        &mut self,
+        button: Button,
+        action: &ControlAction,
+        paths: [&str; N],
+    ) -> [Vec<Point>; N] {
+        let mut found = [const { Vec::new() }; N];
+        self.each_press(button, |at, published| {
+            for (path, points) in paths.iter().zip(&mut found) {
+                if published.iter().any(|event| {
+                    matches!(event, Published::Gesture { path: on, action: done }
+                        if on == path && done == action)
+                }) {
+                    points.push(at);
+                }
+            }
+        });
+        for (path, points) in paths.iter().zip(&found) {
+            assert!(!points.is_empty(), "no point of the window presses {path}");
+        }
+        found
+    }
+
+    fn open_menus(&self) -> Vec<u8> {
+        (1..=4)
+            .filter(|row| self.gallery.view.flag(&format!("ctx/{row}")))
+            .collect()
+    }
+
+    fn press(&mut self, button: Button, at: Point) -> Vec<Published> {
+        let published = self.press_once(button, at);
+        for event in &published {
+            drop(app::update(&mut self.gallery, Message::Ui(event.clone())));
+        }
+        published
+    }
+
     fn press_once(&mut self, button: Button, at: Point) -> Vec<Published> {
         let logical = Size::from(crate::cli::WINDOW);
         let mut interface = UserInterface::build(
@@ -133,12 +139,6 @@ impl Window {
         let published = published(&mut interface, &pressed, at, &mut self.renderer);
         self.cache = interface.into_cache();
         published
-    }
-
-    fn open_menus(&self) -> Vec<u8> {
-        (1..=4)
-            .filter(|row| self.gallery.view.flag(&format!("ctx/{row}")))
-            .collect()
     }
 }
 

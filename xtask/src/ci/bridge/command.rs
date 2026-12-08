@@ -92,6 +92,18 @@ pub(super) enum TrustedAuthorValue {
 }
 
 impl BridgeConfig {
+    pub(super) fn gitlab_origin(&self) -> String {
+        self.gitlab_url.as_str().trim_end_matches('/').to_string()
+    }
+
+    pub(super) fn gitlab_pipeline_url(&self, pipeline_id: u64) -> String {
+        format!(
+            "{}/{}/-/pipelines/{pipeline_id}",
+            self.gitlab_origin(),
+            self.gitlab_project_path
+        )
+    }
+
     fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading bridge config {}", path.display()))?;
@@ -154,18 +166,6 @@ impl BridgeConfig {
             parse_trusted_author_value(entry)?;
         }
         Ok(())
-    }
-
-    pub(super) fn gitlab_origin(&self) -> String {
-        self.gitlab_url.as_str().trim_end_matches('/').to_string()
-    }
-
-    pub(super) fn gitlab_pipeline_url(&self, pipeline_id: u64) -> String {
-        format!(
-            "{}/{}/-/pipelines/{pipeline_id}",
-            self.gitlab_origin(),
-            self.gitlab_project_path
-        )
     }
 }
 

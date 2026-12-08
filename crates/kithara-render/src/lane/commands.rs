@@ -14,8 +14,46 @@ use super::{
 };
 
 impl Lane {
-    pub(crate) fn poll_commands(&mut self, context: &mut Context<'_>) -> Poll<()> {
-        self.inbox.poll_drain(context)
+    /// Shows the renderer the speed law of the next timed batch of this segment
+    /// ahead of its frame, so that a live keylock engine can render through the
+    /// step the law opens with, and returns whether the renderer's law changed.
+    /// The batch stays in the inbox and applies whole on its frame; the
+    /// renderer decides whether the lead lets it take the step.
+    pub(crate) fn anticipate_speed<S: HasPool<f32>>(
+        &self,
+        warp: &mut WarpRenderer<S>,
+    ) -> Result<bool, TrackFailureKind> {
+        let cursor = self.state.cursor;
+        let Some(timed) = self.inbox.next_timed() else {
+            return Ok(false);
+        };
+        if !timed.published() {
+            return Ok(false);
+        }
+        let at = timed.at();
+        let lead = at.frame.saturating_sub(cursor.frame);
+        let speed = timed
+            .commands()
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                LaneCommand::SetSpeed(curve) => Some(curve),
+                _ => None,
+            });
+        match speed {
+            Some(curve) if at.segment == cursor.segment && lead > 0 => warp
+                .anticipate_speed(curve, lead)
+                .map_err(|_| TrackFailureKind::Render),
+            _ => Ok(false),
+        }
+    }
+
+    fn deferred_ready(&self) -> bool {
+        self.state.ended
+            && self
+                .inbox
+                .frames_until_due(self.state.cursor)
+                .is_none_or(|frames| frames > 0)
     }
 
     fn drain_commands(&mut self) -> Result<(), TrackFailureKind> {
@@ -36,38 +74,6 @@ impl Lane {
             }
         }
         Ok(())
-    }
-
-    fn deferred_ready(&self) -> bool {
-        self.state.ended
-            && self
-                .inbox
-                .frames_until_due(self.state.cursor)
-                .is_none_or(|frames| frames > 0)
-    }
-
-    fn prepare_proposal<S: HasPool<f32>>(
-        &mut self,
-        warp: &WarpRenderer<S>,
-        accepting: bool,
-    ) -> bool {
-        let cursor = self.state.cursor;
-        let source_ready = accepting && self.is_preloaded() && self.state.input_basis.is_some();
-        self.inbox.prepare_timed(cursor, |timed| {
-            if !source_ready
-                || warp.transition_pending()
-                || timed.at().segment != cursor.segment
-                || self.state.jump.is_some()
-                || self.state.ended
-            {
-                return Err(TrackFailureKind::Render);
-            }
-            let [LaneCommand::SetSpeed(curve)] = timed.commands() else {
-                return Err(TrackFailureKind::Render);
-            };
-            warp.validate_speed_at(curve, timed.at().frame.saturating_sub(cursor.frame))
-                .map_err(|_| TrackFailureKind::Render)
-        })
     }
 
     /// Executes the batches due at the cursor. A control keeps the renderer on
@@ -168,38 +174,32 @@ impl Lane {
         Ok(changed)
     }
 
-    /// Shows the renderer the speed law of the next timed batch of this segment
-    /// ahead of its frame, so that a live keylock engine can render through the
-    /// step the law opens with, and returns whether the renderer's law changed.
-    /// The batch stays in the inbox and applies whole on its frame; the
-    /// renderer decides whether the lead lets it take the step.
-    pub(crate) fn anticipate_speed<S: HasPool<f32>>(
-        &self,
-        warp: &mut WarpRenderer<S>,
-    ) -> Result<bool, TrackFailureKind> {
+    pub(crate) fn poll_commands(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        self.inbox.poll_drain(context)
+    }
+
+    fn prepare_proposal<S: HasPool<f32>>(
+        &mut self,
+        warp: &WarpRenderer<S>,
+        accepting: bool,
+    ) -> bool {
         let cursor = self.state.cursor;
-        let Some(timed) = self.inbox.next_timed() else {
-            return Ok(false);
-        };
-        if !timed.published() {
-            return Ok(false);
-        }
-        let at = timed.at();
-        let lead = at.frame.saturating_sub(cursor.frame);
-        let speed = timed
-            .commands()
-            .iter()
-            .rev()
-            .find_map(|command| match command {
-                LaneCommand::SetSpeed(curve) => Some(curve),
-                _ => None,
-            });
-        match speed {
-            Some(curve) if at.segment == cursor.segment && lead > 0 => warp
-                .anticipate_speed(curve, lead)
-                .map_err(|_| TrackFailureKind::Render),
-            _ => Ok(false),
-        }
+        let source_ready = accepting && self.is_preloaded() && self.state.input_basis.is_some();
+        self.inbox.prepare_timed(cursor, |timed| {
+            if !source_ready
+                || warp.transition_pending()
+                || timed.at().segment != cursor.segment
+                || self.state.jump.is_some()
+                || self.state.ended
+            {
+                return Err(TrackFailureKind::Render);
+            }
+            let [LaneCommand::SetSpeed(curve)] = timed.commands() else {
+                return Err(TrackFailureKind::Render);
+            };
+            warp.validate_speed_at(curve, timed.at().frame.saturating_sub(cursor.frame))
+                .map_err(|_| TrackFailureKind::Render)
+        })
     }
 }
 
@@ -236,6 +236,58 @@ impl LaneState {
             ready: (restored_same && matches!(self.preload, Preload::Ready))
                 .then_some(self.cursor.segment),
         }
+    }
+
+    fn enter_segment<T, S>(
+        &mut self,
+        (id, from, speed): (SegmentId, Duration, &SpeedCurve),
+        source: &mut T,
+        warp: &mut WarpRenderer<S>,
+        revision: u64,
+        deferred: bool,
+        effects: &mut CommandEffects,
+    ) -> Result<(), TrackFailureKind>
+    where
+        T: AudioSource<Chunk = AudioChunk>,
+        S: HasPool<f32>,
+    {
+        if id == self.cursor.segment && self.deferred.is_some() {
+            effects.restored_same = true;
+            effects.cancelled_deferred = self.deferred.take();
+            return Ok(());
+        }
+        let restored = self.parked.filter(|(cursor, _)| cursor.segment == id);
+        let from = match restored {
+            Some((_, Some(position))) => position,
+            Some((_, None)) => {
+                effects.refusal = Some(TrackFailureKind::Render);
+                return Ok(());
+            }
+            None => from,
+        };
+        if deferred {
+            self.parked = Some((self.cursor, self.position));
+        } else {
+            self.parked = None;
+        }
+        effects.cancelled_deferred = self.deferred.take();
+        self.cursor = restored.map_or(
+            LaneFrame {
+                segment: id,
+                frame: 0,
+            },
+            |(cursor, _)| cursor,
+        );
+        effects.requested_entry = Some(from);
+        self.position = landing_position(source.seek_for_render(from))?;
+        self.input_basis = None;
+        warp.reset();
+        warp.set_speed(speed.clone(), revision)
+            .map_err(|_| TrackFailureKind::Render)?;
+        self.jump = None;
+        self.ended = false;
+        effects.segment = Some(id);
+        Ok(())
     }
 
     fn execute_commands<T, S>(
@@ -307,58 +359,6 @@ impl LaneState {
             }
         }
         Ok(effects)
-    }
-
-    fn enter_segment<T, S>(
-        &mut self,
-        (id, from, speed): (SegmentId, Duration, &SpeedCurve),
-        source: &mut T,
-        warp: &mut WarpRenderer<S>,
-        revision: u64,
-        deferred: bool,
-        effects: &mut CommandEffects,
-    ) -> Result<(), TrackFailureKind>
-    where
-        T: AudioSource<Chunk = AudioChunk>,
-        S: HasPool<f32>,
-    {
-        if id == self.cursor.segment && self.deferred.is_some() {
-            effects.restored_same = true;
-            effects.cancelled_deferred = self.deferred.take();
-            return Ok(());
-        }
-        let restored = self.parked.filter(|(cursor, _)| cursor.segment == id);
-        let from = match restored {
-            Some((_, Some(position))) => position,
-            Some((_, None)) => {
-                effects.refusal = Some(TrackFailureKind::Render);
-                return Ok(());
-            }
-            None => from,
-        };
-        if deferred {
-            self.parked = Some((self.cursor, self.position));
-        } else {
-            self.parked = None;
-        }
-        effects.cancelled_deferred = self.deferred.take();
-        self.cursor = restored.map_or(
-            LaneFrame {
-                segment: id,
-                frame: 0,
-            },
-            |(cursor, _)| cursor,
-        );
-        effects.requested_entry = Some(from);
-        self.position = landing_position(source.seek_for_render(from))?;
-        self.input_basis = None;
-        warp.reset();
-        warp.set_speed(speed.clone(), revision)
-            .map_err(|_| TrackFailureKind::Render)?;
-        self.jump = None;
-        self.ended = false;
-        effects.segment = Some(id);
-        Ok(())
     }
 }
 

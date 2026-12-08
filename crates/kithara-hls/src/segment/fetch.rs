@@ -251,6 +251,18 @@ impl<S> DownloadClaim<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Put the fetch back on the plan and wake the peer to take it: dispatch
+    /// popped the plan entry when it sent this fetch, so a `Missing` slot
+    /// alone describes work nobody holds.
+    fn return_to_plan(&self) -> bool {
+        let requeued = self
+            .variant
+            .upgrade()
+            .is_some_and(|variant| variant.requeue_planned(self.planned, self.plan_revision));
+        self.signal.wake_peer();
+        requeued
+    }
+
     /// Land the slot `Loaded`. An eviction that overtook this settle leaves it
     /// `Missing` instead, and the fetch is owed again just as a dropped
     /// claim's is.
@@ -266,18 +278,6 @@ where
             requeued,
             "resource evicted before its fetch settled; slot returned to Missing"
         );
-    }
-
-    /// Put the fetch back on the plan and wake the peer to take it: dispatch
-    /// popped the plan entry when it sent this fetch, so a `Missing` slot
-    /// alone describes work nobody holds.
-    fn return_to_plan(&self) -> bool {
-        let requeued = self
-            .variant
-            .upgrade()
-            .is_some_and(|variant| variant.requeue_planned(self.planned, self.plan_revision));
-        self.signal.wake_peer();
-        requeued
     }
 }
 

@@ -29,6 +29,254 @@ impl<'a> ToolchainInstaller<'a> {
         Self { config, process }
     }
 
+    fn ci_home(&self) -> PathBuf {
+        self.config
+            .host
+            .host_root
+            .join("home")
+            .join(&self.config.host.ci_user)
+    }
+
+    fn install_android(&self) -> Result<()> {
+        let root = self.config.host.host_root.join("toolchains");
+        let user_home = root.join("android-user");
+        let commandline = self.config.host.android_home.join("cmdline-tools/latest");
+        let sdkmanager = commandline.join("bin/sdkmanager");
+        let archive = root.join(format!(
+            "commandlinetools-mac_arm64-{}.zip",
+            self.config.pins.android_commandline_tools_version
+        ));
+        for path in [
+            &root,
+            &self.config.host.android_home,
+            &user_home,
+            &user_home.join("avd"),
+        ] {
+            fs::create_dir_all(path)?;
+        }
+        if !archive.is_file() {
+            let url = format!(
+                "https://dl.google.com/android/repository/commandlinetools-mac_arm64-{}_latest.zip",
+                self.config.pins.android_commandline_tools_version
+            );
+            download(&url, &archive)?;
+        }
+        verify_sha256(&archive, &self.config.pins.android_commandline_tools_sha256)?;
+        if !sdkmanager.is_file() {
+            let temporary = root.join(format!("android-install.{}", std::process::id()));
+            fs::create_dir(&temporary)?;
+            let result = (|| {
+                self.process.run(
+                    "/usr/bin/ditto",
+                    &["-x", "-k", path_text(&archive)?, path_text(&temporary)?],
+                    "extract Android command-line tools",
+                )?;
+                fs::create_dir_all(&commandline)?;
+                self.process.run(
+                    "/usr/bin/ditto",
+                    &[
+                        path_text(&temporary.join("cmdline-tools"))?,
+                        path_text(&commandline)?,
+                    ],
+                    "install Android command-line tools",
+                )
+            })();
+            let cleanup = fs::remove_dir_all(&temporary)
+                .with_context(|| format!("removing {}", temporary.display()));
+            result.and(cleanup)?;
+        }
+        let environment = |command: &mut std::process::Command| {
+            command
+                .env("ANDROID_HOME", &self.config.host.android_home)
+                .env("ANDROID_USER_HOME", &user_home)
+                .env("ANDROID_AVD_HOME", user_home.join("avd"))
+                .env("JAVA_HOME", self.config.host.java_home());
+        };
+        let mut licenses = self.process.command(&sdkmanager);
+        environment(&mut licenses);
+        licenses.arg("--licenses").stdin(Stdio::piped());
+        let mut child = licenses
+            .spawn()
+            .context("starting Android license acceptance")?;
+        child
+            .stdin
+            .take()
+            .context("sdkmanager did not open standard input")?
+            .write_all("y\n".repeat(32).as_bytes())
+            .context("accepting Android licenses")?;
+        if !child.wait()?.success() {
+            bail!("Android SDK license acceptance failed");
+        }
+        let platform = self.config.pins.android_platform_version.to_string();
+        let packages = [
+            format!(
+                "build-tools;{}",
+                self.config.pins.android_build_tools_version
+            ),
+            "emulator".to_owned(),
+            format!("ndk;{}", self.config.pins.android_ndk_version),
+            "platform-tools".to_owned(),
+            format!("platforms;android-{platform}"),
+            format!("system-images;android-{platform};google_apis;arm64-v8a"),
+        ];
+        let mut install = self.process.command(&sdkmanager);
+        environment(&mut install);
+        install.args(&packages);
+        self.process
+            .run_command(&mut install, "install Android SDK packages")?;
+        let avdmanager = commandline.join("bin/avdmanager");
+        let current = {
+            let mut command = self.process.command(&avdmanager);
+            environment(&mut command);
+            command.args(["list", "avd"]);
+            let output = command
+                .output()
+                .context("listing Android virtual devices")?;
+            if !output.status.success() {
+                bail!("avdmanager list failed");
+            }
+            String::from_utf8(output.stdout).context("AVD list is not UTF-8")?
+        };
+        if !current
+            .lines()
+            .any(|line| line.trim() == format!("Name: {}", self.config.pins.android_avd))
+        {
+            let mut command = self.process.command(&avdmanager);
+            environment(&mut command);
+            command
+                .args([
+                    "create",
+                    "avd",
+                    "--force",
+                    "--name",
+                    &self.config.pins.android_avd,
+                    "--package",
+                    &format!("system-images;android-{platform};google_apis;arm64-v8a"),
+                    "--device",
+                    "pixel_8",
+                ])
+                .stdin(Stdio::piped());
+            let mut child = command.spawn().context("creating Android virtual device")?;
+            child
+                .stdin
+                .take()
+                .context("avdmanager did not open standard input")?
+                .write_all(b"no\n")?;
+            if !child.wait()?.success() {
+                bail!("Android virtual device creation failed");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn install_cache(&self) -> Result<PathBuf> {
+        require_macos()?;
+        self.require_user(&self.config.host.ci_user)?;
+        let version = &self.config.pins.rustfs_version;
+        let directory = self
+            .config
+            .host
+            .host_root
+            .join("toolchains/rustfs")
+            .join(version);
+        let temporary = tempfile::tempdir()?;
+        let archive = temporary.path().join("rustfs.zip");
+        download(
+            &format!(
+                "https://github.com/rustfs/rustfs/releases/download/{version}/rustfs-macos-aarch64-v{version}.zip"
+            ),
+            &archive,
+        )?;
+        verify_sha256(&archive, &self.config.pins.rustfs_macos_arm64_sha256)?;
+        let extracted = temporary.path().join("extracted");
+        let mut extract = self.process.command("/usr/bin/ditto");
+        extract.args(["-x", "-k"]).arg(&archive).arg(&extracted);
+        self.process
+            .run_command(&mut extract, "extract pinned native RustFS")?;
+        fs::create_dir_all(&directory)?;
+        super::runners::replace_file(&extracted.join("rustfs"), &directory.join("rustfs"))?;
+        Ok(directory)
+    }
+
+    fn install_cargo_tools(&self) -> Result<()> {
+        let home = self.ci_home();
+        let cargo = home.join(".cargo/bin/cargo");
+        let version = self.config.pins.cargo_tool_version("kache")?;
+        let temporary = tempfile::tempdir()?;
+        let archive = temporary.path().join("kache.tar.gz");
+        download(
+            &format!(
+                "https://github.com/kunobi-ninja/kache/releases/download/v{version}/kache-aarch64-apple-darwin.tar.gz"
+            ),
+            &archive,
+        )?;
+        verify_sha256(&archive, &self.config.pins.kache_macos_arm64_sha256)?;
+        let mut extract = self.process.command("/usr/bin/tar");
+        extract
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(home.join(".cargo/bin"))
+            .arg("kache");
+        self.process
+            .run_command(&mut extract, "install the pinned compiler-cache binary")?;
+        let environment = client_environment(
+            self.config
+                .host
+                .sccache_s3_env_file
+                .as_deref()
+                .context("tool installation requires scoped RustFS credentials")?,
+        )?;
+        let host = temporary.path().join("host.toml");
+        fs::write(
+            &host,
+            kache::host_config(
+                &environment,
+                &self
+                    .config
+                    .host
+                    .host_root
+                    .join("cache/bootstrap/macos-aarch64/kache"),
+                &self.config.host.sccache_size,
+            )?,
+        )?;
+        let job = KacheJob::prepare(&temporary.path().join("job"), None)?;
+        let tools = ToolsConfig::default();
+        let mut vars = environment
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        vars.extend(
+            job.environment(&tools)
+                .map(|(key, value)| (key.into(), value)),
+        );
+        vars.insert("KACHE_HOST_CONFIG".into(), host.into_os_string());
+        vars.insert(
+            "PATH".into(),
+            std::env::join_paths(std::iter::once(home.join(".cargo/bin")).chain(
+                std::env::split_paths(&self.process.environment_var("PATH").unwrap_or_default()),
+            ))?,
+        );
+        let process = Process::new(self.process.root(), vars);
+        let result = (|| {
+            job.verify_remote(&process, &tools)?;
+            for (package, version) in &self.config.pins.cargo_tools {
+                if package == "kache" {
+                    continue;
+                }
+                let mut command = process.command(&cargo);
+                command
+                    .env("CARGO_HOME", home.join(".cargo"))
+                    .env("RUSTUP_HOME", home.join(".rustup"))
+                    .args(["install", "--locked", "--version", version, package]);
+                process.run_command(&mut command, "install pinned Cargo tool")?;
+            }
+            Ok(())
+        })();
+        job.stop(&process, &tools);
+        result
+    }
+
     pub(super) fn install_host_tools(&self) -> Result<()> {
         require_macos()?;
         self.require_user(&self.config.host.admin_user)?;
@@ -94,14 +342,6 @@ impl<'a> ToolchainInstaller<'a> {
         Ok(())
     }
 
-    pub(super) fn install_user_tools(&self) -> Result<()> {
-        self.install_rust()?;
-        self.install_cargo_tools()?;
-        self.install_android()?;
-        info!("CI user toolchain installed");
-        Ok(())
-    }
-
     /// Synchronize the pinned Rust toolchains, components, and targets for the
     /// CI account. Shared by first-time setup (`install-user-tools`) and live
     /// host provisioning (`host:provision`) so both use one installation path.
@@ -109,160 +349,6 @@ impl<'a> ToolchainInstaller<'a> {
         require_macos()?;
         self.require_user(&self.config.host.ci_user)?;
         self.install_rust_toolchain()
-    }
-
-    /// Verify the host's installed Rust toolchain, components, and cross
-    /// targets against `--pins` using read-only `rustup` queries so a drifted
-    /// host fails preflight immediately instead of letting `rustup` download a
-    /// bare toolchain mid-job.
-    ///
-    /// Shared by [`super::storage::HostStorage::preflight`] and
-    /// [`super::command::provision`] so provisioning ends by proving the exact
-    /// invariant preflight enforces.
-    pub(super) fn verify_rust(&self, requested_toolchain: Option<&str>) -> Result<()> {
-        let stable = self.config.pins.stable_toolchain.as_str();
-        let default_output = self.rustup_query(&["default"], "read default Rust toolchain")?;
-        let default_toolchain = default_output.split_whitespace().next().unwrap_or_default();
-        if !toolchain_matches_pin(default_toolchain, stable) {
-            bail!(
-                "host does not match pins: rustup default is `{default_toolchain}`, expected \
-                 `{stable}`; run host:provision (KITHARA_PROVISION=1)"
-            );
-        }
-
-        let list_output =
-            self.rustup_query(&["toolchain", "list"], "list installed Rust toolchains")?;
-        let installed: Vec<&str> = list_output
-            .lines()
-            .filter_map(|line| line.split_whitespace().next())
-            .collect();
-        let Some(installed_stable) = installed
-            .iter()
-            .copied()
-            .find(|toolchain| toolchain_matches_pin(toolchain, stable))
-        else {
-            bail!(
-                "host does not match pins: pinned Rust toolchain `{stable}` is not installed; \
-                 run host:provision (KITHARA_PROVISION=1)"
-            );
-        };
-
-        let nightly = self.config.pins.nightly_toolchain.as_str();
-        if !installed
-            .iter()
-            .any(|toolchain| toolchain_matches_pin(toolchain, nightly))
-        {
-            bail!(
-                "host does not match pins: pinned nightly Rust toolchain `{nightly}` is not \
-                 installed; run host:provision (KITHARA_PROVISION=1)"
-            );
-        }
-
-        if let Some(requested) = requested_toolchain
-            && !installed
-                .iter()
-                .any(|toolchain| toolchain_matches_pin(toolchain, requested))
-        {
-            bail!(
-                "host does not match pins: RUSTUP_TOOLCHAIN=`{requested}` is not installed on \
-                 this host; run host:provision (KITHARA_PROVISION=1)"
-            );
-        }
-
-        let components_output = self.rustup_query(
-            &[
-                "component",
-                "list",
-                "--installed",
-                "--toolchain",
-                installed_stable,
-            ],
-            "list installed Rust components",
-        )?;
-        let installed_components: Vec<&str> = components_output
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        let missing_components: Vec<&str> = crate::consts::MAC_STABLE_COMPONENTS
-            .iter()
-            .filter(|(_, reported_prefix)| {
-                !installed_components.iter().any(|entry| {
-                    *entry == *reported_prefix || entry.starts_with(&format!("{reported_prefix}-"))
-                })
-            })
-            .map(|(install_name, _)| *install_name)
-            .collect();
-        if !missing_components.is_empty() {
-            bail!(
-                "host does not match pins: Rust toolchain `{installed_stable}` is missing \
-                 component(s) {}; run host:provision (KITHARA_PROVISION=1)",
-                missing_components.join(", ")
-            );
-        }
-
-        let targets_output = self.rustup_query(
-            &[
-                "target",
-                "list",
-                "--installed",
-                "--toolchain",
-                installed_stable,
-            ],
-            "list installed Rust targets",
-        )?;
-        let installed_targets: BTreeSet<&str> = targets_output
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        let missing_targets: Vec<&str> = stable_targets()
-            .into_iter()
-            .filter(|target| !installed_targets.contains(target))
-            .collect();
-        if !missing_targets.is_empty() {
-            bail!(
-                "host does not match pins: Rust toolchain `{installed_stable}` is missing \
-                 target(s) {}; run host:provision (KITHARA_PROVISION=1)",
-                missing_targets.join(", ")
-            );
-        }
-        Ok(())
-    }
-
-    fn rustup_query(&self, args: &[&str], label: &str) -> Result<String> {
-        let mut command = self.process.command("rustup");
-        command.env_remove("RUSTUP_TOOLCHAIN").args(args);
-        self.process.capture_command(&mut command, label)
-    }
-
-    pub(super) fn install_cache(&self) -> Result<PathBuf> {
-        require_macos()?;
-        self.require_user(&self.config.host.ci_user)?;
-        let version = &self.config.pins.rustfs_version;
-        let directory = self
-            .config
-            .host
-            .host_root
-            .join("toolchains/rustfs")
-            .join(version);
-        let temporary = tempfile::tempdir()?;
-        let archive = temporary.path().join("rustfs.zip");
-        download(
-            &format!(
-                "https://github.com/rustfs/rustfs/releases/download/{version}/rustfs-macos-aarch64-v{version}.zip"
-            ),
-            &archive,
-        )?;
-        verify_sha256(&archive, &self.config.pins.rustfs_macos_arm64_sha256)?;
-        let extracted = temporary.path().join("extracted");
-        let mut extract = self.process.command("/usr/bin/ditto");
-        extract.args(["-x", "-k"]).arg(&archive).arg(&extracted);
-        self.process
-            .run_command(&mut extract, "extract pinned native RustFS")?;
-        fs::create_dir_all(&directory)?;
-        super::runners::replace_file(&extracted.join("rustfs"), &directory.join("rustfs"))?;
-        Ok(directory)
     }
 
     fn install_rust_toolchain(&self) -> Result<()> {
@@ -402,214 +488,11 @@ impl<'a> ToolchainInstaller<'a> {
         )
     }
 
-    fn install_cargo_tools(&self) -> Result<()> {
-        let home = self.ci_home();
-        let cargo = home.join(".cargo/bin/cargo");
-        let version = self.config.pins.cargo_tool_version("kache")?;
-        let temporary = tempfile::tempdir()?;
-        let archive = temporary.path().join("kache.tar.gz");
-        download(
-            &format!(
-                "https://github.com/kunobi-ninja/kache/releases/download/v{version}/kache-aarch64-apple-darwin.tar.gz"
-            ),
-            &archive,
-        )?;
-        verify_sha256(&archive, &self.config.pins.kache_macos_arm64_sha256)?;
-        let mut extract = self.process.command("/usr/bin/tar");
-        extract
-            .arg("-xzf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(home.join(".cargo/bin"))
-            .arg("kache");
-        self.process
-            .run_command(&mut extract, "install the pinned compiler-cache binary")?;
-        let environment = client_environment(
-            self.config
-                .host
-                .sccache_s3_env_file
-                .as_deref()
-                .context("tool installation requires scoped RustFS credentials")?,
-        )?;
-        let host = temporary.path().join("host.toml");
-        fs::write(
-            &host,
-            kache::host_config(
-                &environment,
-                &self
-                    .config
-                    .host
-                    .host_root
-                    .join("cache/bootstrap/macos-aarch64/kache"),
-                &self.config.host.sccache_size,
-            )?,
-        )?;
-        let job = KacheJob::prepare(&temporary.path().join("job"), None)?;
-        let tools = ToolsConfig::default();
-        let mut vars = environment
-            .into_iter()
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        vars.extend(
-            job.environment(&tools)
-                .map(|(key, value)| (key.into(), value)),
-        );
-        vars.insert("KACHE_HOST_CONFIG".into(), host.into_os_string());
-        vars.insert(
-            "PATH".into(),
-            std::env::join_paths(std::iter::once(home.join(".cargo/bin")).chain(
-                std::env::split_paths(&self.process.environment_var("PATH").unwrap_or_default()),
-            ))?,
-        );
-        let process = Process::new(self.process.root(), vars);
-        let result = (|| {
-            job.verify_remote(&process, &tools)?;
-            for (package, version) in &self.config.pins.cargo_tools {
-                if package == "kache" {
-                    continue;
-                }
-                let mut command = process.command(&cargo);
-                command
-                    .env("CARGO_HOME", home.join(".cargo"))
-                    .env("RUSTUP_HOME", home.join(".rustup"))
-                    .args(["install", "--locked", "--version", version, package]);
-                process.run_command(&mut command, "install pinned Cargo tool")?;
-            }
-            Ok(())
-        })();
-        job.stop(&process, &tools);
-        result
-    }
-
-    fn install_android(&self) -> Result<()> {
-        let root = self.config.host.host_root.join("toolchains");
-        let user_home = root.join("android-user");
-        let commandline = self.config.host.android_home.join("cmdline-tools/latest");
-        let sdkmanager = commandline.join("bin/sdkmanager");
-        let archive = root.join(format!(
-            "commandlinetools-mac_arm64-{}.zip",
-            self.config.pins.android_commandline_tools_version
-        ));
-        for path in [
-            &root,
-            &self.config.host.android_home,
-            &user_home,
-            &user_home.join("avd"),
-        ] {
-            fs::create_dir_all(path)?;
-        }
-        if !archive.is_file() {
-            let url = format!(
-                "https://dl.google.com/android/repository/commandlinetools-mac_arm64-{}_latest.zip",
-                self.config.pins.android_commandline_tools_version
-            );
-            download(&url, &archive)?;
-        }
-        verify_sha256(&archive, &self.config.pins.android_commandline_tools_sha256)?;
-        if !sdkmanager.is_file() {
-            let temporary = root.join(format!("android-install.{}", std::process::id()));
-            fs::create_dir(&temporary)?;
-            let result = (|| {
-                self.process.run(
-                    "/usr/bin/ditto",
-                    &["-x", "-k", path_text(&archive)?, path_text(&temporary)?],
-                    "extract Android command-line tools",
-                )?;
-                fs::create_dir_all(&commandline)?;
-                self.process.run(
-                    "/usr/bin/ditto",
-                    &[
-                        path_text(&temporary.join("cmdline-tools"))?,
-                        path_text(&commandline)?,
-                    ],
-                    "install Android command-line tools",
-                )
-            })();
-            let cleanup = fs::remove_dir_all(&temporary)
-                .with_context(|| format!("removing {}", temporary.display()));
-            result.and(cleanup)?;
-        }
-        let environment = |command: &mut std::process::Command| {
-            command
-                .env("ANDROID_HOME", &self.config.host.android_home)
-                .env("ANDROID_USER_HOME", &user_home)
-                .env("ANDROID_AVD_HOME", user_home.join("avd"))
-                .env("JAVA_HOME", self.config.host.java_home());
-        };
-        let mut licenses = self.process.command(&sdkmanager);
-        environment(&mut licenses);
-        licenses.arg("--licenses").stdin(Stdio::piped());
-        let mut child = licenses
-            .spawn()
-            .context("starting Android license acceptance")?;
-        child
-            .stdin
-            .take()
-            .context("sdkmanager did not open standard input")?
-            .write_all("y\n".repeat(32).as_bytes())
-            .context("accepting Android licenses")?;
-        if !child.wait()?.success() {
-            bail!("Android SDK license acceptance failed");
-        }
-        let platform = self.config.pins.android_platform_version.to_string();
-        let packages = [
-            format!(
-                "build-tools;{}",
-                self.config.pins.android_build_tools_version
-            ),
-            "emulator".to_owned(),
-            format!("ndk;{}", self.config.pins.android_ndk_version),
-            "platform-tools".to_owned(),
-            format!("platforms;android-{platform}"),
-            format!("system-images;android-{platform};google_apis;arm64-v8a"),
-        ];
-        let mut install = self.process.command(&sdkmanager);
-        environment(&mut install);
-        install.args(&packages);
-        self.process
-            .run_command(&mut install, "install Android SDK packages")?;
-        let avdmanager = commandline.join("bin/avdmanager");
-        let current = {
-            let mut command = self.process.command(&avdmanager);
-            environment(&mut command);
-            command.args(["list", "avd"]);
-            let output = command
-                .output()
-                .context("listing Android virtual devices")?;
-            if !output.status.success() {
-                bail!("avdmanager list failed");
-            }
-            String::from_utf8(output.stdout).context("AVD list is not UTF-8")?
-        };
-        if !current
-            .lines()
-            .any(|line| line.trim() == format!("Name: {}", self.config.pins.android_avd))
-        {
-            let mut command = self.process.command(&avdmanager);
-            environment(&mut command);
-            command
-                .args([
-                    "create",
-                    "avd",
-                    "--force",
-                    "--name",
-                    &self.config.pins.android_avd,
-                    "--package",
-                    &format!("system-images;android-{platform};google_apis;arm64-v8a"),
-                    "--device",
-                    "pixel_8",
-                ])
-                .stdin(Stdio::piped());
-            let mut child = command.spawn().context("creating Android virtual device")?;
-            child
-                .stdin
-                .take()
-                .context("avdmanager did not open standard input")?
-                .write_all(b"no\n")?;
-            if !child.wait()?.success() {
-                bail!("Android virtual device creation failed");
-            }
-        }
+    pub(super) fn install_user_tools(&self) -> Result<()> {
+        self.install_rust()?;
+        self.install_cargo_tools()?;
+        self.install_android()?;
+        info!("CI user toolchain installed");
         Ok(())
     }
 
@@ -623,12 +506,129 @@ impl<'a> ToolchainInstaller<'a> {
         Ok(())
     }
 
-    fn ci_home(&self) -> PathBuf {
-        self.config
-            .host
-            .host_root
-            .join("home")
-            .join(&self.config.host.ci_user)
+    fn rustup_query(&self, args: &[&str], label: &str) -> Result<String> {
+        let mut command = self.process.command("rustup");
+        command.env_remove("RUSTUP_TOOLCHAIN").args(args);
+        self.process.capture_command(&mut command, label)
+    }
+
+    /// Verify the host's installed Rust toolchain, components, and cross
+    /// targets against `--pins` using read-only `rustup` queries so a drifted
+    /// host fails preflight immediately instead of letting `rustup` download a
+    /// bare toolchain mid-job.
+    ///
+    /// Shared by [`super::storage::HostStorage::preflight`] and
+    /// [`super::command::provision`] so provisioning ends by proving the exact
+    /// invariant preflight enforces.
+    pub(super) fn verify_rust(&self, requested_toolchain: Option<&str>) -> Result<()> {
+        let stable = self.config.pins.stable_toolchain.as_str();
+        let default_output = self.rustup_query(&["default"], "read default Rust toolchain")?;
+        let default_toolchain = default_output.split_whitespace().next().unwrap_or_default();
+        if !toolchain_matches_pin(default_toolchain, stable) {
+            bail!(
+                "host does not match pins: rustup default is `{default_toolchain}`, expected \
+                 `{stable}`; run host:provision (KITHARA_PROVISION=1)"
+            );
+        }
+
+        let list_output =
+            self.rustup_query(&["toolchain", "list"], "list installed Rust toolchains")?;
+        let installed: Vec<&str> = list_output
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        let Some(installed_stable) = installed
+            .iter()
+            .copied()
+            .find(|toolchain| toolchain_matches_pin(toolchain, stable))
+        else {
+            bail!(
+                "host does not match pins: pinned Rust toolchain `{stable}` is not installed; \
+                 run host:provision (KITHARA_PROVISION=1)"
+            );
+        };
+
+        let nightly = self.config.pins.nightly_toolchain.as_str();
+        if !installed
+            .iter()
+            .any(|toolchain| toolchain_matches_pin(toolchain, nightly))
+        {
+            bail!(
+                "host does not match pins: pinned nightly Rust toolchain `{nightly}` is not \
+                 installed; run host:provision (KITHARA_PROVISION=1)"
+            );
+        }
+
+        if let Some(requested) = requested_toolchain
+            && !installed
+                .iter()
+                .any(|toolchain| toolchain_matches_pin(toolchain, requested))
+        {
+            bail!(
+                "host does not match pins: RUSTUP_TOOLCHAIN=`{requested}` is not installed on \
+                 this host; run host:provision (KITHARA_PROVISION=1)"
+            );
+        }
+
+        let components_output = self.rustup_query(
+            &[
+                "component",
+                "list",
+                "--installed",
+                "--toolchain",
+                installed_stable,
+            ],
+            "list installed Rust components",
+        )?;
+        let installed_components: Vec<&str> = components_output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let missing_components: Vec<&str> = crate::consts::MAC_STABLE_COMPONENTS
+            .iter()
+            .filter(|(_, reported_prefix)| {
+                !installed_components.iter().any(|entry| {
+                    *entry == *reported_prefix || entry.starts_with(&format!("{reported_prefix}-"))
+                })
+            })
+            .map(|(install_name, _)| *install_name)
+            .collect();
+        if !missing_components.is_empty() {
+            bail!(
+                "host does not match pins: Rust toolchain `{installed_stable}` is missing \
+                 component(s) {}; run host:provision (KITHARA_PROVISION=1)",
+                missing_components.join(", ")
+            );
+        }
+
+        let targets_output = self.rustup_query(
+            &[
+                "target",
+                "list",
+                "--installed",
+                "--toolchain",
+                installed_stable,
+            ],
+            "list installed Rust targets",
+        )?;
+        let installed_targets: BTreeSet<&str> = targets_output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let missing_targets: Vec<&str> = stable_targets()
+            .into_iter()
+            .filter(|target| !installed_targets.contains(target))
+            .collect();
+        if !missing_targets.is_empty() {
+            bail!(
+                "host does not match pins: Rust toolchain `{installed_stable}` is missing \
+                 target(s) {}; run host:provision (KITHARA_PROVISION=1)",
+                missing_targets.join(", ")
+            );
+        }
+        Ok(())
     }
 }
 

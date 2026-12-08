@@ -50,34 +50,6 @@ impl ActiveDecode {
         std::mem::replace(&mut self.active, prepared.generation)
     }
 
-    fn promotion_breaks_source_clock(
-        &self,
-        incoming: &DecoderGeneration,
-        cursor: &ResumeCursor,
-    ) -> bool {
-        let gapless_mode = self.gapless_mode();
-        if self.active.spec() != incoming.spec()
-            || !self.active.has_same_source_basis(incoming)
-            || self.active.media_origin() != incoming.media_origin()
-            || self.active.content_origin(gapless_mode) != incoming.content_origin(gapless_mode)
-            || self.active.comparison_origin(gapless_mode)
-                != incoming_origin(&self.active, incoming, gapless_mode)
-        {
-            return true;
-        }
-        let Some(previous) = cursor.decoded_source(self.discontinuity_revision) else {
-            return false;
-        };
-        let Some(next) = incoming.staged.front() else {
-            return false;
-        };
-        !chunks_join_clock(previous, next.meta, incoming.content_origin(gapless_mode))
-    }
-
-    pub(crate) fn outgoing_holdback_needs_pcm(&self) -> bool {
-        self.outgoing_holdback_cut().is_some()
-    }
-
     pub(super) fn outgoing_holdback_cut(&self) -> Option<u64> {
         let Some(IncomingDecode::Priming {
             frontier,
@@ -100,6 +72,10 @@ impl ActiveDecode {
             PromotionReadiness::AwaitingOutgoingPcm { first } => Some(first),
             _ => None,
         }
+    }
+
+    pub(crate) fn outgoing_holdback_needs_pcm(&self) -> bool {
+        self.outgoing_holdback_cut().is_some()
     }
 
     /// A finished incoming may trim to an empty tail: the end-of-track hard cut proves nothing
@@ -191,6 +167,30 @@ impl ActiveDecode {
             join: span.join,
             preparation,
         })
+    }
+
+    fn promotion_breaks_source_clock(
+        &self,
+        incoming: &DecoderGeneration,
+        cursor: &ResumeCursor,
+    ) -> bool {
+        let gapless_mode = self.gapless_mode();
+        if self.active.spec() != incoming.spec()
+            || !self.active.has_same_source_basis(incoming)
+            || self.active.media_origin() != incoming.media_origin()
+            || self.active.content_origin(gapless_mode) != incoming.content_origin(gapless_mode)
+            || self.active.comparison_origin(gapless_mode)
+                != incoming_origin(&self.active, incoming, gapless_mode)
+        {
+            return true;
+        }
+        let Some(previous) = cursor.decoded_source(self.discontinuity_revision) else {
+            return false;
+        };
+        let Some(next) = incoming.staged.front() else {
+            return false;
+        };
+        !chunks_join_clock(previous, next.meta, incoming.content_origin(gapless_mode))
     }
 
     pub(crate) fn restore_prepared_promotion(&mut self, prepared: PreparedPromotion) {
@@ -410,45 +410,8 @@ pub(crate) mod preparation {
     }
 
     impl IncomingPreparation {
-        fn readiness(&self, generation: &DecoderGeneration) -> Option<PromotionReadiness> {
-            let origin = incoming_origin_from(
-                self.outgoing_profile,
-                self.outgoing_gap,
-                generation,
-                self.gapless_mode,
-            )?;
-            Some(incoming_readiness(generation, *self, origin))
-        }
-
-        fn stage_chunk(
-            generation: &mut DecoderGeneration,
-            chunk: kithara_signal::AudioChunk,
-        ) -> DecodeResult<IncomingPrime> {
-            match apply_skip(chunk, generation.pending_head_skip_mut()) {
-                Ok(Some(chunk)) if !chunk.samples.is_empty() => generation.stage(chunk)?,
-                Ok(Some(_)) | Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(?error, "incoming source mapping failed");
-                    return Ok(IncomingPrime::Failed);
-                }
-            }
-            Ok(IncomingPrime::Advanced)
-        }
-
         fn input_busy(generation: &DecoderGeneration, wait: PrepareWait) -> bool {
             wait == PrepareWait::Poll && generation.decoder().input_state() == InputState::Busy
-        }
-
-        const fn pending_seek_outcome(
-            outcome: IncomingPrime,
-            input_busy: bool,
-        ) -> Option<IncomingPrime> {
-            match outcome {
-                IncomingPrime::Failed => Some(IncomingPrime::Failed),
-                _ if input_busy => Some(IncomingPrime::WaitingForInput),
-                IncomingPrime::Advanced => None,
-                other => Some(other),
-            }
         }
 
         const fn pending_chunk_outcome(
@@ -468,6 +431,31 @@ pub(crate) mod preparation {
                     IncomingPrime::Pending
                 }),
             }
+        }
+
+        const fn pending_seek_outcome(
+            outcome: IncomingPrime,
+            input_busy: bool,
+        ) -> Option<IncomingPrime> {
+            match outcome {
+                IncomingPrime::Failed => Some(IncomingPrime::Failed),
+                _ if input_busy => Some(IncomingPrime::WaitingForInput),
+                IncomingPrime::Advanced => None,
+                other => Some(other),
+            }
+        }
+
+        pub(in crate::pipeline::decode) fn prepare(
+            &self,
+            generation: &mut DecoderGeneration,
+            wait: PrepareWait,
+        ) -> DecodeResult<IncomingPrime> {
+            for _ in 0..consts::PRIME_STEPS_PER_PASS {
+                if let Some(outcome) = self.prepare_step(generation, wait)? {
+                    return Ok(outcome);
+                }
+            }
+            Ok(IncomingPrime::Advanced)
         }
 
         fn prepare_step(
@@ -515,14 +503,26 @@ pub(crate) mod preparation {
             }
         }
 
-        pub(in crate::pipeline::decode) fn prepare(
-            &self,
+        fn readiness(&self, generation: &DecoderGeneration) -> Option<PromotionReadiness> {
+            let origin = incoming_origin_from(
+                self.outgoing_profile,
+                self.outgoing_gap,
+                generation,
+                self.gapless_mode,
+            )?;
+            Some(incoming_readiness(generation, *self, origin))
+        }
+
+        fn stage_chunk(
             generation: &mut DecoderGeneration,
-            wait: PrepareWait,
+            chunk: kithara_signal::AudioChunk,
         ) -> DecodeResult<IncomingPrime> {
-            for _ in 0..consts::PRIME_STEPS_PER_PASS {
-                if let Some(outcome) = self.prepare_step(generation, wait)? {
-                    return Ok(outcome);
+            match apply_skip(chunk, generation.pending_head_skip_mut()) {
+                Ok(Some(chunk)) if !chunk.samples.is_empty() => generation.stage(chunk)?,
+                Ok(Some(_)) | Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(?error, "incoming source mapping failed");
+                    return Ok(IncomingPrime::Failed);
                 }
             }
             Ok(IncomingPrime::Advanced)

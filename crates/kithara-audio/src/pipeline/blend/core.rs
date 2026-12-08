@@ -117,23 +117,6 @@ impl GaplessBlender {
         copy_outgoing(&mut self.prepared_outgoing)
     }
 
-    delegate::delegate! {
-        to self {
-            #[expr(self.active)]
-            pub(crate) const fn spec(&self) -> AudioSpec;
-        }
-    }
-
-    pub(crate) fn sync_active(&mut self, active: AudioSpec) -> Result<(), PoolError> {
-        if self.active != active {
-            self.outgoing.clear();
-            self.outgoing.ensure_len(join_samples(active))?;
-            self.active = active;
-            self.join = JoinState::Steady;
-        }
-        Ok(())
-    }
-
     pub(crate) fn process_active(&mut self, mut chunk: AudioChunk) -> AudioChunk {
         debug_assert_eq!(chunk.spec(), self.active);
         self.apply_join(&mut chunk);
@@ -158,6 +141,23 @@ impl GaplessBlender {
     fn swap_prepared(&mut self) {
         std::mem::swap(&mut self.active, &mut self.prepared);
         std::mem::swap(&mut self.outgoing, &mut self.prepared_outgoing);
+    }
+
+    pub(crate) fn sync_active(&mut self, active: AudioSpec) -> Result<(), PoolError> {
+        if self.active != active {
+            self.outgoing.clear();
+            self.outgoing.ensure_len(join_samples(active))?;
+            self.active = active;
+            self.join = JoinState::Steady;
+        }
+        Ok(())
+    }
+
+    delegate::delegate! {
+        to self {
+            #[expr(self.active)]
+            pub(crate) const fn spec(&self) -> AudioSpec;
+        }
     }
 }
 

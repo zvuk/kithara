@@ -52,27 +52,26 @@ impl ManualDeck {
 }
 
 impl HostedDeck<TestPools> for ManualDeck {
-    fn wants_output(&self) -> bool {
-        self.loads.iter().any(Option::is_some) || self.tracks.iter().any(PlayerImpl::wants_output)
+    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        for track in &mut self.tracks {
+            track.apply(TrackCommand::Release, out)?;
+        }
+        Ok(())
     }
 
-    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
-        Some(&self.prep.worker)
-    }
+    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
 
-    fn resource_prep(&self) -> Option<&ResourcePrep<TestPools>> {
-        Some(&self.prep)
-    }
+    fn hold(&mut self, _waker: Waker) {}
 
     fn mixer_config(&self) -> DeckMixerConfig {
         self.mixer
     }
 
-    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
-        Vec::new()
-    }
+    fn release(&mut self) {}
 
-    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+    fn resource_prep(&self) -> Option<&ResourcePrep<TestPools>> {
+        Some(&self.prep)
+    }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         match receipt {
@@ -148,22 +147,23 @@ impl HostedDeck<TestPools> for ManualDeck {
         }
     }
 
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
+        Vec::new()
+    }
+
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         for track in &mut self.tracks {
             track.tick(pass.now, out);
         }
     }
 
-    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        for track in &mut self.tracks {
-            track.apply(TrackCommand::Release, out)?;
-        }
-        Ok(())
+    fn wants_output(&self) -> bool {
+        self.loads.iter().any(Option::is_some) || self.tracks.iter().any(PlayerImpl::wants_output)
     }
 
-    fn hold(&mut self, _waker: Waker) {}
-
-    fn release(&mut self) {}
+    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
+        Some(&self.prep.worker)
+    }
 }
 
 #[kithara::test(tokio)]
@@ -376,6 +376,184 @@ impl ManualHosts {
         }
     }
 
+    fn assert_finished(&mut self, plan: &ManualPlan, recording: &ManualRecording) -> DeckSnapshot {
+        let id = self.id;
+        let outgoing_id = self.outgoing_id;
+        let incoming_id = self.incoming_id;
+        let ManualPlan {
+            start,
+            at,
+            outgoing_slot,
+            incoming_slot,
+            outgoing_mark,
+            ..
+        } = *plan;
+        let clock = recording.clock;
+        let snapshot = deck_snapshot(&mut self.state, id);
+        assert_eq!(snapshot.metrics.underruns(), 0);
+        assert_eq!(snapshot.metrics.decode_errors(), 0);
+        assert_eq!(snapshot.metrics.event_overflows(), 0);
+        assert_eq!(snapshot.slots[outgoing_slot].state, SlotState::Stopped);
+        assert_eq!(snapshot.slots[incoming_slot].state, SlotState::Playing);
+        assert_eq!(
+            snapshot.slots[outgoing_slot]
+                .mark
+                .expect("A final mark")
+                .lane
+                .frame,
+            outgoing_mark.lane.frame + at + FADE_FRAMES - start
+        );
+        assert_eq!(
+            snapshot.slots[incoming_slot]
+                .mark
+                .expect("B final mark")
+                .lane
+                .frame,
+            clock - at
+        );
+        self.state
+            .owner
+            .with_deck(id, &mut |deck, _, _| {
+                let a = deck
+                    .tracks
+                    .iter()
+                    .find(|track| track.snapshot().item == outgoing_id)
+                    .expect("outgoing remains held")
+                    .snapshot();
+                let b = deck
+                    .tracks
+                    .iter()
+                    .find(|track| track.snapshot().item == incoming_id)
+                    .expect("incoming remains held")
+                    .snapshot();
+                assert_eq!(
+                    a.status,
+                    TrackStatus::Faded {
+                        at: SessionFrame::new((at + FADE_FRAMES) as i64)
+                    }
+                );
+                assert_eq!(
+                    b.status,
+                    TrackStatus::Playing {
+                        since: SessionFrame::new(at as i64)
+                    }
+                );
+            })
+            .expect("player states settle only from their actual native receipts/events");
+        snapshot
+    }
+
+    /// Returns the grid with the counts of checked beats before and after the metronome applies.
+    fn assert_grid(
+        &self,
+        plan: &ManualPlan,
+        recording: &ManualRecording,
+    ) -> (BeatGridSnapshot, usize, usize) {
+        let start = plan.start;
+        let clock = recording.clock;
+        let enabled = usize::try_from((recording.metronome_at - start) * 2).expect("in take");
+        let (mut silent, mut sounding) = (0, 0);
+        let master = &recording.master;
+        let output = &recording.output;
+        let grid = self.state.root.grid().clone();
+        assert_eq!(grid.state(), BeatGridState::Live);
+        for ordinal in start.div_ceil(PERIOD)..clock / PERIOD {
+            let expected = ordinal * PERIOD;
+            let query = grid.position_at(MapPoint::new(
+                grid.stamp(),
+                Beat::new(ordinal.to_f64().expect("beat ordinal")).expect("beat"),
+            ));
+            let BeatGridQuery::Resolved(estimate) = query else {
+                panic!("the actual Host grid resolves beat {ordinal}")
+            };
+            assert_eq!(
+                *estimate.value().value(),
+                MapPosition::Session(SessionFrame::new(expected as i64))
+            );
+            let offset = usize::try_from((expected - start) * 2).expect("beat in take");
+            if expected >= recording.metronome_at {
+                assert!(
+                    output[offset + 2..offset + 512]
+                        .iter()
+                        .zip(&master[offset + 2..offset + 512])
+                        .any(|(output, master)| (output - master).abs() > 0.01),
+                    "the real metronome sounds at mapped beat {ordinal}"
+                );
+                sounding += 1;
+            } else {
+                let before = offset + 2..enabled.min(offset + 512);
+                assert!(
+                    !before.is_empty(),
+                    "beat {ordinal} has samples before the metronome"
+                );
+                assert!(
+                    output[before.clone()]
+                        .iter()
+                        .zip(&master[before])
+                        .all(|(output, master)| (output - master).abs() <= 0.01),
+                    "the metronome stays silent at mapped beat {ordinal} before it applies"
+                );
+                silent += 1;
+            }
+        }
+        (grid, silent, sounding)
+    }
+
+    /// The first upcoming beat whose checked window ends before the block after its own.
+    fn beat_after_block_start(&self, clock: u64) -> u64 {
+        let grid = self.state.root.grid().clone();
+        (clock.div_ceil(PERIOD)..clock.div_ceil(PERIOD) + 16)
+            .map(|ordinal| {
+                let BeatGridQuery::Resolved(estimate) = grid.position_at(MapPoint::new(
+                    grid.stamp(),
+                    Beat::new(ordinal.to_f64().expect("beat ordinal")).expect("beat"),
+                )) else {
+                    panic!("the actual Host grid resolves beat {ordinal}")
+                };
+                let MapPosition::Session(frame) = *estimate.value().value() else {
+                    panic!("beat {ordinal} maps to a session frame")
+                };
+                frame
+                    .frames_since(SessionFrame::new(0))
+                    .expect("beat after the session origin")
+            })
+            .find(|frame| *frame >= clock && frame % BLOCK + 256 < BLOCK)
+            .expect("a beat early in its block within sixteen beats")
+    }
+
+    fn capture_outputs(
+        &mut self,
+        plan: &ManualPlan,
+        drops: &Arc<AtomicU64>,
+    ) -> (Vec<HeapCons<f32>>, Seq) {
+        let ManualPlan { start, end, .. } = *plan;
+        let capacity = usize::try_from((end - start) * 2 + BLOCK * 2).expect("finite tap capacity");
+        let mut taps = Vec::new();
+        for tap in [Tap::Master, Tap::Output] {
+            let (producer, consumer) = HeapRb::<f32>::new(capacity).split();
+            let mut outputs = OutputGroup::new();
+            outputs.push(MixTapWriter::new(producer, Arc::clone(drops)));
+            ask(&mut self.state, HostCommand::AttachOutputs { tap, outputs })
+                .expect("attach real Host tap");
+            taps.push(consumer);
+        }
+        let metronome = ask_for_seq(
+            &mut self.state,
+            HostCommand::Configure(
+                HostSettingsChange::Metronome(MetronomeConfigChange::Enabled(true)),
+                When::Next,
+            ),
+        )
+        .expect("enable the actual Host metronome")
+        .expect("the timed metronome enable is sent as its own batch");
+        configure_next(
+            &mut self.reference,
+            HostSettingsChange::Metronome(MetronomeConfigChange::Enabled(true)),
+        )
+        .expect("enable the real reference metronome at the same session frame");
+        (taps, metronome)
+    }
+
     fn prepare(&mut self, before_beat: bool) -> ManualPlan {
         let id = self.id;
         let outgoing_id = self.outgoing_id;
@@ -496,168 +674,6 @@ impl ManualHosts {
             outgoing_mark,
             expected_basis,
         }
-    }
-
-    /// The first upcoming beat whose checked window ends before the block after its own.
-    fn beat_after_block_start(&self, clock: u64) -> u64 {
-        let grid = self.state.root.grid().clone();
-        (clock.div_ceil(PERIOD)..clock.div_ceil(PERIOD) + 16)
-            .map(|ordinal| {
-                let BeatGridQuery::Resolved(estimate) = grid.position_at(MapPoint::new(
-                    grid.stamp(),
-                    Beat::new(ordinal.to_f64().expect("beat ordinal")).expect("beat"),
-                )) else {
-                    panic!("the actual Host grid resolves beat {ordinal}")
-                };
-                let MapPosition::Session(frame) = *estimate.value().value() else {
-                    panic!("beat {ordinal} maps to a session frame")
-                };
-                frame
-                    .frames_since(SessionFrame::new(0))
-                    .expect("beat after the session origin")
-            })
-            .find(|frame| *frame >= clock && frame % BLOCK + 256 < BLOCK)
-            .expect("a beat early in its block within sixteen beats")
-    }
-
-    fn settle_setup(
-        &mut self,
-        outgoing_basis: &mut Option<(Slot, Option<Seq>)>,
-        incoming_basis: &mut Option<Seq>,
-    ) {
-        let id = self.id;
-        let outgoing_id = self.outgoing_id;
-        let incoming_id = self.incoming_id;
-        let mut moved = Vec::new();
-        while let Some(receipt) = self
-            .state
-            .channel
-            .as_mut()
-            .expect("setup session channel")
-            .receipt()
-        {
-            match receipt {
-                ScopedReceipt::Scope(_, receipt) => {
-                    let seq = receipt.seq();
-                    let (outcome, mut batch) = receipt.into();
-                    assert!(
-                        matches!(outcome, Outcome::Applied { .. }),
-                        "setup batch applies before the take"
-                    );
-                    self.state
-                        .owner
-                        .with_deck(id, &mut |deck, out, pass| {
-                            for track in &deck.tracks {
-                                let snapshot = track.snapshot();
-                                if let Some(slot) = snapshot.slot.filter(|slot| {
-                                    batch.basis.iter().any(|(named, _)| named == slot)
-                                }) {
-                                    if snapshot.item == outgoing_id {
-                                        *outgoing_basis = Some((slot, Some(seq)));
-                                    } else if snapshot.item == incoming_id {
-                                        *incoming_basis = Some(seq);
-                                    }
-                                }
-                            }
-                            HostedDeck::settle(
-                                deck,
-                                TrackReceipt::Deck {
-                                    seq,
-                                    outcome: &outcome,
-                                    batch: &mut batch,
-                                },
-                                pass,
-                                out,
-                            );
-                        })
-                        .expect("the owner settles each real setup receipt");
-                }
-                ScopedReceipt::Root(receipt) => {
-                    crate::session::queue::settle_receipt(&mut self.state, &receipt, &mut moved);
-                }
-                ScopedReceipt::Closed(_) => panic!("setup keeps its deck registered"),
-            }
-        }
-        crate::session::queue::place_moved(&mut self.state, moved);
-    }
-
-    fn capture_outputs(
-        &mut self,
-        plan: &ManualPlan,
-        drops: &Arc<AtomicU64>,
-    ) -> (Vec<HeapCons<f32>>, Seq) {
-        let ManualPlan { start, end, .. } = *plan;
-        let capacity = usize::try_from((end - start) * 2 + BLOCK * 2).expect("finite tap capacity");
-        let mut taps = Vec::new();
-        for tap in [Tap::Master, Tap::Output] {
-            let (producer, consumer) = HeapRb::<f32>::new(capacity).split();
-            let mut outputs = OutputGroup::new();
-            outputs.push(MixTapWriter::new(producer, Arc::clone(drops)));
-            ask(&mut self.state, HostCommand::AttachOutputs { tap, outputs })
-                .expect("attach real Host tap");
-            taps.push(consumer);
-        }
-        let metronome = ask_for_seq(
-            &mut self.state,
-            HostCommand::Configure(
-                HostSettingsChange::Metronome(MetronomeConfigChange::Enabled(true)),
-                When::Next,
-            ),
-        )
-        .expect("enable the actual Host metronome")
-        .expect("the timed metronome enable is sent as its own batch");
-        configure_next(
-            &mut self.reference,
-            HostSettingsChange::Metronome(MetronomeConfigChange::Enabled(true)),
-        )
-        .expect("enable the real reference metronome at the same session frame");
-        (taps, metronome)
-    }
-
-    fn schedule(&mut self, plan: &ManualPlan, settings: CrossfadeSettings) -> Seq {
-        let id = self.id;
-        let outgoing_id = self.outgoing_id;
-        let incoming_id = self.incoming_id;
-        let at = plan.at;
-        let mut transition = None;
-        self.state
-            .owner
-            .with_deck(id, &mut |deck, out, pass| {
-                assert!(SessionFrame::new(at as i64) >= pass.earliest());
-                let (_, sent) = out
-                    .together(When::At(SessionFrame::new(at as i64)), |out| {
-                        for (item, dir) in [(incoming_id, FadeDir::In), (outgoing_id, FadeDir::Out)]
-                        {
-                            let track = deck
-                                .tracks
-                                .iter_mut()
-                                .find(|track| track.snapshot().item == item)
-                                .expect("held manual voice");
-                            assert_eq!(
-                                track.apply(
-                                    TrackCommand::Fade {
-                                        at: When::At(SessionFrame::new(at as i64)),
-                                        envelope: kithara_render::mock::envelope(settings),
-                                        dir
-                                    },
-                                    out
-                                )?,
-                                None
-                            );
-                        }
-                        Ok(())
-                    })
-                    .expect("one manual Start B and Fade A batch");
-                let seq = sent.expect("the two primitives form one batch");
-                for track in &mut deck.tracks {
-                    if [incoming_id, outgoing_id].contains(&track.snapshot().item) {
-                        track.finish_group(Ok(seq));
-                    }
-                }
-                transition = sent;
-            })
-            .expect("manual batch goes through the canonical owner");
-        transition.expect("the two primitives form one batch")
     }
 
     fn render(
@@ -804,127 +820,111 @@ impl ManualHosts {
         }
     }
 
-    fn assert_finished(&mut self, plan: &ManualPlan, recording: &ManualRecording) -> DeckSnapshot {
+    fn schedule(&mut self, plan: &ManualPlan, settings: CrossfadeSettings) -> Seq {
         let id = self.id;
         let outgoing_id = self.outgoing_id;
         let incoming_id = self.incoming_id;
-        let ManualPlan {
-            start,
-            at,
-            outgoing_slot,
-            incoming_slot,
-            outgoing_mark,
-            ..
-        } = *plan;
-        let clock = recording.clock;
-        let snapshot = deck_snapshot(&mut self.state, id);
-        assert_eq!(snapshot.metrics.underruns(), 0);
-        assert_eq!(snapshot.metrics.decode_errors(), 0);
-        assert_eq!(snapshot.metrics.event_overflows(), 0);
-        assert_eq!(snapshot.slots[outgoing_slot].state, SlotState::Stopped);
-        assert_eq!(snapshot.slots[incoming_slot].state, SlotState::Playing);
-        assert_eq!(
-            snapshot.slots[outgoing_slot]
-                .mark
-                .expect("A final mark")
-                .lane
-                .frame,
-            outgoing_mark.lane.frame + at + FADE_FRAMES - start
-        );
-        assert_eq!(
-            snapshot.slots[incoming_slot]
-                .mark
-                .expect("B final mark")
-                .lane
-                .frame,
-            clock - at
-        );
+        let at = plan.at;
+        let mut transition = None;
         self.state
             .owner
-            .with_deck(id, &mut |deck, _, _| {
-                let a = deck
-                    .tracks
-                    .iter()
-                    .find(|track| track.snapshot().item == outgoing_id)
-                    .expect("outgoing remains held")
-                    .snapshot();
-                let b = deck
-                    .tracks
-                    .iter()
-                    .find(|track| track.snapshot().item == incoming_id)
-                    .expect("incoming remains held")
-                    .snapshot();
-                assert_eq!(
-                    a.status,
-                    TrackStatus::Faded {
-                        at: SessionFrame::new((at + FADE_FRAMES) as i64)
+            .with_deck(id, &mut |deck, out, pass| {
+                assert!(SessionFrame::new(at as i64) >= pass.earliest());
+                let (_, sent) = out
+                    .together(When::At(SessionFrame::new(at as i64)), |out| {
+                        for (item, dir) in [(incoming_id, FadeDir::In), (outgoing_id, FadeDir::Out)]
+                        {
+                            let track = deck
+                                .tracks
+                                .iter_mut()
+                                .find(|track| track.snapshot().item == item)
+                                .expect("held manual voice");
+                            assert_eq!(
+                                track.apply(
+                                    TrackCommand::Fade {
+                                        at: When::At(SessionFrame::new(at as i64)),
+                                        envelope: kithara_render::mock::envelope(settings),
+                                        dir
+                                    },
+                                    out
+                                )?,
+                                None
+                            );
+                        }
+                        Ok(())
+                    })
+                    .expect("one manual Start B and Fade A batch");
+                let seq = sent.expect("the two primitives form one batch");
+                for track in &mut deck.tracks {
+                    if [incoming_id, outgoing_id].contains(&track.snapshot().item) {
+                        track.finish_group(Ok(seq));
                     }
-                );
-                assert_eq!(
-                    b.status,
-                    TrackStatus::Playing {
-                        since: SessionFrame::new(at as i64)
-                    }
-                );
+                }
+                transition = sent;
             })
-            .expect("player states settle only from their actual native receipts/events");
-        snapshot
+            .expect("manual batch goes through the canonical owner");
+        transition.expect("the two primitives form one batch")
     }
 
-    /// Returns the grid with the counts of checked beats before and after the metronome applies.
-    fn assert_grid(
-        &self,
-        plan: &ManualPlan,
-        recording: &ManualRecording,
-    ) -> (BeatGridSnapshot, usize, usize) {
-        let start = plan.start;
-        let clock = recording.clock;
-        let enabled = usize::try_from((recording.metronome_at - start) * 2).expect("in take");
-        let (mut silent, mut sounding) = (0, 0);
-        let master = &recording.master;
-        let output = &recording.output;
-        let grid = self.state.root.grid().clone();
-        assert_eq!(grid.state(), BeatGridState::Live);
-        for ordinal in start.div_ceil(PERIOD)..clock / PERIOD {
-            let expected = ordinal * PERIOD;
-            let query = grid.position_at(MapPoint::new(
-                grid.stamp(),
-                Beat::new(ordinal.to_f64().expect("beat ordinal")).expect("beat"),
-            ));
-            let BeatGridQuery::Resolved(estimate) = query else {
-                panic!("the actual Host grid resolves beat {ordinal}")
-            };
-            assert_eq!(
-                *estimate.value().value(),
-                MapPosition::Session(SessionFrame::new(expected as i64))
-            );
-            let offset = usize::try_from((expected - start) * 2).expect("beat in take");
-            if expected >= recording.metronome_at {
-                assert!(
-                    output[offset + 2..offset + 512]
-                        .iter()
-                        .zip(&master[offset + 2..offset + 512])
-                        .any(|(output, master)| (output - master).abs() > 0.01),
-                    "the real metronome sounds at mapped beat {ordinal}"
-                );
-                sounding += 1;
-            } else {
-                let before = offset + 2..enabled.min(offset + 512);
-                assert!(
-                    !before.is_empty(),
-                    "beat {ordinal} has samples before the metronome"
-                );
-                assert!(
-                    output[before.clone()]
-                        .iter()
-                        .zip(&master[before])
-                        .all(|(output, master)| (output - master).abs() <= 0.01),
-                    "the metronome stays silent at mapped beat {ordinal} before it applies"
-                );
-                silent += 1;
+    fn settle_setup(
+        &mut self,
+        outgoing_basis: &mut Option<(Slot, Option<Seq>)>,
+        incoming_basis: &mut Option<Seq>,
+    ) {
+        let id = self.id;
+        let outgoing_id = self.outgoing_id;
+        let incoming_id = self.incoming_id;
+        let mut moved = Vec::new();
+        while let Some(receipt) = self
+            .state
+            .channel
+            .as_mut()
+            .expect("setup session channel")
+            .receipt()
+        {
+            match receipt {
+                ScopedReceipt::Scope(_, receipt) => {
+                    let seq = receipt.seq();
+                    let (outcome, mut batch) = receipt.into();
+                    assert!(
+                        matches!(outcome, Outcome::Applied { .. }),
+                        "setup batch applies before the take"
+                    );
+                    self.state
+                        .owner
+                        .with_deck(id, &mut |deck, out, pass| {
+                            for track in &deck.tracks {
+                                let snapshot = track.snapshot();
+                                if let Some(slot) = snapshot.slot.filter(|slot| {
+                                    batch.basis.iter().any(|(named, _)| named == slot)
+                                }) {
+                                    if snapshot.item == outgoing_id {
+                                        *outgoing_basis = Some((slot, Some(seq)));
+                                    } else if snapshot.item == incoming_id {
+                                        *incoming_basis = Some(seq);
+                                    }
+                                }
+                            }
+                            HostedDeck::settle(
+                                deck,
+                                TrackReceipt::Deck {
+                                    seq,
+                                    outcome: &outcome,
+                                    batch: &mut batch,
+                                },
+                                pass,
+                                out,
+                            );
+                        })
+                        .expect("the owner settles each real setup receipt");
+                }
+                ScopedReceipt::Root(receipt) => {
+                    crate::session::queue::settle_receipt(&mut self.state, &receipt, &mut moved);
+                }
+                ScopedReceipt::Closed(_) => panic!("setup keeps its deck registered"),
             }
         }
-        (grid, silent, sounding)
+        crate::session::queue::place_moved(&mut self.state, moved);
     }
 }
 

@@ -93,50 +93,48 @@ impl Fixture {
         }
     }
 
-    fn command(&self, mode: &str, out: &Path) -> Command {
-        let mut command = Command::new(env::current_exe().expect("model contract executable"));
-        command
-            .args([
-                "--exact",
-                consts::PROBE,
-                "--ignored",
-                "--nocapture",
-                "--format=terse",
-            ])
+    fn cached_path(&self) -> PathBuf {
+        self.cache.join(consts::FILE)
+    }
+
+    fn cargo_build(&self, root: &Path) -> Vec<serde_json::Value> {
+        let pins: toml::Table = fs::read_to_string(workspace_root().join(".config/ci-pins.toml"))
+            .expect("repository CI pins")
+            .parse()
+            .expect("CI toolchain declarations");
+        let output = Command::new("cargo")
+            .args(["build", "--offline", "--message-format=json"])
+            .current_dir(root)
+            .env(
+                "RUSTUP_TOOLCHAIN",
+                pins["nightly_toolchain"].as_str().expect("pinned nightly"),
+            )
+            .env("CARGO_UNSTABLE_CHECKSUM_FRESHNESS", "true")
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("KITHARA_BEAT_MODEL_CACHE", &self.cache)
+            .env_remove("CARGO_BUILD_TARGET")
+            .env_remove("RUSTC")
             .env_remove("CARGO_FEATURE_EMBED_MODEL")
             .env_remove("CARGO_FEATURE_EMBED_SMALL_MODEL")
             .env_remove("CARGO_FEATURE_EMBED_FULL_MODEL")
             .env_remove("CARGO_FEATURE_EMBED_FULL_INT8_MODEL")
-            .env("KITHARA_TEST_MODEL_MODE", mode)
-            .env("KITHARA_BEAT_MODEL_CACHE", &self.cache)
-            .env(
-                "KITHARA_TEST_MODEL_URL",
-                reqwest::Url::from_file_path(&self.source)
-                    .expect("local model source URL")
-                    .as_str(),
-            )
-            .env(
-                "KITHARA_TEST_MODEL_HASH",
-                hex::encode(Sha256::digest(consts::BYTES)),
-            )
-            .env("OUT_DIR", out)
+            // An empty wrapper overrides one named by Cargo configuration;
+            // removing the variable would let the configuration's wrapper run.
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
             .env("TMPDIR", &self.temporary)
             .env("TMP", &self.temporary)
             .env("TEMP", &self.temporary)
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn resolve(&self, out: &Path) -> String {
-        stdout(
-            self.command("resolve", out)
-                .output()
-                .expect("resolve model"),
-        )
-    }
-
-    fn cached_path(&self) -> PathBuf {
-        self.cache.join(consts::FILE)
+            .stdin(Stdio::null())
+            // Stdout carries the JSON messages; stderr streams Cargo's
+            // progress so a stalled build shows the step it stopped in.
+            .stderr(Stdio::inherit())
+            .output()
+            .expect("actual checksum Cargo build");
+        stdout(output)
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("Cargo JSON message"))
+            .collect()
     }
 
     fn cargo_fixture(&self) -> PathBuf {
@@ -229,44 +227,46 @@ fn main() {{
         root
     }
 
-    fn cargo_build(&self, root: &Path) -> Vec<serde_json::Value> {
-        let pins: toml::Table = fs::read_to_string(workspace_root().join(".config/ci-pins.toml"))
-            .expect("repository CI pins")
-            .parse()
-            .expect("CI toolchain declarations");
-        let output = Command::new("cargo")
-            .args(["build", "--offline", "--message-format=json"])
-            .current_dir(root)
-            .env(
-                "RUSTUP_TOOLCHAIN",
-                pins["nightly_toolchain"].as_str().expect("pinned nightly"),
-            )
-            .env("CARGO_UNSTABLE_CHECKSUM_FRESHNESS", "true")
-            .env("CARGO_TARGET_DIR", root.join("target"))
-            .env("KITHARA_BEAT_MODEL_CACHE", &self.cache)
-            .env_remove("CARGO_BUILD_TARGET")
-            .env_remove("RUSTC")
+    fn command(&self, mode: &str, out: &Path) -> Command {
+        let mut command = Command::new(env::current_exe().expect("model contract executable"));
+        command
+            .args([
+                "--exact",
+                consts::PROBE,
+                "--ignored",
+                "--nocapture",
+                "--format=terse",
+            ])
             .env_remove("CARGO_FEATURE_EMBED_MODEL")
             .env_remove("CARGO_FEATURE_EMBED_SMALL_MODEL")
             .env_remove("CARGO_FEATURE_EMBED_FULL_MODEL")
             .env_remove("CARGO_FEATURE_EMBED_FULL_INT8_MODEL")
-            // An empty wrapper overrides one named by Cargo configuration;
-            // removing the variable would let the configuration's wrapper run.
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env("KITHARA_TEST_MODEL_MODE", mode)
+            .env("KITHARA_BEAT_MODEL_CACHE", &self.cache)
+            .env(
+                "KITHARA_TEST_MODEL_URL",
+                reqwest::Url::from_file_path(&self.source)
+                    .expect("local model source URL")
+                    .as_str(),
+            )
+            .env(
+                "KITHARA_TEST_MODEL_HASH",
+                hex::encode(Sha256::digest(consts::BYTES)),
+            )
+            .env("OUT_DIR", out)
             .env("TMPDIR", &self.temporary)
             .env("TMP", &self.temporary)
             .env("TEMP", &self.temporary)
-            .stdin(Stdio::null())
-            // Stdout carries the JSON messages; stderr streams Cargo's
-            // progress so a stalled build shows the step it stopped in.
-            .stderr(Stdio::inherit())
-            .output()
-            .expect("actual checksum Cargo build");
-        stdout(output)
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("Cargo JSON message"))
-            .collect()
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn resolve(&self, out: &Path) -> String {
+        stdout(
+            self.command("resolve", out)
+                .output()
+                .expect("resolve model"),
+        )
     }
 }
 

@@ -124,6 +124,81 @@ struct Collection {
 }
 
 impl Preflight {
+    fn collect(
+        self,
+        ctx: &Ctx,
+        sources: &Sources,
+        binaries: [&Binary; 2],
+        digest: &str,
+        results: &Path,
+        log: &mut Log,
+    ) -> Result<()> {
+        let mut checks = Vec::new();
+        let mut collections: Vec<_> = self.collections.iter().collect();
+        collections.sort_by_key(|(_, collection)| collection.expected_base_ids.is_none());
+        for (name, collection) in collections {
+            let arms = collection
+                .expected_base_ids
+                .iter()
+                .zip(collection.base_cases.iter())
+                .map(|(ids, cases)| ("base", ids, cases, binaries[0]))
+                .chain(std::iter::once((
+                    "head",
+                    &collection.expected_head_ids,
+                    &collection.cases,
+                    binaries[1],
+                )));
+            for (arm, expected, cases, binary) in arms {
+                let directory = results.join(name).join(arm);
+                fs::create_dir(&directory)?;
+                let (listed, output) = binary.ids(&collection.filter, &directory, log)?;
+                fs::write(directory.join("list.txt"), output)?;
+                let admitted: Vec<_> = cases.iter().map(Case::admitted).collect();
+                fs::write(
+                    directory.join("cases.json"),
+                    serde_json::to_vec_pretty(&admitted)?,
+                )?;
+                let expected = expected.iter().cloned().collect();
+                checks.push((
+                    collection.filter.as_str(),
+                    directory,
+                    binary,
+                    expected,
+                    listed,
+                ));
+            }
+        }
+        for (_, directory, _, expected, listed) in &checks {
+            check_ids(expected, &listed.iter().cloned().collect())
+                .with_context(|| format!("preflight inventory {}", directory.display()))?;
+        }
+        for (filter, directory, binary, _, listed) in checks {
+            let output = binary.test(filter, &directory, log)?;
+            fs::write(directory.join("test.txt"), &output)?;
+            let callbacks = callback_ids(&output)
+                .with_context(|| format!("preflight callbacks {}", directory.display()))?;
+            ensure!(
+                listed == callbacks,
+                "preflight callbacks {} differ from inventory order; listed {listed:?}, ran {callbacks:?}",
+                directory.display()
+            );
+            ensure_no_criterion_results(&directory)?;
+        }
+
+        let binary_dir = results.join(PREFLIGHT_BINARY_DIR);
+        let mut provenance = build_provenance(ctx, sources, digest, log)?;
+        for (arm, binary) in ["base", "head"].into_iter().zip(binaries) {
+            let hash = binary.retain(&binary_dir.join(arm))?;
+            writeln!(provenance, "{arm} {PREFLIGHT_BINARY_FORMAT} SHA-256 {hash}")?;
+        }
+        log.line(provenance.trim_end())?;
+        fs::write(results.join("provenance.txt"), provenance)?;
+        log.line(&format!(
+            "Untimed benchmark preflight evidence: {}",
+            results.display()
+        ))
+    }
+
     pub(super) fn parse(request: &Request, input: &str, measure: bool) -> Result<Self> {
         ensure!(
             !measure,
@@ -209,81 +284,6 @@ impl Preflight {
             }
         }
         Ok(declaration)
-    }
-
-    fn collect(
-        self,
-        ctx: &Ctx,
-        sources: &Sources,
-        binaries: [&Binary; 2],
-        digest: &str,
-        results: &Path,
-        log: &mut Log,
-    ) -> Result<()> {
-        let mut checks = Vec::new();
-        let mut collections: Vec<_> = self.collections.iter().collect();
-        collections.sort_by_key(|(_, collection)| collection.expected_base_ids.is_none());
-        for (name, collection) in collections {
-            let arms = collection
-                .expected_base_ids
-                .iter()
-                .zip(collection.base_cases.iter())
-                .map(|(ids, cases)| ("base", ids, cases, binaries[0]))
-                .chain(std::iter::once((
-                    "head",
-                    &collection.expected_head_ids,
-                    &collection.cases,
-                    binaries[1],
-                )));
-            for (arm, expected, cases, binary) in arms {
-                let directory = results.join(name).join(arm);
-                fs::create_dir(&directory)?;
-                let (listed, output) = binary.ids(&collection.filter, &directory, log)?;
-                fs::write(directory.join("list.txt"), output)?;
-                let admitted: Vec<_> = cases.iter().map(Case::admitted).collect();
-                fs::write(
-                    directory.join("cases.json"),
-                    serde_json::to_vec_pretty(&admitted)?,
-                )?;
-                let expected = expected.iter().cloned().collect();
-                checks.push((
-                    collection.filter.as_str(),
-                    directory,
-                    binary,
-                    expected,
-                    listed,
-                ));
-            }
-        }
-        for (_, directory, _, expected, listed) in &checks {
-            check_ids(expected, &listed.iter().cloned().collect())
-                .with_context(|| format!("preflight inventory {}", directory.display()))?;
-        }
-        for (filter, directory, binary, _, listed) in checks {
-            let output = binary.test(filter, &directory, log)?;
-            fs::write(directory.join("test.txt"), &output)?;
-            let callbacks = callback_ids(&output)
-                .with_context(|| format!("preflight callbacks {}", directory.display()))?;
-            ensure!(
-                listed == callbacks,
-                "preflight callbacks {} differ from inventory order; listed {listed:?}, ran {callbacks:?}",
-                directory.display()
-            );
-            ensure_no_criterion_results(&directory)?;
-        }
-
-        let binary_dir = results.join(PREFLIGHT_BINARY_DIR);
-        let mut provenance = build_provenance(ctx, sources, digest, log)?;
-        for (arm, binary) in ["base", "head"].into_iter().zip(binaries) {
-            let hash = binary.retain(&binary_dir.join(arm))?;
-            writeln!(provenance, "{arm} {PREFLIGHT_BINARY_FORMAT} SHA-256 {hash}")?;
-        }
-        log.line(provenance.trim_end())?;
-        fs::write(results.join("provenance.txt"), provenance)?;
-        log.line(&format!(
-            "Untimed benchmark preflight evidence: {}",
-            results.display()
-        ))
     }
 }
 
@@ -468,6 +468,19 @@ pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
 pub(super) struct Log(File);
 
 impl Log {
+    /// Run `command` and hand back its outcome, including a failing one, so a
+    /// caller that must retain every attempt can record the failure instead of
+    /// losing the run.
+    pub(super) fn attempt(&mut self, command: &mut Command, json: bool) -> Result<Output> {
+        self.line(&format!("$ {command:?}"))?;
+        let output = stream_output(command, &mut self.0).context("start benchmark command")?;
+        if !json || !output.status.success() {
+            io::stdout().write_all(&output.stdout)?;
+            self.0.write_all(&output.stdout)?;
+        }
+        Ok(output)
+    }
+
     pub(super) fn create(path: &Path) -> Result<Self> {
         Ok(Self(File::create(path)?))
     }
@@ -492,19 +505,6 @@ impl Log {
             ));
         }
         Ok(())
-    }
-
-    /// Run `command` and hand back its outcome, including a failing one, so a
-    /// caller that must retain every attempt can record the failure instead of
-    /// losing the run.
-    pub(super) fn attempt(&mut self, command: &mut Command, json: bool) -> Result<Output> {
-        self.line(&format!("$ {command:?}"))?;
-        let output = stream_output(command, &mut self.0).context("start benchmark command")?;
-        if !json || !output.status.success() {
-            io::stdout().write_all(&output.stdout)?;
-            self.0.write_all(&output.stdout)?;
-        }
-        Ok(output)
     }
 }
 

@@ -40,24 +40,8 @@ struct Source {
 impl AudioSource for Source {
     type Chunk = AudioChunk;
 
-    fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
-        Ok(SeekOutcome::Landed {
-            target,
-            landed_at: target,
-        })
-    }
-
-    fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
-    }
-
-    fn warm_up(&mut self) {
-        assert!(
-            !(self.panic_at == Some(PanicAt::WarmUp) && self.armed.load(Ordering::Acquire)),
-            "test lane warm-up panic"
-        );
     }
 
     fn prepare_deferred(&mut self) -> Option<AudioSpec> {
@@ -67,6 +51,15 @@ impl AudioSource for Source {
         );
         None
     }
+
+    fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
+        Ok(SeekOutcome::Landed {
+            target,
+            landed_at: target,
+        })
+    }
+
+    fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         assert!(
@@ -90,6 +83,13 @@ impl AudioSource for Source {
         self.frame = end;
         TrackStep::Produced(Fetch::data(data))
     }
+
+    fn warm_up(&mut self) {
+        assert!(
+            !(self.panic_at == Some(PanicAt::WarmUp) && self.armed.load(Ordering::Acquire)),
+            "test lane warm-up panic"
+        );
+    }
 }
 
 impl Drop for Source {
@@ -100,8 +100,8 @@ impl Drop for Source {
 }
 
 impl Open for Source {
-    type Opened = PcmReceiver;
     type Lane = crate::DecoderNode<Self, crate::test_pools::TestPools>;
+    type Opened = PcmReceiver;
 
     async fn open(
         self,

@@ -27,6 +27,99 @@ pub(crate) struct TestServer {
 }
 
 impl TestServer {
+    /// A run that adopted a stranger's server would report another job's
+    /// fixtures as its own.
+    fn await_bound_url(
+        &mut self,
+        announced: &Receiver<String>,
+        cancel: Option<&child::Cancel>,
+    ) -> Result<String> {
+        let deadline = Instant::now() + consts::READY;
+        loop {
+            child::check(cancel)?;
+            match announced.recv_timeout(consts::TEST_SERVER_POLL) {
+                Ok(line) => {
+                    let bound = bound_port(&line)?;
+                    return Ok(format!("http://127.0.0.1:{bound}"));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    bail!("{}", self.exit_context("closed its output"))
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(status) = self.exited()? {
+                        bail!("the hermetic test server exited with {status} before it bound");
+                    }
+                    if Instant::now() >= deadline {
+                        bail!(
+                            "the hermetic test server did not report a bound address within {}s",
+                            consts::READY.as_secs()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn await_health(&mut self, cancel: Option<&child::Cancel>) -> Result<()> {
+        let client = Client::builder()
+            .timeout(consts::TEST_SERVER_POLL)
+            .build()
+            .context("building the readiness client")?;
+        let endpoint = format!("{}/health", self.url);
+        let deadline = Instant::now() + consts::READY;
+        loop {
+            child::check(cancel)?;
+            if let Some(status) = self.exited()? {
+                bail!("the hermetic test server exited with {status} before it answered");
+            }
+            if let Ok(response) = client.get(&endpoint).send()
+                && response.status().is_success()
+                && response.text().is_ok_and(|body| body.trim() == "ok")
+            {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "the hermetic test server did not answer {endpoint} within {}s",
+                    consts::READY.as_secs()
+                );
+            }
+            thread::sleep(consts::TEST_SERVER_POLL);
+        }
+    }
+
+    fn exit_context(&mut self, what: &str) -> String {
+        match self.exited() {
+            Ok(Some(status)) => {
+                format!("the hermetic test server {what} and exited with {status}")
+            }
+            Ok(None) => format!("the hermetic test server {what} while still running"),
+            Err(error) => format!("the hermetic test server {what}: {error}"),
+        }
+    }
+
+    fn exited(&mut self) -> Result<Option<std::process::ExitStatus>> {
+        let Some(child) = self.child.as_mut() else {
+            return Ok(None);
+        };
+        child
+            .try_wait()
+            .context("checking on the hermetic test server")
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        let outcome = self.child.take().map_or(Ok(()), |mut child| {
+            child::stop(&mut child, "the hermetic test server").map(drop)
+        });
+        if let Some(drain) = self.drain.take()
+            && outcome.is_ok()
+            && drain.join().is_err()
+        {
+            warn!("the hermetic test server log writer panicked");
+        }
+        outcome
+    }
+
     /// Returns once the server answers `/health`. `log` collects everything
     /// the child writes.
     pub(crate) fn start(
@@ -103,99 +196,6 @@ impl TestServer {
     /// [`Drop`] does the same silently for a caller that leaves early.
     pub(crate) fn stop(mut self) -> Result<()> {
         self.shutdown()
-    }
-
-    /// A run that adopted a stranger's server would report another job's
-    /// fixtures as its own.
-    fn await_bound_url(
-        &mut self,
-        announced: &Receiver<String>,
-        cancel: Option<&child::Cancel>,
-    ) -> Result<String> {
-        let deadline = Instant::now() + consts::READY;
-        loop {
-            child::check(cancel)?;
-            match announced.recv_timeout(consts::TEST_SERVER_POLL) {
-                Ok(line) => {
-                    let bound = bound_port(&line)?;
-                    return Ok(format!("http://127.0.0.1:{bound}"));
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    bail!("{}", self.exit_context("closed its output"))
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if let Some(status) = self.exited()? {
-                        bail!("the hermetic test server exited with {status} before it bound");
-                    }
-                    if Instant::now() >= deadline {
-                        bail!(
-                            "the hermetic test server did not report a bound address within {}s",
-                            consts::READY.as_secs()
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    fn await_health(&mut self, cancel: Option<&child::Cancel>) -> Result<()> {
-        let client = Client::builder()
-            .timeout(consts::TEST_SERVER_POLL)
-            .build()
-            .context("building the readiness client")?;
-        let endpoint = format!("{}/health", self.url);
-        let deadline = Instant::now() + consts::READY;
-        loop {
-            child::check(cancel)?;
-            if let Some(status) = self.exited()? {
-                bail!("the hermetic test server exited with {status} before it answered");
-            }
-            if let Ok(response) = client.get(&endpoint).send()
-                && response.status().is_success()
-                && response.text().is_ok_and(|body| body.trim() == "ok")
-            {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                bail!(
-                    "the hermetic test server did not answer {endpoint} within {}s",
-                    consts::READY.as_secs()
-                );
-            }
-            thread::sleep(consts::TEST_SERVER_POLL);
-        }
-    }
-
-    fn exited(&mut self) -> Result<Option<std::process::ExitStatus>> {
-        let Some(child) = self.child.as_mut() else {
-            return Ok(None);
-        };
-        child
-            .try_wait()
-            .context("checking on the hermetic test server")
-    }
-
-    fn exit_context(&mut self, what: &str) -> String {
-        match self.exited() {
-            Ok(Some(status)) => {
-                format!("the hermetic test server {what} and exited with {status}")
-            }
-            Ok(None) => format!("the hermetic test server {what} while still running"),
-            Err(error) => format!("the hermetic test server {what}: {error}"),
-        }
-    }
-
-    fn shutdown(&mut self) -> Result<()> {
-        let outcome = self.child.take().map_or(Ok(()), |mut child| {
-            child::stop(&mut child, "the hermetic test server").map(drop)
-        });
-        if let Some(drain) = self.drain.take()
-            && outcome.is_ok()
-            && drain.join().is_err()
-        {
-            warn!("the hermetic test server log writer panicked");
-        }
-        outcome
     }
 }
 

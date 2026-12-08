@@ -59,6 +59,11 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
         consts::ID
     }
 
+    /// Blank lines in a test read the same as anywhere else.
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let mut violations = Vec::new();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
@@ -95,11 +100,6 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
         }
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    /// Blank lines in a test read the same as anywhere else.
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 
@@ -175,26 +175,6 @@ struct Spacing {
 }
 
 impl Spacing {
-    fn of(src: &str, file: &File) -> Self {
-        let lines: Vec<&str> = src.lines().collect();
-        let mut sequences = Sequences::default();
-        sequences.visit_file(file);
-        let mut glued: Vec<Glue> = sequences
-            .lists
-            .iter()
-            .flat_map(|entries| glued_in(&lines, entries))
-            .collect();
-        glued.sort_by_key(|glue| glue.line);
-        Self {
-            glued,
-            runs: sequences
-                .lists
-                .iter()
-                .flat_map(|entries| runs_in(&lines, entries))
-                .collect(),
-        }
-    }
-
     fn apply(&self, src: &str) -> String {
         let dropped: HashSet<usize> = self
             .runs
@@ -217,6 +197,26 @@ impl Spacing {
 
     fn is_empty(&self) -> bool {
         self.glued.is_empty() && self.runs.is_empty()
+    }
+
+    fn of(src: &str, file: &File) -> Self {
+        let lines: Vec<&str> = src.lines().collect();
+        let mut sequences = Sequences::default();
+        sequences.visit_file(file);
+        let mut glued: Vec<Glue> = sequences
+            .lists
+            .iter()
+            .flat_map(|entries| glued_in(&lines, entries))
+            .collect();
+        glued.sort_by_key(|glue| glue.line);
+        Self {
+            glued,
+            runs: sequences
+                .lists
+                .iter()
+                .flat_map(|entries| runs_in(&lines, entries))
+                .collect(),
+        }
     }
 }
 

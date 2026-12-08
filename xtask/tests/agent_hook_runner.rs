@@ -89,9 +89,8 @@ cat
         })
     }
 
-    fn write_config(&self, config: &str) -> Result<()> {
-        fs::write(self.root.join(".config/xtask.toml"), config)?;
-        Ok(())
+    fn assert_cargo_not_run(&self) {
+        assert!(!self.cargo_log.exists(), "agent hook invoked Cargo");
     }
 
     fn command(&self) -> Command {
@@ -127,8 +126,9 @@ cat
         child.wait_with_output().context("wait for agent hook")
     }
 
-    fn assert_cargo_not_run(&self) {
-        assert!(!self.cargo_log.exists(), "agent hook invoked Cargo");
+    fn write_config(&self, config: &str) -> Result<()> {
+        fs::write(self.root.join(".config/xtask.toml"), config)?;
+        Ok(())
     }
 }
 

@@ -16,6 +16,10 @@ pub(crate) struct Platform {
 }
 
 impl Platform {
+    pub(super) fn key(&self) -> String {
+        format!("{}/{}", self.os, self.arch)
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             matches!(self.os.as_str(), "linux" | "macos" | "windows"),
@@ -28,10 +32,6 @@ impl Platform {
             self.arch
         );
         Ok(())
-    }
-
-    pub(super) fn key(&self) -> String {
-        format!("{}/{}", self.os, self.arch)
     }
 }
 

@@ -30,22 +30,6 @@ pub(super) enum Registration {
 }
 
 impl Registration {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Control => consts::MAC_CONTROL_RUNNER,
-            Self::Device => consts::MAC_DEVICE_RUNNER,
-            Self::Measurement => consts::MAC_MEASURE_RUNNER,
-        }
-    }
-
-    const fn tag(self) -> &'static str {
-        match self {
-            Self::Control => consts::MAC_CONTROL_TAG,
-            Self::Device => consts::MAC_DEVICE_TAG,
-            Self::Measurement => consts::MAC_MEASURE_TAG,
-        }
-    }
-
     const fn description(self) -> &'static str {
         match self {
             Self::Control => consts::MAC_CONTROL_DESCRIPTION,
@@ -62,8 +46,24 @@ impl Registration {
         }
     }
 
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Control => consts::MAC_CONTROL_RUNNER,
+            Self::Device => consts::MAC_DEVICE_RUNNER,
+            Self::Measurement => consts::MAC_MEASURE_RUNNER,
+        }
+    }
+
     const fn starts_paused(self) -> bool {
         matches!(self, Self::Measurement)
+    }
+
+    const fn tag(self) -> &'static str {
+        match self {
+            Self::Control => consts::MAC_CONTROL_TAG,
+            Self::Device => consts::MAC_DEVICE_TAG,
+            Self::Measurement => consts::MAC_MEASURE_TAG,
+        }
     }
 }
 

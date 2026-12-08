@@ -105,17 +105,6 @@ impl OfflinePlayer {
         Self::with_options(OfflinePlayerOptions::builder().build(), session).await
     }
 
-    /// `options` on a default offline Host at `sample_rate`.
-    pub async fn with_sample_rate(options: OfflinePlayerOptions, sample_rate: u32) -> Self {
-        let sample_rate =
-            NonZeroU32::new(sample_rate).expect("offline player sample rate must be non-zero");
-        let session = HostConfig::offline(pools())
-            .settings(HostSettings::builder().sample_rate(sample_rate).build())
-            .maybe_max_block_frames(options.output_block_frames)
-            .build();
-        Self::with_options(options, session).await
-    }
-
     /// `options` on the Host `session` describes.
     ///
     /// # Panics
@@ -127,6 +116,17 @@ impl OfflinePlayer {
     ) -> Self {
         Self::with_factory(options, session, PlayerFactory).await
     }
+
+    /// `options` on a default offline Host at `sample_rate`.
+    pub async fn with_sample_rate(options: OfflinePlayerOptions, sample_rate: u32) -> Self {
+        let sample_rate =
+            NonZeroU32::new(sample_rate).expect("offline player sample rate must be non-zero");
+        let session = HostConfig::offline(pools())
+            .settings(HostSettings::builder().sample_rate(sample_rate).build())
+            .maybe_max_block_frames(options.output_block_frames)
+            .build();
+        Self::with_options(options, session).await
+    }
 }
 
 impl<F> OfflinePlayer<F>
@@ -134,6 +134,295 @@ where
     F: TrackFactory + Send + 'static,
     F::Track: Send,
 {
+    pub async fn close(self) {
+        let Self {
+            events,
+            underruns,
+            host,
+            queue,
+            worker,
+            prep,
+            #[cfg(not(target_arch = "wasm32"))]
+            pcm_decks,
+            snapshot,
+        } = self;
+        drop(events);
+        drop(underruns);
+        drop(snapshot);
+        drop(queue);
+        drop(worker);
+        host.close().await;
+        drop(prep);
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(pcm_decks);
+    }
+
+    pub fn deck_snapshot(&self) -> DeckSnapshot {
+        self.snapshot.lock().clone()
+    }
+
+    /// Drain already-published events without another queue-owner turn.
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    pub fn drain_events(&self) -> Vec<TestEvent> {
+        drain_events(&self.events)
+    }
+
+    /// # Panics
+    ///
+    /// Panics if the Host rejects the facade.
+    pub async fn insert<P>(&self, player: P) -> HostOwned<P>
+    where
+        P: DeckControl + HostedDeck<TestPools> + MaybeSend + 'static,
+        P::Control: MaybeSend,
+    {
+        self.host
+            .insert(player)
+            .await
+            .unwrap_or_else(|error| panic!("insert player facade into offline Host: {error}"))
+    }
+
+    pub async fn insert_control<P>(&self, player: P) -> P::Control
+    where
+        P: DeckControl + HostedDeck<TestPools> + MaybeSend + 'static,
+        P::Control: Clone + MaybeSend,
+    {
+        self.insert(player).await.control().clone()
+    }
+
+    /// Load one resource and start playback.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the product player rejects the resource.
+    pub async fn load_and_fadein(&self, source: impl Into<TrackSource<TestPools>>) {
+        let id = append_source_loaded(self, self.player(), source).await;
+        self.with_queue(move |control| {
+            control
+                .select(id, Transition::Crossfade)
+                .unwrap_or_else(|error| panic!("select offline queue item: {error}"));
+            control.play();
+        })
+        .await;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn load_config(&self, config: kithara::play::ResourceConfig<TestPools>) -> TrackId {
+        let mut events = self.player().subscribe();
+        let id = self
+            .with_queue(move |control| {
+                let id = control
+                    .append(TrackSource::Config(Box::new(config)))
+                    .expect("append configured fixture source");
+                control
+                    .select(id, Transition::Crossfade)
+                    .expect("select configured fixture source");
+                control.play();
+                id
+            })
+            .await;
+        crate::waits::wait_for_loader_done_event(
+            &mut events,
+            self.player(),
+            id,
+            LOCAL_LOAD_DEADLINE,
+        )
+        .await
+        .expect("configured fixture source is ready");
+        id
+    }
+
+    pub fn metrics(&self) -> RtMetricsSnapshot {
+        self.snapshot.lock().metrics
+    }
+
+    /// Run a render sequence on the Host owner, preserving every callback boundary
+    /// under the external per-block progress liveness watchdog.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn on_owner<R>(
+        &self,
+        render: impl FnOnce(OfflinePlayerRender<'_>) -> R + Send + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
+        let control = self.queue.control().clone();
+        let snapshot = Arc::clone(&self.snapshot);
+        let events = Arc::clone(&self.events);
+        self.host
+            .sequence(move |host| render(OfflinePlayerRender::new(host, control, snapshot, events)))
+            .await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pcm_deck(&self, reader: Box<dyn AudioReader>) -> TrackSource<TestPools> {
+        let deck = crate::mock::PcmDeck::new(reader);
+        let source = deck.source();
+        self.pcm_decks.lock().push(deck);
+        source
+    }
+
+    /// The resident queue's published control and observations.
+    #[must_use]
+    pub fn player(&self) -> &QueueControl<TestPools> {
+        self.queue.control()
+    }
+
+    /// Current playback position in seconds.
+    #[must_use]
+    pub fn position(&self) -> f64 {
+        self.queue.position_seconds().unwrap_or_default()
+    }
+
+    /// Render `frames` of interleaved stereo audio through the product Host.
+    /// A resident player then publishes what the block produced, as the app
+    /// update loop would.
+    pub async fn render(&self, frames: usize) -> Vec<f32> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let output = self.host.render(frames).await;
+            self.tick_player().await;
+            output
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let control = self.queue.control().clone();
+            let (output, published) = self
+                .host
+                .render_then(frames, move || {
+                    assert!(
+                        !control.is_closed(),
+                        "the offline harness queue is closed; command a resident queue"
+                    );
+                    control.tick()
+                })
+                .await;
+            published.unwrap_or_else(|error| panic!("tick offline queue: {error}"));
+            output
+        }
+    }
+
+    /// Render and publish a block, retaining its actual owner-thread start time.
+    pub async fn render_timed(&self, frames: usize) -> (Instant, Vec<f32>) {
+        let (started, output, ()) = self.host.render_timed(frames, |_| ()).await;
+        self.tick_player().await;
+        (started, output)
+    }
+
+    /// Render until selection is committed by the queue, not merely prepared by its loader.
+    #[kithara_test_utils::kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
+    pub async fn render_until_current(
+        &self,
+        id: TrackId,
+        block_frames: usize,
+        deadline: WallInstant,
+    ) {
+        let mut observed = self.player().playback_view();
+        while self.player().current().map(|entry| entry.id) != Some(id) {
+            hang_tick!(format!(
+                "render_until_current awaits {id:?}; playback={observed:?}"
+            ));
+            assert!(
+                WallInstant::now() < deadline,
+                "queue did not commit current track {id:?} before the render deadline"
+            );
+            self.render(block_frames).await;
+            let _ = self.tick_and_drain().await;
+            let progress = self.player().playback_view();
+            if progress != observed {
+                observed = progress;
+                hang_reset!();
+            }
+        }
+        hang_reset!();
+    }
+
+    /// Awaits a blocking control call outside the session executor.
+    pub async fn run<C, R>(&self, control: &C, f: impl FnOnce(&C) -> R + Send + 'static) -> R
+    where
+        C: Clone + Send + 'static,
+        R: Send + 'static,
+    {
+        let control = control.clone();
+        self.host.run(move || f(&control)).await
+    }
+
+    /// Seek through the product player. The product runtime owns segments.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the product player rejects the seek.
+    pub async fn seek(&self, seconds: f64) {
+        self.with_queue(move |control| control.seek(seconds))
+            .await
+            .unwrap_or_else(|error| panic!("seek offline player: {error}"));
+    }
+
+    /// Set the transition duration used by the next load.
+    pub async fn set_fade_duration(&self, seconds: f32) {
+        self.with_queue(move |control| {
+            control.set_crossfade_settings(CrossfadeSettings {
+                duration: Seconds(seconds),
+                ..control.crossfade_settings()
+            })
+        })
+        .await
+        .unwrap_or_else(|error| panic!("configure offline crossfade: {error}"));
+    }
+
+    /// Set the player volume used by subsequent offline renders.
+    ///
+    /// # Errors
+    /// Returns the player's refusal of the change.
+    pub async fn set_volume(&self, volume: f32) -> Result<(), QueueError> {
+        self.with_queue(move |control| {
+            control.mix(When::Next, DeckMixSettingsChange::Volume(volume.into()))
+        })
+        .await
+    }
+
+    /// Observe raw mixer underrun edges before facade event translation.
+    pub fn subscribe_underruns(&self) -> broadcast::Receiver<DeckEvent> {
+        self.underruns.subscribe()
+    }
+
+    /// Drain the product event stream into the scenario observation tags.
+    pub async fn take_notification_kinds(&self) -> Vec<NotificationKind> {
+        self.tick_player().await;
+        self.drain_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                TestEvent::Player(PlayerEvent::PlaybackStarted { .. }) => {
+                    Some(NotificationKind::PlaybackStarted)
+                }
+                TestEvent::Player(
+                    PlayerEvent::ItemDidPlayToEnd { .. } | PlayerEvent::ItemDidFail { .. },
+                ) => Some(NotificationKind::PlaybackStopped),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Pump the player's notification ringbuf and drain `PlayerEvent`s
+    /// from the bus subscriber.
+    pub async fn tick_and_drain(&self) -> Vec<PlayerEvent> {
+        self.tick_player().await;
+        self.drain_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                TestEvent::Player(event) => Some(event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Settles receipts and publishes observations through the queue owner.
+    async fn tick_player(&self) {
+        self.with_queue(QueueControl::tick)
+            .await
+            .unwrap_or_else(|error| panic!("tick offline queue: {error}"));
+    }
+
     pub async fn with_factory(
         options: OfflinePlayerOptions,
         session: HostConfig<TestPools>,
@@ -209,74 +498,6 @@ where
         }
     }
 
-    /// The resident queue's published control and observations.
-    #[must_use]
-    pub fn player(&self) -> &QueueControl<TestPools> {
-        self.queue.control()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn pcm_deck(&self, reader: Box<dyn AudioReader>) -> TrackSource<TestPools> {
-        let deck = crate::mock::PcmDeck::new(reader);
-        let source = deck.source();
-        self.pcm_decks.lock().push(deck);
-        source
-    }
-
-    delegate::delegate! {
-        to self {
-            /// Decode worker this player pulls from, for opening resources
-            /// beside it.
-            #[field(&worker)]
-            pub const fn worker(&self) -> &PlayWorker<TestPools>;
-            /// Offline Host owning this player, for probes the Host installs.
-            #[field(&host)]
-            pub const fn host(&self) -> &OfflineHostHarness<TestPools>;
-        }
-    }
-
-    /// Set the transition duration used by the next load.
-    pub async fn set_fade_duration(&self, seconds: f32) {
-        self.with_queue(move |control| {
-            control.set_crossfade_settings(CrossfadeSettings {
-                duration: Seconds(seconds),
-                ..control.crossfade_settings()
-            })
-        })
-        .await
-        .unwrap_or_else(|error| panic!("configure offline crossfade: {error}"));
-    }
-
-    /// Set the player volume used by subsequent offline renders.
-    ///
-    /// # Errors
-    /// Returns the player's refusal of the change.
-    pub async fn set_volume(&self, volume: f32) -> Result<(), QueueError> {
-        self.with_queue(move |control| {
-            control.mix(When::Next, DeckMixSettingsChange::Volume(volume.into()))
-        })
-        .await
-    }
-
-    /// Current playback position in seconds.
-    #[must_use]
-    pub fn position(&self) -> f64 {
-        self.queue.position_seconds().unwrap_or_default()
-    }
-
-    /// Observe raw mixer underrun edges before facade event translation.
-    pub fn subscribe_underruns(&self) -> broadcast::Receiver<DeckEvent> {
-        self.underruns.subscribe()
-    }
-
-    pub fn metrics(&self) -> RtMetricsSnapshot {
-        self.snapshot.lock().metrics
-    }
-
-    pub fn deck_snapshot(&self) -> DeckSnapshot {
-        self.snapshot.lock().clone()
-    }
-
     /// Awaits queue control calls outside their session executor.
     pub async fn with_queue<R>(
         &self,
@@ -292,237 +513,16 @@ where
         self.run(self.queue.control(), use_queue).await
     }
 
-    /// Awaits a blocking control call outside the session executor.
-    pub async fn run<C, R>(&self, control: &C, f: impl FnOnce(&C) -> R + Send + 'static) -> R
-    where
-        C: Clone + Send + 'static,
-        R: Send + 'static,
-    {
-        let control = control.clone();
-        self.host.run(move || f(&control)).await
-    }
-
-    /// # Panics
-    ///
-    /// Panics if the Host rejects the facade.
-    pub async fn insert<P>(&self, player: P) -> HostOwned<P>
-    where
-        P: DeckControl + HostedDeck<TestPools> + MaybeSend + 'static,
-        P::Control: MaybeSend,
-    {
-        self.host
-            .insert(player)
-            .await
-            .unwrap_or_else(|error| panic!("insert player facade into offline Host: {error}"))
-    }
-
-    pub async fn insert_control<P>(&self, player: P) -> P::Control
-    where
-        P: DeckControl + HostedDeck<TestPools> + MaybeSend + 'static,
-        P::Control: Clone + MaybeSend,
-    {
-        self.insert(player).await.control().clone()
-    }
-
-    /// Load one resource and start playback.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the product player rejects the resource.
-    pub async fn load_and_fadein(&self, source: impl Into<TrackSource<TestPools>>) {
-        let id = append_source_loaded(self, self.player(), source).await;
-        self.with_queue(move |control| {
-            control
-                .select(id, Transition::Crossfade)
-                .unwrap_or_else(|error| panic!("select offline queue item: {error}"));
-            control.play();
-        })
-        .await;
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn load_config(&self, config: kithara::play::ResourceConfig<TestPools>) -> TrackId {
-        let mut events = self.player().subscribe();
-        let id = self
-            .with_queue(move |control| {
-                let id = control
-                    .append(TrackSource::Config(Box::new(config)))
-                    .expect("append configured fixture source");
-                control
-                    .select(id, Transition::Crossfade)
-                    .expect("select configured fixture source");
-                control.play();
-                id
-            })
-            .await;
-        crate::waits::wait_for_loader_done_event(
-            &mut events,
-            self.player(),
-            id,
-            LOCAL_LOAD_DEADLINE,
-        )
-        .await
-        .expect("configured fixture source is ready");
-        id
-    }
-
-    /// Render until selection is committed by the queue, not merely prepared by its loader.
-    #[kithara_test_utils::kithara::flash(io)]
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-    pub async fn render_until_current(
-        &self,
-        id: TrackId,
-        block_frames: usize,
-        deadline: WallInstant,
-    ) {
-        let mut observed = self.player().playback_view();
-        while self.player().current().map(|entry| entry.id) != Some(id) {
-            hang_tick!(format!(
-                "render_until_current awaits {id:?}; playback={observed:?}"
-            ));
-            assert!(
-                WallInstant::now() < deadline,
-                "queue did not commit current track {id:?} before the render deadline"
-            );
-            self.render(block_frames).await;
-            let _ = self.tick_and_drain().await;
-            let progress = self.player().playback_view();
-            if progress != observed {
-                observed = progress;
-                hang_reset!();
-            }
+    delegate::delegate! {
+        to self {
+            /// Decode worker this player pulls from, for opening resources
+            /// beside it.
+            #[field(&worker)]
+            pub const fn worker(&self) -> &PlayWorker<TestPools>;
+            /// Offline Host owning this player, for probes the Host installs.
+            #[field(&host)]
+            pub const fn host(&self) -> &OfflineHostHarness<TestPools>;
         }
-        hang_reset!();
-    }
-
-    /// Seek through the product player. The product runtime owns segments.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the product player rejects the seek.
-    pub async fn seek(&self, seconds: f64) {
-        self.with_queue(move |control| control.seek(seconds))
-            .await
-            .unwrap_or_else(|error| panic!("seek offline player: {error}"));
-    }
-
-    /// Render `frames` of interleaved stereo audio through the product Host.
-    /// A resident player then publishes what the block produced, as the app
-    /// update loop would.
-    pub async fn render(&self, frames: usize) -> Vec<f32> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let output = self.host.render(frames).await;
-            self.tick_player().await;
-            output
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let control = self.queue.control().clone();
-            let (output, published) = self
-                .host
-                .render_then(frames, move || {
-                    assert!(
-                        !control.is_closed(),
-                        "the offline harness queue is closed; command a resident queue"
-                    );
-                    control.tick()
-                })
-                .await;
-            published.unwrap_or_else(|error| panic!("tick offline queue: {error}"));
-            output
-        }
-    }
-
-    /// Run a render sequence on the Host owner, preserving every callback boundary
-    /// under the external per-block progress liveness watchdog.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn on_owner<R>(
-        &self,
-        render: impl FnOnce(OfflinePlayerRender<'_>) -> R + Send + 'static,
-    ) -> R
-    where
-        R: Send + 'static,
-    {
-        let control = self.queue.control().clone();
-        let snapshot = Arc::clone(&self.snapshot);
-        let events = Arc::clone(&self.events);
-        self.host
-            .sequence(move |host| render(OfflinePlayerRender::new(host, control, snapshot, events)))
-            .await
-    }
-
-    /// Render and publish a block, retaining its actual owner-thread start time.
-    pub async fn render_timed(&self, frames: usize) -> (Instant, Vec<f32>) {
-        let (started, output, ()) = self.host.render_timed(frames, |_| ()).await;
-        self.tick_player().await;
-        (started, output)
-    }
-
-    /// Pump the player's notification ringbuf and drain `PlayerEvent`s
-    /// from the bus subscriber.
-    pub async fn tick_and_drain(&self) -> Vec<PlayerEvent> {
-        self.tick_player().await;
-        self.drain_events()
-            .into_iter()
-            .filter_map(|event| match event {
-                TestEvent::Player(event) => Some(event),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Drain the product event stream into the scenario observation tags.
-    pub async fn take_notification_kinds(&self) -> Vec<NotificationKind> {
-        self.tick_player().await;
-        self.drain_events()
-            .into_iter()
-            .filter_map(|event| match event {
-                TestEvent::Player(PlayerEvent::PlaybackStarted { .. }) => {
-                    Some(NotificationKind::PlaybackStarted)
-                }
-                TestEvent::Player(
-                    PlayerEvent::ItemDidPlayToEnd { .. } | PlayerEvent::ItemDidFail { .. },
-                ) => Some(NotificationKind::PlaybackStopped),
-                _ => None,
-            })
-            .collect()
-    }
-
-    pub async fn close(self) {
-        let Self {
-            events,
-            underruns,
-            host,
-            queue,
-            worker,
-            prep,
-            #[cfg(not(target_arch = "wasm32"))]
-            pcm_decks,
-            snapshot,
-        } = self;
-        drop(events);
-        drop(underruns);
-        drop(snapshot);
-        drop(queue);
-        drop(worker);
-        host.close().await;
-        drop(prep);
-        #[cfg(not(target_arch = "wasm32"))]
-        drop(pcm_decks);
-    }
-
-    /// Drain already-published events without another queue-owner turn.
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    pub fn drain_events(&self) -> Vec<TestEvent> {
-        drain_events(&self.events)
-    }
-
-    /// Settles receipts and publishes observations through the queue owner.
-    async fn tick_player(&self) {
-        self.with_queue(QueueControl::tick)
-            .await
-            .unwrap_or_else(|error| panic!("tick offline queue: {error}"));
     }
 }
 

@@ -279,6 +279,13 @@ pub(crate) enum Stroke {
 }
 
 impl Stroke {
+    pub(crate) fn immediate(self) -> iced::keyboard::Key {
+        match self {
+            Self::Named(_, key) => iced::keyboard::Key::Named(key),
+            Self::Typed(character) => iced::keyboard::Key::Character(character.into()),
+        }
+    }
+
     pub(crate) fn retained(self) -> Input<'static> {
         let (key, text) = match self {
             Self::Named(key, _) => (key, None),
@@ -288,13 +295,6 @@ impl Stroke {
             key,
             modifiers: Modifiers::new(false, false, false, false),
             text,
-        }
-    }
-
-    pub(crate) fn immediate(self) -> iced::keyboard::Key {
-        match self {
-            Self::Named(_, key) => iced::keyboard::Key::Named(key),
-            Self::Typed(character) => iced::keyboard::Key::Character(character.into()),
         }
     }
 }

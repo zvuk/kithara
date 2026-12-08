@@ -41,66 +41,37 @@ struct GitlabConfig {
 }
 
 impl GitlabConfig {
-    fn load(root: &Path) -> Self {
-        let mut paths: Vec<_> = fs::read_dir(root.join(".gitlab/ci"))
-            .expect("the pipeline directory is readable")
-            .map(|entry| entry.expect("a pipeline entry is readable").path())
-            .collect();
-        paths.sort();
-        Self {
-            documents: paths.into_iter().map(yaml).collect(),
-        }
-    }
-
-    fn definition(&self, name: &str) -> &Mapping {
-        self.documents
-            .iter()
-            .find_map(|document| document.as_mapping()?.get(name)?.as_mapping())
-            .unwrap_or_else(|| panic!("GitLab configuration has no `{name}` definition"))
-    }
-
-    /// Every top-level name the pipeline files declare. Job names are unique
-    /// across the directory, so which file a name came from says nothing.
-    fn job_names(&self) -> impl Iterator<Item = &str> {
-        self.documents
-            .iter()
-            .flat_map(|document| mapping(document, "a GitLab pipeline file").keys())
-            .filter_map(Value::as_str)
-    }
-
-    /// Every job that runs a declared lane, as (job name, lane name). The
-    /// Windows host carries no `just`, so it reaches xtask through cargo, and
-    /// the Linux pool runs the command GitHub runs; every spelling names the
-    /// same lane, and the lane name is the first word after the subcommand.
-    fn lane_jobs(&self) -> Vec<(String, String)> {
-        const INVOCATIONS: [&str; 3] = [JUST_LANE, CARGO_LANE, POOL_LANE];
-
-        let mut jobs = Vec::new();
-        for document in &self.documents {
-            for (name, job) in mapping(document, "a GitLab pipeline file") {
-                let (Some(name), Some(job)) = (name.as_str(), job.as_mapping()) else {
-                    continue;
-                };
-                let Some(script) = job.get("script").and_then(Value::as_sequence) else {
-                    continue;
-                };
-                for line in script.iter().filter_map(Value::as_str) {
-                    let line = line.trim();
-                    let Some(lane) = INVOCATIONS
-                        .iter()
-                        .find_map(|invocation| line.strip_prefix(invocation))
-                    else {
-                        continue;
-                    };
-                    let lane = lane
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or_else(|| panic!("`{name}` runs a lane with no name"));
-                    jobs.push((name.to_owned(), lane.to_owned()));
+    /// Whether a job's rules let a pipeline of `kind` in: the first rule that
+    /// names this kind, or names none and guards on nothing, decides. A rule
+    /// that guards on another variable is a filter that only refuses, so it is
+    /// passed over.
+    fn admits_kind(&self, rules_owner: &str, kind: &str) -> Option<bool> {
+        let rules = self.definition(rules_owner)["rules"]
+            .as_sequence()
+            .unwrap_or_else(|| panic!("`{rules_owner}` rules are not a sequence"));
+        for rule in rules {
+            match rule {
+                Value::Mapping(rule) => {
+                    let decides = rule
+                        .get("if")
+                        .and_then(Value::as_str)
+                        .is_none_or(|condition| declared_kind(condition) == Some(kind));
+                    if decides {
+                        return Some(rule.get("when").and_then(Value::as_str) != Some("never"));
+                    }
                 }
+                Value::Tagged(reference) => {
+                    let target = reference.value[0]
+                        .as_str()
+                        .expect("GitLab reference owner is a string");
+                    if let Some(admitted) = self.admits_kind(target, kind) {
+                        return Some(admitted);
+                    }
+                }
+                _ => panic!("`{rules_owner}` has an invalid rule"),
             }
         }
-        jobs
+        None
     }
 
     /// The pipeline kinds a job's rules admit, following `extends` and
@@ -169,107 +140,6 @@ impl GitlabConfig {
 
         stack.pop();
         kinds
-    }
-
-    fn extends(&self, name: &str) -> Vec<&str> {
-        match self.definition(name).get("extends") {
-            None => Vec::new(),
-            Some(Value::String(parent)) => vec![parent],
-            Some(Value::Sequence(parents)) => parents
-                .iter()
-                .map(|parent| {
-                    parent
-                        .as_str()
-                        .unwrap_or_else(|| panic!("`{name}` has a non-string parent"))
-                })
-                .collect(),
-            Some(_) => panic!("`{name}` has invalid parents"),
-        }
-    }
-
-    fn rules_owner(&self, name: &str) -> Option<String> {
-        self.rules_owner_inner(name, &mut Vec::new())
-    }
-
-    fn rules_owner_inner(&self, name: &str, stack: &mut Vec<String>) -> Option<String> {
-        assert!(
-            !stack.iter().any(|parent| parent == name),
-            "GitLab inheritance cycle through `{name}`"
-        );
-        stack.push(name.to_owned());
-
-        let mut owner = None;
-        for parent in self.extends(name) {
-            if let Some(parent_owner) = self.rules_owner_inner(parent, stack) {
-                owner = Some(parent_owner);
-            }
-        }
-        if self.definition(name).contains_key("rules") {
-            owner = Some(name.to_owned());
-        }
-
-        stack.pop();
-        owner
-    }
-
-    /// A job's variables as the runner hands them to it: the pipeline's, then
-    /// each parent's over them, then the job's own. GitLab merges `variables`
-    /// key by key across `extends`, where every other key is replaced whole.
-    fn variables(&self, name: &str) -> Mapping {
-        let mut merged = self.definition("variables").clone();
-        self.merge_variables(name, &mut merged, &mut Vec::new());
-        merged
-    }
-
-    fn merge_variables(&self, name: &str, merged: &mut Mapping, stack: &mut Vec<String>) {
-        assert!(
-            !stack.iter().any(|parent| parent == name),
-            "GitLab inheritance cycle through `{name}`"
-        );
-        stack.push(name.to_owned());
-        for parent in self.extends(name) {
-            self.merge_variables(parent, merged, stack);
-        }
-        if let Some(own) = self
-            .definition(name)
-            .get("variables")
-            .and_then(Value::as_mapping)
-        {
-            for (key, value) in own {
-                merged.insert(key.clone(), value.clone());
-            }
-        }
-        stack.pop();
-    }
-
-    fn effective_value(&self, name: &str, key: &str) -> Option<Value> {
-        self.effective_value_inner(name, key, &mut Vec::new())
-    }
-
-    fn effective_value_inner(
-        &self,
-        name: &str,
-        key: &str,
-        stack: &mut Vec<String>,
-    ) -> Option<Value> {
-        assert!(
-            !stack.iter().any(|parent| parent == name),
-            "GitLab inheritance cycle through `{name}`"
-        );
-        stack.push(name.to_owned());
-
-        let mut value = None;
-        for parent in self.extends(name) {
-            if let Some(parent_value) = self.effective_value_inner(parent, key, stack) {
-                value = Some(parent_value);
-            }
-        }
-        if let Some(own_value) = self.definition(name).get(key) {
-            value = Some(own_value.clone());
-        }
-
-        stack.pop();
-        value
     }
 
     fn decision_for_kind(&self, rules_owner: &str, kind: &str) -> Option<RuleDecision> {
@@ -341,37 +211,167 @@ impl GitlabConfig {
         None
     }
 
-    /// Whether a job's rules let a pipeline of `kind` in: the first rule that
-    /// names this kind, or names none and guards on nothing, decides. A rule
-    /// that guards on another variable is a filter that only refuses, so it is
-    /// passed over.
-    fn admits_kind(&self, rules_owner: &str, kind: &str) -> Option<bool> {
-        let rules = self.definition(rules_owner)["rules"]
-            .as_sequence()
-            .unwrap_or_else(|| panic!("`{rules_owner}` rules are not a sequence"));
-        for rule in rules {
-            match rule {
-                Value::Mapping(rule) => {
-                    let decides = rule
-                        .get("if")
-                        .and_then(Value::as_str)
-                        .is_none_or(|condition| declared_kind(condition) == Some(kind));
-                    if decides {
-                        return Some(rule.get("when").and_then(Value::as_str) != Some("never"));
-                    }
-                }
-                Value::Tagged(reference) => {
-                    let target = reference.value[0]
-                        .as_str()
-                        .expect("GitLab reference owner is a string");
-                    if let Some(admitted) = self.admits_kind(target, kind) {
-                        return Some(admitted);
-                    }
-                }
-                _ => panic!("`{rules_owner}` has an invalid rule"),
+    fn definition(&self, name: &str) -> &Mapping {
+        self.documents
+            .iter()
+            .find_map(|document| document.as_mapping()?.get(name)?.as_mapping())
+            .unwrap_or_else(|| panic!("GitLab configuration has no `{name}` definition"))
+    }
+
+    fn effective_value(&self, name: &str, key: &str) -> Option<Value> {
+        self.effective_value_inner(name, key, &mut Vec::new())
+    }
+
+    fn effective_value_inner(
+        &self,
+        name: &str,
+        key: &str,
+        stack: &mut Vec<String>,
+    ) -> Option<Value> {
+        assert!(
+            !stack.iter().any(|parent| parent == name),
+            "GitLab inheritance cycle through `{name}`"
+        );
+        stack.push(name.to_owned());
+
+        let mut value = None;
+        for parent in self.extends(name) {
+            if let Some(parent_value) = self.effective_value_inner(parent, key, stack) {
+                value = Some(parent_value);
             }
         }
-        None
+        if let Some(own_value) = self.definition(name).get(key) {
+            value = Some(own_value.clone());
+        }
+
+        stack.pop();
+        value
+    }
+
+    fn extends(&self, name: &str) -> Vec<&str> {
+        match self.definition(name).get("extends") {
+            None => Vec::new(),
+            Some(Value::String(parent)) => vec![parent],
+            Some(Value::Sequence(parents)) => parents
+                .iter()
+                .map(|parent| {
+                    parent
+                        .as_str()
+                        .unwrap_or_else(|| panic!("`{name}` has a non-string parent"))
+                })
+                .collect(),
+            Some(_) => panic!("`{name}` has invalid parents"),
+        }
+    }
+
+    /// Every top-level name the pipeline files declare. Job names are unique
+    /// across the directory, so which file a name came from says nothing.
+    fn job_names(&self) -> impl Iterator<Item = &str> {
+        self.documents
+            .iter()
+            .flat_map(|document| mapping(document, "a GitLab pipeline file").keys())
+            .filter_map(Value::as_str)
+    }
+
+    /// Every job that runs a declared lane, as (job name, lane name). The
+    /// Windows host carries no `just`, so it reaches xtask through cargo, and
+    /// the Linux pool runs the command GitHub runs; every spelling names the
+    /// same lane, and the lane name is the first word after the subcommand.
+    fn lane_jobs(&self) -> Vec<(String, String)> {
+        const INVOCATIONS: [&str; 3] = [JUST_LANE, CARGO_LANE, POOL_LANE];
+
+        let mut jobs = Vec::new();
+        for document in &self.documents {
+            for (name, job) in mapping(document, "a GitLab pipeline file") {
+                let (Some(name), Some(job)) = (name.as_str(), job.as_mapping()) else {
+                    continue;
+                };
+                let Some(script) = job.get("script").and_then(Value::as_sequence) else {
+                    continue;
+                };
+                for line in script.iter().filter_map(Value::as_str) {
+                    let line = line.trim();
+                    let Some(lane) = INVOCATIONS
+                        .iter()
+                        .find_map(|invocation| line.strip_prefix(invocation))
+                    else {
+                        continue;
+                    };
+                    let lane = lane
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_else(|| panic!("`{name}` runs a lane with no name"));
+                    jobs.push((name.to_owned(), lane.to_owned()));
+                }
+            }
+        }
+        jobs
+    }
+
+    fn load(root: &Path) -> Self {
+        let mut paths: Vec<_> = fs::read_dir(root.join(".gitlab/ci"))
+            .expect("the pipeline directory is readable")
+            .map(|entry| entry.expect("a pipeline entry is readable").path())
+            .collect();
+        paths.sort();
+        Self {
+            documents: paths.into_iter().map(yaml).collect(),
+        }
+    }
+
+    fn merge_variables(&self, name: &str, merged: &mut Mapping, stack: &mut Vec<String>) {
+        assert!(
+            !stack.iter().any(|parent| parent == name),
+            "GitLab inheritance cycle through `{name}`"
+        );
+        stack.push(name.to_owned());
+        for parent in self.extends(name) {
+            self.merge_variables(parent, merged, stack);
+        }
+        if let Some(own) = self
+            .definition(name)
+            .get("variables")
+            .and_then(Value::as_mapping)
+        {
+            for (key, value) in own {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+        stack.pop();
+    }
+
+    fn rules_owner(&self, name: &str) -> Option<String> {
+        self.rules_owner_inner(name, &mut Vec::new())
+    }
+
+    fn rules_owner_inner(&self, name: &str, stack: &mut Vec<String>) -> Option<String> {
+        assert!(
+            !stack.iter().any(|parent| parent == name),
+            "GitLab inheritance cycle through `{name}`"
+        );
+        stack.push(name.to_owned());
+
+        let mut owner = None;
+        for parent in self.extends(name) {
+            if let Some(parent_owner) = self.rules_owner_inner(parent, stack) {
+                owner = Some(parent_owner);
+            }
+        }
+        if self.definition(name).contains_key("rules") {
+            owner = Some(name.to_owned());
+        }
+
+        stack.pop();
+        owner
+    }
+
+    /// A job's variables as the runner hands them to it: the pipeline's, then
+    /// each parent's over them, then the job's own. GitLab merges `variables`
+    /// key by key across `extends`, where every other key is replaced whole.
+    fn variables(&self, name: &str) -> Mapping {
+        let mut merged = self.definition("variables").clone();
+        self.merge_variables(name, &mut merged, &mut Vec::new());
+        merged
     }
 }
 

@@ -47,6 +47,12 @@ impl<D: DriverIo> Atomic<D> {
         self.len() == Some(0)
     }
 
+    #[cfg(test)]
+    pub(super) fn read_settled<R>(&self, read: impl FnOnce(&ResourceWriter<D>) -> R) -> R {
+        let _handover = self.handover.read();
+        read(&self.inner)
+    }
+
     /// Write the whole payload atomically (best-effort durability: atomic rename
     /// only). Rewrites the file in place.
     ///
@@ -84,12 +90,6 @@ impl<D: DriverIo> Atomic<D> {
         self.inner.reactivate_in_place()?;
         self.inner.write_at(0, data)?;
         self.inner.commit_in_place(Some(data.len() as u64))
-    }
-
-    #[cfg(test)]
-    pub(super) fn read_settled<R>(&self, read: impl FnOnce(&ResourceWriter<D>) -> R) -> R {
-        let _handover = self.handover.read();
-        read(&self.inner)
     }
 
     delegate::delegate! {

@@ -185,18 +185,6 @@ impl TransportState {
         }
     }
 
-    #[cfg(feature = "offline")]
-    pub(crate) fn park_offline_inbox(&mut self) -> Result<OfflineInbox, TransportProcessError> {
-        self.acquire_inbox()?;
-        let inbox = self
-            .inbox
-            .take()
-            .ok_or(TransportProcessError::MissingState)?;
-        let (owner, exchange) = OfflineInbox::new(inbox);
-        self.inbox_exchange = Some(exchange);
-        Ok(owner)
-    }
-
     fn acquire_inbox(&mut self) -> Result<(), TransportProcessError> {
         if self.inbox.is_none()
             && let Some(exchange) = &mut self.inbox_exchange
@@ -209,60 +197,6 @@ impl TransportState {
             .as_ref()
             .map(|_| ())
             .ok_or(TransportProcessError::MissingState)
-    }
-
-    pub(crate) fn return_inbox(&mut self, frames: usize) -> Result<(), TransportProcessError> {
-        let Some(exchange) = &mut self.inbox_exchange else {
-            return Ok(());
-        };
-        exchange.remaining_frames = exchange
-            .remaining_frames
-            .checked_sub(frames)
-            .ok_or(TransportProcessError::MissingState)?;
-        if exchange.remaining_frames != 0 {
-            return Ok(());
-        }
-        let inbox = self
-            .inbox
-            .take()
-            .ok_or(TransportProcessError::MissingState)?;
-        if let Err(inbox) = exchange.to_owner.try_push(inbox) {
-            self.inbox = Some(inbox);
-            return Err(TransportProcessError::MissingState);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn retire_closing(&mut self) -> Result<(), TransportProcessError> {
-        self.acquire_inbox()?;
-        self.inbox
-            .as_mut()
-            .ok_or(TransportProcessError::MissingState)?
-            .retire_closing();
-        Ok(())
-    }
-
-    fn inbox_quiescent(&mut self, start: SessionFrame) -> bool {
-        let Some(inbox) = &mut self.inbox else {
-            return false;
-        };
-        let mut quiet = level_quiescent(&inbox.root(), start);
-        inbox.visit_scopes(|level| quiet &= level_quiescent(&level, start));
-        quiet
-    }
-
-    pub(super) fn record_output_activity(&mut self, info: &ProcInfo, output_silent: bool) {
-        let Ok(frames) = i64::try_from(info.frames) else {
-            return;
-        };
-        if frames <= 0 {
-            return;
-        }
-        let completed_frame = SessionFrame::new(info.clock_samples.0.saturating_add(frames));
-        self.activity = Some(OutputActivity::new(
-            completed_frame,
-            output_silent && self.inbox_quiescent(completed_frame),
-        ));
     }
 
     /// Puts the beat anchor on the first block of a stream: session beat 0 on
@@ -354,6 +288,28 @@ impl TransportState {
         Ok(())
     }
 
+    /// The block's frame range and the session beats it covers.
+    fn block_span(
+        anchor: SessionAnchor,
+        info: &ProcInfo,
+    ) -> Result<(Range<SessionFrame>, Range<SessionBeat>), TransportProcessError> {
+        let frames =
+            i64::try_from(info.frames).map_err(|_| TransportProcessError::InvalidBeatRange)?;
+        let start = SessionFrame::new(info.clock_samples.0);
+        let end = SessionFrame::new(
+            info.clock_samples
+                .0
+                .checked_add(frames)
+                .ok_or(TransportProcessError::InvalidBeatRange)?,
+        );
+        let at = |frame| {
+            anchor
+                .beat_at(frame)
+                .map_err(|_| TransportProcessError::InvalidBeatRange)
+        };
+        Ok((start..end, at(start)?..at(end)?))
+    }
+
     fn build_anchor(
         frame: SessionFrame,
         beat: SessionBeat,
@@ -408,6 +364,27 @@ impl TransportState {
         }
     }
 
+    fn inbox_quiescent(&mut self, start: SessionFrame) -> bool {
+        let Some(inbox) = &mut self.inbox else {
+            return false;
+        };
+        let mut quiet = level_quiescent(&inbox.root(), start);
+        inbox.visit_scopes(|level| quiet &= level_quiescent(&level, start));
+        quiet
+    }
+
+    #[cfg(feature = "offline")]
+    pub(crate) fn park_offline_inbox(&mut self) -> Result<OfflineInbox, TransportProcessError> {
+        self.acquire_inbox()?;
+        let inbox = self
+            .inbox
+            .take()
+            .ok_or(TransportProcessError::MissingState)?;
+        let (owner, exchange) = OfflineInbox::new(inbox);
+        self.inbox_exchange = Some(exchange);
+        Ok(owner)
+    }
+
     fn process(&mut self, info: &ProcInfo) -> Result<TransportFrame, TransportProcessError> {
         self.acquire_inbox()?;
         self.inbox
@@ -440,6 +417,34 @@ impl TransportState {
         })
     }
 
+    pub(super) fn record_output_activity(&mut self, info: &ProcInfo, output_silent: bool) {
+        let Ok(frames) = i64::try_from(info.frames) else {
+            return;
+        };
+        if frames <= 0 {
+            return;
+        }
+        let completed_frame = SessionFrame::new(info.clock_samples.0.saturating_add(frames));
+        self.activity = Some(OutputActivity::new(
+            completed_frame,
+            output_silent && self.inbox_quiescent(completed_frame),
+        ));
+    }
+
+    /// Refuses every change waiting for a frame on the axis that ended, and
+    /// keeps the ones for the next block.
+    fn refuse_ended_axis(&mut self) -> Result<(), TransportProcessError> {
+        self.acquire_inbox()?;
+        self.inbox
+            .as_mut()
+            .ok_or(TransportProcessError::MissingState)?
+            .refuse_timed(
+                TransportProcessError::SessionAxisRestarted,
+                DeckRefusal::AxisRestarted,
+            );
+        Ok(())
+    }
+
     /// Ends the stream's frame axis: refuses every change waiting for a frame
     /// on it, keeps the ones for the next block, and leaves the beat it
     /// stopped on for the next stream to anchor.
@@ -458,40 +463,35 @@ impl TransportState {
         generation
     }
 
-    /// Refuses every change waiting for a frame on the axis that ended, and
-    /// keeps the ones for the next block.
-    fn refuse_ended_axis(&mut self) -> Result<(), TransportProcessError> {
+    pub(crate) fn retire_closing(&mut self) -> Result<(), TransportProcessError> {
         self.acquire_inbox()?;
         self.inbox
             .as_mut()
             .ok_or(TransportProcessError::MissingState)?
-            .refuse_timed(
-                TransportProcessError::SessionAxisRestarted,
-                DeckRefusal::AxisRestarted,
-            );
+            .retire_closing();
         Ok(())
     }
 
-    /// The block's frame range and the session beats it covers.
-    fn block_span(
-        anchor: SessionAnchor,
-        info: &ProcInfo,
-    ) -> Result<(Range<SessionFrame>, Range<SessionBeat>), TransportProcessError> {
-        let frames =
-            i64::try_from(info.frames).map_err(|_| TransportProcessError::InvalidBeatRange)?;
-        let start = SessionFrame::new(info.clock_samples.0);
-        let end = SessionFrame::new(
-            info.clock_samples
-                .0
-                .checked_add(frames)
-                .ok_or(TransportProcessError::InvalidBeatRange)?,
-        );
-        let at = |frame| {
-            anchor
-                .beat_at(frame)
-                .map_err(|_| TransportProcessError::InvalidBeatRange)
+    pub(crate) fn return_inbox(&mut self, frames: usize) -> Result<(), TransportProcessError> {
+        let Some(exchange) = &mut self.inbox_exchange else {
+            return Ok(());
         };
-        Ok((start..end, at(start)?..at(end)?))
+        exchange.remaining_frames = exchange
+            .remaining_frames
+            .checked_sub(frames)
+            .ok_or(TransportProcessError::MissingState)?;
+        if exchange.remaining_frames != 0 {
+            return Ok(());
+        }
+        let inbox = self
+            .inbox
+            .take()
+            .ok_or(TransportProcessError::MissingState)?;
+        if let Err(inbox) = exchange.to_owner.try_push(inbox) {
+            self.inbox = Some(inbox);
+            return Err(TransportProcessError::MissingState);
+        }
+        Ok(())
     }
 
     fn stage(

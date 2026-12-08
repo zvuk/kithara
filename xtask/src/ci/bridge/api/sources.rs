@@ -11,32 +11,6 @@ use super::{
 use crate::consts;
 
 impl Github {
-    pub(in crate::ci::bridge) fn workflow_runs(
-        &self,
-        repository: &str,
-        sha: &str,
-    ) -> Result<Vec<Value>> {
-        self.source_entries(
-            repository,
-            sha,
-            &format!("actions/runs?head_sha={sha}&per_page=100"),
-            Some("workflow_runs"),
-        )
-    }
-
-    pub(in crate::ci::bridge) fn source_statuses(
-        &self,
-        repository: &str,
-        sha: &str,
-    ) -> Result<Vec<Value>> {
-        self.source_entries(
-            repository,
-            sha,
-            &format!("commits/{sha}/statuses?per_page=100"),
-            None,
-        )
-    }
-
     pub(in crate::ci::bridge) fn source_check_runs(
         &self,
         repository: &str,
@@ -71,35 +45,35 @@ impl Github {
             field,
         )
     }
+
+    pub(in crate::ci::bridge) fn source_statuses(
+        &self,
+        repository: &str,
+        sha: &str,
+    ) -> Result<Vec<Value>> {
+        self.source_entries(
+            repository,
+            sha,
+            &format!("commits/{sha}/statuses?per_page=100"),
+            None,
+        )
+    }
+
+    pub(in crate::ci::bridge) fn workflow_runs(
+        &self,
+        repository: &str,
+        sha: &str,
+    ) -> Result<Vec<Value>> {
+        self.source_entries(
+            repository,
+            sha,
+            &format!("actions/runs?head_sha={sha}&per_page=100"),
+            Some("workflow_runs"),
+        )
+    }
 }
 
 impl Gitlab {
-    pub(in crate::ci::bridge) fn pipeline(&self, pipeline_id: u64) -> Result<Value> {
-        self.request(&Method::GET, &format!("pipelines/{pipeline_id}"), None)
-    }
-
-    pub(in crate::ci::bridge) fn pipeline_child(&self, downstream: &Value) -> Result<Value> {
-        if downstream["project_id"].as_u64() != Some(self.config.gitlab_project_id) {
-            bail!("GitLab downstream pipeline belongs to another project");
-        }
-        let id = downstream["id"]
-            .as_u64()
-            .context("GitLab downstream pipeline has no id")?;
-        let child = self.pipeline(id)?;
-        if child["id"].as_u64() != Some(id) {
-            bail!("GitLab returned another downstream pipeline");
-        }
-        Ok(child)
-    }
-
-    pub(in crate::ci::bridge) fn pipeline_jobs(&self, pipeline_id: u64) -> Result<Vec<Value>> {
-        self.pipeline_entries(pipeline_id, "jobs?include_retried=false")
-    }
-
-    pub(in crate::ci::bridge) fn pipeline_bridges(&self, pipeline_id: u64) -> Result<Vec<Value>> {
-        self.pipeline_entries(pipeline_id, "bridges?")
-    }
-
     /// The jobs of a verification's downstream pipelines.
     pub(in crate::ci::bridge) fn downstream_jobs(
         &self,
@@ -119,6 +93,28 @@ impl Gitlab {
         Ok(DownstreamJobs(jobs))
     }
 
+    pub(in crate::ci::bridge) fn pipeline(&self, pipeline_id: u64) -> Result<Value> {
+        self.request(&Method::GET, &format!("pipelines/{pipeline_id}"), None)
+    }
+
+    pub(in crate::ci::bridge) fn pipeline_bridges(&self, pipeline_id: u64) -> Result<Vec<Value>> {
+        self.pipeline_entries(pipeline_id, "bridges?")
+    }
+
+    pub(in crate::ci::bridge) fn pipeline_child(&self, downstream: &Value) -> Result<Value> {
+        if downstream["project_id"].as_u64() != Some(self.config.gitlab_project_id) {
+            bail!("GitLab downstream pipeline belongs to another project");
+        }
+        let id = downstream["id"]
+            .as_u64()
+            .context("GitLab downstream pipeline has no id")?;
+        let child = self.pipeline(id)?;
+        if child["id"].as_u64() != Some(id) {
+            bail!("GitLab returned another downstream pipeline");
+        }
+        Ok(child)
+    }
+
     fn pipeline_entries(&self, pipeline_id: u64, entries: &str) -> Result<Vec<Value>> {
         paginated(
             |page| {
@@ -130,6 +126,10 @@ impl Gitlab {
             },
             None,
         )
+    }
+
+    pub(in crate::ci::bridge) fn pipeline_jobs(&self, pipeline_id: u64) -> Result<Vec<Value>> {
+        self.pipeline_entries(pipeline_id, "jobs?include_retried=false")
     }
 }
 

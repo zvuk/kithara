@@ -218,20 +218,11 @@ mod tests {
             }
         }
 
-        fn restart(&mut self, processor: &mut impl AudioNodeProcessor, sample_rate: NonZeroU32) {
-            self.info.sample_rate = sample_rate;
-            self.info.sample_rate_recip = f64::from(sample_rate.get()).recip();
-            let stream = StreamInfo {
-                sample_rate,
-                ..StreamInfo::default()
-            };
-            processor.new_stream(
-                &stream,
-                &mut ProcStreamCtx {
-                    store: &mut self.extra.store,
-                    logger: &mut self.extra.logger,
-                },
-            );
+        fn errors(&mut self) -> Vec<String> {
+            let mut errors = Vec::new();
+            self.log
+                .flush(|error| errors.push(error.to_owned()), |_debug| {});
+            errors
         }
 
         /// One stereo block through `processor`, its input silence mask set from the PCM.
@@ -258,11 +249,20 @@ mod tests {
             (status, out_left, out_right)
         }
 
-        fn errors(&mut self) -> Vec<String> {
-            let mut errors = Vec::new();
-            self.log
-                .flush(|error| errors.push(error.to_owned()), |_debug| {});
-            errors
+        fn restart(&mut self, processor: &mut impl AudioNodeProcessor, sample_rate: NonZeroU32) {
+            self.info.sample_rate = sample_rate;
+            self.info.sample_rate_recip = f64::from(sample_rate.get()).recip();
+            let stream = StreamInfo {
+                sample_rate,
+                ..StreamInfo::default()
+            };
+            processor.new_stream(
+                &stream,
+                &mut ProcStreamCtx {
+                    store: &mut self.extra.store,
+                    logger: &mut self.extra.logger,
+                },
+            );
         }
     }
 

@@ -154,21 +154,6 @@ where
             .is_some_and(|slot| Arc::ptr_eq(slot.value(), &session.slot))
     }
 
-    /// Fail and remove the canonical writer when this epoch is current.
-    pub fn fail(&self, reason: String) -> WriterOutcome<AssetsResult<()>> {
-        self.retire(reason)
-    }
-
-    /// Whether this epoch still owns the active writer role.
-    #[must_use]
-    pub fn is_current(&self) -> bool {
-        if !self.current_entry() {
-            return false;
-        }
-        let state = self.identity.session.slot.state.lock();
-        state.is_current_writer(&self.identity.claim)
-    }
-
     /// Announce the immutable reader-visible extent while this epoch is current.
     /// Returns false if an earlier announcement for this resource disagrees.
     pub fn declare_len(&self, len: u64) -> WriterOutcome<bool> {
@@ -183,6 +168,21 @@ where
         let accepted = *slot.declared_len.get_or_init(|| len) == len;
         drop(state);
         WriterOutcome::Current(accepted)
+    }
+
+    /// Fail and remove the canonical writer when this epoch is current.
+    pub fn fail(&self, reason: String) -> WriterOutcome<AssetsResult<()>> {
+        self.retire(reason)
+    }
+
+    /// Whether this epoch still owns the active writer role.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        if !self.current_entry() {
+            return false;
+        }
+        let state = self.identity.session.slot.state.lock();
+        state.is_current_writer(&self.identity.claim)
     }
 
     /// Relinquish writer ownership without abandoning the shared writer.

@@ -31,21 +31,6 @@ pub(in crate::render) struct SourceResidency {
 }
 
 impl SourceResidency {
-    pub(in crate::render) fn required_frames(
-        history: usize,
-        latency: ElasticLatency,
-        source: usize,
-    ) -> Result<usize, ElasticError> {
-        latency
-            .first()
-            .checked_add(latency.second())
-            .and_then(|lead| lead.checked_mul(12))
-            .and_then(|lead| lead.checked_add(history))
-            .and_then(|frames| frames.checked_add(source))
-            .and_then(|frames| frames.checked_add(crate::consts::SOURCE_RADIUS))
-            .ok_or(ElasticError::SampleCountOverflow)
-    }
-
     /// Only the portion before the physical recording is known silence.
     pub(in crate::render) fn append(
         &mut self,
@@ -137,6 +122,30 @@ impl SourceResidency {
         Ok(())
     }
 
+    pub(in crate::render) fn clear(&mut self) {
+        self.samples.clear();
+        self.replacement.clear();
+        self.next_replacement.clear();
+        self.replacement_offset = 0;
+        self.start = 0;
+        self.offset = 0;
+        self.end = None;
+        self.origin = None;
+        self.mappings.clear();
+        self.retained_frames = 0;
+    }
+
+    /// Make the folded continuation the replacement; an empty one leaves the
+    /// fade under way running.
+    pub(in crate::render) fn finish_fold(&mut self) {
+        if self.next_replacement.is_empty() {
+            return;
+        }
+        mem::swap(&mut self.replacement, &mut self.next_replacement);
+        self.next_replacement.clear();
+        self.replacement_offset = 0;
+    }
+
     /// Append one chunk of a retired side's continuation to
     /// `next_replacement`, with what still fades out of `replacement` blended
     /// in under its own fade. Returns the frames appended.
@@ -158,75 +167,6 @@ impl SourceResidency {
     /// Whether the replacement holds a fold nothing has played yet.
     pub(in crate::render) fn fold_unplayed(&self) -> bool {
         !self.replacement.is_empty() && self.replacement_offset == 0
-    }
-
-    /// Make the folded continuation the replacement; an empty one leaves the
-    /// fade under way running.
-    pub(in crate::render) fn finish_fold(&mut self) {
-        if self.next_replacement.is_empty() {
-            return;
-        }
-        mem::swap(&mut self.replacement, &mut self.next_replacement);
-        self.next_replacement.clear();
-        self.replacement_offset = 0;
-    }
-
-    pub(in crate::render) fn clear(&mut self) {
-        self.samples.clear();
-        self.replacement.clear();
-        self.next_replacement.clear();
-        self.replacement_offset = 0;
-        self.start = 0;
-        self.offset = 0;
-        self.end = None;
-        self.origin = None;
-        self.mappings.clear();
-        self.retained_frames = 0;
-    }
-
-    pub(in crate::render) fn remember_mapping(
-        &mut self,
-        span: SourceSpan,
-    ) -> Result<(), ElasticError> {
-        if let Some(previous) = self.mappings.back_mut()
-            && let Some(joined) = previous.followed_by(span)
-        {
-            *previous = joined;
-        } else {
-            if self.mappings.len() == self.mappings.capacity() {
-                return Err(ElasticError::PoolCapacity);
-            }
-            self.mappings.push_back(span);
-        }
-        self.retained_frames = self
-            .retained_frames
-            .checked_add(span.output_frames())
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let limit =
-            u64::try_from(self.history_frames).map_err(|_| ElasticError::SampleCountOverflow)?;
-        if limit == 0 {
-            self.mappings.clear();
-            self.retained_frames = 0;
-            return Ok(());
-        }
-        while self.retained_frames > limit {
-            let excess = self.retained_frames - limit;
-            let Some(front) = self.mappings.front_mut() else {
-                break;
-            };
-            let frames = front.output_frames();
-            if frames <= excess {
-                self.mappings.pop_front();
-                self.retained_frames -= frames;
-            } else {
-                *front = front
-                    .for_output_range(excess..frames)
-                    .ok_or(ElasticError::SampleCountOverflow)?;
-                self.retained_frames -= excess;
-                break;
-            }
-        }
-        Ok(())
     }
 
     pub(in crate::render) fn history_position(
@@ -349,6 +289,66 @@ impl SourceResidency {
             ));
         }
         Ok(first..last)
+    }
+
+    pub(in crate::render) fn remember_mapping(
+        &mut self,
+        span: SourceSpan,
+    ) -> Result<(), ElasticError> {
+        if let Some(previous) = self.mappings.back_mut()
+            && let Some(joined) = previous.followed_by(span)
+        {
+            *previous = joined;
+        } else {
+            if self.mappings.len() == self.mappings.capacity() {
+                return Err(ElasticError::PoolCapacity);
+            }
+            self.mappings.push_back(span);
+        }
+        self.retained_frames = self
+            .retained_frames
+            .checked_add(span.output_frames())
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let limit =
+            u64::try_from(self.history_frames).map_err(|_| ElasticError::SampleCountOverflow)?;
+        if limit == 0 {
+            self.mappings.clear();
+            self.retained_frames = 0;
+            return Ok(());
+        }
+        while self.retained_frames > limit {
+            let excess = self.retained_frames - limit;
+            let Some(front) = self.mappings.front_mut() else {
+                break;
+            };
+            let frames = front.output_frames();
+            if frames <= excess {
+                self.mappings.pop_front();
+                self.retained_frames -= frames;
+            } else {
+                *front = front
+                    .for_output_range(excess..frames)
+                    .ok_or(ElasticError::SampleCountOverflow)?;
+                self.retained_frames -= excess;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::render) fn required_frames(
+        history: usize,
+        latency: ElasticLatency,
+        source: usize,
+    ) -> Result<usize, ElasticError> {
+        latency
+            .first()
+            .checked_add(latency.second())
+            .and_then(|lead| lead.checked_mul(12))
+            .and_then(|lead| lead.checked_add(history))
+            .and_then(|frames| frames.checked_add(source))
+            .and_then(|frames| frames.checked_add(crate::consts::SOURCE_RADIUS))
+            .ok_or(ElasticError::SampleCountOverflow)
     }
 
     pub(in crate::render) fn retain_from(&mut self, source: u64, channels: usize) {

@@ -16,6 +16,13 @@ impl<S, B: Default> ResourceConfig<S, B>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Where this track's analysis document is read from, when its settings
+    /// request one.
+    #[must_use]
+    pub const fn analysis(&self) -> Option<&ArtifactRequest> {
+        self.analysis.as_ref()
+    }
+
     /// The I/O an artifact document of this track is read over: the same
     /// downloader, the same asset store scope, and the same headers policy as
     /// the audio.
@@ -24,28 +31,10 @@ where
         ArtifactFetch::new(self)
     }
 
-    /// Where this track's analysis document is read from, when its settings
-    /// request one.
-    #[must_use]
-    pub const fn analysis(&self) -> Option<&ArtifactRequest> {
-        self.analysis.as_ref()
-    }
-
-    /// Prepared synchronization input belonging to this source.
-    #[must_use]
-    pub const fn beat_grid(&self) -> Option<&BeatGridSource> {
-        self.beat_grid.as_ref()
-    }
-
     /// Where this track's encoded cover image is read from, when it has one.
     #[must_use]
     pub const fn artwork(&self) -> Option<&ResourceSrc> {
         self.artwork.as_ref()
-    }
-
-    /// Replace where this track's encoded cover image is read from.
-    pub fn set_artwork(&mut self, artwork: ResourceSrc) {
-        self.artwork = Some(artwork);
     }
 
     /// Mint a layout-owned key for a playback or derived resource.
@@ -73,6 +62,12 @@ where
         scope.key(resource).map_err(DecodeError::backend)
     }
 
+    /// Prepared synchronization input belonging to this source.
+    #[must_use]
+    pub const fn beat_grid(&self) -> Option<&BeatGridSource> {
+        self.beat_grid.as_ref()
+    }
+
     /// Event bus attached to this resource, when one was configured.
     #[must_use]
     pub const fn bus(&self) -> Option<&EventBus> {
@@ -85,21 +80,21 @@ where
         self.cancel.as_ref()
     }
 
+    /// Optional cache discriminator.
+    #[must_use]
+    pub fn discriminator(&self) -> Option<&str> {
+        self.discriminator.as_deref()
+    }
+
     /// Caller-known metadata supplied before this resource opens.
     #[must_use]
     pub const fn metadata(&self) -> Option<&TrackMetadata> {
         self.metadata.as_ref()
     }
 
-    /// Replace caller-known metadata used ahead of decoder tags.
-    pub fn set_metadata(&mut self, metadata: TrackMetadata) {
-        self.metadata = Some(metadata);
-    }
-
-    /// Optional cache discriminator.
-    #[must_use]
-    pub fn discriminator(&self) -> Option<&str> {
-        self.discriminator.as_deref()
+    /// Replace where this track's encoded cover image is read from.
+    pub fn set_artwork(&mut self, artwork: ResourceSrc) {
+        self.artwork = Some(artwork);
     }
 
     /// Replace the event bus attached to this resource.
@@ -115,6 +110,11 @@ where
     /// Replace the rate this resource's decoder resamples onto.
     pub const fn set_host_sample_rate(&mut self, sample_rate: NonZeroU32) {
         self.host_sample_rate = Some(sample_rate);
+    }
+
+    /// Replace caller-known metadata used ahead of decoder tags.
+    pub fn set_metadata(&mut self, metadata: TrackMetadata) {
+        self.metadata = Some(metadata);
     }
 
     /// Source parsed for this resource.

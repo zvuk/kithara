@@ -24,13 +24,6 @@ pub(crate) enum WebPackage {
 impl WebPackage {
     const APP_BUILD_STD: &'static str = "std,panic_abort";
 
-    const fn name(self) -> &'static str {
-        match self {
-            Self::KitharaFfi => "kithara-ffi",
-            Self::KitharaApp => "kithara-app",
-        }
-    }
-
     fn features(self) -> Option<String> {
         match self {
             Self::KitharaFfi => {
@@ -42,6 +35,13 @@ impl WebPackage {
                 })
             }
             Self::KitharaApp => None,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::KitharaFfi => "kithara-ffi",
+            Self::KitharaApp => "kithara-app",
         }
     }
 }

@@ -42,65 +42,6 @@ fn copy_source(
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
-    pub(in crate::render) fn native_projection_rates(
-        &self,
-        capabilities: ElasticCapabilities,
-        keylock: bool,
-    ) -> Result<Option<(f64, f64)>, ElasticError> {
-        self.native_rates_at(&self.trajectory, capabilities, keylock)
-    }
-
-    pub(super) fn native_rates_at(
-        &self,
-        trajectory: &Trajectory,
-        capabilities: ElasticCapabilities,
-        keylock: bool,
-    ) -> Result<Option<(f64, f64)>, ElasticError> {
-        if !keylock {
-            return Ok(None);
-        }
-        let (minimum, maximum) = trajectory.speed_bounds();
-        let minimum = f64::from(minimum);
-        let maximum = f64::from(maximum);
-        let envelope = capabilities.rate_envelope();
-        if minimum.recip() >= crate::consts::MAX_NATIVE_STRETCH
-            || !envelope.contains_rate(minimum)
-            || !envelope.contains_rate(maximum)
-        {
-            return Ok(None);
-        }
-        let source = self
-            .source_block_frames
-            .get()
-            .min(capabilities.max_source_frames());
-        if capabilities.max_output_frames() <= 1
-            || (source
-                .saturating_sub(1)
-                .to_f64()
-                .ok_or(ElasticError::SampleCountOverflow)?
-                / maximum)
-                .floor()
-                <= 1.0
-        {
-            return Ok(None);
-        }
-        Ok(Some((minimum, maximum)))
-    }
-
-    pub(super) fn native_source_boundary(
-        &self,
-        trajectory: &Trajectory,
-        start: u64,
-        output: usize,
-    ) -> Result<u64, ElasticError> {
-        let (numerator, denominator) = trajectory.at_offset(
-            start,
-            self.spec.sample_rate,
-            u64::try_from(output).map_err(|_| ElasticError::SampleCountOverflow)?,
-        )?;
-        u64::try_from(numerator / denominator).map_err(|_| ElasticError::SampleCountOverflow)
-    }
-
     pub(super) fn native_boundary_at(
         &self,
         trajectory: &Trajectory,
@@ -170,9 +111,146 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .filter(|frames| *frames > 0)
             .ok_or(ElasticError::EmptyOutput)
     }
+
+    pub(in crate::render) fn native_projection_rates(
+        &self,
+        capabilities: ElasticCapabilities,
+        keylock: bool,
+    ) -> Result<Option<(f64, f64)>, ElasticError> {
+        self.native_rates_at(&self.trajectory, capabilities, keylock)
+    }
+
+    pub(super) fn native_rates_at(
+        &self,
+        trajectory: &Trajectory,
+        capabilities: ElasticCapabilities,
+        keylock: bool,
+    ) -> Result<Option<(f64, f64)>, ElasticError> {
+        if !keylock {
+            return Ok(None);
+        }
+        let (minimum, maximum) = trajectory.speed_bounds();
+        let minimum = f64::from(minimum);
+        let maximum = f64::from(maximum);
+        let envelope = capabilities.rate_envelope();
+        if minimum.recip() >= crate::consts::MAX_NATIVE_STRETCH
+            || !envelope.contains_rate(minimum)
+            || !envelope.contains_rate(maximum)
+        {
+            return Ok(None);
+        }
+        let source = self
+            .source_block_frames
+            .get()
+            .min(capabilities.max_source_frames());
+        if capabilities.max_output_frames() <= 1
+            || (source
+                .saturating_sub(1)
+                .to_f64()
+                .ok_or(ElasticError::SampleCountOverflow)?
+                / maximum)
+                .floor()
+                <= 1.0
+        {
+            return Ok(None);
+        }
+        Ok(Some((minimum, maximum)))
+    }
+
+    pub(super) fn native_source_boundary(
+        &self,
+        trajectory: &Trajectory,
+        start: u64,
+        output: usize,
+    ) -> Result<u64, ElasticError> {
+        let (numerator, denominator) = trajectory.at_offset(
+            start,
+            self.spec.sample_rate,
+            u64::try_from(output).map_err(|_| ElasticError::SampleCountOverflow)?,
+        )?;
+        u64::try_from(numerator / denominator).map_err(|_| ElasticError::SampleCountOverflow)
+    }
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
+    fn check_native_origin(&self, span: SourceSpan) -> Result<u64, ElasticError> {
+        let actual = span
+            .source_ratio_at(0)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let start =
+            u64::try_from(actual.0 / actual.1).map_err(|_| ElasticError::SampleCountOverflow)?;
+        let expected = self.trajectory.at_offset(start, self.spec.sample_rate, 0)?;
+        if actual != expected {
+            return Err(ElasticError::DiscontinuousSource {
+                expected: expected
+                    .0
+                    .to_f64()
+                    .ok_or(ElasticError::SampleCountOverflow)?
+                    / expected
+                        .1
+                        .get()
+                        .to_f64()
+                        .ok_or(ElasticError::SampleCountOverflow)?,
+                actual: actual.0.to_f64().ok_or(ElasticError::SampleCountOverflow)?
+                    / actual
+                        .1
+                        .get()
+                        .to_f64()
+                        .ok_or(ElasticError::SampleCountOverflow)?,
+            });
+        }
+        Ok(start)
+    }
+
+    fn feed_native_packet(
+        &mut self,
+        start: u64,
+        frame: usize,
+        packet: usize,
+        channels: usize,
+    ) -> Result<(), ElasticError> {
+        let plan = self
+            .native_packet_plan(&self.trajectory, start, frame, packet)?
+            .ok_or(ElasticError::EnginePreparation(
+                "native controls exceed the prepared packet window",
+            ))?;
+        let source_range = plan.source;
+        let request = plan.request;
+        let packet = request.output_frames();
+        let cached_span = self.native_cached_span(start, frame, packet)?;
+        let audible = plan.audible;
+        let resident = self.residency.as_ref().ok_or(ElasticError::PoolCapacity)?;
+        let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        let [output, source] = &mut projection.buffers;
+        copy_source(
+            resident,
+            source,
+            source_range.start,
+            source_range.end,
+            self.terminal_source_end,
+            channels,
+        )?;
+        let count = packet
+            .checked_mul(channels)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        if count > output.capacity() {
+            return Err(ElasticError::PoolCapacity);
+        }
+        output
+            .ensure_len(count)
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        output.truncate(count);
+        self.engine
+            .as_mut()
+            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
+            .process(request, source, output)?;
+        projection.feed = Some(source_range.end);
+        projection.audible = Some(audible);
+        projection.cached_span = Some(cached_span);
+        projection.offset = 0;
+        Ok(())
+    }
+
     fn prepare_native_history(
         &mut self,
         cue: u64,
@@ -222,6 +300,34 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             self.terminal_source_end,
             channels,
         )
+    }
+
+    fn prepare_native_output(
+        &mut self,
+        span: SourceSpan,
+        speed: f64,
+    ) -> Result<(usize, usize, usize), ElasticError> {
+        let channels = usize::from(self.spec.channels());
+        let frames =
+            usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
+        let count = frames
+            .checked_mul(channels)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        if count > scratch.capacity() {
+            return Err(ElasticError::PoolCapacity);
+        }
+        scratch
+            .ensure_len(count)
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        scratch.truncate(count);
+        let capabilities = self
+            .engine
+            .as_ref()
+            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
+            .capabilities();
+        let packet = self.native_projection_packet(speed, capabilities)?;
+        Ok((frames, channels, packet))
     }
 
     fn prime_native_engine(
@@ -300,112 +406,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         projection.buffers[0].clear();
         self.clear_pending_source();
         self.active = true;
-        Ok(())
-    }
-
-    fn check_native_origin(&self, span: SourceSpan) -> Result<u64, ElasticError> {
-        let actual = span
-            .source_ratio_at(0)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let start =
-            u64::try_from(actual.0 / actual.1).map_err(|_| ElasticError::SampleCountOverflow)?;
-        let expected = self.trajectory.at_offset(start, self.spec.sample_rate, 0)?;
-        if actual != expected {
-            return Err(ElasticError::DiscontinuousSource {
-                expected: expected
-                    .0
-                    .to_f64()
-                    .ok_or(ElasticError::SampleCountOverflow)?
-                    / expected
-                        .1
-                        .get()
-                        .to_f64()
-                        .ok_or(ElasticError::SampleCountOverflow)?,
-                actual: actual.0.to_f64().ok_or(ElasticError::SampleCountOverflow)?
-                    / actual
-                        .1
-                        .get()
-                        .to_f64()
-                        .ok_or(ElasticError::SampleCountOverflow)?,
-            });
-        }
-        Ok(start)
-    }
-
-    fn prepare_native_output(
-        &mut self,
-        span: SourceSpan,
-        speed: f64,
-    ) -> Result<(usize, usize, usize), ElasticError> {
-        let channels = usize::from(self.spec.channels());
-        let frames =
-            usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
-        let count = frames
-            .checked_mul(channels)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        if count > scratch.capacity() {
-            return Err(ElasticError::PoolCapacity);
-        }
-        scratch
-            .ensure_len(count)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        scratch.truncate(count);
-        let capabilities = self
-            .engine
-            .as_ref()
-            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
-            .capabilities();
-        let packet = self.native_projection_packet(speed, capabilities)?;
-        Ok((frames, channels, packet))
-    }
-
-    fn feed_native_packet(
-        &mut self,
-        start: u64,
-        frame: usize,
-        packet: usize,
-        channels: usize,
-    ) -> Result<(), ElasticError> {
-        let plan = self
-            .native_packet_plan(&self.trajectory, start, frame, packet)?
-            .ok_or(ElasticError::EnginePreparation(
-                "native controls exceed the prepared packet window",
-            ))?;
-        let source_range = plan.source;
-        let request = plan.request;
-        let packet = request.output_frames();
-        let cached_span = self.native_cached_span(start, frame, packet)?;
-        let audible = plan.audible;
-        let resident = self.residency.as_ref().ok_or(ElasticError::PoolCapacity)?;
-        let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        let [output, source] = &mut projection.buffers;
-        copy_source(
-            resident,
-            source,
-            source_range.start,
-            source_range.end,
-            self.terminal_source_end,
-            channels,
-        )?;
-        let count = packet
-            .checked_mul(channels)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        if count > output.capacity() {
-            return Err(ElasticError::PoolCapacity);
-        }
-        output
-            .ensure_len(count)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        output.truncate(count);
-        self.engine
-            .as_mut()
-            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
-            .process(request, source, output)?;
-        projection.feed = Some(source_range.end);
-        projection.audible = Some(audible);
-        projection.cached_span = Some(cached_span);
-        projection.offset = 0;
         Ok(())
     }
 

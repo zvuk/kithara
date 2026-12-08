@@ -25,6 +25,10 @@ impl Check<crate::config::StyleConfig> for ThinModuleDir {
         consts::ID
     }
 
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         /// Directories cargo scans for targets of their own: a module folded
         /// out of one of them would become a target.
@@ -43,10 +47,6 @@ impl Check<crate::config::StyleConfig> for ThinModuleDir {
             &target_dirs,
             files.iter().map(PathBuf::as_path),
         )
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

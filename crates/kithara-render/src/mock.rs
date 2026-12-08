@@ -158,14 +158,13 @@ impl MockDeck {
         due.apply(());
     }
 
-    /// Reports `event` to the deck's owner as the mixer does.
-    ///
-    /// # Errors
-    /// Returns the event when the ring is full.
-    pub fn report(&mut self, event: DeckEvent) -> Result<(), DeckEvent> {
-        report(&mut self.inputs, event).inspect_err(|_| {
-            self.metrics.record_event_overflow();
-        })
+    /// The track whose consumer is held in `slot`.
+    #[must_use]
+    pub fn held(&self, slot: Slot) -> Option<TrackId> {
+        self.held
+            .get(usize::from(slot.get()))
+            .and_then(Option::as_ref)
+            .map(|(item, _, _)| *item)
     }
 
     #[must_use]
@@ -182,13 +181,14 @@ impl MockDeck {
             .map(|(_, pcm, _)| pcm.as_ref())
     }
 
-    /// The track whose consumer is held in `slot`.
-    #[must_use]
-    pub fn held(&self, slot: Slot) -> Option<TrackId> {
-        self.held
-            .get(usize::from(slot.get()))
-            .and_then(Option::as_ref)
-            .map(|(item, _, _)| *item)
+    /// Reports `event` to the deck's owner as the mixer does.
+    ///
+    /// # Errors
+    /// Returns the event when the ring is full.
+    pub fn report(&mut self, event: DeckEvent) -> Result<(), DeckEvent> {
+        report(&mut self.inputs, event).inspect_err(|_| {
+            self.metrics.record_event_overflow();
+        })
     }
 }
 

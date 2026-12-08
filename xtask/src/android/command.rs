@@ -487,13 +487,6 @@ struct Layout {
 }
 
 impl Layout {
-    fn resolve() -> Result<Self> {
-        let metadata = MetadataCommand::new()
-            .exec()
-            .context("failed to read cargo metadata")?;
-        Self::at(metadata.workspace_root.as_std_path().to_path_buf())
-    }
-
     fn at(workspace_root: PathBuf) -> Result<Self> {
         let sdk_root = android_sdk_root()?;
         let adb = sdk_root.join("platform-tools/adb");
@@ -513,6 +506,13 @@ impl Layout {
             adb,
             emulator: sdk_root.join("emulator/emulator"),
         })
+    }
+
+    fn resolve() -> Result<Self> {
+        let metadata = MetadataCommand::new()
+            .exec()
+            .context("failed to read cargo metadata")?;
+        Self::at(metadata.workspace_root.as_std_path().to_path_buf())
     }
 }
 

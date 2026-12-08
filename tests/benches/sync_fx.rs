@@ -77,10 +77,6 @@ fn prepare() -> Prepared {
 }
 
 impl Prepared {
-    fn run(&self) {
-        self.runtime.block_on(self.cycle());
-    }
-
     async fn cycle(&self) {
         let pools = pools();
         let rate = NonZeroU32::new(RATE).expect("output rate");
@@ -296,6 +292,10 @@ impl Prepared {
             .await
             .expect("worker teardown joins")
             .expect("owned worker closes");
+    }
+
+    fn run(&self) {
+        self.runtime.block_on(self.cycle());
     }
 }
 

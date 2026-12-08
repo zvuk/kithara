@@ -40,24 +40,6 @@ impl Drop for Probe {
 }
 
 impl HostedDeck<TestPools> for Probe {
-    fn wants_output(&self) -> bool {
-        true
-    }
-
-    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
-        Some(&self.1)
-    }
-
-    fn mixer_config(&self) -> DeckMixerConfig {
-        DeckMixerConfig::default()
-    }
-
-    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
-        Vec::new()
-    }
-
-    fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
-
     fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
         Ok(())
     }
@@ -70,12 +52,30 @@ impl HostedDeck<TestPools> for Probe {
         self.report(Seen::Held(waker));
     }
 
+    fn mixer_config(&self) -> DeckMixerConfig {
+        DeckMixerConfig::default()
+    }
+
     fn release(&mut self) {
         self.report(Seen::Released);
     }
 
+    fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
+    fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
+        Vec::new()
+    }
+
     fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {
         self.report(Seen::Ticked(here()));
+    }
+
+    fn wants_output(&self) -> bool {
+        true
+    }
+
+    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
+        Some(&self.1)
     }
 }
 

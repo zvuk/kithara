@@ -42,45 +42,34 @@ impl Biquad {
         })
     }
 
-    /// Replaces the coefficients of one section; the state carries over.
+    /// Takes over the state of `source`.
     ///
     /// # Errors
-    /// [`FilterError::Shape`] when `section` is out of range,
-    /// [`FilterError::Parameters`] when a coefficient is not finite in `f32`
-    /// or a pole leaves the unit circle.
-    pub fn retune(
-        &mut self,
-        section: usize,
-        coefficients: Coefficients<f64>,
-    ) -> Result<(), FilterError> {
-        for plane in 0..self.scratch.len() {
-            self.retune_plane(plane, section, coefficients)?;
-        }
+    /// [`FilterError::Shape`] when channel or section counts differ.
+    pub fn copy_state(&mut self, source: &Self) -> Result<(), FilterError> {
+        self.cascade.copy_state_from(&source.cascade)?;
+        self.quiet = source.quiet;
+        self.reset_state = source.reset_state;
         Ok(())
     }
 
-    /// Replaces one plane's section coefficients without changing its history.
-    ///
-    /// # Errors
-    /// [`FilterError::Shape`] when `plane` or `section` is out of range,
-    /// [`FilterError::Parameters`] for nonfinite or unstable coefficients.
-    /// A refusal leaves coefficients and history unchanged.
-    pub fn retune_plane(
-        &mut self,
-        plane: usize,
-        section: usize,
-        coefficients: Coefficients<f64>,
-    ) -> Result<(), FilterError> {
-        let slot = self
-            .decay
-            .get_mut(section)
-            .and_then(|section| section.get_mut(plane))
-            .ok_or(FilterError::Shape)?;
-        let values = in_f32(coefficients)?;
-        self.cascade
-            .set_section(section, plane..plane.saturating_add(1), values)?;
-        *slot = decay(values);
-        Ok(())
+    fn count(&mut self, frame_quiet: bool) -> bool {
+        self.quiet = if frame_quiet {
+            self.quiet.saturating_add(1).min(consts::SECTION_MEMORY)
+        } else {
+            0
+        };
+        self.reset_state = self.quiet == consts::SECTION_MEMORY;
+        if self.reset_state {
+            self.cascade.reset();
+        }
+        self.reset_state
+    }
+
+    /// Whether construction, reset or quiet retirement left no residual history.
+    #[must_use]
+    pub fn is_reset(&self) -> bool {
+        self.reset_state
     }
 
     /// Filters `range` of every plane in place; an empty range is a no-op.
@@ -194,17 +183,52 @@ impl Biquad {
         Ok(run.end)
     }
 
-    fn count(&mut self, frame_quiet: bool) -> bool {
-        self.quiet = if frame_quiet {
-            self.quiet.saturating_add(1).min(consts::SECTION_MEMORY)
-        } else {
-            0
-        };
-        self.reset_state = self.quiet == consts::SECTION_MEMORY;
-        if self.reset_state {
-            self.cascade.reset();
+    /// Clears section history without changing coefficients or allocating.
+    pub fn reset(&mut self) {
+        self.cascade.reset();
+        self.quiet = 0;
+        self.reset_state = true;
+    }
+
+    /// Replaces the coefficients of one section; the state carries over.
+    ///
+    /// # Errors
+    /// [`FilterError::Shape`] when `section` is out of range,
+    /// [`FilterError::Parameters`] when a coefficient is not finite in `f32`
+    /// or a pole leaves the unit circle.
+    pub fn retune(
+        &mut self,
+        section: usize,
+        coefficients: Coefficients<f64>,
+    ) -> Result<(), FilterError> {
+        for plane in 0..self.scratch.len() {
+            self.retune_plane(plane, section, coefficients)?;
         }
-        self.reset_state
+        Ok(())
+    }
+
+    /// Replaces one plane's section coefficients without changing its history.
+    ///
+    /// # Errors
+    /// [`FilterError::Shape`] when `plane` or `section` is out of range,
+    /// [`FilterError::Parameters`] for nonfinite or unstable coefficients.
+    /// A refusal leaves coefficients and history unchanged.
+    pub fn retune_plane(
+        &mut self,
+        plane: usize,
+        section: usize,
+        coefficients: Coefficients<f64>,
+    ) -> Result<(), FilterError> {
+        let slot = self
+            .decay
+            .get_mut(section)
+            .and_then(|section| section.get_mut(plane))
+            .ok_or(FilterError::Shape)?;
+        let values = in_f32(coefficients)?;
+        self.cascade
+            .set_section(section, plane..plane.saturating_add(1), values)?;
+        *slot = decay(values);
+        Ok(())
     }
 
     /// Puts channel `c` in the steady state for the constant input `levels[c]`.
@@ -230,30 +254,6 @@ impl Biquad {
         self.quiet = 0;
         self.reset_state = false;
         Ok(())
-    }
-
-    /// Takes over the state of `source`.
-    ///
-    /// # Errors
-    /// [`FilterError::Shape`] when channel or section counts differ.
-    pub fn copy_state(&mut self, source: &Self) -> Result<(), FilterError> {
-        self.cascade.copy_state_from(&source.cascade)?;
-        self.quiet = source.quiet;
-        self.reset_state = source.reset_state;
-        Ok(())
-    }
-
-    /// Whether construction, reset or quiet retirement left no residual history.
-    #[must_use]
-    pub fn is_reset(&self) -> bool {
-        self.reset_state
-    }
-
-    /// Clears section history without changing coefficients or allocating.
-    pub fn reset(&mut self) {
-        self.cascade.reset();
-        self.quiet = 0;
-        self.reset_state = true;
     }
 }
 

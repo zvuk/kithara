@@ -99,17 +99,135 @@ impl Ledger {
         })
     }
 
+    pub(super) fn announce(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        pipeline_id: u64,
+    ) -> Result<()> {
+        self.update(head_sha, base_sha, |data, key| {
+            let entry = owned_pipeline(data, key, attempt, pipeline_id)?;
+            if entry.announced {
+                return Ok(false);
+            }
+            entry.announced = true;
+            Ok(true)
+        })
+    }
+
+    /// The pipeline whose jobs answer for this verification: its own, or that
+    /// of the verification it carried its verdict from.
+    pub(super) fn answering_pipeline(&self, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
+        self.with_locked_data(|data| {
+            let mut key = ledger_key(head_sha, base_sha);
+            for _ in 0..=data.verifications.len() {
+                let Some(entry) = data.verifications.get(&key) else {
+                    return Ok(None);
+                };
+                match (entry.pipeline_id, &entry.carried_from) {
+                    (Some(id), _) => return Ok(Some(id)),
+                    (None, Some(from)) => key.clone_from(from),
+                    (None, None) => return Ok(None),
+                }
+            }
+            bail!("verification {key} carries its verdict in a cycle")
+        })
+    }
+
+    pub(super) fn attach(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        pipeline_id: u64,
+    ) -> Result<()> {
+        self.update(head_sha, base_sha, |data, key| {
+            let entry = testing_attempt(data, key, attempt)?;
+            match entry.pipeline_id {
+                Some(previous) if previous != pipeline_id => bail!(
+                    "verification {key} attempt {attempt} owns pipeline {previous}; refusing {pipeline_id}"
+                ),
+                Some(_) => Ok(false),
+                None => {
+                    entry.pipeline_id = Some(pipeline_id);
+                    Ok(true)
+                }
+            }
+        })
+    }
+
+    /// Settle an open attempt with the verdict of `from`, which judged the
+    /// same merge, without a pipeline of its own.
+    pub(super) fn carry(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        from: &str,
+        detail: String,
+    ) -> Result<()> {
+        self.update(head_sha, base_sha, |data, key| {
+            let entry = testing_attempt(data, key, attempt)?;
+            if entry.pipeline_id.is_some() {
+                bail!("verification {key} attempt {attempt} already runs a pipeline");
+            }
+            entry.state = VerificationState::Verified;
+            entry.carried_from = Some(from.to_owned());
+            entry.announced = true;
+            entry.detail = Some(detail);
+            Ok(true)
+        })
+    }
+
+    /// Stand a verified head on a new base whose move reaches none of what
+    /// the head changed.
+    pub(super) fn carry_forward(
+        &self,
+        head_sha: &str,
+        from_base: &str,
+        base_sha: &str,
+        detail: String,
+    ) -> Result<()> {
+        let entry = LedgerEntry {
+            state: VerificationState::Verified,
+            announced: true,
+            detail: Some(detail),
+            carried_from: Some(ledger_key(head_sha, from_base)),
+            ..fresh(Scope::Full)?
+        };
+        self.with_locked_data(|data| {
+            let key = ledger_key(head_sha, base_sha);
+            if data.verifications.contains_key(&key) {
+                bail!("verification {key} is already open");
+            }
+            data.verifications.insert(key, entry);
+            self.write(data)
+        })
+    }
+
     pub(super) fn default_branch_statuses(&self) -> Result<BTreeMap<String, DefaultBranchStatus>> {
         self.with_locked_data(|data| Ok(data.default_branch.clone()))
     }
 
-    pub(super) fn record_default_branch(
+    pub(super) fn finish(
         &self,
-        sha: &str,
-        status: DefaultBranchStatus,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        pipeline_id: u64,
+        state: VerificationState,
+        detail: Option<String>,
     ) -> Result<()> {
         self.with_locked_data(|data| {
-            data.default_branch.insert(sha.to_owned(), status);
+            let key = ledger_key(head_sha, base_sha);
+            let entry = owned_pipeline(data, &key, attempt, pipeline_id)?;
+            if entry.state == state && entry.detail == detail {
+                return Ok(());
+            }
+            entry.state = state;
+            entry.detail = detail;
+            entry.updated_at = unix_time()?;
             self.write(data)
         })
     }
@@ -169,15 +287,147 @@ impl Ledger {
         })
     }
 
-    /// Whether reserving this head against this base in `scope` turns a
-    /// draft's verification into a full one.
-    pub(super) fn turns_ready(&self, head_sha: &str, base_sha: &str, scope: Scope) -> Result<bool> {
+    fn read(&self) -> Result<LedgerData> {
+        if !self.path.exists() {
+            return Ok(LedgerData::default());
+        }
+        let text = fs::read_to_string(&self.path)
+            .with_context(|| format!("reading bridge ledger {}", self.path.display()))?;
+        serde_json::from_str(&text)
+            .with_context(|| format!("parsing bridge ledger {}", self.path.display()))
+    }
+
+    pub(super) fn record_default_branch(
+        &self,
+        sha: &str,
+        status: DefaultBranchStatus,
+    ) -> Result<()> {
         self.with_locked_data(|data| {
-            Ok(scope == Scope::Full
-                && data
-                    .verifications
-                    .get(&ledger_key(head_sha, base_sha))
-                    .is_some_and(|entry| entry.scope == Scope::Draft && !entry.turned_ready))
+            data.default_branch.insert(sha.to_owned(), status);
+            self.write(data)
+        })
+    }
+
+    /// The test block an open draft attempt runs with.
+    pub(super) fn record_tests(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        tests: &str,
+    ) -> Result<()> {
+        self.update(head_sha, base_sha, |data, key| {
+            let entry = testing_attempt(data, key, attempt)?;
+            if entry.tests.as_deref() == Some(tests) {
+                return Ok(false);
+            }
+            entry.tests = Some(tests.to_owned());
+            Ok(true)
+        })
+    }
+
+    pub(super) fn record_tree(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        tree: &str,
+    ) -> Result<()> {
+        self.update(head_sha, base_sha, |data, key| {
+            let entry = testing_attempt(data, key, attempt)?;
+            match entry.tree.as_deref() {
+                Some(recorded) if recorded == tree => Ok(false),
+                Some(recorded) => {
+                    bail!("verification {key} judged tree {recorded}; refusing {tree}")
+                }
+                None => {
+                    entry.tree = Some(tree.to_owned());
+                    Ok(true)
+                }
+            }
+        })
+    }
+
+    pub(super) fn reject(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        detail: String,
+    ) -> Result<()> {
+        self.with_locked_data(|data| {
+            let key = ledger_key(head_sha, base_sha);
+            let Some(entry) = data.verifications.get_mut(&key) else {
+                bail!("verification {key} has not been reserved");
+            };
+            require_attempt(entry, &key, attempt)?;
+            if entry.state != VerificationState::Testing {
+                return Ok(());
+            }
+            entry.state = VerificationState::Rejected;
+            entry.detail = Some(detail);
+            entry.updated_at = unix_time()?;
+            self.write(data)
+        })
+    }
+
+    /// Give a verification its next attempt after the run it owned was stopped.
+    ///
+    /// A cancelled pipeline reports nothing, so there is nothing to record and
+    /// nothing to wait for: the pipeline it names will never move again, and
+    /// the entry would sit on it until someone noticed. The attempt advances
+    /// because the branch a verification runs on is named after it, and the
+    /// pipeline query that recovers a lost create would otherwise hand back the
+    /// stopped run.
+    ///
+    /// What the stopped run passed on this merge tree stays answered for: the
+    /// next attempt runs again only the `unpassed` jobs. A run stopped before
+    /// any job of it existed leaves the attempt's plan as it was.
+    pub(super) fn release(
+        &self,
+        head_sha: &str,
+        base_sha: &str,
+        attempt: u64,
+        pipeline_id: u64,
+        unpassed: Vec<String>,
+    ) -> Result<()> {
+        self.with_locked_data(|data| {
+            let key = ledger_key(head_sha, base_sha);
+            let entry = owned_pipeline(data, &key, attempt, pipeline_id)?;
+            reopen(entry)?;
+            if !unpassed.is_empty() {
+                entry.repeats = Some(Repeat::Failed {
+                    from: key.clone(),
+                    jobs: unpassed,
+                });
+            }
+            self.write(data)
+        })
+    }
+
+    /// Open a full verification of this head on a new base that runs again
+    /// only the `jobs` that failed against `from_base`.
+    pub(super) fn repeat_failed(
+        &self,
+        head_sha: &str,
+        from_base: &str,
+        base_sha: &str,
+        jobs: Vec<String>,
+    ) -> Result<()> {
+        let entry = LedgerEntry {
+            repeats: Some(Repeat::Failed {
+                from: ledger_key(head_sha, from_base),
+                jobs,
+            }),
+            ..fresh(Scope::Full)?
+        };
+        self.with_locked_data(|data| {
+            let key = ledger_key(head_sha, base_sha);
+            if data.verifications.contains_key(&key) {
+                bail!("verification {key} is already open");
+            }
+            data.verifications.insert(key, entry);
+            self.write(data)
         })
     }
 
@@ -225,193 +475,31 @@ impl Ledger {
         })
     }
 
-    /// The full verification that passed on this merge tree, by ledger key.
-    /// A repeat of failed jobs ran the rest of the merge on another tree.
-    pub(super) fn verified_tree(&self, tree: &str) -> Result<Option<String>> {
-        self.with_locked_data(|data| {
-            Ok(data
-                .verifications
-                .iter()
-                .find(|(_, entry)| {
-                    entry.state == VerificationState::Verified
-                        && entry.scope == Scope::Full
-                        && entry.tree.as_deref() == Some(tree)
-                        && !matches!(entry.repeats, Some(Repeat::Failed { .. }))
-                })
-                .map(|(key, _)| key.clone()))
-        })
-    }
-
-    pub(super) fn record_tree(
-        &self,
-        head_sha: &str,
-        base_sha: &str,
-        attempt: u64,
-        tree: &str,
-    ) -> Result<()> {
-        self.update(head_sha, base_sha, |data, key| {
-            let entry = testing_attempt(data, key, attempt)?;
-            match entry.tree.as_deref() {
-                Some(recorded) if recorded == tree => Ok(false),
-                Some(recorded) => {
-                    bail!("verification {key} judged tree {recorded}; refusing {tree}")
-                }
-                None => {
-                    entry.tree = Some(tree.to_owned());
-                    Ok(true)
-                }
-            }
-        })
-    }
-
-    /// The test block an open draft attempt runs with.
-    pub(super) fn record_tests(
-        &self,
-        head_sha: &str,
-        base_sha: &str,
-        attempt: u64,
-        tests: &str,
-    ) -> Result<()> {
-        self.update(head_sha, base_sha, |data, key| {
-            let entry = testing_attempt(data, key, attempt)?;
-            if entry.tests.as_deref() == Some(tests) {
-                return Ok(false);
-            }
-            entry.tests = Some(tests.to_owned());
-            Ok(true)
-        })
-    }
-
-    /// Settle an open attempt with the verdict of `from`, which judged the
-    /// same merge, without a pipeline of its own.
-    pub(super) fn carry(
-        &self,
-        head_sha: &str,
-        base_sha: &str,
-        attempt: u64,
-        from: &str,
-        detail: String,
-    ) -> Result<()> {
-        self.update(head_sha, base_sha, |data, key| {
-            let entry = testing_attempt(data, key, attempt)?;
-            if entry.pipeline_id.is_some() {
-                bail!("verification {key} attempt {attempt} already runs a pipeline");
-            }
-            entry.state = VerificationState::Verified;
-            entry.carried_from = Some(from.to_owned());
-            entry.announced = true;
-            entry.detail = Some(detail);
-            Ok(true)
-        })
-    }
-
-    /// The pipeline whose jobs answer for this verification: its own, or that
-    /// of the verification it carried its verdict from.
-    pub(super) fn answering_pipeline(&self, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
-        self.with_locked_data(|data| {
-            let mut key = ledger_key(head_sha, base_sha);
-            for _ in 0..=data.verifications.len() {
-                let Some(entry) = data.verifications.get(&key) else {
-                    return Ok(None);
-                };
-                match (entry.pipeline_id, &entry.carried_from) {
-                    (Some(id), _) => return Ok(Some(id)),
-                    (None, Some(from)) => key.clone_from(from),
-                    (None, None) => return Ok(None),
-                }
-            }
-            bail!("verification {key} carries its verdict in a cycle")
-        })
-    }
-
-    /// Stand a verified head on a new base whose move reaches none of what
-    /// the head changed.
-    pub(super) fn carry_forward(
-        &self,
-        head_sha: &str,
-        from_base: &str,
-        base_sha: &str,
-        detail: String,
-    ) -> Result<()> {
-        let entry = LedgerEntry {
-            state: VerificationState::Verified,
-            announced: true,
-            detail: Some(detail),
-            carried_from: Some(ledger_key(head_sha, from_base)),
-            ..fresh(Scope::Full)?
-        };
+    pub(super) fn retry(&self, head_sha: &str, base_sha: &str) -> Result<LedgerEntry> {
         self.with_locked_data(|data| {
             let key = ledger_key(head_sha, base_sha);
-            if data.verifications.contains_key(&key) {
-                bail!("verification {key} is already open");
+            let Some(entry) = data.verifications.get_mut(&key) else {
+                bail!("no verification recorded for {key}");
+            };
+            if entry.state == VerificationState::Testing {
+                bail!("verification {key} is still testing");
             }
-            data.verifications.insert(key, entry);
-            self.write(data)
+            reopen(entry)?;
+            let retry = entry.clone();
+            self.write(data)?;
+            Ok(retry)
         })
     }
 
-    /// Open a full verification of this head on a new base that runs again
-    /// only the `jobs` that failed against `from_base`.
-    pub(super) fn repeat_failed(
-        &self,
-        head_sha: &str,
-        from_base: &str,
-        base_sha: &str,
-        jobs: Vec<String>,
-    ) -> Result<()> {
-        let entry = LedgerEntry {
-            repeats: Some(Repeat::Failed {
-                from: ledger_key(head_sha, from_base),
-                jobs,
-            }),
-            ..fresh(Scope::Full)?
-        };
+    /// Whether reserving this head against this base in `scope` turns a
+    /// draft's verification into a full one.
+    pub(super) fn turns_ready(&self, head_sha: &str, base_sha: &str, scope: Scope) -> Result<bool> {
         self.with_locked_data(|data| {
-            let key = ledger_key(head_sha, base_sha);
-            if data.verifications.contains_key(&key) {
-                bail!("verification {key} is already open");
-            }
-            data.verifications.insert(key, entry);
-            self.write(data)
-        })
-    }
-
-    pub(super) fn attach(
-        &self,
-        head_sha: &str,
-        base_sha: &str,
-        attempt: u64,
-        pipeline_id: u64,
-    ) -> Result<()> {
-        self.update(head_sha, base_sha, |data, key| {
-            let entry = testing_attempt(data, key, attempt)?;
-            match entry.pipeline_id {
-                Some(previous) if previous != pipeline_id => bail!(
-                    "verification {key} attempt {attempt} owns pipeline {previous}; refusing {pipeline_id}"
-                ),
-                Some(_) => Ok(false),
-                None => {
-                    entry.pipeline_id = Some(pipeline_id);
-                    Ok(true)
-                }
-            }
-        })
-    }
-
-    pub(super) fn announce(
-        &self,
-        head_sha: &str,
-        base_sha: &str,
-        attempt: u64,
-        pipeline_id: u64,
-    ) -> Result<()> {
-        self.update(head_sha, base_sha, |data, key| {
-            let entry = owned_pipeline(data, key, attempt, pipeline_id)?;
-            if entry.announced {
-                return Ok(false);
-            }
-            entry.announced = true;
-            Ok(true)
+            Ok(scope == Scope::Full
+                && data
+                    .verifications
+                    .get(&ledger_key(head_sha, base_sha))
+                    .is_some_and(|entry| entry.scope == Scope::Draft && !entry.turned_ready))
         })
     }
 
@@ -434,98 +522,20 @@ impl Ledger {
         })
     }
 
-    pub(super) fn finish(
-        &self,
-        head_sha: &str,
-        base_sha: &str,
-        attempt: u64,
-        pipeline_id: u64,
-        state: VerificationState,
-        detail: Option<String>,
-    ) -> Result<()> {
+    /// The full verification that passed on this merge tree, by ledger key.
+    /// A repeat of failed jobs ran the rest of the merge on another tree.
+    pub(super) fn verified_tree(&self, tree: &str) -> Result<Option<String>> {
         self.with_locked_data(|data| {
-            let key = ledger_key(head_sha, base_sha);
-            let entry = owned_pipeline(data, &key, attempt, pipeline_id)?;
-            if entry.state == state && entry.detail == detail {
-                return Ok(());
-            }
-            entry.state = state;
-            entry.detail = detail;
-            entry.updated_at = unix_time()?;
-            self.write(data)
-        })
-    }
-
-    pub(super) fn reject(
-        &self,
-        head_sha: &str,
-        base_sha: &str,
-        attempt: u64,
-        detail: String,
-    ) -> Result<()> {
-        self.with_locked_data(|data| {
-            let key = ledger_key(head_sha, base_sha);
-            let Some(entry) = data.verifications.get_mut(&key) else {
-                bail!("verification {key} has not been reserved");
-            };
-            require_attempt(entry, &key, attempt)?;
-            if entry.state != VerificationState::Testing {
-                return Ok(());
-            }
-            entry.state = VerificationState::Rejected;
-            entry.detail = Some(detail);
-            entry.updated_at = unix_time()?;
-            self.write(data)
-        })
-    }
-
-    pub(super) fn retry(&self, head_sha: &str, base_sha: &str) -> Result<LedgerEntry> {
-        self.with_locked_data(|data| {
-            let key = ledger_key(head_sha, base_sha);
-            let Some(entry) = data.verifications.get_mut(&key) else {
-                bail!("no verification recorded for {key}");
-            };
-            if entry.state == VerificationState::Testing {
-                bail!("verification {key} is still testing");
-            }
-            reopen(entry)?;
-            let retry = entry.clone();
-            self.write(data)?;
-            Ok(retry)
-        })
-    }
-
-    /// Give a verification its next attempt after the run it owned was stopped.
-    ///
-    /// A cancelled pipeline reports nothing, so there is nothing to record and
-    /// nothing to wait for: the pipeline it names will never move again, and
-    /// the entry would sit on it until someone noticed. The attempt advances
-    /// because the branch a verification runs on is named after it, and the
-    /// pipeline query that recovers a lost create would otherwise hand back the
-    /// stopped run.
-    ///
-    /// What the stopped run passed on this merge tree stays answered for: the
-    /// next attempt runs again only the `unpassed` jobs. A run stopped before
-    /// any job of it existed leaves the attempt's plan as it was.
-    pub(super) fn release(
-        &self,
-        head_sha: &str,
-        base_sha: &str,
-        attempt: u64,
-        pipeline_id: u64,
-        unpassed: Vec<String>,
-    ) -> Result<()> {
-        self.with_locked_data(|data| {
-            let key = ledger_key(head_sha, base_sha);
-            let entry = owned_pipeline(data, &key, attempt, pipeline_id)?;
-            reopen(entry)?;
-            if !unpassed.is_empty() {
-                entry.repeats = Some(Repeat::Failed {
-                    from: key.clone(),
-                    jobs: unpassed,
-                });
-            }
-            self.write(data)
+            Ok(data
+                .verifications
+                .iter()
+                .find(|(_, entry)| {
+                    entry.state == VerificationState::Verified
+                        && entry.scope == Scope::Full
+                        && entry.tree.as_deref() == Some(tree)
+                        && !matches!(entry.repeats, Some(Repeat::Failed { .. }))
+                })
+                .map(|(key, _)| key.clone()))
         })
     }
 
@@ -552,16 +562,6 @@ impl Ledger {
         .with_context(|| format!("locking {subject}"))?;
         let mut data = self.read()?;
         operation(&mut data)
-    }
-
-    fn read(&self) -> Result<LedgerData> {
-        if !self.path.exists() {
-            return Ok(LedgerData::default());
-        }
-        let text = fs::read_to_string(&self.path)
-            .with_context(|| format!("reading bridge ledger {}", self.path.display()))?;
-        serde_json::from_str(&text)
-            .with_context(|| format!("parsing bridge ledger {}", self.path.display()))
     }
 
     fn write(&self, data: &LedgerData) -> Result<()> {

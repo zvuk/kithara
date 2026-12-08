@@ -58,16 +58,16 @@ mod tests {
     }
 
     impl Write for Acknowledge {
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.bytes.extend_from_slice(bytes);
             if self.bytes.ends_with(b"case finished\n") {
                 self.socket.write_all(b"visible\n")?;
             }
             Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
         }
     }
 

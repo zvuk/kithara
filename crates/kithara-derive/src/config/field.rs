@@ -51,17 +51,6 @@ pub(super) struct Declaration {
 }
 
 impl Declaration {
-    pub(super) fn parse(attributes: &[Attribute]) -> Result<Self> {
-        let mut declaration = Self::default();
-        for attr in attributes
-            .iter()
-            .filter(|attr| attr.path().is_ident("config"))
-        {
-            attr.parse_nested_meta(|meta| declaration.option(&meta))?;
-        }
-        Ok(declaration)
-    }
-
     pub(super) fn group(arguments: TokenStream) -> Result<Self> {
         let mut declaration = Self::default();
         syn::meta::parser(|meta| declaration.option(&meta)).parse2(arguments)?;
@@ -165,6 +154,17 @@ impl Declaration {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn parse(attributes: &[Attribute]) -> Result<Self> {
+        let mut declaration = Self::default();
+        for attr in attributes
+            .iter()
+            .filter(|attr| attr.path().is_ident("config"))
+        {
+            attr.parse_nested_meta(|meta| declaration.option(&meta))?;
+        }
+        Ok(declaration)
     }
 }
 

@@ -32,24 +32,6 @@ impl TrackAnalysis {
 }
 
 impl EnergyMap {
-    pub(crate) fn write_section(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
-        let mut writer = Writer::new(out);
-        writer.write_u32(self.step_frames().get());
-        let db = self.db_range();
-        writer.write_f32(db.start);
-        writer.write_f32(db.end);
-        writer.write_u32(u32::try_from(self.samples().len()).map_err(|_| BlobError::TooLarge)?);
-        for channel in 0..5 {
-            let mut previous = 0_u8;
-            for value in self.samples() {
-                writer.write_u8(value[channel].wrapping_sub(previous));
-                previous = value[channel];
-            }
-        }
-        write_ranges(&mut writer, self.coverage().len(), self.coverage().iter());
-        Ok(())
-    }
-
     pub(crate) fn read_section(bytes: &[u8], rate: NonZeroU32) -> Result<Self, BlobError> {
         let mut reader = Reader::new(bytes);
         let step = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
@@ -69,5 +51,23 @@ impl EnergyMap {
         let coverage = read_ranges(&mut reader)?.into_iter().collect();
         reader.finish()?;
         Self::new(rate, step, db, values, coverage)
+    }
+
+    pub(crate) fn write_section(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
+        let mut writer = Writer::new(out);
+        writer.write_u32(self.step_frames().get());
+        let db = self.db_range();
+        writer.write_f32(db.start);
+        writer.write_f32(db.end);
+        writer.write_u32(u32::try_from(self.samples().len()).map_err(|_| BlobError::TooLarge)?);
+        for channel in 0..5 {
+            let mut previous = 0_u8;
+            for value in self.samples() {
+                writer.write_u8(value[channel].wrapping_sub(previous));
+                previous = value[channel];
+            }
+        }
+        write_ranges(&mut writer, self.coverage().len(), self.coverage().iter());
+        Ok(())
     }
 }

@@ -22,6 +22,20 @@ pub(super) struct Dir {
 }
 
 impl Dir {
+    /// A failure here costs a diagnostic, so it is reported and left at that.
+    pub(super) fn capture_logcat(&self, device: &Selected) {
+        let path = self.root.join("logcat.log");
+        let captured = device::control(device.adb().args(["logcat", "-d", "-v", "time"]), None)
+            .context("failed to run `adb logcat -d`")
+            .and_then(|output| {
+                fs::write(&path, output.stdout)
+                    .with_context(|| format!("writing {}", path.display()))
+            });
+        if let Err(error) = captured {
+            println!("==> logcat was not captured: {error:#}");
+        }
+    }
+
     /// Allocate a new directory without replacing any previous run.
     pub(super) fn create(workspace_root: &FsPath) -> Result<Self> {
         let root = workspace_root.join("target/android-test").join(format!(
@@ -42,34 +56,20 @@ impl Dir {
         self.root.join("gradle.log")
     }
 
-    pub(super) fn results(&self) -> PathBuf {
-        self.root.join("test-results")
+    pub(super) fn manifest(&self) -> PathBuf {
+        self.root.join("manifest.json")
     }
 
     pub(super) fn report(&self) -> PathBuf {
         self.root.join("test-report")
     }
 
+    pub(super) fn results(&self) -> PathBuf {
+        self.root.join("test-results")
+    }
+
     pub(super) fn server_log(&self) -> PathBuf {
         self.root.join("server.log")
-    }
-
-    pub(super) fn manifest(&self) -> PathBuf {
-        self.root.join("manifest.json")
-    }
-
-    /// A failure here costs a diagnostic, so it is reported and left at that.
-    pub(super) fn capture_logcat(&self, device: &Selected) {
-        let path = self.root.join("logcat.log");
-        let captured = device::control(device.adb().args(["logcat", "-d", "-v", "time"]), None)
-            .context("failed to run `adb logcat -d`")
-            .and_then(|output| {
-                fs::write(&path, output.stdout)
-                    .with_context(|| format!("writing {}", path.display()))
-            });
-        if let Err(error) = captured {
-            println!("==> logcat was not captured: {error:#}");
-        }
     }
 }
 
@@ -82,6 +82,69 @@ pub(super) struct Manifest {
 impl Manifest {
     /// Instrumentation runner argument carrying the fixture server's address.
     pub(super) const URL_ARGUMENT: &'static str = "KITHARA_TEST_SERVER_URL";
+
+    /// Record cleanup even when preparation acquired no device.
+    pub(super) fn cleanup(
+        &mut self,
+        unmapped: &Result<()>,
+        stopped: &Result<()>,
+        released: &Result<()>,
+        owned_emulator: Option<bool>,
+        owned_reverse: bool,
+    ) {
+        self.value["cleanup"] = json!({
+            "reverse_mapping": if owned_reverse { outcome(unmapped) } else { json!("not acquired; inspect acquisition stage if present") },
+            "fixture_server": outcome(stopped),
+            "emulator": match owned_emulator { Some(true) => outcome(released), Some(false) => json!("borrowed"), None => json!("not acquired") },
+        });
+        self.value["finished_unix"] = json!(now());
+        self.flush();
+    }
+
+    pub(super) fn device(
+        &mut self,
+        workspace_root: &FsPath,
+        device: &Selected,
+        cancel: &child::Cancel,
+    ) {
+        self.value["jni"] = jni_libraries(workspace_root);
+        self.value["device"] = json!({
+            "serial": device.serial,
+            "api_level": getprop(device, "ro.build.version.sdk", cancel),
+            "abis": getprop(device, "ro.product.cpu.abilist", cancel),
+            "avd": avd_name(device, cancel),
+            "ownership": if device.owns_emulator() { "started by this run" } else { "borrowed" },
+        });
+        self.flush();
+    }
+
+    pub(super) fn fixture_server(&mut self, host_url: &str, device_url: &str, device_port: u16) {
+        self.value["fixture_server"] = json!({
+            "host_url": host_url,
+            "device_url": device_url,
+            "device_port": device_port,
+            "runner_argument": Self::URL_ARGUMENT,
+        });
+        self.flush();
+    }
+
+    /// A record that cannot be written costs a diagnostic; the run itself is
+    /// unaffected until its last write.
+    fn flush(&mut self) {
+        if let Err(error) = self.write() {
+            println!("==> Run manifest was not updated: {error:#}");
+        }
+    }
+
+    pub(super) fn gradle_exit(&mut self, code: Option<i32>) {
+        self.value["gradle_exit_code"] = json!(code);
+        self.flush();
+    }
+
+    pub(super) fn instrumentation(&mut self, cases: &[String]) {
+        self.value["instrumentation"] = json!({ "passed": cases.len(), "cases": cases });
+        self.flush();
+    }
 
     /// Written before the run takes anything, so a run that fails while
     /// preparing still leaves a record behind.
@@ -115,73 +178,10 @@ impl Manifest {
         outcome
     }
 
-    pub(super) fn device(
-        &mut self,
-        workspace_root: &FsPath,
-        device: &Selected,
-        cancel: &child::Cancel,
-    ) {
-        self.value["jni"] = jni_libraries(workspace_root);
-        self.value["device"] = json!({
-            "serial": device.serial,
-            "api_level": getprop(device, "ro.build.version.sdk", cancel),
-            "abis": getprop(device, "ro.product.cpu.abilist", cancel),
-            "avd": avd_name(device, cancel),
-            "ownership": if device.owns_emulator() { "started by this run" } else { "borrowed" },
-        });
-        self.flush();
-    }
-
-    pub(super) fn fixture_server(&mut self, host_url: &str, device_url: &str, device_port: u16) {
-        self.value["fixture_server"] = json!({
-            "host_url": host_url,
-            "device_url": device_url,
-            "device_port": device_port,
-            "runner_argument": Self::URL_ARGUMENT,
-        });
-        self.flush();
-    }
-
-    pub(super) fn instrumentation(&mut self, cases: &[String]) {
-        self.value["instrumentation"] = json!({ "passed": cases.len(), "cases": cases });
-        self.flush();
-    }
-
-    pub(super) fn gradle_exit(&mut self, code: Option<i32>) {
-        self.value["gradle_exit_code"] = json!(code);
-        self.flush();
-    }
-
-    /// Record cleanup even when preparation acquired no device.
-    pub(super) fn cleanup(
-        &mut self,
-        unmapped: &Result<()>,
-        stopped: &Result<()>,
-        released: &Result<()>,
-        owned_emulator: Option<bool>,
-        owned_reverse: bool,
-    ) {
-        self.value["cleanup"] = json!({
-            "reverse_mapping": if owned_reverse { outcome(unmapped) } else { json!("not acquired; inspect acquisition stage if present") },
-            "fixture_server": outcome(stopped),
-            "emulator": match owned_emulator { Some(true) => outcome(released), Some(false) => json!("borrowed"), None => json!("not acquired") },
-        });
-        self.value["finished_unix"] = json!(now());
-        self.flush();
-    }
-
     pub(super) fn write(&self) -> Result<()> {
         let body =
             serde_json::to_string_pretty(&self.value).context("serializing the run manifest")?;
         fs::write(&self.path, body).with_context(|| format!("writing {}", self.path.display()))
-    }
-
-    /// A record that cannot be written costs a diagnostic; the run itself is
-    /// unaffected until its last write.
-    fn flush(&mut self) {
-        if let Err(error) = self.write() {
-            println!("==> Run manifest was not updated: {error:#}");
-        }
     }
 }
 

@@ -29,6 +29,10 @@ struct ReadySource {
 impl AudioSource for ReadySource {
     type Chunk = AudioChunk;
 
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seeks.push(target);
         if let Some(failure) = self.failure {
@@ -57,10 +61,6 @@ impl AudioSource for ReadySource {
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         TrackStep::Eof
@@ -114,6 +114,31 @@ impl LaneFixture {
         }
     }
 
+    fn admit(&mut self) {
+        let entry = AudioChunkInfo {
+            segment: self.lane.cursor().segment,
+            ..self.entry
+        };
+        if self
+            .lane
+            .observe_input(&mut self.renderer, entry, entry.visible_origin)
+            .is_err()
+        {
+            self.lane.reject_preparation(TrackFailureKind::Render);
+            return;
+        }
+        if let Err(failure) = self.lane.check_admission(&entry) {
+            self.lane.reject_preparation(failure);
+            return;
+        }
+        self.lane.admitted();
+    }
+
+    fn admit_preload(&mut self) {
+        self.admit();
+        self.admit();
+    }
+
     fn begin(&mut self, segment: SegmentId) -> Seq {
         self.begin_at(segment, Duration::from_secs(1))
     }
@@ -138,31 +163,6 @@ impl LaneFixture {
             .expect("synchronous segment preparation");
         self.entry = entering(self.spec, seq, from);
         seq
-    }
-
-    fn admit(&mut self) {
-        let entry = AudioChunkInfo {
-            segment: self.lane.cursor().segment,
-            ..self.entry
-        };
-        if self
-            .lane
-            .observe_input(&mut self.renderer, entry, entry.visible_origin)
-            .is_err()
-        {
-            self.lane.reject_preparation(TrackFailureKind::Render);
-            return;
-        }
-        if let Err(failure) = self.lane.check_admission(&entry) {
-            self.lane.reject_preparation(failure);
-            return;
-        }
-        self.lane.admitted();
-    }
-
-    fn admit_preload(&mut self) {
-        self.admit();
-        self.admit();
     }
 }
 

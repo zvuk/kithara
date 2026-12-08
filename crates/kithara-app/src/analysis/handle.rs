@@ -43,10 +43,6 @@ impl AnalysisHandle {
         (Self { tx, facts }, rx)
     }
 
-    pub(crate) fn track_facts(&self) -> watch::Ref<'_, Arc<BTreeMap<String, TrackFacts>>> {
-        self.facts.borrow()
-    }
-
     pub(crate) async fn subscribe(
         &self,
         queue: AppQueueControl,
@@ -66,6 +62,10 @@ impl AnalysisHandle {
             .await
             .ok()?;
         receiver.await.ok()
+    }
+
+    pub(crate) fn track_facts(&self) -> watch::Ref<'_, Arc<BTreeMap<String, TrackFacts>>> {
+        self.facts.borrow()
     }
 
     pub(crate) async fn warm(

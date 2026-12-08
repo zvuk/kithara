@@ -26,16 +26,6 @@ impl<const CHANNELS: usize> OnePoleLowPass<CHANNELS> {
         })
     }
 
-    /// Changes the coefficient for the next frame, preserving every channel's state.
-    ///
-    /// # Errors
-    /// [`FilterError::Parameters`] unless `coefficient` is finite and in
-    /// `0..1`; refusal leaves the coefficient and channel histories unchanged.
-    pub fn retune(&mut self, coefficient: f32) -> Result<(), FilterError> {
-        self.coefficient = checked_coefficient(coefficient)?;
-        Ok(())
-    }
-
     /// Filters `range` in place, without allocating or reassociating audio time.
     ///
     /// # Errors
@@ -64,6 +54,16 @@ impl<const CHANNELS: usize> OnePoleLowPass<CHANNELS> {
     /// Clears the history of every channel, preserving the coefficient.
     pub fn reset(&mut self) {
         self.state.fill(0.0);
+    }
+
+    /// Changes the coefficient for the next frame, preserving every channel's state.
+    ///
+    /// # Errors
+    /// [`FilterError::Parameters`] unless `coefficient` is finite and in
+    /// `0..1`; refusal leaves the coefficient and channel histories unchanged.
+    pub fn retune(&mut self, coefficient: f32) -> Result<(), FilterError> {
+        self.coefficient = checked_coefficient(coefficient)?;
+        Ok(())
     }
 }
 

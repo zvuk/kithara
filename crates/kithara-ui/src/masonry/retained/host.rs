@@ -95,22 +95,6 @@ impl MasonryState {
             .push(id);
     }
 
-    delegate::delegate! {
-        to self.paths.borrow() {
-            #[expr($?.last().copied())]
-            #[call(get)]
-            pub(crate) fn widget_id(&self, path: &str) -> Option<WidgetId>;
-            /// Every widget the document tagged with one path, in mount order.
-            ///
-            /// The branches of an adaptive block repeat the paths of the controls
-            /// they share, and only the branch the room reaches is laid out, so one
-            /// path can name several widgets at once.
-            #[expr($.cloned().unwrap_or_default())]
-            #[call(get)]
-            pub(crate) fn widget_ids(&self, path: &str) -> Vec<WidgetId>;
-        }
-    }
-
     /// The window one scroll of the document looks through.
     ///
     /// Where a window is scrolled to belongs to the host and not to the
@@ -125,6 +109,22 @@ impl MasonryState {
                 .entry(path.to_owned())
                 .or_insert_with(|| Rc::new(RefCell::new(Window::new()))),
         )
+    }
+
+    delegate::delegate! {
+        to self.paths.borrow() {
+            #[expr($?.last().copied())]
+            #[call(get)]
+            pub(crate) fn widget_id(&self, path: &str) -> Option<WidgetId>;
+            /// Every widget the document tagged with one path, in mount order.
+            ///
+            /// The branches of an adaptive block repeat the paths of the controls
+            /// they share, and only the branch the room reaches is laid out, so one
+            /// path can name several widgets at once.
+            #[expr($.cloned().unwrap_or_default())]
+            #[call(get)]
+            pub(crate) fn widget_ids(&self, path: &str) -> Vec<WidgetId>;
+        }
     }
 }
 
@@ -233,20 +233,6 @@ where
         )
     }
 
-    /// The content the application installed at `path`, mounted where the
-    /// document's control would have stood and kept findable by that path so
-    /// the application can say when the state it shows changed.
-    fn installed(
-        &self,
-        widget: Box<dyn CustomWidget<Action = HostAction>>,
-        path: &str,
-        declared: Size<Length>,
-    ) -> MasonryNode<Action> {
-        let mut output = self.custom_leaf(widget, None, declared);
-        output.watch_custom(path);
-        output
-    }
-
     /// One flow's children, split into the layout each asks for and the node
     /// it is, with the state of every block among them collected on the way.
     fn flow(
@@ -266,6 +252,20 @@ where
             nodes.push(child.output);
         }
         (layouts, nodes)
+    }
+
+    /// The content the application installed at `path`, mounted where the
+    /// document's control would have stood and kept findable by that path so
+    /// the application can say when the state it shows changed.
+    fn installed(
+        &self,
+        widget: Box<dyn CustomWidget<Action = HostAction>>,
+        path: &str,
+        declared: Size<Length>,
+    ) -> MasonryNode<Action> {
+        let mut output = self.custom_leaf(widget, None, declared);
+        output.watch_custom(path);
+        output
     }
 
     fn mount_group(
@@ -493,30 +493,6 @@ where
         Box::new(move || map(event()))
     }
 
-    /// Gives a control its own click gesture only where the document says the
-    /// leaf owns input; an engine-owned control is painted and left alone.
-    pub(crate) fn owned<Control>(
-        &self,
-        control: Control,
-        owner: InputOwner,
-        path: &str,
-        interactive: impl FnOnce(Control, String, Rc<dyn Fn(Published) -> HostAction>) -> Control,
-    ) -> Control {
-        match owner {
-            InputOwner::Leaf => interactive(control, path.to_owned(), Rc::clone(&self.map_event)),
-            InputOwner::Engine => control,
-        }
-    }
-
-    fn shared_control_action(
-        &self,
-        path: String,
-        action: ControlAction,
-    ) -> Rc<dyn Fn() -> HostAction> {
-        let map = Rc::clone(&self.map_event);
-        Rc::new(move || map(crate::hosts::event::control_event(&path, action.clone())))
-    }
-
     /// Hangs a surface's layer, built from its content and the state it
     /// stands by, on the node that mounts it, with the layers, registrations,
     /// boxes, native leaves and window tracker the content carries.
@@ -547,6 +523,30 @@ where
             output.set_window_tracker(window);
         }
         output.add_layer(layer);
+    }
+
+    /// Gives a control its own click gesture only where the document says the
+    /// leaf owns input; an engine-owned control is painted and left alone.
+    pub(crate) fn owned<Control>(
+        &self,
+        control: Control,
+        owner: InputOwner,
+        path: &str,
+        interactive: impl FnOnce(Control, String, Rc<dyn Fn(Published) -> HostAction>) -> Control,
+    ) -> Control {
+        match owner {
+            InputOwner::Leaf => interactive(control, path.to_owned(), Rc::clone(&self.map_event)),
+            InputOwner::Engine => control,
+        }
+    }
+
+    fn shared_control_action(
+        &self,
+        path: String,
+        action: ControlAction,
+    ) -> Rc<dyn Fn() -> HostAction> {
+        let map = Rc::clone(&self.map_event);
+        Rc::new(move || map(crate::hosts::event::control_event(&path, action.clone())))
     }
 }
 
@@ -652,6 +652,27 @@ where
         MasonryNode::document(NodeLayout::Measured(plan), size, branches, true, None, None)
     }
 
+    fn modal(
+        &mut self,
+        modal: Modal<'_>,
+        content: &mut dyn FnMut(&mut Self) -> Self::Output,
+    ) -> Self::Output {
+        let content = content(self);
+        let nothing = Size::new(Length::Fixed(0.0), Length::Fixed(0.0));
+        let mut output =
+            MasonryNode::document(NodeLayout::Stack, nothing, Vec::new(), false, None, None);
+        let surface = (
+            modal.path(),
+            modal.is_open(),
+            SurfaceKind::Modal,
+            modal.flag(),
+        );
+        self.hang_surface(&mut output, surface, content, |content, declared, state| {
+            NewWidget::new(ModalLayer::new(content, declared, state, self.skin)).erased()
+        });
+        output
+    }
+
     fn module(&mut self, mut module: Module<'_>, content: Option<Self::Output>) -> Self::Output {
         let mut output = self
             .mount_module(&mut module, content)
@@ -719,27 +740,6 @@ where
         });
         let path = self.ctx.ui.resolve(popover.path()).to_owned();
         output.set_primary(self.control_action(path, ControlAction::Activate));
-        output
-    }
-
-    fn modal(
-        &mut self,
-        modal: Modal<'_>,
-        content: &mut dyn FnMut(&mut Self) -> Self::Output,
-    ) -> Self::Output {
-        let content = content(self);
-        let nothing = Size::new(Length::Fixed(0.0), Length::Fixed(0.0));
-        let mut output =
-            MasonryNode::document(NodeLayout::Stack, nothing, Vec::new(), false, None, None);
-        let surface = (
-            modal.path(),
-            modal.is_open(),
-            SurfaceKind::Modal,
-            modal.flag(),
-        );
-        self.hang_surface(&mut output, surface, content, |content, declared, state| {
-            NewWidget::new(ModalLayer::new(content, declared, state, self.skin)).erased()
-        });
         output
     }
 

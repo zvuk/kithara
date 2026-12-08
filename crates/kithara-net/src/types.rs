@@ -107,17 +107,17 @@ pub struct Headers {
 }
 
 impl Headers {
-    pub fn insert<K: Into<String>, V: Into<String>>(&mut self, key: K, value: V) {
-        let name = key.into();
-        self.inner
-            .insert(name.to_ascii_lowercase(), (name, value.into()));
-    }
-
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&str> {
         self.inner
             .get(&key.to_ascii_lowercase())
             .map(|(_, value)| value.as_str())
+    }
+
+    pub fn insert<K: Into<String>, V: Into<String>>(&mut self, key: K, value: V) {
+        let name = key.into();
+        self.inner
+            .insert(name.to_ascii_lowercase(), (name, value.into()));
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {

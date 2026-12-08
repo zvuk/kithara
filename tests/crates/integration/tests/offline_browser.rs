@@ -41,16 +41,16 @@ impl OfflineWorkerGuard {
         Self(Some(worker))
     }
 
-    fn worker(&self) -> &OfflineWorker {
-        self.0
-            .as_ref()
-            .expect("offline worker guard stays active until finish")
-    }
-
     async fn finish(mut self) {
         if let Some(worker) = self.0.take() {
             worker.close().await;
         }
+    }
+
+    fn worker(&self) -> &OfflineWorker {
+        self.0
+            .as_ref()
+            .expect("offline worker guard stays active until finish")
     }
 }
 

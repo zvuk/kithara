@@ -34,6 +34,37 @@ pub(crate) struct LocalStore<'a> {
 }
 
 impl KacheJob {
+    fn config(&self) -> PathBuf {
+        self.directory.path().join("config.toml")
+    }
+
+    /// What the job's compilations are told: the configuration, kache as
+    /// the wrapper, and sccache for what kache hands on. cc-rs puts kache in
+    /// front of a build script's C compile on its own, seeing it as the Rust
+    /// wrapper; a `CMake` build takes it as its compiler launcher, so the
+    /// compiler `CMake` records stays the real one whichever job configured the
+    /// build directory.
+    ///
+    /// The compilations see no CI system: kache keeps a GitHub or GitLab job
+    /// that is not a push to a protected branch from writing, whatever its
+    /// credentials allow, and every branch job of the fork is such a job. The
+    /// scope's credentials are what decide where a job writes.
+    pub(crate) fn environment(&self, tools: &ToolsConfig) -> [(&'static str, OsString); 8] {
+        [
+            ("CMAKE_CXX_COMPILER_LAUNCHER", tools.program("kache").into()),
+            ("CMAKE_C_COMPILER_LAUNCHER", tools.program("kache").into()),
+            ("GITHUB_ACTIONS", OsString::new()),
+            ("GITLAB_CI", OsString::new()),
+            ("KACHE_CONFIG", self.config().into_os_string()),
+            (
+                "KACHE_RUNTIME_DIR",
+                self.directory.path().join("runtime").into_os_string(),
+            ),
+            ("KACHE_FALLBACK", tools.program("sccache").into()),
+            ("RUSTC_WRAPPER", tools.program("kache").into()),
+        ]
+    }
+
     pub(crate) fn prepare(directory: &Path, store: Option<LocalStore<'_>>) -> Result<Self> {
         fs::create_dir_all(directory)
             .with_context(|| format!("creating cache session parent {}", directory.display()))?;
@@ -63,33 +94,6 @@ impl KacheJob {
         fs::write(job.config(), toml::to_string(&config)?)
             .with_context(|| format!("writing {}", job.config().display()))?;
         Ok(job)
-    }
-
-    /// What the job's compilations are told: the configuration, kache as
-    /// the wrapper, and sccache for what kache hands on. cc-rs puts kache in
-    /// front of a build script's C compile on its own, seeing it as the Rust
-    /// wrapper; a `CMake` build takes it as its compiler launcher, so the
-    /// compiler `CMake` records stays the real one whichever job configured the
-    /// build directory.
-    ///
-    /// The compilations see no CI system: kache keeps a GitHub or GitLab job
-    /// that is not a push to a protected branch from writing, whatever its
-    /// credentials allow, and every branch job of the fork is such a job. The
-    /// scope's credentials are what decide where a job writes.
-    pub(crate) fn environment(&self, tools: &ToolsConfig) -> [(&'static str, OsString); 8] {
-        [
-            ("CMAKE_CXX_COMPILER_LAUNCHER", tools.program("kache").into()),
-            ("CMAKE_C_COMPILER_LAUNCHER", tools.program("kache").into()),
-            ("GITHUB_ACTIONS", OsString::new()),
-            ("GITLAB_CI", OsString::new()),
-            ("KACHE_CONFIG", self.config().into_os_string()),
-            (
-                "KACHE_RUNTIME_DIR",
-                self.directory.path().join("runtime").into_os_string(),
-            ),
-            ("KACHE_FALLBACK", tools.program("sccache").into()),
-            ("RUSTC_WRAPPER", tools.program("kache").into()),
-        ]
     }
 
     /// Stops the job's daemon, which first stores what it still holds
@@ -127,10 +131,6 @@ impl KacheJob {
             stats.is_ok(),
         );
         require_remote(&stats?)
-    }
-
-    fn config(&self) -> PathBuf {
-        self.directory.path().join("config.toml")
     }
 }
 

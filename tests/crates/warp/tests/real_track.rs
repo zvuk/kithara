@@ -101,6 +101,10 @@ struct Track {
 }
 
 impl Track {
+    fn frames(&self) -> usize {
+        self.pcm.len() / CH
+    }
+
     fn load(library: Library, start: Start, trajectories: &[Trajectory]) -> Self {
         let Library { name } = library;
         let analysed = analysed_grid(name);
@@ -193,10 +197,6 @@ impl Track {
             return end;
         }
         start + (end - start) * (frame - from) / (to - from)
-    }
-
-    fn frames(&self) -> usize {
-        self.pcm.len() / CH
     }
 
     fn source_grid(&self) -> BeatGridSnapshot {

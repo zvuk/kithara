@@ -109,90 +109,6 @@ struct Pass {
 }
 
 impl Pass {
-    fn measure_non_fill(
-        &mut self,
-        axis: Axis,
-        limits: &Limits,
-        items: &mut [Item],
-        measure: &mut impl Measure,
-    ) {
-        let max_cross = cross(axis, limits.max());
-        let compression = limits.compression();
-        let (main_compress, cross_compress) = pack(axis, compression.width, compression.height);
-        let (compress_x, compress_y) = pack(axis, main_compress, false);
-        let child_compression = Size::new(compress_x, compress_y);
-        for (index, item) in items.iter_mut().enumerate() {
-            let declared = item.declared;
-            let fill_main_weight = item.main_weight(axis);
-            let fill_cross_factor = cross_fill_factor(axis, declared);
-
-            if (main_compress || fill_main_weight == 0.0)
-                && (!cross_compress || fill_cross_factor == 0)
-            {
-                let (max_width, max_height) = pack(
-                    axis,
-                    self.available,
-                    if fill_cross_factor == 0 {
-                        max_cross
-                    } else {
-                        self.cross_extent
-                    },
-                );
-                let child_limits = Limits::with_compression(
-                    Size::ZERO,
-                    Size::new(max_width, max_height),
-                    child_compression,
-                );
-                let size = measure.measure(index, &child_limits);
-
-                self.available -= main(axis, size);
-                self.cross_extent = self.cross_extent.max(cross(axis, size));
-                item.size = size;
-            } else {
-                self.some_fill_cross = self.some_fill_cross || fill_cross_factor != 0;
-            }
-        }
-    }
-
-    fn measure_cross_fill(
-        &mut self,
-        axis: Axis,
-        limits: &Limits,
-        items: &mut [Item],
-        measure: &mut impl Measure,
-    ) {
-        let compression = limits.compression();
-        let (main_compress, cross_compress) = pack(axis, compression.width, compression.height);
-        let (compress_x, compress_y) = pack(axis, main_compress, false);
-        let child_compression = Size::new(compress_x, compress_y);
-        if cross_compress && self.some_fill_cross {
-            for (index, item) in items.iter_mut().enumerate() {
-                let declared = item.declared;
-                let (main_size, cross_size) = pack(axis, declared.width, declared.height);
-
-                if (main_compress || item.main_weight(axis) == 0.0) && cross_size.fill_factor() != 0
-                {
-                    if let Length::Fixed(main_extent) = main_size {
-                        self.available -= main_extent;
-                        continue;
-                    }
-
-                    let (max_width, max_height) = pack(axis, self.available, self.cross_extent);
-                    let child_limits = Limits::with_compression(
-                        Size::ZERO,
-                        Size::new(max_width, max_height),
-                        child_compression,
-                    );
-                    let size = measure.measure(index, &child_limits);
-
-                    self.available -= main(axis, size);
-                    self.cross_extent = self.cross_extent.max(cross(axis, size));
-                    item.size = size;
-                }
-            }
-        }
-    }
-
     fn distribute_fill(
         &mut self,
         axis: Axis,
@@ -266,6 +182,90 @@ impl Pass {
 
                 self.cross_extent = self.cross_extent.max(cross(axis, size));
                 item.size = size;
+            }
+        }
+    }
+
+    fn measure_cross_fill(
+        &mut self,
+        axis: Axis,
+        limits: &Limits,
+        items: &mut [Item],
+        measure: &mut impl Measure,
+    ) {
+        let compression = limits.compression();
+        let (main_compress, cross_compress) = pack(axis, compression.width, compression.height);
+        let (compress_x, compress_y) = pack(axis, main_compress, false);
+        let child_compression = Size::new(compress_x, compress_y);
+        if cross_compress && self.some_fill_cross {
+            for (index, item) in items.iter_mut().enumerate() {
+                let declared = item.declared;
+                let (main_size, cross_size) = pack(axis, declared.width, declared.height);
+
+                if (main_compress || item.main_weight(axis) == 0.0) && cross_size.fill_factor() != 0
+                {
+                    if let Length::Fixed(main_extent) = main_size {
+                        self.available -= main_extent;
+                        continue;
+                    }
+
+                    let (max_width, max_height) = pack(axis, self.available, self.cross_extent);
+                    let child_limits = Limits::with_compression(
+                        Size::ZERO,
+                        Size::new(max_width, max_height),
+                        child_compression,
+                    );
+                    let size = measure.measure(index, &child_limits);
+
+                    self.available -= main(axis, size);
+                    self.cross_extent = self.cross_extent.max(cross(axis, size));
+                    item.size = size;
+                }
+            }
+        }
+    }
+
+    fn measure_non_fill(
+        &mut self,
+        axis: Axis,
+        limits: &Limits,
+        items: &mut [Item],
+        measure: &mut impl Measure,
+    ) {
+        let max_cross = cross(axis, limits.max());
+        let compression = limits.compression();
+        let (main_compress, cross_compress) = pack(axis, compression.width, compression.height);
+        let (compress_x, compress_y) = pack(axis, main_compress, false);
+        let child_compression = Size::new(compress_x, compress_y);
+        for (index, item) in items.iter_mut().enumerate() {
+            let declared = item.declared;
+            let fill_main_weight = item.main_weight(axis);
+            let fill_cross_factor = cross_fill_factor(axis, declared);
+
+            if (main_compress || fill_main_weight == 0.0)
+                && (!cross_compress || fill_cross_factor == 0)
+            {
+                let (max_width, max_height) = pack(
+                    axis,
+                    self.available,
+                    if fill_cross_factor == 0 {
+                        max_cross
+                    } else {
+                        self.cross_extent
+                    },
+                );
+                let child_limits = Limits::with_compression(
+                    Size::ZERO,
+                    Size::new(max_width, max_height),
+                    child_compression,
+                );
+                let size = measure.measure(index, &child_limits);
+
+                self.available -= main(axis, size);
+                self.cross_extent = self.cross_extent.max(cross(axis, size));
+                item.size = size;
+            } else {
+                self.some_fill_cross = self.some_fill_cross || fill_cross_factor != 0;
             }
         }
     }

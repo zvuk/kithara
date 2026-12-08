@@ -35,17 +35,17 @@ pub(super) enum SourceCommand {
 }
 
 impl SourceCommand {
-    pub(super) fn target(&self) -> Option<ResumeTarget> {
-        match self {
-            Self::Seek(target) | Self::Rate { target, .. } => Some(*target),
-            Self::Recreate { landing, .. } => *landing,
-        }
-    }
-
     pub(super) fn applies_seek(&self) -> bool {
         match self {
             Self::Seek(_) => true,
             Self::Rate { apply_seek, .. } | Self::Recreate { apply_seek, .. } => *apply_seek,
+        }
+    }
+
+    pub(super) fn target(&self) -> Option<ResumeTarget> {
+        match self {
+            Self::Seek(target) | Self::Rate { target, .. } => Some(*target),
+            Self::Recreate { landing, .. } => *landing,
         }
     }
 }
@@ -82,40 +82,46 @@ impl<T: StreamType> StreamAudioSource<T> {
         }
     }
 
-    pub(super) fn request_source_change(
+    fn commit_source_replacement(
         &mut self,
-        command: SourceCommand,
-    ) -> DecodeResult<Option<SeekOutcome>> {
-        let work = match std::mem::replace(&mut self.phase, OwnerPhase::Decoding) {
-            OwnerPhase::Changing(SourceChange { work, .. }) => match work {
-                ChangeWork::Building {
-                    completion,
-                    control,
-                }
-                | ChangeWork::Retiring {
-                    completion,
-                    control,
-                } => {
-                    control.cancel();
-                    ChangeWork::Retiring {
-                        completion,
-                        control,
-                    }
-                }
-                work @ (ChangeWork::Releasing
-                | ChangeWork::ReleasingReplacement
-                | ChangeWork::ReleasingSuperseded(_)) => work,
-            },
-            _ => {
-                if matches!(command, SourceCommand::Seek(_)) {
-                    ChangeWork::Releasing
-                } else {
-                    ChangeWork::ReleasingReplacement
-                }
-            }
-        };
-        self.phase = OwnerPhase::Changing(SourceChange { command, work });
-        self.drive_source_change()
+        mut generation: DecoderGeneration,
+        cause: RecreateCause,
+        landing: Option<ResumeTarget>,
+    ) -> DecodeResult<()> {
+        if landing.is_some() && generation.media_info() == self.decode.active().media_info() {
+            generation.retain_media_origin(self.decode.active().media_origin());
+            generation.retain_visible_origin(
+                self.decode.active().visible_origin(),
+                self.decode.active().comparison_base(),
+            );
+        } else {
+            generation.seal_visible_origin(self.decode.gapless_mode());
+        }
+        let old_spec = self.decode.output_spec();
+        self.decode.prepare_replacement_profile(generation.spec());
+        if let Some(error) = self.decode.take_stage_error() {
+            return Err(error);
+        }
+        drop(self.decode.replace_active(generation));
+        self.decode.reset();
+        self.resume.clear();
+        self.waiting_for_source = false;
+        if let Some(ResumeTarget::Source(landing)) = landing {
+            self.resume.rebase(landing);
+        }
+        let new_spec = self.decode.output_spec();
+        if old_spec != new_spec {
+            self.emit.enqueue(AudioEvent::FormatChanged {
+                old: old_spec,
+                new: new_spec,
+            });
+        }
+        self.publish_generation(match cause {
+            RecreateCause::FormatBoundary => DecoderChangeCause::FormatBoundary,
+            RecreateCause::HostRateChange => DecoderChangeCause::HostRateChange,
+            RecreateCause::VariantSwitch => DecoderChangeCause::VariantSwitch,
+        });
+        Ok(())
     }
 
     pub(super) fn drive_source_change(&mut self) -> DecodeResult<Option<SeekOutcome>> {
@@ -263,6 +269,42 @@ impl<T: StreamType> StreamAudioSource<T> {
         result
     }
 
+    pub(super) fn request_source_change(
+        &mut self,
+        command: SourceCommand,
+    ) -> DecodeResult<Option<SeekOutcome>> {
+        let work = match std::mem::replace(&mut self.phase, OwnerPhase::Decoding) {
+            OwnerPhase::Changing(SourceChange { work, .. }) => match work {
+                ChangeWork::Building {
+                    completion,
+                    control,
+                }
+                | ChangeWork::Retiring {
+                    completion,
+                    control,
+                } => {
+                    control.cancel();
+                    ChangeWork::Retiring {
+                        completion,
+                        control,
+                    }
+                }
+                work @ (ChangeWork::Releasing
+                | ChangeWork::ReleasingReplacement
+                | ChangeWork::ReleasingSuperseded(_)) => work,
+            },
+            _ => {
+                if matches!(command, SourceCommand::Seek(_)) {
+                    ChangeWork::Releasing
+                } else {
+                    ChangeWork::ReleasingReplacement
+                }
+            }
+        };
+        self.phase = OwnerPhase::Changing(SourceChange { command, work });
+        self.drive_source_change()
+    }
+
     fn seek_released_input(&mut self, target: ResumeTarget) -> DecodeResult<SeekOutcome> {
         let position = DecodeResult::from(target)?;
         if let Some(duration) = self
@@ -385,48 +427,6 @@ impl<T: StreamType> StreamAudioSource<T> {
             wake.wake();
         });
         (completion, control)
-    }
-
-    fn commit_source_replacement(
-        &mut self,
-        mut generation: DecoderGeneration,
-        cause: RecreateCause,
-        landing: Option<ResumeTarget>,
-    ) -> DecodeResult<()> {
-        if landing.is_some() && generation.media_info() == self.decode.active().media_info() {
-            generation.retain_media_origin(self.decode.active().media_origin());
-            generation.retain_visible_origin(
-                self.decode.active().visible_origin(),
-                self.decode.active().comparison_base(),
-            );
-        } else {
-            generation.seal_visible_origin(self.decode.gapless_mode());
-        }
-        let old_spec = self.decode.output_spec();
-        self.decode.prepare_replacement_profile(generation.spec());
-        if let Some(error) = self.decode.take_stage_error() {
-            return Err(error);
-        }
-        drop(self.decode.replace_active(generation));
-        self.decode.reset();
-        self.resume.clear();
-        self.waiting_for_source = false;
-        if let Some(ResumeTarget::Source(landing)) = landing {
-            self.resume.rebase(landing);
-        }
-        let new_spec = self.decode.output_spec();
-        if old_spec != new_spec {
-            self.emit.enqueue(AudioEvent::FormatChanged {
-                old: old_spec,
-                new: new_spec,
-            });
-        }
-        self.publish_generation(match cause {
-            RecreateCause::FormatBoundary => DecoderChangeCause::FormatBoundary,
-            RecreateCause::HostRateChange => DecoderChangeCause::HostRateChange,
-            RecreateCause::VariantSwitch => DecoderChangeCause::VariantSwitch,
-        });
-        Ok(())
     }
 }
 

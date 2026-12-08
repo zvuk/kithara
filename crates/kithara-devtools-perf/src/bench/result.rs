@@ -371,13 +371,6 @@ pub(super) fn read_allocation(path: &Path) -> Result<AllocationReport> {
 }
 
 impl AllocationReport {
-    pub(super) fn ids(&self) -> BTreeSet<String> {
-        self.entries
-            .iter()
-            .map(|entry| entry.identity.clone())
-            .collect()
-    }
-
     pub(super) fn canonical<'a>(
         &self,
         target: &'a str,
@@ -499,6 +492,13 @@ impl AllocationReport {
             },
             cases,
         })
+    }
+
+    pub(super) fn ids(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .map(|entry| entry.identity.clone())
+            .collect()
     }
 }
 

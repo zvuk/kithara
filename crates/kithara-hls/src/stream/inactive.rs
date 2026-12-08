@@ -64,6 +64,15 @@ impl<S> HlsCoord<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(crate) fn dispatch_inactive(
+        &self,
+        ctx: &PlanCtx<S>,
+        budget: usize,
+    ) -> Option<Vec<FetchCmd>> {
+        let session = self.inactive.current()?;
+        Some(session.dispatch_head(ctx, budget))
+    }
+
     pub(super) fn open_delay_reader(
         &self,
         index: usize,
@@ -100,15 +109,6 @@ where
         self.dispatch_inputs_changed();
         self.signal().wake_peer();
         Ok(Some(reader))
-    }
-
-    pub(crate) fn dispatch_inactive(
-        &self,
-        ctx: &PlanCtx<S>,
-        budget: usize,
-    ) -> Option<Vec<FetchCmd>> {
-        let session = self.inactive.current()?;
-        Some(session.dispatch_head(ctx, budget))
     }
 }
 

@@ -147,6 +147,98 @@ impl KeylockReference {
         })
     }
 
+    /// Require exact PCM and reject phase or tempo changes under unchanged native geometry.
+    pub(in super::super) fn check(
+        actual: &[f32],
+        expected: &[f32],
+        sample_rate: u32,
+        tempo: f64,
+    ) -> Result<(), String> {
+        super::compare_pcm(actual, expected)?;
+        if !expected.iter().any(|sample| *sample != 0.0) {
+            return Err("key-lock reference is silent".to_owned());
+        }
+        if !actual.len().is_multiple_of(2) {
+            return Err("key-lock reference requires complete stereo frames".to_owned());
+        }
+        let period = f64::from(sample_rate) * 60.0 / tempo;
+        let beat = period
+            .round()
+            .to_usize()
+            .filter(|frames| *frames > 0)
+            .ok_or_else(|| "key-lock reference needs a positive finite beat period".to_owned())?;
+        let bar = (period * 4.0)
+            .round()
+            .to_usize()
+            .ok_or_else(|| "key-lock bar period exceeds the reference domain".to_owned())?;
+        for (label, frames) in [("one frame", 1), ("one beat", beat), ("one bar", bar)] {
+            let samples = frames
+                .checked_mul(2)
+                .ok_or_else(|| "key-lock negative control size overflows".to_owned())?;
+            if samples >= actual.len()
+                || super::compare_pcm(&actual[samples..], &expected[..expected.len() - samples])
+                    .is_ok()
+            {
+                return Err(format!(
+                    "key-lock reference cannot reject {label} of PCM shift with unchanged native geometry"
+                ));
+            }
+        }
+        let wrong_tempo: Vec<_> = (0..actual.len() / 2)
+            .flat_map(|frame| actual[frame / 2 * 2..frame / 2 * 2 + 2].iter().copied())
+            .collect();
+        if super::compare_pcm(&wrong_tempo, expected).is_ok() {
+            return Err(
+                "key-lock reference cannot reject half-tempo PCM with unchanged native geometry"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Describe the sealed input domain and replay configuration.
+    pub(in super::super) fn evidence(&self) -> serde_json::Value {
+        serde_json::json!({
+            "source": format!("{:?}", self.entry.identity),
+            "source_entry": self.start,
+            "retained_start": self.retained.start,
+            "retained_end": self.retained.end,
+            "curve": format!("{:?}", self.initial_curve),
+            "decoded_chunks": self.decoded.chunks.len(),
+            "fixture_frames": self.expected_source.presentation_frames.map(NonZeroU64::get),
+            "backend": self.config.backend().to_string(),
+            "keylock": self.config.controls().pitch().keylock(),
+            "quantum": self.config.render_quantum_frames().map(NonZeroUsize::get),
+        })
+    }
+
+    fn meta(
+        &self,
+        decoded: &DecodedCapture,
+        cursor: u64,
+        frames: usize,
+    ) -> Result<AudioChunkInfo, String> {
+        let chunk = decoded.chunk(self.entry.identity, cursor)?.0;
+        let basis = chunk
+            .source_geometry()
+            .ok_or_else(|| "source replay input has no basis".to_owned())?;
+        let span = SourceSpan::new(
+            cursor,
+            cursor + u64::try_from(frames.max(1)).map_err(|error| error.to_string())?,
+            chunk.spec.sample_rate,
+            u64::try_from(frames.max(1)).map_err(|error| error.to_string())?,
+        )
+        .and_then(|span| basis.map_output_span(chunk.frame_offset, span))
+        .and_then(|span| span.for_output_range(0..u64::try_from(frames).ok()?))
+        .ok_or_else(|| "source replay input basis cannot extend".to_owned())?;
+        Ok(AudioChunkInfo {
+            frame_offset: cursor,
+            frames: u32::try_from(frames).map_err(|error| error.to_string())?,
+            source_span: Some(span),
+            ..chunk
+        })
+    }
+
     /// Validate the independent fixture and replay Warp on the retained Host frames.
     pub(in super::super) fn render(self) -> Result<Vec<f32>, String> {
         let decoded = &self.decoded;
@@ -262,98 +354,6 @@ impl KeylockReference {
             }
         }
         Ok(output)
-    }
-
-    /// Describe the sealed input domain and replay configuration.
-    pub(in super::super) fn evidence(&self) -> serde_json::Value {
-        serde_json::json!({
-            "source": format!("{:?}", self.entry.identity),
-            "source_entry": self.start,
-            "retained_start": self.retained.start,
-            "retained_end": self.retained.end,
-            "curve": format!("{:?}", self.initial_curve),
-            "decoded_chunks": self.decoded.chunks.len(),
-            "fixture_frames": self.expected_source.presentation_frames.map(NonZeroU64::get),
-            "backend": self.config.backend().to_string(),
-            "keylock": self.config.controls().pitch().keylock(),
-            "quantum": self.config.render_quantum_frames().map(NonZeroUsize::get),
-        })
-    }
-
-    /// Require exact PCM and reject phase or tempo changes under unchanged native geometry.
-    pub(in super::super) fn check(
-        actual: &[f32],
-        expected: &[f32],
-        sample_rate: u32,
-        tempo: f64,
-    ) -> Result<(), String> {
-        super::compare_pcm(actual, expected)?;
-        if !expected.iter().any(|sample| *sample != 0.0) {
-            return Err("key-lock reference is silent".to_owned());
-        }
-        if !actual.len().is_multiple_of(2) {
-            return Err("key-lock reference requires complete stereo frames".to_owned());
-        }
-        let period = f64::from(sample_rate) * 60.0 / tempo;
-        let beat = period
-            .round()
-            .to_usize()
-            .filter(|frames| *frames > 0)
-            .ok_or_else(|| "key-lock reference needs a positive finite beat period".to_owned())?;
-        let bar = (period * 4.0)
-            .round()
-            .to_usize()
-            .ok_or_else(|| "key-lock bar period exceeds the reference domain".to_owned())?;
-        for (label, frames) in [("one frame", 1), ("one beat", beat), ("one bar", bar)] {
-            let samples = frames
-                .checked_mul(2)
-                .ok_or_else(|| "key-lock negative control size overflows".to_owned())?;
-            if samples >= actual.len()
-                || super::compare_pcm(&actual[samples..], &expected[..expected.len() - samples])
-                    .is_ok()
-            {
-                return Err(format!(
-                    "key-lock reference cannot reject {label} of PCM shift with unchanged native geometry"
-                ));
-            }
-        }
-        let wrong_tempo: Vec<_> = (0..actual.len() / 2)
-            .flat_map(|frame| actual[frame / 2 * 2..frame / 2 * 2 + 2].iter().copied())
-            .collect();
-        if super::compare_pcm(&wrong_tempo, expected).is_ok() {
-            return Err(
-                "key-lock reference cannot reject half-tempo PCM with unchanged native geometry"
-                    .to_owned(),
-            );
-        }
-        Ok(())
-    }
-
-    fn meta(
-        &self,
-        decoded: &DecodedCapture,
-        cursor: u64,
-        frames: usize,
-    ) -> Result<AudioChunkInfo, String> {
-        let chunk = decoded.chunk(self.entry.identity, cursor)?.0;
-        let basis = chunk
-            .source_geometry()
-            .ok_or_else(|| "source replay input has no basis".to_owned())?;
-        let span = SourceSpan::new(
-            cursor,
-            cursor + u64::try_from(frames.max(1)).map_err(|error| error.to_string())?,
-            chunk.spec.sample_rate,
-            u64::try_from(frames.max(1)).map_err(|error| error.to_string())?,
-        )
-        .and_then(|span| basis.map_output_span(chunk.frame_offset, span))
-        .and_then(|span| span.for_output_range(0..u64::try_from(frames).ok()?))
-        .ok_or_else(|| "source replay input basis cannot extend".to_owned())?;
-        Ok(AudioChunkInfo {
-            frame_offset: cursor,
-            frames: u32::try_from(frames).map_err(|error| error.to_string())?,
-            source_span: Some(span),
-            ..chunk
-        })
     }
 }
 

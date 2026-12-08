@@ -37,6 +37,17 @@ pub(crate) struct BuildDir {
 }
 
 impl BuildDir {
+    /// Copies this job's timing reports out of its held slot, returning
+    /// whether it wrote any.
+    ///
+    /// # Errors
+    ///
+    /// When the destination cannot be removed, the slot's targets cannot be
+    /// listed, or a report cannot be read or copied.
+    pub(crate) fn copy_timings(&self, to: &Path) -> Result<bool> {
+        timings::copy(&self.path, to)
+    }
+
     /// Enters a build of `lane` under `slots`: takes the lane's first slot no
     /// other job holds, leases it, points `alias` at it, removes the units its
     /// builds no longer ask for, by `window` (see [`super::garbage`]), removes
@@ -83,17 +94,6 @@ impl BuildDir {
             _lease: lease,
             _slot: slot,
         })
-    }
-
-    /// Copies this job's timing reports out of its held slot, returning
-    /// whether it wrote any.
-    ///
-    /// # Errors
-    ///
-    /// When the destination cannot be removed, the slot's targets cannot be
-    /// listed, or a report cannot be read or copied.
-    pub(crate) fn copy_timings(&self, to: &Path) -> Result<bool> {
-        timings::copy(&self.path, to)
     }
 }
 

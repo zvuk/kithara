@@ -54,16 +54,16 @@ pub(super) const FLOOR: f32 = 1e-6;
 pub(super) struct Curve(pub(super) fn(f32) -> f32);
 
 impl DeckEffect for Curve {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         for (input, wet) in input.into_iter().zip(wet) {
             for (sample, out) in input.iter().zip(wet) {
                 *out = (self.0)(*sample);
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &[]
     }
 
     fn set(&mut self, _: FxParamChange) {}
@@ -104,6 +104,10 @@ impl Echo {
 }
 
 impl DeckEffect for Echo {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
     fn process(&mut self, [left, right]: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
         if let Some(heard) = &self.heard {
             heard.lock().extend_from_slice(left);
@@ -121,10 +125,6 @@ impl DeckEffect for Echo {
         }
     }
 
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &[]
-    }
-
     fn set(&mut self, _: FxParamChange) {}
 
     fn tail_exhausted(&self) -> bool {
@@ -140,6 +140,10 @@ impl DeckEffect for Echo {
 struct Clock(f32);
 
 impl DeckEffect for Clock {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
     fn process(&mut self, _: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
         /// One frame of count, exact in an `f32` far beyond any take.
         const TICK: f32 = 1.0 / 65_536.0;
@@ -148,10 +152,6 @@ impl DeckEffect for Clock {
             self.0 += TICK;
             (*left, *right) = (self.0, self.0);
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &[]
     }
 
     fn set(&mut self, _: FxParamChange) {}
@@ -931,6 +931,10 @@ impl ParameterGain {
 }
 
 impl DeckEffect for ParameterGain {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         for (input, wet) in input.into_iter().zip(wet) {
             for (sample, out) in input.iter().zip(wet) {
@@ -939,10 +943,6 @@ impl DeckEffect for ParameterGain {
                     .expect("bounded gain output fits f32");
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.parameters
     }
 
     fn set(&mut self, change: FxParamChange) {

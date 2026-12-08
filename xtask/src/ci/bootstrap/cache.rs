@@ -47,6 +47,18 @@ pub struct CompilerCache {
 }
 
 impl CompilerCache {
+    /// Apply the scope's write policy and isolate this phase from other jobs.
+    pub fn apply(&self, command: &mut Command) {
+        compilation_environment(command, self.directory.path());
+    }
+
+    fn capture(&self, args: &[&str]) -> io::Result<String> {
+        let mut command = kache_command(self.directory.path(), args);
+        output(&mut command).map_err(|error| {
+            io::Error::new(error.kind(), format!("kache {}: {error}", args.join(" ")))
+        })
+    }
+
     /// Validate a fresh runtime before allowing the compilation child to start.
     ///
     /// # Errors
@@ -66,16 +78,6 @@ impl CompilerCache {
         Ok(Some(cache))
     }
 
-    /// Apply the scope's write policy and isolate this phase from other jobs.
-    pub fn apply(&self, command: &mut Command) {
-        compilation_environment(command, self.directory.path());
-    }
-
-    /// Retain the normal bounded report before stopping the daemon.
-    pub fn record(&self, phase: &OsStr) {
-        record(self.directory.path(), phase);
-    }
-
     /// Drain queued uploads and report a failed stop to the compilation owner.
     ///
     /// # Errors
@@ -88,18 +90,16 @@ impl CompilerCache {
         verified.and(stopped)
     }
 
+    /// Retain the normal bounded report before stopping the daemon.
+    pub fn record(&self, phase: &OsStr) {
+        record(self.directory.path(), phase);
+    }
+
     fn verify_remote(&self) -> io::Result<()> {
         require_remote(&super::statistics(
             &mut kache_command(self.directory.path(), &[]),
             self.directory.path(),
         )?)
-    }
-
-    fn capture(&self, args: &[&str]) -> io::Result<String> {
-        let mut command = kache_command(self.directory.path(), args);
-        output(&mut command).map_err(|error| {
-            io::Error::new(error.kind(), format!("kache {}: {error}", args.join(" ")))
-        })
     }
 }
 

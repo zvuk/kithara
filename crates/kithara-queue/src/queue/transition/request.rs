@@ -36,50 +36,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(in crate::queue) fn replace_current_source(
-        &mut self,
-        id: TrackId,
-        source: TrackSource<S>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        if self.current != Some(id)
-            || self.pending_handover.is_some()
-            || self.tracks.is_changing_source(id)
-            || self.target.is_some_and(|target| !target.auto)
-        {
-            return Err(QueueError::NotReady(id));
-        }
-        let active = self
-            .active_current_index()
-            .and_then(|index| self.active.get(index))
-            .ok_or(QueueError::NotReady(id))?;
-        let snapshot = active.track.snapshot();
-        let position = match self.held_position {
-            Some(SeekPosition::Held(to) | SeekPosition::Pending { to, .. }) => to,
-            None => snapshot.as_ref().position,
-        };
-        let playing = matches!(snapshot.as_ref().status, PlayingStatus::Playing { .. });
-        self.cancel_auto(out)?;
-        self.tracks.stage_source(id, source, position)?;
-        let result = self.request_transition(
-            TransitionRequest {
-                at: When::Next,
-                id,
-                transition: Transition::None,
-                reason: AdvanceReason::UserSelect,
-                auto: false,
-                playing,
-            },
-            output,
-            out,
-        );
-        if result.is_err() {
-            self.tracks.fail_source(id);
-        }
-        result
-    }
-
     pub(in crate::queue) fn auto_bound(
         &self,
         settings: CrossfadeSettings,
@@ -109,6 +65,124 @@ where
             }
         };
         Ok(Some(Bound::AtOrBefore(start)))
+    }
+
+    fn begin_transition(
+        &mut self,
+        request: TransitionRequest,
+        settings: CrossfadeSettings,
+        bound: Option<TargetBound>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let TransitionRequest {
+            id,
+            transition,
+            reason,
+            auto,
+            playing,
+            ..
+        } = request;
+        self.cancel_target(out)?;
+        if !auto {
+            for index in self.active.indices(|active| {
+                active.item != id && active.role == Role::Preloaded && active.load.is_none()
+            }) {
+                let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
+                self.release_track(index, out)?;
+                self.tracks.set_status(item, TrackStatus::Consumed);
+            }
+            self.reap_released();
+        }
+        self.target = Some(Target {
+            playing,
+            to: id,
+            bound,
+            settings,
+            transition,
+            reason,
+            auto,
+            stale: None,
+            continued: None,
+            repeat: None,
+            chained: false,
+        });
+        match self.load_track(id, Role::Incoming, output, out) {
+            Ok(load) => match self.transition_loaded(out) {
+                Ok(sent) => Ok(sent.or(load)),
+                Err(error) => {
+                    self.cancel_target(out)?;
+                    Err(error.into())
+                }
+            },
+            Err(error) => {
+                self.target = None;
+                if !self.tracks.restore_source(id) {
+                    self.tracks.fail(id, &error);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn can_resume_current(&self, id: TrackId, reason: AdvanceReason) -> bool {
+        self.current == Some(id)
+            && !self.tracks.is_changing_source(id)
+            && self.pending_handover.is_none_or(|pending| {
+                reason == AdvanceReason::UserSelect
+                    && self.target.is_some_and(|target| {
+                        target.auto
+                            && target.chained
+                            && target.reason == AdvanceReason::NaturalEof
+                            && target.to == pending.item
+                    })
+            })
+    }
+
+    fn check_next_at(&self, id: TrackId, frame: SessionFrame) -> Result<(), PlayError> {
+        if self.pending_handover.is_some() && self.target.is_some_and(|target| !target.auto) {
+            return Err(PlayError::NotReady);
+        }
+        let prepared = self
+            .active
+            .iter()
+            .filter(|active| {
+                active.item == id && matches!(active.role, Role::Incoming | Role::Preloaded)
+            })
+            .map(|active| &active.track)
+            .chain(
+                self.active
+                    .parked_iter()
+                    .filter(|parked| parked.item == id)
+                    .map(|parked| &parked.track),
+            )
+            .any(|track| track.entry(Bound::AtOrAfter(frame)) == Some(frame));
+        if !prepared {
+            return Err(PlayError::NotReady);
+        }
+        Ok(())
+    }
+
+    pub(super) fn initial_attachment(&self, index: usize) -> Result<bool, PlayError> {
+        let prepared = self.current.is_none()
+            && self
+                .active
+                .iter()
+                .all(|active| matches!(active.role, Role::Incoming | Role::Preloaded))
+            && !self.active.is_replacement(index)
+            && self.active.get(index).is_some_and(|active| {
+                let snapshot = active.track.snapshot();
+                matches!(active.load, Some(LoadState::Attaching(_)))
+                    && snapshot.as_ref().status == PlayingStatus::Loading
+                    && snapshot.as_ref().attached
+            });
+        if !prepared {
+            return Ok(false);
+        }
+        let earliest = self.earliest()?;
+        Ok(self.target.is_some_and(
+            |target| matches!(target.bound, Some(TargetBound::Flexible(Bound::AtOrAfter(frame))) if frame <= earliest),
+        ))
     }
 
     pub(in crate::queue) fn next_target(
@@ -172,28 +246,48 @@ where
         )
     }
 
-    fn check_next_at(&self, id: TrackId, frame: SessionFrame) -> Result<(), PlayError> {
-        if self.pending_handover.is_some() && self.target.is_some_and(|target| !target.auto) {
-            return Err(PlayError::NotReady);
+    pub(in crate::queue) fn replace_current_source(
+        &mut self,
+        id: TrackId,
+        source: TrackSource<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        if self.current != Some(id)
+            || self.pending_handover.is_some()
+            || self.tracks.is_changing_source(id)
+            || self.target.is_some_and(|target| !target.auto)
+        {
+            return Err(QueueError::NotReady(id));
         }
-        let prepared = self
-            .active
-            .iter()
-            .filter(|active| {
-                active.item == id && matches!(active.role, Role::Incoming | Role::Preloaded)
-            })
-            .map(|active| &active.track)
-            .chain(
-                self.active
-                    .parked_iter()
-                    .filter(|parked| parked.item == id)
-                    .map(|parked| &parked.track),
-            )
-            .any(|track| track.entry(Bound::AtOrAfter(frame)) == Some(frame));
-        if !prepared {
-            return Err(PlayError::NotReady);
+        let active = self
+            .active_current_index()
+            .and_then(|index| self.active.get(index))
+            .ok_or(QueueError::NotReady(id))?;
+        let snapshot = active.track.snapshot();
+        let position = match self.held_position {
+            Some(SeekPosition::Held(to) | SeekPosition::Pending { to, .. }) => to,
+            None => snapshot.as_ref().position,
+        };
+        let playing = matches!(snapshot.as_ref().status, PlayingStatus::Playing { .. });
+        self.cancel_auto(out)?;
+        self.tracks.stage_source(id, source, position)?;
+        let result = self.request_transition(
+            TransitionRequest {
+                at: When::Next,
+                id,
+                transition: Transition::None,
+                reason: AdvanceReason::UserSelect,
+                auto: false,
+                playing,
+            },
+            output,
+            out,
+        );
+        if result.is_err() {
+            self.tracks.fail_source(id);
         }
-        Ok(())
+        result
     }
 
     pub(in crate::queue) fn request_transition(
@@ -231,40 +325,6 @@ where
         }
         let bound = self.transition_bound(request, settings, out)?;
         self.begin_transition(request, settings, bound, output, out)
-    }
-
-    fn transition_bound(
-        &self,
-        request: TransitionRequest,
-        settings: CrossfadeSettings,
-        out: &Outbox<'_>,
-    ) -> Result<Option<TargetBound>, PlayError> {
-        match request.at {
-            When::At(frame) => Ok(Some(TargetBound::At(frame))),
-            When::Next => Ok(match self.clock {
-                None => None,
-                Some(_) if request.auto && request.reason == AdvanceReason::NaturalEof => {
-                    self.auto_bound(settings, out.pass().map(|pass| pass.planned_tempo))?
-                }
-                Some((now, delivery)) => Some(Bound::AtOrAfter(now + delivery)),
-            }
-            .map(TargetBound::Flexible)),
-            When::Deferred => Err(PlayError::Untimed),
-        }
-    }
-
-    fn can_resume_current(&self, id: TrackId, reason: AdvanceReason) -> bool {
-        self.current == Some(id)
-            && !self.tracks.is_changing_source(id)
-            && self.pending_handover.is_none_or(|pending| {
-                reason == AdvanceReason::UserSelect
-                    && self.target.is_some_and(|target| {
-                        target.auto
-                            && target.chained
-                            && target.reason == AdvanceReason::NaturalEof
-                            && target.to == pending.item
-                    })
-            })
     }
 
     fn retarget_request(
@@ -308,84 +368,24 @@ where
             .map_err(Into::into)
     }
 
-    fn begin_transition(
-        &mut self,
+    fn transition_bound(
+        &self,
         request: TransitionRequest,
         settings: CrossfadeSettings,
-        bound: Option<TargetBound>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let TransitionRequest {
-            id,
-            transition,
-            reason,
-            auto,
-            playing,
-            ..
-        } = request;
-        self.cancel_target(out)?;
-        if !auto {
-            for index in self.active.indices(|active| {
-                active.item != id && active.role == Role::Preloaded && active.load.is_none()
-            }) {
-                let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-                self.release_track(index, out)?;
-                self.tracks.set_status(item, TrackStatus::Consumed);
-            }
-            self.reap_released();
-        }
-        self.target = Some(Target {
-            playing,
-            to: id,
-            bound,
-            settings,
-            transition,
-            reason,
-            auto,
-            stale: None,
-            continued: None,
-            repeat: None,
-            chained: false,
-        });
-        match self.load_track(id, Role::Incoming, output, out) {
-            Ok(load) => match self.transition_loaded(out) {
-                Ok(sent) => Ok(sent.or(load)),
-                Err(error) => {
-                    self.cancel_target(out)?;
-                    Err(error.into())
+        out: &Outbox<'_>,
+    ) -> Result<Option<TargetBound>, PlayError> {
+        match request.at {
+            When::At(frame) => Ok(Some(TargetBound::At(frame))),
+            When::Next => Ok(match self.clock {
+                None => None,
+                Some(_) if request.auto && request.reason == AdvanceReason::NaturalEof => {
+                    self.auto_bound(settings, out.pass().map(|pass| pass.planned_tempo))?
                 }
-            },
-            Err(error) => {
-                self.target = None;
-                if !self.tracks.restore_source(id) {
-                    self.tracks.fail(id, &error);
-                }
-                Err(error)
+                Some((now, delivery)) => Some(Bound::AtOrAfter(now + delivery)),
             }
+            .map(TargetBound::Flexible)),
+            When::Deferred => Err(PlayError::Untimed),
         }
-    }
-
-    pub(super) fn initial_attachment(&self, index: usize) -> Result<bool, PlayError> {
-        let prepared = self.current.is_none()
-            && self
-                .active
-                .iter()
-                .all(|active| matches!(active.role, Role::Incoming | Role::Preloaded))
-            && !self.active.is_replacement(index)
-            && self.active.get(index).is_some_and(|active| {
-                let snapshot = active.track.snapshot();
-                matches!(active.load, Some(LoadState::Attaching(_)))
-                    && snapshot.as_ref().status == PlayingStatus::Loading
-                    && snapshot.as_ref().attached
-            });
-        if !prepared {
-            return Ok(false);
-        }
-        let earliest = self.earliest()?;
-        Ok(self.target.is_some_and(
-            |target| matches!(target.bound, Some(TargetBound::Flexible(Bound::AtOrAfter(frame))) if frame <= earliest),
-        ))
     }
 }
 
@@ -394,142 +394,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(in crate::queue) fn transition_loaded(
-        &mut self,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let Some((now, delivery)) = self.clock else {
-            return Ok(None);
-        };
-        if let Some(target) = &mut self.target
-            && !target.auto
-            && target.bound.is_none()
-        {
-            target.bound = Some(TargetBound::Flexible(Bound::AtOrAfter(now + delivery)));
-        }
-        let Some(target) = self.target.filter(|target| {
-            target.stale.is_none()
-                && target.repeat.is_none()
-                && !matches!(
-                    target.continued,
-                    Some(Continuation::Removal { applied: false, .. } | Continuation::Seat(_))
-                )
-        }) else {
-            return Ok(None);
-        };
-        if self.pending_handover.is_some() {
-            return Ok(None);
-        }
-        if let Some(index) = self.current_target_index(target) {
-            return self.resume_target(index, target, out);
-        }
-        let Some(index) = self.incoming_index(target.to) else {
-            return Ok(None);
-        };
-        if !self.prepare_target(index, target, out)? {
-            return Ok(None);
-        }
-        if !target.playing {
-            return self.pause_target(index, target, out);
-        }
-        let Some(bound) = self.target_entry_bound(target, out)? else {
-            return Ok(None);
-        };
-        let Some(frame) = self.transition_entry(index, bound, out)? else {
-            return Ok(None);
-        };
-        let sent = self.send_transition(index, frame, out)?;
-        if sent.is_some()
-            && let Some(target) = &mut self.target
-        {
-            target.continued = None;
-        }
-        Ok(sent)
-    }
-
-    fn current_target_index(&self, target: Target) -> Option<usize> {
-        if !target.auto
-            && self.current == Some(target.to)
-            && !self.tracks.records().iter().any(|record| {
-                record.id == target.to && matches!(record.status, TrackStatus::Failed(_))
-            })
-            && self.incoming_index(target.to).is_none()
-        {
-            self.active_current_index()
-        } else {
-            None
-        }
-    }
-
-    fn resume_target(
-        &mut self,
-        index: usize,
-        target: Target,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let command = if target.playing {
-            let at = match target.bound {
-                Some(bound @ TargetBound::At(_)) => self
-                    .transition_entry(index, bound, out)?
-                    .map(When::At)
-                    .ok_or(PlayError::NotReady)?,
-                _ => When::Next,
-            };
-            TrackCommand::Play { at }
-        } else {
-            TrackCommand::Pause { at: When::Next }
-        };
-        let sent = self
-            .active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
-            .track
-            .apply(command, out)?;
-        self.target = None;
-        Ok(sent)
-    }
-
-    fn prepare_target(
-        &mut self,
-        index: usize,
-        target: Target,
-        out: &mut Outbox<'_>,
-    ) -> Result<bool, PlayError> {
-        if self.end_failed_source_change(index, out)? {
-            return Ok(false);
-        }
-        let Some(active) = self.preparing_target(index) else {
-            return Ok(false);
-        };
-        let initial_attachment = target.playing && self.initial_attachment(index)?;
-        if !initial_attachment && !holds_media(&active.track.snapshot().as_ref().status) {
-            return Ok(false);
-        }
-        if let Some(load) = active.load.filter(|_| !initial_attachment)
-            && !self.continue_load(index, load, out)?
-        {
-            return Ok(false);
-        }
-        if let Some(SeekPosition::Held(to)) = self.held_position {
-            self.seek_to(to, out).map_err(play_error)?;
-        }
-        Ok(true)
-    }
-
-    fn preparing_target(&self, index: usize) -> Option<&Active<F::Track>> {
-        self.active.get(index).filter(|active| {
-            matches!(active.role, Role::Incoming)
-                && (!matches!(active.load, Some(LoadState::Opening(_)))
-                    || self.active.is_replacement(index))
-                && !self.active.iter().any(|other| {
-                    other.slot == active.slot
-                        && other.role == Role::Leaving
-                        && other.track.attached()
-                        && other.track.snapshot().as_ref().status != PlayingStatus::Released
-                })
-        })
-    }
-
     /// Commits the opened load of the target, or cancels the target when the
     /// load cannot finish.
     fn continue_load(
@@ -546,6 +410,20 @@ where
             target.continued = Some(Continuation::Load(load.seq()));
         }
         Ok(true)
+    }
+
+    fn current_target_index(&self, target: Target) -> Option<usize> {
+        if !target.auto
+            && self.current == Some(target.to)
+            && !self.tracks.records().iter().any(|record| {
+                record.id == target.to && matches!(record.status, TrackStatus::Failed(_))
+            })
+            && self.incoming_index(target.to).is_none()
+        {
+            self.active_current_index()
+        } else {
+            None
+        }
     }
 
     /// An incoming private receiver that failed terminally ends its source change.
@@ -609,6 +487,75 @@ where
         } else {
             self.enter_target(index, self.earliest()?, target.reason)?;
         }
+        Ok(sent)
+    }
+
+    fn prepare_target(
+        &mut self,
+        index: usize,
+        target: Target,
+        out: &mut Outbox<'_>,
+    ) -> Result<bool, PlayError> {
+        if self.end_failed_source_change(index, out)? {
+            return Ok(false);
+        }
+        let Some(active) = self.preparing_target(index) else {
+            return Ok(false);
+        };
+        let initial_attachment = target.playing && self.initial_attachment(index)?;
+        if !initial_attachment && !holds_media(&active.track.snapshot().as_ref().status) {
+            return Ok(false);
+        }
+        if let Some(load) = active.load.filter(|_| !initial_attachment)
+            && !self.continue_load(index, load, out)?
+        {
+            return Ok(false);
+        }
+        if let Some(SeekPosition::Held(to)) = self.held_position {
+            self.seek_to(to, out).map_err(play_error)?;
+        }
+        Ok(true)
+    }
+
+    fn preparing_target(&self, index: usize) -> Option<&Active<F::Track>> {
+        self.active.get(index).filter(|active| {
+            matches!(active.role, Role::Incoming)
+                && (!matches!(active.load, Some(LoadState::Opening(_)))
+                    || self.active.is_replacement(index))
+                && !self.active.iter().any(|other| {
+                    other.slot == active.slot
+                        && other.role == Role::Leaving
+                        && other.track.attached()
+                        && other.track.snapshot().as_ref().status != PlayingStatus::Released
+                })
+        })
+    }
+
+    fn resume_target(
+        &mut self,
+        index: usize,
+        target: Target,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let command = if target.playing {
+            let at = match target.bound {
+                Some(bound @ TargetBound::At(_)) => self
+                    .transition_entry(index, bound, out)?
+                    .map(When::At)
+                    .ok_or(PlayError::NotReady)?,
+                _ => When::Next,
+            };
+            TrackCommand::Play { at }
+        } else {
+            TrackCommand::Pause { at: When::Next }
+        };
+        let sent = self
+            .active
+            .get_mut(index)
+            .ok_or(PlayError::NoActiveSlot)?
+            .track
+            .apply(command, out)?;
+        self.target = None;
         Ok(sent)
     }
 
@@ -681,6 +628,59 @@ where
             Some(frame)
         })
     }
+
+    pub(in crate::queue) fn transition_loaded(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let Some((now, delivery)) = self.clock else {
+            return Ok(None);
+        };
+        if let Some(target) = &mut self.target
+            && !target.auto
+            && target.bound.is_none()
+        {
+            target.bound = Some(TargetBound::Flexible(Bound::AtOrAfter(now + delivery)));
+        }
+        let Some(target) = self.target.filter(|target| {
+            target.stale.is_none()
+                && target.repeat.is_none()
+                && !matches!(
+                    target.continued,
+                    Some(Continuation::Removal { applied: false, .. } | Continuation::Seat(_))
+                )
+        }) else {
+            return Ok(None);
+        };
+        if self.pending_handover.is_some() {
+            return Ok(None);
+        }
+        if let Some(index) = self.current_target_index(target) {
+            return self.resume_target(index, target, out);
+        }
+        let Some(index) = self.incoming_index(target.to) else {
+            return Ok(None);
+        };
+        if !self.prepare_target(index, target, out)? {
+            return Ok(None);
+        }
+        if !target.playing {
+            return self.pause_target(index, target, out);
+        }
+        let Some(bound) = self.target_entry_bound(target, out)? else {
+            return Ok(None);
+        };
+        let Some(frame) = self.transition_entry(index, bound, out)? else {
+            return Ok(None);
+        };
+        let sent = self.send_transition(index, frame, out)?;
+        if sent.is_some()
+            && let Some(target) = &mut self.target
+        {
+            target.continued = None;
+        }
+        Ok(sent)
+    }
 }
 
 /// Whether a receiver in `status` holds media a transition can enter.
@@ -726,6 +726,24 @@ where
                 index: position,
             });
         }
+    }
+
+    /// Ends `id`'s source change on its receiver's terminal `reason`: the
+    /// staged receiver is released and the accepted source stays current.
+    fn fail_source_change(
+        &mut self,
+        id: TrackId,
+        reason: String,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        self.cancel_target(out).map_err(play_error)?;
+        self.tracks.fail_source(id);
+        self.announce(QueueEvent::TrackLoadFailed {
+            id,
+            reason,
+            auto_skipped: false,
+        });
+        Ok(())
     }
 
     pub(in crate::queue) fn finish_load(&mut self, index: usize) -> Result<bool, PlayError> {
@@ -815,24 +833,6 @@ where
         {
             self.target = None;
         }
-        Ok(())
-    }
-
-    /// Ends `id`'s source change on its receiver's terminal `reason`: the
-    /// staged receiver is released and the accepted source stays current.
-    fn fail_source_change(
-        &mut self,
-        id: TrackId,
-        reason: String,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        self.cancel_target(out).map_err(play_error)?;
-        self.tracks.fail_source(id);
-        self.announce(QueueEvent::TrackLoadFailed {
-            id,
-            reason,
-            auto_skipped: false,
-        });
         Ok(())
     }
 }

@@ -63,20 +63,6 @@ enum MusicCase {
 }
 
 impl MusicCase {
-    fn sources(self) -> &'static [&'static str] {
-        match self {
-            Self::Natural => SOURCES,
-            Self::RealNext => REAL_SOURCES,
-        }
-    }
-
-    fn provider(self) -> Provider {
-        match self {
-            Self::Natural => Provider::Rhythm(SOURCES),
-            Self::RealNext => Provider::Library(REAL_SOURCES),
-        }
-    }
-
     fn crossfade(self) -> CrossfadeSettings {
         match self {
             Self::Natural => CrossfadeSettings::default(),
@@ -92,6 +78,20 @@ impl MusicCase {
         match self {
             Self::Natural => "queue321-five-music-tracks-100-to-120",
             Self::RealNext => "queue321-five-real-tracks-four-next-100-to-120",
+        }
+    }
+
+    fn provider(self) -> Provider {
+        match self {
+            Self::Natural => Provider::Rhythm(SOURCES),
+            Self::RealNext => Provider::Library(REAL_SOURCES),
+        }
+    }
+
+    fn sources(self) -> &'static [&'static str] {
+        match self {
+            Self::Natural => SOURCES,
+            Self::RealNext => REAL_SOURCES,
         }
     }
 }
@@ -1196,175 +1196,6 @@ struct OwnerMusicState {
 }
 
 impl OwnerMusicState {
-    fn push_rendered_block(&mut self, frames: usize, output_start: usize, pcm_start: usize) {
-        let drained = self.master.drain_into(&mut self.data.pcm);
-        assert_eq!(self.master.drops(), 0, "Master tap retains every sample");
-        assert_eq!(drained, frames * 2, "actual Master frame count");
-        let output_slice = &self.data.output[output_start..];
-        let pcm_slice = &self.data.pcm[pcm_start..];
-        assert_eq!(
-            output_slice.len(),
-            pcm_slice.len(),
-            "actual Output frame count"
-        );
-        self.data.output_delta = output_slice
-            .iter()
-            .zip(pcm_slice)
-            .map(|(a, b)| (a - b).abs())
-            .fold(self.data.output_delta, f32::max);
-        if let Some(tap) = self.output_wav.as_mut() {
-            tap.push(output_slice);
-        }
-        if let Some(tap) = self.master_wav.as_mut() {
-            tap.push(pcm_slice);
-        }
-    }
-
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-    fn run_startup(
-        &mut self,
-        owner: &mut OfflineHostRender<'_, TestPools, LinkedOwner<TestPools>>,
-        startup_frames: usize,
-    ) {
-        for offset in (0..startup_frames).step_by(BLOCK - 1) {
-            let frames = (startup_frames - offset).min(BLOCK - 1);
-            hang_tick!(format!(
-                "queue321: startup Host frame {}, remaining {}",
-                owner.position(),
-                startup_frames - offset
-            ));
-            let output_start = self.data.output.len();
-            let pcm_start = self.data.pcm.len();
-            owner.render_into(frames, &mut self.data.output);
-            self.push_rendered_block(frames, output_start, pcm_start);
-            hang_reset!();
-        }
-        if startup_frames > 0 {
-            self.deck
-                .control()
-                .tick()
-                .expect("normal app Queue tick after startup silence");
-        }
-    }
-
-    fn check_step_liveness(&self, position: u64, now: SessionFrame) -> (usize, bool) {
-        let check_loads = self.data.answered.len() < self.voices.len();
-        let (starts, first_start, faults_empty, needs_grid) = self.deck.observe(|o| {
-            let capture = o.capture.as_ref().expect("capture");
-            let needs_grid = check_loads
-                && o.loads.iter().any(|(item, seq)| {
-                    o.dispatcher.contains(&(*seq, LinkVerdict::Applied))
-                        && !self.data.answered.contains(&(*item, *seq))
-                });
-            (
-                capture.starts.len(),
-                capture.starts.first().map(|(_, _, at, _)| *at),
-                capture.faults.is_empty(),
-                needs_grid,
-            )
-        });
-        let origin = first_start.map_or(0, |at| {
-            u64::try_from(frame(at)).expect("native Start is nonnegative")
-        });
-        let elapsed = position
-            .checked_sub(origin)
-            .expect("native Start precedes the current Host frame");
-        assert!(
-            elapsed <= self.max_frames,
-            "the fixed Queue scenario must finish within its declared frame bound"
-        );
-        if !faults_empty {
-            self.deck.observe(|o| {
-                let capture = o.capture.as_ref().expect("typed capture");
-                panic!(
-                    "first native playback fault at {now:?}; faults={:?}; consumed={:?}; \
-                     tracks={:?}; starts={:?}; segments={:?}; fades={:?}; \
-                     consumed_tail={:?}; speeds={:?}; receipts={:?}; deck_events={:?}",
-                    capture.faults,
-                    o.consumed,
-                    o.tracks,
-                    capture.starts,
-                    capture.segments,
-                    capture.fades,
-                    capture.consumed.iter().rev().take(8).collect::<Vec<_>>(),
-                    o.speeds,
-                    o.settled,
-                    o.timeline
-                        .iter()
-                        .filter(|event| event["event"] == "deck event")
-                        .collect::<Vec<_>>(),
-                );
-            });
-        }
-        (starts, needs_grid)
-    }
-
-    fn query_settled(&mut self, now: SessionFrame, remaining: Duration) -> SettledQuery {
-        let mut on_owner = std::mem::take(&mut self.lane_outcomes);
-        let reply = self.deck.queue_snapshot_with(move |o, snapshot| {
-            let settled = on_owner.settled(o, now);
-            if settled {
-                assert!(
-                    cue_preparations_settled(o),
-                    "adopted cue preparation must settle before offline PCM advances: cues={:?}; ready={:?}",
-                    o.cues,
-                    o.ready_cues,
-                );
-            }
-            (on_owner, snapshot, settled)
-        });
-        let (updated, snapshot, settled) = match reply.recv_timeout(Instant::now() + remaining) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => {
-                panic!("offline Queue snapshot query timed out at {now:?}");
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                panic!("offline Queue snapshot query dropped before answering at {now:?}");
-            }
-        };
-        self.lane_outcomes = updated;
-        SettledQuery { snapshot, settled }
-    }
-
-    fn retarget_overlap(
-        &mut self,
-        consumed: &[(TrackId, SlotSnapshot)],
-        now: SessionFrame,
-        host: &mut kithara::host::Host<
-            TestPools,
-            kithara_integration_tests::offline::host::RenderClock<LinkedOwner<TestPools>>,
-        >,
-    ) {
-        if self.data.retarget.is_none()
-            && self
-                .deck
-                .observe(|o| o.capture.as_ref().expect("capture").starts.len() == 3)
-        {
-            let overlap: Vec<_> = consumed
-                .iter()
-                .filter(|(_, slot)| {
-                    slot.state == SlotState::Playing && slot.gain > 0.0 && slot.gain < 1.0
-                })
-                .map(|(item, _)| *item)
-                .collect();
-            if overlap.len() == 2 {
-                let actual_pair = [self.voices[1].item, self.voices[2].item];
-                assert!(
-                    actual_pair.iter().all(|item| overlap.contains(item)),
-                    "second overlap contains its actual outgoing and incoming sources"
-                );
-                host.set_tempo(Tempo::new(120.0).expect("Host retarget"))
-                    .expect("one Host retarget during the actual second overlap");
-                self.data.retarget = Some((now, actual_pair));
-                tracing::info!(target: "kithara_test::sync::queue321", phase = "host_retarget_request",
-                    frame = frame(now), items = ?actual_pair);
-                if let Some(tap) = self.output_wav.as_mut() {
-                    tap.mark("Host tempo request 100 to 120 inside actual second overlap");
-                }
-            }
-        }
-    }
-
     fn advance_real(
         &mut self,
         snapshot: &[(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)],
@@ -1434,6 +1265,175 @@ impl OwnerMusicState {
             .expect("the public Next crossfade is accepted");
         self.data.next_requests.push((item, now));
         false
+    }
+
+    fn check_step_liveness(&self, position: u64, now: SessionFrame) -> (usize, bool) {
+        let check_loads = self.data.answered.len() < self.voices.len();
+        let (starts, first_start, faults_empty, needs_grid) = self.deck.observe(|o| {
+            let capture = o.capture.as_ref().expect("capture");
+            let needs_grid = check_loads
+                && o.loads.iter().any(|(item, seq)| {
+                    o.dispatcher.contains(&(*seq, LinkVerdict::Applied))
+                        && !self.data.answered.contains(&(*item, *seq))
+                });
+            (
+                capture.starts.len(),
+                capture.starts.first().map(|(_, _, at, _)| *at),
+                capture.faults.is_empty(),
+                needs_grid,
+            )
+        });
+        let origin = first_start.map_or(0, |at| {
+            u64::try_from(frame(at)).expect("native Start is nonnegative")
+        });
+        let elapsed = position
+            .checked_sub(origin)
+            .expect("native Start precedes the current Host frame");
+        assert!(
+            elapsed <= self.max_frames,
+            "the fixed Queue scenario must finish within its declared frame bound"
+        );
+        if !faults_empty {
+            self.deck.observe(|o| {
+                let capture = o.capture.as_ref().expect("typed capture");
+                panic!(
+                    "first native playback fault at {now:?}; faults={:?}; consumed={:?}; \
+                     tracks={:?}; starts={:?}; segments={:?}; fades={:?}; \
+                     consumed_tail={:?}; speeds={:?}; receipts={:?}; deck_events={:?}",
+                    capture.faults,
+                    o.consumed,
+                    o.tracks,
+                    capture.starts,
+                    capture.segments,
+                    capture.fades,
+                    capture.consumed.iter().rev().take(8).collect::<Vec<_>>(),
+                    o.speeds,
+                    o.settled,
+                    o.timeline
+                        .iter()
+                        .filter(|event| event["event"] == "deck event")
+                        .collect::<Vec<_>>(),
+                );
+            });
+        }
+        (starts, needs_grid)
+    }
+
+    fn push_rendered_block(&mut self, frames: usize, output_start: usize, pcm_start: usize) {
+        let drained = self.master.drain_into(&mut self.data.pcm);
+        assert_eq!(self.master.drops(), 0, "Master tap retains every sample");
+        assert_eq!(drained, frames * 2, "actual Master frame count");
+        let output_slice = &self.data.output[output_start..];
+        let pcm_slice = &self.data.pcm[pcm_start..];
+        assert_eq!(
+            output_slice.len(),
+            pcm_slice.len(),
+            "actual Output frame count"
+        );
+        self.data.output_delta = output_slice
+            .iter()
+            .zip(pcm_slice)
+            .map(|(a, b)| (a - b).abs())
+            .fold(self.data.output_delta, f32::max);
+        if let Some(tap) = self.output_wav.as_mut() {
+            tap.push(output_slice);
+        }
+        if let Some(tap) = self.master_wav.as_mut() {
+            tap.push(pcm_slice);
+        }
+    }
+
+    fn query_settled(&mut self, now: SessionFrame, remaining: Duration) -> SettledQuery {
+        let mut on_owner = std::mem::take(&mut self.lane_outcomes);
+        let reply = self.deck.queue_snapshot_with(move |o, snapshot| {
+            let settled = on_owner.settled(o, now);
+            if settled {
+                assert!(
+                    cue_preparations_settled(o),
+                    "adopted cue preparation must settle before offline PCM advances: cues={:?}; ready={:?}",
+                    o.cues,
+                    o.ready_cues,
+                );
+            }
+            (on_owner, snapshot, settled)
+        });
+        let (updated, snapshot, settled) = match reply.recv_timeout(Instant::now() + remaining) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("offline Queue snapshot query timed out at {now:?}");
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("offline Queue snapshot query dropped before answering at {now:?}");
+            }
+        };
+        self.lane_outcomes = updated;
+        SettledQuery { snapshot, settled }
+    }
+
+    fn retarget_overlap(
+        &mut self,
+        consumed: &[(TrackId, SlotSnapshot)],
+        now: SessionFrame,
+        host: &mut kithara::host::Host<
+            TestPools,
+            kithara_integration_tests::offline::host::RenderClock<LinkedOwner<TestPools>>,
+        >,
+    ) {
+        if self.data.retarget.is_none()
+            && self
+                .deck
+                .observe(|o| o.capture.as_ref().expect("capture").starts.len() == 3)
+        {
+            let overlap: Vec<_> = consumed
+                .iter()
+                .filter(|(_, slot)| {
+                    slot.state == SlotState::Playing && slot.gain > 0.0 && slot.gain < 1.0
+                })
+                .map(|(item, _)| *item)
+                .collect();
+            if overlap.len() == 2 {
+                let actual_pair = [self.voices[1].item, self.voices[2].item];
+                assert!(
+                    actual_pair.iter().all(|item| overlap.contains(item)),
+                    "second overlap contains its actual outgoing and incoming sources"
+                );
+                host.set_tempo(Tempo::new(120.0).expect("Host retarget"))
+                    .expect("one Host retarget during the actual second overlap");
+                self.data.retarget = Some((now, actual_pair));
+                tracing::info!(target: "kithara_test::sync::queue321", phase = "host_retarget_request",
+                    frame = frame(now), items = ?actual_pair);
+                if let Some(tap) = self.output_wav.as_mut() {
+                    tap.mark("Host tempo request 100 to 120 inside actual second overlap");
+                }
+            }
+        }
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    fn run_startup(
+        &mut self,
+        owner: &mut OfflineHostRender<'_, TestPools, LinkedOwner<TestPools>>,
+        startup_frames: usize,
+    ) {
+        for offset in (0..startup_frames).step_by(BLOCK - 1) {
+            let frames = (startup_frames - offset).min(BLOCK - 1);
+            hang_tick!(format!(
+                "queue321: startup Host frame {}, remaining {}",
+                owner.position(),
+                startup_frames - offset
+            ));
+            let output_start = self.data.output.len();
+            let pcm_start = self.data.pcm.len();
+            owner.render_into(frames, &mut self.data.output);
+            self.push_rendered_block(frames, output_start, pcm_start);
+            hang_reset!();
+        }
+        if startup_frames > 0 {
+            self.deck
+                .control()
+                .tick()
+                .expect("normal app Queue tick after startup silence");
+        }
     }
 
     fn scenario_done(
@@ -2271,6 +2271,107 @@ impl QueueMusic {
         }
     }
 
+    fn publish(
+        &mut self,
+        data: &CapturedMusic,
+        capture: &LinkCapture,
+        interval_count: usize,
+        required_beats: usize,
+        opens: usize,
+    ) {
+        let (issued, _) = data.retarget.expect("actual Host retarget");
+        let events = usdt_trace::events();
+        let consumed_slices = events
+            .iter()
+            .filter(|event| event.target == "kithara_render_probe" && event.probe == "pcm_consumed")
+            .count();
+        let geometry_events = events
+            .iter()
+            .filter(|event| {
+                event.target == "kithara_render_probe" && event.probe == "pcm_consumed_geometry"
+            })
+            .count();
+        let mut negative_controls = vec![
+            "omit outgoing",
+            "omit incoming",
+            "one-frame source cue",
+            "supplied grid shift",
+        ];
+        if self.forward_oracle {
+            negative_controls.push("one-frame source cue forward law");
+        }
+        let negative_count = negative_controls.len();
+        let tap_drops = self.master.as_ref().expect("Master tap present").drops();
+        let evidence = serde_json::json!({
+            "scenario": self.kind.label(),
+            "sources": self.kind.sources(), "items": self.voices.iter().map(|voice| u64::from(voice.item)).collect::<Vec<_>>(),
+            "source_grids": self.voices.iter().map(|voice| serde_json::json!({"item": u64::from(voice.item), "model": voice.declared.model().as_raw()})).collect::<Vec<_>>(),
+            "public_next_requests": data.next_requests.iter().map(|(item, at)| serde_json::json!({"outgoing_item": u64::from(*item), "request_frame": frame(*at)})).collect::<Vec<_>>(),
+            "bounded_final_playing": data.bounded_end.map(|(item, at)| serde_json::json!({"item": u64::from(item), "capture_end": frame(at)})),
+            "crossfade_settings": format!("{:?}", self.kind.crossfade()),
+            "capture_claim": match self.kind { MusicCase::Natural => "automatic handovers and final natural Ended", MusicCase::RealNext => "four public Next handovers; bounded fifth source still Playing" },
+            "capture_origin_session_frame": 0, "frames": data.pcm.len() / 2, "channels": 2, "sample_rate": RATE,
+            "start_receipts": format!("{:?}", capture.starts), "outgoing_fades": format!("{:?}", capture.fades),
+            "native_segments": format!("{:?}", capture.segments), "faded": format!("{:?}", capture.faded), "ended": format!("{:?}", capture.ended),
+            "host_retarget_request_frame": frame(issued), "source_open_count": opens,
+            "typed_source_intervals": interval_count, "all_host_beat_voice_checks": required_beats, "exact_pcm": true,
+            "negative_controls": negative_controls,
+            "grid_law_checks": data.checks, "nonblocking_underruns": 0, "tap_drops": tap_drops,
+            "consumed_capture": {
+                "history_events": events.len(), "consumed_slices": consumed_slices,
+                "geometry_events": geometry_events, "per_probe_capacity": kithara_test_utils::test::usdt::MAX_EVENTS,
+            },
+            "source_ready_basis": events.iter().filter(|event| event.probe == "lane_source_ready")
+                .map(|event| event.fields().collect::<BTreeMap<_, _>>()).collect::<Vec<_>>(),
+            "cadence": "on-demand offline callbacks; Host max/Warp quantum 512, max pull 511; stop at actual packet interior then final frame and published Host beat boundaries; not device deadline stress"
+        });
+        for tap in [&mut self.output_wav, &mut self.master_wav]
+            .into_iter()
+            .flatten()
+        {
+            tap.evidence("queue321", evidence.clone());
+        }
+        eprintln!(
+            "QUEUE321_ACCEPTANCE {}",
+            serde_json::json!({"sources": self.voices.len(), "crossfades": capture.faded.len(),
+        "frames": data.pcm.len() / 2, "source_opens": opens, "intervals": interval_count, "pcm": "exact-f32", "negative_controls": negative_count})
+        );
+    }
+
+    async fn render_block(
+        &mut self,
+        frames: usize,
+        data: &mut CapturedMusic,
+    ) -> (Instant, BeatGridSnapshot) {
+        let control = self.deck.control().clone();
+        let (started, output, grid) = self
+            .host
+            .render_timed(frames, move |host| {
+                control.tick().expect("normal app Queue tick");
+                host.snapshot()
+            })
+            .await;
+        let master = self.master.as_mut().expect("Master tap present");
+        let block = master.drain();
+        assert_eq!(master.drops(), 0, "Master tap retains every sample");
+        assert_eq!(block.len(), frames * 2, "actual Master frame count");
+        assert_eq!(output.len(), block.len(), "actual Output frame count");
+        data.output_delta = output
+            .iter()
+            .zip(&block)
+            .map(|(a, b)| (a - b).abs())
+            .fold(data.output_delta, f32::max);
+        if let Some(tap) = self.output_wav.as_mut() {
+            tap.push(&output);
+        }
+        if let Some(tap) = self.master_wav.as_mut() {
+            tap.push(&block);
+        }
+        data.output.extend(output);
+        data.pcm.extend(block);
+        (started, grid)
+    }
+
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     async fn run(&mut self, startup_frames: usize) -> CapturedMusic {
         let wall = Instant::now();
@@ -2455,46 +2556,6 @@ impl QueueMusic {
         data
     }
 
-    async fn start_clock(&mut self, data: &mut CapturedMusic) {
-        assert_eq!(
-            self.host.position(),
-            0,
-            "startup capture begins at session zero"
-        );
-        self.deck.observe(|o| {
-            assert!(
-                o.capture.as_ref().expect("capture").starts.is_empty(),
-                "no native source Start precedes the initial Host callback"
-            );
-        });
-        self.render_block(BLOCK - 1, data).await;
-        assert_eq!(self.host.position(), (BLOCK - 1) as u64);
-        assert_eq!(data.pcm.len(), (BLOCK - 1) * 2);
-        assert!(
-            data.pcm.iter().all(|sample| *sample == 0.0),
-            "the complete startup Master interval is retained silence before Play"
-        );
-        self.deck.observe(|o| {
-            assert!(
-                o.capture.as_ref().expect("capture").starts.is_empty(),
-                "the initial Host callback runs before any source starts"
-            );
-        });
-        let evidence = serde_json::json!({
-            "capture_origin_session_frame": 0,
-            "first_callback_end_session_frame": self.host.position(),
-            "master_frames_retained": data.pcm.len() / 2,
-            "source_starts": 0,
-            "master_silence": true,
-        });
-        for tap in [&mut self.output_wav, &mut self.master_wav]
-            .into_iter()
-            .flatten()
-        {
-            tap.evidence("startup", evidence.clone());
-        }
-    }
-
     async fn settled_snapshot(
         &self,
         outcomes: &mut LaneOutcomes,
@@ -2570,105 +2631,44 @@ impl QueueMusic {
         snapshot
     }
 
-    async fn render_block(
-        &mut self,
-        frames: usize,
-        data: &mut CapturedMusic,
-    ) -> (Instant, BeatGridSnapshot) {
-        let control = self.deck.control().clone();
-        let (started, output, grid) = self
-            .host
-            .render_timed(frames, move |host| {
-                control.tick().expect("normal app Queue tick");
-                host.snapshot()
-            })
-            .await;
-        let master = self.master.as_mut().expect("Master tap present");
-        let block = master.drain();
-        assert_eq!(master.drops(), 0, "Master tap retains every sample");
-        assert_eq!(block.len(), frames * 2, "actual Master frame count");
-        assert_eq!(output.len(), block.len(), "actual Output frame count");
-        data.output_delta = output
-            .iter()
-            .zip(&block)
-            .map(|(a, b)| (a - b).abs())
-            .fold(data.output_delta, f32::max);
-        if let Some(tap) = self.output_wav.as_mut() {
-            tap.push(&output);
-        }
-        if let Some(tap) = self.master_wav.as_mut() {
-            tap.push(&block);
-        }
-        data.output.extend(output);
-        data.pcm.extend(block);
-        (started, grid)
-    }
-
-    fn publish(
-        &mut self,
-        data: &CapturedMusic,
-        capture: &LinkCapture,
-        interval_count: usize,
-        required_beats: usize,
-        opens: usize,
-    ) {
-        let (issued, _) = data.retarget.expect("actual Host retarget");
-        let events = usdt_trace::events();
-        let consumed_slices = events
-            .iter()
-            .filter(|event| event.target == "kithara_render_probe" && event.probe == "pcm_consumed")
-            .count();
-        let geometry_events = events
-            .iter()
-            .filter(|event| {
-                event.target == "kithara_render_probe" && event.probe == "pcm_consumed_geometry"
-            })
-            .count();
-        let mut negative_controls = vec![
-            "omit outgoing",
-            "omit incoming",
-            "one-frame source cue",
-            "supplied grid shift",
-        ];
-        if self.forward_oracle {
-            negative_controls.push("one-frame source cue forward law");
-        }
-        let negative_count = negative_controls.len();
-        let tap_drops = self.master.as_ref().expect("Master tap present").drops();
+    async fn start_clock(&mut self, data: &mut CapturedMusic) {
+        assert_eq!(
+            self.host.position(),
+            0,
+            "startup capture begins at session zero"
+        );
+        self.deck.observe(|o| {
+            assert!(
+                o.capture.as_ref().expect("capture").starts.is_empty(),
+                "no native source Start precedes the initial Host callback"
+            );
+        });
+        self.render_block(BLOCK - 1, data).await;
+        assert_eq!(self.host.position(), (BLOCK - 1) as u64);
+        assert_eq!(data.pcm.len(), (BLOCK - 1) * 2);
+        assert!(
+            data.pcm.iter().all(|sample| *sample == 0.0),
+            "the complete startup Master interval is retained silence before Play"
+        );
+        self.deck.observe(|o| {
+            assert!(
+                o.capture.as_ref().expect("capture").starts.is_empty(),
+                "the initial Host callback runs before any source starts"
+            );
+        });
         let evidence = serde_json::json!({
-            "scenario": self.kind.label(),
-            "sources": self.kind.sources(), "items": self.voices.iter().map(|voice| u64::from(voice.item)).collect::<Vec<_>>(),
-            "source_grids": self.voices.iter().map(|voice| serde_json::json!({"item": u64::from(voice.item), "model": voice.declared.model().as_raw()})).collect::<Vec<_>>(),
-            "public_next_requests": data.next_requests.iter().map(|(item, at)| serde_json::json!({"outgoing_item": u64::from(*item), "request_frame": frame(*at)})).collect::<Vec<_>>(),
-            "bounded_final_playing": data.bounded_end.map(|(item, at)| serde_json::json!({"item": u64::from(item), "capture_end": frame(at)})),
-            "crossfade_settings": format!("{:?}", self.kind.crossfade()),
-            "capture_claim": match self.kind { MusicCase::Natural => "automatic handovers and final natural Ended", MusicCase::RealNext => "four public Next handovers; bounded fifth source still Playing" },
-            "capture_origin_session_frame": 0, "frames": data.pcm.len() / 2, "channels": 2, "sample_rate": RATE,
-            "start_receipts": format!("{:?}", capture.starts), "outgoing_fades": format!("{:?}", capture.fades),
-            "native_segments": format!("{:?}", capture.segments), "faded": format!("{:?}", capture.faded), "ended": format!("{:?}", capture.ended),
-            "host_retarget_request_frame": frame(issued), "source_open_count": opens,
-            "typed_source_intervals": interval_count, "all_host_beat_voice_checks": required_beats, "exact_pcm": true,
-            "negative_controls": negative_controls,
-            "grid_law_checks": data.checks, "nonblocking_underruns": 0, "tap_drops": tap_drops,
-            "consumed_capture": {
-                "history_events": events.len(), "consumed_slices": consumed_slices,
-                "geometry_events": geometry_events, "per_probe_capacity": kithara_test_utils::test::usdt::MAX_EVENTS,
-            },
-            "source_ready_basis": events.iter().filter(|event| event.probe == "lane_source_ready")
-                .map(|event| event.fields().collect::<BTreeMap<_, _>>()).collect::<Vec<_>>(),
-            "cadence": "on-demand offline callbacks; Host max/Warp quantum 512, max pull 511; stop at actual packet interior then final frame and published Host beat boundaries; not device deadline stress"
+            "capture_origin_session_frame": 0,
+            "first_callback_end_session_frame": self.host.position(),
+            "master_frames_retained": data.pcm.len() / 2,
+            "source_starts": 0,
+            "master_silence": true,
         });
         for tap in [&mut self.output_wav, &mut self.master_wav]
             .into_iter()
             .flatten()
         {
-            tap.evidence("queue321", evidence.clone());
+            tap.evidence("startup", evidence.clone());
         }
-        eprintln!(
-            "QUEUE321_ACCEPTANCE {}",
-            serde_json::json!({"sources": self.voices.len(), "crossfades": capture.faded.len(),
-        "frames": data.pcm.len() / 2, "source_opens": opens, "intervals": interval_count, "pcm": "exact-f32", "negative_controls": negative_count})
-        );
     }
 }
 

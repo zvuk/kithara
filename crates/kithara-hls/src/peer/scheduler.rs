@@ -40,6 +40,27 @@ pub(super) struct Dispatch {
 }
 
 impl Dispatch {
+    fn collect(&mut self, cx: &mut Context<'_>) -> Poll<Option<Vec<FetchCmd>>> {
+        let Some(acquisition) = &mut self.acquisition else {
+            return Poll::Ready(None);
+        };
+        let result = ready!(Pin::new(&mut acquisition.task).poll(cx));
+        let generation = acquisition.generation;
+        self.acquisition = None;
+        kithara_test_utils::kithara::probe_event!(acquisition_collected);
+        match result {
+            Ok(mut acquired) => {
+                self.turns = mem::take(&mut acquired.turns);
+                if !acquired.commands.is_empty() {
+                    return Poll::Ready(Some(mem::take(&mut acquired.commands)));
+                }
+            }
+            Err(error) => tracing::error!(%error, "HLS acquisition task failed"),
+        }
+        self.quiet_at = Some(generation);
+        Poll::Ready(None)
+    }
+
     pub(super) fn poll<S>(
         &mut self,
         cx: &mut Context<'_>,
@@ -89,27 +110,6 @@ impl Dispatch {
         }
         Poll::Pending
     }
-
-    fn collect(&mut self, cx: &mut Context<'_>) -> Poll<Option<Vec<FetchCmd>>> {
-        let Some(acquisition) = &mut self.acquisition else {
-            return Poll::Ready(None);
-        };
-        let result = ready!(Pin::new(&mut acquisition.task).poll(cx));
-        let generation = acquisition.generation;
-        self.acquisition = None;
-        kithara_test_utils::kithara::probe_event!(acquisition_collected);
-        match result {
-            Ok(mut acquired) => {
-                self.turns = mem::take(&mut acquired.turns);
-                if !acquired.commands.is_empty() {
-                    return Poll::Ready(Some(mem::take(&mut acquired.commands)));
-                }
-            }
-            Err(error) => tracing::error!(%error, "HLS acquisition task failed"),
-        }
-        self.quiet_at = Some(generation);
-        Poll::Ready(None)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,16 +134,6 @@ struct SessionTurns {
 }
 
 impl SessionTurns {
-    fn next(&mut self, has_incoming: bool) -> SessionSlot {
-        let incoming = self.incoming && has_incoming;
-        self.incoming = has_incoming && !self.incoming;
-        if incoming {
-            SessionSlot::Incoming
-        } else {
-            SessionSlot::Active
-        }
-    }
-
     fn dispatch<S>(&mut self, coord: &HlsCoord<S>, ctx: &PlanCtx<S>, budget: usize) -> Vec<FetchCmd>
     where
         S: HasPool<u8> + Send + Sync + 'static,
@@ -220,6 +210,16 @@ impl SessionTurns {
             }
         }
         cmds
+    }
+
+    fn next(&mut self, has_incoming: bool) -> SessionSlot {
+        let incoming = self.incoming && has_incoming;
+        self.incoming = has_incoming && !self.incoming;
+        if incoming {
+            SessionSlot::Incoming
+        } else {
+            SessionSlot::Active
+        }
     }
 }
 

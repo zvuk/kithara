@@ -38,6 +38,33 @@ pub struct ScopeSender<'sender, R: Protocol, M: Protocol> {
 }
 
 impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
+    /// Queues Close on the slot's reserved credit; normal batches cannot fill it.
+    ///
+    /// # Errors
+    /// Returns [`StaleScope`] unless this generation is open.
+    pub fn close(&mut self, id: ScopeId) -> Result<(), StaleScope> {
+        let slot = self
+            .slots
+            .get_mut(usize::from(id.index))
+            .ok_or(StaleScope)?;
+        if slot.generation != id.generation || slot.state != State::Open {
+            return Err(StaleScope);
+        }
+        debug_assert!(
+            self.staged.len() < self.commands.vacant_len(),
+            "each scope reserves one Close credit"
+        );
+        self.staged.push(Item::Close(id));
+        slot.state = State::Closing;
+        Ok(())
+    }
+
+    /// Receipts wake this owner until it releases the registration.
+    pub fn hold(&mut self, waker: Waker) {
+        self.answered.register(&waker);
+        self.holder = Some(waker);
+    }
+
     /// Opens a free slot, checking its target count before looking for room.
     ///
     /// # Errors
@@ -61,39 +88,6 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
         })
     }
 
-    /// Borrows an open or closing scope of this generation.
-    pub fn scope(&mut self, id: ScopeId) -> Option<ScopeSender<'_, R, M>> {
-        let slot = self.slots.get(usize::from(id.index))?;
-        if slot.generation != id.generation || slot.state == State::Free {
-            return None;
-        }
-        Some(ScopeSender {
-            sender: self,
-            index: id.index,
-        })
-    }
-
-    /// Queues Close on the slot's reserved credit; normal batches cannot fill it.
-    ///
-    /// # Errors
-    /// Returns [`StaleScope`] unless this generation is open.
-    pub fn close(&mut self, id: ScopeId) -> Result<(), StaleScope> {
-        let slot = self
-            .slots
-            .get_mut(usize::from(id.index))
-            .ok_or(StaleScope)?;
-        if slot.generation != id.generation || slot.state != State::Open {
-            return Err(StaleScope);
-        }
-        debug_assert!(
-            self.staged.len() < self.commands.vacant_len(),
-            "each scope reserves one Close credit"
-        );
-        self.staged.push(Item::Close(id));
-        slot.state = State::Closing;
-        Ok(())
-    }
-
     /// Publishes everything staged in this pass with one ring-index store, returning its item count.
     ///
     /// # Errors
@@ -114,17 +108,6 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
         let published = self.commands.push_iter(self.staged.drain(..));
         debug_assert_eq!(published, staged, "admitted pass fits in the command ring");
         Ok(published)
-    }
-
-    /// Reads and settles one root receipt without consuming scope replies.
-    pub fn root_receipt(&mut self) -> Option<crate::Receipt<R>> {
-        if let Some(holder) = &self.holder {
-            self.answered.register(holder);
-        }
-        self.recover_orphans();
-        let receipt = self.root_receipts.try_pop()?;
-        self.root.settle(&receipt);
-        Some(receipt)
     }
 
     /// Reads one receipt, root first, and settles the corresponding level's credits and basis.
@@ -160,18 +143,6 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
         }
     }
 
-    /// Receipts wake this owner until it releases the registration.
-    pub fn hold(&mut self, waker: Waker) {
-        self.answered.register(&waker);
-        self.holder = Some(waker);
-    }
-
-    /// Stops waking the owner; queued receipts remain readable.
-    pub fn release(&mut self) {
-        self.holder = None;
-        self.answered.register(Waker::noop());
-    }
-
     fn recover_orphans(&mut self) {
         if self.root_receipts.write_is_held() || self.scope_receipts.write_is_held() {
             return;
@@ -192,6 +163,35 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
             };
             debug_assert!(pushed, "credits bound orphaned receipts");
         }
+    }
+
+    /// Stops waking the owner; queued receipts remain readable.
+    pub fn release(&mut self) {
+        self.holder = None;
+        self.answered.register(Waker::noop());
+    }
+
+    /// Reads and settles one root receipt without consuming scope replies.
+    pub fn root_receipt(&mut self) -> Option<crate::Receipt<R>> {
+        if let Some(holder) = &self.holder {
+            self.answered.register(holder);
+        }
+        self.recover_orphans();
+        let receipt = self.root_receipts.try_pop()?;
+        self.root.settle(&receipt);
+        Some(receipt)
+    }
+
+    /// Borrows an open or closing scope of this generation.
+    pub fn scope(&mut self, id: ScopeId) -> Option<ScopeSender<'_, R, M>> {
+        let slot = self.slots.get(usize::from(id.index))?;
+        if slot.generation != id.generation || slot.state == State::Free {
+            return None;
+        }
+        Some(ScopeSender {
+            sender: self,
+            index: id.index,
+        })
     }
 }
 

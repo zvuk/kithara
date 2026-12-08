@@ -128,10 +128,10 @@ impl Volume {
 }
 
 impl<'a> HostStorage<'a> {
-    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
     #[cfg(unix)]
     const CARGO_LOCK: &'static str =
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"));
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
     pub(super) fn new(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
         let host_root = config.host.host_root.clone();
@@ -149,81 +149,41 @@ impl<'a> HostStorage<'a> {
         })
     }
 
-    #[cfg(test)]
-    fn for_test(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
-        let host_root = config.host.host_root.clone();
-        let build_root = config.host.build_root().to_path_buf();
-        validate_root(&host_root)?;
-        validate_root(&build_root)?;
-        Ok(Self {
-            scratch_root: host_root.join("scratch"),
-            host_root,
-            build_root,
-            config,
-            process,
-            available_sequence: RefCell::new(VecDeque::new()),
-        })
-    }
-
-    #[cfg(test)]
-    fn set_available_sequence(&mut self, sequence: impl IntoIterator<Item = u64>) {
-        self.available_sequence = RefCell::new(sequence.into_iter().collect());
-    }
-
-    /// Reclaims what it can and checks the directories a job needs, but leaves
-    /// whether the job has room to the job's own gate. That gate waits for room
-    /// a neighbour still holds and reclaims build caches until it appears.
-    /// Refusing here as well was a second, impatient answer to the same
-    /// question: a job that arrived while a peer's cleanup held the lock on a
-    /// full volume was failed at once, though the peer was freeing that room.
-    pub(super) fn preflight(&self) -> Result<()> {
-        if let Err(error) = self.cleanup() {
-            warn!(%error, "pre-job cleanup failed; the job's room gate decides admission");
+    fn active(&self, path: &Path) -> bool {
+        let lease_active = self.lease_directory_active(&path.join(".kithara-ci-leases"));
+        let legacy_active = self.legacy_marker_active(&path.join(".kithara-ci-active"));
+        if lease_active || legacy_active {
+            return true;
         }
-        let free = self.free_bytes()?;
-        let (pressure, volume) = self.worst_pressure()?;
-        if pressure != Pressure::Normal {
-            warn!(volume = %volume.path.display(), ?pressure, "CI volume is under pressure");
-        }
-
-        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
-            let directory = self.host_root.join(name);
-            if !directory.is_dir() {
-                bail!("missing CI directory: {}", directory.display());
-            }
-            writable_probe(&directory)?;
-        }
-        let workspaces = self.build_root.join("workspaces");
-        if !workspaces.is_dir() {
-            bail!("missing CI directory: {}", workspaces.display());
-        }
-        writable_probe(&workspaces)?;
         self.process
-            .require_tools(&["git", "kache", "rustup", "sccache"])?;
-        let requested_toolchain = self
-            .process
-            .environment_var("RUSTUP_TOOLCHAIN")
-            .and_then(|value| value.into_string().ok())
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
-        let is_provision = self
-            .process
-            .environment_var("KITHARA_PIPELINE_KIND")
-            .is_some_and(|kind| kind == "provision");
-        if let Err(error) = super::toolchain::ToolchainInstaller::new(self.config, self.process)
-            .verify_rust(requested_toolchain.as_deref())
-        {
-            if is_provision {
-                warn!(
-                    %error,
-                    "host toolchain does not match pins; continuing because this is a provision run"
-                );
-            } else {
-                return Err(error);
-            }
+            .command("/usr/sbin/lsof")
+            .arg("-t")
+            .arg("+D")
+            .arg(path)
+            .output()
+            .as_ref()
+            .is_ok_and(reports_open_files)
+    }
+
+    /// What launchd says about each agent work depends on.
+    ///
+    /// On a host with no launchd there is nothing to say, and this must not
+    /// invent a fault: the Linux executor runs the same command.
+    fn agent_states(&self) -> BTreeMap<&'a str, &'static str> {
+        if !Path::new(consts::LAUNCHCTL).is_file() {
+            return self
+                .config
+                .host
+                .always_on_agents
+                .iter()
+                .map(|name| (name.as_str(), consts::AGENT_ABSENT))
+                .collect();
         }
-        info!(free_bytes = free, ?pressure, "host preflight passed");
-        Ok(())
+        let listing = self
+            .process
+            .capture(consts::LAUNCHCTL, &["list"], "launchd agent listing")
+            .unwrap_or_default();
+        agent_states_from(&listing, &self.config.host.always_on_agents)
     }
 
     pub(super) fn cleanup(&self) -> Result<()> {
@@ -349,16 +309,40 @@ impl<'a> HostStorage<'a> {
         rotation
     }
 
-    fn prune_build_caches(&self) -> Result<Vec<PathBuf>> {
-        if let Err(error) = kache::reclaim_local_stores(self.config, self.process) {
-            warn!(%error, "local compiler stores could not be collected");
-        }
-        let roots = build_cache::budget_roots(
-            &self.build_root.join("workspaces/gitlab"),
-            &self.host_root.join("cache"),
-        )?;
-        build_cache::enforce_budget(&roots, self.config.host.build_cache_budget_bytes()?)?;
-        Ok(roots)
+    /// The free space a used-bytes threshold was asking for.
+    fn floor(&self, threshold: u64) -> u64 {
+        self.config.host.quota_bytes.saturating_sub(threshold)
+    }
+
+    #[cfg(test)]
+    fn for_test(config: &'a CiConfig, process: &'a Process) -> Result<Self> {
+        let host_root = config.host.host_root.clone();
+        let build_root = config.host.build_root().to_path_buf();
+        validate_root(&host_root)?;
+        validate_root(&build_root)?;
+        Ok(Self {
+            scratch_root: host_root.join("scratch"),
+            host_root,
+            build_root,
+            config,
+            process,
+            available_sequence: RefCell::new(VecDeque::new()),
+        })
+    }
+
+    /// What is left on the volume with the least to spare — the one the pressure
+    /// verdict comes from, since every volume is judged against the same floors.
+    ///
+    /// Summing bytes spent across volumes measured neither: on a shared APFS
+    /// container a volume's used space counts what its neighbours hold, so the
+    /// total ran past the quota it was being compared with. This host reported
+    /// 470 GB spent on a 300 GB quota while it had 44 GB free.
+    fn free_bytes(&self) -> Result<u64> {
+        self.volumes()?
+            .into_iter()
+            .map(|volume| volume.available)
+            .min()
+            .context("no CI volume to measure")
     }
 
     pub(super) fn health(&self) -> Result<()> {
@@ -404,320 +388,91 @@ impl<'a> HostStorage<'a> {
         Ok(())
     }
 
-    /// What launchd says about each agent work depends on.
+    fn is_removable(&self, target: &Path) -> bool {
+        is_removable_under(&self.host_root, target, &self.config.host.removable_roots)
+            || is_removable_under(&self.build_root, target, &["workspaces"])
+            || target
+                .strip_prefix(
+                    self.build_root
+                        .join(consts::CARGO_HOME_DIR)
+                        .join("git/checkouts"),
+                )
+                .is_ok_and(is_cargo_git_revision)
+            || is_removable_under(
+                &self.scratch_root,
+                target,
+                &CacheTrust::ALL.map(CacheTrust::as_str),
+            )
+    }
+
+    /// Whether `tart` reports the job VM as running.
     ///
-    /// On a host with no launchd there is nothing to say, and this must not
-    /// invent a fault: the Linux executor runs the same command.
-    fn agent_states(&self) -> BTreeMap<&'a str, &'static str> {
-        if !Path::new(consts::LAUNCHCTL).is_file() {
-            return self
-                .config
-                .host
-                .always_on_agents
-                .iter()
-                .map(|name| (name.as_str(), consts::AGENT_ABSENT))
-                .collect();
-        }
-        let listing = self
+    /// A question that cannot be answered answers `true`: an unreadable listing
+    /// must not become permission to delete a guest that may be serving jobs.
+    fn job_vm_is_running(&self, tart: &Path) -> bool {
+        let Ok(output) = self
             .process
-            .capture(consts::LAUNCHCTL, &["list"], "launchd agent listing")
-            .unwrap_or_default();
-        agent_states_from(&listing, &self.config.host.always_on_agents)
-    }
-
-    /// What is left on the volume with the least to spare — the one the pressure
-    /// verdict comes from, since every volume is judged against the same floors.
-    ///
-    /// Summing bytes spent across volumes measured neither: on a shared APFS
-    /// container a volume's used space counts what its neighbours hold, so the
-    /// total ran past the quota it was being compared with. This host reported
-    /// 470 GB spent on a 300 GB quota while it had 44 GB free.
-    fn free_bytes(&self) -> Result<u64> {
-        self.volumes()?
-            .into_iter()
-            .map(|volume| volume.available)
-            .min()
-            .context("no CI volume to measure")
-    }
-
-    /// Every volume CI storage sits on, in the order they should be reported.
-    ///
-    /// The guest images can be given a volume of their own, so that one guest
-    /// growing cannot refuse work for lanes that never touch it. `df` on the
-    /// checkout root then stops seeing them entirely, and a watchdog blind to
-    /// the largest consumer on the machine is worse than one watching a single
-    /// shared volume. Anything reached through `vm` that turns out to live on
-    /// another filesystem is measured as well.
-    fn volumes(&self) -> Result<Vec<Volume>> {
-        let mut volumes = vec![Volume::read(&self.host_root)?];
-        if self.build_root != self.host_root
-            && let Ok(build_root) = self.build_root.canonicalize()
-            && !build_root.starts_with(&self.host_root)
-        {
-            volumes.push(Volume::read(&build_root)?);
-        }
-        let guests = self.host_root.join("vm");
-        if guests.is_dir()
-            && let Ok(guests) = guests.canonicalize()
-            && !guests.starts_with(&self.host_root)
-            && !volumes
-                .iter()
-                .any(|volume| guests.starts_with(&volume.path))
-        {
-            volumes.push(Volume::read(&guests)?);
-        }
-        Ok(volumes)
-    }
-
-    /// The worst any single volume is doing, and which one that is.
-    ///
-    /// Summing them would let a roomy volume hide a full one, which is the
-    /// failure this split exists to prevent.
-    fn worst_pressure(&self) -> Result<(Pressure, Volume)> {
-        #[cfg(test)]
-        if let Some(available) = self.available_sequence.borrow_mut().pop_front() {
-            let volume = Volume {
-                path: self.host_root.clone(),
-                total: self.config.host.quota_bytes,
-                available,
-            };
-            return Ok((self.pressure_of(&volume), volume));
-        }
-        let mut volumes = self.volumes()?.into_iter();
-        let first = volumes.next().context("no CI volume to measure")?;
-        let mut worst = (self.pressure_of(&first), first);
-        for volume in volumes {
-            let pressure = self.pressure_of(&volume);
-            if pressure > worst.0 {
-                worst = (pressure, volume);
-            }
-        }
-        Ok(worst)
-    }
-
-    /// Pressure is what is left, not what was spent.
-    ///
-    /// The thresholds are written as bytes used against `quota_bytes`, and this
-    /// reads them as the free space each one intends to keep: a volume at the
-    /// reject threshold is one with `quota - reject` bytes to spare. On an APFS
-    /// container the volume shares, the two are not the same question. This one
-    /// measured 279 GB with 170 used — never within 100 GB of a 285 GB reject
-    /// threshold, so cleanup stayed `Normal` and never recycled the guest —
-    /// while jobs were already being refused for having 10 GB free where the
-    /// preflight wants 15.
-    ///
-    /// Read this way the ladder and the refusal agree by construction:
-    /// `quota - reject` is exactly the free space a job is required to find.
-    fn pressure_of(&self, volume: &Volume) -> Pressure {
-        pressure_for(
-            volume.available,
-            self.floor(self.config.host.soft_cleanup_bytes),
-            self.floor(self.config.host.aggressive_cleanup_bytes),
-            self.floor(self.config.host.reject_bytes),
-        )
-    }
-
-    /// The free space a used-bytes threshold was asking for.
-    fn floor(&self, threshold: u64) -> u64 {
-        self.config.host.quota_bytes.saturating_sub(threshold)
-    }
-
-    /// What a volume is short of the floor the soft threshold asks for.
-    ///
-    /// The build cache budget is a ceiling, and a ceiling answers a question no
-    /// job asks: it caps one cache without knowing whether the volume has room.
-    /// Two checkouts holding 88 and 95 GB were each under the 100 GB ceiling, so
-    /// every hourly pass reported `bytes_freed=0` while the volume they share
-    /// sat below the floor and jobs were already being refused for space.
-    fn shortfall_to_the_floor(&self, volume: &Volume) -> u64 {
-        self.floor(self.config.host.soft_cleanup_bytes)
-            .saturating_sub(volume.available)
-    }
-
-    /// Cache namespaces nothing writes to any more, once they have gone quiet
-    /// for a week.
-    fn prune_retired_caches(&self, age: Duration) -> Result<()> {
-        let directory = self.host_root.join("cache");
-        if !directory.is_dir() {
-            return Ok(());
-        }
-        for entry in fs::read_dir(&directory)
-            .with_context(|| format!("reading cache directory {}", directory.display()))?
-        {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if self
-                .config
-                .host
-                .cache_namespaces
-                .iter()
-                .map(String::as_str)
-                .chain(consts::PREVIOUS_CACHE_NAMESPACES)
-                .any(|namespace| namespace == name.as_ref())
-            {
-                continue;
-            }
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path)?;
-            if !metadata.file_type().is_dir() || !older_than(&metadata, age)? {
-                continue;
-            }
-            if self.active(&path) {
-                info!(path = %path.display(), "keeping active CI path");
-                continue;
-            }
-            info!(path = %path.display(), "removing retired cache namespace");
-            self.remove_path(&path)?;
-        }
-        Ok(())
-    }
-
-    fn prune_host_trees(&self, relative: &str, age: Duration) -> Result<()> {
-        self.prune_old_trees(&self.host_root, relative, age, Liveness::Ask)
-    }
-
-    /// Prune what the lanes leave behind in their scratch root.
-    ///
-    /// `CiEnvironment` points every lane's `TMPDIR` at a namespace under
-    /// [`scratch_root`], which sits outside both CI roots for three reasons of
-    /// its own — see its doc comment — so no step in this ladder could reach it
-    /// and nothing ever came back for it. A job killed before its temporaries
-    /// drop leaves them where they are, and cancellation is routine for fork
-    /// branches, so the leak is steady rather than exceptional.
-    ///
-    /// Measured on the CI host 2026-08-22: sixty-eight thousand directories
-    /// holding 3.5 gibibytes across the three namespaces, the oldest from
-    /// 18 August, growing by roughly 660 mebibytes a day — on the same APFS
-    /// container whose free space every pressure threshold is read from.
-    ///
-    /// Age is the whole signal here, unlike the workspaces beside it: a
-    /// namespace entry belongs to one job and is never handed to another, so
-    /// its timestamp is its creation, and a day is more than ten times the
-    /// longest lane. The namespaces themselves are never candidates, because
-    /// `prune_old_trees` only ever offers their children.
-    fn prune_scratch_trees(&self, age: Duration) -> Result<()> {
-        for trust in CacheTrust::ALL {
-            self.prune_old_trees(&self.scratch_root, trust.as_str(), age, Liveness::Age)?;
-        }
-        Ok(())
-    }
-
-    fn prune_old_trees(
-        &self,
-        root: &Path,
-        relative: &str,
-        age: Duration,
-        liveness: Liveness,
-    ) -> Result<()> {
-        let directory = root.join(relative);
-        if !directory.is_dir() {
-            return Ok(());
-        }
-        for entry in fs::read_dir(&directory)
-            .with_context(|| format!("reading cleanup directory {}", directory.display()))?
-        {
-            let entry = entry?;
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path)?;
-            if !metadata.file_type().is_dir() || !older_than(&metadata, age)? {
-                continue;
-            }
-            if liveness == Liveness::Ask && self.active(&path) {
-                info!(path = %path.display(), "keeping active CI path");
-                continue;
-            }
-            self.remove_path(&path)?;
-        }
-        Ok(())
-    }
-
-    fn prune_host_files(&self, relative: &str, age: Duration) -> Result<()> {
-        let directory = self.host_root.join(relative);
-        if !directory.is_dir() {
-            return Ok(());
-        }
-        self.prune_old_files_recursive(&directory, age)
-    }
-
-    fn prune_old_files_recursive(&self, directory: &Path, age: Duration) -> Result<()> {
-        let mut subdirectories = Vec::new();
-        for entry in fs::read_dir(directory)
-            .with_context(|| format!("reading cleanup directory {}", directory.display()))?
-        {
-            let entry = entry?;
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path)?;
-            if metadata.file_type().is_symlink() {
-                if older_than(&metadata, age)? {
-                    self.remove_path(&path)?;
-                }
-            } else if metadata.is_dir() {
-                self.prune_old_files_recursive(&path, age)?;
-                subdirectories.push(path);
-            } else if metadata.is_file() && older_than(&metadata, age)? {
-                self.remove_path(&path)?;
-            }
-        }
-        for directory in subdirectories {
-            if fs::read_dir(&directory)?.next().is_none() {
-                self.remove_path(&directory)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn rotate_logs(&self) -> Result<()> {
-        let directory = self.host_root.join("logs");
-        if !directory.is_dir() {
-            return Ok(());
-        }
-        let mut paths = Vec::new();
-        for entry in fs::read_dir(&directory)
-            .with_context(|| format!("reading log directory {}", directory.display()))?
-        {
-            let entry = entry.with_context(|| {
-                format!("reading log directory entry in {}", directory.display())
-            })?;
-            paths.push(entry.path());
-        }
-        paths.sort();
-
-        let mut first_error = None;
-        for path in paths {
-            if let Err(error) =
-                log_rotation::rotate_log(&path, self.config.host.log_limit_bytes, |oldest| {
-                    self.remove_path(oldest)
-                })
-            {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                } else {
-                    warn!(
-                        path = %path.display(),
-                        error = %format_args!("{error:#}"),
-                        "additional log rotation failed"
-                    );
-                }
-            }
-        }
-        first_error.map_or(Ok(()), Err)
-    }
-
-    fn active(&self, path: &Path) -> bool {
-        let lease_active = self.lease_directory_active(&path.join(".kithara-ci-leases"));
-        let legacy_active = self.legacy_marker_active(&path.join(".kithara-ci-active"));
-        if lease_active || legacy_active {
+            .command(tart)
+            .args(["list", "--format", "json"])
+            .output()
+        else {
+            return true;
+        };
+        if !output.status.success() {
             return true;
         }
-        self.process
-            .command("/usr/sbin/lsof")
-            .arg("-t")
-            .arg("+D")
-            .arg(path)
-            .output()
-            .as_ref()
-            .is_ok_and(reports_open_files)
+        let Ok(listed) = serde_json::from_slice::<Vec<TartVm>>(&output.stdout) else {
+            return true;
+        };
+        listed
+            .iter()
+            .any(|vm| vm.name == consts::JOB_VM_NAME && vm.running)
+    }
+
+    /// The largest trees under the CI roots, largest first.
+    ///
+    /// Measured two levels down, so an answer names a subsystem — `vm/tart`,
+    /// `cache/trusted`, one runner's workspaces — rather than the volume it is
+    /// already known to be on. A first-level directory with nothing measured
+    /// below it stands for itself.
+    ///
+    /// One `du` over every root, with its duration in the log: the walk this
+    /// replaced ran file by file in this process after `cleanup completed`, so
+    /// a pass killed at its deadline left no trace of the step it was in. Sizes
+    /// are allocated, what the volume pays: a sparse disk image counts what it
+    /// holds, not what it could grow to. What `du` cannot read it skips and
+    /// says so, exiting non-zero; the rest of its answer still stands, because
+    /// this runs while jobs are being refused and a tree vanishing under a
+    /// running job is no reason to name nothing.
+    fn largest_trees(&self, count: usize) -> Vec<(PathBuf, u64)> {
+        let mut roots = vec![self.host_root.clone()];
+        if !self.build_root.starts_with(&self.host_root) {
+            roots.push(self.build_root.clone());
+        }
+        let label = "measure the largest CI trees";
+        info!(step = label, "starting");
+        let started = Instant::now();
+        let output = self.process.resolve_program("du").and_then(|du| {
+            let mut command = self.process.command(du);
+            command.args(["-k", "-d", "2"]).args(&roots);
+            crate::child::output(&mut command, None, consts::CONTROL_TIMEOUT)
+        });
+        info!(
+            step = label,
+            seconds = started.elapsed().as_secs_f64(),
+            "done"
+        );
+        let output = match output {
+            Ok(output) => output,
+            Err(error) => {
+                warn!(%error, "could not measure the CI trees");
+                return Vec::new();
+            }
+        };
+        let mut sizes = deepest_trees(&String::from_utf8_lossy(&output.stdout), &roots);
+        sizes.sort_unstable_by_key(|(_, bytes)| Reverse(*bytes));
+        sizes.truncate(count);
+        sizes
     }
 
     fn lease_directory_active(&self, leases: &Path) -> bool {
@@ -730,6 +485,24 @@ impl<'a> HostStorage<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => {
                 warn!(path = %leases.display(), %error, "could not inspect CI cache leases");
+                true
+            }
+        }
+    }
+
+    fn lease_is_fresh(&self, marker: &Path, metadata: &fs::Metadata) -> bool {
+        let lease = Duration::from_secs(self.config.host.active_lease_hours * 60 * 60);
+        match older_than(metadata, lease) {
+            Ok(false) => true,
+            Ok(true) => {
+                warn!(path = %marker.display(), "removing stale CI cache lease");
+                if let Err(error) = fs::remove_file(marker) {
+                    warn!(path = %marker.display(), %error, "could not remove stale CI cache lease");
+                }
+                false
+            }
+            Err(error) => {
+                warn!(path = %marker.display(), %error, "could not read CI cache lease age");
                 true
             }
         }
@@ -789,40 +562,82 @@ impl<'a> HostStorage<'a> {
         active
     }
 
-    fn lease_is_fresh(&self, marker: &Path, metadata: &fs::Metadata) -> bool {
-        let lease = Duration::from_secs(self.config.host.active_lease_hours * 60 * 60);
-        match older_than(metadata, lease) {
-            Ok(false) => true,
-            Ok(true) => {
-                warn!(path = %marker.display(), "removing stale CI cache lease");
-                if let Err(error) = fs::remove_file(marker) {
-                    warn!(path = %marker.display(), %error, "could not remove stale CI cache lease");
-                }
-                false
+    /// Reclaims what it can and checks the directories a job needs, but leaves
+    /// whether the job has room to the job's own gate. That gate waits for room
+    /// a neighbour still holds and reclaims build caches until it appears.
+    /// Refusing here as well was a second, impatient answer to the same
+    /// question: a job that arrived while a peer's cleanup held the lock on a
+    /// full volume was failed at once, though the peer was freeing that room.
+    pub(super) fn preflight(&self) -> Result<()> {
+        if let Err(error) = self.cleanup() {
+            warn!(%error, "pre-job cleanup failed; the job's room gate decides admission");
+        }
+        let free = self.free_bytes()?;
+        let (pressure, volume) = self.worst_pressure()?;
+        if pressure != Pressure::Normal {
+            warn!(volume = %volume.path.display(), ?pressure, "CI volume is under pressure");
+        }
+
+        for name in ["cache", "logs", "toolchains", "vm", "workspaces"] {
+            let directory = self.host_root.join(name);
+            if !directory.is_dir() {
+                bail!("missing CI directory: {}", directory.display());
             }
-            Err(error) => {
-                warn!(path = %marker.display(), %error, "could not read CI cache lease age");
-                true
+            writable_probe(&directory)?;
+        }
+        let workspaces = self.build_root.join("workspaces");
+        if !workspaces.is_dir() {
+            bail!("missing CI directory: {}", workspaces.display());
+        }
+        writable_probe(&workspaces)?;
+        self.process
+            .require_tools(&["git", "kache", "rustup", "sccache"])?;
+        let requested_toolchain = self
+            .process
+            .environment_var("RUSTUP_TOOLCHAIN")
+            .and_then(|value| value.into_string().ok())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let is_provision = self
+            .process
+            .environment_var("KITHARA_PIPELINE_KIND")
+            .is_some_and(|kind| kind == "provision");
+        if let Err(error) = super::toolchain::ToolchainInstaller::new(self.config, self.process)
+            .verify_rust(requested_toolchain.as_deref())
+        {
+            if is_provision {
+                warn!(
+                    %error,
+                    "host toolchain does not match pins; continuing because this is a provision run"
+                );
+            } else {
+                return Err(error);
             }
         }
+        info!(free_bytes = free, ?pressure, "host preflight passed");
+        Ok(())
     }
 
-    fn remove_path(&self, path: &Path) -> Result<()> {
-        if !self.is_removable(path) {
-            bail!("refusing to remove unsafe CI path: {}", path.display());
-        }
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(error).with_context(|| format!("reading {}", path.display()));
-            }
-        };
-        if metadata.is_dir() && !metadata.file_type().is_symlink() {
-            fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
-        } else {
-            fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
-        }
+    /// Pressure is what is left, not what was spent.
+    ///
+    /// The thresholds are written as bytes used against `quota_bytes`, and this
+    /// reads them as the free space each one intends to keep: a volume at the
+    /// reject threshold is one with `quota - reject` bytes to spare. On an APFS
+    /// container the volume shares, the two are not the same question. This one
+    /// measured 279 GB with 170 used — never within 100 GB of a 285 GB reject
+    /// threshold, so cleanup stayed `Normal` and never recycled the guest —
+    /// while jobs were already being refused for having 10 GB free where the
+    /// preflight wants 15.
+    ///
+    /// Read this way the ladder and the refusal agree by construction:
+    /// `quota - reject` is exactly the free space a job is required to find.
+    fn pressure_of(&self, volume: &Volume) -> Pressure {
+        pressure_for(
+            volume.available,
+            self.floor(self.config.host.soft_cleanup_bytes),
+            self.floor(self.config.host.aggressive_cleanup_bytes),
+            self.floor(self.config.host.reject_bytes),
+        )
     }
 
     /// Delete the macOS job VM once no runner is serving from it.
@@ -883,28 +698,16 @@ impl<'a> HostStorage<'a> {
         }
     }
 
-    /// Whether `tart` reports the job VM as running.
-    ///
-    /// A question that cannot be answered answers `true`: an unreadable listing
-    /// must not become permission to delete a guest that may be serving jobs.
-    fn job_vm_is_running(&self, tart: &Path) -> bool {
-        let Ok(output) = self
-            .process
-            .command(tart)
-            .args(["list", "--format", "json"])
-            .output()
-        else {
-            return true;
-        };
-        if !output.status.success() {
-            return true;
+    fn prune_build_caches(&self) -> Result<Vec<PathBuf>> {
+        if let Err(error) = kache::reclaim_local_stores(self.config, self.process) {
+            warn!(%error, "local compiler stores could not be collected");
         }
-        let Ok(listed) = serde_json::from_slice::<Vec<TartVm>>(&output.stdout) else {
-            return true;
-        };
-        listed
-            .iter()
-            .any(|vm| vm.name == consts::JOB_VM_NAME && vm.running)
+        let roots = build_cache::budget_roots(
+            &self.build_root.join("workspaces/gitlab"),
+            &self.host_root.join("cache"),
+        )?;
+        build_cache::enforce_budget(&roots, self.config.host.build_cache_budget_bytes()?)?;
+        Ok(roots)
     }
 
     #[cfg(unix)]
@@ -981,67 +784,264 @@ impl<'a> HostStorage<'a> {
         Ok(())
     }
 
-    fn is_removable(&self, target: &Path) -> bool {
-        is_removable_under(&self.host_root, target, &self.config.host.removable_roots)
-            || is_removable_under(&self.build_root, target, &["workspaces"])
-            || target
-                .strip_prefix(
-                    self.build_root
-                        .join(consts::CARGO_HOME_DIR)
-                        .join("git/checkouts"),
-                )
-                .is_ok_and(is_cargo_git_revision)
-            || is_removable_under(
-                &self.scratch_root,
-                target,
-                &CacheTrust::ALL.map(CacheTrust::as_str),
-            )
+    fn prune_host_files(&self, relative: &str, age: Duration) -> Result<()> {
+        let directory = self.host_root.join(relative);
+        if !directory.is_dir() {
+            return Ok(());
+        }
+        self.prune_old_files_recursive(&directory, age)
     }
 
-    /// The largest trees under the CI roots, largest first.
-    ///
-    /// Measured two levels down, so an answer names a subsystem — `vm/tart`,
-    /// `cache/trusted`, one runner's workspaces — rather than the volume it is
-    /// already known to be on. A first-level directory with nothing measured
-    /// below it stands for itself.
-    ///
-    /// One `du` over every root, with its duration in the log: the walk this
-    /// replaced ran file by file in this process after `cleanup completed`, so
-    /// a pass killed at its deadline left no trace of the step it was in. Sizes
-    /// are allocated, what the volume pays: a sparse disk image counts what it
-    /// holds, not what it could grow to. What `du` cannot read it skips and
-    /// says so, exiting non-zero; the rest of its answer still stands, because
-    /// this runs while jobs are being refused and a tree vanishing under a
-    /// running job is no reason to name nothing.
-    fn largest_trees(&self, count: usize) -> Vec<(PathBuf, u64)> {
-        let mut roots = vec![self.host_root.clone()];
-        if !self.build_root.starts_with(&self.host_root) {
-            roots.push(self.build_root.clone());
+    fn prune_host_trees(&self, relative: &str, age: Duration) -> Result<()> {
+        self.prune_old_trees(&self.host_root, relative, age, Liveness::Ask)
+    }
+
+    fn prune_old_files_recursive(&self, directory: &Path, age: Duration) -> Result<()> {
+        let mut subdirectories = Vec::new();
+        for entry in fs::read_dir(directory)
+            .with_context(|| format!("reading cleanup directory {}", directory.display()))?
+        {
+            let entry = entry?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.file_type().is_symlink() {
+                if older_than(&metadata, age)? {
+                    self.remove_path(&path)?;
+                }
+            } else if metadata.is_dir() {
+                self.prune_old_files_recursive(&path, age)?;
+                subdirectories.push(path);
+            } else if metadata.is_file() && older_than(&metadata, age)? {
+                self.remove_path(&path)?;
+            }
         }
-        let label = "measure the largest CI trees";
-        info!(step = label, "starting");
-        let started = Instant::now();
-        let output = self.process.resolve_program("du").and_then(|du| {
-            let mut command = self.process.command(du);
-            command.args(["-k", "-d", "2"]).args(&roots);
-            crate::child::output(&mut command, None, consts::CONTROL_TIMEOUT)
-        });
-        info!(
-            step = label,
-            seconds = started.elapsed().as_secs_f64(),
-            "done"
-        );
-        let output = match output {
-            Ok(output) => output,
+        for directory in subdirectories {
+            if fs::read_dir(&directory)?.next().is_none() {
+                self.remove_path(&directory)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn prune_old_trees(
+        &self,
+        root: &Path,
+        relative: &str,
+        age: Duration,
+        liveness: Liveness,
+    ) -> Result<()> {
+        let directory = root.join(relative);
+        if !directory.is_dir() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&directory)
+            .with_context(|| format!("reading cleanup directory {}", directory.display()))?
+        {
+            let entry = entry?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.file_type().is_dir() || !older_than(&metadata, age)? {
+                continue;
+            }
+            if liveness == Liveness::Ask && self.active(&path) {
+                info!(path = %path.display(), "keeping active CI path");
+                continue;
+            }
+            self.remove_path(&path)?;
+        }
+        Ok(())
+    }
+
+    /// Cache namespaces nothing writes to any more, once they have gone quiet
+    /// for a week.
+    fn prune_retired_caches(&self, age: Duration) -> Result<()> {
+        let directory = self.host_root.join("cache");
+        if !directory.is_dir() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&directory)
+            .with_context(|| format!("reading cache directory {}", directory.display()))?
+        {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if self
+                .config
+                .host
+                .cache_namespaces
+                .iter()
+                .map(String::as_str)
+                .chain(consts::PREVIOUS_CACHE_NAMESPACES)
+                .any(|namespace| namespace == name.as_ref())
+            {
+                continue;
+            }
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.file_type().is_dir() || !older_than(&metadata, age)? {
+                continue;
+            }
+            if self.active(&path) {
+                info!(path = %path.display(), "keeping active CI path");
+                continue;
+            }
+            info!(path = %path.display(), "removing retired cache namespace");
+            self.remove_path(&path)?;
+        }
+        Ok(())
+    }
+
+    /// Prune what the lanes leave behind in their scratch root.
+    ///
+    /// `CiEnvironment` points every lane's `TMPDIR` at a namespace under
+    /// [`scratch_root`], which sits outside both CI roots for three reasons of
+    /// its own — see its doc comment — so no step in this ladder could reach it
+    /// and nothing ever came back for it. A job killed before its temporaries
+    /// drop leaves them where they are, and cancellation is routine for fork
+    /// branches, so the leak is steady rather than exceptional.
+    ///
+    /// Measured on the CI host 2026-08-22: sixty-eight thousand directories
+    /// holding 3.5 gibibytes across the three namespaces, the oldest from
+    /// 18 August, growing by roughly 660 mebibytes a day — on the same APFS
+    /// container whose free space every pressure threshold is read from.
+    ///
+    /// Age is the whole signal here, unlike the workspaces beside it: a
+    /// namespace entry belongs to one job and is never handed to another, so
+    /// its timestamp is its creation, and a day is more than ten times the
+    /// longest lane. The namespaces themselves are never candidates, because
+    /// `prune_old_trees` only ever offers their children.
+    fn prune_scratch_trees(&self, age: Duration) -> Result<()> {
+        for trust in CacheTrust::ALL {
+            self.prune_old_trees(&self.scratch_root, trust.as_str(), age, Liveness::Age)?;
+        }
+        Ok(())
+    }
+
+    fn remove_path(&self, path: &Path) -> Result<()> {
+        if !self.is_removable(path) {
+            bail!("refusing to remove unsafe CI path: {}", path.display());
+        }
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => {
-                warn!(%error, "could not measure the CI trees");
-                return Vec::new();
+                return Err(error).with_context(|| format!("reading {}", path.display()));
             }
         };
-        let mut sizes = deepest_trees(&String::from_utf8_lossy(&output.stdout), &roots);
-        sizes.sort_unstable_by_key(|(_, bytes)| Reverse(*bytes));
-        sizes.truncate(count);
-        sizes
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+        } else {
+            fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
+        }
+    }
+
+    fn rotate_logs(&self) -> Result<()> {
+        let directory = self.host_root.join("logs");
+        if !directory.is_dir() {
+            return Ok(());
+        }
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(&directory)
+            .with_context(|| format!("reading log directory {}", directory.display()))?
+        {
+            let entry = entry.with_context(|| {
+                format!("reading log directory entry in {}", directory.display())
+            })?;
+            paths.push(entry.path());
+        }
+        paths.sort();
+
+        let mut first_error = None;
+        for path in paths {
+            if let Err(error) =
+                log_rotation::rotate_log(&path, self.config.host.log_limit_bytes, |oldest| {
+                    self.remove_path(oldest)
+                })
+            {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                } else {
+                    warn!(
+                        path = %path.display(),
+                        error = %format_args!("{error:#}"),
+                        "additional log rotation failed"
+                    );
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    #[cfg(test)]
+    fn set_available_sequence(&mut self, sequence: impl IntoIterator<Item = u64>) {
+        self.available_sequence = RefCell::new(sequence.into_iter().collect());
+    }
+
+    /// What a volume is short of the floor the soft threshold asks for.
+    ///
+    /// The build cache budget is a ceiling, and a ceiling answers a question no
+    /// job asks: it caps one cache without knowing whether the volume has room.
+    /// Two checkouts holding 88 and 95 GB were each under the 100 GB ceiling, so
+    /// every hourly pass reported `bytes_freed=0` while the volume they share
+    /// sat below the floor and jobs were already being refused for space.
+    fn shortfall_to_the_floor(&self, volume: &Volume) -> u64 {
+        self.floor(self.config.host.soft_cleanup_bytes)
+            .saturating_sub(volume.available)
+    }
+
+    /// Every volume CI storage sits on, in the order they should be reported.
+    ///
+    /// The guest images can be given a volume of their own, so that one guest
+    /// growing cannot refuse work for lanes that never touch it. `df` on the
+    /// checkout root then stops seeing them entirely, and a watchdog blind to
+    /// the largest consumer on the machine is worse than one watching a single
+    /// shared volume. Anything reached through `vm` that turns out to live on
+    /// another filesystem is measured as well.
+    fn volumes(&self) -> Result<Vec<Volume>> {
+        let mut volumes = vec![Volume::read(&self.host_root)?];
+        if self.build_root != self.host_root
+            && let Ok(build_root) = self.build_root.canonicalize()
+            && !build_root.starts_with(&self.host_root)
+        {
+            volumes.push(Volume::read(&build_root)?);
+        }
+        let guests = self.host_root.join("vm");
+        if guests.is_dir()
+            && let Ok(guests) = guests.canonicalize()
+            && !guests.starts_with(&self.host_root)
+            && !volumes
+                .iter()
+                .any(|volume| guests.starts_with(&volume.path))
+        {
+            volumes.push(Volume::read(&guests)?);
+        }
+        Ok(volumes)
+    }
+
+    /// The worst any single volume is doing, and which one that is.
+    ///
+    /// Summing them would let a roomy volume hide a full one, which is the
+    /// failure this split exists to prevent.
+    fn worst_pressure(&self) -> Result<(Pressure, Volume)> {
+        #[cfg(test)]
+        if let Some(available) = self.available_sequence.borrow_mut().pop_front() {
+            let volume = Volume {
+                path: self.host_root.clone(),
+                total: self.config.host.quota_bytes,
+                available,
+            };
+            return Ok((self.pressure_of(&volume), volume));
+        }
+        let mut volumes = self.volumes()?.into_iter();
+        let first = volumes.next().context("no CI volume to measure")?;
+        let mut worst = (self.pressure_of(&first), first);
+        for volume in volumes {
+            let pressure = self.pressure_of(&volume);
+            if pressure > worst.0 {
+                worst = (pressure, volume);
+            }
+        }
+        Ok(worst)
     }
 }
 

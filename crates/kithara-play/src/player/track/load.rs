@@ -16,6 +16,127 @@ use super::{
 use crate::{OpenedTrack, PlayError, ResourceLoad};
 
 impl PlayerImpl {
+    fn accept_opened(
+        &mut self,
+        seq: Seq,
+        loaded: Loaded<OpenedTrack>,
+        out: &mut Outbox<'_>,
+    ) -> Settled {
+        self.lane.loaded(loaded.lane);
+        self.abr = loaded.opened.abr;
+        self.metadata = loaded.opened.metadata;
+        if self.lane.retiring() {
+            self.loading = None;
+            if let Err(error) = self.release_lane(out) {
+                warn!(%error, "released open waits for dispatcher room");
+            }
+            return Settled::Pending;
+        }
+        self.playhead = Some(loaded.opened.playhead);
+        self.engine_latency = loaded.engine_latency;
+        if self.segment.id == SegmentId::FIRST {
+            self.segment.ready = true;
+        }
+        let pcm = loaded.opened.pcm;
+        let prepared = pcm.next_chunk_info();
+        if let Some(meta) = prepared.filter(|meta| meta.segment == self.segment.id) {
+            self.segment.origin = Some(meta.timestamp);
+        }
+        self.source_basis = prepared;
+        self.observed_source = prepared;
+        self.extent = Extent::of(prepared);
+        self.segment.load_entry = true;
+        if let Some(loading) = self.loading.as_mut() {
+            loading.opened = Some(pcm);
+        }
+        if self.preparation_failure().is_some() {
+            self.loading = None;
+            if let Err(error) = self.release_lane(out) {
+                warn!(%error, "released open waits for dispatcher room");
+            }
+            return Settled::Pending;
+        }
+        self.reserved_ready();
+        let speed = self
+            .loading
+            .as_mut()
+            .and_then(|loading| loading.speed.take());
+        let entry = match speed {
+            Some((speed, target)) => self.execute_speed(speed, target, When::Next, out).map(drop),
+            None => Ok(()),
+        };
+        if let Err(error) = entry.and_then(|()| self.attach(out)) {
+            self.loading = None;
+            self.status = TrackStatus::Idle;
+            if let Err(error) = self.release_lane(out) {
+                warn!(%error, "refused open waits for dispatcher room");
+            }
+            return Settled::Rejected {
+                seq,
+                reason: Rejection::Refused(error),
+            };
+        }
+        self.promote(out);
+        Settled::Pending
+    }
+
+    pub(super) fn attach(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        if out.is_grouped() || self.seat.attaching().is_some() {
+            return Ok(());
+        }
+        let Some(loading) = self.loading.as_mut() else {
+            return Ok(());
+        };
+        let Some(slot) = self.seat.slot() else {
+            return Ok(());
+        };
+        if out.deck_available() == 0 {
+            return Err(PlayError::Full("deck"));
+        }
+        let Some(pcm) = loading.opened.take() else {
+            return Ok(());
+        };
+        let seq = loading.seq;
+        let at = When::Next;
+        let mut parts = self.seated_with_clock(
+            slot,
+            vec![DeckPart::Attach {
+                slot,
+                item_id: self.item,
+                pcm,
+                segment: self.segment.id,
+            }],
+        );
+        let start = self.play.is_some() && self.segment.ready;
+        if start {
+            parts.push(DeckPart::Start {
+                slot,
+                fade: Fade::Declick,
+            });
+        }
+        match out.deck_owned(at, parts) {
+            Ok(attach) => {
+                self.seat = Seat::Attaching {
+                    slot,
+                    attach: Attaching {
+                        seq: attach,
+                        caller: seq,
+                        at,
+                        replacement: false,
+                        play: if start { self.play.take() } else { None },
+                        obsolete: false,
+                    },
+                    releasing: false,
+                };
+                Ok(())
+            }
+            Err((error, mut parts)) => {
+                self.restore_attachment(&mut parts);
+                Err(error)
+            }
+        }
+    }
+
     pub(super) fn load(
         &mut self,
         item: ResourceLoad,
@@ -109,145 +230,35 @@ impl PlayerImpl {
         }
     }
 
-    fn accept_opened(
-        &mut self,
-        seq: Seq,
-        loaded: Loaded<OpenedTrack>,
-        out: &mut Outbox<'_>,
-    ) -> Settled {
-        self.lane.loaded(loaded.lane);
-        self.abr = loaded.opened.abr;
-        self.metadata = loaded.opened.metadata;
-        if self.lane.retiring() {
-            self.loading = None;
-            if let Err(error) = self.release_lane(out) {
-                warn!(%error, "released open waits for dispatcher room");
+    pub(super) fn promote(&mut self, out: &mut Outbox<'_>) {
+        let class = match self.status {
+            TrackStatus::Playing { .. } => ServiceClass::Audible,
+            TrackStatus::Ended { .. } | TrackStatus::Faded { .. } => ServiceClass::Idle,
+            _ if self.seat.slot().is_some() && self.class == ServiceClass::Idle => {
+                ServiceClass::Warm
             }
-            return Settled::Pending;
-        }
-        self.playhead = Some(loaded.opened.playhead);
-        self.engine_latency = loaded.engine_latency;
-        if self.segment.id == SegmentId::FIRST {
-            self.segment.ready = true;
-        }
-        let pcm = loaded.opened.pcm;
-        let prepared = pcm.next_chunk_info();
-        if let Some(meta) = prepared.filter(|meta| meta.segment == self.segment.id) {
-            self.segment.origin = Some(meta.timestamp);
-        }
-        self.source_basis = prepared;
-        self.observed_source = prepared;
-        self.extent = Extent::of(prepared);
-        self.segment.load_entry = true;
-        if let Some(loading) = self.loading.as_mut() {
-            loading.opened = Some(pcm);
-        }
-        if self.preparation_failure().is_some() {
-            self.loading = None;
-            if let Err(error) = self.release_lane(out) {
-                warn!(%error, "released open waits for dispatcher room");
-            }
-            return Settled::Pending;
-        }
-        self.reserved_ready();
-        let speed = self
-            .loading
-            .as_mut()
-            .and_then(|loading| loading.speed.take());
-        let entry = match speed {
-            Some((speed, target)) => self.execute_speed(speed, target, When::Next, out).map(drop),
-            None => Ok(()),
+            _ => return,
         };
-        if let Err(error) = entry.and_then(|()| self.attach(out)) {
-            self.loading = None;
-            self.status = TrackStatus::Idle;
-            if let Err(error) = self.release_lane(out) {
-                warn!(%error, "refused open waits for dispatcher room");
-            }
-            return Settled::Rejected {
-                seq,
-                reason: Rejection::Refused(error),
-            };
-        }
-        self.promote(out);
-        Settled::Pending
-    }
-
-    pub(super) fn settle_release(&mut self, receipt: &Receipt<DispatcherProtocol<ResourceLoad>>) {
-        match receipt.outcome() {
-            Outcome::Applied {
-                data: Dispatched::Released,
-                ..
-            } => {
-                self.finish_lane();
-            }
-            Outcome::Rejected(Rejection::Unanswered) => self.finish_lane(),
-            Outcome::Rejected(reason) => {
-                self.lane.releasing(None);
-                warn!(?reason, "dispatcher refused lane release");
-            }
-            Outcome::Applied { .. } => {
-                let seq = receipt.seq();
-                self.lane.releasing(None);
-                warn!(?seq, "lane release received a non-release answer");
+        if self.class != class
+            && let Some(lane) = self.lane.resident()
+        {
+            match out.prioritize(lane, class) {
+                Ok(_) => self.class = class,
+                Err(error) => warn!(%error, "a track waits to publish its service class"),
             }
         }
     }
 
-    pub(super) fn attach(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        if out.is_grouped() || self.seat.attaching().is_some() {
-            return Ok(());
-        }
-        let Some(loading) = self.loading.as_mut() else {
-            return Ok(());
-        };
-        let Some(slot) = self.seat.slot() else {
-            return Ok(());
-        };
-        if out.deck_available() == 0 {
-            return Err(PlayError::Full("deck"));
-        }
-        let Some(pcm) = loading.opened.take() else {
-            return Ok(());
-        };
-        let seq = loading.seq;
-        let at = When::Next;
-        let mut parts = self.seated_with_clock(
-            slot,
-            vec![DeckPart::Attach {
-                slot,
-                item_id: self.item,
-                pcm,
-                segment: self.segment.id,
-            }],
-        );
-        let start = self.play.is_some() && self.segment.ready;
-        if start {
-            parts.push(DeckPart::Start {
-                slot,
-                fade: Fade::Declick,
-            });
-        }
-        match out.deck_owned(at, parts) {
-            Ok(attach) => {
-                self.seat = Seat::Attaching {
-                    slot,
-                    attach: Attaching {
-                        seq: attach,
-                        caller: seq,
-                        at,
-                        replacement: false,
-                        play: if start { self.play.take() } else { None },
-                        obsolete: false,
-                    },
-                    releasing: false,
-                };
-                Ok(())
-            }
-            Err((error, mut parts)) => {
-                self.restore_attachment(&mut parts);
-                Err(error)
-            }
+    pub(super) fn reserved_ready(&mut self) {
+        if !self.preparation_closed()
+            && self.seat.slot().is_none()
+            && self.segment.ready
+            && self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| loading.opened.is_some())
+        {
+            self.status = TrackStatus::Loaded;
         }
     }
 
@@ -270,34 +281,23 @@ impl PlayerImpl {
         true
     }
 
-    pub(super) fn reserved_ready(&mut self) {
-        if !self.preparation_closed()
-            && self.seat.slot().is_none()
-            && self.segment.ready
-            && self
-                .loading
-                .as_ref()
-                .is_some_and(|loading| loading.opened.is_some())
-        {
-            self.status = TrackStatus::Loaded;
-        }
-    }
-
-    pub(super) fn promote(&mut self, out: &mut Outbox<'_>) {
-        let class = match self.status {
-            TrackStatus::Playing { .. } => ServiceClass::Audible,
-            TrackStatus::Ended { .. } | TrackStatus::Faded { .. } => ServiceClass::Idle,
-            _ if self.seat.slot().is_some() && self.class == ServiceClass::Idle => {
-                ServiceClass::Warm
+    pub(super) fn settle_release(&mut self, receipt: &Receipt<DispatcherProtocol<ResourceLoad>>) {
+        match receipt.outcome() {
+            Outcome::Applied {
+                data: Dispatched::Released,
+                ..
+            } => {
+                self.finish_lane();
             }
-            _ => return,
-        };
-        if self.class != class
-            && let Some(lane) = self.lane.resident()
-        {
-            match out.prioritize(lane, class) {
-                Ok(_) => self.class = class,
-                Err(error) => warn!(%error, "a track waits to publish its service class"),
+            Outcome::Rejected(Rejection::Unanswered) => self.finish_lane(),
+            Outcome::Rejected(reason) => {
+                self.lane.releasing(None);
+                warn!(?reason, "dispatcher refused lane release");
+            }
+            Outcome::Applied { .. } => {
+                let seq = receipt.seq();
+                self.lane.releasing(None);
+                warn!(?seq, "lane release received a non-release answer");
             }
         }
     }

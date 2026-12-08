@@ -77,6 +77,17 @@ impl Store {
         })
     }
 
+    /// Only an object that is not there reads as absent; a read the store
+    /// refused or never answered is a failure.
+    pub(super) fn get(&self, bucket: &str, object: &str) -> Result<Option<Vec<u8>>> {
+        let output = self.output(&["object", "show", &Self::remote(bucket, object)])?;
+        if output.status.code() == Some(Self::NOT_FOUND) {
+            return Ok(None);
+        }
+        require_success(&output, "read an object")?;
+        Ok(Some(output.stdout))
+    }
+
     pub(super) fn list(&self, bucket: &str, prefix: &str, recursive: bool) -> Result<Page> {
         let remote = Self::remote(bucket, prefix);
         let mut arguments = vec!["--json", "object", "list"];
@@ -125,12 +136,11 @@ impl Store {
         Ok(page)
     }
 
-    pub(super) fn remove(&self, bucket: &str, objects: &[String]) -> Result<()> {
-        let mut command = Command::new(&self.program);
-        command.args(["object", "remove", "--force"]);
-        command.args(objects.iter().map(|object| Self::remote(bucket, object)));
-        let output = command.output().context("start the store client")?;
-        require_success(&output, "remove entries")
+    fn output(&self, arguments: &[&str]) -> Result<Output> {
+        Command::new(&self.program)
+            .args(arguments)
+            .output()
+            .context("start the store client")
     }
 
     pub(super) fn put(&self, bucket: &str, object: &str, body: &[u8]) -> Result<()> {
@@ -154,26 +164,16 @@ impl Store {
         require_success(&output, "write an object")
     }
 
-    /// Only an object that is not there reads as absent; a read the store
-    /// refused or never answered is a failure.
-    pub(super) fn get(&self, bucket: &str, object: &str) -> Result<Option<Vec<u8>>> {
-        let output = self.output(&["object", "show", &Self::remote(bucket, object)])?;
-        if output.status.code() == Some(Self::NOT_FOUND) {
-            return Ok(None);
-        }
-        require_success(&output, "read an object")?;
-        Ok(Some(output.stdout))
-    }
-
-    fn output(&self, arguments: &[&str]) -> Result<Output> {
-        Command::new(&self.program)
-            .args(arguments)
-            .output()
-            .context("start the store client")
-    }
-
     fn remote(bucket: &str, object: &str) -> String {
         format!("{}/{bucket}/{object}", Self::ALIAS)
+    }
+
+    pub(super) fn remove(&self, bucket: &str, objects: &[String]) -> Result<()> {
+        let mut command = Command::new(&self.program);
+        command.args(["object", "remove", "--force"]);
+        command.args(objects.iter().map(|object| Self::remote(bucket, object)));
+        let output = command.output().context("start the store client")?;
+        require_success(&output, "remove entries")
     }
 }
 

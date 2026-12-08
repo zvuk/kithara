@@ -36,34 +36,6 @@ impl<P: Protocol> Book<P> {
             .all(|&(target, _)| target.index() < self.targets)
     }
 
-    pub(super) fn spend(
-        &mut self,
-        when: When<P::Clock>,
-        seq: Seq,
-        basis: &[(P::Target, Option<Seq>)],
-        decision: Option<Arc<Decision>>,
-    ) {
-        self.credits -= 1;
-        if basis.is_empty() {
-            return;
-        }
-        let index = self
-            .pending
-            .partition_point(|pending| (pending.when, pending.seq) < (when, seq));
-        self.pending.insert(
-            index,
-            Pending {
-                decision,
-                when,
-                seq,
-                basis: basis
-                    .iter()
-                    .map(|&(target, basis)| (target.index(), basis))
-                    .collect(),
-            },
-        );
-    }
-
     pub(super) fn basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq> {
         if target.index() >= self.targets {
             return None;
@@ -111,6 +83,12 @@ impl<P: Protocol> Book<P> {
             })
     }
 
+    pub(super) fn reset(&mut self, targets: usize) {
+        self.targets = targets;
+        self.applied.fill(None);
+        self.pending.clear();
+    }
+
     pub(super) fn settle(&mut self, receipt: &Receipt<P>) {
         self.credits += 1;
         self.pending.retain(|pending| pending.seq != receipt.seq());
@@ -122,9 +100,31 @@ impl<P: Protocol> Book<P> {
         }
     }
 
-    pub(super) fn reset(&mut self, targets: usize) {
-        self.targets = targets;
-        self.applied.fill(None);
-        self.pending.clear();
+    pub(super) fn spend(
+        &mut self,
+        when: When<P::Clock>,
+        seq: Seq,
+        basis: &[(P::Target, Option<Seq>)],
+        decision: Option<Arc<Decision>>,
+    ) {
+        self.credits -= 1;
+        if basis.is_empty() {
+            return;
+        }
+        let index = self
+            .pending
+            .partition_point(|pending| (pending.when, pending.seq) < (when, seq));
+        self.pending.insert(
+            index,
+            Pending {
+                decision,
+                when,
+                seq,
+                basis: basis
+                    .iter()
+                    .map(|&(target, basis)| (target.index(), basis))
+                    .collect(),
+            },
+        );
     }
 }

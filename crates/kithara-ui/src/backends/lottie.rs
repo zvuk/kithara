@@ -105,6 +105,21 @@ impl Apart {
         Self::pixels(&reference, &rendered)
     }
 
+    /// Whether a pixel sits in flat paint: every neighbour it has is the very
+    /// colour it is. Nothing there is part-covered, so its colour is a fill's
+    /// own and an antialiased edge cannot be what moved it.
+    fn flat_at(picture: &[u8], at: usize) -> bool {
+        let (x, y) = (at % Self::CANVAS, at / Self::CANVAS);
+        if x == 0 || y == 0 || x + 1 == Self::CANVAS || y + 1 == Self::CANVAS {
+            return false;
+        }
+        let pixel = |at: usize| picture.get(at * 4..at * 4 + 4);
+        let here = pixel(at);
+        [at - 1, at + 1, at - Self::CANVAS, at + Self::CANVAS]
+            .into_iter()
+            .all(|neighbour| pixel(neighbour) == here)
+    }
+
     fn pixels(oracle: &[u8], seam: &[u8]) -> Self {
         assert_eq!(oracle.len(), seam.len(), "the two pictures are one size");
 
@@ -135,21 +150,6 @@ impl Apart {
             }
         }
         apart
-    }
-
-    /// Whether a pixel sits in flat paint: every neighbour it has is the very
-    /// colour it is. Nothing there is part-covered, so its colour is a fill's
-    /// own and an antialiased edge cannot be what moved it.
-    fn flat_at(picture: &[u8], at: usize) -> bool {
-        let (x, y) = (at % Self::CANVAS, at / Self::CANVAS);
-        if x == 0 || y == 0 || x + 1 == Self::CANVAS || y + 1 == Self::CANVAS {
-            return false;
-        }
-        let pixel = |at: usize| picture.get(at * 4..at * 4 + 4);
-        let here = pixel(at);
-        [at - 1, at + 1, at - Self::CANVAS, at + Self::CANVAS]
-            .into_iter()
-            .all(|neighbour| pixel(neighbour) == here)
     }
 }
 

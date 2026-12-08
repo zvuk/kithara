@@ -143,46 +143,6 @@ struct ModelGridView {
 }
 
 impl ModelGridView {
-    fn position<T>(&self, position: MapPoint<MapPosition>) -> Result<AssetFrame, BeatGridQuery<T>> {
-        if let Some(stale) = stale(self, position.stamp()) {
-            return Err(stale);
-        }
-        let MapPosition::Asset(frame) = *position.value() else {
-            return Err(BeatGridQuery::Unavailable(
-                BeatGridUnavailable::AxisMismatch,
-            ));
-        };
-        if !self.axis.contains_or_eof(frame) {
-            return Err(BeatGridQuery::OutsideDomain);
-        }
-        Ok(frame)
-    }
-
-    fn missing_position<T>(&self, position: MapPosition) -> BeatGridQuery<T> {
-        if self.state == BeatGridState::Complete {
-            BeatGridQuery::OutsideDomain
-        } else {
-            BeatGridQuery::Uncovered {
-                required: MapRegion::point(position),
-            }
-        }
-    }
-
-    fn missing_beat<T>(&self, beat: f64) -> BeatGridQuery<T> {
-        if self.state == BeatGridState::Complete {
-            BeatGridQuery::OutsideDomain
-        } else {
-            let frame = self.source.uncovered_frame_at_beat(beat);
-            let position = AssetFrame::new(frame).map_or_else(
-                |_| unreachable!("prepared missing boundary is a finite native frame"),
-                MapPosition::Asset,
-            );
-            BeatGridQuery::Uncovered {
-                required: MapRegion::point(position),
-            }
-        }
-    }
-
     fn frame_evidence(&self, frame: f64) -> BeatEvidence {
         if self
             .charted_frames
@@ -207,6 +167,46 @@ impl ModelGridView {
         }
     }
 
+    fn missing_beat<T>(&self, beat: f64) -> BeatGridQuery<T> {
+        if self.state == BeatGridState::Complete {
+            BeatGridQuery::OutsideDomain
+        } else {
+            let frame = self.source.uncovered_frame_at_beat(beat);
+            let position = AssetFrame::new(frame).map_or_else(
+                |_| unreachable!("prepared missing boundary is a finite native frame"),
+                MapPosition::Asset,
+            );
+            BeatGridQuery::Uncovered {
+                required: MapRegion::point(position),
+            }
+        }
+    }
+
+    fn missing_position<T>(&self, position: MapPosition) -> BeatGridQuery<T> {
+        if self.state == BeatGridState::Complete {
+            BeatGridQuery::OutsideDomain
+        } else {
+            BeatGridQuery::Uncovered {
+                required: MapRegion::point(position),
+            }
+        }
+    }
+
+    fn position<T>(&self, position: MapPoint<MapPosition>) -> Result<AssetFrame, BeatGridQuery<T>> {
+        if let Some(stale) = stale(self, position.stamp()) {
+            return Err(stale);
+        }
+        let MapPosition::Asset(frame) = *position.value() else {
+            return Err(BeatGridQuery::Unavailable(
+                BeatGridUnavailable::AxisMismatch,
+            ));
+        };
+        if !self.axis.contains_or_eof(frame) {
+            return Err(BeatGridQuery::OutsideDomain);
+        }
+        Ok(frame)
+    }
+
     fn region(frames: &RangeInclusive<f64>) -> MapRegion {
         MapRegion::between(
             MapPosition::Asset(
@@ -227,18 +227,6 @@ impl BeatGridView for ModelGridView {
         MapAxis::Asset(self.axis)
     }
 
-    fn id(&self) -> BeatGridId {
-        self.id
-    }
-
-    fn revision(&self) -> BeatGridRevision {
-        self.revision
-    }
-
-    fn state(&self) -> BeatGridState {
-        self.state
-    }
-
     fn beat_at(
         &self,
         position: MapPoint<MapPosition>,
@@ -257,6 +245,42 @@ impl BeatGridView for ModelGridView {
         BeatGridQuery::Resolved(BeatEstimate::new(
             MapPoint::new(self.stamp(), beat),
             self.frame_evidence(frame),
+            FrameUncertainty::ZERO,
+            self.stamp(),
+        ))
+    }
+
+    fn id(&self) -> BeatGridId {
+        self.id
+    }
+
+    fn meter_at(&self, beat: MapPoint<Beat>) -> BeatGridQuery<BeatEstimate<Meter>> {
+        if let Some(stale) = stale(self, beat.stamp()) {
+            return stale;
+        }
+        let value = f64::from(*beat.value());
+        let Some((frames, _)) = self.source.interval_at_beat(value) else {
+            return self.missing_beat(value);
+        };
+        let Some(meter) = self.meter else {
+            return if self.state == BeatGridState::Building {
+                BeatGridQuery::Uncovered {
+                    required: Self::region(&frames),
+                }
+            } else {
+                BeatGridQuery::Unavailable(BeatGridUnavailable::NoMeter)
+            };
+        };
+        let evidence = if self.has_downbeats
+            && self.interval_evidence(&frames) != BeatEvidence::Extrapolated
+        {
+            BeatEvidence::Observed
+        } else {
+            BeatEvidence::Extrapolated
+        };
+        BeatGridQuery::Resolved(BeatEstimate::new(
+            meter,
+            evidence,
             FrameUncertainty::ZERO,
             self.stamp(),
         ))
@@ -295,6 +319,37 @@ impl BeatGridView for ModelGridView {
         ))
     }
 
+    fn rate_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<f64> {
+        self.source_at(position)
+            .and_then(|_| BeatGridQuery::Resolved(1.0))
+    }
+
+    fn region_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatGridRegion> {
+        let frame = f64::from(match self.position(position) {
+            Ok(frame) => frame,
+            Err(error) => return error,
+        });
+        self.source.interval_at_frame(frame).map_or_else(
+            || self.missing_position(*position.value()),
+            |(frames, _)| BeatGridQuery::Resolved(BeatGridRegion::Bounded(Self::region(&frames))),
+        )
+    }
+
+    fn revision(&self) -> BeatGridRevision {
+        self.revision
+    }
+
+    fn source_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<AssetFrame> {
+        match self.position(position) {
+            Ok(frame) => BeatGridQuery::Resolved(frame),
+            Err(error) => error,
+        }
+    }
+
+    fn state(&self) -> BeatGridState {
+        self.state
+    }
+
     fn tempo_at(
         &self,
         position: MapPoint<MapPosition>,
@@ -319,61 +374,6 @@ impl BeatGridView for ModelGridView {
             FrameUncertainty::ZERO,
             self.stamp(),
         ))
-    }
-
-    fn region_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatGridRegion> {
-        let frame = f64::from(match self.position(position) {
-            Ok(frame) => frame,
-            Err(error) => return error,
-        });
-        self.source.interval_at_frame(frame).map_or_else(
-            || self.missing_position(*position.value()),
-            |(frames, _)| BeatGridQuery::Resolved(BeatGridRegion::Bounded(Self::region(&frames))),
-        )
-    }
-
-    fn meter_at(&self, beat: MapPoint<Beat>) -> BeatGridQuery<BeatEstimate<Meter>> {
-        if let Some(stale) = stale(self, beat.stamp()) {
-            return stale;
-        }
-        let value = f64::from(*beat.value());
-        let Some((frames, _)) = self.source.interval_at_beat(value) else {
-            return self.missing_beat(value);
-        };
-        let Some(meter) = self.meter else {
-            return if self.state == BeatGridState::Building {
-                BeatGridQuery::Uncovered {
-                    required: Self::region(&frames),
-                }
-            } else {
-                BeatGridQuery::Unavailable(BeatGridUnavailable::NoMeter)
-            };
-        };
-        let evidence = if self.has_downbeats
-            && self.interval_evidence(&frames) != BeatEvidence::Extrapolated
-        {
-            BeatEvidence::Observed
-        } else {
-            BeatEvidence::Extrapolated
-        };
-        BeatGridQuery::Resolved(BeatEstimate::new(
-            meter,
-            evidence,
-            FrameUncertainty::ZERO,
-            self.stamp(),
-        ))
-    }
-
-    fn source_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<AssetFrame> {
-        match self.position(position) {
-            Ok(frame) => BeatGridQuery::Resolved(frame),
-            Err(error) => error,
-        }
-    }
-
-    fn rate_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<f64> {
-        self.source_at(position)
-            .and_then(|_| BeatGridQuery::Resolved(1.0))
     }
 }
 

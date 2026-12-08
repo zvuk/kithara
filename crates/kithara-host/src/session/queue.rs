@@ -49,6 +49,27 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
     type At = When<SessionFrame>;
     type Output = Result<Option<Seq>, PlayError>;
 
+    /// Without a render graph a change applies at once, since no clock runs
+    /// to place a frame on. With one, the Host accepts it and the transport
+    /// applies it on its frame.
+    fn exec_live(
+        &mut self,
+        change: HostSettingsChange,
+        at: Self::At,
+        _cx: &mut (),
+    ) -> Self::Output {
+        self.check_when(at)?;
+        if self.channel.is_none() {
+            self.settings.apply(change)?;
+            if let HostSettingsChange::Tempo(tempo) = change {
+                self.timeline.initial_tempo(tempo);
+            }
+            self.publish_root();
+            return Ok(None);
+        }
+        self.place(None, change, at)
+    }
+
     /// The owner restarts the output route at the new rate; the render graph
     /// never sees it, so no frame can carry a rate change. A restart that
     /// fails keeps the rate, and the next restart starts the output at it.
@@ -70,27 +91,6 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
     /// changes on.
     fn exec_tempo(&mut self, value: Tempo, at: Self::At, cx: &mut ()) -> Self::Output {
         self.exec_live(HostSettingsChange::Tempo(value), at, cx)
-    }
-
-    /// Without a render graph a change applies at once, since no clock runs
-    /// to place a frame on. With one, the Host accepts it and the transport
-    /// applies it on its frame.
-    fn exec_live(
-        &mut self,
-        change: HostSettingsChange,
-        at: Self::At,
-        _cx: &mut (),
-    ) -> Self::Output {
-        self.check_when(at)?;
-        if self.channel.is_none() {
-            self.settings.apply(change)?;
-            if let HostSettingsChange::Tempo(tempo) = change {
-                self.timeline.initial_tempo(tempo);
-            }
-            self.publish_root();
-            return Ok(None);
-        }
-        self.place(None, change, at)
     }
 }
 

@@ -29,10 +29,6 @@ use super::{
 use crate::{Bound, PlayError, Player};
 
 impl Track for PlayerImpl {
-    fn wants_output(&self) -> bool {
-        Self::wants_output(self)
-    }
-
     fn admit(
         &mut self,
         change: TrackSettingsChange,
@@ -47,60 +43,21 @@ impl Track for PlayerImpl {
         self.configuring(change, at, out).map(|(_, cost)| cost)
     }
 
-    fn projected(&self) -> TrackSettings {
-        self.projected_settings()
+    fn attached(&self) -> bool {
+        Self::attached(self)
     }
 
-    fn prepared_speed(&self) -> Option<&SpeedCurve> {
-        if self.pending_resume_command().is_some() {
-            return None;
-        }
-        let consumed = self
-            .resume
-            .or(self.mark)
-            .is_some_and(|mark| mark.lane.segment == self.segment.id && mark.lane.frame > 0);
-        let operation = self
-            .lane_commands
-            .operations()
-            .iter()
-            .filter(|operation| match operation.command {
-                LaneCommand::Segment { id, .. } => id == self.segment.id,
-                LaneCommand::SetSpeed(_) => operation.segment == self.segment.id,
-                _ => false,
-            })
-            .max_by_key(|operation| (operation.seq, operation.ordinal))?;
-        let prepared = match &operation.command {
-            LaneCommand::Segment { speed, .. } => Some(speed),
-            LaneCommand::SetSpeed(speed) => match operation.when {
-                When::At(at) if at.segment == self.segment.id && at.frame == 0 => Some(speed),
-                _ => None,
-            },
-            _ => None,
-        };
-        prepared.filter(|curve| {
-            !consumed
-                || match curve {
-                    SpeedCurve::Constant(_) => true,
-                    SpeedCurve::Approach(curve) => {
-                        curve.time_constant() == 0.0 || curve.initial() == curve.target()
-                    }
-                    _ => false,
-                }
-        })
-    }
-
-    fn prepare_entry(&mut self, at: SessionFrame, out: &mut Outbox<'_>) -> Result<bool, PlayError> {
+    fn cue(
+        &mut self,
+        position: Position,
+        speed: SpeedCurve,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
         self.observe(out);
         self.settle_lane();
-        if let Some(failure) = self.preparation_failure() {
-            return Err(PlayError::Lane(failure));
-        }
-        if matches!(self.status, TrackStatus::Ended { .. })
-            && self.adoptions.adopts(self.segment.id)
-        {
-            return Ok(false);
-        }
-        Ok(self.entry(Bound::AtOrAfter(at)).is_some())
+        let position = self.raw_position(position)?;
+        self.segment_with(position, None, speed, out)?;
+        Ok(self.segment.request_seq())
     }
 
     fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>) {
@@ -148,6 +105,10 @@ impl Track for PlayerImpl {
                 }
             }
         }
+    }
+
+    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
+        self.lane_commands.receipts.pop_front()
     }
 
     fn planned(
@@ -199,34 +160,6 @@ impl Track for PlayerImpl {
         ))
     }
 
-    fn planned_law(&self, at: SessionFrame) -> Result<SpeedCurve, PlayError> {
-        let (_, target) = self.planned_target(at)?;
-        let commands = self.lane_changes(true)?;
-        let base = SpeedCurve::Constant(self.segment.speed);
-        let mut curve = &base;
-        let mut origin = f64::from(self.segment.speed);
-        let mut start = 0;
-        let mut law = RestatedLaw::default();
-        for (frame, _, change) in commands.iter() {
-            let PlannedChange::Speed(next) = change else {
-                continue;
-            };
-            if frame > target && law.is_empty() {
-                law.restate(curve, origin, target.saturating_sub(start), 0)?;
-            }
-            origin = curve_speed(curve, origin, frame.saturating_sub(start))?;
-            start = frame;
-            curve = next;
-            if frame > target {
-                law.restate(curve, origin, 0, frame - target)?;
-            }
-        }
-        if law.is_empty() {
-            law.restate(curve, origin, target.saturating_sub(start), 0)?;
-        }
-        law.finish()
-    }
-
     fn planned_end(&self, sample_rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError> {
         if let TrackStatus::Ended { at } = self.status {
             return Ok(Some(at));
@@ -268,8 +201,88 @@ impl Track for PlayerImpl {
         self.planned_session_end(mark, end)
     }
 
-    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
-        self.lane_commands.receipts.pop_front()
+    fn planned_law(&self, at: SessionFrame) -> Result<SpeedCurve, PlayError> {
+        let (_, target) = self.planned_target(at)?;
+        let commands = self.lane_changes(true)?;
+        let base = SpeedCurve::Constant(self.segment.speed);
+        let mut curve = &base;
+        let mut origin = f64::from(self.segment.speed);
+        let mut start = 0;
+        let mut law = RestatedLaw::default();
+        for (frame, _, change) in commands.iter() {
+            let PlannedChange::Speed(next) = change else {
+                continue;
+            };
+            if frame > target && law.is_empty() {
+                law.restate(curve, origin, target.saturating_sub(start), 0)?;
+            }
+            origin = curve_speed(curve, origin, frame.saturating_sub(start))?;
+            start = frame;
+            curve = next;
+            if frame > target {
+                law.restate(curve, origin, 0, frame - target)?;
+            }
+        }
+        if law.is_empty() {
+            law.restate(curve, origin, target.saturating_sub(start), 0)?;
+        }
+        law.finish()
+    }
+
+    fn prepare_entry(&mut self, at: SessionFrame, out: &mut Outbox<'_>) -> Result<bool, PlayError> {
+        self.observe(out);
+        self.settle_lane();
+        if let Some(failure) = self.preparation_failure() {
+            return Err(PlayError::Lane(failure));
+        }
+        if matches!(self.status, TrackStatus::Ended { .. })
+            && self.adoptions.adopts(self.segment.id)
+        {
+            return Ok(false);
+        }
+        Ok(self.entry(Bound::AtOrAfter(at)).is_some())
+    }
+
+    fn prepared_speed(&self) -> Option<&SpeedCurve> {
+        if self.pending_resume_command().is_some() {
+            return None;
+        }
+        let consumed = self
+            .resume
+            .or(self.mark)
+            .is_some_and(|mark| mark.lane.segment == self.segment.id && mark.lane.frame > 0);
+        let operation = self
+            .lane_commands
+            .operations()
+            .iter()
+            .filter(|operation| match operation.command {
+                LaneCommand::Segment { id, .. } => id == self.segment.id,
+                LaneCommand::SetSpeed(_) => operation.segment == self.segment.id,
+                _ => false,
+            })
+            .max_by_key(|operation| (operation.seq, operation.ordinal))?;
+        let prepared = match &operation.command {
+            LaneCommand::Segment { speed, .. } => Some(speed),
+            LaneCommand::SetSpeed(speed) => match operation.when {
+                When::At(at) if at.segment == self.segment.id && at.frame == 0 => Some(speed),
+                _ => None,
+            },
+            _ => None,
+        };
+        prepared.filter(|curve| {
+            !consumed
+                || match curve {
+                    SpeedCurve::Constant(_) => true,
+                    SpeedCurve::Approach(curve) => {
+                        curve.time_constant() == 0.0 || curve.initial() == curve.target()
+                    }
+                    _ => false,
+                }
+        })
+    }
+
+    fn projected(&self) -> TrackSettings {
+        self.projected_settings()
     }
 
     fn seek_applied(&mut self, seq: Seq) -> Option<bool> {
@@ -281,6 +294,10 @@ impl Track for PlayerImpl {
             .map_or(Some(false), |operation| operation.applied.then_some(true))
     }
 
+    fn source_closed(&self) -> bool {
+        matches!(self.lane, Lane::None)
+    }
+
     fn source_request(&self) -> Option<Seq> {
         match &self.lane {
             Lane::Opening(_) | Lane::RetiringOpen(_) => self.loading.as_ref().map(|load| load.seq),
@@ -288,64 +305,12 @@ impl Track for PlayerImpl {
         }
     }
 
-    fn source_closed(&self) -> bool {
-        matches!(self.lane, Lane::None)
-    }
-
-    fn attached(&self) -> bool {
-        Self::attached(self)
-    }
-
-    fn cue(
-        &mut self,
-        position: Position,
-        speed: SpeedCurve,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        self.observe(out);
-        self.settle_lane();
-        let position = self.raw_position(position)?;
-        self.segment_with(position, None, speed, out)?;
-        Ok(self.segment.request_seq())
+    fn wants_output(&self) -> bool {
+        Self::wants_output(self)
     }
 }
 
 impl PlayerImpl {
-    pub(super) fn projected_settings(&self) -> TrackSettings {
-        let operations = self.lane_commands.operations();
-        let mut current = HashSet::new();
-        if operations
-            .iter()
-            .any(|operation| !operation.is_projected(&current))
-        {
-            current.extend(
-                self.lane
-                    .sender()
-                    .into_iter()
-                    .flat_map(Sender::current_pending),
-            );
-        }
-        let mut pending: Vec<_> = self.settings.pending().collect();
-        pending.sort_by_key(|&(seq, when, _)| (when, seq));
-        let mut settings = *self.settings.config();
-        for (seq, _, change) in pending {
-            if operations
-                .iter()
-                .any(|operation| operation.seq == seq && operation.is_projected(&current))
-            {
-                settings.apply_change(change);
-            }
-        }
-        if let Some((_, target)) = self
-            .loading
-            .as_ref()
-            .and_then(|loading| loading.speed.as_ref())
-        {
-            settings.apply_change(TrackSettingsChange::Speed(*target));
-        }
-        settings
-    }
-
     pub(super) fn consumed_speed(&self) -> Result<f32, PlayError> {
         let frame = match self
             .resume
@@ -502,20 +467,17 @@ impl PlayerImpl {
         })
     }
 
-    fn planned_target(&self, at: SessionFrame) -> Result<(SlotMark, u64), PlayError> {
-        let mark = self.mark.ok_or(PlayError::Untimed)?;
-        if mark.lane.segment != self.segment.id
-            || !matches!(self.status, TrackStatus::Playing { .. })
-        {
-            return Err(PlayError::Untimed);
-        }
-        let elapsed = at.frames_since(mark.session).ok_or(PlayError::Untimed)?;
-        let target = mark
-            .lane
-            .frame
-            .checked_add(elapsed)
-            .ok_or(PlayError::Untimed)?;
-        Ok((mark, target))
+    fn planned_session_end(
+        &self,
+        mark: SlotMark,
+        end: u64,
+    ) -> Result<Option<SessionFrame>, PlayError> {
+        mark.session_at(LaneFrame {
+            segment: self.segment.id,
+            frame: end,
+        })
+        .map(Some)
+        .ok_or(PlayError::Untimed)
     }
 
     fn planned_span(&self) -> Result<(SlotMark, SourceSpan, u64), PlayError> {
@@ -540,6 +502,22 @@ impl PlayerImpl {
             return Err(PlayError::Untimed);
         }
         Ok((mark, span, offset))
+    }
+
+    fn planned_target(&self, at: SessionFrame) -> Result<(SlotMark, u64), PlayError> {
+        let mark = self.mark.ok_or(PlayError::Untimed)?;
+        if mark.lane.segment != self.segment.id
+            || !matches!(self.status, TrackStatus::Playing { .. })
+        {
+            return Err(PlayError::Untimed);
+        }
+        let elapsed = at.frames_since(mark.session).ok_or(PlayError::Untimed)?;
+        let target = mark
+            .lane
+            .frame
+            .checked_add(elapsed)
+            .ok_or(PlayError::Untimed)?;
+        Ok((mark, target))
     }
 
     /// Walks the accepted plan from the observed mark to the lane frame
@@ -575,6 +553,41 @@ impl PlayerImpl {
         cursor.checked_add(offset).ok_or(PlayError::Untimed)
     }
 
+    pub(super) fn projected_settings(&self) -> TrackSettings {
+        let operations = self.lane_commands.operations();
+        let mut current = HashSet::new();
+        if operations
+            .iter()
+            .any(|operation| !operation.is_projected(&current))
+        {
+            current.extend(
+                self.lane
+                    .sender()
+                    .into_iter()
+                    .flat_map(Sender::current_pending),
+            );
+        }
+        let mut pending: Vec<_> = self.settings.pending().collect();
+        pending.sort_by_key(|&(seq, when, _)| (when, seq));
+        let mut settings = *self.settings.config();
+        for (seq, _, change) in pending {
+            if operations
+                .iter()
+                .any(|operation| operation.seq == seq && operation.is_projected(&current))
+            {
+                settings.apply_change(change);
+            }
+        }
+        if let Some((_, target)) = self
+            .loading
+            .as_ref()
+            .and_then(|loading| loading.speed.as_ref())
+        {
+            settings.apply_change(TrackSettingsChange::Speed(*target));
+        }
+        settings
+    }
+
     fn trajectory_at(
         &self,
         mark: SlotMark,
@@ -599,19 +612,6 @@ impl PlayerImpl {
             .reanchor(0, sample_rate, source_ratio(span, offset, sample_rate)?)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         Ok(trajectory)
-    }
-
-    fn planned_session_end(
-        &self,
-        mark: SlotMark,
-        end: u64,
-    ) -> Result<Option<SessionFrame>, PlayError> {
-        mark.session_at(LaneFrame {
-            segment: self.segment.id,
-            frame: end,
-        })
-        .map(Some)
-        .ok_or(PlayError::Untimed)
     }
 }
 

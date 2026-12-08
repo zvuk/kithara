@@ -16,26 +16,10 @@ use crate::consts;
 pub(super) struct Entry([u8; 32]);
 
 impl Entry {
-    const KACHE_VERSION: &str = "v3";
     const KACHE_MANIFESTS: &str = "manifests";
     const KACHE_PACKS: &str = "packs";
     const KACHE_PREDICTIONS: &str = "predictions";
-
-    pub(super) fn parse(object: &str) -> Option<Self> {
-        let (prefix, path) = object.split_once('/')?;
-        let hash = match prefix {
-            consts::SCCACHE_PREFIX => sccache_hash(path)?,
-            consts::KACHE_PREFIX => kache_hash(path)?,
-            "target-snapshots" | "source-snapshots" => {
-                let (fingerprint, archive) = path.split_once('/')?;
-                hash_bytes(fingerprint)?;
-                hash_bytes(archive.strip_suffix(".tar")?)?;
-                return Some(Self(Sha256::digest(object.as_bytes()).into()));
-            }
-            _ => return None,
-        };
-        Some(Self(hash_bytes(hash)?))
-    }
+    const KACHE_VERSION: &str = "v3";
 
     /// Whether a directory prefix fans out across many crate or compile-key
     /// leaves and should be traversed non-recursively shard by shard.
@@ -63,6 +47,22 @@ impl Entry {
             }
             _ => false,
         }
+    }
+
+    pub(super) fn parse(object: &str) -> Option<Self> {
+        let (prefix, path) = object.split_once('/')?;
+        let hash = match prefix {
+            consts::SCCACHE_PREFIX => sccache_hash(path)?,
+            consts::KACHE_PREFIX => kache_hash(path)?,
+            "target-snapshots" | "source-snapshots" => {
+                let (fingerprint, archive) = path.split_once('/')?;
+                hash_bytes(fingerprint)?;
+                hash_bytes(archive.strip_suffix(".tar")?)?;
+                return Some(Self(Sha256::digest(object.as_bytes()).into()));
+            }
+            _ => return None,
+        };
+        Some(Self(hash_bytes(hash)?))
     }
 }
 

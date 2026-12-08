@@ -134,16 +134,16 @@ pub(super) struct Script {
 pub(super) struct Control(Arc<Mutex<Script>>);
 
 impl Control {
-    pub(super) fn edit<R>(&self, edit: impl FnOnce(&mut Script) -> R) -> R {
-        edit(&mut self.0.lock().expect("script lock"))
+    pub(super) fn clear(&self) {
+        self.edit(|script| script.sent.clear());
     }
 
     pub(super) fn commands(&self) -> Vec<(Seq, Command)> {
         self.edit(|script| script.sent.clone())
     }
 
-    pub(super) fn clear(&self) {
-        self.edit(|script| script.sent.clear());
+    pub(super) fn edit<R>(&self, edit: impl FnOnce(&mut Script) -> R) -> R {
+        edit(&mut self.0.lock().expect("script lock"))
     }
 }
 
@@ -186,6 +186,25 @@ pub(super) struct ScriptedTrack {
 }
 
 impl ScriptedTrack {
+    fn prepare_source(&mut self, sent: Option<Seq>) {
+        self.lane_commands.retain(|(seq, _, _)| Some(*seq) == sent);
+        self.control.edit(|script| {
+            for (seq, commands, current, _) in &mut script.pending {
+                if commands
+                    .iter()
+                    .any(|command| matches!(command, Command::Play(_)))
+                    || (Some(*seq) != sent
+                        && commands
+                            .iter()
+                            .any(|command| matches!(command, Command::Seek(_))))
+                {
+                    *current = false;
+                }
+            }
+            script.snapshot.pending_lane = true;
+        });
+    }
+
     fn send(&mut self, commands: Vec<Command>) -> Result<Option<Seq>, PlayError> {
         let curves: Vec<_> = commands
             .iter()
@@ -220,44 +239,11 @@ impl ScriptedTrack {
         }
         Ok(sent)
     }
-
-    fn prepare_source(&mut self, sent: Option<Seq>) {
-        self.lane_commands.retain(|(seq, _, _)| Some(*seq) == sent);
-        self.control.edit(|script| {
-            for (seq, commands, current, _) in &mut script.pending {
-                if commands
-                    .iter()
-                    .any(|command| matches!(command, Command::Play(_)))
-                    || (Some(*seq) != sent
-                        && commands
-                            .iter()
-                            .any(|command| matches!(command, Command::Seek(_))))
-                {
-                    *current = false;
-                }
-            }
-            script.snapshot.pending_lane = true;
-        });
-    }
 }
 
 impl Player for ScriptedTrack {
     type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
-
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        let track = self.snapshot();
-        if track.pending_lane
-            && matches!(
-                track.status,
-                TrackStatus::Loaded | TrackStatus::Paused { .. }
-            )
-        {
-            return None;
-        }
-        let (Bound::AtOrAfter(frame) | Bound::AtOrBefore(frame)) = bound;
-        Some(frame)
-    }
 
     fn apply(
         &mut self,
@@ -326,6 +312,20 @@ impl Player for ScriptedTrack {
             self.prepare_source(sent);
         }
         Ok(sent)
+    }
+
+    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+        let track = self.snapshot();
+        if track.pending_lane
+            && matches!(
+                track.status,
+                TrackStatus::Loaded | TrackStatus::Paused { .. }
+            )
+        {
+            return None;
+        }
+        let (Bound::AtOrAfter(frame) | Bound::AtOrBefore(frame)) = bound;
+        Some(frame)
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, _out: &mut Outbox<'_>) -> Settled {
@@ -454,23 +454,14 @@ impl Player for ScriptedTrack {
         settled
     }
 
-    fn tick(&mut self, _now: SessionFrame, _out: &mut Outbox<'_>) {}
-
     fn snapshot(&self) -> Self::Snapshot {
         self.control.edit(|script| script.snapshot.clone())
     }
+
+    fn tick(&mut self, _now: SessionFrame, _out: &mut Outbox<'_>) {}
 }
 
 impl Track for ScriptedTrack {
-    fn wants_output(&self) -> bool {
-        let snapshot = self.snapshot();
-        snapshot.pending_lane
-            || matches!(
-                snapshot.status,
-                TrackStatus::Loading | TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
-            )
-    }
-
     fn admit(
         &mut self,
         _change: TrackSettingsChange,
@@ -478,6 +469,67 @@ impl Track for ScriptedTrack {
         _out: &Outbox<'_>,
     ) -> Result<Option<usize>, PlayError> {
         Ok(Some(0))
+    }
+
+    fn cue(
+        &mut self,
+        position: Position,
+        speed: SpeedCurve,
+        _out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let sent = self.send(vec![
+            Command::Speed(speed, When::Next),
+            Command::Seek(position),
+        ])?;
+        self.prepare_source(sent);
+        Ok(sent)
+    }
+
+    fn finish_group(&mut self, _result: Result<Seq, &mut Vec<DeckPart>>) {}
+
+    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
+        self.control.edit(|script| script.speeds.pop_front())
+    }
+
+    fn planned(
+        &self,
+        at: SessionFrame,
+        sample_rate: NonZeroU32,
+    ) -> Result<(Position, f64), PlayError> {
+        let track = self.snapshot();
+        if !track.attached {
+            return Err(PlayError::NotReady);
+        }
+        let TrackStatus::Playing { since } = track.status else {
+            return Ok((track.position, f64::from(track.speed)));
+        };
+        let frames = at.frames_since(since).ok_or(PlayError::Late)?;
+        let frames: f64 = frames.as_();
+        let elapsed =
+            Position::from_secs_f64(frames * f64::from(track.speed) / f64::from(sample_rate.get()));
+        Ok((track.position + elapsed, f64::from(track.speed)))
+    }
+
+    fn planned_end(&self, _rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError> {
+        Ok(None)
+    }
+
+    fn planned_law(&self, _at: SessionFrame) -> Result<SpeedCurve, PlayError> {
+        Ok(SpeedCurve::Constant(self.snapshot().speed))
+    }
+
+    fn prepare_entry(
+        &mut self,
+        at: SessionFrame,
+        _out: &mut Outbox<'_>,
+    ) -> Result<bool, PlayError> {
+        Ok(self.entry(Bound::AtOrAfter(at)).is_some())
+    }
+
+    fn prepared_speed(&self) -> Option<&SpeedCurve> {
+        self.lane_commands
+            .last()
+            .and_then(|(_, curve, at)| (*at == When::Next).then_some(curve))
     }
 
     fn projected(&self) -> TrackSettings {
@@ -510,51 +562,6 @@ impl Track for ScriptedTrack {
         })
     }
 
-    fn prepared_speed(&self) -> Option<&SpeedCurve> {
-        self.lane_commands
-            .last()
-            .and_then(|(_, curve, at)| (*at == When::Next).then_some(curve))
-    }
-
-    fn prepare_entry(
-        &mut self,
-        at: SessionFrame,
-        _out: &mut Outbox<'_>,
-    ) -> Result<bool, PlayError> {
-        Ok(self.entry(Bound::AtOrAfter(at)).is_some())
-    }
-
-    fn planned(
-        &self,
-        at: SessionFrame,
-        sample_rate: NonZeroU32,
-    ) -> Result<(Position, f64), PlayError> {
-        let track = self.snapshot();
-        if !track.attached {
-            return Err(PlayError::NotReady);
-        }
-        let TrackStatus::Playing { since } = track.status else {
-            return Ok((track.position, f64::from(track.speed)));
-        };
-        let frames = at.frames_since(since).ok_or(PlayError::Late)?;
-        let frames: f64 = frames.as_();
-        let elapsed =
-            Position::from_secs_f64(frames * f64::from(track.speed) / f64::from(sample_rate.get()));
-        Ok((track.position + elapsed, f64::from(track.speed)))
-    }
-
-    fn planned_law(&self, _at: SessionFrame) -> Result<SpeedCurve, PlayError> {
-        Ok(SpeedCurve::Constant(self.snapshot().speed))
-    }
-
-    fn planned_end(&self, _rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError> {
-        Ok(None)
-    }
-
-    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
-        self.control.edit(|script| script.speeds.pop_front())
-    }
-
     fn seek_applied(&mut self, seq: Seq) -> Option<bool> {
         self.control.edit(|script| {
             if script
@@ -574,64 +581,57 @@ impl Track for ScriptedTrack {
         })
     }
 
-    fn source_request(&self) -> Option<Seq> {
-        None
-    }
-
     fn source_closed(&self) -> bool {
         true
     }
 
-    fn finish_group(&mut self, _result: Result<Seq, &mut Vec<DeckPart>>) {}
+    fn source_request(&self) -> Option<Seq> {
+        None
+    }
 
-    fn cue(
-        &mut self,
-        position: Position,
-        speed: SpeedCurve,
-        _out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let sent = self.send(vec![
-            Command::Speed(speed, When::Next),
-            Command::Seek(position),
-        ])?;
-        self.prepare_source(sent);
-        Ok(sent)
+    fn wants_output(&self) -> bool {
+        let snapshot = self.snapshot();
+        snapshot.pending_lane
+            || matches!(
+                snapshot.status,
+                TrackStatus::Loading | TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
+            )
     }
 }
 
 impl HostedDeck<TestPools> for ScriptedTrack {
-    fn wants_output(&self) -> bool {
-        Track::wants_output(self)
+    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        self.apply(TrackCommand::Release, out).map(|_| ())
     }
 
-    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
-        None
-    }
+    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
+    fn hold(&mut self, _waker: Waker) {}
 
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
+    }
+
+    fn release(&mut self) {}
+
+    fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        Player::settle(self, receipt, out);
     }
 
     fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>> {
         Vec::new()
     }
 
-    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
-
-    fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        Player::settle(self, receipt, out);
-    }
-
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         Player::tick(self, pass.now, out);
     }
 
-    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        self.apply(TrackCommand::Release, out).map(|_| ())
+    fn wants_output(&self) -> bool {
+        Track::wants_output(self)
     }
-
-    fn hold(&mut self, _waker: Waker) {}
-    fn release(&mut self) {}
+    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
+        None
+    }
 }
 
 pub(super) struct Rig {
@@ -656,6 +656,17 @@ impl Rig {
             output: kithara_play::mock::output(None).get(),
             observation: DeckSnapshot::default(),
         }
+    }
+
+    pub(super) fn apply(&mut self, deck: &mut Deck, seq: Seq, frame: i64) -> Settled {
+        self.settle(
+            deck,
+            seq,
+            &Outcome::Applied {
+                at: SessionFrame::new(frame),
+                data: (),
+            },
+        )
     }
 
     pub(super) fn run<R>(&mut self, run: impl FnOnce(&mut Outbox<'_>) -> R) -> R {
@@ -718,17 +729,6 @@ impl Rig {
                 out,
             )
         })
-    }
-
-    pub(super) fn apply(&mut self, deck: &mut Deck, seq: Seq, frame: i64) -> Settled {
-        self.settle(
-            deck,
-            seq,
-            &Outcome::Applied {
-                at: SessionFrame::new(frame),
-                data: (),
-            },
-        )
     }
 }
 

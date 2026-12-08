@@ -33,6 +33,22 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    /// What the lane's steps are told about where to write the report.
+    pub(crate) fn env(&self) -> [(OsString, OsString); 2] {
+        self.report.env()
+    }
+
+    /// Hands the report over when a lane that ended this way wants it, and
+    /// leaves it where it was captured otherwise. Failing to hand it over
+    /// never fails the lane: the job's own check reports a missing copy.
+    pub(crate) fn finish(self, failed: bool) {
+        if self.artifact.wanted(failed) {
+            self.report.hand_over();
+        } else {
+            self.report.discard();
+        }
+    }
+
     /// Prepares the report `lane` declares for a run in the build `target`
     /// holds.
     ///
@@ -78,22 +94,6 @@ impl Capture {
             artifact: artifact.clone(),
         }))
     }
-
-    /// What the lane's steps are told about where to write the report.
-    pub(crate) fn env(&self) -> [(OsString, OsString); 2] {
-        self.report.env()
-    }
-
-    /// Hands the report over when a lane that ended this way wants it, and
-    /// leaves it where it was captured otherwise. Failing to hand it over
-    /// never fails the lane: the job's own check reports a missing copy.
-    pub(crate) fn finish(self, failed: bool) {
-        if self.artifact.wanted(failed) {
-            self.report.hand_over();
-        } else {
-            self.report.discard();
-        }
-    }
 }
 
 /// Tells later steps, through `GITHUB_ENV`, that `name` is this job's copy in
@@ -122,13 +122,8 @@ enum ChromiumReport {}
 
 #[cfg(not(unix))]
 impl ChromiumReport {
-    fn prepare(
-        _build: &Path,
-        _root: &Path,
-        _target: ReportTarget,
-        _var: &dyn Fn(&str) -> Option<OsString>,
-    ) -> Result<Self> {
-        anyhow::bail!("a Chromium report is captured on Unix only")
+    fn discard(self) {
+        match self {}
     }
 
     fn env(&self) -> [(OsString, OsString); 2] {
@@ -139,7 +134,12 @@ impl ChromiumReport {
         match self {}
     }
 
-    fn discard(self) {
-        match self {}
+    fn prepare(
+        _build: &Path,
+        _root: &Path,
+        _target: ReportTarget,
+        _var: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Self> {
+        anyhow::bail!("a Chromium report is captured on Unix only")
     }
 }

@@ -3791,6 +3791,19 @@ impl DocumentNodes {
         (output, Self(announced.split_off(before)))
     }
 
+    fn collect(&self, widget: WidgetRef<'_, dyn Widget>, ids: &mut Vec<WidgetId>) {
+        let raw = widget.id().to_raw();
+        let Some(node) = self.0.iter().find(|node| node.field("widget") == Some(raw)) else {
+            return;
+        };
+        ids.push(widget.id());
+        if node.field("exposes_children") == Some(1) {
+            for child in widget.children() {
+                self.collect(child, ids);
+            }
+        }
+    }
+
     /// Every announced node in `root`'s tree, in document order.
     fn in_tree(&self, root: &RenderRoot) -> Vec<WidgetId> {
         let mut ids = Vec::new();
@@ -3803,19 +3816,6 @@ impl DocumentNodes {
         self.in_tree(root)
             .pop()
             .unwrap_or_else(|| panic!("the fixture must retain a document node"))
-    }
-
-    fn collect(&self, widget: WidgetRef<'_, dyn Widget>, ids: &mut Vec<WidgetId>) {
-        let raw = widget.id().to_raw();
-        let Some(node) = self.0.iter().find(|node| node.field("widget") == Some(raw)) else {
-            return;
-        };
-        ids.push(widget.id());
-        if node.field("exposes_children") == Some(1) {
-            for child in widget.children() {
-                self.collect(child, ids);
-            }
-        }
     }
 }
 

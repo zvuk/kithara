@@ -30,21 +30,17 @@ struct LeaseCleanup {
 }
 
 impl GenerationLease {
-    fn open(generation: &Path) -> Result<File> {
-        let path = generation.join(consts::LEASE_FILE);
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("open self-cache lease {}", path.display()))
-    }
-
     #[cfg(test)]
     fn acquire(generation: &Path) -> Result<Self> {
         Ok(Self {
             lock: Some(Self::claim(generation, Self::open(generation)?)?),
             cleanup: None,
         })
+    }
+
+    fn claim(generation: &Path, file: File) -> Result<FileLock> {
+        let subject = format!("self-cache generation {}", generation.display());
+        FileLock::shared(file, &subject).with_context(|| format!("lock {subject}"))
     }
 
     fn finish(root: &Path, generation: &Path, file: File) -> Result<Self> {
@@ -56,9 +52,13 @@ impl GenerationLease {
         })
     }
 
-    fn claim(generation: &Path, file: File) -> Result<FileLock> {
-        let subject = format!("self-cache generation {}", generation.display());
-        FileLock::shared(file, &subject).with_context(|| format!("lock {subject}"))
+    fn open(generation: &Path) -> Result<File> {
+        let path = generation.join(consts::LEASE_FILE);
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("open self-cache lease {}", path.display()))
     }
 }
 

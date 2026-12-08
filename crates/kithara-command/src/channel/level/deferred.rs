@@ -14,25 +14,6 @@ pub struct Deferred<'inbox, P: Protocol> {
 }
 
 impl<P: Protocol> Deferred<'_, P> {
-    delegate::delegate! {
-        to self {
-            /// The batch's send number.
-            #[must_use]
-            #[field]
-            pub fn seq(&self) -> Seq;
-        }
-        to &self {
-            /// The batch's declared basis, not yet judged.
-            #[must_use]
-            #[field]
-            pub fn basis(&self) -> &[(P::Target, Option<Seq>)];
-            /// Commands the executor may inspect before parking.
-            #[must_use]
-            #[field]
-            pub fn commands(&self) -> &[P::Command];
-        }
-    }
-
     /// Parks unless the basis is already outdated, in which case it answers Stale.
     pub fn park(mut self) -> Option<Seq> {
         if self.inbox.docket.ledger.outdates(&self.basis) {
@@ -55,6 +36,25 @@ impl<P: Protocol> Deferred<'_, P> {
     /// Refuses without parking or shifting any target.
     pub fn refuse(mut self, refusal: P::Refusal) {
         self.outcome = Some(Outcome::Rejected(Rejection::Refused(refusal)));
+    }
+
+    delegate::delegate! {
+        to self {
+            /// The batch's send number.
+            #[must_use]
+            #[field]
+            pub fn seq(&self) -> Seq;
+        }
+        to &self {
+            /// The batch's declared basis, not yet judged.
+            #[must_use]
+            #[field]
+            pub fn basis(&self) -> &[(P::Target, Option<Seq>)];
+            /// Commands the executor may inspect before parking.
+            #[must_use]
+            #[field]
+            pub fn commands(&self) -> &[P::Command];
+        }
     }
 }
 

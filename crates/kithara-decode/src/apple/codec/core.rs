@@ -85,6 +85,28 @@ pub(crate) struct AppleCodec {
 }
 
 impl AppleCodec {
+    fn calibrate_output_origin(
+        &mut self,
+        pts: Duration,
+        packet_duration: Duration,
+        frames: u32,
+    ) -> DecodeResult<()> {
+        if self.output_origin.is_none()
+            && self.spec.sample_rate.get() != self.source_sample_rate
+            && frames > 0
+        {
+            let supplied = self.spec.frame_at(packet_duration)?;
+            let stripped = supplied.saturating_sub(u64::from(frames));
+            // The first output keeps packet timing so its caller records the leading strip.
+            self.output_origin = Some(pts.checked_add(self.spec.duration_for(stripped)?).ok_or(
+                DecodeError::InvalidData {
+                    detail: "Apple PCM output origin overflows",
+                },
+            )?);
+        }
+        Ok(())
+    }
+
     fn drain_eof(&mut self, out: &mut SampleBuffer) -> DecodeResult<u32> {
         if !self.needs_eof_drain(self.source_sample_rate) || self.eof_drained {
             out.clear();
@@ -110,23 +132,6 @@ impl AppleCodec {
             self.spec.sample_rate.get(),
         )?;
         Ok(u32::try_from(remaining.min(u128::from(capacity)))?)
-    }
-
-    fn input_frame_count(
-        &self,
-        packet_bytes: usize,
-        desc: AudioStreamPacketDescription,
-    ) -> DecodeResult<u32> {
-        Ok(if self.input_bytes_per_packet > 0 {
-            let packets = packet_bytes / usize::try_from(self.input_bytes_per_packet)?;
-            let frames =
-                u64::try_from(packets)?.saturating_mul(u64::from(self.frames_per_packet.max(1)));
-            u32::try_from(frames)?
-        } else if desc.variable_frames_in_packet > 0 {
-            desc.variable_frames_in_packet
-        } else {
-            self.frames_per_packet.max(1)
-        })
     }
 
     fn fill_converter(&mut self, out: &mut SampleBuffer, target_frames: u32) -> DecodeResult<u32> {
@@ -188,6 +193,23 @@ impl AppleCodec {
         let samples_len = output_sample_capacity(frames, channels)?;
         out.truncate(samples_len);
         Ok(frames)
+    }
+
+    fn input_frame_count(
+        &self,
+        packet_bytes: usize,
+        desc: AudioStreamPacketDescription,
+    ) -> DecodeResult<u32> {
+        Ok(if self.input_bytes_per_packet > 0 {
+            let packets = packet_bytes / usize::try_from(self.input_bytes_per_packet)?;
+            let frames =
+                u64::try_from(packets)?.saturating_mul(u64::from(self.frames_per_packet.max(1)));
+            u32::try_from(frames)?
+        } else if desc.variable_frames_in_packet > 0 {
+            desc.variable_frames_in_packet
+        } else {
+            self.frames_per_packet.max(1)
+        })
     }
 
     /// Open the converter and capture container or backend gapless metadata when requested.
@@ -319,6 +341,36 @@ impl AppleCodec {
         })
     }
 
+    /// AAC's converter populates `kAudioConverterPrimeInfo` only after
+    /// at least one input packet is consumed; FLAC fills it at init.
+    /// We arm a one-shot refresh during `open_with_config` and run it
+    /// after the first `decode_frame` to capture priming on AAC without
+    /// a separate API.
+    fn refresh_gapless_after_first_chunk(&mut self) {
+        if !self.gapless_enabled || !self.prime_info_refresh_pending {
+            return;
+        }
+        self.prime_info_refresh_pending = false;
+        let prime_info = prime_info_from_converter(&self.converter);
+        let gapless = prime_info.and_then(gapless_info_from_prime_info);
+        log_gapless_prime_info("post_first_chunk", prime_info, gapless);
+        if let Some(prime_info) = prime_info {
+            self.last_prime_info = Some(prime_info);
+            self.track_info.gapless = gapless;
+        }
+    }
+
+    fn refresh_tail_compensation(&mut self) {
+        if !self.tail_compensation_enabled {
+            return;
+        }
+        self.track_info.gapless_tail = GaplessTailCompensation::for_source_frames(
+            self.source_frames_seen,
+            self.source_sample_rate,
+            self.spec.sample_rate.get(),
+        );
+    }
+
     /// Negotiates the speaker order declared by a classic mono/stereo WAVE source.
     pub(crate) fn set_pcm_layout(&mut self, layout: Option<ChannelLayout>) -> DecodeResult<()> {
         let Some(layout) = layout else {
@@ -366,58 +418,6 @@ impl AppleCodec {
         Ok(())
     }
 
-    /// AAC's converter populates `kAudioConverterPrimeInfo` only after
-    /// at least one input packet is consumed; FLAC fills it at init.
-    /// We arm a one-shot refresh during `open_with_config` and run it
-    /// after the first `decode_frame` to capture priming on AAC without
-    /// a separate API.
-    fn refresh_gapless_after_first_chunk(&mut self) {
-        if !self.gapless_enabled || !self.prime_info_refresh_pending {
-            return;
-        }
-        self.prime_info_refresh_pending = false;
-        let prime_info = prime_info_from_converter(&self.converter);
-        let gapless = prime_info.and_then(gapless_info_from_prime_info);
-        log_gapless_prime_info("post_first_chunk", prime_info, gapless);
-        if let Some(prime_info) = prime_info {
-            self.last_prime_info = Some(prime_info);
-            self.track_info.gapless = gapless;
-        }
-    }
-
-    fn refresh_tail_compensation(&mut self) {
-        if !self.tail_compensation_enabled {
-            return;
-        }
-        self.track_info.gapless_tail = GaplessTailCompensation::for_source_frames(
-            self.source_frames_seen,
-            self.source_sample_rate,
-            self.spec.sample_rate.get(),
-        );
-    }
-
-    fn calibrate_output_origin(
-        &mut self,
-        pts: Duration,
-        packet_duration: Duration,
-        frames: u32,
-    ) -> DecodeResult<()> {
-        if self.output_origin.is_none()
-            && self.spec.sample_rate.get() != self.source_sample_rate
-            && frames > 0
-        {
-            let supplied = self.spec.frame_at(packet_duration)?;
-            let stripped = supplied.saturating_sub(u64::from(frames));
-            // The first output keeps packet timing so its caller records the leading strip.
-            self.output_origin = Some(pts.checked_add(self.spec.duration_for(stripped)?).ok_or(
-                DecodeError::InvalidData {
-                    detail: "Apple PCM output origin overflows",
-                },
-            )?);
-        }
-        Ok(())
-    }
-
     /// Whether the Apple `AudioConverter` accepts this codec at the
     /// codec layer alone (i.e. without an external container parser).
     ///
@@ -443,15 +443,6 @@ impl AppleCodec {
 }
 
 impl FrameCodec for AppleCodec {
-    /// Equal-rate AAC already emits complete packets; conversion and other codecs need a tail drain.
-    fn needs_eof_drain(&self, _source_rate: u32) -> bool {
-        self.spec.sample_rate.get() != self.source_sample_rate
-            || !matches!(
-                self.codec,
-                AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
-            )
-    }
-
     fn decode_frame(
         &mut self,
         frame: crate::demuxer::Frame<'_>,
@@ -518,19 +509,12 @@ impl FrameCodec for AppleCodec {
         Ok(crate::codec::DecodedPacket::new(frames, metadata))
     }
 
-    fn decoded_pts(&self) -> Option<Duration> {
-        self.decoded_pts
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        Some(self.codec)
     }
 
-    fn media_time_rebase(&self) -> Option<Duration> {
-        checked_audio_spec(
-            self.spec.layout,
-            self.source_sample_rate,
-            "apple.codec.source",
-        )
-        .ok()?
-        .duration_for(apple_decoder_algo_delay(self.codec))
-        .ok()
+    fn decoded_pts(&self) -> Option<Duration> {
+        self.decoded_pts
     }
 
     fn decoder_algo_delay(&self, codec: AudioCodec) -> u64 {
@@ -554,6 +538,30 @@ impl FrameCodec for AppleCodec {
         self.tail_compensation_enabled = false;
         self.track_info.gapless_tail = None;
         Ok(())
+    }
+
+    fn media_time_rebase(&self) -> Option<Duration> {
+        checked_audio_spec(
+            self.spec.layout,
+            self.source_sample_rate,
+            "apple.codec.source",
+        )
+        .ok()?
+        .duration_for(apple_decoder_algo_delay(self.codec))
+        .ok()
+    }
+
+    fn native_sample_rate(&self) -> Option<NonZeroU32> {
+        Some(self.codec_sample_rate)
+    }
+
+    /// Equal-rate AAC already emits complete packets; conversion and other codecs need a tail drain.
+    fn needs_eof_drain(&self, _source_rate: u32) -> bool {
+        self.spec.sample_rate.get() != self.source_sample_rate
+            || !matches!(
+                self.codec,
+                AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2
+            )
     }
 
     fn prepare_output(&self, out: &mut SampleBuffer) -> DecodeResult<()> {
@@ -584,14 +592,6 @@ impl FrameCodec for AppleCodec {
 
     fn priming(&self, codec: AudioCodec) -> CodecPriming {
         apple_codec_priming(codec)
-    }
-
-    fn native_sample_rate(&self) -> Option<NonZeroU32> {
-        Some(self.codec_sample_rate)
-    }
-
-    fn decoded_codec(&self) -> Option<AudioCodec> {
-        Some(self.codec)
     }
 
     fn spec(&self) -> AudioSpec {

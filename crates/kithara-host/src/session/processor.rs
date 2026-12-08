@@ -31,12 +31,9 @@ impl SessionProcessor {
         }
     }
 
-    pub(crate) fn render(&mut self, output: &mut [f32], info: BackendProcessInfo) {
-        let input = InterleavedSlice::new(&[] as &[f32], 0, 0)
-            .expect("zero input frames have zero samples");
-        let mut output = InterleavedSlice::new_mut(output, self.channels, info.frames)
-            .expect("the admitted output contains complete interleaved frames");
-        self.process(&input, &mut output, info);
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn is_running(&self) -> bool {
+        self.processor.is_some()
     }
 
     pub(crate) fn process(
@@ -57,6 +54,14 @@ impl SessionProcessor {
         }
     }
 
+    pub(crate) fn render(&mut self, output: &mut [f32], info: BackendProcessInfo) {
+        let input = InterleavedSlice::new(&[] as &[f32], 0, 0)
+            .expect("zero input frames have zero samples");
+        let mut output = InterleavedSlice::new_mut(output, self.channels, info.frames)
+            .expect("the admitted output contains complete interleaved frames");
+        self.process(&input, &mut output, info);
+    }
+
     /// Retains the last real timestamp because process0 republishes the shared clock.
     fn settle(&mut self) {
         let Some(processor) = &mut self.processor else {
@@ -71,11 +76,6 @@ impl SessionProcessor {
         stopped.output_stream_status = StreamStatus::empty();
         stopped.dropped_frames = 0;
         processor.process(&input, &mut output, stopped);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn is_running(&self) -> bool {
-        self.processor.is_some()
     }
 }
 

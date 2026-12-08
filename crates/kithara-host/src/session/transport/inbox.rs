@@ -59,14 +59,6 @@ impl OfflineInbox {
         )
     }
 
-    pub(crate) fn drain(&mut self) -> Result<(), TransportProcessError> {
-        self.inbox
-            .as_mut()
-            .ok_or(TransportProcessError::MissingState)?
-            .drain();
-        Ok(())
-    }
-
     pub(crate) fn begin_render(&mut self, frames: usize) -> Result<(), TransportProcessError> {
         let inbox = self
             .inbox
@@ -76,6 +68,14 @@ impl OfflineInbox {
             self.inbox = Some(inbox);
             return Err(TransportProcessError::MissingState);
         }
+        Ok(())
+    }
+
+    pub(crate) fn drain(&mut self) -> Result<(), TransportProcessError> {
+        self.inbox
+            .as_mut()
+            .ok_or(TransportProcessError::MissingState)?
+            .drain();
         Ok(())
     }
 

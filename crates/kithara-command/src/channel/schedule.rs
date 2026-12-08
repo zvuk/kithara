@@ -10,19 +10,6 @@ pub(super) struct Schedule<P: Protocol> {
 }
 
 impl<P: Protocol> Schedule<P> {
-    delegate::delegate! {
-        to self.items {
-            #[expr($.map(|sent| sent.when))]
-            #[call(last)]
-            pub(super) fn peek(&self) -> Option<When<P::Clock>>;
-            /// The batch that runs next, without taking it.
-            #[call(last)]
-            pub(super) fn earliest(&self) -> Option<&Sent<P>>;
-            pub(super) fn pop(&mut self) -> Option<Sent<P>>;
-            pub(super) fn iter(&self) -> impl Iterator<Item = &Sent<P>>;
-        }
-    }
-
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             items: Vec::with_capacity(capacity),
@@ -39,12 +26,12 @@ impl<P: Protocol> Schedule<P> {
         self.items.insert(index, sent);
     }
 
-    /// Takes the earliest batch waiting for a moment of the clock.
-    pub(super) fn take_timed(&mut self) -> Option<Sent<P>> {
-        let timed = self
+    pub(super) fn take_outdated(&mut self, ledger: &Ledger) -> Option<Sent<P>> {
+        let index = self
             .items
-            .partition_point(|sent| matches!(sent.when, When::At(_)));
-        timed.checked_sub(1).map(|index| self.items.remove(index))
+            .iter()
+            .rposition(|sent| ledger.outdates(&sent.batch.basis))?;
+        Some(self.items.remove(index))
     }
 
     pub(super) fn take_proposal(&mut self) -> Option<Sent<P>> {
@@ -66,11 +53,24 @@ impl<P: Protocol> Schedule<P> {
         Some(self.items.remove(index))
     }
 
-    pub(super) fn take_outdated(&mut self, ledger: &Ledger) -> Option<Sent<P>> {
-        let index = self
+    /// Takes the earliest batch waiting for a moment of the clock.
+    pub(super) fn take_timed(&mut self) -> Option<Sent<P>> {
+        let timed = self
             .items
-            .iter()
-            .rposition(|sent| ledger.outdates(&sent.batch.basis))?;
-        Some(self.items.remove(index))
+            .partition_point(|sent| matches!(sent.when, When::At(_)));
+        timed.checked_sub(1).map(|index| self.items.remove(index))
+    }
+
+    delegate::delegate! {
+        to self.items {
+            #[expr($.map(|sent| sent.when))]
+            #[call(last)]
+            pub(super) fn peek(&self) -> Option<When<P::Clock>>;
+            /// The batch that runs next, without taking it.
+            #[call(last)]
+            pub(super) fn earliest(&self) -> Option<&Sent<P>>;
+            pub(super) fn pop(&mut self) -> Option<Sent<P>>;
+            pub(super) fn iter(&self) -> impl Iterator<Item = &Sent<P>>;
+        }
     }
 }

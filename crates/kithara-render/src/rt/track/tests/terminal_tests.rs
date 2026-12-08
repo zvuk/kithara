@@ -229,14 +229,8 @@ struct FailedSource(TrackFailureKind);
 
 impl AudioSource for FailedSource {
     type Chunk = AudioChunk;
-    fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
-    }
-
-    fn step_track(&mut self) -> TrackStep<AudioChunk> {
-        TrackStep::Failed(self.0)
     }
 
     fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
@@ -244,6 +238,12 @@ impl AudioSource for FailedSource {
             target: position,
             landed_at: position,
         })
+    }
+
+    fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
+    fn step_track(&mut self) -> TrackStep<AudioChunk> {
+        TrackStep::Failed(self.0)
     }
 }
 
@@ -551,22 +551,22 @@ struct SeekFailureSource;
 impl AudioSource for SeekFailureSource {
     type Chunk = AudioChunk;
 
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
+    fn seek(&mut self, _position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        Err(kithara_audio::DecodeError::Interrupted.into())
+    }
+
     fn seek_for_render(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seek(target)
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
 
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
-
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         TrackStep::StateChanged
-    }
-
-    fn seek(&mut self, _position: Duration) -> Result<SeekOutcome, AudioReadError> {
-        Err(kithara_audio::DecodeError::Interrupted.into())
     }
 }
 

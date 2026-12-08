@@ -43,38 +43,14 @@ impl<'de> Visitor<'de> for ValueVisitor {
         Ok(UniqueValue(Value::Bool(value)))
     }
 
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(UniqueValue(Value::Number(value.into())))
-    }
-
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(UniqueValue(Value::Number(value.into())))
-    }
-
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
         Number::from_f64(value)
             .map(|number| UniqueValue(Value::Number(number)))
             .ok_or_else(|| de::Error::custom("JSON number must be finite"))
     }
 
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(UniqueValue(Value::String(value.to_owned())))
-    }
-
-    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-        Ok(UniqueValue(Value::String(value)))
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(UniqueValue(Value::Null))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
-        let mut array = Vec::new();
-        while let Some(UniqueValue(value)) = values.next_element()? {
-            array.push(value);
-        }
-        Ok(UniqueValue(Value::Array(array)))
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Number(value.into())))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
@@ -93,5 +69,29 @@ impl<'de> Visitor<'de> for ValueVisitor {
             }
         }
         Ok(UniqueValue(Value::Object(object)))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
+        let mut array = Vec::new();
+        while let Some(UniqueValue(value)) = values.next_element()? {
+            array.push(value);
+        }
+        Ok(UniqueValue(Value::Array(array)))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::String(value.to_owned())))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::String(value)))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Number(value.into())))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Null))
     }
 }

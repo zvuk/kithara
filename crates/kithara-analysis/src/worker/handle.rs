@@ -222,12 +222,6 @@ impl AnalysisWorker {
         self.active
     }
 
-    /// Wakes the dispatcher that pulls each analysis pass's reader.
-    #[must_use]
-    pub fn wake_handle(&self) -> Wake {
-        self.dispatcher.wake_handle()
-    }
-
     /// Open a pass and its bounded playback producer without waiting for the
     /// fallback reader to open or preload. `revision` is the one the caller
     /// already holds for `token`; every publication outranks it.
@@ -357,6 +351,12 @@ impl AnalysisWorker {
                 warn!(?error, "analysis job was not admitted");
             }
         }
+    }
+
+    /// Wakes the dispatcher that pulls each analysis pass's reader.
+    #[must_use]
+    pub fn wake_handle(&self) -> Wake {
+        self.dispatcher.wake_handle()
     }
 }
 

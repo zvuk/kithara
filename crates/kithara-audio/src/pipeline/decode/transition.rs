@@ -214,6 +214,54 @@ impl super::core::ActiveDecode {
             .and_then(Into::into)
     }
 
+    pub(crate) fn begin_incoming_build(
+        &mut self,
+        transition: VariantTransition,
+        preparation: IncomingPreparationOwner,
+    ) -> bool {
+        let Some(IncomingDecode::Preparing {
+            transition: current,
+            frontier,
+        }) = self.incoming.as_ref()
+        else {
+            return false;
+        };
+        if *current != transition {
+            return false;
+        }
+        self.incoming = Some(IncomingDecode::Building {
+            transition,
+            frontier: *frontier,
+            preparation,
+        });
+        true
+    }
+
+    fn fail_incoming(&mut self) {
+        if let Some(IncomingDecode::Priming {
+            transition,
+            generation,
+            ..
+        }) = self.incoming.take()
+        {
+            self.incoming = Some(IncomingDecode::Failed {
+                transition,
+                generation,
+            });
+        }
+    }
+
+    pub(crate) fn finish_incoming_preparation(&mut self, outcome: DecodeResult<IncomingPrime>) {
+        match outcome {
+            Ok(IncomingPrime::Failed) => self.fail_incoming(),
+            Err(error) => {
+                self.stage_error = Some(error);
+                self.fail_incoming();
+            }
+            Ok(_) => {}
+        }
+    }
+
     pub(crate) fn flush_incoming_reader_signals(&mut self) {
         match self.incoming.as_mut() {
             Some(IncomingDecode::Priming { generation, .. })
@@ -265,56 +313,30 @@ impl super::core::ActiveDecode {
         )
     }
 
+    pub(crate) fn incoming_preparation(
+        &self,
+        frontier: OutgoingFrontier,
+    ) -> Option<IncomingPreparation> {
+        let gapless_mode = self.gapless_mode();
+        Some(IncomingPreparation {
+            frontier,
+            outgoing_spec: self.active.spec(),
+            outgoing_profile: self.active.gapless_profile(),
+            outgoing_gap: self.active.timeline_gap(),
+            outgoing_origin: self.active.comparison_origin(gapless_mode)?,
+            outgoing_exhausted: self.active.is_source_exhausted(),
+            outgoing_disposition: self.incoming_transition()?.outgoing_disposition(),
+            join_frames: GaplessBlender::join_frame_count(self.active.spec()),
+            gapless_mode,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn incoming_staged_span(&self) -> Option<(u64, u64, AudioSpec)> {
         let IncomingDecode::Priming { generation, .. } = self.incoming.as_ref()? else {
             return None;
         };
         generation.staged_span()
-    }
-
-    pub(crate) fn begin_incoming_build(
-        &mut self,
-        transition: VariantTransition,
-        preparation: IncomingPreparationOwner,
-    ) -> bool {
-        let Some(IncomingDecode::Preparing {
-            transition: current,
-            frontier,
-        }) = self.incoming.as_ref()
-        else {
-            return false;
-        };
-        if *current != transition {
-            return false;
-        }
-        self.incoming = Some(IncomingDecode::Building {
-            transition,
-            frontier: *frontier,
-            preparation,
-        });
-        true
-    }
-
-    pub(crate) fn poll_incoming_build(
-        &self,
-    ) -> Option<(VariantTransition, DecodeResult<PreparedIncoming>)> {
-        let IncomingDecode::Building {
-            transition,
-            preparation,
-            ..
-        } = self.incoming.as_ref()?
-        else {
-            return None;
-        };
-        let result = match preparation.completion.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(_) => Err(DecodeError::InvalidData {
-                detail: "incoming decoder preparation channel closed",
-            }),
-        };
-        Some((*transition, result))
     }
 
     pub(crate) fn install_incoming(
@@ -368,33 +390,25 @@ impl super::core::ActiveDecode {
         }
     }
 
-    pub(crate) fn incoming_preparation(
+    pub(crate) fn poll_incoming_build(
         &self,
-        frontier: OutgoingFrontier,
-    ) -> Option<IncomingPreparation> {
-        let gapless_mode = self.gapless_mode();
-        Some(IncomingPreparation {
-            frontier,
-            outgoing_spec: self.active.spec(),
-            outgoing_profile: self.active.gapless_profile(),
-            outgoing_gap: self.active.timeline_gap(),
-            outgoing_origin: self.active.comparison_origin(gapless_mode)?,
-            outgoing_exhausted: self.active.is_source_exhausted(),
-            outgoing_disposition: self.incoming_transition()?.outgoing_disposition(),
-            join_frames: GaplessBlender::join_frame_count(self.active.spec()),
-            gapless_mode,
-        })
-    }
-
-    pub(crate) fn finish_incoming_preparation(&mut self, outcome: DecodeResult<IncomingPrime>) {
-        match outcome {
-            Ok(IncomingPrime::Failed) => self.fail_incoming(),
-            Err(error) => {
-                self.stage_error = Some(error);
-                self.fail_incoming();
-            }
-            Ok(_) => {}
-        }
+    ) -> Option<(VariantTransition, DecodeResult<PreparedIncoming>)> {
+        let IncomingDecode::Building {
+            transition,
+            preparation,
+            ..
+        } = self.incoming.as_ref()?
+        else {
+            return None;
+        };
+        let result = match preparation.completion.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(_) => Err(DecodeError::InvalidData {
+                detail: "incoming decoder preparation channel closed",
+            }),
+        };
+        Some((*transition, result))
     }
 
     pub(crate) fn prime_incoming(&mut self, outgoing_frontier: OutgoingFrontier) -> IncomingPrime {
@@ -493,20 +507,6 @@ impl super::core::ActiveDecode {
                 });
                 IncomingPrime::Failed
             }
-        }
-    }
-
-    fn fail_incoming(&mut self) {
-        if let Some(IncomingDecode::Priming {
-            transition,
-            generation,
-            ..
-        }) = self.incoming.take()
-        {
-            self.incoming = Some(IncomingDecode::Failed {
-                transition,
-                generation,
-            });
         }
     }
 

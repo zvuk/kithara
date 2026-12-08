@@ -35,6 +35,14 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    /// The directory Cargo is told to build in, when this process names one.
+    pub(crate) fn cargo_dir(&self) -> Option<&Path> {
+        match self {
+            Self::Alias { alias, .. } => Some(alias),
+            Self::Named(dir) => dir.as_deref(),
+        }
+    }
+
     /// Enters `lane`'s build directory when `var` reads a CI job's
     /// environment, and links the checkout's `target` to it.
     ///
@@ -64,14 +72,6 @@ impl Target {
                 })
             }
             named => Ok(Self::Named(named.map(PathBuf::from))),
-        }
-    }
-
-    /// The directory Cargo is told to build in, when this process names one.
-    pub(crate) fn cargo_dir(&self) -> Option<&Path> {
-        match self {
-            Self::Alias { alias, .. } => Some(alias),
-            Self::Named(dir) => dir.as_deref(),
         }
     }
 

@@ -50,52 +50,6 @@ impl Join {
         })
     }
 
-    /// Retain an existing wait or work-exit handoff before cooperative admission.
-    /// A fresh unfinished poll that is refused has no native waiter to release it.
-    fn admit(&self, receiver: &Waker) -> (Option<u64>, Option<Arc<Waker>>) {
-        let receiver = Arc::new(receiver.clone());
-        let (registration, previous) = {
-            let mut state = self.state.lock();
-            if !state.finished && !state.native_wait {
-                return (None, None);
-            }
-            state.register(receiver, self.counted)
-        };
-        (Some(registration), previous)
-    }
-
-    fn wait(&self, receiver: &Waker) -> (u64, Option<Arc<Waker>>) {
-        let receiver = Arc::new(receiver.clone());
-        self.state.lock().register(receiver, self.counted)
-    }
-
-    /// Arm before native polling: completion can notify while that poll returns Pending.
-    fn arm_native(&self, registration: u64) {
-        let mut state = self.state.lock();
-        if state.registration == registration {
-            state.native_wait = true;
-        }
-    }
-
-    /// Ready and Drop settle unconditionally; a notification owns only its registration.
-    fn stop(&self, registration: Option<u64>) {
-        let (receiver, wakes) = {
-            let mut state = self.state.lock();
-            if registration.is_some_and(|registration| registration != state.registration) {
-                return;
-            }
-            state.native_wait = false;
-            (
-                state.receiver.take(),
-                state.held.take().map(HeldSlot::release),
-            )
-        };
-        if let Some(wakes) = wakes {
-            wakes.fire();
-        }
-        drop(receiver);
-    }
-
     /// A discarded cooperative delivery abandons only a wait without a native callback promise.
     fn abandon(&self, registration: u64) {
         let (receiver, wakes) = {
@@ -112,6 +66,28 @@ impl Join {
             wakes.fire();
         }
         drop(receiver);
+    }
+
+    /// Retain an existing wait or work-exit handoff before cooperative admission.
+    /// A fresh unfinished poll that is refused has no native waiter to release it.
+    fn admit(&self, receiver: &Waker) -> (Option<u64>, Option<Arc<Waker>>) {
+        let receiver = Arc::new(receiver.clone());
+        let (registration, previous) = {
+            let mut state = self.state.lock();
+            if !state.finished && !state.native_wait {
+                return (None, None);
+            }
+            state.register(receiver, self.counted)
+        };
+        (Some(registration), previous)
+    }
+
+    /// Arm before native polling: completion can notify while that poll returns Pending.
+    fn arm_native(&self, registration: u64) {
+        let mut state = self.state.lock();
+        if state.registration == registration {
+            state.native_wait = true;
+        }
     }
 
     fn notify(&self, registration: Option<u64>) {
@@ -134,6 +110,30 @@ impl Join {
             });
             receiver.wake_by_ref();
         }
+    }
+
+    /// Ready and Drop settle unconditionally; a notification owns only its registration.
+    fn stop(&self, registration: Option<u64>) {
+        let (receiver, wakes) = {
+            let mut state = self.state.lock();
+            if registration.is_some_and(|registration| registration != state.registration) {
+                return;
+            }
+            state.native_wait = false;
+            (
+                state.receiver.take(),
+                state.held.take().map(HeldSlot::release),
+            )
+        };
+        if let Some(wakes) = wakes {
+            wakes.fire();
+        }
+        drop(receiver);
+    }
+
+    fn wait(&self, receiver: &Waker) -> (u64, Option<Arc<Waker>>) {
+        let receiver = Arc::new(receiver.clone());
+        self.state.lock().register(receiver, self.counted)
     }
 }
 

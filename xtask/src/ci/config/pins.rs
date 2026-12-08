@@ -116,6 +116,13 @@ pub(crate) struct CiPins {
 }
 
 impl CiPins {
+    pub(crate) fn cargo_tool_version(&self, name: &str) -> Result<&str> {
+        self.cargo_tools
+            .get(name)
+            .map(String::as_str)
+            .with_context(|| format!("CI pins have no cargo tool named {name}"))
+    }
+
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading CI pins {}", path.display()))?;
@@ -341,13 +348,6 @@ impl CiPins {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn cargo_tool_version(&self, name: &str) -> Result<&str> {
-        self.cargo_tools
-            .get(name)
-            .map(String::as_str)
-            .with_context(|| format!("CI pins have no cargo tool named {name}"))
     }
 
     /// Every role that claims a version pin has to name one this repository

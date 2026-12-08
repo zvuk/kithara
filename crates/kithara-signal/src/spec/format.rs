@@ -23,33 +23,6 @@ impl AudioSpec {
         }
     }
 
-    /// One positioned front-center channel.
-    #[must_use]
-    pub const fn mono(sample_rate: NonZeroU32) -> Self {
-        Self::new(ChannelLayout::MONO, sample_rate)
-    }
-
-    /// Positioned front-left and front-right channels.
-    #[must_use]
-    pub const fn stereo(sample_rate: NonZeroU32) -> Self {
-        Self::new(ChannelLayout::STEREO, sample_rate)
-    }
-
-    /// Channel count derived from the complete layout identity.
-    #[must_use]
-    pub const fn channels(self) -> u16 {
-        self.layout.channels()
-    }
-
-    /// Change the sample-rate axis while retaining channel identity and order.
-    #[must_use]
-    pub const fn with_sample_rate(self, sample_rate: NonZeroU32) -> Self {
-        Self {
-            sample_rate,
-            ..self
-        }
-    }
-
     /// Checked non-zero channel count for layout operations.
     ///
     /// # Errors
@@ -57,6 +30,12 @@ impl AudioSpec {
     /// Returns [`SignalError::ChannelCountZero`] when `channels` is zero.
     pub fn channel_count(self) -> Result<NonZeroUsize, SignalError> {
         NonZeroUsize::new(usize::from(self.channels())).ok_or(SignalError::ChannelCountZero)
+    }
+
+    /// Channel count derived from the complete layout identity.
+    #[must_use]
+    pub const fn channels(self) -> u16 {
+        self.layout.channels()
     }
 
     /// Convert an absolute frame coordinate to duration without saturation.
@@ -68,6 +47,14 @@ impl AudioSpec {
         time::duration_for(self.sample_rate, frames)
     }
 
+    /// Elapsed time on this spec's frame grid, saturating at zero.
+    /// Endpoints within nanosecond precision of whole frames use their frame difference.
+    /// Fractional or unrepresentable endpoints retain their time difference.
+    #[must_use]
+    pub fn elapsed_since(self, origin: Duration, time: Duration) -> Duration {
+        time::elapsed_since(self.sample_rate, origin, time)
+    }
+
     /// Convert a timestamp to its nearest absolute frame, rounded half-up.
     ///
     /// # Errors
@@ -75,14 +62,6 @@ impl AudioSpec {
     /// Returns [`SignalError`] when the absolute frame is not representable.
     pub fn frame_at(self, timestamp: Duration) -> Result<u64, SignalError> {
         time::frame_at(self.sample_rate, timestamp)
-    }
-
-    /// Elapsed time on this spec's frame grid, saturating at zero.
-    /// Endpoints within nanosecond precision of whole frames use their frame difference.
-    /// Fractional or unrepresentable endpoints retain their time difference.
-    #[must_use]
-    pub fn elapsed_since(self, origin: Duration, time: Duration) -> Duration {
-        time::elapsed_since(self.sample_rate, origin, time)
     }
 
     /// Convert an exact interleaved sample count to complete frames.
@@ -110,6 +89,12 @@ impl AudioSpec {
         time::frames_for(self.sample_rate, duration).map(FrameCount::new)
     }
 
+    /// One positioned front-center channel.
+    #[must_use]
+    pub const fn mono(sample_rate: NonZeroU32) -> Self {
+        Self::new(ChannelLayout::MONO, sample_rate)
+    }
+
     /// Convert frames to interleaved samples without saturating.
     ///
     /// # Errors
@@ -125,6 +110,21 @@ impl AudioSpec {
                 channels,
                 frames: frames.get(),
             })
+    }
+
+    /// Positioned front-left and front-right channels.
+    #[must_use]
+    pub const fn stereo(sample_rate: NonZeroU32) -> Self {
+        Self::new(ChannelLayout::STEREO, sample_rate)
+    }
+
+    /// Change the sample-rate axis while retaining channel identity and order.
+    #[must_use]
+    pub const fn with_sample_rate(self, sample_rate: NonZeroU32) -> Self {
+        Self {
+            sample_rate,
+            ..self
+        }
     }
 }
 

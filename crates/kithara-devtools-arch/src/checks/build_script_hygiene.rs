@@ -150,6 +150,8 @@ struct Exit {
 }
 
 impl<'ast> Visit<'ast> for Exit {
+    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+
     fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
         self.found = true;
     }
@@ -157,8 +159,6 @@ impl<'ast> Visit<'ast> for Exit {
     fn visit_expr_try(&mut self, _: &'ast syn::ExprTry) {
         self.found = true;
     }
-
-    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
 
     fn visit_item(&mut self, _: &'ast Item) {}
 }

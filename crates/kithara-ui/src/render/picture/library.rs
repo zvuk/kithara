@@ -44,6 +44,10 @@ impl PartialEq for Pictures {
 impl Eq for Pictures {}
 
 impl Pictures {
+    pub(crate) fn artwork(&self, name: &str) -> Option<&Arc<Artwork>> {
+        self.artworks.get(name)
+    }
+
     /// Reads every picture the skin names and cuts it on the grid it declares.
     ///
     /// A picture the skin names and the resolver cannot answer is an error
@@ -104,10 +108,6 @@ impl Pictures {
     #[must_use]
     pub fn sheet(&self, name: &str) -> Option<&Arc<Sheet>> {
         self.sheets.get(name)
-    }
-
-    pub(crate) fn artwork(&self, name: &str) -> Option<&Arc<Artwork>> {
-        self.artworks.get(name)
     }
 }
 

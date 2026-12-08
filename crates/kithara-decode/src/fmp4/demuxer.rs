@@ -229,19 +229,25 @@ impl<S> Demuxer for Fmp4SegmentDemuxer<S>
 where
     S: HasPool<u8> + Send + Sync,
 {
-    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
-        Poll::Ready(PacketMetadata {
-            segment_index: self.cursor.as_ref().map(|cursor| cursor.segment_index),
-            variant_index: self.cursor.as_ref().map(|cursor| cursor.variant_index),
-            source_bytes: 0,
-        })
-    }
-
     fn duration(&self) -> Option<crate::DecoderDuration> {
         let end = compute_duration(&self.segments, PrepareWait::Poll)?;
         Some(crate::DecoderDuration::MediaEnd(
             end.checked_sub(self.media_origin()?)?,
         ))
+    }
+
+    fn media_origin(&self) -> Option<Duration> {
+        let Some(declared) = self.track_info.gapless else {
+            return Some(Duration::ZERO);
+        };
+        crate::mp4::TrackEdit::Offset {
+            media_time: declared.info.leading_frames,
+            segment: None,
+        }
+        .media_origin(crate::mp4::Mp4MediaTiming {
+            timescale: declared.rate.get(),
+            duration: 0,
+        })
     }
 
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
@@ -276,6 +282,14 @@ where
             duration: dur,
             packet_desc: &[],
         }))
+    }
+
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        Poll::Ready(PacketMetadata {
+            segment_index: self.cursor.as_ref().map(|cursor| cursor.segment_index),
+            variant_index: self.cursor.as_ref().map(|cursor| cursor.variant_index),
+            source_bytes: 0,
+        })
     }
 
     fn prepare_frame(&mut self) -> DecodeResult<()> {
@@ -318,34 +332,6 @@ where
                 return Ok(());
             }
         }
-    }
-
-    /// The seek target backs off by the SBR/PS pre-roll warmup before locating the covering
-    /// segment.
-    fn seek(&mut self, target: Duration, priming: CodecPriming) -> DecodeResult<DemuxSeekOutcome> {
-        self.seek_with_wait(target, priming, PrepareWait::Poll)
-    }
-
-    fn seek_with_wait(
-        &mut self,
-        target: Duration,
-        priming: CodecPriming,
-        wait: PrepareWait,
-    ) -> DecodeResult<DemuxSeekOutcome> {
-        let seek_target =
-            warmup_backoff(self.track_info.codec, self.track_info.sample_rate, &priming)
-                .map_or(target, |backoff| target.saturating_sub(backoff));
-        self.cursor = None;
-        self.seek = Some(SegmentSeek {
-            target,
-            reach: seek_target,
-            skip_to: None,
-            priming,
-        });
-        self.prepare_seek_with_wait(wait)?
-            .ok_or(DecodeError::InvalidData {
-                detail: "fMP4 seek operation disappeared before resolution",
-            })
     }
 
     fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
@@ -405,18 +391,32 @@ where
         self.prepare_selected_seek().map(Some)
     }
 
-    fn media_origin(&self) -> Option<Duration> {
-        let Some(declared) = self.track_info.gapless else {
-            return Some(Duration::ZERO);
-        };
-        crate::mp4::TrackEdit::Offset {
-            media_time: declared.info.leading_frames,
-            segment: None,
-        }
-        .media_origin(crate::mp4::Mp4MediaTiming {
-            timescale: declared.rate.get(),
-            duration: 0,
-        })
+    /// The seek target backs off by the SBR/PS pre-roll warmup before locating the covering
+    /// segment.
+    fn seek(&mut self, target: Duration, priming: CodecPriming) -> DecodeResult<DemuxSeekOutcome> {
+        self.seek_with_wait(target, priming, PrepareWait::Poll)
+    }
+
+    fn seek_with_wait(
+        &mut self,
+        target: Duration,
+        priming: CodecPriming,
+        wait: PrepareWait,
+    ) -> DecodeResult<DemuxSeekOutcome> {
+        let seek_target =
+            warmup_backoff(self.track_info.codec, self.track_info.sample_rate, &priming)
+                .map_or(target, |backoff| target.saturating_sub(backoff));
+        self.cursor = None;
+        self.seek = Some(SegmentSeek {
+            target,
+            reach: seek_target,
+            skip_to: None,
+            priming,
+        });
+        self.prepare_seek_with_wait(wait)?
+            .ok_or(DecodeError::InvalidData {
+                detail: "fMP4 seek operation disappeared before resolution",
+            })
     }
 
     fn track_info(&self) -> &TrackInfo {

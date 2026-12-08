@@ -55,12 +55,27 @@ impl Crossover {
         })
     }
 
+    /// Clears every section's history without allocation or coefficient changes.
+    pub fn reset(&mut self) {
+        for split in &mut self.splits {
+            split.reset();
+        }
+    }
+
     /// Writes channel-major ascending bands over the common prefix of `input` and `bands`.
     /// For each channel `ch`, band `b` is written at `bands[ch][b * frames .. (b + 1) * frames]`.
     /// Missing channels or `frames == 0` is a no-op with state untouched; extra channels and
     /// trailing samples stay untouched.
     pub fn split(&mut self, input: &[&[f32]], bands: &mut [&mut [f32]]) -> usize {
         route!(table::crossover => (self, input, bands))
+    }
+
+    pub(crate) fn split_scalar(
+        filter: &mut Self,
+        input: &[&[f32]],
+        bands: &mut [&mut [f32]],
+    ) -> usize {
+        filter.split_with(input, bands, crossover::process_scalar)
     }
 
     pub(crate) fn split_simd<S: Simd>(
@@ -72,14 +87,6 @@ impl Crossover {
         filter.split_with(input, bands, |splits, input, bands, frames| {
             crossover::process_kernel(simd, splits, input, bands, frames);
         })
-    }
-
-    pub(crate) fn split_scalar(
-        filter: &mut Self,
-        input: &[&[f32]],
-        bands: &mut [&mut [f32]],
-    ) -> usize {
-        filter.split_with(input, bands, crossover::process_scalar)
     }
 
     #[inline(always)]
@@ -105,13 +112,6 @@ impl Crossover {
         }
         process(&mut self.splits, input, bands, frames);
         frames
-    }
-
-    /// Clears every section's history without allocation or coefficient changes.
-    pub fn reset(&mut self) {
-        for split in &mut self.splits {
-            split.reset();
-        }
     }
 
     /// Atomically retunes every section, clearing history without allocation.

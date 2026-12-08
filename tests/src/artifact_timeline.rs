@@ -35,30 +35,127 @@ pub struct ArtifactTimeline {
 }
 
 impl ArtifactTimeline {
-    pub fn point(&mut self, lane: &str, frame: u64, kind: &str, label: &str) {
-        self.span(lane, frame, frame, kind, label, None);
+    fn accumulate_pcm(
+        &mut self,
+        probe: &ProbeEvent,
+        open: &mut BTreeMap<u64, (u64, u64, u64, u64)>,
+    ) {
+        let (Some(output_start), Some(output_end), Some(source_start), Some(source_end)) = (
+            probe.field("output_start"),
+            probe.field("output_end"),
+            probe.field("source_start"),
+            probe.field("source_end"),
+        ) else {
+            return;
+        };
+        let output_end = output_end.max(output_start);
+        let revision = probe.field("render_revision").unwrap_or(0);
+        if let Some((os, oe, ss, se)) = open.get_mut(&revision) {
+            if *oe == output_start && *se == source_start {
+                *oe = output_end;
+                *se = source_end;
+                return;
+            }
+            let (prev_os, prev_oe, prev_ss, prev_se) = (*os, *oe, *ss, *se);
+            *os = output_start;
+            *oe = output_end;
+            *ss = source_start;
+            *se = source_end;
+            self.span(
+                &format!("pcm-revision-{revision}"),
+                prev_os,
+                prev_oe,
+                "presented",
+                &format!("consumed PCM revision {revision}"),
+                Some((prev_ss, prev_se)),
+            );
+        } else {
+            open.insert(
+                revision,
+                (output_start, output_end, source_start, source_end),
+            );
+        }
     }
 
-    pub fn span(
-        &mut self,
-        lane: &str,
-        output_start: u64,
-        output_end: u64,
-        kind: &str,
-        label: &str,
-        source: Option<(u64, u64)>,
-    ) {
-        let (source_start, source_end) =
-            source.map_or((None, None), |(start, end)| (Some(start), Some(end)));
-        self.events.push(TimelineEvent {
-            lane: lane.to_owned(),
-            kind: kind.to_owned(),
-            label: label.to_owned(),
-            output_start,
-            output_end: output_end.max(output_start),
-            source_start,
-            source_end,
+    fn accumulate_render(&mut self, probe: &ProbeEvent, open: &mut BTreeMap<u64, (u64, u64)>) {
+        let Some(base) = probe.field("output_base").filter(|base| *base != u64::MAX) else {
+            return;
+        };
+        let start = base.saturating_add(probe.field("range_start").unwrap_or(0));
+        let Some(frames) = probe.field("rendered_frames").filter(|frames| *frames > 0) else {
+            return;
+        };
+        let end = start.saturating_add(frames);
+        let track = probe.field("track_id").unwrap_or(0);
+        if let Some((open_start, open_end)) = open.get_mut(&track) {
+            if *open_end == start {
+                *open_end = end;
+                return;
+            }
+            let (prev_start, prev_end) = (*open_start, *open_end);
+            *open_start = start;
+            *open_end = end;
+            self.span(
+                &format!("track-{track}"),
+                prev_start,
+                prev_end,
+                "presented",
+                "rendered PCM",
+                None,
+            );
+        } else {
+            open.insert(track, (start, end));
+        }
+    }
+
+    fn compact(&mut self) {
+        self.events.sort_by(|left, right| {
+            (
+                left.lane.as_str(),
+                left.output_start,
+                left.output_end,
+                left.kind.as_str(),
+                left.label.as_str(),
+            )
+                .cmp(&(
+                    right.lane.as_str(),
+                    right.output_start,
+                    right.output_end,
+                    right.kind.as_str(),
+                    right.label.as_str(),
+                ))
         });
+        let mut compacted: Vec<TimelineEvent> = Vec::with_capacity(self.events.len());
+        for event in self.events.drain(..) {
+            let merge = compacted.last_mut().filter(|previous| {
+                previous.lane == event.lane
+                    && previous.kind == event.kind
+                    && previous.label == event.label
+                    && previous.output_end == event.output_start
+                    && previous.source_end == event.source_start
+            });
+            if let Some(previous) = merge {
+                previous.output_end = event.output_end;
+                previous.source_end = event.source_end;
+            } else {
+                compacted.push(event);
+            }
+        }
+        self.events = compacted;
+    }
+
+    #[must_use]
+    pub fn events(&self) -> &[TimelineEvent] {
+        &self.events
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn point(&mut self, lane: &str, frame: u64, kind: &str, label: &str) {
+        self.span(lane, frame, frame, kind, label, None);
     }
 
     pub fn record_probes(&mut self, probes: &[ProbeEvent]) {
@@ -181,14 +278,73 @@ impl ArtifactTimeline {
         self.compact();
     }
 
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
+    /// Place the silenced suffix of every starved render on its track's lane.
+    ///
+    /// Each span starts where real PCM stopped and ends where the block did: the
+    /// drawn interval is the silence an oracle later reads as a missing event.
+    pub fn record_underruns(&mut self, ledger: &UnderrunLedger) {
+        for event in &ledger.events {
+            let silence = event.silence();
+            let lane = event.track_id.map_or_else(
+                || "pcm-untracked".to_owned(),
+                |track| format!("pcm-track-{track}"),
+            );
+            let source_end = event
+                .source_end
+                .map_or_else(String::new, |frame| format!(", source end {frame}"));
+            self.span(
+                &lane,
+                silence.start,
+                silence.end,
+                "underrun",
+                &format!(
+                    "silenced {} of {} frames{source_end}",
+                    silence.end - silence.start,
+                    event.requested_frames,
+                ),
+                None,
+            );
+        }
+        self.compact();
     }
 
-    #[must_use]
-    pub fn events(&self) -> &[TimelineEvent] {
-        &self.events
+    fn record_warp_plan(&mut self, probe: &ProbeEvent) {
+        let (Some(output), Some(source)) = (
+            probe.field("activation_output"),
+            probe.field("activation_source"),
+        ) else {
+            return;
+        };
+        self.span(
+            "warp-plan",
+            output,
+            output,
+            "planned",
+            "map activation",
+            Some((source, source)),
+        );
+    }
+
+    pub fn span(
+        &mut self,
+        lane: &str,
+        output_start: u64,
+        output_end: u64,
+        kind: &str,
+        label: &str,
+        source: Option<(u64, u64)>,
+    ) {
+        let (source_start, source_end) =
+            source.map_or((None, None), |(start, end)| (Some(start), Some(end)));
+        self.events.push(TimelineEvent {
+            lane: lane.to_owned(),
+            kind: kind.to_owned(),
+            label: label.to_owned(),
+            output_start,
+            output_end: output_end.max(output_start),
+            source_start,
+            source_end,
+        });
     }
 
     #[must_use]
@@ -244,162 +400,6 @@ impl ArtifactTimeline {
         }
         svg.push_str("</svg>");
         svg
-    }
-
-    fn accumulate_render(&mut self, probe: &ProbeEvent, open: &mut BTreeMap<u64, (u64, u64)>) {
-        let Some(base) = probe.field("output_base").filter(|base| *base != u64::MAX) else {
-            return;
-        };
-        let start = base.saturating_add(probe.field("range_start").unwrap_or(0));
-        let Some(frames) = probe.field("rendered_frames").filter(|frames| *frames > 0) else {
-            return;
-        };
-        let end = start.saturating_add(frames);
-        let track = probe.field("track_id").unwrap_or(0);
-        if let Some((open_start, open_end)) = open.get_mut(&track) {
-            if *open_end == start {
-                *open_end = end;
-                return;
-            }
-            let (prev_start, prev_end) = (*open_start, *open_end);
-            *open_start = start;
-            *open_end = end;
-            self.span(
-                &format!("track-{track}"),
-                prev_start,
-                prev_end,
-                "presented",
-                "rendered PCM",
-                None,
-            );
-        } else {
-            open.insert(track, (start, end));
-        }
-    }
-
-    fn accumulate_pcm(
-        &mut self,
-        probe: &ProbeEvent,
-        open: &mut BTreeMap<u64, (u64, u64, u64, u64)>,
-    ) {
-        let (Some(output_start), Some(output_end), Some(source_start), Some(source_end)) = (
-            probe.field("output_start"),
-            probe.field("output_end"),
-            probe.field("source_start"),
-            probe.field("source_end"),
-        ) else {
-            return;
-        };
-        let output_end = output_end.max(output_start);
-        let revision = probe.field("render_revision").unwrap_or(0);
-        if let Some((os, oe, ss, se)) = open.get_mut(&revision) {
-            if *oe == output_start && *se == source_start {
-                *oe = output_end;
-                *se = source_end;
-                return;
-            }
-            let (prev_os, prev_oe, prev_ss, prev_se) = (*os, *oe, *ss, *se);
-            *os = output_start;
-            *oe = output_end;
-            *ss = source_start;
-            *se = source_end;
-            self.span(
-                &format!("pcm-revision-{revision}"),
-                prev_os,
-                prev_oe,
-                "presented",
-                &format!("consumed PCM revision {revision}"),
-                Some((prev_ss, prev_se)),
-            );
-        } else {
-            open.insert(
-                revision,
-                (output_start, output_end, source_start, source_end),
-            );
-        }
-    }
-
-    /// Place the silenced suffix of every starved render on its track's lane.
-    ///
-    /// Each span starts where real PCM stopped and ends where the block did: the
-    /// drawn interval is the silence an oracle later reads as a missing event.
-    pub fn record_underruns(&mut self, ledger: &UnderrunLedger) {
-        for event in &ledger.events {
-            let silence = event.silence();
-            let lane = event.track_id.map_or_else(
-                || "pcm-untracked".to_owned(),
-                |track| format!("pcm-track-{track}"),
-            );
-            let source_end = event
-                .source_end
-                .map_or_else(String::new, |frame| format!(", source end {frame}"));
-            self.span(
-                &lane,
-                silence.start,
-                silence.end,
-                "underrun",
-                &format!(
-                    "silenced {} of {} frames{source_end}",
-                    silence.end - silence.start,
-                    event.requested_frames,
-                ),
-                None,
-            );
-        }
-        self.compact();
-    }
-
-    fn record_warp_plan(&mut self, probe: &ProbeEvent) {
-        let (Some(output), Some(source)) = (
-            probe.field("activation_output"),
-            probe.field("activation_source"),
-        ) else {
-            return;
-        };
-        self.span(
-            "warp-plan",
-            output,
-            output,
-            "planned",
-            "map activation",
-            Some((source, source)),
-        );
-    }
-
-    fn compact(&mut self) {
-        self.events.sort_by(|left, right| {
-            (
-                left.lane.as_str(),
-                left.output_start,
-                left.output_end,
-                left.kind.as_str(),
-                left.label.as_str(),
-            )
-                .cmp(&(
-                    right.lane.as_str(),
-                    right.output_start,
-                    right.output_end,
-                    right.kind.as_str(),
-                    right.label.as_str(),
-                ))
-        });
-        let mut compacted: Vec<TimelineEvent> = Vec::with_capacity(self.events.len());
-        for event in self.events.drain(..) {
-            let merge = compacted.last_mut().filter(|previous| {
-                previous.lane == event.lane
-                    && previous.kind == event.kind
-                    && previous.label == event.label
-                    && previous.output_end == event.output_start
-                    && previous.source_end == event.source_start
-            });
-            if let Some(previous) = merge {
-                previous.output_end = event.output_end;
-                previous.source_end = event.source_end;
-            } else {
-                compacted.push(event);
-            }
-        }
-        self.events = compacted;
     }
 }
 

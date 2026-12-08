@@ -48,6 +48,16 @@ impl Drop for ExitSignal {
 }
 
 impl<T> JoinHandle<T> {
+    /// Whether the thread's closure has returned. This reads the exit that
+    /// [`Self::join`] waits on, published while the thread still holds its
+    /// participant credit: the OS thread ends later, after that credit is
+    /// released, so polling its end under flash lets the virtual clock run
+    /// ahead of a thread that has not finished.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        *self.exit.done.lock()
+    }
+
     /// Wait for the thread to finish and take its result.
     ///
     /// # Errors
@@ -60,16 +70,6 @@ impl<T> JoinHandle<T> {
         }
         drop(done);
         self.native.join()
-    }
-
-    /// Whether the thread's closure has returned. This reads the exit that
-    /// [`Self::join`] waits on, published while the thread still holds its
-    /// participant credit: the OS thread ends later, after that credit is
-    /// released, so polling its end under flash lets the virtual clock run
-    /// ahead of a thread that has not finished.
-    #[must_use]
-    pub fn is_finished(&self) -> bool {
-        *self.exit.done.lock()
     }
 
     delegate::delegate! {
@@ -111,25 +111,6 @@ impl Default for GateBackend {
 }
 
 impl GateBackend {
-    /// Deferred edges posted so far under the engine, read before an edge
-    /// check so a poll parked after it owes a stop for any later post.
-    #[inline]
-    pub(crate) fn posts(&self) -> u64 {
-        match self {
-            Self::Engine => crate::flash::system::posts(),
-            Self::Native => 0,
-        }
-    }
-
-    /// Count a deferred edge for the engine's poll stops. Lock-free.
-    #[inline]
-    pub(crate) fn post(&self) {
-        match self {
-            Self::Engine => crate::flash::system::post(),
-            Self::Native => {}
-        }
-    }
-
     /// A gate park is a backstop under the gate's edge: the signal releases it,
     /// while the timeout only guards a missed edge from wedging the waiter. A
     /// poll (`poll_posts`, the [`Self::posts`] count read before its edge check)
@@ -150,6 +131,25 @@ impl GateBackend {
                 );
             }
             Self::Native => crate::backend::thread::park_timeout(duration),
+        }
+    }
+
+    /// Count a deferred edge for the engine's poll stops. Lock-free.
+    #[inline]
+    pub(crate) fn post(&self) {
+        match self {
+            Self::Engine => crate::flash::system::post(),
+            Self::Native => {}
+        }
+    }
+
+    /// Deferred edges posted so far under the engine, read before an edge
+    /// check so a poll parked after it owes a stop for any later post.
+    #[inline]
+    pub(crate) fn posts(&self) -> u64 {
+        match self {
+            Self::Engine => crate::flash::system::posts(),
+            Self::Native => 0,
         }
     }
 

@@ -231,11 +231,6 @@ impl<T> Receiver<T> {
         Ref { guard }
     }
 
-    /// Marks the current value as seen without returning a borrow guard.
-    pub fn mark_unchanged(&mut self) {
-        self.seen = self.shared.meta.lock().version;
-    }
-
     /// Awaits a newer value version than the last seen one.
     pub fn changed(&mut self) -> Changed<'_, T> {
         Changed {
@@ -256,6 +251,11 @@ impl<T> Receiver<T> {
             return Err(RecvError);
         }
         Ok(meta.version > self.seen)
+    }
+
+    /// Marks the current value as seen without returning a borrow guard.
+    pub fn mark_unchanged(&mut self) {
+        self.seen = self.shared.meta.lock().version;
     }
 
     /// Awaits a value satisfying `predicate` and returns a borrow of it.

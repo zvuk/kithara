@@ -352,6 +352,61 @@ impl<S> WarpRenderer<S>
 where
     S: HasPool<f32>,
 {
+    /// Drain one buffered output chunk after source EOF or a transition.
+    /// `output_limit` is an upper bound, further bounded by the backend and
+    /// pending output. Keep draining until `None` to consume the entire tail.
+    ///
+    /// # Errors
+    /// Returns a service request when the engine needs re-priming, or its
+    /// admission error if the requested bounded run cannot be rendered.
+    pub fn drain(
+        &mut self,
+        output_limit: usize,
+    ) -> Result<Option<AudioChunk>, crate::WarpRenderError> {
+        if self.terminal_error.is_some() {
+            return Err(crate::WarpRenderError::Terminated);
+        }
+        let output_limit = self.trajectory.output_limit(output_limit);
+        if output_limit == 0 {
+            return Ok(None);
+        }
+        if self.unity_retirement_pending() {
+            self.retire_for_reprime()?;
+            self.prepare(self.spec);
+        }
+        if self.mapped_render {
+            if self.transition_pending() {
+                return Err(crate::WarpRenderError::NeedsService);
+            }
+            return self.drain_mapped(output_limit).map_err(Into::into);
+        }
+        if !self.requires_staging() {
+            return Ok(None);
+        }
+        if let Some(scratch) = self.scratch.as_mut() {
+            scratch.clear();
+        } else {
+            warn!("time-stretch output scratch was not serviced before flush");
+            return Err(crate::WarpRenderError::NeedsService);
+        }
+        self.output_start_meta = None;
+        let channels = usize::from(self.spec.channels().max(1));
+        if self.pending_unity_meta.is_some() {
+            return Ok(self.advance_transition(channels, None, output_limit));
+        }
+        let complete = match self.drain_tail(channels, output_limit) {
+            Ok(complete) => complete,
+            Err(error) => {
+                warn!(%error, "time-stretch engine flush failed");
+                self.retire_engine();
+                self.clear_render_state();
+                return Err(error.into());
+            }
+        };
+        let output = self.emit(None);
+        Ok(self.finish_flush(output, complete))
+    }
+
     fn drain_mapped(&mut self, output_limit: usize) -> Result<Option<AudioChunk>, ElasticError> {
         if !self.active
             && self.stateless_tail_owed.is_none()
@@ -376,35 +431,6 @@ where
         }
         self.render_mapped(span)?;
         self.emit_mapped_drain(span).map(Some)
-    }
-
-    /// The next bounded output window of the fed source under its mapping law,
-    /// and its prefix of outputs that start before the source's physical end.
-    fn terminal_window(
-        &mut self,
-        meta: AudioChunkInfo,
-        output_limit: usize,
-    ) -> Result<(SourceSpan, SourceSpan), ElasticError> {
-        let end = meta
-            .frame_offset
-            .checked_add(u64::from(meta.frames))
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let end = *self.terminal_source_end.get_or_insert(end);
-        let capability = self
-            .engine
-            .as_ref()
-            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
-            .capabilities()
-            .max_output_frames();
-        let quantum = self
-            .render_quantum_frames
-            .map_or(Self::MAX_OUTPUT_FRAMES, NonZeroUsize::get)
-            .min(output_limit)
-            .min(self.source_block_frames.get())
-            .min(capability);
-        let window = self.mapping_span(meta.frame_offset, meta.spec.sample_rate, quantum)?;
-        let span = Self::terminal_span(window, end).ok_or(ElasticError::SampleCountOverflow)?;
-        Ok((window, span))
     }
 
     /// Drain one bounded output chunk of the outgoing source before its decoder
@@ -499,61 +525,6 @@ where
         output
     }
 
-    /// Drain one buffered output chunk after source EOF or a transition.
-    /// `output_limit` is an upper bound, further bounded by the backend and
-    /// pending output. Keep draining until `None` to consume the entire tail.
-    ///
-    /// # Errors
-    /// Returns a service request when the engine needs re-priming, or its
-    /// admission error if the requested bounded run cannot be rendered.
-    pub fn drain(
-        &mut self,
-        output_limit: usize,
-    ) -> Result<Option<AudioChunk>, crate::WarpRenderError> {
-        if self.terminal_error.is_some() {
-            return Err(crate::WarpRenderError::Terminated);
-        }
-        let output_limit = self.trajectory.output_limit(output_limit);
-        if output_limit == 0 {
-            return Ok(None);
-        }
-        if self.unity_retirement_pending() {
-            self.retire_for_reprime()?;
-            self.prepare(self.spec);
-        }
-        if self.mapped_render {
-            if self.transition_pending() {
-                return Err(crate::WarpRenderError::NeedsService);
-            }
-            return self.drain_mapped(output_limit).map_err(Into::into);
-        }
-        if !self.requires_staging() {
-            return Ok(None);
-        }
-        if let Some(scratch) = self.scratch.as_mut() {
-            scratch.clear();
-        } else {
-            warn!("time-stretch output scratch was not serviced before flush");
-            return Err(crate::WarpRenderError::NeedsService);
-        }
-        self.output_start_meta = None;
-        let channels = usize::from(self.spec.channels().max(1));
-        if self.pending_unity_meta.is_some() {
-            return Ok(self.advance_transition(channels, None, output_limit));
-        }
-        let complete = match self.drain_tail(channels, output_limit) {
-            Ok(complete) => complete,
-            Err(error) => {
-                warn!(%error, "time-stretch engine flush failed");
-                self.retire_engine();
-                self.clear_render_state();
-                return Err(error.into());
-            }
-        };
-        let output = self.emit(None);
-        Ok(self.finish_flush(output, complete))
-    }
-
     /// Prepare deferred renderer state for the current source format.
     pub fn prepare(&mut self, spec: AudioSpec) {
         self.service_target(spec);
@@ -592,6 +563,21 @@ where
             self.report_rate_render(output, prepared.speed);
         }
         output
+    }
+
+    fn render_manual(&mut self, chunk: AudioChunk, span: SourceSpan) -> Option<AudioChunk> {
+        if let Some(residency) = self.residency.as_mut()
+            && let Err(error) = residency.retain_manual(
+                chunk.meta,
+                &chunk.samples,
+                self.rendered_source_end.map(|(source, _)| source),
+            )
+        {
+            warn!(%error, "source history retention failed");
+            self.defer_scratch(Some(chunk.samples));
+            return None;
+        }
+        self.render_mapped_chunk(chunk, span)
     }
 
     fn render_mapped_chunk(&mut self, chunk: AudioChunk, span: SourceSpan) -> Option<AudioChunk> {
@@ -640,21 +626,6 @@ where
         }
     }
 
-    fn render_manual(&mut self, chunk: AudioChunk, span: SourceSpan) -> Option<AudioChunk> {
-        if let Some(residency) = self.residency.as_mut()
-            && let Err(error) = residency.retain_manual(
-                chunk.meta,
-                &chunk.samples,
-                self.rendered_source_end.map(|(source, _)| source),
-            )
-        {
-            warn!(%error, "source history retention failed");
-            self.defer_scratch(Some(chunk.samples));
-            return None;
-        }
-        self.render_mapped_chunk(chunk, span)
-    }
-
     /// Render the physical source window selected by [`Self::prepare_source_window`].
     ///
     /// Returns the unchanged input if no matching quantum was prepared.
@@ -696,9 +667,148 @@ where
         self.clear_render_state();
         self.prepared_quantum = None;
     }
+
+    /// The next bounded output window of the fed source under its mapping law,
+    /// and its prefix of outputs that start before the source's physical end.
+    fn terminal_window(
+        &mut self,
+        meta: AudioChunkInfo,
+        output_limit: usize,
+    ) -> Result<(SourceSpan, SourceSpan), ElasticError> {
+        let end = meta
+            .frame_offset
+            .checked_add(u64::from(meta.frames))
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let end = *self.terminal_source_end.get_or_insert(end);
+        let capability = self
+            .engine
+            .as_ref()
+            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
+            .capabilities()
+            .max_output_frames();
+        let quantum = self
+            .render_quantum_frames
+            .map_or(Self::MAX_OUTPUT_FRAMES, NonZeroUsize::get)
+            .min(output_limit)
+            .min(self.source_block_frames.get())
+            .min(capability);
+        let window = self.mapping_span(meta.frame_offset, meta.spec.sample_rate, quantum)?;
+        let span = Self::terminal_span(window, end).ok_or(ElasticError::SampleCountOverflow)?;
+        Ok((window, span))
+    }
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
+    fn collect_replacement_step(
+        &mut self,
+        channels: usize,
+        quantum: usize,
+        supported_frames: usize,
+        supported_samples: usize,
+    ) -> Result<(bool, bool), ElasticError> {
+        let collected = self
+            .residency
+            .as_ref()
+            .ok_or(ElasticError::PoolCapacity)?
+            .next_replacement
+            .len()
+            / channels;
+        let remaining = supported_frames.saturating_sub(collected);
+        self.scratch
+            .as_mut()
+            .ok_or(ElasticError::PoolCapacity)?
+            .clear();
+        let complete = self.drain_tail(channels, quantum.min(remaining))?;
+        let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        let output = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        let folded = resident.fold_supply(output, channels)? > 0;
+        output.clear();
+        let reached = resident.next_replacement.len() >= supported_samples;
+        if complete || reached {
+            self.finish_replacement(complete, supported_samples)?;
+            return Ok((true, folded));
+        }
+        Ok((false, folded))
+    }
+
+    fn finish_replacement(
+        &mut self,
+        complete: bool,
+        supported_samples: usize,
+    ) -> Result<(), ElasticError> {
+        if !complete {
+            self.reset_active_tail_engine()?;
+        }
+        let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        // Terminal zero-padding has no future source context for a continuing handoff.
+        resident.next_replacement.truncate(supported_samples);
+        resident.finish_fold();
+        Ok(())
+    }
+
+    fn reset_active_tail_engine(&mut self) -> Result<(), ElasticError> {
+        let engine = if self.mapped_render
+            && self
+                .projection
+                .as_ref()
+                .is_some_and(|projection| projection.stages > 1)
+        {
+            let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
+            projection.engines[projection.stages - 2].as_mut()
+        } else {
+            self.engine
+                .as_mut()
+                .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
+                .as_mut()
+        };
+        engine.reset()
+    }
+
+    /// Drain the running engine's tail and keep its source-supported prefix
+    /// as the replacement the next engine fades from. A fade still under way
+    /// blends into it on the way, so the next fade starts from what sounds
+    /// now and runs over that prefix.
+    #[kithara::hang_watchdog]
+    fn retain_replacement(&mut self) -> Result<(), ElasticError> {
+        let channels = usize::from(self.spec.channels().max(1));
+        let supported_frames = self.supported_tail_frames()?;
+        let supported_samples = supported_frames
+            .checked_mul(channels)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let output_latency = self
+            .engine
+            .as_ref()
+            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
+            .capabilities()
+            .latency()
+            .second();
+        let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        resident.next_replacement.clear();
+        if supported_frames == 0 {
+            return self.finish_replacement(!self.active, 0);
+        }
+        let capacity = resident.next_replacement.capacity() / channels;
+        let quantum = output_latency.max(1);
+        for _ in 0..=capacity.div_ceil(quantum) {
+            hang_tick!();
+            let (done, folded) = self.collect_replacement_step(
+                channels,
+                quantum,
+                supported_frames,
+                supported_samples,
+            )?;
+            if folded {
+                hang_reset!();
+            }
+            if done {
+                return Ok(());
+            }
+        }
+        Err(ElasticError::EnginePreparation(
+            "backend drain exceeds its capability bound",
+        ))
+    }
+
     /// Retire the audible side into the replacement the re-primed side fades from.
     pub(in crate::render) fn retire_for_reprime(&mut self) -> Result<(), ElasticError> {
         if self.mapped_render && self.stretch_target().1 && self.keylocked_unity() {
@@ -756,115 +866,5 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         cached_frames
             .checked_add(output_latency)
             .ok_or(ElasticError::SampleCountOverflow)
-    }
-
-    fn reset_active_tail_engine(&mut self) -> Result<(), ElasticError> {
-        let engine = if self.mapped_render
-            && self
-                .projection
-                .as_ref()
-                .is_some_and(|projection| projection.stages > 1)
-        {
-            let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
-            projection.engines[projection.stages - 2].as_mut()
-        } else {
-            self.engine
-                .as_mut()
-                .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
-                .as_mut()
-        };
-        engine.reset()
-    }
-
-    fn finish_replacement(
-        &mut self,
-        complete: bool,
-        supported_samples: usize,
-    ) -> Result<(), ElasticError> {
-        if !complete {
-            self.reset_active_tail_engine()?;
-        }
-        let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        // Terminal zero-padding has no future source context for a continuing handoff.
-        resident.next_replacement.truncate(supported_samples);
-        resident.finish_fold();
-        Ok(())
-    }
-
-    fn collect_replacement_step(
-        &mut self,
-        channels: usize,
-        quantum: usize,
-        supported_frames: usize,
-        supported_samples: usize,
-    ) -> Result<(bool, bool), ElasticError> {
-        let collected = self
-            .residency
-            .as_ref()
-            .ok_or(ElasticError::PoolCapacity)?
-            .next_replacement
-            .len()
-            / channels;
-        let remaining = supported_frames.saturating_sub(collected);
-        self.scratch
-            .as_mut()
-            .ok_or(ElasticError::PoolCapacity)?
-            .clear();
-        let complete = self.drain_tail(channels, quantum.min(remaining))?;
-        let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        let output = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        let folded = resident.fold_supply(output, channels)? > 0;
-        output.clear();
-        let reached = resident.next_replacement.len() >= supported_samples;
-        if complete || reached {
-            self.finish_replacement(complete, supported_samples)?;
-            return Ok((true, folded));
-        }
-        Ok((false, folded))
-    }
-
-    /// Drain the running engine's tail and keep its source-supported prefix
-    /// as the replacement the next engine fades from. A fade still under way
-    /// blends into it on the way, so the next fade starts from what sounds
-    /// now and runs over that prefix.
-    #[kithara::hang_watchdog]
-    fn retain_replacement(&mut self) -> Result<(), ElasticError> {
-        let channels = usize::from(self.spec.channels().max(1));
-        let supported_frames = self.supported_tail_frames()?;
-        let supported_samples = supported_frames
-            .checked_mul(channels)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let output_latency = self
-            .engine
-            .as_ref()
-            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
-            .capabilities()
-            .latency()
-            .second();
-        let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        resident.next_replacement.clear();
-        if supported_frames == 0 {
-            return self.finish_replacement(!self.active, 0);
-        }
-        let capacity = resident.next_replacement.capacity() / channels;
-        let quantum = output_latency.max(1);
-        for _ in 0..=capacity.div_ceil(quantum) {
-            hang_tick!();
-            let (done, folded) = self.collect_replacement_step(
-                channels,
-                quantum,
-                supported_frames,
-                supported_samples,
-            )?;
-            if folded {
-                hang_reset!();
-            }
-            if done {
-                return Ok(());
-            }
-        }
-        Err(ElasticError::EnginePreparation(
-            "backend drain exceeds its capability bound",
-        ))
     }
 }

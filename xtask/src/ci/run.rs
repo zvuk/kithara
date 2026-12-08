@@ -99,6 +99,19 @@ impl Lane {
         Self::Verdict,
     ];
 
+    pub(crate) const fn cache_group(&self) -> CacheGroup {
+        match self {
+            Self::AppleSwiftTest
+            | Self::AppleIosTest
+            | Self::ReleaseXcframework
+            | Self::ReleaseDocs
+            | Self::ReleaseWasm => CacheGroup::Macos,
+            Self::Verdict => CacheGroup::Linux,
+            Self::ReleaseAndroid | Self::ReleasePublish => CacheGroup::Host,
+            Self::Declared { cache_group, .. } => *cache_group,
+        }
+    }
+
     /// The name a pipeline schedules this lane under.
     pub(crate) fn name(&self) -> &str {
         match self {
@@ -140,19 +153,6 @@ impl Lane {
             names.join(", ")
         })
     }
-
-    pub(crate) const fn cache_group(&self) -> CacheGroup {
-        match self {
-            Self::AppleSwiftTest
-            | Self::AppleIosTest
-            | Self::ReleaseXcframework
-            | Self::ReleaseDocs
-            | Self::ReleaseWasm => CacheGroup::Macos,
-            Self::Verdict => CacheGroup::Linux,
-            Self::ReleaseAndroid | Self::ReleasePublish => CacheGroup::Host,
-            Self::Declared { cache_group, .. } => *cache_group,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
@@ -170,6 +170,16 @@ pub(crate) enum PipelineKind {
 }
 
 impl PipelineKind {
+    /// Whether this kind is a full run rather than one narrowed to a change:
+    /// a branch, merge-request or quarantine pipeline is there for what one
+    /// change can affect.
+    pub(crate) const fn is_full(self) -> bool {
+        matches!(
+            self,
+            Self::Platforms | Self::Main | Self::Nightly | Self::Weekly | Self::Release
+        )
+    }
+
     /// The name a pipeline sets `KITHARA_PIPELINE_KIND` to, which is also the
     /// name a lane's `kinds` entry uses. Spelled here rather than derived from
     /// clap so it borrows for the program's life; `lane_config.rs` pins it
@@ -186,16 +196,6 @@ impl PipelineKind {
             Self::Weekly => "weekly",
             Self::Release => "release",
         }
-    }
-
-    /// Whether this kind is a full run rather than one narrowed to a change:
-    /// a branch, merge-request or quarantine pipeline is there for what one
-    /// change can affect.
-    pub(crate) const fn is_full(self) -> bool {
-        matches!(
-            self,
-            Self::Platforms | Self::Main | Self::Nightly | Self::Weekly | Self::Release
-        )
     }
 }
 

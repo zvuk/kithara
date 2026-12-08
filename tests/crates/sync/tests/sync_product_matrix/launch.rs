@@ -183,66 +183,6 @@ impl Fixture {
         item
     }
 
-    #[kithara::flash(io)]
-    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
-    async fn play(&self, deck: usize, at: When<SessionFrame>) {
-        let ticket = self.decks[deck]
-            .control()
-            .post(QueueCommand::Play { at })
-            .expect("post public Play");
-        hang_tick!(format!("admit deck {deck} at {at:?}"));
-        let deadline = Instant::now() + __hang_detector.remaining();
-        let answer = spawn_blocking(move || ticket.wait_until(deadline))
-            .await
-            .expect("owner admission joins");
-        assert!(matches!(answer, Ok(Ok(()))), "public Play is admitted");
-    }
-
-    #[kithara_test_utils::kithara::hang_watchdog]
-    async fn post(
-        &self,
-        command: QueueCommand<TestPools>,
-    ) -> Result<(), Refused<kithara::queue::QueueError>> {
-        let control = self.decks[0].control().clone();
-        let remaining = __hang_detector.remaining();
-        self.host
-            .run(move || {
-                control
-                    .post(command)
-                    .expect("post public Queue command")
-                    .wait_until(Instant::now() + remaining)
-                    .ok()
-                    .expect("Queue admission answers")
-            })
-            .await
-    }
-
-    async fn close(self) {
-        drop(self.decks);
-        self.host.close().await;
-    }
-
-    async fn warm(&mut self, base: usize) {
-        let prepared = usize::try_from(self.host.position()).expect("prepared cursor");
-        let silent = self.host.render(base + SEATED - prepared).await;
-        assert!(silent.iter().all(|sample| *sample == 0.0));
-        self.host.run(|| ()).await;
-        for (deck, item) in self.decks.iter().zip(&self.items) {
-            assert_eq!(deck.control().current().map(|entry| entry.id), Some(*item));
-        }
-        self.play(0, When::At(frame(base + FIRST))).await;
-        let samples = self.host.render(WARM - SEATED).await;
-        assert!(samples.iter().any(|sample| *sample != 0.0));
-        assert_eq!(self.tap.drain().len(), WARM * 2);
-        assert_eq!(stream_starts() - self.start_baseline, 1);
-        let incumbent =
-            Capture::for_track(u64::from(self.items[0]), RATE).expect("incumbent consumed source");
-        assert_eq!(
-            incumbent.first_frame(),
-            Some(i64::from(frame(base + FIRST)))
-        );
-    }
-
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn capture(mut self, block: usize) -> Take {
         let axis = self.host.session_grid().await.axis();
@@ -304,6 +244,66 @@ impl Fixture {
         };
         Self::close(self).await;
         take
+    }
+
+    async fn close(self) {
+        drop(self.decks);
+        self.host.close().await;
+    }
+
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn play(&self, deck: usize, at: When<SessionFrame>) {
+        let ticket = self.decks[deck]
+            .control()
+            .post(QueueCommand::Play { at })
+            .expect("post public Play");
+        hang_tick!(format!("admit deck {deck} at {at:?}"));
+        let deadline = Instant::now() + __hang_detector.remaining();
+        let answer = spawn_blocking(move || ticket.wait_until(deadline))
+            .await
+            .expect("owner admission joins");
+        assert!(matches!(answer, Ok(Ok(()))), "public Play is admitted");
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog]
+    async fn post(
+        &self,
+        command: QueueCommand<TestPools>,
+    ) -> Result<(), Refused<kithara::queue::QueueError>> {
+        let control = self.decks[0].control().clone();
+        let remaining = __hang_detector.remaining();
+        self.host
+            .run(move || {
+                control
+                    .post(command)
+                    .expect("post public Queue command")
+                    .wait_until(Instant::now() + remaining)
+                    .ok()
+                    .expect("Queue admission answers")
+            })
+            .await
+    }
+
+    async fn warm(&mut self, base: usize) {
+        let prepared = usize::try_from(self.host.position()).expect("prepared cursor");
+        let silent = self.host.render(base + SEATED - prepared).await;
+        assert!(silent.iter().all(|sample| *sample == 0.0));
+        self.host.run(|| ()).await;
+        for (deck, item) in self.decks.iter().zip(&self.items) {
+            assert_eq!(deck.control().current().map(|entry| entry.id), Some(*item));
+        }
+        self.play(0, When::At(frame(base + FIRST))).await;
+        let samples = self.host.render(WARM - SEATED).await;
+        assert!(samples.iter().any(|sample| *sample != 0.0));
+        assert_eq!(self.tap.drain().len(), WARM * 2);
+        assert_eq!(stream_starts() - self.start_baseline, 1);
+        let incumbent =
+            Capture::for_track(u64::from(self.items[0]), RATE).expect("incumbent consumed source");
+        assert_eq!(
+            incumbent.first_frame(),
+            Some(i64::from(frame(base + FIRST)))
+        );
     }
 }
 

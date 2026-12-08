@@ -91,6 +91,84 @@ enum Destination {
 }
 
 impl ChromiumReport {
+    /// Leaves a report nobody wants where it was captured, neither told nor
+    /// copied.
+    pub(super) fn discard(self) {
+        debug!(
+            "this run's unwanted Chromium report stays in {}",
+            self.capture.display()
+        );
+    }
+
+    /// What the lane's steps are told: the `chromedriver` log path and the
+    /// wrapper's network log directory.
+    pub(super) fn env(&self) -> [(OsString, OsString); 2] {
+        [
+            (
+                OsString::from("CHROMEDRIVER_ARGS"),
+                OsString::from(&self.driver_args),
+            ),
+            (
+                OsString::from(consts::CHROMIUM_NETLOG_ENV),
+                self.capture
+                    .join(consts::CHROMIUM_NETLOG_DIR)
+                    .into_os_string(),
+            ),
+        ]
+    }
+
+    /// Hands a wanted report over before the build is released. A copy that
+    /// stopped part way, or lacks the driver's log, is not told, so the job's
+    /// check fails beside the lane's own result instead of uploading part of
+    /// a report. Each file holds what its writer had written when it was
+    /// opened; nothing here judges whether a network log ended.
+    pub(super) fn hand_over(self) {
+        let Some(report) = self.still_named() else {
+            return;
+        };
+        match report.destination {
+            Destination::Github { copy, env_file } => {
+                let handed = report.directories.copy_into(copy.path()).and_then(|()| {
+                    announce(&env_file, LANE_REPORT_ENV, copy.path())
+                        .with_context(|| format!("writing {}", env_file.display()))
+                });
+                match handed {
+                    Ok(()) => {
+                        let _ = copy.keep();
+                    }
+                    Err(error) => warn!("this job's Chromium report is not uploaded: {error:#}"),
+                }
+            }
+            Destination::Gitlab { stage } => {
+                let staged = fs::create_dir_all(&stage)
+                    .with_context(|| format!("creating {}", stage.display()))
+                    .and_then(|()| {
+                        let copy = Builder::new()
+                            .prefix(consts::REPORT_PREFIX)
+                            .suffix(&format!(".{}", LaneReport::Chromium.name()))
+                            .tempdir_in(&stage)
+                            .with_context(|| {
+                                format!("creating this job's copy in {}", stage.display())
+                            })?;
+                        report.directories.copy_into(copy.path())?;
+                        Ok(copy.keep())
+                    });
+                match staged {
+                    Ok(path) => {
+                        info!("this job's Chromium report is staged in {}", path.display());
+                    }
+                    Err(error) => warn!("this job's Chromium report is not uploaded: {error:#}"),
+                }
+            }
+            Destination::InPlace => {
+                info!(
+                    "this run's Chromium report is in {}",
+                    report.capture.display()
+                );
+            }
+        }
+    }
+
     /// Makes the capture directory and, in a GitHub job, the job's copy, both
     /// in the job's `RUNNER_TEMP`; anywhere else the capture is made in
     /// `build`. A GitHub job without its storage fails here, before the
@@ -198,84 +276,6 @@ impl ChromiumReport {
         })
     }
 
-    /// What the lane's steps are told: the `chromedriver` log path and the
-    /// wrapper's network log directory.
-    pub(super) fn env(&self) -> [(OsString, OsString); 2] {
-        [
-            (
-                OsString::from("CHROMEDRIVER_ARGS"),
-                OsString::from(&self.driver_args),
-            ),
-            (
-                OsString::from(consts::CHROMIUM_NETLOG_ENV),
-                self.capture
-                    .join(consts::CHROMIUM_NETLOG_DIR)
-                    .into_os_string(),
-            ),
-        ]
-    }
-
-    /// Hands a wanted report over before the build is released. A copy that
-    /// stopped part way, or lacks the driver's log, is not told, so the job's
-    /// check fails beside the lane's own result instead of uploading part of
-    /// a report. Each file holds what its writer had written when it was
-    /// opened; nothing here judges whether a network log ended.
-    pub(super) fn hand_over(self) {
-        let Some(report) = self.still_named() else {
-            return;
-        };
-        match report.destination {
-            Destination::Github { copy, env_file } => {
-                let handed = report.directories.copy_into(copy.path()).and_then(|()| {
-                    announce(&env_file, LANE_REPORT_ENV, copy.path())
-                        .with_context(|| format!("writing {}", env_file.display()))
-                });
-                match handed {
-                    Ok(()) => {
-                        let _ = copy.keep();
-                    }
-                    Err(error) => warn!("this job's Chromium report is not uploaded: {error:#}"),
-                }
-            }
-            Destination::Gitlab { stage } => {
-                let staged = fs::create_dir_all(&stage)
-                    .with_context(|| format!("creating {}", stage.display()))
-                    .and_then(|()| {
-                        let copy = Builder::new()
-                            .prefix(consts::REPORT_PREFIX)
-                            .suffix(&format!(".{}", LaneReport::Chromium.name()))
-                            .tempdir_in(&stage)
-                            .with_context(|| {
-                                format!("creating this job's copy in {}", stage.display())
-                            })?;
-                        report.directories.copy_into(copy.path())?;
-                        Ok(copy.keep())
-                    });
-                match staged {
-                    Ok(path) => {
-                        info!("this job's Chromium report is staged in {}", path.display());
-                    }
-                    Err(error) => warn!("this job's Chromium report is not uploaded: {error:#}"),
-                }
-            }
-            Destination::InPlace => {
-                info!(
-                    "this run's Chromium report is in {}",
-                    report.capture.display()
-                );
-            }
-        }
-    }
-
-    /// Leaves a report nobody wants where it was captured, neither told nor
-    /// copied.
-    pub(super) fn discard(self) {
-        debug!(
-            "this run's unwanted Chromium report stays in {}",
-            self.capture.display()
-        );
-    }
-
     /// This report, while its capture directory still names the directories
     /// the steps were given. Otherwise it is left as it stands: whatever took
     /// their place is not this run's to upload.
@@ -298,13 +298,6 @@ impl ChromiumReport {
 }
 
 impl Directories {
-    /// Whether `capture` still names these directories, without following a
-    /// link to either.
-    fn named_by(&self, capture: &Path) -> io::Result<bool> {
-        Ok(is_named(&self.capture, capture)?
-            && is_named(&self.netlog, &capture.join(consts::CHROMIUM_NETLOG_DIR))?)
-    }
-
     /// Copies the driver's log, which every report has, and each network log
     /// the wrapper wrote, each read through the directory it was written in.
     fn copy_into(&self, copy: &Path) -> Result<()> {
@@ -330,6 +323,13 @@ impl Directories {
             }
         }
         Ok(())
+    }
+
+    /// Whether `capture` still names these directories, without following a
+    /// link to either.
+    fn named_by(&self, capture: &Path) -> io::Result<bool> {
+        Ok(is_named(&self.capture, capture)?
+            && is_named(&self.netlog, &capture.join(consts::CHROMIUM_NETLOG_DIR))?)
     }
 }
 

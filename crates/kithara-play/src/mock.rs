@@ -688,6 +688,12 @@ impl<S> DeckRig<S> {
         self.pass(|mixer, level| mixer.end(level, slot, at))
     }
 
+    /// Keeps a lane inbox open for the rig's lifetime, as a running lane keeps
+    /// the one its load request carried.
+    pub fn hold_lane(&mut self, inbox: Inbox<kithara_render::LaneProtocol>) {
+        self.lanes.push(HeldLane::Inbox { _inbox: inbox });
+    }
+
     /// Answers the oldest load after acknowledging preceding priority changes.
     ///
     /// # Panics
@@ -753,12 +759,6 @@ impl<S> DeckRig<S> {
             hang_reset!();
         }
         Ok(receipts)
-    }
-
-    /// Keeps a lane inbox open for the rig's lifetime, as a running lane keeps
-    /// the one its load request carried.
-    pub fn hold_lane(&mut self, inbox: Inbox<kithara_render::LaneProtocol>) {
-        self.lanes.push(HeldLane::Inbox { _inbox: inbox });
     }
 
     /// The queues a player sends to, lent for one pass.

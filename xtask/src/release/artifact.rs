@@ -16,13 +16,13 @@ pub(crate) fn sha256(path: &Path) -> Result<String> {
 struct DigestWriter<'a, D>(&'a mut D);
 
 impl<D: Digest> io::Write for DigestWriter<'_, D> {
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.update(bytes);
         Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

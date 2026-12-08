@@ -222,21 +222,52 @@ impl Lane {
         }
     }
 
-    delegate::delegate! {
-        to self {
-            #[expr(self.state.cursor)]
-            pub(crate) const fn cursor(&self) -> LaneFrame;
-            #[expr(self.state.position)]
-            pub(crate) const fn position(&self) -> Option<Duration>;
+    pub(crate) fn abort_proposals(&mut self) {
+        self.inbox.abort_proposals();
+    }
+
+    pub(crate) fn admitted(&mut self) {
+        if let Preload::Filling(admitted) = &mut self.state.preload {
+            *admitted = admitted.saturating_add(1);
+            if *admitted >= self.state.preload_chunks.get() {
+                self.finish_preload();
+            }
         }
+    }
+
+    pub(crate) fn check_admission(&self, meta: &AudioChunkInfo) -> Result<(), TrackFailureKind> {
+        if matches!(self.state.preload, Preload::Filling(0))
+            && let Some(pending) = self.state.pending.as_ref()
+            && !pending.accepts(meta)
+        {
+            tracing::error!(?pending, incoming = ?meta, "prepared PCM violates lane entry");
+            return Err(TrackFailureKind::Render);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_input_basis(&mut self) {
+        self.state.input_basis = None;
+    }
+
+    pub(crate) fn commit_quantum<S: HasPool<f32>>(
+        &mut self,
+        warp: &mut WarpRenderer<S>,
+    ) -> Result<bool, WarpRenderError> {
+        if !self.inbox.has_proposals() {
+            return Ok(false);
+        }
+        let frontier = u64::try_from(warp.prepared_output_frontier()?.get())
+            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+        let expired = self.inbox.expire_proposals(self.state.cursor, frontier);
+        let ahead = self
+            .anticipate_speed(warp)
+            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+        Ok(expired || ahead)
     }
 
     pub(crate) fn declick_frames(&self, sample_rate: NonZeroU32) -> FrameCount {
         FrameCount::for_seconds(self.state.declick.smooth_seconds, sample_rate)
-    }
-
-    pub(crate) fn is_preloaded(&self) -> bool {
-        matches!(self.state.preload, Preload::Ready)
     }
 
     fn finish_pending(&mut self, ready: Option<SegmentId>) {
@@ -258,6 +289,61 @@ impl Lane {
                 ready,
             });
         }
+    }
+
+    #[kithara::probe(frames = self.state.cursor.frame)]
+    pub(crate) fn finish_preload(&mut self) {
+        self.state.preload = Preload::Ready;
+        self.finish_pending(Some(self.state.cursor.segment));
+    }
+
+    pub(crate) fn finish_segment(&mut self) {
+        self.invalidate_proposals();
+        self.state.ended = true;
+    }
+
+    pub(crate) fn invalidate_proposals(&mut self) -> bool {
+        self.inbox.refuse_proposals(TrackFailureKind::Render)
+    }
+
+    pub(crate) fn is_preloaded(&self) -> bool {
+        matches!(self.state.preload, Preload::Ready)
+    }
+
+    fn land_jump<T, S>(
+        &mut self,
+        source: &mut T,
+        warp: &mut WarpRenderer<S>,
+        spec: AudioSpec,
+    ) -> Result<bool, TrackFailureKind>
+    where
+        T: AudioSource<Chunk = AudioChunk>,
+        S: HasPool<f32>,
+    {
+        let Some(Jump::Down {
+            to, start, frames, ..
+        }) = self.state.jump
+        else {
+            return Ok(false);
+        };
+        let frames = u64::try_from(frames).unwrap_or(u64::MAX);
+        if self.state.cursor.frame.saturating_sub(start) < frames {
+            return Ok(false);
+        }
+        let visible_origin = source.visible_origin();
+        let to = visible_origin.map_or(to, |origin| origin.max(to));
+        self.state.position = landing_position(source.seek_for_render(to))?;
+        self.clear_input_basis();
+        warp.reset();
+        let next_spec = source.prepare_deferred().unwrap_or(spec);
+        warp.prepare_engine_latency(next_spec)
+            .map_err(|_| TrackFailureKind::Render)?;
+        self.state.jump = Some(Jump::Up {
+            to: Some(to),
+            start: self.state.cursor.frame,
+            frames: usize::try_from(frames).unwrap_or(usize::MAX),
+        });
+        Ok(true)
     }
 
     pub(crate) fn observe_input<S: HasPool<f32>>(
@@ -289,58 +375,16 @@ impl Lane {
         Ok(())
     }
 
-    pub(crate) fn check_admission(&self, meta: &AudioChunkInfo) -> Result<(), TrackFailureKind> {
-        if matches!(self.state.preload, Preload::Filling(0))
-            && let Some(pending) = self.state.pending.as_ref()
-            && !pending.accepts(meta)
-        {
-            tracing::error!(?pending, incoming = ?meta, "prepared PCM violates lane entry");
-            return Err(TrackFailureKind::Render);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn abort_proposals(&mut self) {
-        self.inbox.abort_proposals();
-    }
-
-    pub(crate) fn invalidate_proposals(&mut self) -> bool {
-        self.inbox.refuse_proposals(TrackFailureKind::Render)
-    }
-
-    pub(crate) fn reject_preparation(&mut self, failure: TrackFailureKind) {
-        self.inbox.refuse_proposals(failure);
-        if let Some(pending) = self.state.pending.take()
-            && let Some(due) = self.inbox.resume(pending.seq, pending.at, pending.at)
-        {
-            due.refuse(failure);
-        }
-    }
-
-    pub(crate) fn admitted(&mut self) {
-        if let Preload::Filling(admitted) = &mut self.state.preload {
-            *admitted = admitted.saturating_add(1);
-            if *admitted >= self.state.preload_chunks.get() {
-                self.finish_preload();
-            }
-        }
-    }
-
-    pub(crate) fn upstream_parked(&mut self) {
-        if matches!(self.state.preload, Preload::Filling(1..)) {
-            self.finish_preload();
-        }
-    }
-
-    #[kithara::probe(frames = self.state.cursor.frame)]
-    pub(crate) fn finish_preload(&mut self) {
-        self.state.preload = Preload::Ready;
-        self.finish_pending(Some(self.state.cursor.segment));
-    }
-
-    pub(crate) fn finish_segment(&mut self) {
-        self.invalidate_proposals();
-        self.state.ended = true;
+    pub(crate) fn output_limit(&self) -> usize {
+        let due = self
+            .inbox
+            .frames_until_due(self.state.cursor)
+            .map_or(usize::MAX, |frames| {
+                usize::try_from(frames).unwrap_or(usize::MAX)
+            });
+        self.state.jump.map_or(due, |jump| {
+            due.min(jump.output_limit(self.state.cursor.frame))
+        })
     }
 
     pub(crate) fn prepare_quantum<S: HasPool<f32>>(
@@ -368,36 +412,13 @@ impl Lane {
         Ok(frames)
     }
 
-    pub(crate) fn commit_quantum<S: HasPool<f32>>(
-        &mut self,
-        warp: &mut WarpRenderer<S>,
-    ) -> Result<bool, WarpRenderError> {
-        if !self.inbox.has_proposals() {
-            return Ok(false);
+    pub(crate) fn reject_preparation(&mut self, failure: TrackFailureKind) {
+        self.inbox.refuse_proposals(failure);
+        if let Some(pending) = self.state.pending.take()
+            && let Some(due) = self.inbox.resume(pending.seq, pending.at, pending.at)
+        {
+            due.refuse(failure);
         }
-        let frontier = u64::try_from(warp.prepared_output_frontier()?.get())
-            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
-        let expired = self.inbox.expire_proposals(self.state.cursor, frontier);
-        let ahead = self
-            .anticipate_speed(warp)
-            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
-        Ok(expired || ahead)
-    }
-
-    pub(crate) fn clear_input_basis(&mut self) {
-        self.state.input_basis = None;
-    }
-
-    pub(crate) fn output_limit(&self) -> usize {
-        let due = self
-            .inbox
-            .frames_until_due(self.state.cursor)
-            .map_or(usize::MAX, |frames| {
-                usize::try_from(frames).unwrap_or(usize::MAX)
-            });
-        self.state.jump.map_or(due, |jump| {
-            due.min(jump.output_limit(self.state.cursor.frame))
-        })
     }
 
     pub(crate) fn stamp(&mut self, chunk: &mut AudioChunk) {
@@ -440,40 +461,19 @@ impl Lane {
         }
     }
 
-    fn land_jump<T, S>(
-        &mut self,
-        source: &mut T,
-        warp: &mut WarpRenderer<S>,
-        spec: AudioSpec,
-    ) -> Result<bool, TrackFailureKind>
-    where
-        T: AudioSource<Chunk = AudioChunk>,
-        S: HasPool<f32>,
-    {
-        let Some(Jump::Down {
-            to, start, frames, ..
-        }) = self.state.jump
-        else {
-            return Ok(false);
-        };
-        let frames = u64::try_from(frames).unwrap_or(u64::MAX);
-        if self.state.cursor.frame.saturating_sub(start) < frames {
-            return Ok(false);
+    pub(crate) fn upstream_parked(&mut self) {
+        if matches!(self.state.preload, Preload::Filling(1..)) {
+            self.finish_preload();
         }
-        let visible_origin = source.visible_origin();
-        let to = visible_origin.map_or(to, |origin| origin.max(to));
-        self.state.position = landing_position(source.seek_for_render(to))?;
-        self.clear_input_basis();
-        warp.reset();
-        let next_spec = source.prepare_deferred().unwrap_or(spec);
-        warp.prepare_engine_latency(next_spec)
-            .map_err(|_| TrackFailureKind::Render)?;
-        self.state.jump = Some(Jump::Up {
-            to: Some(to),
-            start: self.state.cursor.frame,
-            frames: usize::try_from(frames).unwrap_or(usize::MAX),
-        });
-        Ok(true)
+    }
+
+    delegate::delegate! {
+        to self {
+            #[expr(self.state.cursor)]
+            pub(crate) const fn cursor(&self) -> LaneFrame;
+            #[expr(self.state.position)]
+            pub(crate) const fn position(&self) -> Option<Duration>;
+        }
     }
 }
 
@@ -565,6 +565,10 @@ mod tests {
     impl AudioSource for JumpSource {
         type Chunk = AudioChunk;
 
+        fn host_sample_rate(&self) -> Option<NonZeroU32> {
+            None
+        }
+
         fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
             Ok(SeekOutcome::Landed {
                 target,
@@ -577,10 +581,6 @@ mod tests {
         }
 
         fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-        fn host_sample_rate(&self) -> Option<NonZeroU32> {
-            None
-        }
 
         fn step_track(&mut self) -> TrackStep<AudioChunk> {
             TrackStep::Blocked(WaitingReason::Waiting)

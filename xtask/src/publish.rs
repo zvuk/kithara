@@ -236,6 +236,11 @@ impl NewCratePace {
         })
     }
 
+    fn record(&mut self, at: Instant) {
+        self.registered += 1;
+        self.last = Some(at);
+    }
+
     /// How long a new crate has to wait at `now` before crates.io takes it.
     fn wait(&self, now: Instant) -> Duration {
         match self.last {
@@ -244,11 +249,6 @@ impl NewCratePace {
             }
             _ => Duration::ZERO,
         }
-    }
-
-    fn record(&mut self, at: Instant) {
-        self.registered += 1;
-        self.last = Some(at);
     }
 }
 
@@ -518,16 +518,6 @@ struct PublishLockfile {
 }
 
 impl PublishLockfile {
-    fn snapshot() -> Result<Self> {
-        let path = PathBuf::from("Cargo.lock");
-        let contents = match fs::read_to_string(&path) {
-            Ok(contents) => Some(contents),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
-        };
-        Ok(Self { path, contents })
-    }
-
     fn restore(self) -> Result<()> {
         match self.contents {
             Some(contents) => fs::write(&self.path, contents)
@@ -538,6 +528,16 @@ impl PublishLockfile {
                 Err(err) => Err(err).with_context(|| format!("remove {}", self.path.display())),
             },
         }
+    }
+
+    fn snapshot() -> Result<Self> {
+        let path = PathBuf::from("Cargo.lock");
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => Some(contents),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
+        };
+        Ok(Self { path, contents })
     }
 }
 

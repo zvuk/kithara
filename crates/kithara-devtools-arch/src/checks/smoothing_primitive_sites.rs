@@ -104,6 +104,12 @@ impl Functions {
 }
 
 impl<'ast> Visit<'ast> for Functions {
+    fn visit_impl_item_fn(&mut self, function: &'ast ImplItemFn) {
+        if !attrs_indicate_test(&function.attrs) {
+            self.body(function.sig.inputs.iter(), &function.block);
+        }
+    }
+
     fn visit_item(&mut self, item: &'ast Item) {
         if attrs_indicate_test(item_attrs(item)) {
             return;
@@ -112,12 +118,6 @@ impl<'ast> Visit<'ast> for Functions {
             self.body(function.sig.inputs.iter(), &function.block);
         } else {
             visit::visit_item(self, item);
-        }
-    }
-
-    fn visit_impl_item_fn(&mut self, function: &'ast ImplItemFn) {
-        if !attrs_indicate_test(&function.attrs) {
-            self.body(function.sig.inputs.iter(), &function.block);
         }
     }
 
@@ -169,6 +169,10 @@ impl<'ast> Bindings<'ast> {
         }
     }
 
+    fn is_element(&self, place: &Expr) -> bool {
+        matches!(strip(place), Expr::Path(path) if single_ident(path).is_some_and(|name| self.elements.contains(&name)))
+    }
+
     /// The element a field or index state belongs to (`v` in `v.gain`):
     /// reads of that element's other fields are per-item parameters, not
     /// samples.
@@ -188,13 +192,25 @@ impl<'ast> Bindings<'ast> {
             };
         }
     }
-
-    fn is_element(&self, place: &Expr) -> bool {
-        matches!(strip(place), Expr::Path(path) if single_ident(path).is_some_and(|name| self.elements.contains(&name)))
-    }
 }
 
 impl<'ast> Visit<'ast> for Bindings<'ast> {
+    fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
+        self.assignments.push((&assign.left, &assign.right));
+        visit::visit_expr_assign(self, assign);
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
+        for input in &closure.inputs {
+            if let Pat::Type(typed) = input
+                && is_sequence(&typed.ty)
+            {
+                idents(&typed.pat, &mut self.tainted);
+            }
+        }
+        visit::visit_expr_closure(self, closure);
+    }
+
     fn visit_expr_for_loop(&mut self, looped: &'ast ExprForLoop) {
         if !is_range(&looped.expr) {
             idents(&looped.pat, &mut self.elements);
@@ -211,22 +227,6 @@ impl<'ast> Visit<'ast> for Bindings<'ast> {
             }
         }
         visit::visit_expr_method_call(self, call);
-    }
-
-    fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
-        for input in &closure.inputs {
-            if let Pat::Type(typed) = input
-                && is_sequence(&typed.ty)
-            {
-                idents(&typed.pat, &mut self.tainted);
-            }
-        }
-        visit::visit_expr_closure(self, closure);
-    }
-
-    fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
-        self.assignments.push((&assign.left, &assign.right));
-        visit::visit_expr_assign(self, assign);
     }
 
     fn visit_local(&mut self, local: &'ast Local) {

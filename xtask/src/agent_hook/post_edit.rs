@@ -112,6 +112,24 @@ struct PathCollector {
 }
 
 impl PathCollector {
+    fn record(&mut self, raw: &str) -> Result<()> {
+        let path = self.validate(raw)?;
+        self.record_path(path);
+        Ok(())
+    }
+
+    fn record_path(&mut self, path: PathBuf) {
+        if self.seen.insert(path.clone()) {
+            self.paths.push(path);
+        }
+    }
+
+    fn record_pending(&mut self, pending: &mut Option<PathBuf>) {
+        if let Some(path) = pending.take() {
+            self.record_path(path);
+        }
+    }
+
     fn validate(&mut self, raw: &str) -> Result<PathBuf> {
         self.operations += 1;
         if self.operations > consts::PATCH_OPERATIONS {
@@ -139,24 +157,6 @@ impl PathCollector {
             bail!("invalid apply_patch path");
         }
         Ok(normalized)
-    }
-
-    fn record(&mut self, raw: &str) -> Result<()> {
-        let path = self.validate(raw)?;
-        self.record_path(path);
-        Ok(())
-    }
-
-    fn record_pending(&mut self, pending: &mut Option<PathBuf>) {
-        if let Some(path) = pending.take() {
-            self.record_path(path);
-        }
-    }
-
-    fn record_path(&mut self, path: PathBuf) {
-        if self.seen.insert(path.clone()) {
-            self.paths.push(path);
-        }
     }
 }
 

@@ -154,14 +154,6 @@ impl Source {
 }
 
 impl AudioSession for Source {
-    fn media_origin(&self) -> Option<Duration> {
-        self.media_origin
-    }
-
-    fn visible_origin(&self) -> Option<Duration> {
-        self.visible_origin
-    }
-
     fn duration(&self) -> Option<Duration> {
         let reports = self.reports?;
         let frames = if self.refines && self.at > 0 {
@@ -176,8 +168,16 @@ impl AudioSession for Source {
         &self.bus
     }
 
+    fn media_origin(&self) -> Option<Duration> {
+        self.media_origin
+    }
+
     fn metadata(&self) -> &TrackMetadata {
         &self.metadata
+    }
+
+    fn visible_origin(&self) -> Option<Duration> {
+        self.visible_origin
     }
 }
 

@@ -42,17 +42,17 @@ pub(crate) struct Recording {
 }
 
 impl Recording {
+    #[cfg(test)]
+    pub(crate) fn with_env(mut self, name: &str, value: &str) -> Self {
+        self.env.insert(OsString::from(name), OsString::from(value));
+        self
+    }
+
     pub(crate) fn with_reply(mut self, prefix: &[&str], reply: &str) -> Self {
         self.replies.push((
             prefix.iter().map(|part| (*part).to_owned()).collect(),
             reply.to_owned(),
         ));
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_env(mut self, name: &str, value: &str) -> Self {
-        self.env.insert(OsString::from(name), OsString::from(value));
         self
     }
 }
@@ -113,251 +113,9 @@ impl Process {
         }
     }
 
-    /// A process that captures what a lane asks for instead of running it.
-    /// Requirement checks answer yes: the point is the shape of the work, and a
-    /// machine that lacks the executor's toolchain still has to record it.
-    pub(crate) fn recording(root: &FsPath, mut recording: Recording) -> Self {
-        let vars = std::mem::take(&mut recording.env);
-        Self {
-            root: root.to_path_buf(),
-            vars,
-            mode: Mode::Record(Mutex::new(recording)),
-            journal: Mutex::new(Journal::default()),
-        }
-    }
-
-    pub(crate) fn with_toolchain(mut self, toolchain: &str) -> Self {
-        self.vars.insert(
-            OsString::from("RUSTUP_TOOLCHAIN"),
-            OsString::from(toolchain),
-        );
-        self
-    }
-
-    pub(crate) fn recorded(self) -> Option<Recording> {
-        match self.mode {
-            Mode::Run => None,
-            Mode::Record(recording) => recording.into_inner().ok(),
-        }
-    }
-
-    pub(crate) const fn is_recording(&self) -> bool {
-        matches!(&self.mode, Mode::Record(_))
-    }
-
-    fn record(&self, step: Step) -> bool {
-        let Mode::Record(recording) = &self.mode else {
-            return false;
-        };
-        if let Ok(mut recording) = recording.lock() {
-            recording.steps.push(step);
-        }
-        true
-    }
-
-    fn reply(&self, program: &str, args: &[&str]) -> Option<String> {
-        let Mode::Record(recording) = &self.mode else {
-            return None;
-        };
-        let recording = recording.lock().ok()?;
-        let command: Vec<&str> = std::iter::once(program)
-            .chain(args.iter().copied())
-            .collect();
-        Some(
-            recording
-                .replies
-                .iter()
-                .filter(|(prefix, _)| {
-                    prefix.len() <= command.len()
-                        && prefix.iter().zip(&command).all(|(want, part)| want == part)
-                })
-                .max_by_key(|(prefix, _)| prefix.len())
-                .map(|(_, reply)| reply.clone())
-                .unwrap_or_default(),
-        )
-    }
-
-    pub(crate) fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        self.command_in(program, "")
-    }
-
-    /// Where the builds this process runs leave their output. A lane that runs
-    /// a binary it just built has to look where Cargo was told to write it:
-    /// wherever the executor named, or the checkout's `target` when it named
-    /// none.
-    pub(crate) fn target_dir(&self) -> PathBuf {
-        self.vars
-            .get(OsStr::new("CARGO_TARGET_DIR"))
-            .map_or_else(|| self.root.join("target"), PathBuf::from)
-    }
-
-    pub(crate) fn environment_var(&self, name: &str) -> Option<OsString> {
-        self.vars
-            .get(OsStr::new(name))
-            .cloned()
-            .or_else(|| env::var_os(name))
-    }
-
-    pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
-        self.environment_var(name).map(PathBuf::from)
-    }
-
-    /// Where this process's Cargo keeps its registry and git checkouts.
-    pub(crate) fn cargo_home(&self) -> Option<PathBuf> {
-        cargo_home(|name| self.environment_path(name))
-    }
-
-    /// A command that runs inside a subdirectory of the checkout. Build tools
-    /// that locate their project by walking up from the working directory —
-    /// Gradle looks for the settings file — need the directory that owns them,
-    /// not the workspace root.
-    pub(crate) fn command_in(&self, program: impl AsRef<OsStr>, relative: &str) -> Command {
-        let mut command = Command::new(program);
-        command
-            .current_dir(self.root.join(relative))
-            .envs(&self.vars);
-        command
-    }
-
-    pub(crate) fn run(&self, program: &str, args: &[&str], label: &str) -> Result<()> {
-        let mut command = self.command(program);
-        command.args(args);
-        self.run_command(&mut command, label)
-    }
-
-    pub(crate) fn run_command(&self, command: &mut Command, label: &str) -> Result<()> {
-        if self.record(Step::of(command, label, &self.root)) {
-            return Ok(());
-        }
-        info!(step = label, root = %self.root.display(), "starting");
-        let started = Instant::now();
-        let status = command
-            .status()
-            .with_context(|| format!("failed to start {label}"))?;
-        let elapsed = started.elapsed();
-        self.time(label, elapsed, status.success());
-        info!(step = label, seconds = elapsed.as_secs_f64(), "done");
-        if !status.success() {
-            return Err(ChildFailure::inherited(label.to_owned(), status.code()));
-        }
-        Ok(())
-    }
-
-    /// Runs `command` with both of its streams in one file and returns what it
-    /// wrote, for a step whose verdict is read from its output. A file, not a
-    /// pipe: a server the command leaves running would hold a pipe open, and
-    /// reading it would never end. A failure carries the output's last lines.
-    pub(crate) fn transcript(&self, command: &mut Command, label: &str) -> Result<String> {
-        if self.record(Step::of(command, label, &self.root)) {
-            return Ok(String::new());
-        }
-        let mut file = tempfile::tempfile().context("creating a transcript file")?;
-        command
-            .stdout(file.try_clone().context("sharing the transcript file")?)
-            .stderr(file.try_clone().context("sharing the transcript file")?);
-        info!(step = label, root = %self.root.display(), "starting");
-        let started = Instant::now();
-        let status = command
-            .status()
-            .with_context(|| format!("failed to start {label}"))?;
-        let elapsed = started.elapsed();
-        self.time(label, elapsed, status.success());
-        info!(step = label, seconds = elapsed.as_secs_f64(), "done");
-        let mut bytes = Vec::new();
-        file.rewind()
-            .and_then(|()| file.read_to_end(&mut bytes))
-            .context("reading the transcript")?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        if !status.success() {
-            let lines: Vec<&str> = text.lines().collect();
-            let tail = lines
-                .get(lines.len().saturating_sub(consts::TRANSCRIPT_TAIL_LINES)..)
-                .unwrap_or_default()
-                .join("\n");
-            return Err(ChildFailure::captured(
-                label.to_owned(),
-                status.code(),
-                tail,
-            ));
-        }
-        Ok(text)
-    }
-
-    /// Record how long a step took. A step that never ran is not recorded, so
-    /// the sum of these is the time the lane actually spent.
-    pub(super) fn time(&self, label: &str, elapsed: Duration, ok: bool) {
-        if let Ok(mut journal) = self.journal.lock() {
-            journal.steps.push(Timing {
-                elapsed,
-                label: label.to_owned(),
-                ok,
-            });
-        }
-    }
-
-    /// Record what a cache layer did, for the summary at the end of the job.
-    pub(crate) fn note_cache(&self, layer: &'static str, event: &'static str, detail: String) {
-        info!(cache = layer, event, detail = %detail, "cache");
-        if let Ok(mut journal) = self.journal.lock() {
-            journal.caches.push(CacheNote {
-                detail,
-                event,
-                layer,
-            });
-        }
-    }
-
-    /// Numeric step observations, without command labels, arguments or environment.
-    pub(crate) fn timing_evidence(&self) -> Option<serde_json::Value> {
-        let (step_count, steps) = {
-            let journal = self.journal.lock().ok()?;
-            let steps: Vec<_> = journal.steps.iter().take(128).map(|step| {
-            serde_json::json!({"elapsed_ms": step.elapsed.as_secs_f64() * 1000.0, "ok": step.ok})
-        }).collect();
-            (journal.steps.len(), steps)
-        };
-        Some(serde_json::json!({"step_count": step_count, "steps": steps}))
-    }
-
-    /// Print what the job spent and what its caches carried.
-    ///
-    /// Steps come out slowest first, because the question a CI log is read
-    /// with is where the time went. The cache lines come out in the order the
-    /// layers acted, because that order is the story: what was restored
-    /// before the work, what the work reused, what was written after it.
-    pub(crate) fn report_journal(&self, lane: &str) {
-        let Ok(journal) = self.journal.lock() else {
-            return;
-        };
-        let total: Duration = journal.steps.iter().map(|step| step.elapsed).sum();
-        let mut steps: Vec<&Timing> = journal.steps.iter().collect();
-        steps.sort_by_key(|step| std::cmp::Reverse(step.elapsed));
-        println!(
-            "lane {lane}: {:.1} s across {} step(s)",
-            total.as_secs_f64(),
-            steps.len()
-        );
-        for step in steps {
-            let share = if total.is_zero() {
-                0.0
-            } else {
-                100.0 * step.elapsed.as_secs_f64() / total.as_secs_f64()
-            };
-            println!(
-                "  {:>9.1} s  {:>5.1}%  {}{}",
-                step.elapsed.as_secs_f64(),
-                share,
-                step.label,
-                if step.ok { "" } else { "  (failed)" }
-            );
-        }
-        if journal.caches.is_empty() {
-            println!("lane {lane}: no cache layer reported anything");
-            return;
-        }
-        println!("lane {lane}: cache layers");
-        for note in &journal.caches {
-            println!("  {:<18} {:<12} {}", note.layer, note.event, note.detail);
+    pub(crate) fn best_effort(&self, program: &str, args: &[&str], label: &str) {
+        if let Err(error) = self.run(program, args, label) {
+            warn!(step = label, %error, "best-effort step failed");
         }
     }
 
@@ -365,23 +123,6 @@ impl Process {
         let mut command = self.command(program);
         command.args(args);
         self.capture_command(&mut command, label)
-    }
-
-    pub(crate) fn capture_command(&self, command: &mut Command, label: &str) -> Result<String> {
-        if self.is_recording() {
-            let program = command.get_program().to_string_lossy();
-            let arguments: Vec<_> = command
-                .get_args()
-                .map(|arg| arg.to_string_lossy())
-                .collect();
-            let args: Vec<_> = arguments.iter().map(AsRef::as_ref).collect();
-            self.record(Step::of(command, label, &self.root));
-            return Ok(self.reply(&program, &args).unwrap_or_default());
-        }
-        let output = command
-            .output()
-            .with_context(|| format!("failed to start {label}"))?;
-        output_text(output, label)
     }
 
     /// Capture a bounded report without retaining or printing the tool's stderr.
@@ -427,51 +168,42 @@ impl Process {
         String::from_utf8(output.stdout).with_context(|| format!("{label} was not UTF-8"))
     }
 
-    /// The platform a lane refuses to run anywhere but on. Recorded rather than
-    /// enforced while recording: the shape of a macOS lane is worth capturing
-    /// from a Linux runner too.
-    pub(crate) fn require_os<S: AsRef<str>>(&self, expected: &[S], label: &str) -> Result<()> {
-        let expected: Vec<String> = expected.iter().map(|os| os.as_ref().to_owned()).collect();
-        if self.record(Step::requirement(label, "os", &expected)) {
-            return Ok(());
+    pub(crate) fn capture_command(&self, command: &mut Command, label: &str) -> Result<String> {
+        if self.is_recording() {
+            let program = command.get_program().to_string_lossy();
+            let arguments: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy())
+                .collect();
+            let args: Vec<_> = arguments.iter().map(AsRef::as_ref).collect();
+            self.record(Step::of(command, label, &self.root));
+            return Ok(self.reply(&program, &args).unwrap_or_default());
         }
-        require_os(&expected, label)
+        let output = command
+            .output()
+            .with_context(|| format!("failed to start {label}"))?;
+        output_text(output, label)
     }
 
-    /// What a predecessor job has to have left behind. Recorded rather than
-    /// checked while recording, for the same reason the platform is: whether
-    /// this checkout happens to hold the file says nothing about the lane.
-    pub(crate) fn require_left_behind(&self, paths: &[String], by: &str) -> Result<()> {
-        if self.record(Step::requirement(by, "left behind", paths)) {
-            return Ok(());
-        }
-        for relative in paths {
-            let path = self.root.join(relative);
-            if !path.exists() {
-                bail!("the {by} job did not leave {}", path.display());
-            }
-        }
-        Ok(())
+    /// Where this process's Cargo keeps its registry and git checkouts.
+    pub(crate) fn cargo_home(&self) -> Option<PathBuf> {
+        cargo_home(|name| self.environment_path(name))
     }
 
-    /// Start a long-running child the lane owns for its duration. Recorded
-    /// rather than spawned while recording: a server that binds a port is a
-    /// side effect, and whether the binary happens to be built is not part of
-    /// what the lane asks for.
-    pub(crate) fn spawn(&self, command: &mut Command, label: &str) -> Result<Option<Child>> {
-        if self.record(Step::of(command, label, &self.root)) {
-            return Ok(None);
-        }
-        let child = command
-            .spawn()
-            .with_context(|| format!("starting {label}"))?;
-        Ok(Some(child))
+    pub(crate) fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        self.command_in(program, "")
     }
 
-    pub(crate) fn best_effort(&self, program: &str, args: &[&str], label: &str) {
-        if let Err(error) = self.run(program, args, label) {
-            warn!(step = label, %error, "best-effort step failed");
-        }
+    /// A command that runs inside a subdirectory of the checkout. Build tools
+    /// that locate their project by walking up from the working directory —
+    /// Gradle looks for the settings file — need the directory that owns them,
+    /// not the workspace root.
+    pub(crate) fn command_in(&self, program: impl AsRef<OsStr>, relative: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .current_dir(self.root.join(relative))
+            .envs(&self.vars);
+        command
     }
 
     /// Reach a state, accepting only a caller-classified refusal that proves
@@ -503,22 +235,15 @@ impl Process {
         output_text(output, label).map(drop)
     }
 
-    pub(crate) fn require_tools(&self, tools: &[&str]) -> Result<()> {
-        let owned: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
-        if self.record(Step::requirement("required tools", "tools", &owned)) {
-            return Ok(());
-        }
-        for tool in tools {
-            if self.find_executable(tool).is_none() {
-                bail!("required CI command is missing: {tool}");
-            }
-        }
-        Ok(())
+    pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
+        self.environment_var(name).map(PathBuf::from)
     }
 
-    pub(crate) fn resolve_program(&self, program: &str) -> Result<PathBuf> {
-        self.find_executable(program)
-            .with_context(|| format!("required CI command is missing: {program}"))
+    pub(crate) fn environment_var(&self, name: &str) -> Option<OsString> {
+        self.vars
+            .get(OsStr::new(name))
+            .cloned()
+            .or_else(|| env::var_os(name))
     }
 
     fn find_executable(&self, program: &str) -> Option<PathBuf> {
@@ -539,6 +264,281 @@ impl Process {
                 candidate.is_file().then_some(candidate)
             })
         })
+    }
+
+    pub(crate) const fn is_recording(&self) -> bool {
+        matches!(&self.mode, Mode::Record(_))
+    }
+
+    /// Record what a cache layer did, for the summary at the end of the job.
+    pub(crate) fn note_cache(&self, layer: &'static str, event: &'static str, detail: String) {
+        info!(cache = layer, event, detail = %detail, "cache");
+        if let Ok(mut journal) = self.journal.lock() {
+            journal.caches.push(CacheNote {
+                detail,
+                event,
+                layer,
+            });
+        }
+    }
+
+    fn record(&self, step: Step) -> bool {
+        let Mode::Record(recording) = &self.mode else {
+            return false;
+        };
+        if let Ok(mut recording) = recording.lock() {
+            recording.steps.push(step);
+        }
+        true
+    }
+
+    pub(crate) fn recorded(self) -> Option<Recording> {
+        match self.mode {
+            Mode::Run => None,
+            Mode::Record(recording) => recording.into_inner().ok(),
+        }
+    }
+
+    /// A process that captures what a lane asks for instead of running it.
+    /// Requirement checks answer yes: the point is the shape of the work, and a
+    /// machine that lacks the executor's toolchain still has to record it.
+    pub(crate) fn recording(root: &FsPath, mut recording: Recording) -> Self {
+        let vars = std::mem::take(&mut recording.env);
+        Self {
+            root: root.to_path_buf(),
+            vars,
+            mode: Mode::Record(Mutex::new(recording)),
+            journal: Mutex::new(Journal::default()),
+        }
+    }
+
+    fn reply(&self, program: &str, args: &[&str]) -> Option<String> {
+        let Mode::Record(recording) = &self.mode else {
+            return None;
+        };
+        let recording = recording.lock().ok()?;
+        let command: Vec<&str> = std::iter::once(program)
+            .chain(args.iter().copied())
+            .collect();
+        Some(
+            recording
+                .replies
+                .iter()
+                .filter(|(prefix, _)| {
+                    prefix.len() <= command.len()
+                        && prefix.iter().zip(&command).all(|(want, part)| want == part)
+                })
+                .max_by_key(|(prefix, _)| prefix.len())
+                .map(|(_, reply)| reply.clone())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Print what the job spent and what its caches carried.
+    ///
+    /// Steps come out slowest first, because the question a CI log is read
+    /// with is where the time went. The cache lines come out in the order the
+    /// layers acted, because that order is the story: what was restored
+    /// before the work, what the work reused, what was written after it.
+    pub(crate) fn report_journal(&self, lane: &str) {
+        let Ok(journal) = self.journal.lock() else {
+            return;
+        };
+        let total: Duration = journal.steps.iter().map(|step| step.elapsed).sum();
+        let mut steps: Vec<&Timing> = journal.steps.iter().collect();
+        steps.sort_by_key(|step| std::cmp::Reverse(step.elapsed));
+        println!(
+            "lane {lane}: {:.1} s across {} step(s)",
+            total.as_secs_f64(),
+            steps.len()
+        );
+        for step in steps {
+            let share = if total.is_zero() {
+                0.0
+            } else {
+                100.0 * step.elapsed.as_secs_f64() / total.as_secs_f64()
+            };
+            println!(
+                "  {:>9.1} s  {:>5.1}%  {}{}",
+                step.elapsed.as_secs_f64(),
+                share,
+                step.label,
+                if step.ok { "" } else { "  (failed)" }
+            );
+        }
+        if journal.caches.is_empty() {
+            println!("lane {lane}: no cache layer reported anything");
+            return;
+        }
+        println!("lane {lane}: cache layers");
+        for note in &journal.caches {
+            println!("  {:<18} {:<12} {}", note.layer, note.event, note.detail);
+        }
+    }
+
+    /// What a predecessor job has to have left behind. Recorded rather than
+    /// checked while recording, for the same reason the platform is: whether
+    /// this checkout happens to hold the file says nothing about the lane.
+    pub(crate) fn require_left_behind(&self, paths: &[String], by: &str) -> Result<()> {
+        if self.record(Step::requirement(by, "left behind", paths)) {
+            return Ok(());
+        }
+        for relative in paths {
+            let path = self.root.join(relative);
+            if !path.exists() {
+                bail!("the {by} job did not leave {}", path.display());
+            }
+        }
+        Ok(())
+    }
+
+    /// The platform a lane refuses to run anywhere but on. Recorded rather than
+    /// enforced while recording: the shape of a macOS lane is worth capturing
+    /// from a Linux runner too.
+    pub(crate) fn require_os<S: AsRef<str>>(&self, expected: &[S], label: &str) -> Result<()> {
+        let expected: Vec<String> = expected.iter().map(|os| os.as_ref().to_owned()).collect();
+        if self.record(Step::requirement(label, "os", &expected)) {
+            return Ok(());
+        }
+        require_os(&expected, label)
+    }
+
+    pub(crate) fn require_tools(&self, tools: &[&str]) -> Result<()> {
+        let owned: Vec<String> = tools.iter().map(|tool| (*tool).to_owned()).collect();
+        if self.record(Step::requirement("required tools", "tools", &owned)) {
+            return Ok(());
+        }
+        for tool in tools {
+            if self.find_executable(tool).is_none() {
+                bail!("required CI command is missing: {tool}");
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_program(&self, program: &str) -> Result<PathBuf> {
+        self.find_executable(program)
+            .with_context(|| format!("required CI command is missing: {program}"))
+    }
+
+    pub(crate) fn run(&self, program: &str, args: &[&str], label: &str) -> Result<()> {
+        let mut command = self.command(program);
+        command.args(args);
+        self.run_command(&mut command, label)
+    }
+
+    pub(crate) fn run_command(&self, command: &mut Command, label: &str) -> Result<()> {
+        if self.record(Step::of(command, label, &self.root)) {
+            return Ok(());
+        }
+        info!(step = label, root = %self.root.display(), "starting");
+        let started = Instant::now();
+        let status = command
+            .status()
+            .with_context(|| format!("failed to start {label}"))?;
+        let elapsed = started.elapsed();
+        self.time(label, elapsed, status.success());
+        info!(step = label, seconds = elapsed.as_secs_f64(), "done");
+        if !status.success() {
+            return Err(ChildFailure::inherited(label.to_owned(), status.code()));
+        }
+        Ok(())
+    }
+
+    /// Start a long-running child the lane owns for its duration. Recorded
+    /// rather than spawned while recording: a server that binds a port is a
+    /// side effect, and whether the binary happens to be built is not part of
+    /// what the lane asks for.
+    pub(crate) fn spawn(&self, command: &mut Command, label: &str) -> Result<Option<Child>> {
+        if self.record(Step::of(command, label, &self.root)) {
+            return Ok(None);
+        }
+        let child = command
+            .spawn()
+            .with_context(|| format!("starting {label}"))?;
+        Ok(Some(child))
+    }
+
+    /// Where the builds this process runs leave their output. A lane that runs
+    /// a binary it just built has to look where Cargo was told to write it:
+    /// wherever the executor named, or the checkout's `target` when it named
+    /// none.
+    pub(crate) fn target_dir(&self) -> PathBuf {
+        self.vars
+            .get(OsStr::new("CARGO_TARGET_DIR"))
+            .map_or_else(|| self.root.join("target"), PathBuf::from)
+    }
+
+    /// Record how long a step took. A step that never ran is not recorded, so
+    /// the sum of these is the time the lane actually spent.
+    pub(super) fn time(&self, label: &str, elapsed: Duration, ok: bool) {
+        if let Ok(mut journal) = self.journal.lock() {
+            journal.steps.push(Timing {
+                elapsed,
+                label: label.to_owned(),
+                ok,
+            });
+        }
+    }
+
+    /// Numeric step observations, without command labels, arguments or environment.
+    pub(crate) fn timing_evidence(&self) -> Option<serde_json::Value> {
+        let (step_count, steps) = {
+            let journal = self.journal.lock().ok()?;
+            let steps: Vec<_> = journal.steps.iter().take(128).map(|step| {
+            serde_json::json!({"elapsed_ms": step.elapsed.as_secs_f64() * 1000.0, "ok": step.ok})
+        }).collect();
+            (journal.steps.len(), steps)
+        };
+        Some(serde_json::json!({"step_count": step_count, "steps": steps}))
+    }
+
+    /// Runs `command` with both of its streams in one file and returns what it
+    /// wrote, for a step whose verdict is read from its output. A file, not a
+    /// pipe: a server the command leaves running would hold a pipe open, and
+    /// reading it would never end. A failure carries the output's last lines.
+    pub(crate) fn transcript(&self, command: &mut Command, label: &str) -> Result<String> {
+        if self.record(Step::of(command, label, &self.root)) {
+            return Ok(String::new());
+        }
+        let mut file = tempfile::tempfile().context("creating a transcript file")?;
+        command
+            .stdout(file.try_clone().context("sharing the transcript file")?)
+            .stderr(file.try_clone().context("sharing the transcript file")?);
+        info!(step = label, root = %self.root.display(), "starting");
+        let started = Instant::now();
+        let status = command
+            .status()
+            .with_context(|| format!("failed to start {label}"))?;
+        let elapsed = started.elapsed();
+        self.time(label, elapsed, status.success());
+        info!(step = label, seconds = elapsed.as_secs_f64(), "done");
+        let mut bytes = Vec::new();
+        file.rewind()
+            .and_then(|()| file.read_to_end(&mut bytes))
+            .context("reading the transcript")?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if !status.success() {
+            let lines: Vec<&str> = text.lines().collect();
+            let tail = lines
+                .get(lines.len().saturating_sub(consts::TRANSCRIPT_TAIL_LINES)..)
+                .unwrap_or_default()
+                .join("\n");
+            return Err(ChildFailure::captured(
+                label.to_owned(),
+                status.code(),
+                tail,
+            ));
+        }
+        Ok(text)
+    }
+
+    pub(crate) fn with_toolchain(mut self, toolchain: &str) -> Self {
+        self.vars.insert(
+            OsString::from("RUSTUP_TOOLCHAIN"),
+            OsString::from(toolchain),
+        );
+        self
     }
 }
 

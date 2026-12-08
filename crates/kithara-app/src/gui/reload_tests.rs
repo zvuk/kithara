@@ -72,22 +72,14 @@ impl LibrarySource for Tracks {
         &self.branch
     }
 
+    fn expand(&mut self, _node: &str) {}
+
     fn id(&self) -> &str {
         "startup"
     }
-
-    fn expand(&mut self, _node: &str) {}
-    fn select(&mut self, _node: &str) {}
-    fn tick(&mut self) {}
-
-    fn status(&self) -> PageStatus<'_> {
-        PageStatus::Ready
-    }
-
     fn row_key(&self, row: usize) -> Option<&str> {
         self.tracks.get(row).map(|track| track.source.as_str())
     }
-
     fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>> {
         self.tracks
             .iter()
@@ -103,6 +95,14 @@ impl LibrarySource for Tracks {
             })
             .collect()
     }
+
+    fn select(&mut self, _node: &str) {}
+
+    fn status(&self) -> PageStatus<'_> {
+        PageStatus::Ready
+    }
+
+    fn tick(&mut self) {}
 }
 
 struct Immediate {
@@ -122,6 +122,34 @@ impl Immediate {
             ))
             .expect("the immediate host has its software renderer"),
         }
+    }
+
+    fn drop(&mut self, rig: &mut Rig, row: usize) -> UiEvent {
+        let from = self.row(rig, row);
+        let over = Point::new(300.0, 250.0);
+        let move_to = |at| (Event::Mouse(mouse::Event::CursorMoved { position: at }), at);
+        let dropped = self.events(
+            rig,
+            &[
+                move_to(from),
+                (
+                    Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
+                    from,
+                ),
+                move_to(Point::new(from.x + 16.0, from.y)),
+                move_to(Point::new(300.0, 500.0)),
+                move_to(over),
+                (
+                    Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+                    over,
+                ),
+            ],
+        );
+        let [load] = dropped
+            .try_into()
+            .expect("one drop must publish one load write");
+        assert!(matches!(&load, UiEvent::Write { key, .. } if key == "deck.queue.load@deck=a"));
+        load
     }
 
     fn event(&mut self, rig: &mut Rig, event: Event, at: Point) -> Vec<UiEvent> {
@@ -196,34 +224,6 @@ impl Immediate {
             }
         }
         panic!("the shipped library must expose row {row}");
-    }
-
-    fn drop(&mut self, rig: &mut Rig, row: usize) -> UiEvent {
-        let from = self.row(rig, row);
-        let over = Point::new(300.0, 250.0);
-        let move_to = |at| (Event::Mouse(mouse::Event::CursorMoved { position: at }), at);
-        let dropped = self.events(
-            rig,
-            &[
-                move_to(from),
-                (
-                    Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
-                    from,
-                ),
-                move_to(Point::new(from.x + 16.0, from.y)),
-                move_to(Point::new(300.0, 500.0)),
-                move_to(over),
-                (
-                    Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
-                    over,
-                ),
-            ],
-        );
-        let [load] = dropped
-            .try_into()
-            .expect("one drop must publish one load write");
-        assert!(matches!(&load, UiEvent::Write { key, .. } if key == "deck.queue.load@deck=a"));
-        load
     }
 }
 

@@ -35,146 +35,65 @@ impl<'a> SystemSetup<'a> {
         Ok(())
     }
 
-    pub(super) fn finish(&self) -> Result<()> {
-        require_macos()?;
-        self.require_root()?;
-        let developer = &self.config.host.host_xcode_developer_dir;
-        if !developer.is_dir() {
-            bail!(
-                "install Xcode before finishing CI setup: {}",
-                developer.display()
-            );
-        }
-        self.process.run(
-            "/usr/bin/xcode-select",
-            &["--switch", path_text(developer)?],
-            "select Xcode",
-        )?;
-        let version =
-            self.process
-                .capture("/usr/bin/xcodebuild", &["-version"], "Xcode version")?;
-        let actual = version
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("Xcode "))
-            .context("xcodebuild did not return an Xcode version")?;
-        self.process.run(
-            "/usr/bin/xcodebuild",
-            &["-license", "accept"],
-            "accept Xcode license",
-        )?;
-        self.process.run(
-            "/usr/bin/xcodebuild",
-            &["-runFirstLaunch"],
-            "finish Xcode installation",
-        )?;
-        self.process.run(
-            "/usr/sbin/DevToolsSecurity",
-            &["-enable"],
-            "enable developer mode",
-        )?;
-        self.process.run(
-            "/usr/bin/safaridriver",
-            &["--enable"],
-            "enable Safari driver",
-        )?;
-        info!(xcode = actual, "privileged Xcode setup completed");
-        Ok(())
+    fn ci_home(&self) -> PathBuf {
+        self.config
+            .host
+            .host_root
+            .join("home")
+            .join(&self.config.host.ci_user)
     }
 
-    fn require_root(&self) -> Result<()> {
-        let uid = self
+    fn configure_power(&self) -> Result<()> {
+        self.process.run(
+            "/usr/bin/pmset",
+            &[
+                "-a",
+                "autorestart",
+                "1",
+                "disksleep",
+                "0",
+                "displaysleep",
+                "10",
+                "powernap",
+                "0",
+                "sleep",
+                "0",
+                "tcpkeepalive",
+                "1",
+                "womp",
+                "1",
+            ],
+            "configure CI power policy",
+        )?;
+        self.process.run(
+            "/usr/sbin/sysadminctl",
+            &["-automaticTime", "on"],
+            "enable automatic time",
+        )?;
+        self.process.run(
+            "/usr/sbin/sysadminctl",
+            &["-guestAccount", "off"],
+            "disable guest account",
+        )?;
+        let auto_user = self
             .process
-            .capture("/usr/bin/id", &["-u"], "current user id")?;
-        if uid != "0" {
-            bail!("run this command with sudo");
+            .capture(
+                "/usr/bin/defaults",
+                &[
+                    "read",
+                    "/Library/Preferences/com.apple.loginwindow",
+                    "autoLoginUser",
+                ],
+                "automatic login user",
+            )
+            .unwrap_or_default();
+        if auto_user != self.config.host.ci_user || !Path::new("/etc/kcpassword").is_file() {
+            bail!(
+                "enable automatic login for {} in System Settings, then rerun",
+                self.config.host.ci_user
+            );
         }
         Ok(())
-    }
-
-    fn ensure_volume(&self) -> Result<()> {
-        if self.config.host.host_root.is_dir() {
-            return Ok(());
-        }
-        let info = self.process.capture(
-            "/usr/sbin/diskutil",
-            &["info", "/"],
-            "root disk information",
-        )?;
-        let container = parse_field(&info, "APFS Container")
-            .filter(|value| is_disk_identifier(value))
-            .context("cannot resolve the root APFS container")?;
-        let name = self
-            .config
-            .host
-            .host_root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("CI volume path has no UTF-8 volume name")?;
-        let quota = format!("{}b", self.config.host.quota_bytes);
-        self.process.run(
-            "/usr/sbin/diskutil",
-            &[
-                "apfs",
-                "addVolume",
-                container,
-                "APFS",
-                name,
-                "-quota",
-                &quota,
-            ],
-            "create CI volume",
-        )?;
-        self.process.run(
-            "/usr/sbin/diskutil",
-            &[
-                "enableOwnership",
-                self.config
-                    .host
-                    .host_root
-                    .to_str()
-                    .context("CI volume path is not UTF-8")?,
-            ],
-            "enable CI volume ownership",
-        )
-    }
-
-    fn verify_volume(&self) -> Result<()> {
-        if !self.config.host.host_root.is_dir() {
-            bail!(
-                "CI volume is not mounted: {}",
-                self.config.host.host_root.display()
-            );
-        }
-        let volume = self
-            .config
-            .host
-            .host_root
-            .to_str()
-            .context("CI volume path is not UTF-8")?;
-        let info =
-            self.process
-                .capture("/usr/sbin/diskutil", &["info", volume], "CI volume info")?;
-        let allocation = parse_first_integer(
-            parse_field(&info, "Allocation Block Size")
-                .context("CI volume has no allocation block size")?,
-        )?;
-        let device = parse_field(&info, "Device Identifier")
-            .context("CI volume has no device identifier")?;
-        let apfs =
-            self.process
-                .capture("/usr/sbin/diskutil", &["apfs", "list"], "APFS volume list")?;
-        let quota =
-            parse_volume_quota(&apfs, device).context("CI volume has no APFS capacity quota")?;
-        if quota < self.config.host.quota_bytes
-            || quota.saturating_sub(self.config.host.quota_bytes) >= allocation
-        {
-            bail!(
-                "CI volume quota must round from {} by less than one {allocation}-byte block, found {quota}",
-                self.config.host.quota_bytes
-            );
-        }
-        self.disable_indexing()
     }
 
     /// A mounted volume is indexed by default, and this one holds nothing a
@@ -342,82 +261,98 @@ impl<'a> SystemSetup<'a> {
         self.install_file(&authorized, &target, "0600", &self.config.host.ci_user)
     }
 
-    fn configure_power(&self) -> Result<()> {
-        self.process.run(
-            "/usr/bin/pmset",
-            &[
-                "-a",
-                "autorestart",
-                "1",
-                "disksleep",
-                "0",
-                "displaysleep",
-                "10",
-                "powernap",
-                "0",
-                "sleep",
-                "0",
-                "tcpkeepalive",
-                "1",
-                "womp",
-                "1",
-            ],
-            "configure CI power policy",
-        )?;
-        self.process.run(
-            "/usr/sbin/sysadminctl",
-            &["-automaticTime", "on"],
-            "enable automatic time",
-        )?;
-        self.process.run(
-            "/usr/sbin/sysadminctl",
-            &["-guestAccount", "off"],
-            "disable guest account",
-        )?;
-        let auto_user = self
-            .process
-            .capture(
-                "/usr/bin/defaults",
-                &[
-                    "read",
-                    "/Library/Preferences/com.apple.loginwindow",
-                    "autoLoginUser",
-                ],
-                "automatic login user",
-            )
-            .unwrap_or_default();
-        if auto_user != self.config.host.ci_user || !Path::new("/etc/kcpassword").is_file() {
-            bail!(
-                "enable automatic login for {} in System Settings, then rerun",
-                self.config.host.ci_user
-            );
-        }
-        Ok(())
-    }
-
-    fn install_rosetta(&self) -> Result<()> {
-        let available = self
-            .process
-            .command("/usr/bin/arch")
-            .args(["-x86_64", "/usr/bin/true"])
-            .status()
-            .is_ok_and(|status| status.success());
-        if available {
+    fn ensure_volume(&self) -> Result<()> {
+        if self.config.host.host_root.is_dir() {
             return Ok(());
         }
+        let info = self.process.capture(
+            "/usr/sbin/diskutil",
+            &["info", "/"],
+            "root disk information",
+        )?;
+        let container = parse_field(&info, "APFS Container")
+            .filter(|value| is_disk_identifier(value))
+            .context("cannot resolve the root APFS container")?;
+        let name = self
+            .config
+            .host
+            .host_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("CI volume path has no UTF-8 volume name")?;
+        let quota = format!("{}b", self.config.host.quota_bytes);
         self.process.run(
-            "/usr/sbin/softwareupdate",
-            &["--install-rosetta", "--agree-to-license"],
-            "install Rosetta",
+            "/usr/sbin/diskutil",
+            &[
+                "apfs",
+                "addVolume",
+                container,
+                "APFS",
+                name,
+                "-quota",
+                &quota,
+            ],
+            "create CI volume",
+        )?;
+        self.process.run(
+            "/usr/sbin/diskutil",
+            &[
+                "enableOwnership",
+                self.config
+                    .host
+                    .host_root
+                    .to_str()
+                    .context("CI volume path is not UTF-8")?,
+            ],
+            "enable CI volume ownership",
         )
     }
 
-    fn ci_home(&self) -> PathBuf {
-        self.config
-            .host
-            .host_root
-            .join("home")
-            .join(&self.config.host.ci_user)
+    pub(super) fn finish(&self) -> Result<()> {
+        require_macos()?;
+        self.require_root()?;
+        let developer = &self.config.host.host_xcode_developer_dir;
+        if !developer.is_dir() {
+            bail!(
+                "install Xcode before finishing CI setup: {}",
+                developer.display()
+            );
+        }
+        self.process.run(
+            "/usr/bin/xcode-select",
+            &["--switch", path_text(developer)?],
+            "select Xcode",
+        )?;
+        let version =
+            self.process
+                .capture("/usr/bin/xcodebuild", &["-version"], "Xcode version")?;
+        let actual = version
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("Xcode "))
+            .context("xcodebuild did not return an Xcode version")?;
+        self.process.run(
+            "/usr/bin/xcodebuild",
+            &["-license", "accept"],
+            "accept Xcode license",
+        )?;
+        self.process.run(
+            "/usr/bin/xcodebuild",
+            &["-runFirstLaunch"],
+            "finish Xcode installation",
+        )?;
+        self.process.run(
+            "/usr/sbin/DevToolsSecurity",
+            &["-enable"],
+            "enable developer mode",
+        )?;
+        self.process.run(
+            "/usr/bin/safaridriver",
+            &["--enable"],
+            "enable Safari driver",
+        )?;
+        info!(xcode = actual, "privileged Xcode setup completed");
+        Ok(())
     }
 
     fn install_directory(&self, path: &Path, mode: &str, owner: &str) -> Result<()> {
@@ -444,6 +379,71 @@ impl<'a> SystemSetup<'a> {
             ],
             "install CI file",
         )
+    }
+
+    fn install_rosetta(&self) -> Result<()> {
+        let available = self
+            .process
+            .command("/usr/bin/arch")
+            .args(["-x86_64", "/usr/bin/true"])
+            .status()
+            .is_ok_and(|status| status.success());
+        if available {
+            return Ok(());
+        }
+        self.process.run(
+            "/usr/sbin/softwareupdate",
+            &["--install-rosetta", "--agree-to-license"],
+            "install Rosetta",
+        )
+    }
+
+    fn require_root(&self) -> Result<()> {
+        let uid = self
+            .process
+            .capture("/usr/bin/id", &["-u"], "current user id")?;
+        if uid != "0" {
+            bail!("run this command with sudo");
+        }
+        Ok(())
+    }
+
+    fn verify_volume(&self) -> Result<()> {
+        if !self.config.host.host_root.is_dir() {
+            bail!(
+                "CI volume is not mounted: {}",
+                self.config.host.host_root.display()
+            );
+        }
+        let volume = self
+            .config
+            .host
+            .host_root
+            .to_str()
+            .context("CI volume path is not UTF-8")?;
+        let info =
+            self.process
+                .capture("/usr/sbin/diskutil", &["info", volume], "CI volume info")?;
+        let allocation = parse_first_integer(
+            parse_field(&info, "Allocation Block Size")
+                .context("CI volume has no allocation block size")?,
+        )?;
+        let device = parse_field(&info, "Device Identifier")
+            .context("CI volume has no device identifier")?;
+        let apfs =
+            self.process
+                .capture("/usr/sbin/diskutil", &["apfs", "list"], "APFS volume list")?;
+        let quota =
+            parse_volume_quota(&apfs, device).context("CI volume has no APFS capacity quota")?;
+        if quota < self.config.host.quota_bytes
+            || quota.saturating_sub(self.config.host.quota_bytes) >= allocation
+        {
+            bail!(
+                "CI volume quota must round from {} by less than one {allocation}-byte block, found {quota}",
+                self.config.host.quota_bytes
+            );
+        }
+        self.disable_indexing()
     }
 }
 

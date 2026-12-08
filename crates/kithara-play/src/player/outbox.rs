@@ -26,9 +26,6 @@ pub trait Player {
     /// What the player shows of itself.
     type Snapshot;
 
-    /// The proven entry nearest to `bound` on its requested side, if known.
-    fn entry(&self, bound: Bound) -> Option<SessionFrame>;
-
     /// Applies `command` and returns the number of the batch it became, if one
     /// went out on its own.
     ///
@@ -42,15 +39,18 @@ pub trait Player {
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError>;
 
+    /// The proven entry nearest to `bound` on its requested side, if known.
+    fn entry(&self, bound: Bound) -> Option<SessionFrame>;
+
     /// Takes what an executor answered: what the player holds from it moves in,
     /// and the outcome goes up.
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled;
 
+    fn snapshot(&self) -> Self::Snapshot;
+
     /// One step of session time: deadlines and the receipts of the player's
     /// own lane.
     fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>);
-
-    fn snapshot(&self) -> Self::Snapshot;
 }
 
 /// The queues a player sends to: the mixer of its deck and the dispatcher that
@@ -85,6 +85,30 @@ struct Group {
 type GroupResult<R> = Result<(R, Option<Seq>), (PlayError, Vec<DeckPart>)>;
 
 impl<'a> Outbox<'a> {
+    #[must_use]
+    pub fn new(
+        deck: &'a mut dyn Port<DeckProtocol>,
+        dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
+    ) -> Self {
+        Self {
+            waker: Waker::noop().clone(),
+            deck,
+            dispatcher,
+            group: None,
+            pass: None,
+            dispatches: None,
+            mix: None,
+            session: None,
+        }
+    }
+
+    /// Borrows the observations and clock of the owner's current iteration.
+    #[must_use]
+    pub fn in_pass(mut self, pass: DeckPass<'a>) -> Self {
+        self.pass = Some(pass);
+        self
+    }
+
     pub(crate) fn lane(
         sender: &mut Sender<LaneProtocol>,
         at: When<LaneFrame>,
@@ -111,36 +135,6 @@ impl<'a> Outbox<'a> {
         Ok((seq, batch))
     }
 
-    #[must_use]
-    pub fn new(
-        deck: &'a mut dyn Port<DeckProtocol>,
-        dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
-    ) -> Self {
-        Self {
-            waker: Waker::noop().clone(),
-            deck,
-            dispatcher,
-            group: None,
-            pass: None,
-            dispatches: None,
-            mix: None,
-            session: None,
-        }
-    }
-
-    /// Borrows the observations and clock of the owner's current iteration.
-    #[must_use]
-    pub fn in_pass(mut self, pass: DeckPass<'a>) -> Self {
-        self.pass = Some(pass);
-        self
-    }
-
-    /// Records dispatcher batches in the deck record that owns their answers.
-    pub fn track_dispatches(mut self, dispatches: &'a mut Vec<Seq>) -> Self {
-        self.dispatches = Some(dispatches);
-        self
-    }
-
     pub fn lend_mix(mut self, mix: &'a mut Live<DeckMixSettings, DeckProtocol>) -> Self {
         self.mix = Some(mix);
         self
@@ -155,72 +149,15 @@ impl<'a> Outbox<'a> {
         self.session = Some((suspended_at, bus, blocks));
         self
     }
+
+    /// Records dispatcher batches in the deck record that owns their answers.
+    pub fn track_dispatches(mut self, dispatches: &'a mut Vec<Seq>) -> Self {
+        self.dispatches = Some(dispatches);
+        self
+    }
 }
 
 impl<'a> Outbox<'a> {
-    pub fn mix(
-        &mut self,
-        at: When<SessionFrame>,
-        change: DeckMixSettingsChange,
-    ) -> Result<Seq, PlayError> {
-        self.check_when(at)?;
-        let mix = self.mix.as_mut().ok_or_else(|| {
-            PlayError::Internal("deck mix change outside its owner's pass".into())
-        })?;
-        mix.send(&mut *self.deck, at, change, DeckPart::Mix)
-            .map_err(|error| match error {
-                LiveError::Invalid(never) => match never {},
-                LiveError::Send(SendError::Full(_)) => PlayError::Full("deck"),
-                LiveError::Send(SendError::Closed(_)) => PlayError::Closed,
-                LiveError::Send(SendError::Target(_)) => {
-                    PlayError::Internal("a deck mix batch names a slot".into())
-                }
-            })
-    }
-
-    /// Starts a fresh deck meter window or disables metering on the next block.
-    ///
-    /// # Errors
-    /// Returns the deck channel's admission refusal.
-    pub fn set_output_meter_enabled(&mut self, enabled: bool) -> Result<Seq, PlayError> {
-        deck_sent(self.deck.send(
-            When::Next,
-            Batch {
-                basis: Vec::new(),
-                commands: vec![DeckPart::OutputMeter(enabled)],
-            },
-        ))
-    }
-
-    /// Sends `changes` of the deck's FX units to apply at `at`, whole or not at all.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PlayError::Late`] for a frame already rendered and
-    /// [`PlayError::Full`] when the deck has no room.
-    pub fn fx(
-        &mut self,
-        at: When<SessionFrame>,
-        changes: Vec<DeckFxChange>,
-    ) -> Result<Option<Seq>, PlayError> {
-        self.deck(at, changes.into_iter().map(DeckPart::Fx).collect())
-    }
-
-    pub fn eq(&mut self, parts: Vec<DeckEqChange>) -> Result<Option<Seq>, PlayError> {
-        self.eq_at(When::Next, parts)
-    }
-
-    /// Sends an atomic EQ batch for the requested mixer frame.
-    /// # Errors
-    /// Returns an admission failure when the deck cannot accept the batch.
-    pub fn eq_at(
-        &mut self,
-        at: When<SessionFrame>,
-        parts: Vec<DeckEqChange>,
-    ) -> Result<Option<Seq>, PlayError> {
-        self.deck(at, parts.into_iter().map(DeckPart::Eq).collect())
-    }
-
     /// Sends channel programs as one atomic batch on the observed mixer axis.
     /// # Errors
     /// Refuses unavailable parameters or output axes, late starts and full delivery.
@@ -263,6 +200,21 @@ impl<'a> Outbox<'a> {
             .map_err(|(error, _parts)| error)
     }
 
+    pub fn eq(&mut self, parts: Vec<DeckEqChange>) -> Result<Option<Seq>, PlayError> {
+        self.eq_at(When::Next, parts)
+    }
+
+    /// Sends an atomic EQ batch for the requested mixer frame.
+    /// # Errors
+    /// Returns an admission failure when the deck cannot accept the batch.
+    pub fn eq_at(
+        &mut self,
+        at: When<SessionFrame>,
+        parts: Vec<DeckEqChange>,
+    ) -> Result<Option<Seq>, PlayError> {
+        self.deck(at, parts.into_iter().map(DeckPart::Eq).collect())
+    }
+
     pub fn eq_layout<S>(
         &mut self,
         pools: &kithara_bufpool::PoolRegion<S>,
@@ -276,9 +228,206 @@ impl<'a> Outbox<'a> {
         let layout = kithara_effects::eq::EqLayout::new(&config, bands, rate)?;
         self.eq(vec![DeckEqChange::Layout(Box::new(layout))])
     }
+
+    /// Sends `changes` of the deck's FX units to apply at `at`, whole or not at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlayError::Late`] for a frame already rendered and
+    /// [`PlayError::Full`] when the deck has no room.
+    pub fn fx(
+        &mut self,
+        at: When<SessionFrame>,
+        changes: Vec<DeckFxChange>,
+    ) -> Result<Option<Seq>, PlayError> {
+        self.deck(at, changes.into_iter().map(DeckPart::Fx).collect())
+    }
+
+    pub fn mix(
+        &mut self,
+        at: When<SessionFrame>,
+        change: DeckMixSettingsChange,
+    ) -> Result<Seq, PlayError> {
+        self.check_when(at)?;
+        let mix = self.mix.as_mut().ok_or_else(|| {
+            PlayError::Internal("deck mix change outside its owner's pass".into())
+        })?;
+        mix.send(&mut *self.deck, at, change, DeckPart::Mix)
+            .map_err(|error| match error {
+                LiveError::Invalid(never) => match never {},
+                LiveError::Send(SendError::Full(_)) => PlayError::Full("deck"),
+                LiveError::Send(SendError::Closed(_)) => PlayError::Closed,
+                LiveError::Send(SendError::Target(_)) => {
+                    PlayError::Internal("a deck mix batch names a slot".into())
+                }
+            })
+    }
+
+    /// Starts a fresh deck meter window or disables metering on the next block.
+    ///
+    /// # Errors
+    /// Returns the deck channel's admission refusal.
+    pub fn set_output_meter_enabled(&mut self, enabled: bool) -> Result<Seq, PlayError> {
+        deck_sent(self.deck.send(
+            When::Next,
+            Batch {
+                basis: Vec::new(),
+                commands: vec![DeckPart::OutputMeter(enabled)],
+            },
+        ))
+    }
 }
 
 impl<'a> Outbox<'a> {
+    pub fn chain(&mut self, from: Slot, to: Slot) -> Result<Seq, PlayError> {
+        self.deferred(vec![DeckPart::Chain { from, to }])
+    }
+
+    pub(super) fn check_when(&self, at: When<SessionFrame>) -> Result<(), PlayError> {
+        if let When::At(frame) = at {
+            let pass = self.pass.ok_or(PlayError::Untimed)?;
+            if frame < pass.deck.at {
+                tracing::debug!(requested = ?frame, pass_now = ?pass.now, published = ?pass.deck.at,
+                    delivery = ?pass.delivery, "timed deck change precedes the published frontier");
+                return Err(PlayError::Late);
+            }
+        }
+        Ok(())
+    }
+
+    /// Aligns a replacement to the sounding track in the current timed batch.
+    ///
+    /// # Errors
+    /// Requires a timed group owned by the source change.
+    pub fn continue_source(&mut self, from: Slot, to: Slot) -> Result<(), PlayError> {
+        let at = self.group.as_ref().ok_or(PlayError::Untimed)?.at;
+        let window = self.pass().ok_or(PlayError::Untimed)?.deck_delivery;
+        self.deck(at, vec![DeckPart::ContinueSource { from, to, window }])?;
+        Ok(())
+    }
+
+    /// Sends `parts` to the deck to apply at `at`, each slot they name on the
+    /// basis of the last batch sent for it; inside [`Outbox::together`] they
+    /// join its batch and no number comes back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlayError::Full`] when the deck has no room, and
+    /// [`PlayError::Internal`] for a part of a group at another moment.
+    pub(crate) fn deck(
+        &mut self,
+        at: When<SessionFrame>,
+        parts: Vec<DeckPart>,
+    ) -> Result<Option<Seq>, PlayError> {
+        self.deck_owned(at, parts).map_err(|(error, _parts)| error)
+    }
+
+    pub(crate) fn deck_owned(
+        &mut self,
+        at: When<SessionFrame>,
+        parts: Vec<DeckPart>,
+    ) -> Result<Option<Seq>, (PlayError, Vec<DeckPart>)> {
+        if matches!(at, When::Deferred) {
+            return Err((
+                PlayError::Internal("deferred parts require an end-marker operation".into()),
+                parts,
+            ));
+        }
+        if let Err(error) = self.check_when(at) {
+            return Err((error, parts));
+        }
+        let deck = &*self.deck;
+        if let Some(group) = &mut self.group {
+            if group.at != at {
+                return Err((
+                    PlayError::Internal(format!(
+                        "a part at {at:?} joined a batch at {:?}",
+                        group.at
+                    )),
+                    parts,
+                ));
+            }
+            for slot in parts.iter().flat_map(slots) {
+                if !group.basis.iter().any(|&(named, _)| named == slot) {
+                    group.basis.push((slot, deck.basis(slot, at)));
+                }
+            }
+            group.parts.extend(parts);
+            return Ok(None);
+        }
+        let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
+        for slot in parts.iter().flat_map(slots) {
+            if !basis.iter().any(|&(named, _)| named == slot) {
+                basis.push((slot, deck.basis(slot, at)));
+            }
+        }
+        deck_sent_owned(self.deck.send(
+            at,
+            Batch {
+                basis,
+                commands: parts,
+            },
+        ))
+        .map(Some)
+    }
+
+    pub(crate) fn deferred(&mut self, parts: Vec<DeckPart>) -> Result<Seq, PlayError> {
+        if self.group.is_some() {
+            return Err(PlayError::Internal(
+                "an end-marker operation cannot join a timed batch".into(),
+            ));
+        }
+        let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
+        for slot in parts.iter().flat_map(slots) {
+            if !basis.iter().any(|&(named, _)| named == slot) {
+                basis.push((slot, self.deck.basis(slot, When::Deferred)));
+            }
+        }
+        deck_sent(self.deck.send(
+            When::Deferred,
+            Batch {
+                basis,
+                commands: parts,
+            },
+        ))
+    }
+
+    fn dispatch(&mut self, command: DispatcherCommand<ResourceLoad>) -> Result<Seq, PlayError> {
+        let batch = Batch {
+            basis: Vec::new(),
+            commands: vec![command],
+        };
+        let seq = self
+            .dispatcher
+            .send(When::Next, batch)
+            .map_err(|error| match error {
+                SendError::Full(_) => PlayError::Full("dispatcher"),
+                SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
+            })?;
+        if let Some(dispatches) = &mut self.dispatches {
+            dispatches.push(seq);
+        }
+        Ok(seq)
+    }
+
+    #[must_use]
+    pub fn dispatcher_available(&self) -> usize {
+        self.dispatcher.available()
+    }
+
+    pub(crate) fn is_grouped(&self) -> bool {
+        self.group.is_some()
+    }
+
+    /// Asks the dispatcher to open `item`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlayError::Full`] when the dispatcher has no room.
+    pub(crate) fn load(&mut self, request: LoadRequest<ResourceLoad>) -> Result<Seq, PlayError> {
+        self.dispatch(DispatcherCommand::Load(Box::new(request)))
+    }
+
     pub fn notify_interruption(&mut self, kind: InterruptionKind) -> Result<bool, PlayError> {
         let (suspended_at, bus, blocks) = self.session.as_mut().ok_or(PlayError::NotReady)?;
         if matches!(kind, InterruptionKind::Began) {
@@ -294,35 +443,26 @@ impl<'a> Outbox<'a> {
         self.pass
     }
 
-    pub(crate) fn is_grouped(&self) -> bool {
-        self.group.is_some()
+    /// Asks the dispatcher to move a resident lane to another service class.
+    pub(crate) fn prioritize(
+        &mut self,
+        lane: LaneId,
+        class: ServiceClass,
+    ) -> Result<Seq, PlayError> {
+        self.dispatch(DispatcherCommand::SetPriority(lane, class))
     }
 
-    delegate::delegate! {
-        to self.deck {
-            #[must_use]
-            #[call(available)]
-            pub fn deck_available(&self) -> usize;
-            #[call(basis)]
-            pub(crate) fn deck_basis(&self, slot: Slot, at: When<SessionFrame>) -> Option<Seq>;
-        }
+    pub(crate) fn release(&mut self, lane: LaneId) -> Result<Seq, PlayError> {
+        self.dispatch(DispatcherCommand::Release(lane))
     }
 
+    /// The explicit source-entry role of the current timed group, if any.
     #[must_use]
-    pub fn dispatcher_available(&self) -> usize {
-        self.dispatcher.available()
-    }
-
-    pub(super) fn check_when(&self, at: When<SessionFrame>) -> Result<(), PlayError> {
-        if let When::At(frame) = at {
-            let pass = self.pass.ok_or(PlayError::Untimed)?;
-            if frame < pass.deck.at {
-                tracing::debug!(requested = ?frame, pass_now = ?pass.now, published = ?pass.deck.at,
-                    delivery = ?pass.delivery, "timed deck change precedes the published frontier");
-                return Err(PlayError::Late);
-            }
-        }
-        Ok(())
+    pub fn source_continuation(&self) -> Option<(Slot, Slot)> {
+        let DeckPart::ContinueSource { from, to, .. } = self.group.as_ref()?.parts.first()? else {
+            return None;
+        };
+        Some((*from, *to))
     }
 
     /// Supersedes scheduled and parked batches without changing the slot's playback.
@@ -408,154 +548,14 @@ impl<'a> Outbox<'a> {
         Ok((value, Some(seq)))
     }
 
-    /// Sends `parts` to the deck to apply at `at`, each slot they name on the
-    /// basis of the last batch sent for it; inside [`Outbox::together`] they
-    /// join its batch and no number comes back.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PlayError::Full`] when the deck has no room, and
-    /// [`PlayError::Internal`] for a part of a group at another moment.
-    pub(crate) fn deck(
-        &mut self,
-        at: When<SessionFrame>,
-        parts: Vec<DeckPart>,
-    ) -> Result<Option<Seq>, PlayError> {
-        self.deck_owned(at, parts).map_err(|(error, _parts)| error)
-    }
-
-    pub(crate) fn deck_owned(
-        &mut self,
-        at: When<SessionFrame>,
-        parts: Vec<DeckPart>,
-    ) -> Result<Option<Seq>, (PlayError, Vec<DeckPart>)> {
-        if matches!(at, When::Deferred) {
-            return Err((
-                PlayError::Internal("deferred parts require an end-marker operation".into()),
-                parts,
-            ));
+    delegate::delegate! {
+        to self.deck {
+            #[must_use]
+            #[call(available)]
+            pub fn deck_available(&self) -> usize;
+            #[call(basis)]
+            pub(crate) fn deck_basis(&self, slot: Slot, at: When<SessionFrame>) -> Option<Seq>;
         }
-        if let Err(error) = self.check_when(at) {
-            return Err((error, parts));
-        }
-        let deck = &*self.deck;
-        if let Some(group) = &mut self.group {
-            if group.at != at {
-                return Err((
-                    PlayError::Internal(format!(
-                        "a part at {at:?} joined a batch at {:?}",
-                        group.at
-                    )),
-                    parts,
-                ));
-            }
-            for slot in parts.iter().flat_map(slots) {
-                if !group.basis.iter().any(|&(named, _)| named == slot) {
-                    group.basis.push((slot, deck.basis(slot, at)));
-                }
-            }
-            group.parts.extend(parts);
-            return Ok(None);
-        }
-        let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
-        for slot in parts.iter().flat_map(slots) {
-            if !basis.iter().any(|&(named, _)| named == slot) {
-                basis.push((slot, deck.basis(slot, at)));
-            }
-        }
-        deck_sent_owned(self.deck.send(
-            at,
-            Batch {
-                basis,
-                commands: parts,
-            },
-        ))
-        .map(Some)
-    }
-
-    /// Asks the dispatcher to open `item`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PlayError::Full`] when the dispatcher has no room.
-    pub(crate) fn load(&mut self, request: LoadRequest<ResourceLoad>) -> Result<Seq, PlayError> {
-        self.dispatch(DispatcherCommand::Load(Box::new(request)))
-    }
-
-    pub(crate) fn release(&mut self, lane: LaneId) -> Result<Seq, PlayError> {
-        self.dispatch(DispatcherCommand::Release(lane))
-    }
-
-    /// Asks the dispatcher to move a resident lane to another service class.
-    pub(crate) fn prioritize(
-        &mut self,
-        lane: LaneId,
-        class: ServiceClass,
-    ) -> Result<Seq, PlayError> {
-        self.dispatch(DispatcherCommand::SetPriority(lane, class))
-    }
-
-    fn dispatch(&mut self, command: DispatcherCommand<ResourceLoad>) -> Result<Seq, PlayError> {
-        let batch = Batch {
-            basis: Vec::new(),
-            commands: vec![command],
-        };
-        let seq = self
-            .dispatcher
-            .send(When::Next, batch)
-            .map_err(|error| match error {
-                SendError::Full(_) => PlayError::Full("dispatcher"),
-                SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
-            })?;
-        if let Some(dispatches) = &mut self.dispatches {
-            dispatches.push(seq);
-        }
-        Ok(seq)
-    }
-
-    /// Aligns a replacement to the sounding track in the current timed batch.
-    ///
-    /// # Errors
-    /// Requires a timed group owned by the source change.
-    pub fn continue_source(&mut self, from: Slot, to: Slot) -> Result<(), PlayError> {
-        let at = self.group.as_ref().ok_or(PlayError::Untimed)?.at;
-        let window = self.pass().ok_or(PlayError::Untimed)?.deck_delivery;
-        self.deck(at, vec![DeckPart::ContinueSource { from, to, window }])?;
-        Ok(())
-    }
-
-    /// The explicit source-entry role of the current timed group, if any.
-    #[must_use]
-    pub fn source_continuation(&self) -> Option<(Slot, Slot)> {
-        let DeckPart::ContinueSource { from, to, .. } = self.group.as_ref()?.parts.first()? else {
-            return None;
-        };
-        Some((*from, *to))
-    }
-
-    pub fn chain(&mut self, from: Slot, to: Slot) -> Result<Seq, PlayError> {
-        self.deferred(vec![DeckPart::Chain { from, to }])
-    }
-
-    pub(crate) fn deferred(&mut self, parts: Vec<DeckPart>) -> Result<Seq, PlayError> {
-        if self.group.is_some() {
-            return Err(PlayError::Internal(
-                "an end-marker operation cannot join a timed batch".into(),
-            ));
-        }
-        let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
-        for slot in parts.iter().flat_map(slots) {
-            if !basis.iter().any(|&(named, _)| named == slot) {
-                basis.push((slot, self.deck.basis(slot, When::Deferred)));
-            }
-        }
-        deck_sent(self.deck.send(
-            When::Deferred,
-            Batch {
-                basis,
-                commands: parts,
-            },
-        ))
     }
 }
 

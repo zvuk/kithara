@@ -96,31 +96,23 @@ impl PlayerImpl {
         })
     }
 
-    /// Whether this track has work that needs the output clock.
     #[must_use]
-    pub fn wants_output(&self) -> bool {
-        self.play.is_some()
-            || !self.playback_commands.is_empty()
-            || self
-                .loading
-                .as_ref()
-                .is_some_and(|loading| loading.opened.is_none() || self.seat.slot().is_some())
-            || matches!(
-                self.status,
-                TrackStatus::Loading | TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
-            )
-            || (self.lane.sender().is_some()
-                && self.segment.request_seq().is_some()
-                && !self.segment.ready
-                && !matches!(
-                    self.status,
-                    TrackStatus::Failed { .. } | TrackStatus::Released
-                ))
+    pub fn attached(&self) -> bool {
+        matches!(self.seat, Seat::Attaching { .. } | Seat::Attached { .. })
     }
 
-    #[must_use]
-    pub fn status(&self) -> TrackStatus {
-        self.status
+    pub(super) fn check_when(
+        &self,
+        at: When<SessionFrame>,
+        out: &Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        out.check_when(at)?;
+        if let When::At(_) = at
+            && self.seat.attached_at().is_none()
+        {
+            return Err(PlayError::Untimed);
+        }
+        Ok(())
     }
 
     pub(super) fn close_lane_admission(&mut self) {
@@ -140,36 +132,18 @@ impl PlayerImpl {
         self.resume = None;
     }
 
-    pub(super) fn finish_lane(&mut self) {
-        self.settle_lane();
-        self.lane_commands.admission = None;
-        self.lane = Lane::None;
-    }
-
-    pub(super) fn select_segment(&mut self, segment: Segment) {
-        if segment.id != self.segment.id {
-            self.cancel_speed();
+    pub(super) fn content_mark_position(&self, mark: SlotMark) -> Option<Position> {
+        if mark.lane.frame == 0 {
+            self.extent.media_origin.map(|origin| {
+                if self.segment.load_entry && self.segment.origin == Some(mark.position) {
+                    self.position
+                } else {
+                    mark.position.saturating_sub(origin)
+                }
+            })
+        } else {
+            self.content_position(mark.position)
         }
-        self.segment = segment;
-        self.lane_commands.select(self.segment.id);
-    }
-
-    pub(super) fn reset_segments(&mut self) {
-        self.select_segment(Segment::issued(
-            SegmentId::FIRST,
-            None,
-            self.settings.config().speed(),
-        ));
-        self.issued_segment = SegmentId::FIRST;
-    }
-
-    pub(super) fn seat(&self) -> Result<Slot, PlayError> {
-        self.seat.slot().ok_or(PlayError::NoActiveSlot)
-    }
-
-    #[must_use]
-    pub fn attached(&self) -> bool {
-        matches!(self.seat, Seat::Attaching { .. } | Seat::Attached { .. })
     }
 
     /// Content position of a raw source time. A raw time read from the
@@ -186,36 +160,57 @@ impl PlayerImpl {
         )
     }
 
-    pub(super) fn content_mark_position(&self, mark: SlotMark) -> Option<Position> {
-        if mark.lane.frame == 0 {
-            self.extent.media_origin.map(|origin| {
-                if self.segment.load_entry && self.segment.origin == Some(mark.position) {
-                    self.position
-                } else {
-                    mark.position.saturating_sub(origin)
+    pub(super) fn finish_lane(&mut self) {
+        self.settle_lane();
+        self.lane_commands.admission = None;
+        self.lane = Lane::None;
+    }
+
+    pub(super) fn jump_when(
+        &self,
+        at: SessionFrame,
+        out: &Outbox<'_>,
+    ) -> Result<When<LaneFrame>, PlayError> {
+        let start = i64::from(at)
+            .checked_sub(
+                i64::try_from(self.geometry.declick.get())
+                    .map_err(|error| PlayError::Internal(error.to_string()))?,
+            )
+            .map(SessionFrame::new)
+            .ok_or(PlayError::Late)?;
+        self.lane_when(When::At(start), out)
+    }
+
+    pub(super) fn lane_when(
+        &self,
+        at: When<SessionFrame>,
+        out: &Outbox<'_>,
+    ) -> Result<When<LaneFrame>, PlayError> {
+        match at {
+            When::Next => Ok(When::Next),
+            When::Deferred => Err(PlayError::Internal(
+                "the lane has no end-marker clock".into(),
+            )),
+            When::At(frame) => {
+                self.check_when(at, out)?;
+                let pass = out.pass().ok_or(PlayError::Untimed)?;
+                let earliest = pass.earliest() + self.geometry.ring_depth + self.engine_latency;
+                if frame < earliest {
+                    tracing::debug!(requested = ?frame, ?earliest, pass_now = ?pass.now,
+                        published = ?pass.deck.at, delivery = ?pass.delivery,
+                        ring_depth = ?self.geometry.ring_depth, engine_latency = ?self.engine_latency,
+                        "timed lane change has insufficient delivery lead");
+                    return Err(PlayError::Late);
                 }
-            })
-        } else {
-            self.content_position(mark.position)
+                let mark = self.mark.ok_or(PlayError::Untimed)?;
+                if mark.lane.segment != self.segment.id
+                    || !matches!(self.status, TrackStatus::Playing { .. })
+                {
+                    return Err(PlayError::Untimed);
+                }
+                mark.lane_at(frame).map(When::At).ok_or(PlayError::Untimed)
+            }
         }
-    }
-
-    pub(super) fn raw_position(&self, position: Position) -> Result<Position, PlayError> {
-        self.extent
-            .media_origin
-            .and_then(|origin| origin.checked_add(position))
-            .ok_or(PlayError::Untimed)
-    }
-
-    pub(super) fn speed_position(&self) -> Result<Position, PlayError> {
-        if let Some(mark) = self
-            .resume
-            .or(self.mark)
-            .filter(|mark| mark.lane.segment == self.segment.id)
-        {
-            return Ok(mark.position);
-        }
-        self.segment.origin.ok_or(PlayError::Untimed)
     }
 
     pub(super) fn observe(&mut self, out: &Outbox<'_>) {
@@ -253,75 +248,6 @@ impl PlayerImpl {
         }
     }
 
-    pub(super) fn check_when(
-        &self,
-        at: When<SessionFrame>,
-        out: &Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        out.check_when(at)?;
-        if let When::At(_) = at
-            && self.seat.attached_at().is_none()
-        {
-            return Err(PlayError::Untimed);
-        }
-        Ok(())
-    }
-
-    pub(super) fn lane_when(
-        &self,
-        at: When<SessionFrame>,
-        out: &Outbox<'_>,
-    ) -> Result<When<LaneFrame>, PlayError> {
-        match at {
-            When::Next => Ok(When::Next),
-            When::Deferred => Err(PlayError::Internal(
-                "the lane has no end-marker clock".into(),
-            )),
-            When::At(frame) => {
-                self.check_when(at, out)?;
-                let pass = out.pass().ok_or(PlayError::Untimed)?;
-                let earliest = pass.earliest() + self.geometry.ring_depth + self.engine_latency;
-                if frame < earliest {
-                    tracing::debug!(requested = ?frame, ?earliest, pass_now = ?pass.now,
-                        published = ?pass.deck.at, delivery = ?pass.delivery,
-                        ring_depth = ?self.geometry.ring_depth, engine_latency = ?self.engine_latency,
-                        "timed lane change has insufficient delivery lead");
-                    return Err(PlayError::Late);
-                }
-                let mark = self.mark.ok_or(PlayError::Untimed)?;
-                if mark.lane.segment != self.segment.id
-                    || !matches!(self.status, TrackStatus::Playing { .. })
-                {
-                    return Err(PlayError::Untimed);
-                }
-                mark.lane_at(frame).map(When::At).ok_or(PlayError::Untimed)
-            }
-        }
-    }
-
-    pub(super) fn jump_when(
-        &self,
-        at: SessionFrame,
-        out: &Outbox<'_>,
-    ) -> Result<When<LaneFrame>, PlayError> {
-        let start = i64::from(at)
-            .checked_sub(
-                i64::try_from(self.geometry.declick.get())
-                    .map_err(|error| PlayError::Internal(error.to_string()))?,
-            )
-            .map(SessionFrame::new)
-            .ok_or(PlayError::Late)?;
-        self.lane_when(When::At(start), out)
-    }
-
-    /// Drops the start this track still owes, with its pending attachment's.
-    pub(super) fn withdraw_play(&mut self) {
-        self.play = None;
-        if let Some(attaching) = self.seat.attaching_mut() {
-            attaching.play = None;
-        }
-    }
-
     pub(super) fn pause(
         &mut self,
         at: When<SessionFrame>,
@@ -340,6 +266,80 @@ impl PlayerImpl {
             }],
             out,
         )
+    }
+
+    pub(super) fn raw_position(&self, position: Position) -> Result<Position, PlayError> {
+        self.extent
+            .media_origin
+            .and_then(|origin| origin.checked_add(position))
+            .ok_or(PlayError::Untimed)
+    }
+
+    pub(super) fn reset_segments(&mut self) {
+        self.select_segment(Segment::issued(
+            SegmentId::FIRST,
+            None,
+            self.settings.config().speed(),
+        ));
+        self.issued_segment = SegmentId::FIRST;
+    }
+
+    pub(super) fn seat(&self) -> Result<Slot, PlayError> {
+        self.seat.slot().ok_or(PlayError::NoActiveSlot)
+    }
+
+    pub(super) fn select_segment(&mut self, segment: Segment) {
+        if segment.id != self.segment.id {
+            self.cancel_speed();
+        }
+        self.segment = segment;
+        self.lane_commands.select(self.segment.id);
+    }
+
+    pub(super) fn speed_position(&self) -> Result<Position, PlayError> {
+        if let Some(mark) = self
+            .resume
+            .or(self.mark)
+            .filter(|mark| mark.lane.segment == self.segment.id)
+        {
+            return Ok(mark.position);
+        }
+        self.segment.origin.ok_or(PlayError::Untimed)
+    }
+
+    #[must_use]
+    pub fn status(&self) -> TrackStatus {
+        self.status
+    }
+
+    /// Whether this track has work that needs the output clock.
+    #[must_use]
+    pub fn wants_output(&self) -> bool {
+        self.play.is_some()
+            || !self.playback_commands.is_empty()
+            || self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| loading.opened.is_none() || self.seat.slot().is_some())
+            || matches!(
+                self.status,
+                TrackStatus::Loading | TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
+            )
+            || (self.lane.sender().is_some()
+                && self.segment.request_seq().is_some()
+                && !self.segment.ready
+                && !matches!(
+                    self.status,
+                    TrackStatus::Failed { .. } | TrackStatus::Released
+                ))
+    }
+
+    /// Drops the start this track still owes, with its pending attachment's.
+    pub(super) fn withdraw_play(&mut self) {
+        self.play = None;
+        if let Some(attaching) = self.seat.attaching_mut() {
+            attaching.play = None;
+        }
     }
 }
 

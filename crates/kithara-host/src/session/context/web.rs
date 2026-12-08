@@ -1,13 +1,17 @@
 use super::{GraphError, SessionGraph};
 
 impl SessionGraph {
-    pub(crate) fn install_web_clock(&mut self, clock: crate::session::web_output::WebClock) {
-        self.clock = Some(clock);
-        self.output_starting = true;
+    pub(crate) fn acknowledge_output(&mut self) {
+        self.output_starting = false;
     }
 
     pub(crate) fn initial_output(&self) -> bool {
         self.stop.is_none()
+    }
+
+    pub(crate) fn install_web_clock(&mut self, clock: crate::session::web_output::WebClock) {
+        self.clock = Some(clock);
+        self.output_starting = true;
     }
 
     pub(crate) fn output_ready(&self) -> Result<bool, GraphError> {
@@ -22,10 +26,6 @@ impl SessionGraph {
             return Some(clock.requested());
         }
         None
-    }
-
-    pub(crate) fn acknowledge_output(&mut self) {
-        self.output_starting = false;
     }
 }
 

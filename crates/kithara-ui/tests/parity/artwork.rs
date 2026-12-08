@@ -42,12 +42,12 @@ impl App for Picture {
         "layout.ron"
     }
 
-    fn skin(&self) -> &Skin {
-        &self.skin
-    }
-
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
         with(self)
+    }
+
+    fn skin(&self) -> &Skin {
+        &self.skin
     }
 
     fn update(&mut self, _: UiEvent) {}

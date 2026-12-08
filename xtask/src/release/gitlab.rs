@@ -287,36 +287,6 @@ impl Api {
         })
     }
 
-    fn get(&self, path: &str) -> Result<(u16, String)> {
-        self.curl(&[], path)
-    }
-
-    fn post(&self, path: &str, body: Option<&str>) -> Result<(u16, String)> {
-        self.send("POST", path, body)
-    }
-
-    fn put(&self, path: &str, body: Option<&str>) -> Result<(u16, String)> {
-        self.send("PUT", path, body)
-    }
-
-    fn send(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String)> {
-        let mut extra = vec!["--request", method];
-        if let Some(json) = body {
-            extra.extend(["--header", "Content-Type: application/json", "--data", json]);
-        }
-        self.curl(&extra, path)
-    }
-
-    fn delete(&self, path: &str) -> Result<(u16, String)> {
-        self.curl(&["--request", "DELETE"], path)
-    }
-
-    fn upload(&self, path: &str, file: &Path) -> Result<(u16, String)> {
-        let file_arg = file.display().to_string();
-        let timeout = self.upload_timeout_secs.to_string();
-        self.curl(&["--upload-file", &file_arg, "--max-time", &timeout], path)
-    }
-
     /// Internal hosts are not reachable through corporate/sandbox proxies,
     /// so the `GitLab` host is always taken off-proxy.
     fn curl(&self, extra: &[&str], path: &str) -> Result<(u16, String)> {
@@ -353,20 +323,12 @@ impl Api {
         Ok((code, body.to_string()))
     }
 
-    /// Registry id of the generic package holding `tag`, or None when nothing
-    /// has been published under it yet.
-    fn package_id(&self, tag: &str) -> Result<Option<i64>> {
-        let (code, body) = self.get(&format!("packages?package_version={tag}"))?;
-        if code != 200 {
-            bail!("gitlab package lookup failed (HTTP {code}): {body}");
-        }
-        let packages: Value = serde_json::from_str(&body).context("parse packages json")?;
-        Ok(packages
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|p| p["version"].as_str() == Some(tag))
-            .and_then(|p| p["id"].as_i64()))
+    fn delete(&self, path: &str) -> Result<(u16, String)> {
+        self.curl(&["--request", "DELETE"], path)
+    }
+
+    fn get(&self, path: &str) -> Result<(u16, String)> {
+        self.curl(&[], path)
     }
 
     /// sha256 of the asset file in the generic registry for `tag`,
@@ -390,6 +352,44 @@ impl Api {
             .next_back()
             .map(str::to_string);
         Ok(sha)
+    }
+
+    /// Registry id of the generic package holding `tag`, or None when nothing
+    /// has been published under it yet.
+    fn package_id(&self, tag: &str) -> Result<Option<i64>> {
+        let (code, body) = self.get(&format!("packages?package_version={tag}"))?;
+        if code != 200 {
+            bail!("gitlab package lookup failed (HTTP {code}): {body}");
+        }
+        let packages: Value = serde_json::from_str(&body).context("parse packages json")?;
+        Ok(packages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["version"].as_str() == Some(tag))
+            .and_then(|p| p["id"].as_i64()))
+    }
+
+    fn post(&self, path: &str, body: Option<&str>) -> Result<(u16, String)> {
+        self.send("POST", path, body)
+    }
+
+    fn put(&self, path: &str, body: Option<&str>) -> Result<(u16, String)> {
+        self.send("PUT", path, body)
+    }
+
+    fn send(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String)> {
+        let mut extra = vec!["--request", method];
+        if let Some(json) = body {
+            extra.extend(["--header", "Content-Type: application/json", "--data", json]);
+        }
+        self.curl(&extra, path)
+    }
+
+    fn upload(&self, path: &str, file: &Path) -> Result<(u16, String)> {
+        let file_arg = file.display().to_string();
+        let timeout = self.upload_timeout_secs.to_string();
+        self.curl(&["--upload-file", &file_arg, "--max-time", &timeout], path)
     }
 }
 

@@ -125,124 +125,40 @@ fn fractional_nanos(numerator: u128, denominator: NonZeroU128) -> u32 {
 }
 
 impl SourceSpan {
-    /// Source position in seconds at an output boundary, without nanosecond truncation.
+    /// Creates a mapping for a nonempty physical output interval.
     #[must_use]
-    pub fn seconds_at(self, output_frame: u64) -> Option<f64> {
-        let (numerator, denominator) = self.source_ratio_at(output_frame)?;
-        Some(numerator.to_f64()? / denominator.get().to_f64()? / f64::from(self.sample_rate.get()))
-    }
-
-    /// Source position at an output boundary, retaining rational phase.
-    #[must_use]
-    pub fn position_at(self, output_frame: u64) -> Option<Duration> {
-        let (numerator, denominator) = self.source_ratio_at(output_frame)?;
-        let (frames, remainder) = div_rem_u128(numerator, denominator);
-        let fraction = fractional_nanos(remainder, denominator);
-        if let Ok(frames_u64) = u64::try_from(frames) {
-            let rate = u64::from(self.sample_rate.get());
-            let seconds = frames_u64 / rate;
-            let nanos =
-                u32::try_from(((frames_u64 % rate) * 1_000_000_000 + u64::from(fraction)) / rate)
-                    .ok()?;
-            return Some(Duration::new(seconds, nanos));
+    pub fn new(start: u64, end: u64, sample_rate: NonZeroU32, output_frames: u64) -> Option<Self> {
+        let source_frames = end.checked_sub(start)?;
+        let mut divisor = source_frames;
+        let mut remainder = output_frames;
+        while remainder != 0 {
+            (divisor, remainder) = (remainder, divisor % remainder);
         }
-        let rate = u128::from(self.sample_rate.get());
-        let seconds = u64::try_from(frames / rate).ok()?;
-        let nanos =
-            u32::try_from(((frames % rate) * 1_000_000_000 + u128::from(fraction)) / rate).ok()?;
-        Some(Duration::new(seconds, nanos))
-    }
-
-    /// Exact source time from `origin` to an output boundary, saturating at zero.
-    #[must_use]
-    pub fn elapsed_at(self, output_frame: u64, origin: Duration) -> Option<SourceElapsed> {
-        let rate = u128::from(self.sample_rate.get());
-        let origin = match crate::time::frame_on_grid(self.sample_rate, origin) {
-            Some(frame) => Ratio::new(u128::from(frame), NonZeroU128::MIN)?,
-            None => Ratio::new(
-                origin.as_nanos().checked_mul(rate)?,
-                NonZeroU128::new(1_000_000_000)?,
-            )?,
-        };
-        let (numerator, denominator) = self.source_ratio_at(output_frame)?;
-        let position = Ratio::new(numerator, denominator)?;
-        let frames = if position.compare(origin) == Ordering::Greater {
-            position.sub(origin)?
-        } else {
-            Ratio::new(0, NonZeroU128::MIN)?
-        };
-        Some(SourceElapsed(
-            frames.mul(Ratio::new(1, NonZeroU128::new(rate)?)?)?,
+        let denominator = NonZeroU128::new(u128::from(output_frames.checked_div(divisor)?))?;
+        Self::try_from((
+            u128::from(start) * denominator.get(),
+            u128::from(source_frames / divisor),
+            denominator,
+            sample_rate,
+            output_frames,
         ))
+        .ok()
     }
 
-    /// The output boundary in `[from, output_frames]` whose
-    /// [`elapsed_at`](Self::elapsed_at) `origin` is nearest to `elapsed`; an
-    /// exact midpoint rounds to the earlier boundary.
-    ///
-    /// Boundary `from` also owns the half step before it, sized by its own
-    /// first output frame; an `elapsed` earlier than that rounds before the
-    /// range and returns `Some(None)`. Every validated mapping is
-    /// non-decreasing, so this inverts nonlinear spans too. An empty range and
-    /// unrepresentable positions return `None`.
-    #[must_use]
-    pub fn output_nearest_since(
-        self,
-        from: u64,
-        origin: Duration,
-        elapsed: SourceElapsed,
-    ) -> Option<Option<u64>> {
-        if from >= self.output_frames {
+    fn affine_basis(self) -> Option<(Ratio, Ratio)> {
+        let Mapping::Rational(Rational {
+            numerator,
+            denominator,
+            step,
+            step_change: 0,
+        }) = self.mapping
+        else {
             return None;
-        }
-        if self.rounds_before(from, origin, elapsed)? {
-            return Some(None);
-        }
-        let reached = self.output_reaching(from, origin, elapsed)?;
-        if reached == from {
-            return Some(Some(from));
-        }
-        let below = self.elapsed_at(reached - 1, origin)?;
-        if reached <= self.output_frames
-            && elapsed
-                .0
-                .compare(Self::midpoint(below, self.elapsed_at(reached, origin)?)?)
-                == Ordering::Greater
-        {
-            return Some(Some(reached));
-        }
-        self.output_reaching(from, origin, below).map(Some)
-    }
-
-    /// Whether `elapsed` lies before the half step that boundary `from` owns
-    /// ahead of itself, sized by its first output frame.
-    fn rounds_before(self, from: u64, origin: Duration, elapsed: SourceElapsed) -> Option<bool> {
-        let first = self.elapsed_at(from, origin)?;
-        let step = Self::midpoint(first, self.elapsed_at(from + 1, origin)?)?.sub(first.0)?;
-        Some(
-            step.compare(first.0) != Ordering::Greater
-                && elapsed.0.compare(first.0.sub(step)?) == Ordering::Less,
-        )
-    }
-
-    fn midpoint(low: SourceElapsed, high: SourceElapsed) -> Option<Ratio> {
-        let half = Ratio::new(1, NonZeroU128::new(2)?)?;
-        low.0.add(high.0.sub(low.0)?.mul(half)?)
-    }
-
-    /// The first output boundary in `[from, output_frames]` whose elapsed
-    /// time reaches `elapsed`, or `output_frames + 1` when none does.
-    fn output_reaching(self, from: u64, origin: Duration, elapsed: SourceElapsed) -> Option<u64> {
-        let (mut reached, mut past) = (from, self.output_frames.checked_add(1)?);
-        while reached < past {
-            let mid = reached + (past - reached) / 2;
-            if self.elapsed_at(mid, origin)? < elapsed {
-                reached = mid + 1;
-            } else {
-                past = mid;
-            }
-        }
-        Some(reached)
+        };
+        Some((
+            Ratio::new(numerator, denominator)?,
+            Ratio::new(step, denominator)?,
+        ))
     }
 
     /// Maps an original exponential source basis over a nonempty output span.
@@ -293,163 +209,27 @@ impl SourceSpan {
         })
     }
 
-    /// Applies `position + scale * (source - pivot)` without changing the basis.
-    ///
-    /// All three coordinates are exact ratios. A positive scale is required;
-    /// negative or unrepresentable source results return `None`.
+    /// Exact source time from `origin` to an output boundary, saturating at zero.
     #[must_use]
-    pub fn scaled_from(
-        self,
-        pivot: (u128, NonZeroU128),
-        position: (u128, NonZeroU128),
-        scale: (u128, NonZeroU128),
-    ) -> Option<Self> {
-        let affine = Affine::new(
-            Ratio::new(pivot.0, pivot.1)?,
-            Ratio::new(position.0, position.1)?,
-            Ratio::new(scale.0, scale.1)?,
-        )?;
-        let mapping = self.mapping.transformed(affine)?;
-        mapping.validate(self.output_frames)?;
-        Some(Self { mapping, ..self })
-    }
-
-    /// Whether this mapping has a constant exact source advance.
-    #[must_use]
-    pub const fn is_affine(self) -> bool {
-        matches!(
-            self.mapping,
-            Mapping::Rational(Rational { step_change: 0, .. })
-        )
-    }
-
-    fn affine_basis(self) -> Option<(Ratio, Ratio)> {
-        let Mapping::Rational(Rational {
-            numerator,
-            denominator,
-            step,
-            step_change: 0,
-        }) = self.mapping
-        else {
-            return None;
-        };
-        Some((
-            Ratio::new(numerator, denominator)?,
-            Ratio::new(step, denominator)?,
-        ))
-    }
-
-    /// Inverse of an affine source mapping around its physical output origin,
-    /// for converting many raw source coordinates through one span.
-    ///
-    /// Nonlinear mappings and overflow return `None`.
-    #[must_use]
-    pub fn source_inverse(self, output_origin: u64) -> Option<SourceInverse> {
-        let Mapping::Rational(Rational {
-            numerator,
-            denominator,
-            step,
-            step_change: 0,
-        }) = self.mapping
-        else {
-            return None;
-        };
-        let step = NonZeroU128::new(step)?;
-        Some(SourceInverse(Affine {
-            scale: Ratio::new(denominator.get(), step)?,
-            offset: Offset::difference(
-                Ratio::new(u128::from(output_origin), NonZeroU128::MIN)?,
-                Ratio::new(numerator, step)?,
+    pub fn elapsed_at(self, output_frame: u64, origin: Duration) -> Option<SourceElapsed> {
+        let rate = u128::from(self.sample_rate.get());
+        let origin = match crate::time::frame_on_grid(self.sample_rate, origin) {
+            Some(frame) => Ratio::new(u128::from(frame), NonZeroU128::MIN)?,
+            None => Ratio::new(
+                origin.as_nanos().checked_mul(rate)?,
+                NonZeroU128::new(1_000_000_000)?,
             )?,
-        }))
-    }
-
-    /// Inverts an affine source coordinate around its physical output origin.
-    ///
-    /// Nonlinear mappings, negative output coordinates and overflow return `None`.
-    #[must_use]
-    pub fn output_ratio_at_source(
-        self,
-        output_origin: u64,
-        position: (u128, NonZeroU128),
-    ) -> Option<(u128, NonZeroU128)> {
-        self.source_inverse(output_origin)?.output_at(position)
-    }
-
-    /// Publishes a physical span through this affine input's source clock.
-    ///
-    /// The result retains the span's rate and analytic law; source coordinates
-    /// are normalized to that rate. Unsupported or unrepresentable maps return `None`.
-    #[must_use]
-    pub fn map_output_span(self, output_origin: u64, span: Self) -> Option<Self> {
-        let (origin, step) = self.affine_basis()?;
-        let rate = Ratio::new(
-            u128::from(span.sample_rate.get()),
-            NonZeroU128::from(self.sample_rate),
-        )?;
-        let origin = origin.mul(rate)?;
-        let step = step.mul(rate)?;
-        span.scaled_from(
-            (u128::from(output_origin), NonZeroU128::MIN),
-            (origin.numerator, origin.denominator),
-            (step.numerator, step.denominator),
-        )
-    }
-
-    /// Repositions an affine input pivot without rounding its source clock.
-    #[must_use]
-    pub fn rebase_output(self, previous: u64, next: u64) -> Option<Self> {
-        let (origin, step) = self.affine_basis()?;
-        let advance = step.mul(Ratio::new(
-            u128::from(previous.abs_diff(next)),
-            NonZeroU128::MIN,
-        )?)?;
-        let position = if next < previous {
-            origin.sub(advance)?
-        } else {
-            origin.add(advance)?
         };
-        self.scaled_from(
-            (origin.numerator, origin.denominator),
-            (position.numerator, position.denominator),
-            (1, NonZeroU128::MIN),
-        )
-    }
-
-    /// Creates a mapping for a nonempty physical output interval.
-    #[must_use]
-    pub fn new(start: u64, end: u64, sample_rate: NonZeroU32, output_frames: u64) -> Option<Self> {
-        let source_frames = end.checked_sub(start)?;
-        let mut divisor = source_frames;
-        let mut remainder = output_frames;
-        while remainder != 0 {
-            (divisor, remainder) = (remainder, divisor % remainder);
-        }
-        let denominator = NonZeroU128::new(u128::from(output_frames.checked_div(divisor)?))?;
-        Self::try_from((
-            u128::from(start) * denominator.get(),
-            u128::from(source_frames / divisor),
-            denominator,
-            sample_rate,
-            output_frames,
+        let (numerator, denominator) = self.source_ratio_at(output_frame)?;
+        let position = Ratio::new(numerator, denominator)?;
+        let frames = if position.compare(origin) == Ordering::Greater {
+            position.sub(origin)?
+        } else {
+            Ratio::new(0, NonZeroU128::MIN)?
+        };
+        Some(SourceElapsed(
+            frames.mul(Ratio::new(1, NonZeroU128::new(rate)?)?)?,
         ))
-        .ok()
-    }
-
-    /// Each output frame's source coordinate in order, from output frame 0.
-    #[must_use]
-    pub fn source_steps(self) -> Option<super::SourceSteps> {
-        super::SourceSteps::new(self.mapping)
-    }
-
-    /// Reduced source coordinate, exact for rational maps and Q32 for approaches.
-    #[must_use]
-    pub fn source_ratio_at(self, output_frame: u64) -> Option<(u128, NonZeroU128)> {
-        if output_frame > self.output_frames {
-            return None;
-        }
-        let position = self.mapping.ratio_at(output_frame)?;
-        Some((position.numerator, position.denominator))
     }
 
     /// Exclusive decoded-source frame, rounded down on the source lattice.
@@ -504,6 +284,226 @@ impl SourceSpan {
             output_frames,
             ..self
         })
+    }
+
+    /// Whether this mapping has a constant exact source advance.
+    #[must_use]
+    pub const fn is_affine(self) -> bool {
+        matches!(
+            self.mapping,
+            Mapping::Rational(Rational { step_change: 0, .. })
+        )
+    }
+
+    /// Publishes a physical span through this affine input's source clock.
+    ///
+    /// The result retains the span's rate and analytic law; source coordinates
+    /// are normalized to that rate. Unsupported or unrepresentable maps return `None`.
+    #[must_use]
+    pub fn map_output_span(self, output_origin: u64, span: Self) -> Option<Self> {
+        let (origin, step) = self.affine_basis()?;
+        let rate = Ratio::new(
+            u128::from(span.sample_rate.get()),
+            NonZeroU128::from(self.sample_rate),
+        )?;
+        let origin = origin.mul(rate)?;
+        let step = step.mul(rate)?;
+        span.scaled_from(
+            (u128::from(output_origin), NonZeroU128::MIN),
+            (origin.numerator, origin.denominator),
+            (step.numerator, step.denominator),
+        )
+    }
+
+    fn midpoint(low: SourceElapsed, high: SourceElapsed) -> Option<Ratio> {
+        let half = Ratio::new(1, NonZeroU128::new(2)?)?;
+        low.0.add(high.0.sub(low.0)?.mul(half)?)
+    }
+
+    /// The output boundary in `[from, output_frames]` whose
+    /// [`elapsed_at`](Self::elapsed_at) `origin` is nearest to `elapsed`; an
+    /// exact midpoint rounds to the earlier boundary.
+    ///
+    /// Boundary `from` also owns the half step before it, sized by its own
+    /// first output frame; an `elapsed` earlier than that rounds before the
+    /// range and returns `Some(None)`. Every validated mapping is
+    /// non-decreasing, so this inverts nonlinear spans too. An empty range and
+    /// unrepresentable positions return `None`.
+    #[must_use]
+    pub fn output_nearest_since(
+        self,
+        from: u64,
+        origin: Duration,
+        elapsed: SourceElapsed,
+    ) -> Option<Option<u64>> {
+        if from >= self.output_frames {
+            return None;
+        }
+        if self.rounds_before(from, origin, elapsed)? {
+            return Some(None);
+        }
+        let reached = self.output_reaching(from, origin, elapsed)?;
+        if reached == from {
+            return Some(Some(from));
+        }
+        let below = self.elapsed_at(reached - 1, origin)?;
+        if reached <= self.output_frames
+            && elapsed
+                .0
+                .compare(Self::midpoint(below, self.elapsed_at(reached, origin)?)?)
+                == Ordering::Greater
+        {
+            return Some(Some(reached));
+        }
+        self.output_reaching(from, origin, below).map(Some)
+    }
+
+    /// Inverts an affine source coordinate around its physical output origin.
+    ///
+    /// Nonlinear mappings, negative output coordinates and overflow return `None`.
+    #[must_use]
+    pub fn output_ratio_at_source(
+        self,
+        output_origin: u64,
+        position: (u128, NonZeroU128),
+    ) -> Option<(u128, NonZeroU128)> {
+        self.source_inverse(output_origin)?.output_at(position)
+    }
+
+    /// The first output boundary in `[from, output_frames]` whose elapsed
+    /// time reaches `elapsed`, or `output_frames + 1` when none does.
+    fn output_reaching(self, from: u64, origin: Duration, elapsed: SourceElapsed) -> Option<u64> {
+        let (mut reached, mut past) = (from, self.output_frames.checked_add(1)?);
+        while reached < past {
+            let mid = reached + (past - reached) / 2;
+            if self.elapsed_at(mid, origin)? < elapsed {
+                reached = mid + 1;
+            } else {
+                past = mid;
+            }
+        }
+        Some(reached)
+    }
+
+    /// Source position at an output boundary, retaining rational phase.
+    #[must_use]
+    pub fn position_at(self, output_frame: u64) -> Option<Duration> {
+        let (numerator, denominator) = self.source_ratio_at(output_frame)?;
+        let (frames, remainder) = div_rem_u128(numerator, denominator);
+        let fraction = fractional_nanos(remainder, denominator);
+        if let Ok(frames_u64) = u64::try_from(frames) {
+            let rate = u64::from(self.sample_rate.get());
+            let seconds = frames_u64 / rate;
+            let nanos =
+                u32::try_from(((frames_u64 % rate) * 1_000_000_000 + u64::from(fraction)) / rate)
+                    .ok()?;
+            return Some(Duration::new(seconds, nanos));
+        }
+        let rate = u128::from(self.sample_rate.get());
+        let seconds = u64::try_from(frames / rate).ok()?;
+        let nanos =
+            u32::try_from(((frames % rate) * 1_000_000_000 + u128::from(fraction)) / rate).ok()?;
+        Some(Duration::new(seconds, nanos))
+    }
+
+    /// Repositions an affine input pivot without rounding its source clock.
+    #[must_use]
+    pub fn rebase_output(self, previous: u64, next: u64) -> Option<Self> {
+        let (origin, step) = self.affine_basis()?;
+        let advance = step.mul(Ratio::new(
+            u128::from(previous.abs_diff(next)),
+            NonZeroU128::MIN,
+        )?)?;
+        let position = if next < previous {
+            origin.sub(advance)?
+        } else {
+            origin.add(advance)?
+        };
+        self.scaled_from(
+            (origin.numerator, origin.denominator),
+            (position.numerator, position.denominator),
+            (1, NonZeroU128::MIN),
+        )
+    }
+
+    /// Whether `elapsed` lies before the half step that boundary `from` owns
+    /// ahead of itself, sized by its first output frame.
+    fn rounds_before(self, from: u64, origin: Duration, elapsed: SourceElapsed) -> Option<bool> {
+        let first = self.elapsed_at(from, origin)?;
+        let step = Self::midpoint(first, self.elapsed_at(from + 1, origin)?)?.sub(first.0)?;
+        Some(
+            step.compare(first.0) != Ordering::Greater
+                && elapsed.0.compare(first.0.sub(step)?) == Ordering::Less,
+        )
+    }
+
+    /// Applies `position + scale * (source - pivot)` without changing the basis.
+    ///
+    /// All three coordinates are exact ratios. A positive scale is required;
+    /// negative or unrepresentable source results return `None`.
+    #[must_use]
+    pub fn scaled_from(
+        self,
+        pivot: (u128, NonZeroU128),
+        position: (u128, NonZeroU128),
+        scale: (u128, NonZeroU128),
+    ) -> Option<Self> {
+        let affine = Affine::new(
+            Ratio::new(pivot.0, pivot.1)?,
+            Ratio::new(position.0, position.1)?,
+            Ratio::new(scale.0, scale.1)?,
+        )?;
+        let mapping = self.mapping.transformed(affine)?;
+        mapping.validate(self.output_frames)?;
+        Some(Self { mapping, ..self })
+    }
+
+    /// Source position in seconds at an output boundary, without nanosecond truncation.
+    #[must_use]
+    pub fn seconds_at(self, output_frame: u64) -> Option<f64> {
+        let (numerator, denominator) = self.source_ratio_at(output_frame)?;
+        Some(numerator.to_f64()? / denominator.get().to_f64()? / f64::from(self.sample_rate.get()))
+    }
+
+    /// Inverse of an affine source mapping around its physical output origin,
+    /// for converting many raw source coordinates through one span.
+    ///
+    /// Nonlinear mappings and overflow return `None`.
+    #[must_use]
+    pub fn source_inverse(self, output_origin: u64) -> Option<SourceInverse> {
+        let Mapping::Rational(Rational {
+            numerator,
+            denominator,
+            step,
+            step_change: 0,
+        }) = self.mapping
+        else {
+            return None;
+        };
+        let step = NonZeroU128::new(step)?;
+        Some(SourceInverse(Affine {
+            scale: Ratio::new(denominator.get(), step)?,
+            offset: Offset::difference(
+                Ratio::new(u128::from(output_origin), NonZeroU128::MIN)?,
+                Ratio::new(numerator, step)?,
+            )?,
+        }))
+    }
+
+    /// Reduced source coordinate, exact for rational maps and Q32 for approaches.
+    #[must_use]
+    pub fn source_ratio_at(self, output_frame: u64) -> Option<(u128, NonZeroU128)> {
+        if output_frame > self.output_frames {
+            return None;
+        }
+        let position = self.mapping.ratio_at(output_frame)?;
+        Some((position.numerator, position.denominator))
+    }
+
+    /// Each output frame's source coordinate in order, from output frame 0.
+    #[must_use]
+    pub fn source_steps(self) -> Option<super::SourceSteps> {
+        super::SourceSteps::new(self.mapping)
     }
 
     /// Inclusive decoded-source frame, rounded down on the source lattice.

@@ -63,15 +63,25 @@ impl<T: StreamType> SharedStream<T> {
         }
     }
 
-    pub(crate) fn variant_control(&self) -> Option<Arc<dyn VariantControl>> {
-        self.variants.clone()
-    }
-
     /// Header byte range for decoder recreate after a format change — via
     /// the fixed variant-control handle; same answer as
     /// [`Stream::format_change_segment_range`].
     pub(crate) fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
         format_change_segment_range(self.variants.as_deref())
+    }
+
+    fn is_blocking(&self) -> bool {
+        self.construction_gate
+            .as_ref()
+            .is_some_and(ConstructionGate::is_armed)
+            || self
+                .reader_control
+                .as_ref()
+                .is_some_and(ReaderControl::is_blocking)
+    }
+
+    pub(crate) fn new_reader_control(&self) -> ReaderControl {
+        ReaderControl::new(self.cancel.clone())
     }
 
     pub(crate) fn open_initial_reader(&self) -> OpenedReader {
@@ -92,10 +102,6 @@ impl<T: StreamType> SharedStream<T> {
             Some(variants) => variants.bind_active_reader(reader),
             None => reader,
         }
-    }
-
-    pub(crate) fn new_reader_control(&self) -> ReaderControl {
-        ReaderControl::new(self.cancel.clone())
     }
 
     pub(crate) fn open_rebuild_reader_with_control(
@@ -143,14 +149,8 @@ impl<T: StreamType> SharedStream<T> {
         Ok(new_pos)
     }
 
-    fn is_blocking(&self) -> bool {
-        self.construction_gate
-            .as_ref()
-            .is_some_and(ConstructionGate::is_armed)
-            || self
-                .reader_control
-                .as_ref()
-                .is_some_and(ReaderControl::is_blocking)
+    pub(crate) fn variant_control(&self) -> Option<Arc<dyn VariantControl>> {
+        self.variants.clone()
     }
 
     fn with_reader(
@@ -229,6 +229,16 @@ impl<T: StreamType> Read for SharedStream<T> {
 }
 
 impl<T: StreamType> Seek for SharedStream<T> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if self.is_blocking() {
+            self.inner
+                .lock()
+                .seek_with_control(pos, self.reader_control.as_ref())
+        } else {
+            self.probe_seek(pos)
+        }
+    }
+
     fn stream_position(&mut self) -> io::Result<u64> {
         if self.is_blocking()
             && self
@@ -242,15 +252,5 @@ impl<T: StreamType> Seek for SharedStream<T> {
             ));
         }
         Ok(self.probe.position())
-    }
-
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        if self.is_blocking() {
-            self.inner
-                .lock()
-                .seek_with_control(pos, self.reader_control.as_ref())
-        } else {
-            self.probe_seek(pos)
-        }
     }
 }

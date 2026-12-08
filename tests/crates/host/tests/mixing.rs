@@ -236,54 +236,34 @@ impl MixHarness {
         Self::with_fx(count, |_| Vec::new()).await
     }
 
-    /// `count` decks, deck `n` built with the effects `fx(n)`.
-    async fn with_fx(
-        count: usize,
-        fx: impl Fn(usize) -> Vec<Box<dyn kithara::play::DeckEffect>>,
-    ) -> Self {
-        let pools = pools();
-        let store_dir = TestTempDir::new();
-        let store = AssetStore::builder(pools.clone())
-            .backend(StorageBackend::Disk {
-                root: store_dir.path().to_path_buf(),
+    async fn apply(&self, levels: &[f32]) -> Result<(), QueueError> {
+        let players: Vec<_> = self
+            .players
+            .iter()
+            .map(|player| player.control().clone())
+            .collect();
+        let levels = levels.to_vec();
+        self.host
+            .run(move || {
+                players.iter().zip(levels).try_for_each(|(player, level)| {
+                    player.mix(
+                        When::Next,
+                        DeckMixSettingsChange::Crossfader(crossfader(level)),
+                    )
+                })
             })
-            .build();
-        let sample_rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture sample rate is non-zero");
-        let host = OfflineHostHarness::new(
-            HostConfig::offline(pools.clone())
-                .settings(HostSettings::builder().sample_rate(sample_rate).build())
-                .build(),
-        )
-        .await
-        .expect("create product offline Host");
-        let mut players = Vec::with_capacity(count);
-        for deck in 0..count {
-            let config = QueueConfig::builder()
-                .store(store.clone())
-                .fx(fx(deck))
-                .prep(
-                    ResourcePrep::builder()
-                        .worker(PlayWorker::new(
-                            PlayWorkerConfig::builder(pools.clone()).build(),
-                        ))
-                        .build(),
-                )
-                .settings(
-                    QueueSettings::builder()
-                        .crossfade(kithara::play::CrossfadeSettings {
-                            duration: Seconds(0.0),
-                            ..Default::default()
-                        })
-                        .build(),
-                )
-                .build();
-            players.push(host.insert(Queue::new(config)).await.expect("insert deck"));
-        }
-        Self {
+            .await
+    }
+
+    async fn close(self) {
+        let Self {
             host,
             players,
-            _store_dir: store_dir,
-        }
+            _store_dir,
+        } = self;
+        drop(players);
+        host.close().await;
+        drop(_store_dir);
     }
 
     async fn cut_lowest_band(&self, deck: usize) {
@@ -294,48 +274,12 @@ impl MixHarness {
             .expect("the deck takes the band cut");
     }
 
-    /// Moves `deck`'s lowest EQ band linearly `from` one dB value `to` another
-    /// over [`SWAP_FRAMES`] frames from session frame `start`.
-    async fn swap_band(&self, deck: usize, start: u64, [from, to]: [f64; 2]) {
-        let player = self.players[deck].control().clone();
-        self.host
-            .run(move || {
-                let layout = player.eq_layout().expect("the deck reports its EQ layout");
-                let knot = |at: u64, db, shape| {
-                    ParameterKnot::new(
-                        SessionFrame::new(i64::try_from(at).expect("a test frame")),
-                        db,
-                        shape,
-                    )
-                    .expect("a finite dB knot")
-                };
-                let program = DeckProgram::new(
-                    DeckParameter::EqBand { band: 0, layout },
-                    vec![
-                        knot(start, from, CurveShape::LINEAR),
-                        knot(start + SWAP_FRAMES, to, CurveShape::HOLD),
-                    ],
-                )
-                .expect("a low band program");
-                player.deck_programs(vec![program])
-            })
-            .await
-            .expect("the deck takes the low band program");
-    }
-
     async fn fx(&self, deck: usize, changes: Vec<kithara::play::DeckFxChange>) {
         let player = self.players[deck].control().clone();
         self.host
             .run(move || player.fx(When::Next, changes))
             .await
             .expect("the deck takes the FX batch");
-    }
-
-    async fn set_ducking(&self, mode: SessionDuckingMode) {
-        self.host
-            .with(move |host| host.set_ducking(mode))
-            .await
-            .expect("set session ducking");
     }
 
     async fn play(&self, values: &[Asset]) {
@@ -400,25 +344,6 @@ impl MixHarness {
             .await;
     }
 
-    async fn apply(&self, levels: &[f32]) -> Result<(), QueueError> {
-        let players: Vec<_> = self
-            .players
-            .iter()
-            .map(|player| player.control().clone())
-            .collect();
-        let levels = levels.to_vec();
-        self.host
-            .run(move || {
-                players.iter().zip(levels).try_for_each(|(player, level)| {
-                    player.mix(
-                        When::Next,
-                        DeckMixSettingsChange::Crossfader(crossfader(level)),
-                    )
-                })
-            })
-            .await
-    }
-
     // The Host ticks its decks ahead of the block. Paced at the block's real
     // audio duration, or the render outruns the decode worker and samples
     // underruns instead of the steady state.
@@ -428,6 +353,13 @@ impl MixHarness {
         let budget = Duration::from_secs_f64(block_frames / f64::from(SAMPLE_RATE));
         time::sleep(budget).await;
         block
+    }
+
+    async fn set_ducking(&self, mode: SessionDuckingMode) {
+        self.host
+            .with(move |host| host.set_ducking(mode))
+            .await
+            .expect("set session ducking");
     }
 
     async fn steady(&self) -> Vec<f32> {
@@ -445,15 +377,83 @@ impl MixHarness {
         peak(&self.steady().await)
     }
 
-    async fn close(self) {
-        let Self {
+    /// Moves `deck`'s lowest EQ band linearly `from` one dB value `to` another
+    /// over [`SWAP_FRAMES`] frames from session frame `start`.
+    async fn swap_band(&self, deck: usize, start: u64, [from, to]: [f64; 2]) {
+        let player = self.players[deck].control().clone();
+        self.host
+            .run(move || {
+                let layout = player.eq_layout().expect("the deck reports its EQ layout");
+                let knot = |at: u64, db, shape| {
+                    ParameterKnot::new(
+                        SessionFrame::new(i64::try_from(at).expect("a test frame")),
+                        db,
+                        shape,
+                    )
+                    .expect("a finite dB knot")
+                };
+                let program = DeckProgram::new(
+                    DeckParameter::EqBand { band: 0, layout },
+                    vec![
+                        knot(start, from, CurveShape::LINEAR),
+                        knot(start + SWAP_FRAMES, to, CurveShape::HOLD),
+                    ],
+                )
+                .expect("a low band program");
+                player.deck_programs(vec![program])
+            })
+            .await
+            .expect("the deck takes the low band program");
+    }
+
+    /// `count` decks, deck `n` built with the effects `fx(n)`.
+    async fn with_fx(
+        count: usize,
+        fx: impl Fn(usize) -> Vec<Box<dyn kithara::play::DeckEffect>>,
+    ) -> Self {
+        let pools = pools();
+        let store_dir = TestTempDir::new();
+        let store = AssetStore::builder(pools.clone())
+            .backend(StorageBackend::Disk {
+                root: store_dir.path().to_path_buf(),
+            })
+            .build();
+        let sample_rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture sample rate is non-zero");
+        let host = OfflineHostHarness::new(
+            HostConfig::offline(pools.clone())
+                .settings(HostSettings::builder().sample_rate(sample_rate).build())
+                .build(),
+        )
+        .await
+        .expect("create product offline Host");
+        let mut players = Vec::with_capacity(count);
+        for deck in 0..count {
+            let config = QueueConfig::builder()
+                .store(store.clone())
+                .fx(fx(deck))
+                .prep(
+                    ResourcePrep::builder()
+                        .worker(PlayWorker::new(
+                            PlayWorkerConfig::builder(pools.clone()).build(),
+                        ))
+                        .build(),
+                )
+                .settings(
+                    QueueSettings::builder()
+                        .crossfade(kithara::play::CrossfadeSettings {
+                            duration: Seconds(0.0),
+                            ..Default::default()
+                        })
+                        .build(),
+                )
+                .build();
+            players.push(host.insert(Queue::new(config)).await.expect("insert deck"));
+        }
+        Self {
             host,
             players,
-            _store_dir,
-        } = self;
-        drop(players);
-        host.close().await;
-        drop(_store_dir);
+            _store_dir: store_dir,
+        }
     }
 }
 

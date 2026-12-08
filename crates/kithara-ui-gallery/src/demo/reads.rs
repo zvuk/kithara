@@ -199,32 +199,48 @@ impl Default for DemoReads {
 }
 
 impl DemoReads {
-    /// Answers one write a page declares, by the endpoint it names and the
-    /// scope the page filled in.
-    pub fn write(&mut self, key: &str, value: WriteValue) {
-        let (id, scope) = Scope::split(key);
-        if value == WriteValue::Trigger
-            && let Some(flag) = self.flag(id)
-        {
-            *flag = !*flag;
-            return;
-        }
-        let mut parts = id.split('.');
-        match (parts.next(), parts.next()) {
-            (Some("clock"), _) | (Some("deck"), Some("key")) => self.clock.write(id, scope, &value),
-            (Some("pivot"), _) => self.pivot.write(id, scope, &value),
-            (Some("mixer"), _) => self.mixer.write(id, &value),
-            (Some("bench"), _) => self.stress.write(id, &value),
-            (Some("ui"), _) => self.menu.write(id, scope, &value),
-            (Some("deck"), Some("stream")) => self.quality.write(id, scope, &value),
-            (Some("deck"), _) => self.transport.write(id, &value),
-            (Some("gallery"), Some("menu")) => self.context.write(id, scope, &value),
-            (Some("gallery"), Some("scene")) => self.scene.write(id, &value),
-            (Some("gallery"), _) => self.gallery_write(id, scope, value),
-            (Some("library"), _) => self.library_write(id, value),
-            (Some("demo" | "vis" | "player"), _) => self.demo_write(id, value),
+    fn demo_write(&mut self, id: &str, value: WriteValue) {
+        let presets = CATALOG.vis_presets.len();
+        match (id, value) {
+            ("vis.next", WriteValue::Trigger) => self.vis_preset = (self.vis_preset + 1) % presets,
+            ("vis.previous", WriteValue::Trigger) => {
+                self.vis_preset = (self.vis_preset + presets - 1) % presets;
+            }
+            ("demo.cells.select", WriteValue::Index(index)) => self.segmented_index = index.as_(),
+            ("demo.levels.volume", WriteValue::Scalar(value)) => {
+                self.levels_volume = value.clamp(0.0, 1.0);
+            }
+            ("demo.volume" | "player.output.volume", WriteValue::Scalar(value)) => {
+                self.volume = value.clamp(0.0, 1.0);
+            }
+            (id, WriteValue::Scalar(value)) => {
+                if let Some(knob) = knob(id) {
+                    self.knobs[knob] = value.clamp(0.0, 1.0);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Whether the application moves a reading on the page it is showing.
+    #[must_use]
+    pub fn feeds(&self) -> bool {
+        Feed::of(self.showing).is_some()
+    }
+
+    fn flag(&mut self, id: &str) -> Option<&mut bool> {
+        Some(match id {
+            "demo.toggle.toggle_on" => &mut self.toggle_on,
+            "demo.toggle.toggle_off" => &mut self.toggle_off,
+            "demo.checkbox.toggle_on" => &mut self.checkbox_on,
+            "demo.checkbox.toggle_off" => &mut self.checkbox_off,
+            "demo.chip.toggle_active" => &mut self.chip_active,
+            "demo.chip.toggle_inactive" => &mut self.chip_inactive,
+            "demo.button.toggle_play" => &mut self.button_play,
+            "demo.button.toggle_cue" => &mut self.button_cue,
+            "demo.button.toggle_sync" | "deck.transport.toggle_sync" => &mut self.button_sync,
+            _ => return None,
+        })
     }
 
     fn gallery_write(&mut self, id: &str, scope: Scope<'_>, value: WriteValue) {
@@ -279,50 +295,6 @@ impl DemoReads {
             ("library.query", WriteValue::Text(query)) => self.library_query = query,
             _ => {}
         }
-    }
-
-    fn demo_write(&mut self, id: &str, value: WriteValue) {
-        let presets = CATALOG.vis_presets.len();
-        match (id, value) {
-            ("vis.next", WriteValue::Trigger) => self.vis_preset = (self.vis_preset + 1) % presets,
-            ("vis.previous", WriteValue::Trigger) => {
-                self.vis_preset = (self.vis_preset + presets - 1) % presets;
-            }
-            ("demo.cells.select", WriteValue::Index(index)) => self.segmented_index = index.as_(),
-            ("demo.levels.volume", WriteValue::Scalar(value)) => {
-                self.levels_volume = value.clamp(0.0, 1.0);
-            }
-            ("demo.volume" | "player.output.volume", WriteValue::Scalar(value)) => {
-                self.volume = value.clamp(0.0, 1.0);
-            }
-            (id, WriteValue::Scalar(value)) => {
-                if let Some(knob) = knob(id) {
-                    self.knobs[knob] = value.clamp(0.0, 1.0);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn flag(&mut self, id: &str) -> Option<&mut bool> {
-        Some(match id {
-            "demo.toggle.toggle_on" => &mut self.toggle_on,
-            "demo.toggle.toggle_off" => &mut self.toggle_off,
-            "demo.checkbox.toggle_on" => &mut self.checkbox_on,
-            "demo.checkbox.toggle_off" => &mut self.checkbox_off,
-            "demo.chip.toggle_active" => &mut self.chip_active,
-            "demo.chip.toggle_inactive" => &mut self.chip_inactive,
-            "demo.button.toggle_play" => &mut self.button_play,
-            "demo.button.toggle_cue" => &mut self.button_cue,
-            "demo.button.toggle_sync" | "deck.transport.toggle_sync" => &mut self.button_sync,
-            _ => return None,
-        })
-    }
-
-    /// Whether the application moves a reading on the page it is showing.
-    #[must_use]
-    pub fn feeds(&self) -> bool {
-        Feed::of(self.showing).is_some()
     }
 
     fn rebuild_tree(&mut self) {
@@ -500,6 +472,34 @@ impl DemoReads {
             return;
         };
         self.table_columns[index] = !self.table_columns[index];
+    }
+
+    /// Answers one write a page declares, by the endpoint it names and the
+    /// scope the page filled in.
+    pub fn write(&mut self, key: &str, value: WriteValue) {
+        let (id, scope) = Scope::split(key);
+        if value == WriteValue::Trigger
+            && let Some(flag) = self.flag(id)
+        {
+            *flag = !*flag;
+            return;
+        }
+        let mut parts = id.split('.');
+        match (parts.next(), parts.next()) {
+            (Some("clock"), _) | (Some("deck"), Some("key")) => self.clock.write(id, scope, &value),
+            (Some("pivot"), _) => self.pivot.write(id, scope, &value),
+            (Some("mixer"), _) => self.mixer.write(id, &value),
+            (Some("bench"), _) => self.stress.write(id, &value),
+            (Some("ui"), _) => self.menu.write(id, scope, &value),
+            (Some("deck"), Some("stream")) => self.quality.write(id, scope, &value),
+            (Some("deck"), _) => self.transport.write(id, &value),
+            (Some("gallery"), Some("menu")) => self.context.write(id, scope, &value),
+            (Some("gallery"), Some("scene")) => self.scene.write(id, &value),
+            (Some("gallery"), _) => self.gallery_write(id, scope, value),
+            (Some("library"), _) => self.library_write(id, value),
+            (Some("demo" | "vis" | "player"), _) => self.demo_write(id, value),
+            _ => {}
+        }
     }
 }
 

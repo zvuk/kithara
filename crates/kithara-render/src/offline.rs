@@ -27,6 +27,32 @@ pub struct OfflineDeck<E: SessionInbox> {
 }
 
 impl<E: SessionInbox> OfflineDeck<E> {
+    fn acquire(&mut self) -> Result<(), OfflineDeckError> {
+        if self.mixer.is_none() {
+            self.mixer = Some(
+                self.from_processor
+                    .try_pop()
+                    .ok_or(OfflineDeckError::MissingMixer)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Transfers the reserved complete offline turn.
+    ///
+    /// # Errors
+    /// Retains the mixer if the prepared turn or its channel reservation is unavailable.
+    pub fn begin_render(&mut self, frames: usize) -> Result<(), OfflineDeckError> {
+        self.reserve_render(frames)?;
+        let mixer = self.mixer.take().ok_or(OfflineDeckError::MissingMixer)?;
+        if let Err((mixer, _)) = self.to_processor.try_push((mixer, frames)) {
+            self.mixer = Some(mixer);
+            return Err(OfflineDeckError::TurnInFlight);
+        }
+        self.prepared = None;
+        Ok(())
+    }
+
     pub(crate) fn channel(scope: ScopeId) -> (Self, OfflineProcessor<E>) {
         let (to_processor, from_owner) = HeapRb::new(1).split();
         let (to_owner, from_processor) = HeapRb::new(1).split();
@@ -40,6 +66,14 @@ impl<E: SessionInbox> OfflineDeck<E> {
             },
             OfflineProcessor::new(to_owner, from_owner),
         )
+    }
+
+    /// Reclaim the mixer after the graph has completed the declared turn.
+    ///
+    /// # Errors
+    /// Returns an error if the graph failed to return the owning value.
+    pub fn end_render(&mut self) -> Result<(), OfflineDeckError> {
+        self.acquire()
     }
 
     /// Apply due deck commands and wait for opted-in PCM before graph processing.
@@ -79,40 +113,6 @@ impl<E: SessionInbox> OfflineDeck<E> {
         }
         if self.to_processor.is_full() {
             return Err(OfflineDeckError::TurnInFlight);
-        }
-        Ok(())
-    }
-
-    /// Transfers the reserved complete offline turn.
-    ///
-    /// # Errors
-    /// Retains the mixer if the prepared turn or its channel reservation is unavailable.
-    pub fn begin_render(&mut self, frames: usize) -> Result<(), OfflineDeckError> {
-        self.reserve_render(frames)?;
-        let mixer = self.mixer.take().ok_or(OfflineDeckError::MissingMixer)?;
-        if let Err((mixer, _)) = self.to_processor.try_push((mixer, frames)) {
-            self.mixer = Some(mixer);
-            return Err(OfflineDeckError::TurnInFlight);
-        }
-        self.prepared = None;
-        Ok(())
-    }
-
-    /// Reclaim the mixer after the graph has completed the declared turn.
-    ///
-    /// # Errors
-    /// Returns an error if the graph failed to return the owning value.
-    pub fn end_render(&mut self) -> Result<(), OfflineDeckError> {
-        self.acquire()
-    }
-
-    fn acquire(&mut self) -> Result<(), OfflineDeckError> {
-        if self.mixer.is_none() {
-            self.mixer = Some(
-                self.from_processor
-                    .try_pop()
-                    .ok_or(OfflineDeckError::MissingMixer)?,
-            );
         }
         Ok(())
     }

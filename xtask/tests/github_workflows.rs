@@ -2244,18 +2244,12 @@ impl TimeoutAuditVisitor<'_> {
 }
 
 impl<'ast> Visit<'ast> for TimeoutAuditVisitor<'_> {
-    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-        let previous_allows = self.current_allows_network;
-        self.current_allows_network |= attrs_gate_feature(&node.attrs, "webcodecs");
-        visit::visit_item_mod(self, node);
-        self.current_allows_network = previous_allows;
-    }
-
-    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        self.visit_fn_like(&node.attrs, |this| {
-            visit::visit_signature(this, &node.sig);
-            visit::visit_block(this, &node.block);
-        });
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        let context = ObservationContext {
+            is_ignored: self.current_fn_ignored,
+            allows_network: self.current_allows_network,
+        };
+        collect_timeout_group(std::slice::from_ref(&node.meta), context, &mut self.sink);
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
@@ -2265,21 +2259,18 @@ impl<'ast> Visit<'ast> for TimeoutAuditVisitor<'_> {
         });
     }
 
-    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         self.visit_fn_like(&node.attrs, |this| {
             visit::visit_signature(this, &node.sig);
-            if let Some(default) = &node.default {
-                visit::visit_block(this, default);
-            }
+            visit::visit_block(this, &node.block);
         });
     }
 
-    fn visit_attribute(&mut self, node: &'ast Attribute) {
-        let context = ObservationContext {
-            is_ignored: self.current_fn_ignored,
-            allows_network: self.current_allows_network,
-        };
-        collect_timeout_group(std::slice::from_ref(&node.meta), context, &mut self.sink);
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        let previous_allows = self.current_allows_network;
+        self.current_allows_network |= attrs_gate_feature(&node.attrs, "webcodecs");
+        visit::visit_item_mod(self, node);
+        self.current_allows_network = previous_allows;
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
@@ -2288,6 +2279,15 @@ impl<'ast> Visit<'ast> for TimeoutAuditVisitor<'_> {
             self.current_allows_network,
             &mut self.sink,
         );
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        self.visit_fn_like(&node.attrs, |this| {
+            visit::visit_signature(this, &node.sig);
+            if let Some(default) = &node.default {
+                visit::visit_block(this, default);
+            }
+        });
     }
 }
 

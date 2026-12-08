@@ -97,6 +97,13 @@ impl Harness {
         Self { prep, worker, host }
     }
 
+    async fn close(self) {
+        let Self { prep, worker, host } = self;
+        drop(prep);
+        drop(worker);
+        host.close().await;
+    }
+
     async fn render(&self, frames: usize) -> Vec<f32> {
         self.host.render(frames).await
     }
@@ -112,13 +119,6 @@ impl Harness {
     {
         let queue = queue.clone();
         self.host.run(move || f(&queue)).await
-    }
-
-    async fn close(self) {
-        let Self { prep, worker, host } = self;
-        drop(prep);
-        drop(worker);
-        host.close().await;
     }
 }
 

@@ -23,6 +23,10 @@ impl Check<crate::config::StyleConfig> for DeadDocRefs {
         consts::ID
     }
 
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.dead_doc_refs;
         let excludes = compile_globs(&cfg.exclude_paths);
@@ -48,10 +52,6 @@ impl Check<crate::config::StyleConfig> for DeadDocRefs {
         }
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

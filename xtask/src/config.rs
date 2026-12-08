@@ -288,6 +288,20 @@ impl CiLaneStep {
         self.args_by_kind.get(kind).unwrap_or(&self.args)
     }
 
+    pub(crate) fn miri_request<'a>(
+        &self,
+        lane: &CiLaneConfig,
+        args: &'a [String],
+    ) -> Option<&'a [String]> {
+        let program = self.program.as_deref().unwrap_or(lane.program.as_str());
+        match args {
+            [test, miri, request @ ..] if program == "just" && test == "test" && miri == "miri" => {
+                Some(request)
+            }
+            _ => None,
+        }
+    }
+
     /// What the step asks of the test suite when `lane` runs it with `args`
     /// through `just test run`; any other step asks nothing of it.
     pub(crate) fn suite_request<'a>(
@@ -298,20 +312,6 @@ impl CiLaneStep {
         let program = self.program.as_deref().unwrap_or(lane.program.as_str());
         match args {
             [test, run, request @ ..] if program == "just" && test == "test" && run == "run" => {
-                Some(request)
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn miri_request<'a>(
-        &self,
-        lane: &CiLaneConfig,
-        args: &'a [String],
-    ) -> Option<&'a [String]> {
-        let program = self.program.as_deref().unwrap_or(lane.program.as_str());
-        match args {
-            [test, miri, request @ ..] if program == "just" && test == "test" && miri == "miri" => {
                 Some(request)
             }
             _ => None,
@@ -384,6 +384,53 @@ impl CiProjectConfig {
     /// How long a lane slot keeps a build unit its builds stopped using.
     pub(crate) fn lane_unit_window(&self) -> Duration {
         Duration::from_secs(self.lane_unit_window_hours.saturating_mul(60 * 60))
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.validate_lanes()?;
+        for (name, extra) in &self.planning.residuals {
+            validate_path_globs(
+                &format!("ext.ci.planning.residuals.{name}.semantics.path_globs"),
+                &extra.semantics.path_globs,
+            )?;
+            validate_reports(
+                &format!("ext.ci.planning.residuals.{name}.semantics.reports"),
+                &extra.semantics.reports,
+            )?;
+        }
+        for (name, extra) in &self.planning.dedicated {
+            validate_path_globs(
+                &format!("ext.ci.planning.dedicated.{name}.semantics.path_globs"),
+                &extra.semantics.path_globs,
+            )?;
+            validate_reports(
+                &format!("ext.ci.planning.dedicated.{name}.semantics.reports"),
+                &extra.semantics.reports,
+            )?;
+        }
+        for (old, new) in &self.verdict.id_aliases {
+            if old.is_empty() || new.is_empty() || old == new {
+                bail!(
+                    "ext.ci.verdict.id_aliases must map a non-empty old prefix to a different prefix"
+                );
+            }
+        }
+        if self.pins.as_os_str().is_empty()
+            || self.pins.is_absolute()
+            || self
+                .pins
+                .components()
+                .any(|component| !matches!(component, Component::Normal(_)))
+        {
+            bail!("ext.ci.pins must be a project-relative file");
+        }
+        if self.lane_unit_window_hours == 0 {
+            bail!(
+                "ext.ci.lane_unit_window_hours must be at least one hour; at zero a lane's \
+                 build directory would keep only the unit its latest build touched last"
+            );
+        }
+        Ok(())
     }
 
     fn validate_lanes(&self) -> Result<()> {
@@ -537,53 +584,6 @@ impl CiProjectConfig {
         }
         Ok(())
     }
-
-    pub(crate) fn validate(&self) -> Result<()> {
-        self.validate_lanes()?;
-        for (name, extra) in &self.planning.residuals {
-            validate_path_globs(
-                &format!("ext.ci.planning.residuals.{name}.semantics.path_globs"),
-                &extra.semantics.path_globs,
-            )?;
-            validate_reports(
-                &format!("ext.ci.planning.residuals.{name}.semantics.reports"),
-                &extra.semantics.reports,
-            )?;
-        }
-        for (name, extra) in &self.planning.dedicated {
-            validate_path_globs(
-                &format!("ext.ci.planning.dedicated.{name}.semantics.path_globs"),
-                &extra.semantics.path_globs,
-            )?;
-            validate_reports(
-                &format!("ext.ci.planning.dedicated.{name}.semantics.reports"),
-                &extra.semantics.reports,
-            )?;
-        }
-        for (old, new) in &self.verdict.id_aliases {
-            if old.is_empty() || new.is_empty() || old == new {
-                bail!(
-                    "ext.ci.verdict.id_aliases must map a non-empty old prefix to a different prefix"
-                );
-            }
-        }
-        if self.pins.as_os_str().is_empty()
-            || self.pins.is_absolute()
-            || self
-                .pins
-                .components()
-                .any(|component| !matches!(component, Component::Normal(_)))
-        {
-            bail!("ext.ci.pins must be a project-relative file");
-        }
-        if self.lane_unit_window_hours == 0 {
-            bail!(
-                "ext.ci.lane_unit_window_hours must be at least one hour; at zero a lane's \
-                 build directory would keep only the unit its latest build touched last"
-            );
-        }
-        Ok(())
-    }
 }
 
 pub(crate) fn validate_report_id(owner: &str, report_id: &str) -> Result<()> {
@@ -684,13 +684,17 @@ fn validate_substitutions(lane: &str, whose: &str, value: &str) -> Result<()> {
 }
 
 impl KitharaExt {
-    pub(crate) fn from_ctx(ctx: &Ctx) -> Result<Self> {
-        Self::from_project_config(&ctx.config)
+    pub(crate) fn agent_hook(&self) -> Result<&AgentHookConfig> {
+        let config = self
+            .agent_hook
+            .as_ref()
+            .context("ext.agent_hook is not set in .config/xtask.toml")?;
+        config.validate()?;
+        Ok(config)
     }
 
-    pub(crate) fn load(root: &Path) -> Result<Self> {
-        let config = ProjectConfig::load(root)?;
-        Self::from_project_config(&config)
+    pub(crate) fn from_ctx(ctx: &Ctx) -> Result<Self> {
+        Self::from_project_config(&ctx.config)
     }
 
     pub(crate) fn from_project_config(config: &ProjectConfig) -> Result<Self> {
@@ -699,13 +703,9 @@ impl KitharaExt {
             .context("parse project config [ext]")
     }
 
-    pub(crate) fn agent_hook(&self) -> Result<&AgentHookConfig> {
-        let config = self
-            .agent_hook
-            .as_ref()
-            .context("ext.agent_hook is not set in .config/xtask.toml")?;
-        config.validate()?;
-        Ok(config)
+    pub(crate) fn load(root: &Path) -> Result<Self> {
+        let config = ProjectConfig::load(root)?;
+        Self::from_project_config(&config)
     }
 }
 
@@ -933,24 +933,12 @@ pub(crate) struct ReleaseConfig {
 }
 
 impl ReleaseConfig {
-    pub(crate) fn package(&self, name: &str) -> Result<&PackageProfile> {
-        self.packages
-            .get(name)
-            .with_context(|| format!("ext.release.packages.{name} is not defined"))
-    }
-
-    pub(crate) fn docs_channel(&self, name: &str) -> Result<&DocsChannel> {
-        self.docs
-            .get(name)
-            .with_context(|| format!("ext.release.docs.{name} is not defined"))
-    }
-
-    /// Every published documentation zip, in a stable order.
-    pub(crate) fn docs_assets(&self) -> impl Iterator<Item = &str> {
-        self.docs
-            .values()
-            .map(|channel| channel.asset.as_str())
-            .filter(|name| !name.is_empty())
+    pub(crate) fn asset_name(&self, key: AssetKey) -> &str {
+        match key {
+            AssetKey::Core => &self.core_asset,
+            AssetKey::Merged => &self.merged_asset,
+            AssetKey::Wasm => &self.wasm_asset,
+        }
     }
 
     /// Every artifact the release build jobs hand to the publish job, in the
@@ -973,12 +961,24 @@ impl ReleaseConfig {
             .with_context(|| format!("ext.release.channels.{name} is not defined"))
     }
 
-    pub(crate) fn asset_name(&self, key: AssetKey) -> &str {
-        match key {
-            AssetKey::Core => &self.core_asset,
-            AssetKey::Merged => &self.merged_asset,
-            AssetKey::Wasm => &self.wasm_asset,
-        }
+    /// Every published documentation zip, in a stable order.
+    pub(crate) fn docs_assets(&self) -> impl Iterator<Item = &str> {
+        self.docs
+            .values()
+            .map(|channel| channel.asset.as_str())
+            .filter(|name| !name.is_empty())
+    }
+
+    pub(crate) fn docs_channel(&self, name: &str) -> Result<&DocsChannel> {
+        self.docs
+            .get(name)
+            .with_context(|| format!("ext.release.docs.{name} is not defined"))
+    }
+
+    pub(crate) fn package(&self, name: &str) -> Result<&PackageProfile> {
+        self.packages
+            .get(name)
+            .with_context(|| format!("ext.release.packages.{name} is not defined"))
     }
 }
 

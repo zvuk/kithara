@@ -155,19 +155,6 @@ impl DeckControl for PreparedQueue {
 }
 
 impl HostedDeck<FfiPools> for PreparedQueue {
-    delegate::delegate! {
-        to self.queue {
-            fn wants_output(&self) -> bool;
-            fn worker(&self) -> Option<&PlayWorker<FfiPools>>;
-            fn resource_prep(&self) -> Option<&ResourcePrep<FfiPools>>;
-            fn mixer_config(&self) -> DeckMixerConfig;
-            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
-            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
-            fn hold(&mut self, waker: Waker);
-            fn release(&mut self);
-        }
-    }
-
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::drain(&mut self.queue, pass, out);
         self.deliver(out);
@@ -185,17 +172,36 @@ impl HostedDeck<FfiPools> for PreparedQueue {
         self.deliver(out);
         self.publish();
     }
+
+    delegate::delegate! {
+        to self.queue {
+            fn wants_output(&self) -> bool;
+            fn worker(&self) -> Option<&PlayWorker<FfiPools>>;
+            fn resource_prep(&self) -> Option<&ResourcePrep<FfiPools>>;
+            fn mixer_config(&self) -> DeckMixerConfig;
+            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
+            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
+            fn hold(&mut self, waker: Waker);
+            fn release(&mut self);
+        }
+    }
 }
 
 impl kithara::link::LinkedDeck<FfiPools> for PreparedQueue {
-    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        let result = LinkedPlayer::sync(&mut self.queue, on, out);
-        if result.is_ok() {
-            self.delivered.clear();
-            self.deliver(out);
-            self.publish();
-        }
-        result
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
+        LinkedPlayer::grid(&mut self.queue, answer, out);
+    }
+
+    fn lane_room(&self) -> usize {
+        LinkedPlayer::lane_room(&self.queue)
+    }
+
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
+        LinkedPlayer::lead(&self.queue, delivery)
+    }
+
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
+        LinkedPlayer::realign(&mut self.queue, trajectory, at, out);
     }
 
     fn retime(
@@ -207,27 +213,21 @@ impl kithara::link::LinkedDeck<FfiPools> for PreparedQueue {
         LinkedPlayer::retime(&mut self.queue, trajectory, frames, out);
     }
 
-    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
-        LinkedPlayer::grid(&mut self.queue, answer, out);
-    }
-
-    fn synced(&self) -> bool {
-        LinkedPlayer::synced(&self.queue)
-    }
-
-    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
-        LinkedPlayer::lead(&self.queue, delivery)
-    }
-
-    fn lane_room(&self) -> usize {
-        LinkedPlayer::lane_room(&self.queue)
-    }
-
     fn scope_parts(&self) -> usize {
         LinkedPlayer::scope_parts(&self.queue)
     }
 
-    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
-        LinkedPlayer::realign(&mut self.queue, trajectory, at, out);
+    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        let result = LinkedPlayer::sync(&mut self.queue, on, out);
+        if result.is_ok() {
+            self.delivered.clear();
+            self.deliver(out);
+            self.publish();
+        }
+        result
+    }
+
+    fn synced(&self) -> bool {
+        LinkedPlayer::synced(&self.queue)
     }
 }

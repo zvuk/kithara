@@ -16,6 +16,10 @@ struct Heartbeat {
 }
 
 impl Heartbeat {
+    fn refresh(&self) -> io::Result<()> {
+        fs::write(&self.path, format!("pid={}\n", process::id()))
+    }
+
     fn start(lease: &Path) -> io::Result<Self> {
         let parent = lease
             .parent()
@@ -25,10 +29,6 @@ impl Heartbeat {
         };
         heartbeat.refresh()?;
         Ok(heartbeat)
-    }
-
-    fn refresh(&self) -> io::Result<()> {
-        fs::write(&self.path, format!("pid={}\n", process::id()))
     }
 }
 

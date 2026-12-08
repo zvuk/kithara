@@ -132,20 +132,6 @@ impl Section {
         SvfDesign::new(RATE, self.cutoff, self.q, self.response).expect("design")
     }
 
-    fn step(&mut self, input: f64) -> f64 {
-        let g = (PI * self.cutoff / f64::from(RATE.get())).tan();
-        let k = self.q.recip();
-        let [s1, s2] = self.state;
-        let band = (s1 + g * (input - s2)) / (1.0 + g * (g + k));
-        let low = s2 + g * band;
-        self.state = [2.0 * band - s1, 2.0 * low - s2];
-        match self.response {
-            Response::LowPass => low,
-            Response::HighPass => input - k * band - low,
-            Response::AllPass => input - 2.0 * k * band,
-        }
-    }
-
     fn radius(self) -> f64 {
         let g = (PI * self.cutoff / f64::from(RATE.get())).tan();
         let k = self.q.recip();
@@ -157,6 +143,20 @@ impl Section {
                 .map(|pole| ((1.0 + g * pole) / (1.0 - g * pole)).abs())
                 .into_iter()
                 .fold(0.0, f64::max)
+        }
+    }
+
+    fn step(&mut self, input: f64) -> f64 {
+        let g = (PI * self.cutoff / f64::from(RATE.get())).tan();
+        let k = self.q.recip();
+        let [s1, s2] = self.state;
+        let band = (s1 + g * (input - s2)) / (1.0 + g * (g + k));
+        let low = s2 + g * band;
+        self.state = [2.0 * band - s1, 2.0 * low - s2];
+        match self.response {
+            Response::LowPass => low,
+            Response::HighPass => input - k * band - low,
+            Response::AllPass => input - 2.0 * k * band,
         }
     }
 }
@@ -194,6 +194,21 @@ struct Model {
 }
 
 impl Model {
+    fn advance(&mut self, frames: usize) {
+        let Some((from, done)) = self.cross else {
+            return;
+        };
+        let done = done.saturating_add(frames);
+        if done < self.cross_frames {
+            self.cross = Some((from, done));
+            return;
+        }
+        self.cross = None;
+        if let Some(delay) = self.pending.take() {
+            self.retime(delay);
+        }
+    }
+
     fn play(section: Section, gain: f32, input: &Planes, changes: &[(usize, Change)]) -> Planes64 {
         let mut model = Self {
             channels: [(); 2].map(|()| Channel {
@@ -236,21 +251,6 @@ impl Model {
         } else if delay != self.delay {
             self.cross = Some((self.delay, 0));
             self.delay = delay;
-        }
-    }
-
-    fn advance(&mut self, frames: usize) {
-        let Some((from, done)) = self.cross else {
-            return;
-        };
-        let done = done.saturating_add(frames);
-        if done < self.cross_frames {
-            self.cross = Some((from, done));
-            return;
-        }
-        self.cross = None;
-        if let Some(delay) = self.pending.take() {
-            self.retime(delay);
         }
     }
 

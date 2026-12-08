@@ -68,18 +68,6 @@ impl<'a> Binding<'a> {
         Ok(defined)
     }
 
-    fn needed(&self, image: &Path) -> Result<Vec<String>> {
-        let listing = self.listing("llvm-readobj", &["--needed-libs"], image)?;
-        Ok(listing
-            .lines()
-            .map(str::trim)
-            .skip_while(|line| *line != "NeededLibraries [")
-            .skip(1)
-            .take_while(|line| *line != "]")
-            .map(str::to_owned)
-            .collect())
-    }
-
     fn listing(&self, tool: &str, args: &[&str], file: &Path) -> Result<String> {
         let output = child::output(
             Command::new(self.tools.join(tool)).args(args).arg(file),
@@ -94,6 +82,18 @@ impl<'a> Binding<'a> {
             );
         }
         Ok(String::from_utf8(output.stdout)?)
+    }
+
+    fn needed(&self, image: &Path) -> Result<Vec<String>> {
+        let listing = self.listing("llvm-readobj", &["--needed-libs"], image)?;
+        Ok(listing
+            .lines()
+            .map(str::trim)
+            .skip_while(|line| *line != "NeededLibraries [")
+            .skip(1)
+            .take_while(|line| *line != "]")
+            .map(str::to_owned)
+            .collect())
     }
 }
 

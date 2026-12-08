@@ -82,6 +82,14 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
+    /// An input method commits text, the pointer resting at one point of the
+    /// window: the way a window hands over a paste into a field.
+    pub(crate) fn commit_at(&mut self, at: Pt, text: &str) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        let commit = Event::InputMethod(input_method::Event::Commit(text.to_owned()));
+        self.play(cursor, &commit)
+    }
+
     /// Builds the tree, hands it the events, and keeps what it remembered,
     /// answering with what the document published and whether any widget took
     /// an event for itself.
@@ -152,6 +160,92 @@ impl<'a, A: App> Immediate<'a, A> {
         (published, captured)
     }
 
+    /// The pointer arrives at one point and stops there, pressing nothing.
+    pub(crate) fn hover_at(&mut self, at: Pt) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: cursor });
+        self.play(cursor, &moved)
+    }
+
+    /// One key pressed and let go, the pointer resting at one point of
+    /// the window: a keyboard reaches whatever the last press there focused.
+    pub(crate) fn key_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        let text = match &key {
+            keyboard::Key::Character(character) => Some(character.clone()),
+            keyboard::Key::Named(_) | keyboard::Key::Unidentified => None,
+        };
+        [
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key.clone(),
+                physical_key: Physical::Code(code),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+                text,
+                repeat: false,
+            }),
+            Event::Keyboard(keyboard::Event::KeyReleased {
+                modified_key: key.clone(),
+                key,
+                physical_key: Physical::Code(code),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+            }),
+        ]
+        .into_iter()
+        .fold(false, |took, event| self.play(cursor, &event) || took)
+    }
+
+    /// The held modifiers change, the pointer resting at one point of the
+    /// window.
+    pub(crate) fn modifiers_at(&mut self, at: Pt, modifiers: Modifiers) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        let changed = Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
+        self.play(cursor, &changed)
+    }
+
+    /// Mounts the document, registering the toolkit's own faces with the font
+    /// system this host shapes through the way a window does on the way up.
+    pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
+        load_once().expect("load toolkit fonts");
+        Self {
+            app,
+            skin,
+            ui,
+            cache: Cache::default(),
+            hand: Interaction::None,
+            frames: 0,
+            renderer: renderer(),
+            size: Size::new(size.0.as_(), size.1.as_()),
+            state: State::Outdated,
+            view: ViewState::default(),
+        }
+    }
+
+    /// Hands the tree one event and tells the application what it published,
+    /// answering whether any widget took the event for itself.
+    fn play(&mut self, cursor: Point, event: &Event) -> bool {
+        let (published, captured) = self.dispatch(cursor, event);
+        for event in published {
+            self.settle(event);
+        }
+        captured
+    }
+
+    /// The pointer arrives at one point and presses without letting go, which
+    /// is where a drag starts. Travel is `hover_at`, which is the same move
+    /// event with the button already down.
+    pub(crate) fn press_at(&mut self, at: Pt) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        [
+            Event::Mouse(mouse::Event::CursorMoved { position: cursor }),
+            Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
+        ]
+        .into_iter()
+        .fold(false, |took, event| self.play(cursor, &event) || took)
+    }
+
     /// The quads the tree and its overlay hand the software renderer for one
     /// frame, each with the bounds of the layer it was drawn into.
     pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
@@ -199,57 +293,20 @@ impl<'a, A: App> Immediate<'a, A> {
             .collect()
     }
 
-    /// The pointer arrives at one point and stops there, pressing nothing.
-    pub(crate) fn hover_at(&mut self, at: Pt) -> bool {
+    /// The pointer lets go where it stands, ending whatever a press began.
+    pub(crate) fn release_at(&mut self, at: Pt) -> bool {
         let cursor = Point::new(at.x, at.y);
-        let moved = Event::Mouse(mouse::Event::CursorMoved { position: cursor });
-        self.play(cursor, &moved)
+        let released = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
+        self.play(cursor, &released)
     }
 
-    /// One key pressed and let go, the pointer resting at one point of
-    /// the window: a keyboard reaches whatever the last press there focused.
-    pub(crate) fn key_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let text = match &key {
-            keyboard::Key::Character(character) => Some(character.clone()),
-            keyboard::Key::Named(_) | keyboard::Key::Unidentified => None,
-        };
-        [
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: key.clone(),
-                modified_key: key.clone(),
-                physical_key: Physical::Code(code),
-                location: Location::Standard,
-                modifiers: Modifiers::empty(),
-                text,
-                repeat: false,
-            }),
-            Event::Keyboard(keyboard::Event::KeyReleased {
-                modified_key: key.clone(),
-                key,
-                physical_key: Physical::Code(code),
-                location: Location::Standard,
-                modifiers: Modifiers::empty(),
-            }),
-        ]
-        .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
-    }
-
-    /// The held modifiers change, the pointer resting at one point of the
-    /// window.
-    pub(crate) fn modifiers_at(&mut self, at: Pt, modifiers: Modifiers) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let changed = Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
-        self.play(cursor, &changed)
-    }
-
-    /// An input method commits text, the pointer resting at one point of the
-    /// window: the way a window hands over a paste into a field.
-    pub(crate) fn commit_at(&mut self, at: Pt, text: &str) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let commit = Event::InputMethod(input_method::Event::Commit(text.to_owned()));
-        self.play(cursor, &commit)
+    /// Settles what the tree published the way the retained host does.
+    fn settle(&mut self, published: Published) {
+        let Self { app, ui, view, .. } = self;
+        let delivered = app.reads(|reads| ui.views().settle(published, reads, view));
+        if let Some(event) = delivered {
+            self.app.update(event);
+        }
     }
 
     /// A finger touches one point of the window and lifts there.
@@ -268,63 +325,6 @@ impl<'a, A: App> Immediate<'a, A> {
         ]
         .into_iter()
         .fold(false, |took, event| self.play(cursor, &event) || took)
-    }
-
-    /// Mounts the document, registering the toolkit's own faces with the font
-    /// system this host shapes through the way a window does on the way up.
-    pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
-        load_once().expect("load toolkit fonts");
-        Self {
-            app,
-            skin,
-            ui,
-            cache: Cache::default(),
-            hand: Interaction::None,
-            frames: 0,
-            renderer: renderer(),
-            size: Size::new(size.0.as_(), size.1.as_()),
-            state: State::Outdated,
-            view: ViewState::default(),
-        }
-    }
-
-    /// Hands the tree one event and tells the application what it published,
-    /// answering whether any widget took the event for itself.
-    fn play(&mut self, cursor: Point, event: &Event) -> bool {
-        let (published, captured) = self.dispatch(cursor, event);
-        for event in published {
-            self.settle(event);
-        }
-        captured
-    }
-
-    /// The pointer arrives at one point and presses without letting go, which
-    /// is where a drag starts. Travel is `hover_at`, which is the same move
-    /// event with the button already down.
-    pub(crate) fn press_at(&mut self, at: Pt) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        [
-            Event::Mouse(mouse::Event::CursorMoved { position: cursor }),
-            Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
-        ]
-        .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
-    }
-
-    /// The pointer lets go where it stands, ending whatever a press began.
-    pub(crate) fn release_at(&mut self, at: Pt) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let released = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
-        self.play(cursor, &released)
-    }
-
-    /// Settles what the tree published the way the retained host does.
-    fn settle(&mut self, published: Published) {
-        let Self { app, ui, view, .. } = self;
-        let delivered = app.reads(|reads| ui.views().settle(published, reads, view));
-        if let Some(event) = delivered {
-            self.app.update(event);
-        }
     }
 
     /// One notch of the wheel over a point of the window, the pointer having

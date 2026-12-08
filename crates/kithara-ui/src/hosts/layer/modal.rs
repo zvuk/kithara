@@ -66,6 +66,14 @@ impl ModalChrome {
         }
     }
 
+    /// Where content stands inside its surface.
+    pub(crate) fn content(self, surface: Rect) -> Pt {
+        Pt {
+            x: surface.x + self.border_width,
+            y: surface.y + self.border_width,
+        }
+    }
+
     /// The largest content the window holds: the window less the frame and
     /// the reach of the shadow on every side, so the whole shadow stays in it.
     pub(crate) fn room(self, viewport: solve::Size) -> solve::Size {
@@ -86,14 +94,6 @@ impl ModalChrome {
             y: ((viewport.height - h) / 2.0).round(),
             w,
             h,
-        }
-    }
-
-    /// Where content stands inside its surface.
-    pub(crate) fn content(self, surface: Rect) -> Pt {
-        Pt {
-            x: surface.x + self.border_width,
-            y: surface.y + self.border_width,
         }
     }
 

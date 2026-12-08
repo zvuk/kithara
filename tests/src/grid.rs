@@ -63,24 +63,6 @@ impl Start {
         Self::Bar { bar, beat: 0 }
     }
 
-    /// The second this start opens the track at; `grid` is the track's
-    /// analysed grid, if it has one.
-    ///
-    /// # Panics
-    ///
-    /// When a start on the grid meets a track without one, or [`Self::beat`]
-    /// panics.
-    #[must_use]
-    pub fn seconds(self, grid: Option<&BeatGridModel>) -> f64 {
-        match self {
-            Self::Seconds(seconds) => seconds,
-            on_grid => {
-                let grid = grid.unwrap_or_else(|| panic!("{on_grid:?} needs a track with a grid"));
-                on_grid.beat(grid).at
-            }
-        }
-    }
-
     /// The analysed beat this start names in `grid`.
     ///
     /// # Panics
@@ -108,6 +90,24 @@ impl Start {
             .iter()
             .find(|beat| beat.ordinal == ordinal)
             .unwrap_or_else(|| panic!("{self:?} names beat {ordinal}, which the grid does not"))
+    }
+
+    /// The second this start opens the track at; `grid` is the track's
+    /// analysed grid, if it has one.
+    ///
+    /// # Panics
+    ///
+    /// When a start on the grid meets a track without one, or [`Self::beat`]
+    /// panics.
+    #[must_use]
+    pub fn seconds(self, grid: Option<&BeatGridModel>) -> f64 {
+        match self {
+            Self::Seconds(seconds) => seconds,
+            on_grid => {
+                let grid = grid.unwrap_or_else(|| panic!("{on_grid:?} needs a track with a grid"));
+                on_grid.beat(grid).at
+            }
+        }
     }
 }
 

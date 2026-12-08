@@ -61,12 +61,24 @@ impl ResourceBuilder {
         }
     }
 
-    pub(super) fn set_auth_token(&mut self, token: String) {
-        if token.is_empty() {
-            self.headers.remove(AUTH_TOKEN_HEADER);
-        } else {
-            self.headers.insert(AUTH_TOKEN_HEADER.to_owned(), token);
-        }
+    pub(super) fn config(&self, url: &str) -> Result<FfiResourceConfig, String> {
+        self.config_with_grid(url, None)
+    }
+
+    fn config_with_grid(
+        &self,
+        url: &str,
+        beat_grid: Option<kithara::play::BeatGridSource>,
+    ) -> Result<FfiResourceConfig, String> {
+        let src = ResourceSrc::parse(url).map_err(|error| error.to_string())?;
+        let headers = (!self.headers.is_empty()).then(|| self.headers.clone());
+        Ok(FfiResourceConfig::for_src(src)
+            .maybe_beat_grid(beat_grid)
+            .keys(self.keys.clone())
+            .maybe_headers(headers.map(Into::into))
+            .store(self.store.clone())
+            .downloader(self.downloader.clone())
+            .build())
     }
 
     pub(super) fn register_key_rule(&mut self, rule: FfiKeyRule, salt: String) {
@@ -88,6 +100,14 @@ impl ResourceBuilder {
         self.keys = KeyOptions::builder().key_registry(registry).build();
     }
 
+    pub(super) fn set_auth_token(&mut self, token: String) {
+        if token.is_empty() {
+            self.headers.remove(AUTH_TOKEN_HEADER);
+        } else {
+            self.headers.insert(AUTH_TOKEN_HEADER.to_owned(), token);
+        }
+    }
+
     pub(super) fn source(
         &self,
         url: String,
@@ -98,25 +118,5 @@ impl ResourceBuilder {
         }
         self.config_with_grid(&url, beat_grid)
             .map(|config| FfiTrackSource::Config(Box::new(config)))
-    }
-
-    pub(super) fn config(&self, url: &str) -> Result<FfiResourceConfig, String> {
-        self.config_with_grid(url, None)
-    }
-
-    fn config_with_grid(
-        &self,
-        url: &str,
-        beat_grid: Option<kithara::play::BeatGridSource>,
-    ) -> Result<FfiResourceConfig, String> {
-        let src = ResourceSrc::parse(url).map_err(|error| error.to_string())?;
-        let headers = (!self.headers.is_empty()).then(|| self.headers.clone());
-        Ok(FfiResourceConfig::for_src(src)
-            .maybe_beat_grid(beat_grid)
-            .keys(self.keys.clone())
-            .maybe_headers(headers.map(Into::into))
-            .store(self.store.clone())
-            .downloader(self.downloader.clone())
-            .build())
     }
 }

@@ -148,8 +148,22 @@ impl TempRepo {
             .to_owned())
     }
 
-    fn run_xtask(&self, args: &[&str]) -> Result<Output> {
-        self.run_binary(Path::new(env!("CARGO_BIN_EXE_xtask")), args)
+    fn plan(&self, args: &[&str]) -> Result<BTreeMap<String, Value>> {
+        self.run_xtask(args)?;
+        let raw = fs::read(self.root.join("target/affected-plan.json"))?;
+        let plan: Value = serde_json::from_slice(&raw)?;
+        let entries = plan["entries"]
+            .as_array()
+            .context("affected-plan.json must contain entries")?;
+        let mut by_id = BTreeMap::new();
+        for entry in entries {
+            let id = entry["configuration"]
+                .as_str()
+                .context("entry must name configuration")?
+                .to_owned();
+            by_id.insert(id, entry.clone());
+        }
+        Ok(by_id)
     }
 
     fn run_binary(&self, binary: &Path, args: &[&str]) -> Result<Output> {
@@ -182,22 +196,8 @@ impl TempRepo {
         Ok(output)
     }
 
-    fn plan(&self, args: &[&str]) -> Result<BTreeMap<String, Value>> {
-        self.run_xtask(args)?;
-        let raw = fs::read(self.root.join("target/affected-plan.json"))?;
-        let plan: Value = serde_json::from_slice(&raw)?;
-        let entries = plan["entries"]
-            .as_array()
-            .context("affected-plan.json must contain entries")?;
-        let mut by_id = BTreeMap::new();
-        for entry in entries {
-            let id = entry["configuration"]
-                .as_str()
-                .context("entry must name configuration")?
-                .to_owned();
-            by_id.insert(id, entry.clone());
-        }
-        Ok(by_id)
+    fn run_xtask(&self, args: &[&str]) -> Result<Output> {
+        self.run_binary(Path::new(env!("CARGO_BIN_EXE_xtask")), args)
     }
 }
 

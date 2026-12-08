@@ -40,14 +40,21 @@ pub(super) struct Image {
 }
 
 impl Session {
-    pub(super) fn write(&self, path: &Path) -> Result<()> {
-        store(path, &serde_json::to_vec_pretty(self)?)
-    }
-
     pub(super) fn adb(&self) -> Command {
         let mut command = Command::new(&self.adb);
         command.args(["-s", &self.serial]);
         command
+    }
+
+    pub(super) fn control(&self, args: &[&str], cancel: Option<&child::Cancel>) -> Result<Output> {
+        let output = self.shell(args, cancel, Duration::from_secs(30))?;
+        if !output.status.success() {
+            bail!(
+                "adb control failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(output)
     }
 
     pub(super) fn shell(
@@ -68,20 +75,13 @@ impl Session {
         child::output(self.adb().arg("shell").arg(command), cancel, timeout)
     }
 
-    pub(super) fn control(&self, args: &[&str], cancel: Option<&child::Cancel>) -> Result<Output> {
-        let output = self.shell(args, cancel, Duration::from_secs(30))?;
-        if !output.status.success() {
-            bail!(
-                "adb control failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        Ok(output)
-    }
-
     pub(super) fn stop(&self) -> Result<()> {
         self.control(&["am", "force-stop", &self.package], None)
             .map(|_| ())
+    }
+
+    pub(super) fn write(&self, path: &Path) -> Result<()> {
+        store(path, &serde_json::to_vec_pretty(self)?)
     }
 }
 

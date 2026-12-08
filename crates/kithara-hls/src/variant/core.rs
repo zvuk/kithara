@@ -421,6 +421,28 @@ where
 {
     pub(super) const NO_SEEK_TAIL: u32 = u32::MAX;
 
+    pub(in crate::variant) fn build_media_entry(
+        state: SegmentState,
+        content: SegmentContent,
+        decode_time: Duration,
+        bandwidth_bps: Option<u64>,
+        ctx: &PlanCtx<S>,
+    ) -> HlsResult<Segment> {
+        let size = state.byte_range_len.map_or_else(
+            || SegmentSize::placeholder(segment_placeholder_size(state.duration, bandwidth_bps)),
+            SegmentSize::seed,
+        );
+        Ok(Segment::Media(MediaSegment {
+            resource_id: ctx.scope.key(&AssetResource::Url(state.url.clone()))?,
+            url: state.url,
+            state: SegmentSlotState::missing(),
+            size,
+            content,
+            decode_time,
+            duration: state.duration,
+        }))
+    }
+
     /// Builds per-segment metadata. `#EXT-X-BYTERANGE` supplies an exact
     /// media-segment length when present; all other playlists get a non-exact
     /// routeable placeholder until body commit or lazy probe publishes the
@@ -455,32 +477,6 @@ where
         Ok(entries)
     }
 
-    pub(in crate::variant) fn build_media_entry(
-        state: SegmentState,
-        content: SegmentContent,
-        decode_time: Duration,
-        bandwidth_bps: Option<u64>,
-        ctx: &PlanCtx<S>,
-    ) -> HlsResult<Segment> {
-        let size = state.byte_range_len.map_or_else(
-            || SegmentSize::placeholder(segment_placeholder_size(state.duration, bandwidth_bps)),
-            SegmentSize::seed,
-        );
-        Ok(Segment::Media(MediaSegment {
-            resource_id: ctx.scope.key(&AssetResource::Url(state.url.clone()))?,
-            url: state.url,
-            state: SegmentSlotState::missing(),
-            size,
-            content,
-            decode_time,
-            duration: state.duration,
-        }))
-    }
-
-    pub(in crate::variant) fn segments(&self) -> arc_swap::Guard<Arc<super::map::offsets::Frame>> {
-        self.layout.segments()
-    }
-
     pub(crate) fn event_bus(&self) -> EventBus {
         self.profile.bus.clone()
     }
@@ -489,6 +485,10 @@ where
         self.segments()
             .segment(segment_index as usize)
             .is_some_and(|segment| matches!(segment.content(), SegmentContent::Encrypted(_)))
+    }
+
+    pub(in crate::variant) fn segments(&self) -> arc_swap::Guard<Arc<super::map::offsets::Frame>> {
+        self.layout.segments()
     }
 
     pub(crate) fn take_cache_complete(&self) -> Option<HlsEvent> {

@@ -336,13 +336,13 @@ struct DeckPair {
 }
 
 impl DeckPair {
-    const UNAPPLIED: u32 = u32::MAX;
     const STAGES: [&str; 4] = [
         "spawning the Worker",
         "opening both decks",
         "ticking both decks",
         "past the tick loop",
     ];
+    const UNAPPLIED: u32 = u32::MAX;
 
     fn new(position: f32) -> Self {
         Self {

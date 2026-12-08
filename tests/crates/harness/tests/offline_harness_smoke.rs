@@ -135,6 +135,10 @@ where
     type Command = <kithara::host::HostCore<S> as kithara::host::HostOwner<S>>::Command;
     type Deck = <kithara::host::HostCore<S> as kithara::host::HostOwner<S>>::Deck;
 
+    fn release_id(command: &Self::Command) -> Option<kithara::host::DeckId> {
+        kithara::host::HostCore::<S>::release_id(command)
+    }
+
     fn render_offline(
         &mut self,
         position: u64,
@@ -188,10 +192,6 @@ where
             fn begin_pass(&mut self);
             fn pass(&mut self) -> Vec<kithara::host::HostSettled>;
         }
-    }
-
-    fn release_id(command: &Self::Command) -> Option<kithara::host::DeckId> {
-        kithara::host::HostCore::<S>::release_id(command)
     }
 }
 

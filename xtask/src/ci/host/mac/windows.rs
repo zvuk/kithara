@@ -50,37 +50,6 @@ impl<'a> WindowsHost<'a> {
         })
     }
 
-    fn system_disk(&self) -> PathBuf {
-        self.root.join("disk.qcow2")
-    }
-
-    fn data_disk(&self) -> PathBuf {
-        self.root.join("data.qcow2")
-    }
-
-    /// Create the data disk if it is not there yet.
-    ///
-    /// Creating it is cheap and does not start the guest: a `qcow2` allocates
-    /// nothing until something writes. The guest picks it up on its next boot.
-    pub(super) fn ensure_data_disk(&self) -> Result<()> {
-        let disk = self.data_disk();
-        if disk.exists() {
-            return Ok(());
-        }
-        self.process.run(
-            path_text(&self.qemu_img)?,
-            &[
-                "create",
-                "-f",
-                "qcow2",
-                &disk.display().to_string(),
-                &format!("{}G", self.guest.data_disk_gib),
-            ],
-            "create the Windows guest's data disk",
-        )?;
-        Ok(())
-    }
-
     /// The arguments that boot the guest.
     pub(super) fn boot_arguments(&self, boot: Boot) -> Vec<String> {
         let root = self.root.display().to_string();
@@ -164,6 +133,10 @@ impl<'a> WindowsHost<'a> {
         arguments
     }
 
+    fn data_disk(&self) -> PathBuf {
+        self.root.join("data.qcow2")
+    }
+
     fn disk(id: &str, file: &str, serial: &str) -> Vec<String> {
         vec![
             "-drive".to_owned(),
@@ -171,6 +144,29 @@ impl<'a> WindowsHost<'a> {
             "-device".to_owned(),
             format!("nvme,drive={id},serial={serial}"),
         ]
+    }
+
+    /// Create the data disk if it is not there yet.
+    ///
+    /// Creating it is cheap and does not start the guest: a `qcow2` allocates
+    /// nothing until something writes. The guest picks it up on its next boot.
+    pub(super) fn ensure_data_disk(&self) -> Result<()> {
+        let disk = self.data_disk();
+        if disk.exists() {
+            return Ok(());
+        }
+        self.process.run(
+            path_text(&self.qemu_img)?,
+            &[
+                "create",
+                "-f",
+                "qcow2",
+                &disk.display().to_string(),
+                &format!("{}G", self.guest.data_disk_gib),
+            ],
+            "create the Windows guest's data disk",
+        )?;
+        Ok(())
     }
 
     /// Start the guest, replacing a monitor socket a previous run left behind.
@@ -189,6 +185,10 @@ impl<'a> WindowsHost<'a> {
             "start the Windows guest",
         )?;
         Ok(())
+    }
+
+    fn system_disk(&self) -> PathBuf {
+        self.root.join("disk.qcow2")
     }
 }
 

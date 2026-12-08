@@ -27,54 +27,6 @@ use super::{
 use crate::PlayError;
 
 impl PlayerImpl {
-    pub(super) fn send_lane(
-        &mut self,
-        command: LaneCommand,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        self.send_lane_batch(vec![command], when)
-    }
-
-    pub(super) fn send_lane_batch(
-        &mut self,
-        commands: Vec<LaneCommand>,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        submit_lane_batch(
-            self,
-            Batch {
-                basis: Vec::new(),
-                commands,
-            },
-            when,
-        )
-    }
-
-    pub(super) fn send_speed_programme(
-        &mut self,
-        commands: Vec<LaneCommand>,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        let lane = self.lane.sender().ok_or(PlayError::NotReady)?;
-        let basis = vec![(LaneTarget::Speed, lane.basis(LaneTarget::Speed, when))];
-        submit_lane_batch(self, Batch { basis, commands }, when)
-    }
-
-    pub(super) fn set_speed(
-        &mut self,
-        mut speed: SpeedCurve,
-        at: When<SessionFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        if let SpeedCurve::Constant(speed) = speed {
-            return self.configure(TrackSettingsChange::Speed(speed), at, out);
-        }
-        let final_speed = check_curve(&mut speed)?;
-        speed_admission(self, at, out)?;
-        let when = self.lane_when(at, out)?;
-        self.execute_speed(speed, final_speed, when, out)
-    }
-
     pub(super) fn admit_speed(
         &mut self,
         mut speed: SpeedCurve,
@@ -90,54 +42,37 @@ impl PlayerImpl {
         self.propose_speed(speed, target, at, out).map(Some)
     }
 
-    pub(super) fn settle_lane(&mut self) {
-        let accepting = self.lane.sender().is_some();
-        while let Some(receipt) = self.lane.receipt() {
-            if accepting {
-                self.settings.settle(&receipt);
+    pub(super) fn cancel_speed(&mut self) {
+        match self.lane_commands.admission.take() {
+            Some(SpeedAdmission::Preparing(candidate)) => {
+                drop(candidate);
+                notify_lane(self);
             }
-            let seq = receipt.seq();
-            finish_speed(self, seq);
-            let settled = match receipt.outcome() {
-                Outcome::Applied { at, data } => {
-                    if accepting {
-                        apply_lane(self, seq, *at, data);
-                    }
-                    Settled::Applied { seq, at: *at }
-                }
-                Outcome::Rejected(reason) => {
-                    if accepting {
-                        self.segment.answer_request(seq, Err(*reason));
-                        self.lane_commands.retain(|operation| operation.seq != seq);
-                    }
-                    warn!(?reason, "lane command was rejected");
-                    Settled::Rejected {
-                        seq,
-                        reason: rejection(reason, |failure| PlayError::Lane(*failure)),
-                    }
-                }
-            };
-            self.lane_commands.receipts.push_back(settled);
+            accepted => self.lane_commands.admission = accepted,
         }
-        if !accepting {
-            return;
-        }
-        let current = self.segment.id;
-        let adoptions = &self.adoptions;
-        self.lane_commands.retain(|operation| {
-            if !operation.applied {
-                return true;
+    }
+
+    pub(super) fn configure(
+        &mut self,
+        change: TrackSettingsChange,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        match self.configuring(change, at, out)?.0 {
+            Configuring::Apply(change) => {
+                self.settings.apply(change)?;
+                Ok(None)
             }
-            let live = |segment| {
-                segment == current || adoptions.inflight.iter().any(|adoption| {
-                    adoption.segment == segment || adoption.parked.is_some_and(|(parked, _)| parked == segment)
-                })
-            };
-            live(operation.segment)
-                || matches!(operation.when, When::At(at) if live(at.segment))
-                || matches!(operation.command, LaneCommand::Segment { id, .. } | LaneCommand::SetHostRate { id, .. } if live(id))
-        });
-        self.reserved_ready();
+            Configuring::Unchanged => Ok(None),
+            Configuring::Send(when, TrackSettingsChange::Speed(speed)) => {
+                self.execute_speed(SpeedCurve::Constant(speed), speed, when, out)
+            }
+            Configuring::Send(when, change) => {
+                let seq = self.send_lane(LaneCommand::from(change), when)?;
+                self.settings.track(seq, when, change);
+                Ok(Some(seq))
+            }
+        }
     }
 
     pub(super) fn configuring(
@@ -171,29 +106,6 @@ impl PlayerImpl {
             return Err(PlayError::Full("lane"));
         }
         Ok((Configuring::Send(when, change), Some(0)))
-    }
-
-    pub(super) fn configure(
-        &mut self,
-        change: TrackSettingsChange,
-        at: When<SessionFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        match self.configuring(change, at, out)?.0 {
-            Configuring::Apply(change) => {
-                self.settings.apply(change)?;
-                Ok(None)
-            }
-            Configuring::Unchanged => Ok(None),
-            Configuring::Send(when, TrackSettingsChange::Speed(speed)) => {
-                self.execute_speed(SpeedCurve::Constant(speed), speed, when, out)
-            }
-            Configuring::Send(when, change) => {
-                let seq = self.send_lane(LaneCommand::from(change), when)?;
-                self.settings.track(seq, when, change);
-                Ok(Some(seq))
-            }
-        }
     }
 
     pub(super) fn preparation_closed(&self) -> bool {
@@ -307,14 +219,102 @@ impl PlayerImpl {
         }
     }
 
-    pub(super) fn cancel_speed(&mut self) {
-        match self.lane_commands.admission.take() {
-            Some(SpeedAdmission::Preparing(candidate)) => {
-                drop(candidate);
-                notify_lane(self);
-            }
-            accepted => self.lane_commands.admission = accepted,
+    pub(super) fn send_lane(
+        &mut self,
+        command: LaneCommand,
+        when: When<LaneFrame>,
+    ) -> Result<Seq, PlayError> {
+        self.send_lane_batch(vec![command], when)
+    }
+
+    pub(super) fn send_lane_batch(
+        &mut self,
+        commands: Vec<LaneCommand>,
+        when: When<LaneFrame>,
+    ) -> Result<Seq, PlayError> {
+        submit_lane_batch(
+            self,
+            Batch {
+                basis: Vec::new(),
+                commands,
+            },
+            when,
+        )
+    }
+
+    pub(super) fn send_speed_programme(
+        &mut self,
+        commands: Vec<LaneCommand>,
+        when: When<LaneFrame>,
+    ) -> Result<Seq, PlayError> {
+        let lane = self.lane.sender().ok_or(PlayError::NotReady)?;
+        let basis = vec![(LaneTarget::Speed, lane.basis(LaneTarget::Speed, when))];
+        submit_lane_batch(self, Batch { basis, commands }, when)
+    }
+
+    pub(super) fn set_speed(
+        &mut self,
+        mut speed: SpeedCurve,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        if let SpeedCurve::Constant(speed) = speed {
+            return self.configure(TrackSettingsChange::Speed(speed), at, out);
         }
+        let final_speed = check_curve(&mut speed)?;
+        speed_admission(self, at, out)?;
+        let when = self.lane_when(at, out)?;
+        self.execute_speed(speed, final_speed, when, out)
+    }
+
+    pub(super) fn settle_lane(&mut self) {
+        let accepting = self.lane.sender().is_some();
+        while let Some(receipt) = self.lane.receipt() {
+            if accepting {
+                self.settings.settle(&receipt);
+            }
+            let seq = receipt.seq();
+            finish_speed(self, seq);
+            let settled = match receipt.outcome() {
+                Outcome::Applied { at, data } => {
+                    if accepting {
+                        apply_lane(self, seq, *at, data);
+                    }
+                    Settled::Applied { seq, at: *at }
+                }
+                Outcome::Rejected(reason) => {
+                    if accepting {
+                        self.segment.answer_request(seq, Err(*reason));
+                        self.lane_commands.retain(|operation| operation.seq != seq);
+                    }
+                    warn!(?reason, "lane command was rejected");
+                    Settled::Rejected {
+                        seq,
+                        reason: rejection(reason, |failure| PlayError::Lane(*failure)),
+                    }
+                }
+            };
+            self.lane_commands.receipts.push_back(settled);
+        }
+        if !accepting {
+            return;
+        }
+        let current = self.segment.id;
+        let adoptions = &self.adoptions;
+        self.lane_commands.retain(|operation| {
+            if !operation.applied {
+                return true;
+            }
+            let live = |segment| {
+                segment == current || adoptions.inflight.iter().any(|adoption| {
+                    adoption.segment == segment || adoption.parked.is_some_and(|(parked, _)| parked == segment)
+                })
+            };
+            live(operation.segment)
+                || matches!(operation.when, When::At(at) if live(at.segment))
+                || matches!(operation.command, LaneCommand::Segment { id, .. } | LaneCommand::SetHostRate { id, .. } if live(id))
+        });
+        self.reserved_ready();
     }
 
     pub(super) fn speed_unanswered(&self) -> bool {

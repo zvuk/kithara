@@ -36,55 +36,6 @@ fn invalidates_output(part: &DeckPart, slot: Slot) -> bool {
 }
 
 impl Deck {
-    pub(in crate::rt) fn validate_output_programs(
-        &self,
-        commands: &[DeckPart],
-    ) -> Result<(), DeckRefusal> {
-        for (index, part) in commands.iter().enumerate() {
-            let DeckPart::GainProgram {
-                slot,
-                binding,
-                authority,
-                ..
-            } = part
-            else {
-                continue;
-            };
-            let track = self
-                .tracks
-                .at(*slot)
-                .ok_or(DeckRefusal::Empty { slot: *slot })?;
-            if self.epoch != Some(binding.epoch()) {
-                return Err(DeckRefusal::AxisRestarted);
-            }
-            if track.slot_binding(binding.epoch()) != Some(*binding)
-                || track.output_snapshot().authority() != *authority
-                || track.state() == SlotState::Ended
-                || commands.iter().any(|part| invalidates_output(part, *slot))
-            {
-                return Err(DeckRefusal::Outdated { slot: *slot });
-            }
-            if commands[..index].iter().any(|part| {
-                matches!(part,
-                DeckPart::GainProgram { slot: target, .. } if *target == *slot)
-            }) {
-                return Err(DeckRefusal::Occupied { slot: *slot });
-            }
-        }
-        Ok(())
-    }
-
-    pub(in crate::rt) fn output_finished(&self, commands: &[DeckPart], seq: Seq) -> bool {
-        !self.programs.has_seq(seq)
-            && !self
-                .tracks
-                .slots()
-                .any(|slot| self.tracks.at(slot).and_then(PlayerTrack::output_program) == Some(seq))
-            && !commands
-                .iter()
-                .any(|part| matches!(part, DeckPart::Stop { .. }))
-    }
-
     pub(in crate::rt) fn complete_output(
         &self,
         level: &mut LevelInbox<'_, DeckProtocol>,
@@ -164,5 +115,54 @@ impl Deck {
         }
         self.epoch = Some(epoch);
         self.output_meter.reset();
+    }
+
+    pub(in crate::rt) fn output_finished(&self, commands: &[DeckPart], seq: Seq) -> bool {
+        !self.programs.has_seq(seq)
+            && !self
+                .tracks
+                .slots()
+                .any(|slot| self.tracks.at(slot).and_then(PlayerTrack::output_program) == Some(seq))
+            && !commands
+                .iter()
+                .any(|part| matches!(part, DeckPart::Stop { .. }))
+    }
+
+    pub(in crate::rt) fn validate_output_programs(
+        &self,
+        commands: &[DeckPart],
+    ) -> Result<(), DeckRefusal> {
+        for (index, part) in commands.iter().enumerate() {
+            let DeckPart::GainProgram {
+                slot,
+                binding,
+                authority,
+                ..
+            } = part
+            else {
+                continue;
+            };
+            let track = self
+                .tracks
+                .at(*slot)
+                .ok_or(DeckRefusal::Empty { slot: *slot })?;
+            if self.epoch != Some(binding.epoch()) {
+                return Err(DeckRefusal::AxisRestarted);
+            }
+            if track.slot_binding(binding.epoch()) != Some(*binding)
+                || track.output_snapshot().authority() != *authority
+                || track.state() == SlotState::Ended
+                || commands.iter().any(|part| invalidates_output(part, *slot))
+            {
+                return Err(DeckRefusal::Outdated { slot: *slot });
+            }
+            if commands[..index].iter().any(|part| {
+                matches!(part,
+                DeckPart::GainProgram { slot: target, .. } if *target == *slot)
+            }) {
+                return Err(DeckRefusal::Occupied { slot: *slot });
+            }
+        }
+        Ok(())
     }
 }

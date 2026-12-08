@@ -132,8 +132,8 @@ enum Holds {
 }
 
 impl Holds {
-    const SMALL: Self = Self::Modal(100.0, 60.0);
     const OVERSIZE: Self = Self::Modal(600.0, 400.0);
+    const SMALL: Self = Self::Modal(100.0, 60.0);
 
     fn documents(self) -> MemResolver {
         let modal = match self {

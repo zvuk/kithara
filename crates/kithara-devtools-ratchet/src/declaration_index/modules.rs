@@ -13,17 +13,6 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub(super) fn root(file: PathBuf) -> Option<Self> {
-        let dir = file.parent()?.to_path_buf();
-        Some(Self {
-            module: (file.clone(), Vec::new()),
-            file,
-            inline: Vec::new(),
-            path_dir: dir.clone(),
-            dir,
-        })
-    }
-
     pub(super) fn child(&self, name: String) -> Self {
         let mut module = self.module.clone();
         module.1.push(name.clone());
@@ -49,6 +38,17 @@ impl Source {
         self.file = file;
         self.inline.clear();
         Some(self)
+    }
+
+    pub(super) fn root(file: PathBuf) -> Option<Self> {
+        let dir = file.parent()?.to_path_buf();
+        Some(Self {
+            module: (file.clone(), Vec::new()),
+            file,
+            inline: Vec::new(),
+            path_dir: dir.clone(),
+            dir,
+        })
     }
 }
 

@@ -68,6 +68,34 @@ impl<R: Seek> ReadSeekAdapter<R> {
         }
     }
 
+    pub(crate) fn byte_len_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.byte_len)
+    }
+
+    pub(crate) fn byte_pos_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.byte_pos)
+    }
+
+    fn probe_byte_len(reader: &mut R) -> Option<u64> {
+        let current = reader.stream_position().ok()?;
+        let end = reader.seek(SeekFrom::End(0)).ok()?;
+        reader.seek(SeekFrom::Start(current)).ok()?;
+        Some(end)
+    }
+
+    #[cfg(feature = "symphonia")]
+    pub(crate) fn resolve_byte_len(&mut self) {
+        if self.byte_len.load(Ordering::Acquire) == 0
+            && let Some(len) = Self::probe_byte_len(&mut self.inner)
+        {
+            self.byte_len.store(len, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn seek_enabled_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.seek_enabled)
+    }
+
     pub(crate) fn with_range(mut self, range: Range<u64>) -> io::Result<Self> {
         if range.start > range.end {
             return Err(io::Error::new(
@@ -80,34 +108,6 @@ impl<R: Seek> ReadSeekAdapter<R> {
         self.byte_pos.store(range.start, Ordering::Release);
         self.range = Some(range);
         Ok(self)
-    }
-
-    pub(crate) fn byte_len_handle(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.byte_len)
-    }
-
-    pub(crate) fn byte_pos_handle(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.byte_pos)
-    }
-
-    #[cfg(feature = "symphonia")]
-    pub(crate) fn resolve_byte_len(&mut self) {
-        if self.byte_len.load(Ordering::Acquire) == 0
-            && let Some(len) = Self::probe_byte_len(&mut self.inner)
-        {
-            self.byte_len.store(len, Ordering::Release);
-        }
-    }
-
-    fn probe_byte_len(reader: &mut R) -> Option<u64> {
-        let current = reader.stream_position().ok()?;
-        let end = reader.seek(SeekFrom::End(0)).ok()?;
-        reader.seek(SeekFrom::Start(current)).ok()?;
-        Some(end)
-    }
-
-    pub(crate) fn seek_enabled_handle(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.seek_enabled)
     }
 }
 

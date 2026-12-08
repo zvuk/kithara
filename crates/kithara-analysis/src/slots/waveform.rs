@@ -110,6 +110,14 @@ where
 
 #[cfg(feature = "analysis-energy")]
 impl Slot {
+    pub(crate) fn bounds(&self, extent: Option<u64>) -> Result<Option<ActiveBounds>, BlobError> {
+        self.energy
+            .as_ref()
+            .map(|energy| energy.active_bounds(extent))
+            .transpose()
+            .map(Option::flatten)
+    }
+
     pub(crate) fn enable_energy<S>(
         mut self,
         rate: NonZeroU32,
@@ -145,19 +153,11 @@ impl Slot {
             .transpose()
     }
 
-    pub(crate) fn bounds(&self, extent: Option<u64>) -> Result<Option<ActiveBounds>, BlobError> {
-        self.energy
-            .as_ref()
-            .map(|energy| energy.active_bounds(extent))
-            .transpose()
-            .map(Option::flatten)
+    pub(crate) fn restore_energy(&mut self, resume: Option<EnergyResume>) -> Result<(), BlobError> {
+        super::restore(self.energy.as_mut(), resume, EnergyAnalyzer::restore)
     }
 
     pub(crate) fn write_energy_resume(&self) -> Option<Vec<u8>> {
         self.energy.as_ref().map(EnergyAnalyzer::write_resume)
-    }
-
-    pub(crate) fn restore_energy(&mut self, resume: Option<EnergyResume>) -> Result<(), BlobError> {
-        super::restore(self.energy.as_mut(), resume, EnergyAnalyzer::restore)
     }
 }

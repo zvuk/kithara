@@ -21,14 +21,14 @@ impl FfiOutputMeter {
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl FfiOutputMeter {
-    /// The latest complete window this reader has yet to poll.
-    pub fn poll(&self) -> Option<FfiOutputLevels> {
-        self.reader.lock().poll().map(Into::into)
-    }
-
     /// The latest complete window, without advancing the poll cursor.
     pub fn latest(&self) -> Option<FfiOutputLevels> {
         self.reader.lock().latest().map(Into::into)
+    }
+
+    /// The latest complete window this reader has yet to poll.
+    pub fn poll(&self) -> Option<FfiOutputLevels> {
+        self.reader.lock().poll().map(Into::into)
     }
 
     /// Retires this reader; later reads return nothing. Repeated calls do nothing.

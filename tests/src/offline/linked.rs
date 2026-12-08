@@ -272,68 +272,6 @@ fn speed_trace_evidence(
 }
 
 impl ObservedTrack {
-    fn trace_entry(
-        &self,
-        event: &str,
-        details: &serde_json::Value,
-        out: &Outbox<'_>,
-    ) -> serde_json::Value {
-        let snapshot = self.inner.snapshot();
-        let pass = out.pass();
-        let slot = pass.and_then(|pass| {
-            snapshot
-                .slot
-                .and_then(|slot| pass.deck.slots.get(usize::from(slot.get())).copied())
-        });
-        serde_json::json!({
-            "event": event,
-            "details": details,
-            "item": u64::from(snapshot.item),
-            "pass": pass.map(|pass| serde_json::json!({"now": i64::from(pass.now), "delivery": pass.delivery.get(), "sample_rate": pass.deck.sample_rate})),
-            "slot": slot.map(|slot| format!("{slot:?}")),
-            "track": format!("{snapshot:?}"),
-        })
-    }
-
-    fn trace(&self, event: &str, details: &serde_json::Value, out: &Outbox<'_>) {
-        let entry = self.trace_entry(event, details, out);
-        self.observation.lock().timeline.push(entry);
-    }
-
-    fn trace_command(&self, command: &TrackCommand, out: &Outbox<'_>) -> Option<serde_json::Value> {
-        let details = match command {
-            TrackCommand::Load { position, .. } => {
-                Some(serde_json::json!({"Load": {"position_ns": position.as_nanos().to_string()}}))
-            }
-            TrackCommand::Seat { slot, at } => {
-                Some(serde_json::json!({"Seat": {"slot": slot.get(), "at": format!("{at:?}")}}))
-            }
-            TrackCommand::Fade {
-                at,
-                envelope: settings,
-                dir,
-            } => Some(
-                serde_json::json!({"Fade": {"at": format!("{at:?}"), "settings": format!("{settings:?}"), "dir": format!("{dir:?}")}}),
-            ),
-            TrackCommand::Play { at } => Some(serde_json::json!({"Play": format!("{at:?}")})),
-            TrackCommand::Pause { at } => Some(serde_json::json!({"Pause": format!("{at:?}")})),
-            TrackCommand::Seek { to } => {
-                Some(serde_json::json!({"Seek": to.as_nanos().to_string()}))
-            }
-            TrackCommand::Jump { to, at } => Some(
-                serde_json::json!({"Jump": {"to_ns": to.as_nanos().to_string(), "at": i64::from(*at)}}),
-            ),
-            TrackCommand::Align { to, at, .. } => Some(
-                serde_json::json!({"Align": {"to_ns": to.as_nanos().to_string(), "speed": null, "at": i64::from(*at)}}),
-            ),
-            TrackCommand::SetSpeed { at, .. } => {
-                Some(serde_json::json!({"SetSpeed": {"speed": null, "at": format!("{at:?}")}}))
-            }
-            _ => None,
-        };
-        details.map(|details| self.trace_entry("command", &details, out))
-    }
-
     fn native_seek(&self, command: &TrackCommand) -> Option<(Position, TrackSnapshot)> {
         match command {
             TrackCommand::Seek { to }
@@ -348,52 +286,16 @@ impl ObservedTrack {
         }
     }
 
-    fn record_native_seek(
-        &self,
-        seq: Option<Seq>,
-        native: Option<(Position, TrackSnapshot)>,
-        origin: Option<LinkReceiptOrigin>,
-    ) {
-        if let Some(seq) = seq
-            && let Some((position, before)) = native
-            && let Some(curve) = self.inner.prepared_speed().cloned()
-        {
+    fn record(&self, settled: &Settled, origin: Option<LinkReceiptOrigin>) {
+        if !matches!(settled, Settled::Pending) {
+            let item = self.inner.snapshot().item;
             let mut observation = self.observation.lock();
-            let host_input = observation
-                .owner_inputs
-                .iter()
-                .rposition(|input| input.trajectory.is_some());
-            observation.cue_curves.push(LinkCue {
-                item: before.item,
-                seq,
-                position,
-                curve,
-                before,
-                consumed: None,
-                host_input,
-                native: origin,
-                segment: None,
-            });
-        }
-    }
-
-    fn record_renewal(
-        ticked: &mut Option<usize>,
-        observation: &mut LinkObservation,
-        item: TrackId,
-        at: When<SessionFrame>,
-        landing: Option<(Position, SessionFrame)>,
-    ) {
-        if let (When::At(at), None) = (at, landing)
-            && *ticked == Some(observation.owner_inputs.len())
-        {
-            observation.owner_inputs.push(LinkOwnerInput {
-                item: Some(item),
-                at: Some(at),
-                trajectory: None,
-                kind: LinkOwnerInputKind::Renewal,
-            });
-            *ticked = Some(observation.owner_inputs.len());
+            observation.settled.push((item, settled.clone()));
+            if let Some(origin) = origin {
+                observation
+                    .placement_receipts
+                    .push((item, origin, settled.clone()));
+            }
         }
     }
 
@@ -467,102 +369,121 @@ impl ObservedTrack {
         }
     }
 
-    fn record(&self, settled: &Settled, origin: Option<LinkReceiptOrigin>) {
-        if !matches!(settled, Settled::Pending) {
-            let item = self.inner.snapshot().item;
+    fn record_native_seek(
+        &self,
+        seq: Option<Seq>,
+        native: Option<(Position, TrackSnapshot)>,
+        origin: Option<LinkReceiptOrigin>,
+    ) {
+        if let Some(seq) = seq
+            && let Some((position, before)) = native
+            && let Some(curve) = self.inner.prepared_speed().cloned()
+        {
             let mut observation = self.observation.lock();
-            observation.settled.push((item, settled.clone()));
-            if let Some(origin) = origin {
-                observation
-                    .placement_receipts
-                    .push((item, origin, settled.clone()));
-            }
+            let host_input = observation
+                .owner_inputs
+                .iter()
+                .rposition(|input| input.trajectory.is_some());
+            observation.cue_curves.push(LinkCue {
+                item: before.item,
+                seq,
+                position,
+                curve,
+                before,
+                consumed: None,
+                host_input,
+                native: origin,
+                segment: None,
+            });
         }
+    }
+
+    fn record_renewal(
+        ticked: &mut Option<usize>,
+        observation: &mut LinkObservation,
+        item: TrackId,
+        at: When<SessionFrame>,
+        landing: Option<(Position, SessionFrame)>,
+    ) {
+        if let (When::At(at), None) = (at, landing)
+            && *ticked == Some(observation.owner_inputs.len())
+        {
+            observation.owner_inputs.push(LinkOwnerInput {
+                item: Some(item),
+                at: Some(at),
+                trajectory: None,
+                kind: LinkOwnerInputKind::Renewal,
+            });
+            *ticked = Some(observation.owner_inputs.len());
+        }
+    }
+
+    fn trace(&self, event: &str, details: &serde_json::Value, out: &Outbox<'_>) {
+        let entry = self.trace_entry(event, details, out);
+        self.observation.lock().timeline.push(entry);
+    }
+
+    fn trace_command(&self, command: &TrackCommand, out: &Outbox<'_>) -> Option<serde_json::Value> {
+        let details = match command {
+            TrackCommand::Load { position, .. } => {
+                Some(serde_json::json!({"Load": {"position_ns": position.as_nanos().to_string()}}))
+            }
+            TrackCommand::Seat { slot, at } => {
+                Some(serde_json::json!({"Seat": {"slot": slot.get(), "at": format!("{at:?}")}}))
+            }
+            TrackCommand::Fade {
+                at,
+                envelope: settings,
+                dir,
+            } => Some(
+                serde_json::json!({"Fade": {"at": format!("{at:?}"), "settings": format!("{settings:?}"), "dir": format!("{dir:?}")}}),
+            ),
+            TrackCommand::Play { at } => Some(serde_json::json!({"Play": format!("{at:?}")})),
+            TrackCommand::Pause { at } => Some(serde_json::json!({"Pause": format!("{at:?}")})),
+            TrackCommand::Seek { to } => {
+                Some(serde_json::json!({"Seek": to.as_nanos().to_string()}))
+            }
+            TrackCommand::Jump { to, at } => Some(
+                serde_json::json!({"Jump": {"to_ns": to.as_nanos().to_string(), "at": i64::from(*at)}}),
+            ),
+            TrackCommand::Align { to, at, .. } => Some(
+                serde_json::json!({"Align": {"to_ns": to.as_nanos().to_string(), "speed": null, "at": i64::from(*at)}}),
+            ),
+            TrackCommand::SetSpeed { at, .. } => {
+                Some(serde_json::json!({"SetSpeed": {"speed": null, "at": format!("{at:?}")}}))
+            }
+            _ => None,
+        };
+        details.map(|details| self.trace_entry("command", &details, out))
+    }
+
+    fn trace_entry(
+        &self,
+        event: &str,
+        details: &serde_json::Value,
+        out: &Outbox<'_>,
+    ) -> serde_json::Value {
+        let snapshot = self.inner.snapshot();
+        let pass = out.pass();
+        let slot = pass.and_then(|pass| {
+            snapshot
+                .slot
+                .and_then(|slot| pass.deck.slots.get(usize::from(slot.get())).copied())
+        });
+        serde_json::json!({
+            "event": event,
+            "details": details,
+            "item": u64::from(snapshot.item),
+            "pass": pass.map(|pass| serde_json::json!({"now": i64::from(pass.now), "delivery": pass.delivery.get(), "sample_rate": pass.deck.sample_rate})),
+            "slot": slot.map(|slot| format!("{slot:?}")),
+            "track": format!("{snapshot:?}"),
+        })
     }
 }
 
 impl Player for ObservedTrack {
     type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
-
-    delegate::delegate! {
-        to self.inner {
-            fn snapshot(&self) -> Self::Snapshot;
-        }
-    }
-
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        let result = self.inner.entry(bound);
-        let snapshot = self.inner.snapshot();
-        self.observation.lock().timeline.push(serde_json::json!({
-            "event": "entry",
-            "item": u64::from(snapshot.item),
-            "bound": format!("{bound:?}"),
-            "frame": result.map(i64::from),
-            "track": format!("{snapshot:?}"),
-        }));
-        result
-    }
-
-    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
-        self.inner.tick(now, out);
-        self.ticked = Some(self.observation.lock().owner_inputs.len());
-        let item = self.inner.snapshot().item;
-        while let Some(receipt) = self.inner.lane_receipt() {
-            self.record_lane(&receipt);
-            self.receipts.push_back(receipt);
-        }
-        let mut observation = self.observation.lock();
-        let ready: Vec<_> = observation
-            .cue_curves
-            .iter()
-            .filter_map(|cue| {
-                (cue.item == item && cue.native == Some(LinkReceiptOrigin::Deck)
-                && observation.placement_receipts.iter().any(|(owner, origin, receipt)| {
-                    *owner == item && *origin == LinkReceiptOrigin::Deck
-                        && matches!(receipt, Settled::Applied { seq, .. } if *seq == cue.seq)
-                })).then_some(cue.seq)
-            })
-            .collect();
-        for seq in ready {
-            if !observation.ready_cues.contains(&(item, seq)) {
-                observation.ready_cues.push((item, seq));
-            }
-        }
-        drop(observation);
-        let snapshot = self.inner.snapshot();
-        if let Some(mark) = snapshot.mark
-            && let Some(pass) = out.pass()
-            && let Some(slot) = snapshot
-                .slot
-                .and_then(|slot| pass.deck.slots.get(usize::from(slot.get())))
-            && slot.mark == Some(mark)
-            && slot.state == SlotState::Playing
-        {
-            let mut observation = self.observation.lock();
-            if !observation.cue_curves.iter().any(|cue| {
-                cue.item == item
-                    && cue
-                        .consumed
-                        .and_then(|slot| slot.mark)
-                        .is_some_and(|first| first.lane.segment == mark.lane.segment)
-            }) && let Some(index) = observation.cue_curves.iter().rposition(|cue| {
-                cue.item == item
-                    && cue.consumed.is_none()
-                    && observation.ready_cues.contains(&(item, cue.seq))
-                    && cue
-                        .before
-                        .mark
-                        .is_none_or(|before| before.lane.segment != mark.lane.segment)
-                    && cue
-                        .segment
-                        .is_none_or(|segment| segment == mark.lane.segment)
-                    && (cue.native != Some(LinkReceiptOrigin::Deck) || cue.segment.is_some())
-            }) {
-                observation.cue_curves[index].consumed = Some(*slot);
-            }
-        }
-    }
 
     fn apply(
         &mut self,
@@ -720,6 +641,19 @@ impl Player for ObservedTrack {
         Ok(seq)
     }
 
+    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+        let result = self.inner.entry(bound);
+        let snapshot = self.inner.snapshot();
+        self.observation.lock().timeline.push(serde_json::json!({
+            "event": "entry",
+            "item": u64::from(snapshot.item),
+            "bound": format!("{bound:?}"),
+            "frame": result.map(i64::from),
+            "track": format!("{snapshot:?}"),
+        }));
+        result
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
         if let TrackReceipt::Event(event) = &receipt {
             let diagnostic = match event {
@@ -853,69 +787,75 @@ impl Player for ObservedTrack {
         self.record(&settled, origin);
         settled
     }
+
+    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
+        self.inner.tick(now, out);
+        self.ticked = Some(self.observation.lock().owner_inputs.len());
+        let item = self.inner.snapshot().item;
+        while let Some(receipt) = self.inner.lane_receipt() {
+            self.record_lane(&receipt);
+            self.receipts.push_back(receipt);
+        }
+        let mut observation = self.observation.lock();
+        let ready: Vec<_> = observation
+            .cue_curves
+            .iter()
+            .filter_map(|cue| {
+                (cue.item == item && cue.native == Some(LinkReceiptOrigin::Deck)
+                && observation.placement_receipts.iter().any(|(owner, origin, receipt)| {
+                    *owner == item && *origin == LinkReceiptOrigin::Deck
+                        && matches!(receipt, Settled::Applied { seq, .. } if *seq == cue.seq)
+                })).then_some(cue.seq)
+            })
+            .collect();
+        for seq in ready {
+            if !observation.ready_cues.contains(&(item, seq)) {
+                observation.ready_cues.push((item, seq));
+            }
+        }
+        drop(observation);
+        let snapshot = self.inner.snapshot();
+        if let Some(mark) = snapshot.mark
+            && let Some(pass) = out.pass()
+            && let Some(slot) = snapshot
+                .slot
+                .and_then(|slot| pass.deck.slots.get(usize::from(slot.get())))
+            && slot.mark == Some(mark)
+            && slot.state == SlotState::Playing
+        {
+            let mut observation = self.observation.lock();
+            if !observation.cue_curves.iter().any(|cue| {
+                cue.item == item
+                    && cue
+                        .consumed
+                        .and_then(|slot| slot.mark)
+                        .is_some_and(|first| first.lane.segment == mark.lane.segment)
+            }) && let Some(index) = observation.cue_curves.iter().rposition(|cue| {
+                cue.item == item
+                    && cue.consumed.is_none()
+                    && observation.ready_cues.contains(&(item, cue.seq))
+                    && cue
+                        .before
+                        .mark
+                        .is_none_or(|before| before.lane.segment != mark.lane.segment)
+                    && cue
+                        .segment
+                        .is_none_or(|segment| segment == mark.lane.segment)
+                    && (cue.native != Some(LinkReceiptOrigin::Deck) || cue.segment.is_some())
+            }) {
+                observation.cue_curves[index].consumed = Some(*slot);
+            }
+        }
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn snapshot(&self) -> Self::Snapshot;
+        }
+    }
 }
 
 impl Track for ObservedTrack {
-    delegate::delegate! {
-        to self.inner {
-            fn wants_output(&self) -> bool;
-            fn admit(&mut self, change: TrackSettingsChange, at: When<SessionFrame>, out: &Outbox<'_>) -> Result<Option<usize>, PlayError>;
-            fn projected(&self) -> TrackSettings;
-            fn source_request(&self) -> Option<Seq>;
-            fn source_closed(&self) -> bool;
-            fn prepared_speed(&self) -> Option<&kithara::sync::SpeedCurve>;
-            fn prepare_entry(&mut self, at: SessionFrame, out: &mut Outbox<'_>) -> Result<bool, PlayError>;
-            fn planned_law(&self, at: SessionFrame) -> Result<kithara::sync::SpeedCurve, PlayError>;
-            fn planned_end(&self, sample_rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError>;
-            fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
-            fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>);
-        }
-    }
-
-    fn seek(&mut self, to: Position, out: &mut Outbox<'_>) -> Result<Option<SeekBatch>, PlayError> {
-        let command = TrackCommand::Seek { to };
-        let traced = self.trace_command(&command, out);
-        let native = self.native_seek(&command);
-        let result = self.inner.seek(to, out);
-        if let Some(entry) = traced {
-            let admission =
-                self.trace_entry("admission", &serde_json::json!(format!("{result:?}")), out);
-            let mut observation = self.observation.lock();
-            observation.timeline.push(entry);
-            observation.timeline.push(admission);
-        }
-        let batch = result?;
-        if let Some(batch) = batch {
-            let origin = match batch {
-                SeekBatch::Deck(_) => LinkReceiptOrigin::Deck,
-                SeekBatch::Lane(_) => LinkReceiptOrigin::Lane,
-            };
-            self.record_native_seek(Some(batch.seq()), native, Some(origin));
-            self.observation
-                .lock()
-                .seeks
-                .push((self.inner.snapshot().item, origin, batch.seq()));
-        }
-        Ok(batch)
-    }
-
-    fn planned(
-        &self,
-        at: SessionFrame,
-        sample_rate: NonZeroU32,
-    ) -> Result<(Position, f64), PlayError> {
-        let result = self.inner.planned(at, sample_rate);
-        self.observation.lock().timeline.push(serde_json::json!({
-            "event": "planned",
-            "item": u64::from(self.inner.snapshot().item),
-            "at": i64::from(at),
-            "sample_rate": sample_rate.get(),
-            "result": format!("{result:?}"),
-            "track": format!("{:?}", self.inner.snapshot()),
-        }));
-        result
-    }
-
     fn cue(
         &mut self,
         position: Position,
@@ -961,6 +901,66 @@ impl Track for ObservedTrack {
         self.record_lane(&receipt);
         Some(receipt)
     }
+
+    fn planned(
+        &self,
+        at: SessionFrame,
+        sample_rate: NonZeroU32,
+    ) -> Result<(Position, f64), PlayError> {
+        let result = self.inner.planned(at, sample_rate);
+        self.observation.lock().timeline.push(serde_json::json!({
+            "event": "planned",
+            "item": u64::from(self.inner.snapshot().item),
+            "at": i64::from(at),
+            "sample_rate": sample_rate.get(),
+            "result": format!("{result:?}"),
+            "track": format!("{:?}", self.inner.snapshot()),
+        }));
+        result
+    }
+
+    fn seek(&mut self, to: Position, out: &mut Outbox<'_>) -> Result<Option<SeekBatch>, PlayError> {
+        let command = TrackCommand::Seek { to };
+        let traced = self.trace_command(&command, out);
+        let native = self.native_seek(&command);
+        let result = self.inner.seek(to, out);
+        if let Some(entry) = traced {
+            let admission =
+                self.trace_entry("admission", &serde_json::json!(format!("{result:?}")), out);
+            let mut observation = self.observation.lock();
+            observation.timeline.push(entry);
+            observation.timeline.push(admission);
+        }
+        let batch = result?;
+        if let Some(batch) = batch {
+            let origin = match batch {
+                SeekBatch::Deck(_) => LinkReceiptOrigin::Deck,
+                SeekBatch::Lane(_) => LinkReceiptOrigin::Lane,
+            };
+            self.record_native_seek(Some(batch.seq()), native, Some(origin));
+            self.observation
+                .lock()
+                .seeks
+                .push((self.inner.snapshot().item, origin, batch.seq()));
+        }
+        Ok(batch)
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn wants_output(&self) -> bool;
+            fn admit(&mut self, change: TrackSettingsChange, at: When<SessionFrame>, out: &Outbox<'_>) -> Result<Option<usize>, PlayError>;
+            fn projected(&self) -> TrackSettings;
+            fn source_request(&self) -> Option<Seq>;
+            fn source_closed(&self) -> bool;
+            fn prepared_speed(&self) -> Option<&kithara::sync::SpeedCurve>;
+            fn prepare_entry(&mut self, at: SessionFrame, out: &mut Outbox<'_>) -> Result<bool, PlayError>;
+            fn planned_law(&self, at: SessionFrame) -> Result<kithara::sync::SpeedCurve, PlayError>;
+            fn planned_end(&self, sample_rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError>;
+            fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
+            fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>);
+        }
+    }
 }
 
 pub struct LinkedQueueHandle<S>
@@ -991,6 +991,10 @@ impl<S> LinkedQueueHandle<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    pub fn observe<Value>(&self, read: impl FnOnce(&LinkObservation) -> Value) -> Value {
+        read(&self.observation.lock())
+    }
+
     pub fn probe(&self, command: LinkProbeCommand<S>) {
         let wake = {
             let mut probes = self.commands.lock();
@@ -1000,23 +1004,6 @@ where
         if let Some(wake) = wake {
             wake.wake();
         }
-    }
-
-    delegate::delegate! {
-        to self {
-            #[field(id)]
-            pub const fn id(&self) -> DeckId;
-            #[field(&control)]
-            pub const fn control(&self) -> &QueueControl<S>;
-        }
-    }
-
-    pub fn observe<Value>(&self, read: impl FnOnce(&LinkObservation) -> Value) -> Value {
-        read(&self.observation.lock())
-    }
-
-    pub async fn read_snapshot(&self) -> Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)> {
-        self.read_snapshot_with(|_, snapshot| snapshot).await
     }
 
     /// Queues a synchronized snapshot and outcome query for the next owner drain pass.
@@ -1037,6 +1024,10 @@ where
             }),
         });
         reply
+    }
+
+    pub async fn read_snapshot(&self) -> Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)> {
+        self.read_snapshot_with(|_, snapshot| snapshot).await
     }
 
     /// Read tracks and their recorded outcomes in the same owner pass.
@@ -1068,6 +1059,15 @@ where
                 .find(|track| track.track.item == item)
                 .cloned()
         })
+    }
+
+    delegate::delegate! {
+        to self {
+            #[field(id)]
+            pub const fn id(&self) -> DeckId;
+            #[field(&control)]
+            pub const fn control(&self) -> &QueueControl<S>;
+        }
     }
 }
 
@@ -1141,64 +1141,6 @@ impl<S> ObservedQueue<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    fn publish(&self) {
-        self.observation.lock().tracks = self.inner.tracks_active().map(Player::snapshot).collect();
-    }
-
-    fn publish_pass(&self, pass: DeckPass<'_>) {
-        self.publish_observation(pass, true);
-    }
-
-    fn publish_consumed(&self, pass: DeckPass<'_>) {
-        self.publish_observation(pass, false);
-    }
-
-    fn publish_observation(&self, pass: DeckPass<'_>, publish_tracks: bool) {
-        let mut slots = [kithara_render::bridge::Slot::new(0); 8];
-        let mut slot_len = 0usize;
-        let mut slot_overflow = Vec::new();
-        let mut observation = self.observation.lock();
-        {
-            let LinkObservation {
-                mixer,
-                consumed_rate,
-                consumed,
-                capture,
-                tracks,
-                ..
-            } = &mut *observation;
-            if let Some(mixer) = mixer.as_mut() {
-                mixer.clone_from(pass.deck);
-            }
-            *consumed_rate = NonZeroU32::new(pass.deck.sample_rate);
-            consumed.clear();
-            if publish_tracks {
-                tracks.clear();
-            }
-            for track in self.inner.tracks_active() {
-                let snapshot = track.snapshot();
-                if let Some(slot) = snapshot.track.slot {
-                    if capture.is_some() {
-                        push_unique_slot(&mut slots, &mut slot_len, &mut slot_overflow, slot);
-                    }
-                    if let Some(slot_snapshot) =
-                        pass.deck.slots.get(usize::from(slot.get())).copied()
-                    {
-                        let item = snapshot.track.item;
-                        consumed.push((item, slot_snapshot));
-                        if let Some(capture) = capture.as_mut() {
-                            record_consumed_slot(capture, pass.now, item, slot, slot_snapshot);
-                        }
-                    }
-                }
-                if publish_tracks {
-                    tracks.push(snapshot);
-                }
-            }
-        }
-        drop(observation);
-    }
-
     fn capture_native(&self, receipt: &TrackReceipt<'_>) {
         if let TrackReceipt::Deck {
             seq,
@@ -1307,6 +1249,64 @@ where
             }
         }
     }
+
+    fn publish(&self) {
+        self.observation.lock().tracks = self.inner.tracks_active().map(Player::snapshot).collect();
+    }
+
+    fn publish_consumed(&self, pass: DeckPass<'_>) {
+        self.publish_observation(pass, false);
+    }
+
+    fn publish_observation(&self, pass: DeckPass<'_>, publish_tracks: bool) {
+        let mut slots = [kithara_render::bridge::Slot::new(0); 8];
+        let mut slot_len = 0usize;
+        let mut slot_overflow = Vec::new();
+        let mut observation = self.observation.lock();
+        {
+            let LinkObservation {
+                mixer,
+                consumed_rate,
+                consumed,
+                capture,
+                tracks,
+                ..
+            } = &mut *observation;
+            if let Some(mixer) = mixer.as_mut() {
+                mixer.clone_from(pass.deck);
+            }
+            *consumed_rate = NonZeroU32::new(pass.deck.sample_rate);
+            consumed.clear();
+            if publish_tracks {
+                tracks.clear();
+            }
+            for track in self.inner.tracks_active() {
+                let snapshot = track.snapshot();
+                if let Some(slot) = snapshot.track.slot {
+                    if capture.is_some() {
+                        push_unique_slot(&mut slots, &mut slot_len, &mut slot_overflow, slot);
+                    }
+                    if let Some(slot_snapshot) =
+                        pass.deck.slots.get(usize::from(slot.get())).copied()
+                    {
+                        let item = snapshot.track.item;
+                        consumed.push((item, slot_snapshot));
+                        if let Some(capture) = capture.as_mut() {
+                            record_consumed_slot(capture, pass.now, item, slot, slot_snapshot);
+                        }
+                    }
+                }
+                if publish_tracks {
+                    tracks.push(snapshot);
+                }
+            }
+        }
+        drop(observation);
+    }
+
+    fn publish_pass(&self, pass: DeckPass<'_>) {
+        self.publish_observation(pass, true);
+    }
 }
 
 impl<S> DeckControl for ObservedQueue<S>
@@ -1324,23 +1324,6 @@ impl<S> HostedDeck<S> for ObservedQueue<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    delegate::delegate! {
-        to self.inner {
-            fn wants_output(&self) -> bool;
-            fn worker(&self) -> Option<&PlayWorker<S>>;
-            fn resource_prep(&self) -> Option<&ResourcePrep<S>>;
-            fn mixer_config(&self) -> DeckMixerConfig;
-            fn take_fx(&mut self) -> Vec<Box<dyn kithara::play::DeckEffect>>;
-            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
-            fn release(&mut self);
-        }
-    }
-
-    fn hold(&mut self, waker: Waker) {
-        self.commands.lock().wake = Some(waker.clone());
-        self.inner.hold(waker);
-    }
-
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         self.publish_consumed(pass);
         self.inner.drain(pass, out);
@@ -1410,6 +1393,11 @@ where
         self.publish();
     }
 
+    fn hold(&mut self, waker: Waker) {
+        self.commands.lock().wake = Some(waker.clone());
+        self.inner.hold(waker);
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         if let TrackReceipt::Loaded(receipt) = &receipt {
             let verdict = match receipt.outcome() {
@@ -1449,6 +1437,18 @@ where
         HostedDeck::tick(&mut self.inner, pass, out);
         self.publish_pass(pass);
     }
+
+    delegate::delegate! {
+        to self.inner {
+            fn wants_output(&self) -> bool;
+            fn worker(&self) -> Option<&PlayWorker<S>>;
+            fn resource_prep(&self) -> Option<&ResourcePrep<S>>;
+            fn mixer_config(&self) -> DeckMixerConfig;
+            fn take_fx(&mut self) -> Vec<Box<dyn kithara::play::DeckEffect>>;
+            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
+            fn release(&mut self);
+        }
+    }
 }
 
 impl<S> Player for ObservedQueue<S>
@@ -1457,10 +1457,6 @@ where
 {
     type Command = QueueCommand<S>;
     type Snapshot = kithara::queue::QueueSnapshot<S>;
-
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        Player::entry(&self.inner, bound)
-    }
 
     fn apply(
         &mut self,
@@ -1472,19 +1468,23 @@ where
         Ok(seq)
     }
 
+    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+        Player::entry(&self.inner, bound)
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
         let settled = Player::settle(&mut self.inner, receipt, out);
         self.publish();
         settled
     }
 
+    fn snapshot(&self) -> Self::Snapshot {
+        Player::snapshot(&self.inner)
+    }
+
     fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
         Player::tick(&mut self.inner, now, out);
         self.publish();
-    }
-
-    fn snapshot(&self) -> Self::Snapshot {
-        Player::snapshot(&self.inner)
     }
 }
 
@@ -1492,6 +1492,61 @@ impl<S> LinkedPlayer for ObservedQueue<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
+        self.observation.lock().owner_inputs.push(LinkOwnerInput {
+            item: Some(answer.item),
+            at: None,
+            trajectory: None,
+            kind: LinkOwnerInputKind::Grid {
+                answer: Box::new(answer.clone()),
+            },
+        });
+        LinkedPlayer::grid(&mut self.inner, answer, out);
+        self.publish();
+    }
+
+    fn lane_room(&self) -> usize {
+        LinkedPlayer::lane_room(&self.inner)
+    }
+
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
+        LinkedPlayer::lead(&self.inner, delivery)
+    }
+
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
+        self.observation.lock().owner_inputs.push(LinkOwnerInput {
+            item: None,
+            at: Some(at),
+            trajectory: Some(trajectory.clone()),
+            kind: LinkOwnerInputKind::Realign,
+        });
+        LinkedPlayer::realign(&mut self.inner, trajectory, at, out);
+        self.publish();
+    }
+
+    fn retime(
+        &mut self,
+        trajectory: &TempoTrajectory,
+        frames: &[SessionFrame],
+        out: &mut Outbox<'_>,
+    ) {
+        self.observation
+            .lock()
+            .owner_inputs
+            .extend(frames.iter().map(|at| LinkOwnerInput {
+                item: None,
+                at: Some(*at),
+                trajectory: Some(trajectory.clone()),
+                kind: LinkOwnerInputKind::Retime,
+            }));
+        LinkedPlayer::retime(&mut self.inner, trajectory, frames, out);
+        self.publish();
+    }
+
+    fn scope_parts(&self) -> usize {
+        LinkedPlayer::scope_parts(&self.inner)
+    }
+
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
         let (input, start) = {
             let mut observation = self.observation.lock();
@@ -1523,63 +1578,8 @@ where
         Ok(seq)
     }
 
-    fn retime(
-        &mut self,
-        trajectory: &TempoTrajectory,
-        frames: &[SessionFrame],
-        out: &mut Outbox<'_>,
-    ) {
-        self.observation
-            .lock()
-            .owner_inputs
-            .extend(frames.iter().map(|at| LinkOwnerInput {
-                item: None,
-                at: Some(*at),
-                trajectory: Some(trajectory.clone()),
-                kind: LinkOwnerInputKind::Retime,
-            }));
-        LinkedPlayer::retime(&mut self.inner, trajectory, frames, out);
-        self.publish();
-    }
-
-    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
-        self.observation.lock().owner_inputs.push(LinkOwnerInput {
-            item: Some(answer.item),
-            at: None,
-            trajectory: None,
-            kind: LinkOwnerInputKind::Grid {
-                answer: Box::new(answer.clone()),
-            },
-        });
-        LinkedPlayer::grid(&mut self.inner, answer, out);
-        self.publish();
-    }
-
     fn synced(&self) -> bool {
         LinkedPlayer::synced(&self.inner)
-    }
-
-    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
-        LinkedPlayer::lead(&self.inner, delivery)
-    }
-
-    fn lane_room(&self) -> usize {
-        LinkedPlayer::lane_room(&self.inner)
-    }
-
-    fn scope_parts(&self) -> usize {
-        LinkedPlayer::scope_parts(&self.inner)
-    }
-
-    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
-        self.observation.lock().owner_inputs.push(LinkOwnerInput {
-            item: None,
-            at: Some(at),
-            trajectory: Some(trajectory.clone()),
-            kind: LinkOwnerInputKind::Realign,
-        });
-        LinkedPlayer::realign(&mut self.inner, trajectory, at, out);
-        self.publish();
     }
 }
 

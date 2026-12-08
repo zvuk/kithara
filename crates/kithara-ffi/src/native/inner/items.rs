@@ -72,20 +72,6 @@ impl NativeInner {
         Ok(())
     }
 
-    fn mutation(&self, item: Option<&Arc<AudioPlayerItem>>) -> Mutation<'_> {
-        {
-            let mut items = self.items.lock();
-            items.pending += 1;
-            items.revision += 1;
-            if let Some(item) = item {
-                items
-                    .entry(item.track_id())
-                    .or_insert_with(|| Arc::clone(item));
-            }
-        }
-        Mutation(self)
-    }
-
     pub(crate) fn insert(
         &self,
         item: &Arc<AudioPlayerItem>,
@@ -119,6 +105,20 @@ impl NativeInner {
             .iter()
             .filter_map(|t| items.get(&t.id).cloned())
             .collect()
+    }
+
+    fn mutation(&self, item: Option<&Arc<AudioPlayerItem>>) -> Mutation<'_> {
+        {
+            let mut items = self.items.lock();
+            items.pending += 1;
+            items.revision += 1;
+            if let Some(item) = item {
+                items
+                    .entry(item.track_id())
+                    .or_insert_with(|| Arc::clone(item));
+            }
+        }
+        Mutation(self)
     }
 
     pub(crate) fn remove(&self, item: &AudioPlayerItem) -> Result<(), FfiError> {

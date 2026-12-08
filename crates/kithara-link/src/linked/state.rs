@@ -14,13 +14,19 @@ use crate::{GridAnswer, LinkError, LinkedConfig, TempoTrajectory};
 
 /// A player that can align itself and receive the Host's planned tempo trajectory.
 pub trait LinkedPlayer: Player {
-    /// Enables alignment, including an explicit phase jump while sounding;
-    /// an aligned track keeps its alignment and sends nothing. Disabling
-    /// alignment sends nothing and preserves in-flight speeds.
-    ///
-    /// # Errors
-    /// Returns the refusal of the speed or jump batch, if one is sent.
-    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
+    /// Accepts analysis for the current item only: resumes grid waits, applies
+    /// silent refinements immediately, and closes sounding phase by the law of
+    /// [`LinkConfig`].
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>);
+
+    /// Available room in all lane queues that a retime would send to.
+    fn lane_room(&self) -> usize;
+
+    /// The lane's required lead while sounding in SYNC; silent players return None.
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount>;
+
+    /// Replaces the trajectory and closes phase by the law of [`LinkConfig`].
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>);
 
     /// Replaces the Host trajectory, changing sounding lanes on each of `frames`,
     /// silent lanes on Next, and withdrawing and replanning any waiting start.
@@ -32,25 +38,19 @@ pub trait LinkedPlayer: Player {
         out: &mut Outbox<'_>,
     );
 
-    /// Accepts analysis for the current item only: resumes grid waits, applies
-    /// silent refinements immediately, and closes sounding phase by the law of
-    /// [`LinkConfig`].
-    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>);
-
-    /// Whether the Host should send this player tempo changes.
-    fn synced(&self) -> bool;
-
-    /// The lane's required lead while sounding in SYNC; silent players return None.
-    fn lead(&self, delivery: FrameCount) -> Option<FrameCount>;
-
-    /// Available room in all lane queues that a retime would send to.
-    fn lane_room(&self) -> usize;
-
     /// Scope batches needed to reopen silent tracks during a retime.
     fn scope_parts(&self) -> usize;
 
-    /// Replaces the trajectory and closes phase by the law of [`LinkConfig`].
-    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>);
+    /// Enables alignment, including an explicit phase jump while sounding;
+    /// an aligned track keeps its alignment and sends nothing. Disabling
+    /// alignment sends nothing and preserves in-flight speeds.
+    ///
+    /// # Errors
+    /// Returns the refusal of the speed or jump batch, if one is sent.
+    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
+
+    /// Whether the Host should send this player tempo changes.
+    fn synced(&self) -> bool;
 }
 
 /// How a sounding deck closes its phase error.
@@ -128,16 +128,6 @@ pub enum Waiting {
 }
 
 impl Waiting {
-    pub(super) fn required(self) -> Position {
-        match self {
-            Self::Load { required }
-            | Self::Play { required, .. }
-            | Self::Sync { required }
-            | Self::Align { required }
-            | Self::Seek { required } => required,
-        }
-    }
-
     /// The wait left once a cue lands on `position`: a Load or Play follows it, a Sync ends.
     pub(super) fn cued(self, position: Position) -> Option<Self> {
         match self {
@@ -148,6 +138,16 @@ impl Waiting {
             }),
             Self::Sync { .. } | Self::Align { .. } => None,
             Self::Seek { .. } => Some(self),
+        }
+    }
+
+    pub(super) fn required(self) -> Position {
+        match self {
+            Self::Load { required }
+            | Self::Play { required, .. }
+            | Self::Sync { required }
+            | Self::Align { required }
+            | Self::Seek { required } => required,
         }
     }
 }
@@ -277,20 +277,6 @@ pub(super) enum SpeedOperation {
 }
 
 impl<P> Linked<P> {
-    pub(super) fn answer_reissued(&mut self, settled: &Settled) {
-        if let Some(Relocation {
-            sent: Some(Reissued::Deck { seq: sent, applied }),
-            ..
-        }) = &mut self.relocation
-        {
-            match settled {
-                Settled::Applied { seq, .. } if seq == sent => *applied = Some(true),
-                Settled::Rejected { seq, .. } if seq == sent => *applied = Some(false),
-                _ => {}
-            }
-        }
-    }
-
     /// Decorates a track with synchronization initially off.
     #[must_use]
     pub fn new(config: LinkedConfig<P>) -> Self {
@@ -318,6 +304,20 @@ impl<P> Linked<P> {
             withdrawn: Vec::new(),
             cue: None,
             paused_in_place: false,
+        }
+    }
+
+    pub(super) fn answer_reissued(&mut self, settled: &Settled) {
+        if let Some(Relocation {
+            sent: Some(Reissued::Deck { seq: sent, applied }),
+            ..
+        }) = &mut self.relocation
+        {
+            match settled {
+                Settled::Applied { seq, .. } if seq == sent => *applied = Some(true),
+                Settled::Rejected { seq, .. } if seq == sent => *applied = Some(false),
+                _ => {}
+            }
         }
     }
 

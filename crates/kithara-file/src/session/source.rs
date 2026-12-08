@@ -202,20 +202,6 @@ impl<S> FileInner<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(super) fn refresh_cached(&self) {
-        self.source.coord.publish_cached(|cursor, total| {
-            self.asset
-                .reader
-                .next_gap(cursor, total)
-                .map_or(total, |gap| gap.start)
-        });
-    }
-
-    fn set_position(&self, pos: u64) {
-        self.source.coord.set_position(pos);
-        self.refresh_cached();
-    }
-
     pub(crate) fn known_len(&self) -> Option<u64> {
         self.source
             .coord
@@ -260,6 +246,20 @@ where
             return None;
         }
         Some(range.start..range.end.min(total))
+    }
+
+    pub(super) fn refresh_cached(&self) {
+        self.source.coord.publish_cached(|cursor, total| {
+            self.asset
+                .reader
+                .next_gap(cursor, total)
+                .map_or(total, |gap| gap.start)
+        });
+    }
+
+    fn set_position(&self, pos: u64) {
+        self.source.coord.set_position(pos);
+        self.refresh_cached();
     }
 }
 
@@ -312,12 +312,12 @@ impl<S> kithara_stream::Source for FileSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn cancel_token(&self) -> Option<CancelToken> {
-        Some(self.inner.source.cancel.clone())
-    }
-
     fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
         file_byte_map(&self.inner)
+    }
+
+    fn cancel_token(&self) -> Option<CancelToken> {
+        Some(self.inner.source.cancel.clone())
     }
 
     fn media_info(&self) -> Option<MediaInfo> {

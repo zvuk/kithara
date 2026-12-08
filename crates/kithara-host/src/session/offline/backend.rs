@@ -46,6 +46,35 @@ pub(crate) struct OfflineStream {
 }
 
 impl OfflineStream {
+    fn prepare_turn(
+        &mut self,
+        start: SessionFrame,
+        frames: usize,
+        decks: &mut [DeckNode],
+    ) -> Result<usize, OfflineSessionError> {
+        let mut quantum = frames;
+        if let Some(inbox) = &mut self.inbox {
+            inbox
+                .drain()
+                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
+            for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
+                quantum = quantum.min(
+                    deck.prepare(inbox, start, quantum, self.sample_rate)
+                        .map_err(|error| OfflineSessionError::Graph(error.to_string()))?,
+                );
+            }
+        }
+        for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
+            deck.reserve_render(quantum)
+                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
+        }
+        for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
+            deck.begin_render(quantum)
+                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
+        }
+        Ok(quantum)
+    }
+
     pub(crate) fn render(
         &mut self,
         position: u64,
@@ -86,35 +115,6 @@ impl OfflineStream {
             self.render_turn(position, frames, output)?;
         }
         Ok(())
-    }
-
-    fn prepare_turn(
-        &mut self,
-        start: SessionFrame,
-        frames: usize,
-        decks: &mut [DeckNode],
-    ) -> Result<usize, OfflineSessionError> {
-        let mut quantum = frames;
-        if let Some(inbox) = &mut self.inbox {
-            inbox
-                .drain()
-                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
-            for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
-                quantum = quantum.min(
-                    deck.prepare(inbox, start, quantum, self.sample_rate)
-                        .map_err(|error| OfflineSessionError::Graph(error.to_string()))?,
-                );
-            }
-        }
-        for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
-            deck.reserve_render(quantum)
-                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
-        }
-        for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
-            deck.begin_render(quantum)
-                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
-        }
-        Ok(quantum)
     }
 
     fn render_turn(

@@ -662,6 +662,9 @@ struct Exit {
 }
 
 impl<'ast> Visit<'ast> for Exit {
+    /// A closure's `return` leaves the closure, not `main`.
+    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+
     fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
         self.found = true;
     }
@@ -669,9 +672,6 @@ impl<'ast> Visit<'ast> for Exit {
     fn visit_expr_try(&mut self, _: &'ast syn::ExprTry) {
         self.found = true;
     }
-
-    /// A closure's `return` leaves the closure, not `main`.
-    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
 
     /// A nested item's `return` leaves that item.
     fn visit_item(&mut self, _: &'ast Item) {}

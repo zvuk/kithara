@@ -55,31 +55,6 @@ impl EnergyMap {
         })
     }
 
-    #[must_use]
-    pub const fn sample_rate(&self) -> NonZeroU32 {
-        self.rate
-    }
-
-    #[must_use]
-    pub const fn step_frames(&self) -> NonZeroU32 {
-        self.step
-    }
-
-    #[must_use]
-    pub fn db_range(&self) -> Range<f32> {
-        self.db.clone()
-    }
-
-    #[must_use]
-    pub fn samples(&self) -> &[[u8; 5]] {
-        &self.values
-    }
-
-    #[must_use]
-    pub const fn coverage(&self) -> &RangeSet<u64> {
-        &self.coverage
-    }
-
     /// Read one channel: zero is broadband, the others are `1 + Band::idx()`.
     /// Unmeasured bins and out-of-range channel or bin indices return `None`.
     #[must_use]
@@ -92,6 +67,50 @@ impl EnergyMap {
             .overlapping(&(start..start + u64::from(self.step.get())))
             .next()?;
         Some(self.db.start + f32::from(sample) / 255.0 * (self.db.end - self.db.start))
+    }
+
+    #[must_use]
+    pub const fn coverage(&self) -> &RangeSet<u64> {
+        &self.coverage
+    }
+
+    #[must_use]
+    pub fn db_range(&self) -> Range<f32> {
+        self.db.clone()
+    }
+
+    /// Summarize listed media-time bars after explicitly mapping media zero to source time.
+    /// Each bounded listed bar yields a profile, or `None` when it is uncovered.
+    #[must_use]
+    pub fn energy_per_bar(
+        &self,
+        grid: &BeatGridModel,
+        media_origin: Duration,
+    ) -> Vec<Option<[f32; 5]>> {
+        let Ok(origin) =
+            AudioSpec::new(ChannelLayout::unspecified(1), self.rate).frame_at(media_origin)
+        else {
+            return Vec::new();
+        };
+        let Some(origin) = origin
+            .to_f64()
+            .map(|frame| frame / f64::from(self.rate.get()))
+        else {
+            return Vec::new();
+        };
+        let grid = grid.geometry();
+        grid.downbeats()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, beat)| {
+                let end = grid
+                    .downbeats()
+                    .get(index + 1)
+                    .map(|next| next.at)
+                    .or_else(|| grid.duration())?;
+                (end > beat.at).then(|| self.mean_db_in_range(beat.at + origin..end + origin))
+            })
+            .collect()
     }
 
     /// Average linear power over covered source time, then return five dB levels.
@@ -156,37 +175,18 @@ impl EnergyMap {
         Some((range, first..last))
     }
 
-    /// Summarize listed media-time bars after explicitly mapping media zero to source time.
-    /// Each bounded listed bar yields a profile, or `None` when it is uncovered.
     #[must_use]
-    pub fn energy_per_bar(
-        &self,
-        grid: &BeatGridModel,
-        media_origin: Duration,
-    ) -> Vec<Option<[f32; 5]>> {
-        let Ok(origin) =
-            AudioSpec::new(ChannelLayout::unspecified(1), self.rate).frame_at(media_origin)
-        else {
-            return Vec::new();
-        };
-        let Some(origin) = origin
-            .to_f64()
-            .map(|frame| frame / f64::from(self.rate.get()))
-        else {
-            return Vec::new();
-        };
-        let grid = grid.geometry();
-        grid.downbeats()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, beat)| {
-                let end = grid
-                    .downbeats()
-                    .get(index + 1)
-                    .map(|next| next.at)
-                    .or_else(|| grid.duration())?;
-                (end > beat.at).then(|| self.mean_db_in_range(beat.at + origin..end + origin))
-            })
-            .collect()
+    pub const fn sample_rate(&self) -> NonZeroU32 {
+        self.rate
+    }
+
+    #[must_use]
+    pub fn samples(&self) -> &[[u8; 5]] {
+        &self.values
+    }
+
+    #[must_use]
+    pub const fn step_frames(&self) -> NonZeroU32 {
+        self.step
     }
 }

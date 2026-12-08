@@ -28,6 +28,10 @@ impl Check<crate::config::StyleConfig> for ReadmeShape {
         consts::ID
     }
 
+    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
+        kithara_devtools_ratchet::ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.readme_shape;
         if cfg.include_globs.is_empty() {
@@ -49,10 +53,6 @@ impl Check<crate::config::StyleConfig> for ReadmeShape {
         }
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

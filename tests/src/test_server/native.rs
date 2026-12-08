@@ -36,60 +36,11 @@ impl TestServerHelper {
         }
     }
 
-    pub(crate) const fn for_server(state: Arc<TestServerState>, base_url: Url) -> Self {
-        Self { state, base_url }
-    }
-
-    /// Serve this fixture's routes in memory through the normal HTTP client policies.
-    #[must_use]
-    pub fn modeled_client(&self, options: NetOptions, cancel: CancelToken) -> HttpClient {
-        HttpClient::new_with_transport(options, self.modeled_transport(Router::new()), cancel)
-    }
-
-    /// Serve fixture media and additional application routes on the modeled transport.
-    #[must_use]
-    pub fn modeled_transport(&self, routes: Router) -> impl HttpTransport + use<> {
-        super::modeled::Transport::new(
-            router(Arc::clone(&self.state)).merge(routes),
-            self.base_url.origin(),
-        )
-    }
-
-    /// Serve the process-global server's routes in memory through the normal
-    /// HTTP client policies, for callers that hold no helper.
-    #[must_use]
-    pub fn shared_client(options: NetOptions, cancel: CancelToken) -> HttpClient {
-        let shared = crate::test_server::shared();
-        Self::for_server(Arc::clone(&shared.state), shared.base_url.clone())
-            .modeled_client(options, cancel)
-    }
-
-    /// Download fixture media through the modeled router with the default HTTP policy.
-    #[must_use]
-    pub fn modeled_downloader(&self) -> Downloader {
-        Downloader::new(
-            DownloaderConfig::for_client(
-                self.modeled_client(NetOptions::default(), cancel_token()),
-            )
-            .runtime(kithara::platform::tokio::runtime::Handle::current())
-            .build(),
-        )
-    }
-
     /// Build a URL for a static test asset.
     #[must_use]
     pub fn asset(&self, name: &str) -> Url {
         let trimmed = name.trim_start_matches('/');
         self.url(&format!("/assets/{trimmed}"))
-    }
-
-    /// Build a URL for one generated body exposed via a path with no file
-    /// extension — `/streamhq?name=...`. Mirrors the production
-    /// `cdn-edge.zvq.me/track/streamhq?id=*` shape so tests can pin that
-    /// the decoder doesn't rely on extension-based mime sniffing.
-    #[must_use]
-    pub fn streamhq(&self, asset: SignalAsset) -> Url {
-        self.url(&format!("/streamhq?name={}.{}", asset.name(), asset.ext()))
     }
 
     /// Base URL of this server.
@@ -112,6 +63,104 @@ impl TestServerHelper {
             builder.into_spec_with_blob_registrar(|bytes| self.state.register_hls_blob(bytes));
         let token = self.state.insert_hls_spec(spec)?;
         Ok(CreatedHls::new(self.base_url().clone(), token, fixture))
+    }
+
+    pub(crate) const fn for_server(state: Arc<TestServerState>, base_url: Url) -> Self {
+        Self { state, base_url }
+    }
+
+    /// Serve this fixture's routes in memory through the normal HTTP client policies.
+    #[must_use]
+    pub fn modeled_client(&self, options: NetOptions, cancel: CancelToken) -> HttpClient {
+        HttpClient::new_with_transport(options, self.modeled_transport(Router::new()), cancel)
+    }
+
+    /// Download fixture media through the modeled router with the default HTTP policy.
+    #[must_use]
+    pub fn modeled_downloader(&self) -> Downloader {
+        Downloader::new(
+            DownloaderConfig::for_client(
+                self.modeled_client(NetOptions::default(), cancel_token()),
+            )
+            .runtime(kithara::platform::tokio::runtime::Handle::current())
+            .build(),
+        )
+    }
+
+    /// Serve fixture media and additional application routes on the modeled transport.
+    #[must_use]
+    pub fn modeled_transport(&self, routes: Router) -> impl HttpTransport + use<> {
+        super::modeled::Transport::new(
+            router(Arc::clone(&self.state)).merge(routes),
+            self.base_url.origin(),
+        )
+    }
+
+    /// Register a fixture behavior and return a handle exposing its URL and
+    /// in-process request count.
+    #[must_use]
+    pub fn register_behavior(&self, behavior: FixtureBehavior) -> BehaviorHandle {
+        let token = self.state.insert_behavior(behavior);
+        BehaviorHandle {
+            state: Arc::clone(&self.state),
+            base_url: self.base_url.clone(),
+            token,
+        }
+    }
+
+    /// Register a withhold gate for the init (`EXT-X-MAP`) segment of one
+    /// variant of the fixture behind `hls_token`, returning a handle that
+    /// releases it and reports how many init GETs it has parked. The matching
+    /// init GET response is withheld until [`InitGateHandle::release`].
+    ///
+    /// The off-RT blocking preparation read (`PlayWorker::load`, inside
+    /// `Resource::new`) reads the init body, so a held init gate parks that read
+    /// and keeps the owning track's loader in `TrackStatus::Loading` — a
+    /// release-driven lever (no timers, no wall-clock segment delays) for "this
+    /// track is still constructing" scenarios.
+    #[must_use]
+    pub fn register_init_gate(&self, hls_token: &str, variant: usize) -> InitGateHandle {
+        let gate = self.state.register_init_gate(hls_token, variant);
+        InitGateHandle { gate }
+    }
+
+    /// Withhold one media-playlist response until release or handle drop.
+    #[must_use]
+    pub fn register_media_playlist_gate(
+        &self,
+        hls_token: &str,
+        variant: usize,
+    ) -> MediaPlaylistGateHandle {
+        MediaPlaylistGateHandle {
+            gate: self.state.register_media_playlist_gate(hls_token, variant),
+        }
+    }
+
+    /// Register a withhold gate for one media segment of the fixture behind
+    /// `hls_token`, returning a handle that releases it and reports how many
+    /// segment GETs it has parked. The matching GET response is withheld until
+    /// [`SegmentGateHandle::release`] — a deterministic, release-driven seam
+    /// (no timers) for "this segment has not arrived yet" scenarios.
+    #[must_use]
+    pub fn register_segment_gate(
+        &self,
+        hls_token: &str,
+        variant: usize,
+        segment: usize,
+    ) -> SegmentGateHandle {
+        let gate = self
+            .state
+            .register_segment_gate(hls_token, variant, segment);
+        SegmentGateHandle { gate }
+    }
+
+    /// Serve the process-global server's routes in memory through the normal
+    /// HTTP client policies, for callers that hold no helper.
+    #[must_use]
+    pub fn shared_client(options: NetOptions, cancel: CancelToken) -> HttpClient {
+        let shared = crate::test_server::shared();
+        Self::for_server(Arc::clone(&shared.state), shared.base_url.clone())
+            .modeled_client(options, cancel)
     }
 
     /// URL of one build-time generated signal body.
@@ -143,42 +192,6 @@ impl TestServerHelper {
         handle.child_url(&format!("{}.{}", asset.name(), asset.ext()))
     }
 
-    /// Build an arbitrary URL on this server.
-    #[must_use]
-    pub fn url(&self, path: &str) -> Url {
-        self.base_url.join(path).expect("join server URL path")
-    }
-
-    /// Register a fixture behavior and return a handle exposing its URL and
-    /// in-process request count.
-    #[must_use]
-    pub fn register_behavior(&self, behavior: FixtureBehavior) -> BehaviorHandle {
-        let token = self.state.insert_behavior(behavior);
-        BehaviorHandle {
-            state: Arc::clone(&self.state),
-            base_url: self.base_url.clone(),
-            token,
-        }
-    }
-
-    /// Register a withhold gate for one media segment of the fixture behind
-    /// `hls_token`, returning a handle that releases it and reports how many
-    /// segment GETs it has parked. The matching GET response is withheld until
-    /// [`SegmentGateHandle::release`] — a deterministic, release-driven seam
-    /// (no timers) for "this segment has not arrived yet" scenarios.
-    #[must_use]
-    pub fn register_segment_gate(
-        &self,
-        hls_token: &str,
-        variant: usize,
-        segment: usize,
-    ) -> SegmentGateHandle {
-        let gate = self
-            .state
-            .register_segment_gate(hls_token, variant, segment);
-        SegmentGateHandle { gate }
-    }
-
     /// Size-probes (`HEAD` + single-byte ranged `GET`) the server has served
     /// for one `(hls token, variant, segment)`. Always live (no gate needed),
     /// so a test can observe the up-front size-estimation storm at
@@ -188,12 +201,13 @@ impl TestServerHelper {
         self.state.size_probe_count(hls_token, variant, segment)
     }
 
-    /// Size-probes served across every segment of one variant of `hls`.
+    /// Build a URL for one generated body exposed via a path with no file
+    /// extension — `/streamhq?name=...`. Mirrors the production
+    /// `cdn-edge.zvq.me/track/streamhq?id=*` shape so tests can pin that
+    /// the decoder doesn't rely on extension-based mime sniffing.
     #[must_use]
-    pub fn variant_size_probe_count(&self, hls: &CreatedHls, variant: usize) -> u64 {
-        (0..hls.spec().segments_per_variant)
-            .map(|segment| self.size_probe_count(hls.token(), variant, segment))
-            .sum()
+    pub fn streamhq(&self, asset: SignalAsset) -> Url {
+        self.url(&format!("/streamhq?name={}.{}", asset.name(), asset.ext()))
     }
 
     /// Size-probes served across every segment of every variant of `hls`.
@@ -204,32 +218,18 @@ impl TestServerHelper {
             .sum()
     }
 
-    /// Register a withhold gate for the init (`EXT-X-MAP`) segment of one
-    /// variant of the fixture behind `hls_token`, returning a handle that
-    /// releases it and reports how many init GETs it has parked. The matching
-    /// init GET response is withheld until [`InitGateHandle::release`].
-    ///
-    /// The off-RT blocking preparation read (`PlayWorker::load`, inside
-    /// `Resource::new`) reads the init body, so a held init gate parks that read
-    /// and keeps the owning track's loader in `TrackStatus::Loading` — a
-    /// release-driven lever (no timers, no wall-clock segment delays) for "this
-    /// track is still constructing" scenarios.
+    /// Build an arbitrary URL on this server.
     #[must_use]
-    pub fn register_init_gate(&self, hls_token: &str, variant: usize) -> InitGateHandle {
-        let gate = self.state.register_init_gate(hls_token, variant);
-        InitGateHandle { gate }
+    pub fn url(&self, path: &str) -> Url {
+        self.base_url.join(path).expect("join server URL path")
     }
 
-    /// Withhold one media-playlist response until release or handle drop.
+    /// Size-probes served across every segment of one variant of `hls`.
     #[must_use]
-    pub fn register_media_playlist_gate(
-        &self,
-        hls_token: &str,
-        variant: usize,
-    ) -> MediaPlaylistGateHandle {
-        MediaPlaylistGateHandle {
-            gate: self.state.register_media_playlist_gate(hls_token, variant),
-        }
+    pub fn variant_size_probe_count(&self, hls: &CreatedHls, variant: usize) -> u64 {
+        (0..hls.spec().segments_per_variant)
+            .map(|segment| self.size_probe_count(hls.token(), variant, segment))
+            .sum()
     }
 }
 
@@ -251,13 +251,6 @@ pub struct PrivateTestServer {
 }
 
 impl PrivateTestServer {
-    /// Start a server private to this test on its own loopback port.
-    pub async fn start() -> Self {
-        let state = TestServerState::new();
-        let server = TestHttpServer::new(router(Arc::clone(&state))).await;
-        Self { state, server }
-    }
-
     /// A helper bound to this private server instead of the shared one.
     #[must_use]
     pub fn helper(&self) -> TestServerHelper {
@@ -269,6 +262,13 @@ impl PrivateTestServer {
     /// In-process counterpart of `POST /control/network`.
     pub fn set_network_mode(&self, mode: NetworkMode) {
         self.state.set_network_mode(mode);
+    }
+
+    /// Start a server private to this test on its own loopback port.
+    pub async fn start() -> Self {
+        let state = TestServerState::new();
+        let server = TestHttpServer::new(router(Arc::clone(&state))).await;
+        Self { state, server }
     }
 }
 
@@ -353,37 +353,6 @@ pub struct BehaviorHandle {
 }
 
 impl BehaviorHandle {
-    delegate::delegate! {
-        to self.state
-            .behavior_body_gate(&self.token)
-            .expect("the behavior uses gated delivery") {
-            /// Number of response bodies currently withheld after their prefixes.
-            #[must_use]
-            #[call(pending)]
-            pub fn body_pending(&self) -> usize;
-            /// Finish gated bodies; an offline server truncates responses already in flight.
-            #[call(release)]
-            pub fn release_body(&self);
-        }
-    }
-
-    /// Wait until at least one response body is withheld at this behavior's gate.
-    pub async fn wait_until_body_pending(&self) {
-        self.state
-            .behavior_body_gate(&self.token)
-            .expect("the behavior uses gated delivery")
-            .wait_until_pending()
-            .await;
-    }
-
-    /// URL that dispatches to this behavior.
-    #[must_use]
-    pub fn url(&self) -> Url {
-        self.base_url
-            .join(&format!("/behavior/{}", self.token))
-            .expect("join behavior url")
-    }
-
     /// URL on the same fixture with an arbitrary trailing path (e.g. to give the
     /// decoder a file-extension hint via the last path segment).
     #[must_use]
@@ -401,6 +370,37 @@ impl BehaviorHandle {
     #[must_use]
     pub fn request_count(&self) -> u64 {
         self.state.behavior_hits(&self.token).unwrap_or(0)
+    }
+
+    /// URL that dispatches to this behavior.
+    #[must_use]
+    pub fn url(&self) -> Url {
+        self.base_url
+            .join(&format!("/behavior/{}", self.token))
+            .expect("join behavior url")
+    }
+
+    /// Wait until at least one response body is withheld at this behavior's gate.
+    pub async fn wait_until_body_pending(&self) {
+        self.state
+            .behavior_body_gate(&self.token)
+            .expect("the behavior uses gated delivery")
+            .wait_until_pending()
+            .await;
+    }
+
+    delegate::delegate! {
+        to self.state
+            .behavior_body_gate(&self.token)
+            .expect("the behavior uses gated delivery") {
+            /// Number of response bodies currently withheld after their prefixes.
+            #[must_use]
+            #[call(pending)]
+            pub fn body_pending(&self) -> usize;
+            /// Finish gated bodies; an offline server truncates responses already in flight.
+            #[call(release)]
+            pub fn release_body(&self);
+        }
     }
 }
 

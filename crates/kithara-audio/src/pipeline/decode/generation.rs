@@ -100,42 +100,6 @@ pub(crate) struct DecoderGeneration {
 }
 
 impl DecoderGeneration {
-    pub(crate) fn observe_native_pcm(&mut self, info: AudioChunkInfo) -> AudioChunkInfo {
-        let basis = self.native_pcm_basis.get_or_insert(info);
-        if basis.spec != info.spec || basis.source_revision != info.source_revision {
-            *basis = info;
-        }
-        *basis
-    }
-
-    pub(crate) fn visible_duration(&self, mode: GaplessMode) -> Option<Duration> {
-        crate::pipeline::gapless::visible_duration(
-            self.decoder.duration(),
-            self.gapless_profile,
-            mode,
-            self.visible_origin,
-            self.media_origin,
-        )
-    }
-
-    pub(crate) fn media_end(
-        &self,
-        mode: GaplessMode,
-        physical: Option<Duration>,
-        decoded_end: Option<Duration>,
-    ) -> Option<Duration> {
-        let declared = self.decoder.duration();
-        crate::pipeline::gapless::media_end(
-            declared,
-            self.gapless_profile,
-            mode,
-            physical,
-            self.visible_origin,
-            self.media_origin,
-            decoded_end,
-        )
-    }
-
     pub(crate) fn new(
         decoder: Box<dyn Decoder>,
         media_info: Option<MediaInfo>,
@@ -188,77 +152,8 @@ impl DecoderGeneration {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn record_staged_scan(&self) {
-        self.staged_scan_count
-            .set(self.staged_scan_count.get().saturating_add(1));
-    }
-
     pub(crate) fn align_timeline_gap(&mut self, gap: u64) {
         self.timeline_gap_floor = self.timeline_gap_floor.max(gap);
-    }
-
-    pub(super) fn observe_comparison_base(&mut self) {
-        if self.observing_visible_origin && self.comparison_base.is_none() {
-            self.comparison_base = self
-                .decoder
-                .initial_pcm_origin()
-                .map(PcmOrigin::comparison_base);
-        }
-    }
-
-    pub(crate) fn observe_visible_origin(&mut self, chunk: &AudioChunk) {
-        if self.observing_visible_origin && chunk.meta.frames > 0 {
-            if self.visible_origin.is_none() {
-                self.visible_origin = chunk
-                    .meta
-                    .source_span
-                    .map_or(Some(chunk.meta.timestamp), |span| span.position_at(0));
-            }
-            self.observing_visible_origin = false;
-        }
-    }
-
-    pub(crate) fn seal_visible_origin(&mut self, mode: GaplessMode) {
-        if self.observing_visible_origin {
-            let initial_origin = self.decoder.initial_pcm_origin();
-            let initial_position = initial_origin.map(PcmOrigin::position);
-            if self.comparison_base.is_none() {
-                self.comparison_base = initial_origin.map(PcmOrigin::comparison_base);
-            }
-            self.visible_origin = initial_position.and_then(|position| {
-                crate::pipeline::gapless::visible_origin(position, self.gapless_profile, mode)
-            });
-            self.observing_visible_origin = false;
-        }
-    }
-
-    pub(crate) fn retain_visible_origin(
-        &mut self,
-        origin: Option<Duration>,
-        comparison_base: Option<Duration>,
-    ) {
-        self.visible_origin = origin;
-        self.comparison_base = comparison_base;
-        self.observing_visible_origin = false;
-    }
-
-    pub(crate) fn retain_media_origin(&mut self, origin: Option<Duration>) {
-        self.media_origin = origin;
-    }
-
-    pub(crate) fn comparison_origin(&self, mode: GaplessMode) -> Option<u64> {
-        self.timeline_origin(mode)
-            .checked_add(self.comparison_base_frames()?)
-    }
-
-    pub(crate) fn content_origin(&self, _mode: GaplessMode) -> Option<Duration> {
-        self.media_origin
-    }
-
-    pub(crate) fn comparison_origin_with_gap(&self, mode: GaplessMode, gap: u64) -> Option<u64> {
-        self.timeline_origin_with_gap(mode, gap)
-            .checked_add(self.comparison_base_frames()?)
     }
 
     fn comparison_base_frames(&self) -> Option<u64> {
@@ -271,6 +166,32 @@ impl DecoderGeneration {
         }
         self.comparison_base
             .map_or(Some(0), |position| spec.frame_at(position).ok())
+    }
+
+    pub(crate) fn comparison_origin(&self, mode: GaplessMode) -> Option<u64> {
+        self.timeline_origin(mode)
+            .checked_add(self.comparison_base_frames()?)
+    }
+
+    pub(crate) fn comparison_origin_with_gap(&self, mode: GaplessMode, gap: u64) -> Option<u64> {
+        self.timeline_origin_with_gap(mode, gap)
+            .checked_add(self.comparison_base_frames()?)
+    }
+
+    pub(crate) fn content_origin(&self, _mode: GaplessMode) -> Option<Duration> {
+        self.media_origin
+    }
+
+    pub(crate) fn finish(&mut self) -> DecodeResult<()> {
+        if self.finished {
+            return Ok(());
+        }
+        self.finished = true;
+        self.holdback = None;
+        let codec = self.media_info.as_ref().and_then(|info| info.codec);
+        self.gapless
+            .set_tail_compensation(self.decoder.gapless_profile(codec), codec);
+        self.gapless.flush()
     }
 
     pub(crate) fn has_same_source_basis(&self, other: &Self) -> bool {
@@ -287,20 +208,26 @@ impl DecoderGeneration {
             && retained_source(self) == retained_source(other)
     }
 
-    pub(crate) fn finish(&mut self) -> DecodeResult<()> {
-        if self.finished {
-            return Ok(());
-        }
-        self.finished = true;
-        self.holdback = None;
-        let codec = self.media_info.as_ref().and_then(|info| info.codec);
-        self.gapless
-            .set_tail_compensation(self.decoder.gapless_profile(codec), codec);
-        self.gapless.flush()
-    }
-
     pub(crate) const fn mark_source_exhausted(&mut self) {
         self.source_exhausted = true;
+    }
+
+    pub(crate) fn media_end(
+        &self,
+        mode: GaplessMode,
+        physical: Option<Duration>,
+        decoded_end: Option<Duration>,
+    ) -> Option<Duration> {
+        let declared = self.decoder.duration();
+        crate::pipeline::gapless::media_end(
+            declared,
+            self.gapless_profile,
+            mode,
+            physical,
+            self.visible_origin,
+            self.media_origin,
+            decoded_end,
+        )
     }
 
     pub(crate) const fn media_info(&self) -> Option<&MediaInfo> {
@@ -327,6 +254,39 @@ impl DecoderGeneration {
         }
     }
 
+    pub(super) fn observe_comparison_base(&mut self) {
+        if self.observing_visible_origin && self.comparison_base.is_none() {
+            self.comparison_base = self
+                .decoder
+                .initial_pcm_origin()
+                .map(PcmOrigin::comparison_base);
+        }
+    }
+
+    pub(crate) const fn observe_exhaustion(&mut self) {
+        self.exhaustion_observed = true;
+    }
+
+    pub(crate) fn observe_native_pcm(&mut self, info: AudioChunkInfo) -> AudioChunkInfo {
+        let basis = self.native_pcm_basis.get_or_insert(info);
+        if basis.spec != info.spec || basis.source_revision != info.source_revision {
+            *basis = info;
+        }
+        *basis
+    }
+
+    pub(crate) fn observe_visible_origin(&mut self, chunk: &AudioChunk) {
+        if self.observing_visible_origin && chunk.meta.frames > 0 {
+            if self.visible_origin.is_none() {
+                self.visible_origin = chunk
+                    .meta
+                    .source_span
+                    .map_or(Some(chunk.meta.timestamp), |span| span.position_at(0));
+            }
+            self.observing_visible_origin = false;
+        }
+    }
+
     pub(crate) fn prepare_incoming(
         &mut self,
         target: super::transition_promotion::preparation::IncomingPreparation,
@@ -350,14 +310,44 @@ impl DecoderGeneration {
         }
     }
 
-    pub(crate) const fn observe_exhaustion(&mut self) {
-        self.exhaustion_observed = true;
-    }
-
     pub(crate) fn push(&mut self, chunk: AudioChunk) -> DecodeResult<()> {
         self.holdback = None;
         self.observe_comparison_base();
         self.gapless.push(chunk)
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_staged_scan(&self) {
+        self.staged_scan_count
+            .set(self.staged_scan_count.get().saturating_add(1));
+    }
+
+    pub(crate) fn retain_media_origin(&mut self, origin: Option<Duration>) {
+        self.media_origin = origin;
+    }
+
+    pub(crate) fn retain_visible_origin(
+        &mut self,
+        origin: Option<Duration>,
+        comparison_base: Option<Duration>,
+    ) {
+        self.visible_origin = origin;
+        self.comparison_base = comparison_base;
+        self.observing_visible_origin = false;
+    }
+
+    pub(crate) fn seal_visible_origin(&mut self, mode: GaplessMode) {
+        if self.observing_visible_origin {
+            let initial_origin = self.decoder.initial_pcm_origin();
+            let initial_position = initial_origin.map(PcmOrigin::position);
+            if self.comparison_base.is_none() {
+                self.comparison_base = initial_origin.map(PcmOrigin::comparison_base);
+            }
+            self.visible_origin = initial_position.and_then(|position| {
+                crate::pipeline::gapless::visible_origin(position, self.gapless_profile, mode)
+            });
+            self.observing_visible_origin = false;
+        }
     }
 
     pub(crate) fn timeline_gap(&self) -> u64 {
@@ -379,6 +369,16 @@ impl DecoderGeneration {
                 .map_or(0, |info| info.leading_frames)
         };
         leading.saturating_add(gap)
+    }
+
+    pub(crate) fn visible_duration(&self, mode: GaplessMode) -> Option<Duration> {
+        crate::pipeline::gapless::visible_duration(
+            self.decoder.duration(),
+            self.gapless_profile,
+            mode,
+            self.visible_origin,
+            self.media_origin,
+        )
     }
 
     delegate::delegate! {
@@ -1083,11 +1083,6 @@ mod tests {
     }
 
     impl Decoder for HeadSeekDecoder {
-        fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
-            self.origin
-                .map(|position| PcmOrigin::new(position, position))
-        }
-
         fn duration(&self) -> Option<kithara_decode::DecoderDuration> {
             None
         }
@@ -1096,9 +1091,32 @@ mod tests {
             GaplessProfile::new(self.spec, Some(GaplessInfo::new(1_024, 0)), None)
         }
 
+        fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
+            self.origin
+                .map(|position| PcmOrigin::new(position, position))
+        }
+
         fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
             assert!(self.pcm_preparations.load(Ordering::Relaxed) > 0);
             Ok(DecoderChunkOutcome::Eof)
+        }
+
+        fn prepare_next_chunk(&mut self) {
+            self.pcm_preparations.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
+            if !std::mem::take(&mut self.pending_seek) {
+                return Ok(None);
+            }
+            self.seek_preparations.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(DecoderSeekOutcome::Landed {
+                landed_at: self.landed_at,
+                landed_frame: self.landed_frame,
+                landed_byte: None,
+                preroll: PrerollHint::NotNeeded,
+                clock: kithara_decode::LandingClock::Kept,
+            }))
         }
 
         fn seek(&mut self, _position: Duration) -> DecodeResult<DecoderSeekOutcome> {
@@ -1117,24 +1135,6 @@ mod tests {
                 preroll: PrerollHint::NotNeeded,
                 clock: kithara_decode::LandingClock::Kept,
             })
-        }
-
-        fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
-            if !std::mem::take(&mut self.pending_seek) {
-                return Ok(None);
-            }
-            self.seek_preparations.fetch_add(1, Ordering::Relaxed);
-            Ok(Some(DecoderSeekOutcome::Landed {
-                landed_at: self.landed_at,
-                landed_frame: self.landed_frame,
-                landed_byte: None,
-                preroll: PrerollHint::NotNeeded,
-                clock: kithara_decode::LandingClock::Kept,
-            }))
-        }
-
-        fn prepare_next_chunk(&mut self) {
-            self.pcm_preparations.fetch_add(1, Ordering::Relaxed);
         }
 
         fn spec(&self) -> AudioSpec {

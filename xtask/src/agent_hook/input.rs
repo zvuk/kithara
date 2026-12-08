@@ -14,6 +14,15 @@ pub(super) struct HookInput {
 }
 
 impl HookInput {
+    pub(super) fn has_field(&self, name: &str) -> Result<bool> {
+        Ok(self
+            .tool_input
+            .as_object()
+            .with_context(|| format!("hook tool_input for {} must be an object", self.tool_name))?
+            .get(name)
+            .is_some_and(|value| !value.is_null()))
+    }
+
     pub(super) fn string_field(&self, name: &str) -> Result<&str> {
         self.tool_input
             .as_object()
@@ -26,15 +35,6 @@ impl HookInput {
                     self.tool_name
                 )
             })
-    }
-
-    pub(super) fn has_field(&self, name: &str) -> Result<bool> {
-        Ok(self
-            .tool_input
-            .as_object()
-            .with_context(|| format!("hook tool_input for {} must be an object", self.tool_name))?
-            .get(name)
-            .is_some_and(|value| !value.is_null()))
     }
 }
 

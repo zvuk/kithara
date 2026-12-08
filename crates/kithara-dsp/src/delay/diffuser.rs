@@ -46,17 +46,6 @@ impl<const CHANNELS: usize> DelayDiffuser<CHANNELS> {
         })
     }
 
-    /// Changes the delay on the prepared ring without clearing its history.
-    ///
-    /// # Errors
-    /// [`DelayError::OutOfRange`] when `frames` exceeds the line's capacity;
-    /// the current delay remains active on refusal.
-    pub fn retime(&mut self, frames: NonZeroUsize) -> Result<(), DelayError> {
-        let frames = frames.get().to_f64().ok_or(DelayError::OutOfRange)?;
-        self.tap = self.line.tap(frames)?;
-        Ok(())
-    }
-
     /// Replaces `range` of every plane with its diffused signal, without allocation.
     ///
     /// Reads precede writes in spans no longer than the delay. Backend kernels
@@ -110,5 +99,16 @@ impl<const CHANNELS: usize> DelayDiffuser<CHANNELS> {
     /// Clears every channel's history without changing its delay or feedback.
     pub fn reset(&mut self) {
         self.line.reset();
+    }
+
+    /// Changes the delay on the prepared ring without clearing its history.
+    ///
+    /// # Errors
+    /// [`DelayError::OutOfRange`] when `frames` exceeds the line's capacity;
+    /// the current delay remains active on refusal.
+    pub fn retime(&mut self, frames: NonZeroUsize) -> Result<(), DelayError> {
+        let frames = frames.get().to_f64().ok_or(DelayError::OutOfRange)?;
+        self.tap = self.line.tap(frames)?;
+        Ok(())
     }
 }

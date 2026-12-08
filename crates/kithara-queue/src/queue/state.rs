@@ -136,6 +136,16 @@ where
         }
     }
 
+    pub(super) fn active_current_index(&self) -> Option<usize> {
+        self.active.position(|active| active.role == Role::Current)
+    }
+
+    /// Records the tracks' earlier changes before the owner's next event.
+    pub(super) fn announce(&mut self, event: QueueEvent) {
+        self.events.extend(self.tracks.drain_events());
+        self.events.push(event);
+    }
+
     /// The handle reaches this owner's mailbox, never a track implementation.
     #[must_use]
     pub fn control(&self) -> QueueControl<S> {
@@ -143,26 +153,6 @@ where
             postbox: self.postbox.clone(),
             view: self.view.clone(),
             bus: self.bus.clone(),
-        }
-    }
-
-    delegate::delegate! {
-        to self.active {
-            /// Every track the queue holds: on the deck, staged, and loaded in the background.
-            #[call(tracks_mut)]
-            pub fn tracks_mut(&mut self) -> impl Iterator<Item = &mut F::Track>;
-            /// Every track the queue holds: on the deck, staged, and loaded in the background.
-            #[call(tracks)]
-            pub fn tracks_active(&self) -> impl Iterator<Item = &F::Track>;
-        }
-        to self.config {
-            /// The factory a track decorator configures for subsequent loads.
-            #[field(&mut factory)]
-            pub fn factory_mut(&mut self) -> &mut F;
-            /// The factory whose configuration subsequent tracks inherit.
-            #[must_use]
-            #[field(&factory)]
-            pub fn factory(&self) -> &F;
         }
     }
 
@@ -183,21 +173,6 @@ where
             .map(|active| &active.track)
     }
 
-    pub(super) fn active_current_index(&self) -> Option<usize> {
-        self.active.position(|active| active.role == Role::Current)
-    }
-
-    /// The active track the view shows: the current one, else the incoming
-    /// transition target.
-    pub(super) fn shown_index(&self) -> Option<usize> {
-        self.active_current_index().or_else(|| {
-            self.target.and_then(|target| {
-                self.active
-                    .position(|active| active.item == target.to && active.role == Role::Incoming)
-            })
-        })
-    }
-
     pub(super) fn earliest(&self) -> Result<SessionFrame, PlayError> {
         self.clock
             .map(|(now, delivery)| now + delivery)
@@ -212,10 +187,24 @@ where
         }
     }
 
-    /// Records the tracks' earlier changes before the owner's next event.
-    pub(super) fn announce(&mut self, event: QueueEvent) {
-        self.events.extend(self.tracks.drain_events());
-        self.events.push(event);
+    pub(super) fn initial_load_pending(&self) -> bool {
+        !self.shutdown.is_cancelled()
+            && self.current.is_none()
+            && self.target.is_none()
+            && !self
+                .active
+                .iter()
+                .any(|active| active.role == Role::Current)
+            && self.tracks.records().iter().any(|record| {
+                !matches!(
+                    record.status,
+                    crate::TrackStatus::Cancelled | crate::TrackStatus::Failed(_)
+                )
+            })
+    }
+
+    pub(super) fn navigation_cursor(&self) -> Option<TrackId> {
+        self.target.map(|target| target.to).or(self.current)
     }
 
     /// Publishes before announcing, so an event's reader sees its state.
@@ -256,6 +245,23 @@ where
         }
     }
 
+    pub(super) fn selectable_ids(&self) -> Vec<TrackId> {
+        let cursor = self.navigation_cursor();
+        self.tracks
+            .records()
+            .iter()
+            .filter(|record| {
+                self.current == Some(record.id)
+                    || cursor == Some(record.id)
+                    || !matches!(
+                        record.status,
+                        crate::TrackStatus::Cancelled | crate::TrackStatus::Failed(_)
+                    )
+            })
+            .map(|record| record.id)
+            .collect()
+    }
+
     /// Lets a pending seek's held position go once the shown track applied
     /// the seek or shows another item.
     fn settle_held_position(&mut self) {
@@ -290,6 +296,17 @@ where
         }
     }
 
+    /// The active track the view shows: the current one, else the incoming
+    /// transition target.
+    pub(super) fn shown_index(&self) -> Option<usize> {
+        self.active_current_index().or_else(|| {
+            self.target.and_then(|target| {
+                self.active
+                    .position(|active| active.item == target.to && active.role == Role::Incoming)
+            })
+        })
+    }
+
     pub(super) fn track_ids(&self) -> Vec<TrackId> {
         self.tracks
             .records()
@@ -298,41 +315,24 @@ where
             .collect()
     }
 
-    pub(super) fn initial_load_pending(&self) -> bool {
-        !self.shutdown.is_cancelled()
-            && self.current.is_none()
-            && self.target.is_none()
-            && !self
-                .active
-                .iter()
-                .any(|active| active.role == Role::Current)
-            && self.tracks.records().iter().any(|record| {
-                !matches!(
-                    record.status,
-                    crate::TrackStatus::Cancelled | crate::TrackStatus::Failed(_)
-                )
-            })
-    }
-
-    pub(super) fn navigation_cursor(&self) -> Option<TrackId> {
-        self.target.map(|target| target.to).or(self.current)
-    }
-
-    pub(super) fn selectable_ids(&self) -> Vec<TrackId> {
-        let cursor = self.navigation_cursor();
-        self.tracks
-            .records()
-            .iter()
-            .filter(|record| {
-                self.current == Some(record.id)
-                    || cursor == Some(record.id)
-                    || !matches!(
-                        record.status,
-                        crate::TrackStatus::Cancelled | crate::TrackStatus::Failed(_)
-                    )
-            })
-            .map(|record| record.id)
-            .collect()
+    delegate::delegate! {
+        to self.active {
+            /// Every track the queue holds: on the deck, staged, and loaded in the background.
+            #[call(tracks_mut)]
+            pub fn tracks_mut(&mut self) -> impl Iterator<Item = &mut F::Track>;
+            /// Every track the queue holds: on the deck, staged, and loaded in the background.
+            #[call(tracks)]
+            pub fn tracks_active(&self) -> impl Iterator<Item = &F::Track>;
+        }
+        to self.config {
+            /// The factory a track decorator configures for subsequent loads.
+            #[field(&mut factory)]
+            pub fn factory_mut(&mut self) -> &mut F;
+            /// The factory whose configuration subsequent tracks inherit.
+            #[must_use]
+            #[field(&factory)]
+            pub fn factory(&self) -> &F;
+        }
     }
 }
 

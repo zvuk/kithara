@@ -20,33 +20,6 @@ pub(super) struct Remote {
 }
 
 impl Remote {
-    /// GitHub reads a public repository without a token; pushing needs one.
-    pub(super) fn github(repo: &str, token: Option<&str>) -> Result<Self> {
-        Ok(Self {
-            name: "github",
-            url: github_remote(repo)?,
-            header: token.map(|token| basic("x-access-token", token)),
-        })
-    }
-
-    pub(super) fn gitlab(host: &str, project: &str, token: &str) -> Self {
-        Self {
-            name: "gitlab",
-            url: format!("https://{host}/{project}.git"),
-            header: Some(basic("oauth2", token)),
-        }
-    }
-
-    /// `git` in `root`, authenticated against this remote.
-    pub(super) fn git(&self, root: &Path) -> Result<Command> {
-        let mut command = command(root);
-        if let Some(header) = &self.header {
-            let count = env::var("GIT_CONFIG_COUNT").ok();
-            command.envs(config_entry(count.as_deref(), "http.extraHeader", header)?);
-        }
-        Ok(command)
-    }
-
     /// Bring every release tag the remote carries into `root`. A tag sits on
     /// the stamp commit the tag step makes beside the branch, so no branch
     /// fetch ever brings it along.
@@ -62,6 +35,33 @@ impl Remote {
             None,
         )
         .map(drop)
+    }
+
+    /// `git` in `root`, authenticated against this remote.
+    pub(super) fn git(&self, root: &Path) -> Result<Command> {
+        let mut command = command(root);
+        if let Some(header) = &self.header {
+            let count = env::var("GIT_CONFIG_COUNT").ok();
+            command.envs(config_entry(count.as_deref(), "http.extraHeader", header)?);
+        }
+        Ok(command)
+    }
+
+    /// GitHub reads a public repository without a token; pushing needs one.
+    pub(super) fn github(repo: &str, token: Option<&str>) -> Result<Self> {
+        Ok(Self {
+            name: "github",
+            url: github_remote(repo)?,
+            header: token.map(|token| basic("x-access-token", token)),
+        })
+    }
+
+    pub(super) fn gitlab(host: &str, project: &str, token: &str) -> Self {
+        Self {
+            name: "gitlab",
+            url: format!("https://{host}/{project}.git"),
+            header: Some(basic("oauth2", token)),
+        }
     }
 }
 

@@ -109,6 +109,22 @@ impl SeqAnchorCell {
         }
     }
 
+    /// Wraps around 2^64 generations, treated as practically unreachable; 0 stays reserved to mean
+    /// absent.
+    fn next_gen(&self) -> u64 {
+        let generation = self
+            .next_gen
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        if generation == 0 {
+            self.next_gen
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1)
+        } else {
+            generation
+        }
+    }
+
     /// Rebase under the same writer serialization as SET, preserving concurrent clears.
     fn rebase(&self, entry: AnchorEntry) {
         if self.active.load(Ordering::Acquire) != entry.generation {
@@ -125,22 +141,6 @@ impl SeqAnchorCell {
             Ordering::Acquire,
         );
         self.seq.end();
-    }
-
-    /// Wraps around 2^64 generations, treated as practically unreachable; 0 stays reserved to mean
-    /// absent.
-    fn next_gen(&self) -> u64 {
-        let generation = self
-            .next_gen
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        if generation == 0 {
-            self.next_gen
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1)
-        } else {
-            generation
-        }
     }
 
     /// Serialized base publish. Hides the demand (`active = 0`) for the
@@ -231,6 +231,14 @@ impl AtomicSeekAlias {
         })
     }
 
+    pub(in crate::variant) fn rebase(&self, alias: AliasSnapshot) {
+        self.base.rebase(AnchorEntry {
+            segment: alias.segment,
+            anchor: alias.anchor,
+            generation: alias.generation,
+        });
+    }
+
     /// Off-RT: attach a resolved exact anchor to the matching base demand. A
     /// no-op if the base no longer matches; the generation tag makes a stale
     /// store harmless (the reader rejects a mismatching tag).
@@ -243,14 +251,6 @@ impl AtomicSeekAlias {
         }
         self.exact_anchor.store(exact_anchor, Ordering::Relaxed);
         self.exact_gen.store(base.generation, Ordering::Release);
-    }
-
-    pub(in crate::variant) fn rebase(&self, alias: AliasSnapshot) {
-        self.base.rebase(AnchorEntry {
-            segment: alias.segment,
-            anchor: alias.anchor,
-            generation: alias.generation,
-        });
     }
 
     /// Publish under layout metadata serialization; clears any prior exact

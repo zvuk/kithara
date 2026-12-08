@@ -66,85 +66,6 @@ pub(crate) fn run(ctx: &Ctx) -> Result<()> {
 }
 
 impl Consumer<'_> {
-    pub(super) fn instrumentation(&self) -> Result<()> {
-        for features in ["", "facade", "instrumented"] {
-            let report = self.checked(
-                &mut self.cargo(&[
-                    "build",
-                    "--example",
-                    "instrumentation",
-                    "--message-format=json",
-                    "--locked",
-                    "--features",
-                    features,
-                ]),
-                &format!("instrumentation-build-{features}"),
-                None,
-            )?;
-            let mut library = None;
-            let mut executable = None;
-            for line in report.lines() {
-                let message = serde_json::from_str::<Message>(line)
-                    .context("instrumentation Cargo message is not JSON")?;
-                let Message::CompilerArtifact(artifact) = message else {
-                    continue;
-                };
-                ensure!(
-                    artifact.target.name != "kithara_test_args",
-                    "test argument compiler reached production instrumentation"
-                );
-                ensure!(
-                    features == "instrumented" || artifact.target.name != "usdt",
-                    "USDT-off build pulled in usdt/DTrace"
-                );
-                if artifact.target.name == "instrumentation" {
-                    ensure!(
-                        artifact.target.kind == [TargetKind::Example] && !artifact.profile.test,
-                        "instrumentation artifact is not a runnable example"
-                    );
-                    ensure!(
-                        executable.is_none(),
-                        "multiple instrumentation example executables"
-                    );
-                    executable = Some(
-                        artifact
-                            .executable
-                            .context("instrumentation example executable")?
-                            .into_std_path_buf(),
-                    );
-                }
-                if artifact.target.name == "kithara_test_macros" {
-                    ensure!(library.is_none(), "multiple instrumentation macro units");
-                    library = artifact.filenames.into_iter().next();
-                }
-            }
-            let library = library.context("instrumentation macro artifact")?;
-            let name = library
-                .file_stem()
-                .and_then(|name| name.strip_prefix("lib"))
-                .context("native macro library name")?;
-            let inputs = fs::read_to_string(library.with_file_name(format!("{name}.d")))?;
-            ensure!(
-                inputs.contains("/src/lib.rs"),
-                "missing macro source inputs"
-            );
-            ensure!(
-                !["/src/test/", "/src/asset/", "/src/fixture.rs"]
-                    .iter()
-                    .any(|path| inputs.contains(path)),
-                "test-only compiler inputs reached production instrumentation:\n{inputs}"
-            );
-            info!(features, "production macro inputs exclude the test DSL");
-            let executable = executable.context("instrumentation example artifact")?;
-            self.checked(
-                &mut self.native_command(&executable)?,
-                &format!("instrumentation-run-{features}"),
-                Some(300),
-            )?;
-        }
-        Ok(())
-    }
-
     pub(super) fn capabilities(&self) -> Result<()> {
         let toolchain = self.checked(cargo::rustc("rustc").arg("-vV"), "toolchain", Some(30))?;
         info!(toolchain = toolchain.trim(), "test utilities toolchain");
@@ -199,18 +120,6 @@ impl Consumer<'_> {
             }
         }
         Ok(())
-    }
-
-    fn native_command(&self, binary: &Path) -> Result<Command> {
-        let libdir = self.checked(
-            cargo::rustc("rustc").args(["--print", "target-libdir"]),
-            "native-target-libdir",
-            Some(30),
-        )?;
-        let (variable, libraries) = cargo::library_path(binary, Path::new(libdir.trim()))?;
-        let mut command = Command::new(binary);
-        command.env(variable, libraries);
-        Ok(command)
     }
 
     pub(super) fn cargo(&self, args: &[&str]) -> Command {
@@ -348,6 +257,97 @@ impl Consumer<'_> {
             stdout,
             stderr,
         })
+    }
+
+    pub(super) fn instrumentation(&self) -> Result<()> {
+        for features in ["", "facade", "instrumented"] {
+            let report = self.checked(
+                &mut self.cargo(&[
+                    "build",
+                    "--example",
+                    "instrumentation",
+                    "--message-format=json",
+                    "--locked",
+                    "--features",
+                    features,
+                ]),
+                &format!("instrumentation-build-{features}"),
+                None,
+            )?;
+            let mut library = None;
+            let mut executable = None;
+            for line in report.lines() {
+                let message = serde_json::from_str::<Message>(line)
+                    .context("instrumentation Cargo message is not JSON")?;
+                let Message::CompilerArtifact(artifact) = message else {
+                    continue;
+                };
+                ensure!(
+                    artifact.target.name != "kithara_test_args",
+                    "test argument compiler reached production instrumentation"
+                );
+                ensure!(
+                    features == "instrumented" || artifact.target.name != "usdt",
+                    "USDT-off build pulled in usdt/DTrace"
+                );
+                if artifact.target.name == "instrumentation" {
+                    ensure!(
+                        artifact.target.kind == [TargetKind::Example] && !artifact.profile.test,
+                        "instrumentation artifact is not a runnable example"
+                    );
+                    ensure!(
+                        executable.is_none(),
+                        "multiple instrumentation example executables"
+                    );
+                    executable = Some(
+                        artifact
+                            .executable
+                            .context("instrumentation example executable")?
+                            .into_std_path_buf(),
+                    );
+                }
+                if artifact.target.name == "kithara_test_macros" {
+                    ensure!(library.is_none(), "multiple instrumentation macro units");
+                    library = artifact.filenames.into_iter().next();
+                }
+            }
+            let library = library.context("instrumentation macro artifact")?;
+            let name = library
+                .file_stem()
+                .and_then(|name| name.strip_prefix("lib"))
+                .context("native macro library name")?;
+            let inputs = fs::read_to_string(library.with_file_name(format!("{name}.d")))?;
+            ensure!(
+                inputs.contains("/src/lib.rs"),
+                "missing macro source inputs"
+            );
+            ensure!(
+                !["/src/test/", "/src/asset/", "/src/fixture.rs"]
+                    .iter()
+                    .any(|path| inputs.contains(path)),
+                "test-only compiler inputs reached production instrumentation:\n{inputs}"
+            );
+            info!(features, "production macro inputs exclude the test DSL");
+            let executable = executable.context("instrumentation example artifact")?;
+            self.checked(
+                &mut self.native_command(&executable)?,
+                &format!("instrumentation-run-{features}"),
+                Some(300),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn native_command(&self, binary: &Path) -> Result<Command> {
+        let libdir = self.checked(
+            cargo::rustc("rustc").args(["--print", "target-libdir"]),
+            "native-target-libdir",
+            Some(30),
+        )?;
+        let (variable, libraries) = cargo::library_path(binary, Path::new(libdir.trim()))?;
+        let mut command = Command::new(binary);
+        command.env(variable, libraries);
+        Ok(command)
     }
 
     fn prepare(&self, root: &Path) -> Result<()> {

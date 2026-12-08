@@ -33,18 +33,6 @@ pub struct PackedSegment {
 }
 
 impl PackedSegment {
-    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let (timestamp_bytes, prefix_len) = read_timestamp(bytes)?;
-        let frames = read_frames(&bytes[prefix_len..], prefix_len)?;
-
-        Ok(Self {
-            timestamp: u64::from_be_bytes(timestamp_bytes),
-            timestamp_bytes,
-            prefix_len,
-            frames,
-        })
-    }
-
     #[must_use]
     pub fn frame_seconds(&self) -> f64 {
         let rate = self.frames.first().map_or(0, |frame| frame.sample_rate);
@@ -62,6 +50,18 @@ impl PackedSegment {
         }
         let ticks = self.frames.len() as u64 * SAMPLES_PER_FRAME * MPEG_TIMESCALE / u64::from(rate);
         (self.timestamp + ticks) % (1 << TIMESTAMP_BITS)
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let (timestamp_bytes, prefix_len) = read_timestamp(bytes)?;
+        let frames = read_frames(&bytes[prefix_len..], prefix_len)?;
+
+        Ok(Self {
+            timestamp: u64::from_be_bytes(timestamp_bytes),
+            timestamp_bytes,
+            prefix_len,
+            frames,
+        })
     }
 }
 

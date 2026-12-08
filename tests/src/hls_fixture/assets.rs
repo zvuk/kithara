@@ -35,6 +35,10 @@ pub struct TestAssets {
 struct TestHlsLayout;
 
 impl AssetLayout for TestHlsLayout {
+    fn path(&self, resource: &AssetResource) -> String {
+        DefaultLayout.path(resource)
+    }
+
     fn root(&self, source: &AssetSource) -> String {
         let AssetSource::Remote {
             discriminator: Some(root),
@@ -44,10 +48,6 @@ impl AssetLayout for TestHlsLayout {
             panic!("test HLS source must carry its literal root")
         };
         root.clone()
-    }
-
-    fn path(&self, resource: &AssetResource) -> String {
-        DefaultLayout.path(resource)
     }
 }
 
@@ -63,6 +63,14 @@ fn test_layouts() -> AssetLayoutRegistry {
 }
 
 impl TestAssets {
+    /// Scope bound to this fixture's `asset_root`, mirroring how
+    /// `Hls::create` scopes its per-stream store.
+    pub fn scope(&self) -> AssetScope<TestPools> {
+        self.assets
+            .scope::<Hls<TestPools>>(&self.source)
+            .expect("valid test HLS source")
+    }
+
     delegate::delegate! {
         to self {
             #[field(&assets)]
@@ -70,14 +78,6 @@ impl TestAssets {
             #[field(&pools)]
             pub const fn pools(&self) -> &Pools;
         }
-    }
-
-    /// Scope bound to this fixture's `asset_root`, mirroring how
-    /// `Hls::create` scopes its per-stream store.
-    pub fn scope(&self) -> AssetScope<TestPools> {
-        self.assets
-            .scope::<Hls<TestPools>>(&self.source)
-            .expect("valid test HLS source")
     }
 }
 

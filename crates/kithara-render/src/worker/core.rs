@@ -135,36 +135,15 @@ impl<S> PlayWorker<S> {
         }))
     }
 
-    #[must_use]
-    pub fn pools(&self) -> &PoolRegion<S> {
-        &self.0.pools
-    }
-
-    delegate::delegate! {
-        to self.0.dispatcher {
-            /// Longest park duration before the render dispatcher checks for new work.
-            #[must_use]
-            pub fn wake_allowance(&self) -> Duration;
-            /// Stop this playback scheduler and wait for native thread and TLS teardown.
-            ///
-            /// Call from a non-realtime thread after releasing its players. A shared base
-            /// worker and sibling dispatchers remain running.
-            ///
-            /// # Errors
-            /// Returns an error when called on this scheduler or when its thread panicked.
-            #[cfg(not(target_arch = "wasm32"))]
-            pub fn shutdown_and_join(&self) -> Result<(), kithara_worker::ShutdownError>;
-        }
-    }
-
-    pub fn wake(&self) {
-        self.0.dispatcher.wake_handle().wake();
-    }
-
     /// Allocate the lane channel whose sender stays with the requesting owner.
     #[must_use]
     pub fn lane_channel(&self) -> (Sender<LaneProtocol>, Inbox<LaneProtocol>) {
         channel(self.0.lane)
+    }
+
+    #[must_use]
+    pub fn pools(&self) -> &PoolRegion<S> {
+        &self.0.pools
     }
 
     /// Register the actual dispatcher owner on this worker's scheduler thread.
@@ -191,12 +170,45 @@ impl<S> PlayWorker<S> {
             })
             .map_err(task_refusal)
     }
+
+    pub fn wake(&self) {
+        self.0.dispatcher.wake_handle().wake();
+    }
+
+    delegate::delegate! {
+        to self.0.dispatcher {
+            /// Longest park duration before the render dispatcher checks for new work.
+            #[must_use]
+            pub fn wake_allowance(&self) -> Duration;
+            /// Stop this playback scheduler and wait for native thread and TLS teardown.
+            ///
+            /// Call from a non-realtime thread after releasing its players. A shared base
+            /// worker and sibling dispatchers remain running.
+            ///
+            /// # Errors
+            /// Returns an error when called on this scheduler or when its thread panicked.
+            #[cfg(not(target_arch = "wasm32"))]
+            pub fn shutdown_and_join(&self) -> Result<(), kithara_worker::ShutdownError>;
+        }
+    }
 }
 
 impl<S> PlayWorker<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    fn check_load_cancelled(
+        &self,
+        cancel: Option<&kithara_platform::CancelToken>,
+    ) -> Result<(), LoadRefusal> {
+        if self.0.dispatcher.is_cancelled()
+            || cancel.is_some_and(kithara_platform::CancelToken::is_cancelled)
+        {
+            return Err(LoadRefusal::Cancelled);
+        }
+        Ok(())
+    }
+
     /// Open once, accept initial positioning, and assemble the worker-owned lane.
     /// The returned future keeps cold preparation on the heap.
     ///
@@ -325,18 +337,6 @@ where
             let latency = lane.engine_latency();
             Ok((opened, *lane, latency))
         })
-    }
-
-    fn check_load_cancelled(
-        &self,
-        cancel: Option<&kithara_platform::CancelToken>,
-    ) -> Result<(), LoadRefusal> {
-        if self.0.dispatcher.is_cancelled()
-            || cancel.is_some_and(kithara_platform::CancelToken::is_cancelled)
-        {
-            return Err(LoadRefusal::Cancelled);
-        }
-        Ok(())
     }
 }
 

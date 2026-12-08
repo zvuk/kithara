@@ -18,12 +18,6 @@ impl Hand {
         })
     }
 
-    fn standing(shot: Shot) -> Self {
-        let mut gallery = Gallery::mounted();
-        gallery.select(shot);
-        Self(gallery)
-    }
-
     pub(crate) fn gesture(&mut self, path: &str, action: ControlAction) {
         let published = Published::Gesture {
             action,
@@ -34,6 +28,12 @@ impl Hand {
 
     pub(crate) fn press(&mut self, path: &str) {
         self.gesture(path, ControlAction::Activate);
+    }
+
+    fn standing(shot: Shot) -> Self {
+        let mut gallery = Gallery::mounted();
+        gallery.select(shot);
+        Self(gallery)
     }
 }
 

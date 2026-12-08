@@ -325,26 +325,6 @@ where
         })
     }
 
-    /// The widget a path names on screen right now.
-    ///
-    /// The branches of an adaptive block share the paths of the controls they
-    /// both hold, and only the branch the room reaches stands; the others are
-    /// stashed. A path whose every widget is stashed names the last one
-    /// mounted, as it did before.
-    fn visible_widget_id(&self, path: &str) -> Option<masonry::core::WidgetId> {
-        self.state
-            .widget_ids(path)
-            .into_iter()
-            .rev()
-            .find(|id| {
-                self.root
-                    .root()
-                    .get_widget(*id)
-                    .is_some_and(|widget| !widget.ctx().is_stashed())
-            })
-            .or_else(|| self.state.widget_id(path))
-    }
-
     /// Draws the current document, in the physical pixels the caller sized it
     /// with. The caller prepares [`crate::masonry::shader::ShaderPass`], binds
     /// every [`Frame::external_images`] declaration to its producer's texture,
@@ -418,6 +398,26 @@ where
         })
     }
 
+    /// The widget a path names on screen right now.
+    ///
+    /// The branches of an adaptive block share the paths of the controls they
+    /// both hold, and only the branch the room reaches stands; the others are
+    /// stashed. A path whose every widget is stashed names the last one
+    /// mounted, as it did before.
+    fn visible_widget_id(&self, path: &str) -> Option<masonry::core::WidgetId> {
+        self.state
+            .widget_ids(path)
+            .into_iter()
+            .rev()
+            .find(|id| {
+                self.root
+                    .root()
+                    .get_widget(*id)
+                    .is_some_and(|widget| !widget.ctx().is_stashed())
+            })
+            .or_else(|| self.state.widget_id(path))
+    }
+
     delegate::delegate! {
         to self.root {
             /// Satisfies the redraw signals covered by a frame the host completed.
@@ -447,71 +447,6 @@ impl<Application> Ui<'_, Application>
 where
     Application: App,
 {
-    /// Turns one flag the screen keeps for itself, and shows what that changed.
-    ///
-    /// A flag turned here comes from the application rather than from a press,
-    /// which is how a harness opens the surface a page is about before
-    /// photographing it. The name is checked against what the shown screen
-    /// names, so a state no document wrote leaves the screen where it is.
-    ///
-    /// # Errors
-    /// Returns [`UiDocError::UnknownState`] when the shown screen names no such
-    /// state, and whatever compiling the screen it does show fails with.
-    pub fn set(&mut self, state: &str, set: ViewSet) -> Result<(), RunError> {
-        if !self.screens.shown().views().named().contains(state) {
-            return Err(UiDocError::UnknownState {
-                origin: SourceUri(self.app.document().to_owned()),
-                id: state.to_owned(),
-            }
-            .into());
-        }
-        if !self.view.set(state, set) {
-            return Ok(());
-        }
-        if self.turn()? {
-            return Ok(());
-        }
-        self.mount_shown()
-    }
-
-    /// Stands the screen's own state at one page, and shows that page.
-    ///
-    /// A page named here comes from the application rather than from a
-    /// document, so it is checked against what the shown screen offers before
-    /// anything moves: a name no screen offers leaves the screen where it is.
-    ///
-    /// # Errors
-    /// Returns [`UiDocError::UnknownPage`] when the shown screen turns no such
-    /// state, or turns it between pages that do not include `page`, and
-    /// whatever compiling the page it does offer fails with.
-    pub fn stand(&mut self, state: &str, page: &str) -> Result<(), RunError> {
-        let views = self.screens.shown().views();
-        if !views
-            .pages()
-            .get(state)
-            .is_some_and(|at| at.offered.contains(page))
-        {
-            return Err(UiDocError::UnknownPage {
-                origin: SourceUri(self.app.document().to_owned()),
-                id: state.to_owned(),
-                page: page.to_owned(),
-                path: String::new(),
-            }
-            .into());
-        }
-        self.view.stand(state, page);
-        self.turn().map(|_| ())
-    }
-
-    /// The state the shown screen keeps for itself.
-    ///
-    /// An application may read what a document turned for itself without
-    /// having declared, answered, or been asked for any of it.
-    #[must_use]
-    pub const fn view(&self) -> &ViewState {
-        &self.view
-    }
-
     /// Mounts the screen the cache is showing, in place of the tree standing.
     ///
     /// Drops state the newly shown screen does not name, rather than keeping it to answer for a
@@ -550,6 +485,33 @@ where
         );
         let ui = compile_document(&self.app, &self.config, &self.doc, &self.view)?;
         self.screens.reset(ui);
+        self.mount_shown()
+    }
+
+    /// Turns one flag the screen keeps for itself, and shows what that changed.
+    ///
+    /// A flag turned here comes from the application rather than from a press,
+    /// which is how a harness opens the surface a page is about before
+    /// photographing it. The name is checked against what the shown screen
+    /// names, so a state no document wrote leaves the screen where it is.
+    ///
+    /// # Errors
+    /// Returns [`UiDocError::UnknownState`] when the shown screen names no such
+    /// state, and whatever compiling the screen it does show fails with.
+    pub fn set(&mut self, state: &str, set: ViewSet) -> Result<(), RunError> {
+        if !self.screens.shown().views().named().contains(state) {
+            return Err(UiDocError::UnknownState {
+                origin: SourceUri(self.app.document().to_owned()),
+                id: state.to_owned(),
+            }
+            .into());
+        }
+        if !self.view.set(state, set) {
+            return Ok(());
+        }
+        if self.turn()? {
+            return Ok(());
+        }
         self.mount_shown()
     }
 
@@ -624,6 +586,35 @@ where
         }
     }
 
+    /// Stands the screen's own state at one page, and shows that page.
+    ///
+    /// A page named here comes from the application rather than from a
+    /// document, so it is checked against what the shown screen offers before
+    /// anything moves: a name no screen offers leaves the screen where it is.
+    ///
+    /// # Errors
+    /// Returns [`UiDocError::UnknownPage`] when the shown screen turns no such
+    /// state, or turns it between pages that do not include `page`, and
+    /// whatever compiling the page it does offer fails with.
+    pub fn stand(&mut self, state: &str, page: &str) -> Result<(), RunError> {
+        let views = self.screens.shown().views();
+        if !views
+            .pages()
+            .get(state)
+            .is_some_and(|at| at.offered.contains(page))
+        {
+            return Err(UiDocError::UnknownPage {
+                origin: SourceUri(self.app.document().to_owned()),
+                id: state.to_owned(),
+                page: page.to_owned(),
+                path: String::new(),
+            }
+            .into());
+        }
+        self.view.stand(state, page);
+        self.turn().map(|_| ())
+    }
+
     /// Shows the page the screen's own state now stands at, and answers whether
     /// the shape on screen changed.
     ///
@@ -643,6 +634,15 @@ where
             return Ok(false);
         }
         self.mount_shown().map(|()| true)
+    }
+
+    /// The state the shown screen keeps for itself.
+    ///
+    /// An application may read what a document turned for itself without
+    /// having declared, answered, or been asked for any of it.
+    #[must_use]
+    pub const fn view(&self) -> &ViewState {
+        &self.view
     }
 }
 

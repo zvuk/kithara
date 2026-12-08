@@ -197,10 +197,26 @@ fn default_compiler_cache_size() -> String {
 }
 
 impl LinuxHost {
+    pub(crate) fn build_cache_budget_bytes(&self) -> Result<u64> {
+        parse_build_cache_size(&self.build_cache_size)
+            .context("Linux CI profile build_cache_size is invalid")
+    }
+
     pub(super) fn compiler_cache_root(&self) -> PathBuf {
         self.compiler_cache_root
             .clone()
             .unwrap_or_else(|| self.cache_root.join(crate::consts::KACHE_DIR))
+    }
+
+    /// The credential a runner or guest registers with, by the repository it
+    /// names. Unknown names fail here rather than reaching GitHub as a 404.
+    pub(crate) fn credential(&self, repository: &str) -> Result<&RepositoryCredential> {
+        self.repositories
+            .iter()
+            .find(|credential| credential.name == repository)
+            .with_context(|| {
+                format!("Linux CI profile has no credential for repository {repository}")
+            })
     }
 
     pub(crate) fn load(path: &Path) -> Result<Self> {
@@ -210,6 +226,13 @@ impl LinuxHost {
             .with_context(|| format!("parsing Linux CI profile {}", path.display()))?;
         host.validate()?;
         Ok(host)
+    }
+
+    pub(crate) fn runner(&self, name: &str) -> Result<&LinuxRunner> {
+        self.runners
+            .iter()
+            .find(|runner| runner.name == name)
+            .with_context(|| format!("Linux CI profile has no runner named {name}"))
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -340,29 +363,6 @@ impl LinuxHost {
         }
         Ok(())
     }
-
-    pub(crate) fn build_cache_budget_bytes(&self) -> Result<u64> {
-        parse_build_cache_size(&self.build_cache_size)
-            .context("Linux CI profile build_cache_size is invalid")
-    }
-
-    /// The credential a runner or guest registers with, by the repository it
-    /// names. Unknown names fail here rather than reaching GitHub as a 404.
-    pub(crate) fn credential(&self, repository: &str) -> Result<&RepositoryCredential> {
-        self.repositories
-            .iter()
-            .find(|credential| credential.name == repository)
-            .with_context(|| {
-                format!("Linux CI profile has no credential for repository {repository}")
-            })
-    }
-
-    pub(crate) fn runner(&self, name: &str) -> Result<&LinuxRunner> {
-        self.runners
-            .iter()
-            .find(|runner| runner.name == name)
-            .with_context(|| format!("Linux CI profile has no runner named {name}"))
-    }
 }
 
 impl GitlabManager {
@@ -437,6 +437,15 @@ impl WindowsGuest {
 }
 
 impl LinuxRunner {
+    pub(crate) fn labels(&self) -> String {
+        self.labels.join(",")
+    }
+
+    /// The systemd unit and container both carry the runner's own name.
+    pub(crate) fn service(&self) -> String {
+        format!("kithara-ci-{}.service", self.name)
+    }
+
     fn validate(&self) -> Result<()> {
         scope_bucket(&self.cache_scope)
             .with_context(|| format!("Linux CI runner {} has an invalid cache scope", self.name))?;
@@ -462,15 +471,6 @@ impl LinuxRunner {
             bail!("Linux CI runner {} names a relative device", self.name);
         }
         Ok(())
-    }
-
-    /// The systemd unit and container both carry the runner's own name.
-    pub(crate) fn service(&self) -> String {
-        format!("kithara-ci-{}.service", self.name)
-    }
-
-    pub(crate) fn labels(&self) -> String {
-        self.labels.join(",")
     }
 }
 

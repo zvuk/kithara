@@ -97,21 +97,6 @@ impl SizeSignal {
         let _ = self.worker_wake.set(wake);
     }
 
-    /// Wake the HLS peer's `poll_next` directly from an off-RT caller. This
-    /// covers both slow-fetch escape and incoming-session readiness work. A
-    /// no-op until the peer activates.
-    pub(crate) fn wake_peer(&self) {
-        if let Some(wake) = self.peer_poll_wake.get() {
-            wake.wake();
-        }
-    }
-
-    /// Re-tick the audio worker after publishing work that it owns, without
-    /// claiming that reader bytes or readiness changed.
-    pub(crate) fn wake_worker(&self) {
-        wake_worker(&self.worker_wake);
-    }
-
     /// Off-RT blocking wait: park on the readiness gate until the caller's probe
     /// resolves (`Ready`/`Eof`/`Interrupted`) or returns a terminal error.
     /// Event-driven — every transition that can flip the probe (segment
@@ -169,6 +154,21 @@ impl SizeSignal {
             }
             self.wait_timeout(since, Self::READER_REAIM_INTERVAL);
         }
+    }
+
+    /// Wake the HLS peer's `poll_next` directly from an off-RT caller. This
+    /// covers both slow-fetch escape and incoming-session readiness work. A
+    /// no-op until the peer activates.
+    pub(crate) fn wake_peer(&self) {
+        if let Some(wake) = self.peer_poll_wake.get() {
+            wake.wake();
+        }
+    }
+
+    /// Re-tick the audio worker after publishing work that it owns, without
+    /// claiming that reader bytes or readiness changed.
+    pub(crate) fn wake_worker(&self) {
+        wake_worker(&self.worker_wake);
     }
 
     delegate::delegate! {

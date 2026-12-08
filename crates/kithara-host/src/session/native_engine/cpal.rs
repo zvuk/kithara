@@ -144,6 +144,19 @@ impl OutputCallbackScope {
         ]
     }
 
+    #[inline]
+    fn emit_begin(&mut self, frames: u64) -> u64 {
+        let [a0, a1, a2, a3, a4, a5] = self.begin_args(frames);
+        probe::fire_5(a0, a1, a2, a3, a4, a5);
+        a2
+    }
+
+    #[inline]
+    fn emit_end(self, seq: u64, frames: u64, subchunks: u64, outcome: CallbackOutcome) {
+        let [a0, a1, a2, a3, a4, a5] = self.end_args(seq, frames, subchunks, outcome);
+        probe::fire_5(a0, a1, a2, a3, a4, a5);
+    }
+
     const fn end_args(
         self,
         seq: u64,
@@ -169,19 +182,6 @@ impl OutputCallbackScope {
     fn frames_for_samples(self, samples: usize) -> u64 {
         u64::try_from(samples.checked_div(usize::from(self.channels)).unwrap_or(0))
             .unwrap_or(u64::MAX)
-    }
-
-    #[inline]
-    fn emit_begin(&mut self, frames: u64) -> u64 {
-        let [a0, a1, a2, a3, a4, a5] = self.begin_args(frames);
-        probe::fire_5(a0, a1, a2, a3, a4, a5);
-        a2
-    }
-
-    #[inline]
-    fn emit_end(self, seq: u64, frames: u64, subchunks: u64, outcome: CallbackOutcome) {
-        let [a0, a1, a2, a3, a4, a5] = self.end_args(seq, frames, subchunks, outcome);
-        probe::fire_5(a0, a1, a2, a3, a4, a5);
     }
 }
 

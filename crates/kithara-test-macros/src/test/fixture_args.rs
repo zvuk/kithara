@@ -17,12 +17,6 @@ pub(crate) struct Preamble {
 }
 
 impl Preamble {
-    pub(crate) fn with_body(&self, statements: &[syn::Stmt]) -> Self {
-        let mut preamble = self.clone();
-        preamble.body.extend(quote! { #(#statements)* });
-        preamble
-    }
-
     pub(crate) fn scoped(&self, enter_runtime: bool) -> TokenStream2 {
         let Some((bindings, values)) = &self.owners else {
             return TokenStream2::new();
@@ -34,6 +28,12 @@ impl Preamble {
             #runtime
             let #bindings = #values;
         }
+    }
+
+    pub(crate) fn with_body(&self, statements: &[syn::Stmt]) -> Self {
+        let mut preamble = self.clone();
+        preamble.body.extend(quote! { #(#statements)* });
+        preamble
     }
 }
 

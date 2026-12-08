@@ -186,16 +186,6 @@ fn rooted(root: &Path, path: &Path) -> PathBuf {
 }
 
 impl MutationConfig {
-    fn load(root: &Path) -> Result<Self> {
-        let path = root.join(consts::CONFIG_PATH);
-        let content =
-            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let config: Self =
-            toml::from_str(&content).with_context(|| format!("parsing {}", path.display()))?;
-        config.validate(root)?;
-        Ok(config)
-    }
-
     /// The suites in `group`, or every suite when no group is named.
     ///
     /// A group nobody declares is a typo in a lane, not an empty run: the
@@ -220,6 +210,23 @@ impl MutationConfig {
         Ok(selected)
     }
 
+    fn load(root: &Path) -> Result<Self> {
+        let path = root.join(consts::CONFIG_PATH);
+        let content =
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let config: Self =
+            toml::from_str(&content).with_context(|| format!("parsing {}", path.display()))?;
+        config.validate(root)?;
+        Ok(config)
+    }
+
+    fn named(&self, name: &str) -> Result<&MutationSuite> {
+        self.suite
+            .iter()
+            .find(|suite| suite.name == name)
+            .with_context(|| format!("unknown mutation suite: {name}"))
+    }
+
     fn validate(&self, root: &Path) -> Result<()> {
         if self.suite.is_empty() {
             bail!(
@@ -237,16 +244,82 @@ impl MutationConfig {
         }
         Ok(())
     }
-
-    fn named(&self, name: &str) -> Result<&MutationSuite> {
-        self.suite
-            .iter()
-            .find(|suite| suite.name == name)
-            .with_context(|| format!("unknown mutation suite: {name}"))
-    }
 }
 
 impl MutationSuite {
+    fn command(&self, root: &Path, output: &Path, jobs: usize, shard: Option<Shard>) -> Command {
+        let mut command = Command::new("cargo");
+        // cargo-mutants gives every mutant its own copied source tree. A CI
+        // runner's shared target directory would make concurrent mutant builds
+        // overwrite artifacts for the same package/version, so leave target
+        // selection to cargo-mutants' isolated tree.
+        command.env_remove("CARGO_TARGET_DIR");
+        command
+            .current_dir(root)
+            .arg("mutants")
+            .arg("--package")
+            .arg(&self.package)
+            .arg("--baseline=run")
+            .arg("--test-tool=nextest")
+            .arg("--profile=test-release")
+            .arg("--no-shuffle")
+            .arg("--jobs")
+            .arg(jobs.to_string())
+            .arg("--timeout")
+            .arg(self.timeout_seconds.to_string())
+            .arg("--minimum-test-timeout")
+            .arg(self.timeout_seconds.to_string())
+            .arg("--output")
+            .arg(output)
+            .arg("--cargo-test-arg=--lib")
+            // A suite names its own filterset over one file. The test profile's
+            // `default-filter` exists to keep `just test` off the lanes that own
+            // their own runner, and it silently subtracts from that filterset:
+            // for a package it excludes outright, the suite selects nothing and
+            // the run dies on an empty baseline rather than on a mutant.
+            .arg("--cargo-test-arg=--ignore-default-filter")
+            .arg("--cargo-test-arg=-E")
+            .arg(format!(
+                "--cargo-test-arg={}",
+                combined_test_filter(&self.test_filters)
+            ));
+
+        for file in &self.files {
+            command.arg("--file").arg(file);
+        }
+        for pattern in &self.exclude_re {
+            command.arg("--exclude-re").arg(pattern);
+        }
+        if !self.features.is_empty() {
+            command.arg("--features").arg(self.features.join(","));
+        }
+        if let Some(shard) = shard {
+            command.arg("--shard").arg(shard.to_string());
+        }
+        command
+    }
+
+    fn execute(&self, root: &Path, output: &Path, jobs: usize, shard: Option<Shard>) -> Result<()> {
+        if jobs == 0 {
+            bail!("mutation jobs must be positive");
+        }
+        fs::create_dir_all(output)
+            .with_context(|| format!("creating mutation output {}", output.display()))?;
+        info!(
+            suite = self.name,
+            shard = shard.map(|s| s.to_string()),
+            "starting mutation suite"
+        );
+        let status = self
+            .command(root, output, jobs, shard)
+            .status()
+            .with_context(|| format!("running mutation suite {}", self.name))?;
+        if !status.success() {
+            bail!("mutation suite {} failed with {status}", self.name);
+        }
+        Ok(())
+    }
+
     fn validate(&self, root: &Path) -> Result<()> {
         if self.name.is_empty()
             || !self
@@ -319,79 +392,6 @@ impl MutationSuite {
             );
         }
         Ok(())
-    }
-
-    fn execute(&self, root: &Path, output: &Path, jobs: usize, shard: Option<Shard>) -> Result<()> {
-        if jobs == 0 {
-            bail!("mutation jobs must be positive");
-        }
-        fs::create_dir_all(output)
-            .with_context(|| format!("creating mutation output {}", output.display()))?;
-        info!(
-            suite = self.name,
-            shard = shard.map(|s| s.to_string()),
-            "starting mutation suite"
-        );
-        let status = self
-            .command(root, output, jobs, shard)
-            .status()
-            .with_context(|| format!("running mutation suite {}", self.name))?;
-        if !status.success() {
-            bail!("mutation suite {} failed with {status}", self.name);
-        }
-        Ok(())
-    }
-
-    fn command(&self, root: &Path, output: &Path, jobs: usize, shard: Option<Shard>) -> Command {
-        let mut command = Command::new("cargo");
-        // cargo-mutants gives every mutant its own copied source tree. A CI
-        // runner's shared target directory would make concurrent mutant builds
-        // overwrite artifacts for the same package/version, so leave target
-        // selection to cargo-mutants' isolated tree.
-        command.env_remove("CARGO_TARGET_DIR");
-        command
-            .current_dir(root)
-            .arg("mutants")
-            .arg("--package")
-            .arg(&self.package)
-            .arg("--baseline=run")
-            .arg("--test-tool=nextest")
-            .arg("--profile=test-release")
-            .arg("--no-shuffle")
-            .arg("--jobs")
-            .arg(jobs.to_string())
-            .arg("--timeout")
-            .arg(self.timeout_seconds.to_string())
-            .arg("--minimum-test-timeout")
-            .arg(self.timeout_seconds.to_string())
-            .arg("--output")
-            .arg(output)
-            .arg("--cargo-test-arg=--lib")
-            // A suite names its own filterset over one file. The test profile's
-            // `default-filter` exists to keep `just test` off the lanes that own
-            // their own runner, and it silently subtracts from that filterset:
-            // for a package it excludes outright, the suite selects nothing and
-            // the run dies on an empty baseline rather than on a mutant.
-            .arg("--cargo-test-arg=--ignore-default-filter")
-            .arg("--cargo-test-arg=-E")
-            .arg(format!(
-                "--cargo-test-arg={}",
-                combined_test_filter(&self.test_filters)
-            ));
-
-        for file in &self.files {
-            command.arg("--file").arg(file);
-        }
-        for pattern in &self.exclude_re {
-            command.arg("--exclude-re").arg(pattern);
-        }
-        if !self.features.is_empty() {
-            command.arg("--features").arg(self.features.join(","));
-        }
-        if let Some(shard) = shard {
-            command.arg("--shard").arg(shard.to_string());
-        }
-        command
     }
 }
 

@@ -185,6 +185,62 @@ struct Harness {
 }
 
 impl Harness {
+    async fn close(self) {
+        let Self {
+            queue,
+            rx,
+            master_url,
+            mut tick,
+        } = self;
+        tick.stop().await;
+        drop(rx);
+        drop(master_url);
+        queue.close().await;
+    }
+
+    /// Simulate a real slider drag: emit a burst of intermediate
+    /// seeks racing toward `final_target` over `drag_duration`. Each
+    /// intermediate seek lands in a cold range and starts a new
+    /// epoch before the previous one's `decoder.seek` could possibly
+    /// have completed — this is what causes the prod cascade where
+    /// a stale `decoder.seek` partially read an atom header, the
+    /// new epoch arrived mid-atom, and `next_chunk` then saw the
+    /// torn cursor as "isomp4: no atom pending read".
+    #[kithara::flash(true)]
+    async fn drag(&mut self, final_target: f64, drag_duration: Duration, steps: usize, tag: &str) {
+        let start_pos = self.queue.position_seconds().unwrap_or(0.0);
+        let steps_u32 = u32::try_from(steps).unwrap_or(u32::MAX);
+        let step_delay = drag_duration / steps_u32;
+        for step in 1..=steps_u32 {
+            let frac = f64::from(step) / f64::from(steps_u32);
+            let target = start_pos + (final_target - start_pos) * frac;
+            self.queue
+                .run(move |q| q.seek(target))
+                .await
+                .expect("drag seek accepted");
+            eprintln!("[{tag}] drag step {step}/{steps_u32} → {target:.2}s");
+            sleep(step_delay).await;
+        }
+    }
+
+    /// Issue a seek and observe outcome — returns the outcome so
+    /// each scenario can pattern-match its own acceptance criteria.
+    async fn scrub(&mut self, target: f64, tag: &str) -> ScrubOutcome {
+        self.queue
+            .run(move |q| q.seek(target))
+            .await
+            .expect("seek accepted");
+        eprintln!("[{tag}] seek issued target={target:.2}s");
+        observe_scrub_outcome(
+            &self.queue,
+            &mut self.rx,
+            &self.master_url,
+            target,
+            SEEK_OBSERVE_BUDGET,
+        )
+        .await
+    }
+
     async fn setup(helper: &TestServerHelper, _temp_dir: &TestTempDir, master_url: String) -> Self {
         let pools = pools();
         let downloader = helper.modeled_downloader();
@@ -238,62 +294,6 @@ impl Harness {
             master_url,
             tick,
         }
-    }
-
-    /// Issue a seek and observe outcome — returns the outcome so
-    /// each scenario can pattern-match its own acceptance criteria.
-    async fn scrub(&mut self, target: f64, tag: &str) -> ScrubOutcome {
-        self.queue
-            .run(move |q| q.seek(target))
-            .await
-            .expect("seek accepted");
-        eprintln!("[{tag}] seek issued target={target:.2}s");
-        observe_scrub_outcome(
-            &self.queue,
-            &mut self.rx,
-            &self.master_url,
-            target,
-            SEEK_OBSERVE_BUDGET,
-        )
-        .await
-    }
-
-    /// Simulate a real slider drag: emit a burst of intermediate
-    /// seeks racing toward `final_target` over `drag_duration`. Each
-    /// intermediate seek lands in a cold range and starts a new
-    /// epoch before the previous one's `decoder.seek` could possibly
-    /// have completed — this is what causes the prod cascade where
-    /// a stale `decoder.seek` partially read an atom header, the
-    /// new epoch arrived mid-atom, and `next_chunk` then saw the
-    /// torn cursor as "isomp4: no atom pending read".
-    #[kithara::flash(true)]
-    async fn drag(&mut self, final_target: f64, drag_duration: Duration, steps: usize, tag: &str) {
-        let start_pos = self.queue.position_seconds().unwrap_or(0.0);
-        let steps_u32 = u32::try_from(steps).unwrap_or(u32::MAX);
-        let step_delay = drag_duration / steps_u32;
-        for step in 1..=steps_u32 {
-            let frac = f64::from(step) / f64::from(steps_u32);
-            let target = start_pos + (final_target - start_pos) * frac;
-            self.queue
-                .run(move |q| q.seek(target))
-                .await
-                .expect("drag seek accepted");
-            eprintln!("[{tag}] drag step {step}/{steps_u32} → {target:.2}s");
-            sleep(step_delay).await;
-        }
-    }
-
-    async fn close(self) {
-        let Self {
-            queue,
-            rx,
-            master_url,
-            mut tick,
-        } = self;
-        tick.stop().await;
-        drop(rx);
-        drop(master_url);
-        queue.close().await;
     }
 }
 

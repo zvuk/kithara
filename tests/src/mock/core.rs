@@ -141,6 +141,10 @@ impl PcmDeck {
         })
     }
 
+    pub fn source(&self) -> kithara::queue::TrackSource<crate::bufpool_ext::TestPools> {
+        self.source.clone()
+    }
+
     fn write(
         spec: AudioSpec,
         fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> u32,
@@ -183,10 +187,6 @@ impl PcmDeck {
                 path.to_str().expect("UTF-8 test WAV path").to_owned(),
             ),
         }
-    }
-
-    pub fn source(&self) -> kithara::queue::TrackSource<crate::bufpool_ext::TestPools> {
-        self.source.clone()
     }
 }
 
@@ -363,73 +363,6 @@ pub fn with_blocking_reads<T, S>(mut audio: LaneAudio<T, S>) -> LaneAudio<T, S> 
 }
 
 impl<T, S> LaneAudio<T, S> {
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-    fn service(&mut self) {
-        while self.pcm.peek().is_some_and(|packet| match packet {
-            PcmPacket::Chunk(chunk) => chunk.meta.segment != self.segment,
-            PcmPacket::Failed { segment, .. } => *segment != self.segment,
-        }) {
-            hang_tick!(format!("discarding PCM before segment {:?}", self.segment));
-            let packet = self.pcm.pop().expect("peeked stale packet");
-            self.pcm.recycle(packet).expect("recycle stale packet");
-            hang_reset!();
-        }
-        for receipt in self.sender.receipts() {
-            hang_tick!(format!("settling test lane segment {:?}", self.segment));
-            hang_reset!();
-            if let Outcome::Applied { data, .. } = receipt.outcome() {
-                if data.ready == Some(self.segment) {
-                    self.ready = data.ready;
-                }
-            } else {
-                panic!("lane command rejected: {:?}", receipt.outcome());
-            }
-        }
-    }
-
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-    async fn wait_ready(&mut self, label: &str) {
-        // The render worker participates in Flash and wakes this task when it publishes the receipt.
-        let budget = __hang_detector.remaining();
-        let ready = poll_fn(|context| {
-            self.sender.hold(context.waker().clone());
-            if self.current_segment_ready() {
-                Poll::Ready(())
-            } else {
-                assert!(
-                    !self.pcm.is_closed(),
-                    "{label}: lane closed before segment preload"
-                );
-                Poll::Pending
-            }
-        });
-        if kithara::platform::time::timeout(budget, ready)
-            .await
-            .is_err()
-        {
-            let queued_segment = self.pcm.peek().map(|packet| match packet {
-                PcmPacket::Chunk(chunk) => chunk.meta.segment,
-                PcmPacket::Failed { segment, .. } => *segment,
-            });
-            tracing::error!(
-                segment = self.segment.get(),
-                ready_segment = ?self.ready,
-                ?queued_segment,
-                decoded_frontier = ?self.pcm.decoded_frontier(),
-                cached_span = ?self.playhead.cached(),
-                closed = self.pcm.is_closed(),
-                "test lane preload timed out"
-            );
-            hang_tick!(format!(
-                "{label}: lane waits for segment {:?}",
-                self.segment
-            ));
-            panic!("{label}: lane waits for segment {:?}", self.segment);
-        }
-        hang_reset!();
-        self.sender.release();
-    }
-
     pub fn current_segment_ready(&mut self) -> bool {
         self.service();
         self.ready == Some(self.segment)
@@ -437,22 +370,6 @@ impl<T, S> LaneAudio<T, S> {
 
     pub fn events<E: EventSet>(&self) -> EventReceiver<E> {
         self.bus.subscribe()
-    }
-
-    fn send(&mut self, command: LaneCommand) -> Result<(), AudioReadError> {
-        self.sender
-            .send(
-                When::Next,
-                Batch {
-                    basis: Vec::new(),
-                    commands: vec![command],
-                },
-            )
-            .map_err(|error| {
-                DecodeError::audio_stream("test lane command", format!("{error:?}"))
-            })?;
-        self.worker.wake();
-        Ok(())
     }
 
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
@@ -519,21 +436,92 @@ impl<T, S> LaneAudio<T, S> {
             }
         }
     }
-}
 
-impl<T, S> AudioRead for LaneAudio<T, S> {
-    delegate::delegate! {
-        to self.pcm {
-            fn spec(&self) -> AudioSpec;
-            fn position(&self) -> Duration;
-            fn decoded_frontier(&self) -> Duration;
+    fn send(&mut self, command: LaneCommand) -> Result<(), AudioReadError> {
+        self.sender
+            .send(
+                When::Next,
+                Batch {
+                    basis: Vec::new(),
+                    commands: vec![command],
+                },
+            )
+            .map_err(|error| {
+                DecodeError::audio_stream("test lane command", format!("{error:?}"))
+            })?;
+        self.worker.wake();
+        Ok(())
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
+    fn service(&mut self) {
+        while self.pcm.peek().is_some_and(|packet| match packet {
+            PcmPacket::Chunk(chunk) => chunk.meta.segment != self.segment,
+            PcmPacket::Failed { segment, .. } => *segment != self.segment,
+        }) {
+            hang_tick!(format!("discarding PCM before segment {:?}", self.segment));
+            let packet = self.pcm.pop().expect("peeked stale packet");
+            self.pcm.recycle(packet).expect("recycle stale packet");
+            hang_reset!();
         }
-        to self.playhead {
-            #[call(cached)]
-            fn cached_span(&self) -> Duration;
+        for receipt in self.sender.receipts() {
+            hang_tick!(format!("settling test lane segment {:?}", self.segment));
+            hang_reset!();
+            if let Outcome::Applied { data, .. } = receipt.outcome() {
+                if data.ready == Some(self.segment) {
+                    self.ready = data.ready;
+                }
+            } else {
+                panic!("lane command rejected: {:?}", receipt.outcome());
+            }
         }
     }
 
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
+    async fn wait_ready(&mut self, label: &str) {
+        // The render worker participates in Flash and wakes this task when it publishes the receipt.
+        let budget = __hang_detector.remaining();
+        let ready = poll_fn(|context| {
+            self.sender.hold(context.waker().clone());
+            if self.current_segment_ready() {
+                Poll::Ready(())
+            } else {
+                assert!(
+                    !self.pcm.is_closed(),
+                    "{label}: lane closed before segment preload"
+                );
+                Poll::Pending
+            }
+        });
+        if kithara::platform::time::timeout(budget, ready)
+            .await
+            .is_err()
+        {
+            let queued_segment = self.pcm.peek().map(|packet| match packet {
+                PcmPacket::Chunk(chunk) => chunk.meta.segment,
+                PcmPacket::Failed { segment, .. } => *segment,
+            });
+            tracing::error!(
+                segment = self.segment.get(),
+                ready_segment = ?self.ready,
+                ?queued_segment,
+                decoded_frontier = ?self.pcm.decoded_frontier(),
+                cached_span = ?self.playhead.cached(),
+                closed = self.pcm.is_closed(),
+                "test lane preload timed out"
+            );
+            hang_tick!(format!(
+                "{label}: lane waits for segment {:?}",
+                self.segment
+            ));
+            panic!("{label}: lane waits for segment {:?}", self.segment);
+        }
+        hang_reset!();
+        self.sender.release();
+    }
+}
+
+impl<T, S> AudioRead for LaneAudio<T, S> {
     fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
         if let Some(mut chunk) = self.chunk.take() {
             let channels = usize::from(chunk.meta.spec.channels());
@@ -693,14 +681,42 @@ impl<T, S> AudioRead for LaneAudio<T, S> {
             outcome => Ok(outcome),
         }
     }
+
+    delegate::delegate! {
+        to self.pcm {
+            fn spec(&self) -> AudioSpec;
+            fn position(&self) -> Duration;
+            fn decoded_frontier(&self) -> Duration;
+        }
+        to self.playhead {
+            #[call(cached)]
+            fn cached_span(&self) -> Duration;
+        }
+    }
 }
 
 impl<T, S> AudioSession for LaneAudio<T, S> {
+    fn abr_handle(&self) -> Option<AbrHandle> {
+        self.abr.clone()
+    }
+
+    fn event_bus(&self) -> &EventBus {
+        &self.bus
+    }
+
+    fn is_preloaded(&self) -> bool {
+        self.ready == Some(self.segment)
+    }
+
     fn media_origin(&self) -> Option<Duration> {
         match self.chunk.as_ref() {
             Some(chunk) => chunk.meta.media_origin,
             None => self.pcm.media_origin(),
         }
+    }
+
+    fn metadata(&self) -> &TrackMetadata {
+        &self.metadata
     }
 
     fn visible_origin(&self) -> Option<Duration> {
@@ -714,22 +730,6 @@ impl<T, S> AudioSession for LaneAudio<T, S> {
         to self.playhead {
             fn duration(&self) -> Option<Duration>;
         }
-    }
-
-    fn metadata(&self) -> &TrackMetadata {
-        &self.metadata
-    }
-
-    fn abr_handle(&self) -> Option<AbrHandle> {
-        self.abr.clone()
-    }
-
-    fn event_bus(&self) -> &EventBus {
-        &self.bus
-    }
-
-    fn is_preloaded(&self) -> bool {
-        self.ready == Some(self.segment)
     }
 }
 

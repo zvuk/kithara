@@ -19,6 +19,14 @@ impl<S, P> HostedDeck<S> for Linked<P>
 where
     P: Track + HostedDeck<S>,
 {
+    fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        Player::settle(self, receipt, out);
+    }
+
+    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        Player::tick(self, pass.now, out);
+    }
+
     fn wants_output(&self) -> bool {
         HostedDeck::wants_output(&self.inner)
     }
@@ -34,13 +42,5 @@ where
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);
         }
-    }
-
-    fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        Player::settle(self, receipt, out);
-    }
-
-    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        Player::tick(self, pass.now, out);
     }
 }

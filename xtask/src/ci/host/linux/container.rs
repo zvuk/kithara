@@ -40,6 +40,38 @@ pub(super) struct Container<'a> {
 }
 
 impl Container<'_> {
+    pub(super) const CACHE: &'static str = "/cache";
+
+    /// `RLIMIT_NICE` for every process of a job: 20 minus the lowest nice
+    /// value a thread may set for itself, so 40 allows -20, as Android's init
+    /// grants its processes. The player runs the thread that feeds a deck's
+    /// output ring at nice -16. At 0 the kernel refuses that, and on a machine
+    /// full of compile jobs the thread waits for a CPU longer than the ring
+    /// lasts.
+    pub(super) const NICE_LIMIT: u8 = 40;
+    pub(super) const PIDS_LIMIT: u32 = 8192;
+
+    const TMPDIR: &'static str = "/run/kithara-ci-tests";
+
+    pub(super) const WORKSPACE: &'static str = "/runner/_work";
+
+    /// Where a runner's jobs build: every lane's directory, the alias pointing
+    /// at the current one, and the xtask bootstrap.
+    pub(super) fn build_root(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        host.cache_root.join("target").join(&runner.name)
+    }
+
+    /// Where the runners of one cache scope take their lanes' build slots.
+    pub(super) fn build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        host.cache_root
+            .join(consts::BUILD_SLOTS_DIR)
+            .join(&runner.cache_scope)
+    }
+
+    fn cargo_home(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        host.cache_root.join("cargo").join(&runner.cache_scope)
+    }
+
     pub(super) fn cgroup_parent(runner: &LinuxRunner) -> String {
         if matches!(runner.target, RunnerTarget::Gitlab { .. }) {
             format!(
@@ -52,8 +84,85 @@ impl Container<'_> {
         }
     }
 
-    pub(super) const WORKSPACE: &'static str = "/runner/_work";
-    pub(super) const CACHE: &'static str = "/cache";
+    /// What the job is told about where to build and what to reuse.
+    ///
+    /// Cargo is told the build root, the same path in every container; a lane
+    /// builds behind the alias in it, so every lane's compilations are keyed
+    /// alike fleet-wide and the compiler cache serves one runner's entries to
+    /// another. The lane is told where its scope's slots are. The store itself is the one the runner's credentials name;
+    /// nothing of it is kept on this disk. `production/main` is told where it
+    /// claims lane directories too, until this layout replaces its own.
+    ///
+    /// The linker entries come from [`LINUX_LINKER_ENV`](consts::LINUX_LINKER_ENV), which the GitLab lane
+    /// executor reads too: one statement of what a Linux job links with rather
+    /// than one per way of starting a job.
+    pub(super) fn environment(host: &LinuxHost, runner: &LinuxRunner) -> Vec<String> {
+        let root = Path::new(consts::BUILD_ROOT_MOUNT);
+        let mut environment: Vec<String> = consts::CACHE_ENVIRONMENT
+            .iter()
+            .map(|entry| (*entry).to_owned())
+            .collect();
+        environment.extend([
+            // Containers own CPU admission; their kache store is shared.
+            "KACHE_SCHEDULER=0".to_owned(),
+            format!("TMPDIR={}", Self::TMPDIR),
+            format!("{}={}", consts::KACHE_LOCAL_ROOT_ENV, consts::KACHE_MOUNT),
+            format!("CARGO_HOME={}", consts::CARGO_HOME_MOUNT),
+            format!("CARGO_TARGET_DIR={}", root.display()),
+            format!("{}={}", consts::BUILD_SLOTS_ENV, consts::BUILD_SLOTS_MOUNT),
+            format!(
+                "{}={}",
+                consts::JOB_ROOM_BYTES_ENV,
+                host.free_bytes_for_a_job
+            ),
+            format!(
+                "{}={}",
+                consts::JOB_ROOM_WAIT_ENV,
+                host.job_room_wait_seconds
+            ),
+            format!("KITHARA_CI_TARGET_ROOT={}", consts::PREVIOUS_LANES_MOUNT),
+            format!(
+                "KITHARA_XTASK_TARGET={}",
+                root.join(consts::XTASK_BUILD).display()
+            ),
+            format!(
+                "KACHE_HOST_CONFIG={}",
+                Path::new(consts::KACHE_MOUNT)
+                    .join(consts::KACHE_HOST_FILE)
+                    .display()
+            ),
+            format!(
+                "SCCACHE_IDLE_TIMEOUT={SCCACHE_IDLE_TIMEOUT}",
+                SCCACHE_IDLE_TIMEOUT = consts::SCCACHE_IDLE_TIMEOUT
+            ),
+            // Each runner needs its own daemon endpoint. An explicit socket
+            // lets the lane start that daemon before Cargo's parallel
+            // compilers can race to start it.
+            format!("SCCACHE_SERVER_UDS=/tmp/{}.sock", runner.name),
+        ]);
+        environment.extend(
+            consts::LINUX_LINKER_ENV
+                .iter()
+                .map(|(name, value)| format!("{name}={value}")),
+        );
+        if matches!(runner.target, RunnerTarget::Gitlab { .. }) {
+            environment.retain(|entry| !entry.starts_with("SCCACHE_BASEDIRS="));
+            environment.push("SCCACHE_BASEDIRS=$CI_PROJECT_DIR".to_owned());
+        }
+        environment
+    }
+
+    /// Where the runners of one cache scope keep kache's host file and store.
+    pub(super) fn kache(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
+        host.compiler_cache_root().join(&runner.cache_scope)
+    }
+    pub(super) fn mount_type(source: &str) -> &'static str {
+        if Path::new(source).is_absolute() {
+            "bind"
+        } else {
+            "volume"
+        }
+    }
 
     /// The volumes this runner mounts.
     ///
@@ -139,119 +248,10 @@ impl Container<'_> {
         mounts
     }
 
-    /// Where a runner's jobs build: every lane's directory, the alias pointing
-    /// at the current one, and the xtask bootstrap.
-    pub(super) fn build_root(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        host.cache_root.join("target").join(&runner.name)
-    }
-
-    /// Where the runners of one cache scope take their lanes' build slots.
-    pub(super) fn build_slots(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        host.cache_root
-            .join(consts::BUILD_SLOTS_DIR)
-            .join(&runner.cache_scope)
-    }
-
-    /// Where the runners of one cache scope keep kache's host file and store.
-    pub(super) fn kache(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        host.compiler_cache_root().join(&runner.cache_scope)
-    }
-
-    fn cargo_home(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
-        host.cache_root.join("cargo").join(&runner.cache_scope)
-    }
-
-    pub(super) fn mount_type(source: &str) -> &'static str {
-        if Path::new(source).is_absolute() {
-            "bind"
-        } else {
-            "volume"
-        }
-    }
-
-    /// What the job is told about where to build and what to reuse.
-    ///
-    /// Cargo is told the build root, the same path in every container; a lane
-    /// builds behind the alias in it, so every lane's compilations are keyed
-    /// alike fleet-wide and the compiler cache serves one runner's entries to
-    /// another. The lane is told where its scope's slots are. The store itself is the one the runner's credentials name;
-    /// nothing of it is kept on this disk. `production/main` is told where it
-    /// claims lane directories too, until this layout replaces its own.
-    ///
-    /// The linker entries come from [`LINUX_LINKER_ENV`](consts::LINUX_LINKER_ENV), which the GitLab lane
-    /// executor reads too: one statement of what a Linux job links with rather
-    /// than one per way of starting a job.
-    pub(super) fn environment(host: &LinuxHost, runner: &LinuxRunner) -> Vec<String> {
-        let root = Path::new(consts::BUILD_ROOT_MOUNT);
-        let mut environment: Vec<String> = consts::CACHE_ENVIRONMENT
-            .iter()
-            .map(|entry| (*entry).to_owned())
-            .collect();
-        environment.extend([
-            // Containers own CPU admission; their kache store is shared.
-            "KACHE_SCHEDULER=0".to_owned(),
-            format!("TMPDIR={}", Self::TMPDIR),
-            format!("{}={}", consts::KACHE_LOCAL_ROOT_ENV, consts::KACHE_MOUNT),
-            format!("CARGO_HOME={}", consts::CARGO_HOME_MOUNT),
-            format!("CARGO_TARGET_DIR={}", root.display()),
-            format!("{}={}", consts::BUILD_SLOTS_ENV, consts::BUILD_SLOTS_MOUNT),
-            format!(
-                "{}={}",
-                consts::JOB_ROOM_BYTES_ENV,
-                host.free_bytes_for_a_job
-            ),
-            format!(
-                "{}={}",
-                consts::JOB_ROOM_WAIT_ENV,
-                host.job_room_wait_seconds
-            ),
-            format!("KITHARA_CI_TARGET_ROOT={}", consts::PREVIOUS_LANES_MOUNT),
-            format!(
-                "KITHARA_XTASK_TARGET={}",
-                root.join(consts::XTASK_BUILD).display()
-            ),
-            format!(
-                "KACHE_HOST_CONFIG={}",
-                Path::new(consts::KACHE_MOUNT)
-                    .join(consts::KACHE_HOST_FILE)
-                    .display()
-            ),
-            format!(
-                "SCCACHE_IDLE_TIMEOUT={SCCACHE_IDLE_TIMEOUT}",
-                SCCACHE_IDLE_TIMEOUT = consts::SCCACHE_IDLE_TIMEOUT
-            ),
-            // Each runner needs its own daemon endpoint. An explicit socket
-            // lets the lane start that daemon before Cargo's parallel
-            // compilers can race to start it.
-            format!("SCCACHE_SERVER_UDS=/tmp/{}.sock", runner.name),
-        ]);
-        environment.extend(
-            consts::LINUX_LINKER_ENV
-                .iter()
-                .map(|(name, value)| format!("{name}={value}")),
-        );
-        if matches!(runner.target, RunnerTarget::Gitlab { .. }) {
-            environment.retain(|entry| !entry.starts_with("SCCACHE_BASEDIRS="));
-            environment.push("SCCACHE_BASEDIRS=$CI_PROJECT_DIR".to_owned());
-        }
-        environment
-    }
-
-    pub(super) const PIDS_LIMIT: u32 = 8192;
-    const TMPDIR: &'static str = "/run/kithara-ci-tests";
-
     /// Disposable job files stay within the runner's memory ceiling.
     pub(super) fn tmpfs() -> String {
         format!("{}:rw,exec,nosuid,nodev,size=4g,mode=1777", Self::TMPDIR)
     }
-
-    /// `RLIMIT_NICE` for every process of a job: 20 minus the lowest nice
-    /// value a thread may set for itself, so 40 allows -20, as Android's init
-    /// grants its processes. The player runs the thread that feeds a deck's
-    /// output ring at nice -16. At 0 the kernel refuses that, and on a machine
-    /// full of compile jobs the thread waits for a CPU longer than the ring
-    /// lasts.
-    pub(super) const NICE_LIMIT: u8 = 40;
 }
 
 /// The image a runner's unit starts from: the floating tag of its flavour's

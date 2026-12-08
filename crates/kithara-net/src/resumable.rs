@@ -59,6 +59,49 @@ struct State {
 }
 
 impl State {
+    fn accept_resumed(&mut self, resumed: Resumed) -> Result<(), NetError> {
+        let resumed_partial = resumed.stream.is_partial();
+        let resumed_total = representation_total(resumed_partial, &resumed.stream.headers);
+        if resumed_total.is_some_and(|total| total < resumed.skip) {
+            return Err(NetError::Decode(format!(
+                "resumed response for {} declared a representation shorter than the consumed prefix {}",
+                self.resource, resumed.skip
+            )));
+        }
+        if let Some(expected) = self.representation_total {
+            match resumed_total {
+                Some(actual) if expected == actual => {}
+                Some(actual) => {
+                    return Err(NetError::Decode(format!(
+                        "resumed response for {} changed representation total from {expected} to {actual}",
+                        self.resource
+                    )));
+                }
+                None => {
+                    return Err(NetError::Decode(format!(
+                        "resumed response for {} dropped the known representation total {expected}",
+                        self.resource
+                    )));
+                }
+            }
+        }
+        if self.representation_total.is_none() {
+            self.representation_total = resumed_total;
+            if self.expected_len.is_none() {
+                self.expected_len = resumed_total;
+            }
+        }
+        if let Some(observer) = self.observer.as_ref() {
+            observer
+                .0
+                .body_resumed(self.resumes, self.consumed, resumed.skip == 0);
+        }
+        self.partial = resumed_partial;
+        self.inner = Some(resumed.stream);
+        self.to_skip = resumed.skip;
+        Ok(())
+    }
+
     fn body_complete(&self) -> bool {
         self.expected_len
             .is_some_and(|expected| self.consumed >= expected)
@@ -110,49 +153,6 @@ impl State {
                 Err(error) => cause = error,
             }
         }
-    }
-
-    fn accept_resumed(&mut self, resumed: Resumed) -> Result<(), NetError> {
-        let resumed_partial = resumed.stream.is_partial();
-        let resumed_total = representation_total(resumed_partial, &resumed.stream.headers);
-        if resumed_total.is_some_and(|total| total < resumed.skip) {
-            return Err(NetError::Decode(format!(
-                "resumed response for {} declared a representation shorter than the consumed prefix {}",
-                self.resource, resumed.skip
-            )));
-        }
-        if let Some(expected) = self.representation_total {
-            match resumed_total {
-                Some(actual) if expected == actual => {}
-                Some(actual) => {
-                    return Err(NetError::Decode(format!(
-                        "resumed response for {} changed representation total from {expected} to {actual}",
-                        self.resource
-                    )));
-                }
-                None => {
-                    return Err(NetError::Decode(format!(
-                        "resumed response for {} dropped the known representation total {expected}",
-                        self.resource
-                    )));
-                }
-            }
-        }
-        if self.representation_total.is_none() {
-            self.representation_total = resumed_total;
-            if self.expected_len.is_none() {
-                self.expected_len = resumed_total;
-            }
-        }
-        if let Some(observer) = self.observer.as_ref() {
-            observer
-                .0
-                .body_resumed(self.resumes, self.consumed, resumed.skip == 0);
-        }
-        self.partial = resumed_partial;
-        self.inner = Some(resumed.stream);
-        self.to_skip = resumed.skip;
-        Ok(())
     }
 
     /// Account one received chunk: drop the already-consumed prefix a

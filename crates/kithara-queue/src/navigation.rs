@@ -51,6 +51,42 @@ impl NavigationState {
         Self::with_rng(history_limit, StdRng::from_rng(&mut rand::rng()))
     }
 
+    pub(crate) fn commit(
+        &mut self,
+        from: Option<TrackId>,
+        id: TrackId,
+        reason: AdvanceReason,
+        tracks: &[TrackId],
+    ) {
+        if reason == AdvanceReason::UserPrev {
+            if let Some(index) = self.history.iter().rposition(|previous| *previous == id) {
+                self.history.truncate(index);
+            }
+        } else if let Some(current) = from.filter(|current| *current != id) {
+            self.push_history(current);
+        }
+        if self.playback_order == PlaybackOrder::Shuffle {
+            if self.bag.is_empty() {
+                self.fresh_cycle(tracks, Some(id));
+            }
+            self.bag.retain(|candidate| *candidate != id);
+        }
+    }
+
+    /// Settles the shuffle bag on `tracks`, drawing a new cycle once the
+    /// running one has nothing left to offer and may start over.
+    fn draw_cycle(&mut self, tracks: &[TrackId], current: Option<TrackId>, allow_wrap: bool) {
+        if self.playback_order != PlaybackOrder::Shuffle {
+            return;
+        }
+        self.bag.retain(|id| tracks.contains(id));
+        let ended =
+            self.bag.is_empty() || (allow_wrap && self.bag.iter().all(|id| current == Some(*id)));
+        if ended && (allow_wrap || current.is_none()) {
+            self.fresh_cycle(tracks, current);
+        }
+    }
+
     fn fresh_cycle(&mut self, tracks: &[TrackId], avoid_first: Option<TrackId>) {
         self.bag.clear();
         self.bag.extend_from_slice(tracks);
@@ -85,18 +121,19 @@ impl NavigationState {
         self.peek(tracks, current, allow_repeat_one, allow_wrap)
     }
 
-    /// Settles the shuffle bag on `tracks`, drawing a new cycle once the
-    /// running one has nothing left to offer and may start over.
-    fn draw_cycle(&mut self, tracks: &[TrackId], current: Option<TrackId>, allow_wrap: bool) {
-        if self.playback_order != PlaybackOrder::Shuffle {
-            return;
-        }
-        self.bag.retain(|id| tracks.contains(id));
-        let ended =
-            self.bag.is_empty() || (allow_wrap && self.bag.iter().all(|id| current == Some(*id)));
-        if ended && (allow_wrap || current.is_none()) {
-            self.fresh_cycle(tracks, current);
-        }
+    pub(crate) fn next_sequential(
+        tracks: &[TrackId],
+        current: Option<TrackId>,
+        allow_wrap: bool,
+    ) -> Option<TrackId> {
+        let Some(current) = current else {
+            return tracks.first().copied();
+        };
+        let index = tracks.iter().position(|id| *id == current)?;
+        tracks
+            .get(index + 1)
+            .copied()
+            .or_else(|| allow_wrap.then(|| tracks.first().copied()).flatten())
     }
 
     fn peek(
@@ -115,21 +152,6 @@ impl NavigationState {
                 tracks.contains(id) && (current != Some(*id) || (tracks.len() == 1 && allow_wrap))
             }),
         }
-    }
-
-    pub(crate) fn next_sequential(
-        tracks: &[TrackId],
-        current: Option<TrackId>,
-        allow_wrap: bool,
-    ) -> Option<TrackId> {
-        let Some(current) = current else {
-            return tracks.first().copied();
-        };
-        let index = tracks.iter().position(|id| *id == current)?;
-        tracks
-            .get(index + 1)
-            .copied()
-            .or_else(|| allow_wrap.then(|| tracks.first().copied()).flatten())
     }
 
     pub(crate) fn prev(&self, tracks: &[TrackId]) -> Option<TrackId> {
@@ -153,28 +175,6 @@ impl NavigationState {
     pub(crate) fn reconcile(&mut self, tracks: &[TrackId]) {
         self.history.retain(|id| tracks.contains(id));
         self.bag.retain(|id| tracks.contains(id));
-    }
-
-    pub(crate) fn commit(
-        &mut self,
-        from: Option<TrackId>,
-        id: TrackId,
-        reason: AdvanceReason,
-        tracks: &[TrackId],
-    ) {
-        if reason == AdvanceReason::UserPrev {
-            if let Some(index) = self.history.iter().rposition(|previous| *previous == id) {
-                self.history.truncate(index);
-            }
-        } else if let Some(current) = from.filter(|current| *current != id) {
-            self.push_history(current);
-        }
-        if self.playback_order == PlaybackOrder::Shuffle {
-            if self.bag.is_empty() {
-                self.fresh_cycle(tracks, Some(id));
-            }
-            self.bag.retain(|candidate| *candidate != id);
-        }
     }
 
     pub(crate) fn set_playback_order(

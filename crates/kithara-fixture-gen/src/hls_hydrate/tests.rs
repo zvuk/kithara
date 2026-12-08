@@ -55,10 +55,6 @@ struct LoopbackServer {
 }
 
 impl LoopbackServer {
-    fn finish(mut self) -> Vec<RecordedRequest> {
-        self.close().expect("server handle").expect("server thread")
-    }
-
     fn close(&mut self) -> Option<thread::Result<Vec<RecordedRequest>>> {
         let handle = self.handle.take()?;
         self.stop.store(true, Ordering::Release);
@@ -66,9 +62,20 @@ impl LoopbackServer {
         Some(handle.join())
     }
 
-    fn url(&self, path: &str) -> Url {
-        let path = path.strip_prefix('/').unwrap_or(path);
-        Url::parse(&format!("http://{}/{path}", self.address)).expect("loopback URL")
+    fn finish(mut self) -> Vec<RecordedRequest> {
+        self.close().expect("server handle").expect("server thread")
+    }
+
+    fn serve(routes: Vec<(&'static str, u16, Vec<u8>)>) -> Self {
+        let map: HashMap<&'static str, (u16, Vec<u8>)> =
+            routes.into_iter().map(|(p, s, b)| (p, (s, b))).collect();
+        Self::spawn_raw(move |stream, path, _| match map.get(path) {
+            Some((200, body)) => write_http(stream, "200 OK", "", body),
+            Some((401, body)) => write_http(stream, "401 Unauthorized", "", body),
+            Some((500, body)) => write_http(stream, "500 Internal Server Error", "", body),
+            Some((_, body)) => write_http(stream, "404 Not Found", "", body),
+            None => write_http(stream, "404 Not Found", "", b"missing"),
+        })
     }
 
     /// Serves requests while holding sockets open unless `handler` closes them,
@@ -112,16 +119,9 @@ impl LoopbackServer {
         }
     }
 
-    fn serve(routes: Vec<(&'static str, u16, Vec<u8>)>) -> Self {
-        let map: HashMap<&'static str, (u16, Vec<u8>)> =
-            routes.into_iter().map(|(p, s, b)| (p, (s, b))).collect();
-        Self::spawn_raw(move |stream, path, _| match map.get(path) {
-            Some((200, body)) => write_http(stream, "200 OK", "", body),
-            Some((401, body)) => write_http(stream, "401 Unauthorized", "", body),
-            Some((500, body)) => write_http(stream, "500 Internal Server Error", "", body),
-            Some((_, body)) => write_http(stream, "404 Not Found", "", body),
-            None => write_http(stream, "404 Not Found", "", b"missing"),
-        })
+    fn url(&self, path: &str) -> Url {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        Url::parse(&format!("http://{}/{path}", self.address)).expect("loopback URL")
     }
 
     fn vod(routes: Vec<(&'static str, Vec<u8>)>) -> Self {

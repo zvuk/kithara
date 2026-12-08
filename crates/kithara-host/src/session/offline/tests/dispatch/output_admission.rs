@@ -36,6 +36,10 @@ impl HostOwner<TestPools> for PreparingOwner {
         }
     }
 
+    fn release_id(command: &Self::Command) -> Option<BeatGridId> {
+        <crate::HostCore<TestPools, Queue<TestPools>> as HostOwner<TestPools>>::release_id(command)
+    }
+
     delegate::delegate! {
         to self.inner.owner {
             fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError>;
@@ -51,10 +55,6 @@ impl HostOwner<TestPools> for PreparingOwner {
             fn begin_pass(&mut self);
             fn pass(&mut self) -> Vec<crate::HostSettled>;
         }
-    }
-
-    fn release_id(command: &Self::Command) -> Option<BeatGridId> {
-        <crate::HostCore<TestPools, Queue<TestPools>> as HostOwner<TestPools>>::release_id(command)
     }
 }
 

@@ -66,12 +66,12 @@ pub enum PlatformSelector {
 }
 
 impl PlatformSelector {
-    /// Keyword for the shared default selection.
-    pub const DEFAULT_NAME: &str = "default";
     /// Keyword for every platform's shared contracts.
     pub const ALL_NAME: &str = "all";
     /// Test-name prefix for every platform's shared contracts.
     pub const ALL_PREFIX: &str = "platform_all_";
+    /// Keyword for the shared default selection.
+    pub const DEFAULT_NAME: &str = "default";
     /// Keyword for an excluded platform.
     pub const NOT_NAME: &str = "not";
 

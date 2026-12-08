@@ -32,13 +32,16 @@ pub struct Due<'inbox, P: Protocol> {
 }
 
 impl<P: Protocol> Due<'_, P> {
-    delegate::delegate! {
-        to self.inbox {
-            /// Edits an earlier committed batch while this due batch owns the level.
-            pub fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]>;
-            /// Answers an earlier committed batch at its original moment.
-            pub fn complete(&mut self, seq: Seq, data: P::Applied) -> bool;
-        }
+    /// Records every basis target and eagerly answers outdated batches of this level.
+    /// ```compile_fail
+    /// # use kithara_command::{Due, Protocol};
+    /// fn move_basis<P: Protocol>(due: &mut Due<'_, P>) {
+    ///     due.basis_mut()[0].1 = None;
+    /// }
+    /// ```
+    pub fn apply(mut self, data: P::Applied) {
+        self.inbox.docket.ledger.record(&self.basis, self.seq);
+        self.outcome = Some(Outcome::Applied { data, at: self.at });
     }
 
     /// Records the batch and eagerly answers outdated batches now, retaining this batch
@@ -66,23 +69,6 @@ impl<P: Protocol> Due<'_, P> {
         self.seq
     }
 
-    /// Records every basis target and eagerly answers outdated batches of this level.
-    /// ```compile_fail
-    /// # use kithara_command::{Due, Protocol};
-    /// fn move_basis<P: Protocol>(due: &mut Due<'_, P>) {
-    ///     due.basis_mut()[0].1 = None;
-    /// }
-    /// ```
-    pub fn apply(mut self, data: P::Applied) {
-        self.inbox.docket.ledger.record(&self.basis, self.seq);
-        self.outcome = Some(Outcome::Applied { data, at: self.at });
-    }
-
-    /// Answers the whole batch with the executor's refusal.
-    pub fn refuse(mut self, refusal: P::Refusal) {
-        self.outcome = Some(Outcome::Rejected(Rejection::Refused(refusal)));
-    }
-
     /// Parks the judged batch, retaining its credit until it is resumed or retired.
     pub fn defer(mut self) -> Seq {
         self.outcome = None;
@@ -96,6 +82,20 @@ impl<P: Protocol> Due<'_, P> {
             },
         });
         self.seq
+    }
+
+    /// Answers the whole batch with the executor's refusal.
+    pub fn refuse(mut self, refusal: P::Refusal) {
+        self.outcome = Some(Outcome::Rejected(Rejection::Refused(refusal)));
+    }
+
+    delegate::delegate! {
+        to self.inbox {
+            /// Edits an earlier committed batch while this due batch owns the level.
+            pub fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]>;
+            /// Answers an earlier committed batch at its original moment.
+            pub fn complete(&mut self, seq: Seq, data: P::Applied) -> bool;
+        }
     }
 }
 

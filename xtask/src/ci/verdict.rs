@@ -114,6 +114,22 @@ impl JournalFile {
         Journal::load(&self.path)
     }
 
+    fn open_lock(&self) -> Result<fs::File> {
+        let parent = self
+            .lock_path
+            .parent()
+            .context("verdict journal lock has no parent directory")?;
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating verdict directory {}", parent.display()))?;
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&self.lock_path)
+            .with_context(|| format!("opening verdict lock {}", self.lock_path.display()))
+    }
+
     fn update<T>(&self, operation: impl FnOnce(&mut Journal) -> Result<T>) -> Result<T> {
         let subject = format!("verdict journal {}", self.path.display());
         let holder = crate::job::lock_holder();
@@ -130,25 +146,16 @@ impl JournalFile {
         journal.store(&self.path)?;
         Ok(output)
     }
-
-    fn open_lock(&self) -> Result<fs::File> {
-        let parent = self
-            .lock_path
-            .parent()
-            .context("verdict journal lock has no parent directory")?;
-        fs::create_dir_all(parent)
-            .with_context(|| format!("creating verdict directory {}", parent.display()))?;
-        OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&self.lock_path)
-            .with_context(|| format!("opening verdict lock {}", self.lock_path.display()))
-    }
 }
 
 impl Journal {
+    fn jobs(&self) -> BTreeSet<&str> {
+        self.runs
+            .iter()
+            .flat_map(|run| run.jobs.iter().map(String::as_str))
+            .collect()
+    }
+
     fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
@@ -156,6 +163,19 @@ impl Journal {
         let text =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    /// A run replaces its own earlier entry rather than stacking beside it, so
+    /// a retried commit does not hold two seats in the window.
+    fn record(&mut self, run: Run) {
+        self.runs.retain(|kept| kept.sha != run.sha);
+        self.runs.push(run);
+        let excess = self.runs.len().saturating_sub(consts::REMEMBERED_RUNS);
+        self.runs.drain(..excess);
+    }
+
+    fn run_at(&self, sha: &str) -> Option<&Run> {
+        self.runs.iter().find(|run| run.sha == sha)
     }
 
     fn store(&self, path: &Path) -> Result<()> {
@@ -196,30 +216,10 @@ impl Journal {
         result
     }
 
-    /// A run replaces its own earlier entry rather than stacking beside it, so
-    /// a retried commit does not hold two seats in the window.
-    fn record(&mut self, run: Run) {
-        self.runs.retain(|kept| kept.sha != run.sha);
-        self.runs.push(run);
-        let excess = self.runs.len().saturating_sub(consts::REMEMBERED_RUNS);
-        self.runs.drain(..excess);
-    }
-
-    fn run_at(&self, sha: &str) -> Option<&Run> {
-        self.runs.iter().find(|run| run.sha == sha)
-    }
-
     fn tests(&self) -> BTreeSet<&str> {
         self.runs
             .iter()
             .flat_map(|run| run.tests.iter().map(String::as_str))
-            .collect()
-    }
-
-    fn jobs(&self) -> BTreeSet<&str> {
-        self.runs
-            .iter()
-            .flat_map(|run| run.jobs.iter().map(String::as_str))
             .collect()
     }
 }

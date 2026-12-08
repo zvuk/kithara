@@ -107,13 +107,27 @@ struct VerifyOptions<'a> {
 trait PullBridge {
     type Source;
 
+    fn cancel_pipelines(&self, reference: &str) -> Result<()>;
     fn config(&self) -> &BridgeConfig;
-    fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
-    fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
-    fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
-    fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
-    fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
+    fn create_pipeline(&self, reference: &str, key: (&str, &str), run: Run<'_>) -> Result<u64>;
+    fn delete_gitlab(&self, refs: &[&str]) -> Result<()>;
+    fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()>;
+    fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
 
+    fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()>;
+
+    fn gitlab_quarantine_refs(&self) -> Result<Vec<String>>;
+    fn judged_commit(&self, base: &str, head: &str) -> Result<Judged>;
+    fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>>;
+    fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
+    fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
+    fn pipeline_observation(
+        &self,
+        pipeline_id: u64,
+        kind: PipelineKind,
+    ) -> Result<PipelineObservation>;
+    fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>>;
+    fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()>;
     fn report_pull_checks(
         &self,
         pull: &PullRequest,
@@ -121,35 +135,21 @@ trait PullBridge {
         target: GitlabTarget,
         scope: Scope,
     ) -> Result<()>;
+    fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
 
-    fn workspace(&self, commit: &str) -> Result<Workspace>;
-    fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>>;
-    fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>>;
-    fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()>;
-    fn judged_commit(&self, base: &str, head: &str) -> Result<Judged>;
+    fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
+
+    fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
+
     fn tree_of(&self, commit: &str) -> Result<String>;
-    fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()>;
-    fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()>;
-    fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
     fn unpassed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
-
-    fn pipeline_observation(
-        &self,
-        pipeline_id: u64,
-        kind: PipelineKind,
-    ) -> Result<PipelineObservation>;
-
     fn verification_pipelines(
         &self,
         reference: &str,
         head_sha: &str,
         base_sha: &str,
     ) -> Result<Vec<u64>>;
-
-    fn create_pipeline(&self, reference: &str, key: (&str, &str), run: Run<'_>) -> Result<u64>;
-    fn cancel_pipelines(&self, reference: &str) -> Result<()>;
-    fn gitlab_quarantine_refs(&self) -> Result<Vec<String>>;
-    fn delete_gitlab(&self, refs: &[&str]) -> Result<()>;
+    fn workspace(&self, commit: &str) -> Result<Workspace>;
 }
 
 impl PullBridge for Bridge {
@@ -157,6 +157,64 @@ impl PullBridge for Bridge {
 
     fn config(&self) -> &BridgeConfig {
         &self.config
+    }
+
+    fn create_pipeline(
+        &self,
+        reference: &str,
+        (head_sha, base_sha): (&str, &str),
+        run: Run<'_>,
+    ) -> Result<u64> {
+        self.gitlab
+            .create_pipeline(reference, head_sha, base_sha, run)
+    }
+
+    fn delete_gitlab(&self, refs: &[&str]) -> Result<()> {
+        self.repo.delete_gitlab(&self.gitlab, refs)
+    }
+
+    fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()> {
+        self.repo
+            .fetch_pull_head(&self.github, pull_number, head_sha)
+    }
+
+    fn gitlab_quarantine_refs(&self) -> Result<Vec<String>> {
+        self.repo.gitlab_quarantine_refs(&self.gitlab)
+    }
+
+    fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source) {
+        let source = checks::SourceCi::observe(&self.github, pull);
+        (source.failed(), source)
+    }
+
+    fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()> {
+        self.repo.push_gitlab(&self.gitlab, commit, reference)
+    }
+
+    fn report_pull_checks(
+        &self,
+        pull: &PullRequest,
+        source: Self::Source,
+        target: GitlabTarget,
+        scope: Scope,
+    ) -> Result<()> {
+        checks::report_pull(&self.github, &self.gitlab, pull, source, target, scope)
+    }
+
+    fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()> {
+        let review_lines = self
+            .repo
+            .fetch_pull_head(&self.github, pull.number, &pull.head_sha)
+            .and_then(|()| self.repo.review_size(target_sha, &pull.head_sha));
+        self.github
+            .report_check_status(&pull.head_sha, &checks::review_size(&review_lines))?;
+        review_lines.map(|_| ())
+    }
+
+    fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
+        TrustedAuthors::resolve(&self.config.trusted_authors, |key| {
+            self.gitlab.project_variable(key)
+        })
     }
 
     delegate::delegate! {
@@ -192,64 +250,6 @@ impl PullBridge for Bridge {
             ) -> Result<Vec<u64>>;
             fn cancel_pipelines(&self, reference: &str) -> Result<()>;
         }
-    }
-
-    fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
-        TrustedAuthors::resolve(&self.config.trusted_authors, |key| {
-            self.gitlab.project_variable(key)
-        })
-    }
-
-    fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source) {
-        let source = checks::SourceCi::observe(&self.github, pull);
-        (source.failed(), source)
-    }
-
-    fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()> {
-        let review_lines = self
-            .repo
-            .fetch_pull_head(&self.github, pull.number, &pull.head_sha)
-            .and_then(|()| self.repo.review_size(target_sha, &pull.head_sha));
-        self.github
-            .report_check_status(&pull.head_sha, &checks::review_size(&review_lines))?;
-        review_lines.map(|_| ())
-    }
-
-    fn report_pull_checks(
-        &self,
-        pull: &PullRequest,
-        source: Self::Source,
-        target: GitlabTarget,
-        scope: Scope,
-    ) -> Result<()> {
-        checks::report_pull(&self.github, &self.gitlab, pull, source, target, scope)
-    }
-
-    fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()> {
-        self.repo
-            .fetch_pull_head(&self.github, pull_number, head_sha)
-    }
-
-    fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()> {
-        self.repo.push_gitlab(&self.gitlab, commit, reference)
-    }
-
-    fn create_pipeline(
-        &self,
-        reference: &str,
-        (head_sha, base_sha): (&str, &str),
-        run: Run<'_>,
-    ) -> Result<u64> {
-        self.gitlab
-            .create_pipeline(reference, head_sha, base_sha, run)
-    }
-
-    fn gitlab_quarantine_refs(&self) -> Result<Vec<String>> {
-        self.repo.gitlab_quarantine_refs(&self.gitlab)
-    }
-
-    fn delete_gitlab(&self, refs: &[&str]) -> Result<()> {
-        self.repo.delete_gitlab(&self.gitlab, refs)
     }
 }
 
@@ -311,26 +311,38 @@ impl Bridge {
         })
     }
 
-    pub(super) fn reconcile_once(&self, log: Option<(&Path, u64)>) -> Result<()> {
-        run_with_log_rotation(&self.config.state_dir, log, || {
-            reconcile_main_first(
-                || self.reconcile_main(),
-                |base_sha| {
-                    let ledger = Ledger::new(&self.config.state_dir)?;
-                    report_default_branch(
-                        base_sha,
-                        &self.config,
-                        &ledger,
-                        |sha| self.gitlab.default_branch_pipeline(sha),
-                        |id| self.gitlab.pipeline_observation(id, PipelineKind::Main),
-                        |sha, state, detail, url| {
-                            self.github.report_status(sha, state, detail, url)
-                        },
-                    )
-                },
-                |base_sha| self.verify_open_pulls(base_sha),
-            )
-        })
+    /// Immediately. Waiting for the default branch's own pipeline gated nothing:
+    /// a red one does not un-merge the commit, so the wait only delayed a
+    /// decision already taken. What it did buy was an hour in which both sides
+    /// could move, and two sides that have both moved cannot be reconciled by a
+    /// fast-forward — the one failure this bridge cannot repair.
+    ///
+    /// `GitLab` changes are judged before merge. GitHub changes are imported only
+    /// when the exact head belongs to a merged pull request; trying to judge one
+    /// after merge cannot protect either branch and can only split them.
+    fn export_gitlab(&self, gitlab_sha: &str) -> Result<()> {
+        self.repo.push_github(&self.github, gitlab_sha)
+    }
+
+    fn import_github(&self, github_sha: &str, gitlab_base_sha: &str) -> Result<()> {
+        fast_forward_github_import(
+            github_sha,
+            gitlab_base_sha,
+            Branches {
+                github: &self.config.github_branch,
+                gitlab: &self.config.gitlab_branch,
+            },
+            |sha| self.github.merged_pull_request(sha),
+            || {
+                self.repo.fetch(&self.github, &self.gitlab)?;
+                Ok((self.github.head()?, self.gitlab.head()?))
+            },
+            |detail| {
+                self.gitlab
+                    .ensure_issue("Untrusted direct GitHub default-branch update", detail)
+            },
+            |sha, branch| self.repo.push_gitlab(&self.gitlab, sha, branch),
+        )
     }
 
     fn reconcile_main(&self) -> Result<Option<String>> {
@@ -366,38 +378,26 @@ impl Bridge {
         }
     }
 
-    /// Immediately. Waiting for the default branch's own pipeline gated nothing:
-    /// a red one does not un-merge the commit, so the wait only delayed a
-    /// decision already taken. What it did buy was an hour in which both sides
-    /// could move, and two sides that have both moved cannot be reconciled by a
-    /// fast-forward — the one failure this bridge cannot repair.
-    ///
-    /// `GitLab` changes are judged before merge. GitHub changes are imported only
-    /// when the exact head belongs to a merged pull request; trying to judge one
-    /// after merge cannot protect either branch and can only split them.
-    fn export_gitlab(&self, gitlab_sha: &str) -> Result<()> {
-        self.repo.push_github(&self.github, gitlab_sha)
-    }
-
-    fn import_github(&self, github_sha: &str, gitlab_base_sha: &str) -> Result<()> {
-        fast_forward_github_import(
-            github_sha,
-            gitlab_base_sha,
-            Branches {
-                github: &self.config.github_branch,
-                gitlab: &self.config.gitlab_branch,
-            },
-            |sha| self.github.merged_pull_request(sha),
-            || {
-                self.repo.fetch(&self.github, &self.gitlab)?;
-                Ok((self.github.head()?, self.gitlab.head()?))
-            },
-            |detail| {
-                self.gitlab
-                    .ensure_issue("Untrusted direct GitHub default-branch update", detail)
-            },
-            |sha, branch| self.repo.push_gitlab(&self.gitlab, sha, branch),
-        )
+    pub(super) fn reconcile_once(&self, log: Option<(&Path, u64)>) -> Result<()> {
+        run_with_log_rotation(&self.config.state_dir, log, || {
+            reconcile_main_first(
+                || self.reconcile_main(),
+                |base_sha| {
+                    let ledger = Ledger::new(&self.config.state_dir)?;
+                    report_default_branch(
+                        base_sha,
+                        &self.config,
+                        &ledger,
+                        |sha| self.gitlab.default_branch_pipeline(sha),
+                        |id| self.gitlab.pipeline_observation(id, PipelineKind::Main),
+                        |sha, state, detail, url| {
+                            self.github.report_status(sha, state, detail, url)
+                        },
+                    )
+                },
+                |base_sha| self.verify_open_pulls(base_sha),
+            )
+        })
     }
 
     fn verify_open_pulls(&self, base_sha: &str) -> Result<()> {
@@ -3782,25 +3782,110 @@ mod tests {
     impl PullBridge for FakeBridge {
         type Source = ();
 
+        fn cancel_pipelines(&self, reference: &str) -> Result<()> {
+            self.cancelled_refs.borrow_mut().push(reference.to_owned());
+            Ok(())
+        }
+
         fn config(&self) -> &BridgeConfig {
             &self.config
+        }
+
+        fn create_pipeline(
+            &self,
+            reference: &str,
+            (head_sha, base_sha): (&str, &str),
+            _run: Run<'_>,
+        ) -> Result<u64> {
+            let id = self.next_pipeline_id.get();
+            self.next_pipeline_id.set(id + 1);
+            self.created_pipelines.borrow_mut().push((
+                reference.to_owned(),
+                head_sha.to_owned(),
+                base_sha.to_owned(),
+            ));
+            Ok(id)
+        }
+
+        fn delete_gitlab(&self, refs: &[&str]) -> Result<()> {
+            self.deleted_refs
+                .borrow_mut()
+                .extend(refs.iter().map(|reference| (*reference).to_owned()));
+            self.quarantine_refs
+                .borrow_mut()
+                .retain(|existing| !refs.contains(&existing.as_str()));
+            Ok(())
+        }
+
+        fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()> {
+            self.dispatches.borrow_mut().push((
+                repository.to_owned(),
+                branch.to_owned(),
+                expected_sha.to_owned(),
+            ));
+            Ok(())
+        }
+
+        fn failed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn fetch_pull_head(&self, _pull_number: u64, _head_sha: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn gitlab_quarantine_refs(&self) -> Result<Vec<String>> {
+            self.sweep_list_calls.set(self.sweep_list_calls.get() + 1);
+            Ok(self.quarantine_refs.borrow().clone())
+        }
+
+        fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
+            Ok(Judged::Commit(format!("{base}:{head}")))
+        }
+
+        fn moved_paths(&self, _from: &str, _to: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn observe_source(&self, _pull: &PullRequest) -> (bool, Self::Source) {
+            (self.source_failed.get(), ())
         }
 
         fn open_pull_requests(&self) -> Result<Vec<PullRequest>> {
             Ok(self.pulls.borrow().clone())
         }
 
-        fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
-            TrustedAuthors::resolve(&self.config.trusted_authors, |_| {
-                match &*self.variable.borrow() {
-                    FakeVariable::Value(value) => Ok(value.clone()),
-                    FakeVariable::Error(message) => bail!("{message}"),
-                }
-            })
+        fn pipeline_observation(
+            &self,
+            _pipeline_id: u64,
+            _kind: PipelineKind,
+        ) -> Result<PipelineObservation> {
+            Ok(self.pipeline_state.borrow().clone())
         }
 
-        fn observe_source(&self, _pull: &PullRequest) -> (bool, Self::Source) {
-            (self.source_failed.get(), ())
+        fn pull_paths(&self, _base: &str, _head: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()> {
+            self.pushes
+                .borrow_mut()
+                .push((commit.to_owned(), reference.to_owned()));
+            self.quarantine_refs.borrow_mut().push(reference.to_owned());
+            Ok(())
+        }
+
+        fn report_pull_checks(
+            &self,
+            pull: &PullRequest,
+            _source: Self::Source,
+            target: GitlabTarget,
+            scope: Scope,
+        ) -> Result<()> {
+            self.pull_checks
+                .borrow_mut()
+                .push((pull.head_sha.clone(), target, scope));
+            Ok(())
         }
 
         fn report_review_size(&self, _pull: &PullRequest, _target_sha: &str) -> Result<()> {
@@ -3828,42 +3913,13 @@ mod tests {
             Ok(())
         }
 
-        fn report_pull_checks(
-            &self,
-            pull: &PullRequest,
-            _source: Self::Source,
-            target: GitlabTarget,
-            scope: Scope,
-        ) -> Result<()> {
-            self.pull_checks
-                .borrow_mut()
-                .push((pull.head_sha.clone(), target, scope));
-            Ok(())
-        }
-
-        fn workspace(&self, _commit: &str) -> Result<Workspace> {
-            Ok(Workspace {
-                members: Vec::new(),
-                tooling_paths: Vec::new(),
-                jobs: BTreeMap::new(),
-                lanes: BTreeMap::new(),
+        fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
+            TrustedAuthors::resolve(&self.config.trusted_authors, |_| {
+                match &*self.variable.borrow() {
+                    FakeVariable::Value(value) => Ok(value.clone()),
+                    FakeVariable::Error(message) => bail!("{message}"),
+                }
             })
-        }
-
-        fn moved_paths(&self, _from: &str, _to: &str) -> Result<Vec<String>> {
-            Ok(Vec::new())
-        }
-
-        fn pull_paths(&self, _base: &str, _head: &str) -> Result<Vec<String>> {
-            Ok(Vec::new())
-        }
-
-        fn fetch_pull_head(&self, _pull_number: u64, _head_sha: &str) -> Result<()> {
-            Ok(())
-        }
-
-        fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
-            Ok(Judged::Commit(format!("{base}:{head}")))
         }
 
         fn tree_of(&self, commit: &str) -> Result<String> {
@@ -3876,37 +3932,8 @@ mod tests {
             Ok(format!("tree-{id}"))
         }
 
-        fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()> {
-            self.pushes
-                .borrow_mut()
-                .push((commit.to_owned(), reference.to_owned()));
-            self.quarantine_refs.borrow_mut().push(reference.to_owned());
-            Ok(())
-        }
-
-        fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()> {
-            self.dispatches.borrow_mut().push((
-                repository.to_owned(),
-                branch.to_owned(),
-                expected_sha.to_owned(),
-            ));
-            Ok(())
-        }
-
-        fn failed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
-            Ok(Vec::new())
-        }
-
         fn unpassed_downstream_jobs(&self, _pipeline_id: u64) -> Result<Vec<String>> {
             Ok(Vec::new())
-        }
-
-        fn pipeline_observation(
-            &self,
-            _pipeline_id: u64,
-            _kind: PipelineKind,
-        ) -> Result<PipelineObservation> {
-            Ok(self.pipeline_state.borrow().clone())
         }
 
         fn verification_pipelines(
@@ -3918,40 +3945,13 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn create_pipeline(
-            &self,
-            reference: &str,
-            (head_sha, base_sha): (&str, &str),
-            _run: Run<'_>,
-        ) -> Result<u64> {
-            let id = self.next_pipeline_id.get();
-            self.next_pipeline_id.set(id + 1);
-            self.created_pipelines.borrow_mut().push((
-                reference.to_owned(),
-                head_sha.to_owned(),
-                base_sha.to_owned(),
-            ));
-            Ok(id)
-        }
-
-        fn cancel_pipelines(&self, reference: &str) -> Result<()> {
-            self.cancelled_refs.borrow_mut().push(reference.to_owned());
-            Ok(())
-        }
-
-        fn gitlab_quarantine_refs(&self) -> Result<Vec<String>> {
-            self.sweep_list_calls.set(self.sweep_list_calls.get() + 1);
-            Ok(self.quarantine_refs.borrow().clone())
-        }
-
-        fn delete_gitlab(&self, refs: &[&str]) -> Result<()> {
-            self.deleted_refs
-                .borrow_mut()
-                .extend(refs.iter().map(|reference| (*reference).to_owned()));
-            self.quarantine_refs
-                .borrow_mut()
-                .retain(|existing| !refs.contains(&existing.as_str()));
-            Ok(())
+        fn workspace(&self, _commit: &str) -> Result<Workspace> {
+            Ok(Workspace {
+                members: Vec::new(),
+                tooling_paths: Vec::new(),
+                jobs: BTreeMap::new(),
+                lanes: BTreeMap::new(),
+            })
         }
     }
 

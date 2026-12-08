@@ -281,6 +281,10 @@ impl SharedControlsProgram {
         }
     }
 
+    pub(crate) fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(self.width()), self.height())
+    }
+
     pub(crate) fn width(&self) -> f32 {
         match self.controls {
             WindowControlSkin::Buttons {
@@ -292,10 +296,6 @@ impl SharedControlsProgram {
             } => minus_icon_size + maximize_icon_size + close_icon_size + gap * 2.0 + padding * 2.0,
             WindowControlSkin::Close { cell_size, .. } => cell_size,
         }
-    }
-
-    pub(crate) fn size(&self) -> Size<Length> {
-        Size::new(Length::Fixed(self.width()), self.height())
     }
 }
 

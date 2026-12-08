@@ -32,13 +32,6 @@ impl Demuxer for NativeClock {
         self.media_origin
     }
 
-    delegate::delegate! {
-        to self.inner {
-            fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>>;
-            fn track_info(&self) -> &TrackInfo;
-        }
-    }
-
     fn seek(&mut self, target: Duration, _priming: CodecPriming) -> DecodeResult<DemuxSeekOutcome> {
         self.inner.idx = 0;
         Ok(DemuxSeekOutcome::Landed {
@@ -46,6 +39,13 @@ impl Demuxer for NativeClock {
             landed_byte: None,
             preroll: PrerollHint::NotNeeded,
         })
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>>;
+            fn track_info(&self) -> &TrackInfo;
+        }
     }
 }
 
@@ -58,25 +58,6 @@ struct RebasedCodec {
 }
 
 impl FrameCodec for RebasedCodec {
-    fn decoder_algo_delay(&self, _: AudioCodec) -> u64 {
-        self.algorithmic
-    }
-
-    fn track_info(&self) -> crate::DecoderTrackInfo {
-        crate::DecoderTrackInfo {
-            gapless: self.gapless,
-            ..Default::default()
-        }
-    }
-
-    fn media_time_rebase(&self) -> Option<Duration> {
-        self.rebase
-    }
-
-    fn decoded_pts(&self) -> Option<Duration> {
-        self.pts
-    }
-
     fn decode_frame(
         &mut self,
         frame: crate::demuxer::Frame<'_>,
@@ -88,10 +69,29 @@ impl FrameCodec for RebasedCodec {
         Ok(decoded)
     }
 
+    fn decoded_pts(&self) -> Option<Duration> {
+        self.pts
+    }
+
+    fn decoder_algo_delay(&self, _: AudioCodec) -> u64 {
+        self.algorithmic
+    }
+
     fn flush(&mut self) -> DecodeResult<()> {
         self.inner.flush()?;
         self.pts = None;
         Ok(())
+    }
+
+    fn media_time_rebase(&self) -> Option<Duration> {
+        self.rebase
+    }
+
+    fn track_info(&self) -> crate::DecoderTrackInfo {
+        crate::DecoderTrackInfo {
+            gapless: self.gapless,
+            ..Default::default()
+        }
     }
 
     delegate::delegate! {

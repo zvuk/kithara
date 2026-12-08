@@ -33,6 +33,21 @@ impl<'a> OfflinePlayerRender<'a> {
         }
     }
 
+    /// The actual mixer observation after the last completed callback.
+    pub fn deck_snapshot(&self) -> DeckSnapshot {
+        self.snapshot.lock().clone()
+    }
+
+    /// Drain the same event cursor used by the async facade.
+    pub fn drain_events(&self) -> Vec<TestEvent> {
+        drain_events(&self.events)
+    }
+
+    /// Independent finite-render cursor after the last callback.
+    pub fn position(&self) -> u64 {
+        self.host.position()
+    }
+
     /// Render one unchanged callback and publish its queue observations.
     pub fn render(&mut self, frames: usize) -> Vec<f32> {
         let output = self.host.render(frames);
@@ -44,20 +59,5 @@ impl<'a> OfflinePlayerRender<'a> {
             .tick()
             .unwrap_or_else(|error| panic!("tick offline queue: {error}"));
         output
-    }
-
-    /// Independent finite-render cursor after the last callback.
-    pub fn position(&self) -> u64 {
-        self.host.position()
-    }
-
-    /// The actual mixer observation after the last completed callback.
-    pub fn deck_snapshot(&self) -> DeckSnapshot {
-        self.snapshot.lock().clone()
-    }
-
-    /// Drain the same event cursor used by the async facade.
-    pub fn drain_events(&self) -> Vec<TestEvent> {
-        drain_events(&self.events)
     }
 }

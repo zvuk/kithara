@@ -139,45 +139,11 @@ impl ItemView {
         }
     }
 
-    delegate::delegate! {
-        to self.active_probe {
-            #[cfg(not(target_arch = "wasm32"))]
-            #[call(as_ref)]
-            pub(crate) fn active_probe(&self) -> Option<&ActiveProbe>;
-            #[cfg(not(target_arch = "wasm32"))]
-            #[call(replace)]
-            pub(crate) fn set_active_probe(&mut self, probe: ActiveProbe) -> Option<ActiveProbe>;
-            #[cfg(not(target_arch = "wasm32"))]
-            #[call(take)]
-            pub(crate) fn take_active_probe(&mut self) -> Option<ActiveProbe>;
-        }
-        to self {
-            /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
-            #[expr($.unwrap_or(0.0))]
-            #[call(duration)]
-            fn duration_sec(&self) -> f64;
-            #[expr($ || matches!(self.loading, LoadingState::Failed))]
-            #[call(is_ready)]
-            pub(crate) const fn is_settled(&self) -> bool;
-        }
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn alloc_probe_id(&mut self) -> u64 {
         let id = self.next_probe_id;
         self.next_probe_id = self.next_probe_id.saturating_add(1);
         id
-    }
-
-    pub(crate) const fn has_active_probe(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.active_probe.is_some()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -196,6 +162,17 @@ impl ItemView {
                 duration_sec
             }
             LoadingState::Pending | LoadingState::Failed => None,
+        }
+    }
+
+    pub(crate) const fn has_active_probe(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.active_probe.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
         }
     }
 
@@ -342,6 +319,29 @@ impl ItemView {
             self.active_probe.take()
         } else {
             None
+        }
+    }
+
+    delegate::delegate! {
+        to self.active_probe {
+            #[cfg(not(target_arch = "wasm32"))]
+            #[call(as_ref)]
+            pub(crate) fn active_probe(&self) -> Option<&ActiveProbe>;
+            #[cfg(not(target_arch = "wasm32"))]
+            #[call(replace)]
+            pub(crate) fn set_active_probe(&mut self, probe: ActiveProbe) -> Option<ActiveProbe>;
+            #[cfg(not(target_arch = "wasm32"))]
+            #[call(take)]
+            pub(crate) fn take_active_probe(&mut self) -> Option<ActiveProbe>;
+        }
+        to self {
+            /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
+            #[expr($.unwrap_or(0.0))]
+            #[call(duration)]
+            fn duration_sec(&self) -> f64;
+            #[expr($ || matches!(self.loading, LoadingState::Failed))]
+            #[call(is_ready)]
+            pub(crate) const fn is_settled(&self) -> bool;
         }
     }
 }
@@ -663,13 +663,47 @@ impl AudioPlayerItem {
 
 /// Internal methods not exported across FFI.
 impl AudioPlayerItem {
-    pub(crate) fn beat_grid(
+    /// Orders subscription, admission, and generation wiring per item; retires
+    /// old wiring and cancels superseded detached probes outside the guard.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn admit_bridge(
         &self,
-    ) -> Result<Option<&kithara::play::BeatGridSource>, crate::core::grid::GridSourceError> {
-        self.beat_grid
-            .as_ref()
-            .map(Option::as_ref)
-            .map_err(|error| *error)
+        bus: EventBus,
+        initial_load: bool,
+        admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
+    ) -> Result<u64, crate::types::FfiError> {
+        let mut wiring = self.event_bridge.lock();
+        let bridge = ItemEventBridge::spawn(
+            bus.subscribe(),
+            ItemTracker::new(self.observer(), Arc::clone(&self.state)),
+            CancelToken::never(),
+        );
+        let (outcome, retired, cancelled_probe) = match admit() {
+            Ok(()) => {
+                wiring.next_generation = wiring.next_generation.saturating_add(1);
+                let generation = wiring.next_generation;
+                wiring.active_generation = Some(generation);
+                let retired = (wiring.bus.replace(bus), wiring.bridge.replace(bridge));
+                let mut inserted = self.inserted.lock();
+                let mut view = self.state.lock();
+                *inserted = true;
+                drop(inserted);
+                let cancelled = if initial_load {
+                    view.begin_queue_loading()
+                } else {
+                    None
+                };
+                drop(view);
+                (Ok(generation), retired, cancelled)
+            }
+            Err(error) => (Err(error), (Some(bus), Some(bridge)), None),
+        };
+        drop(wiring);
+        drop(retired);
+        if let Some(probe) = cancelled_probe {
+            probe.cancel.cancel();
+        }
+        outcome
     }
 
     /// The one place a queue-level track status reaches item state and
@@ -724,6 +758,15 @@ impl AudioPlayerItem {
             }
             FfiTrackStatus::Slow => {}
         }
+    }
+
+    pub(crate) fn beat_grid(
+        &self,
+    ) -> Result<Option<&kithara::play::BeatGridSource>, crate::core::grid::GridSourceError> {
+        self.beat_grid
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|error| *error)
     }
 
     pub(crate) fn cancel_load_waiters(&self) {
@@ -838,49 +881,6 @@ impl AudioPlayerItem {
         if let Some(seconds) = snapshot.duration_seconds {
             observer.on_event(FfiItemEvent::DurationChanged { seconds });
         }
-    }
-
-    /// Orders subscription, admission, and generation wiring per item; retires
-    /// old wiring and cancels superseded detached probes outside the guard.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn admit_bridge(
-        &self,
-        bus: EventBus,
-        initial_load: bool,
-        admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
-    ) -> Result<u64, crate::types::FfiError> {
-        let mut wiring = self.event_bridge.lock();
-        let bridge = ItemEventBridge::spawn(
-            bus.subscribe(),
-            ItemTracker::new(self.observer(), Arc::clone(&self.state)),
-            CancelToken::never(),
-        );
-        let (outcome, retired, cancelled_probe) = match admit() {
-            Ok(()) => {
-                wiring.next_generation = wiring.next_generation.saturating_add(1);
-                let generation = wiring.next_generation;
-                wiring.active_generation = Some(generation);
-                let retired = (wiring.bus.replace(bus), wiring.bridge.replace(bridge));
-                let mut inserted = self.inserted.lock();
-                let mut view = self.state.lock();
-                *inserted = true;
-                drop(inserted);
-                let cancelled = if initial_load {
-                    view.begin_queue_loading()
-                } else {
-                    None
-                };
-                drop(view);
-                (Ok(generation), retired, cancelled)
-            }
-            Err(error) => (Err(error), (Some(bus), Some(bridge)), None),
-        };
-        drop(wiring);
-        drop(retired);
-        if let Some(probe) = cancelled_probe {
-            probe.cancel.cancel();
-        }
-        outcome
     }
 
     /// Wasm has no long-lived per-item bus bridge — the worker owns the

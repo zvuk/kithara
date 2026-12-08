@@ -20,6 +20,12 @@ impl<'a> Writer<'a> {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    pub fn write_header(&mut self, magic: [u8; 4], flags: u16) {
+        self.write_bytes(&magic);
+        self.write_u16(1);
+        self.write_u16(flags);
+    }
+
     /// Write a `u64` length prefix, clamping an oversized `usize` to `u64::MAX`
     /// (a length that always fails to read back).
     pub fn write_len(&mut self, len: usize) {
@@ -65,11 +71,15 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    pub fn write_u16(&mut self, value: u16) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
     pub fn write_u32(&mut self, value: u32) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
-    pub fn write_u16(&mut self, value: u16) {
+    pub fn write_u64(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
@@ -79,16 +89,6 @@ impl<'a> Writer<'a> {
             value >>= 7;
         }
         self.write_u8(value.to_le_bytes()[0]);
-    }
-
-    pub fn write_header(&mut self, magic: [u8; 4], flags: u16) {
-        self.write_bytes(&magic);
-        self.write_u16(1);
-        self.write_u16(flags);
-    }
-
-    pub fn write_u64(&mut self, value: u64) {
-        self.0.extend_from_slice(&value.to_le_bytes());
     }
 
     delegate::delegate! {

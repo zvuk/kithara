@@ -13,9 +13,6 @@ use crate::PlayError;
 
 /// A player of one track: what a queue drives and builds the next track from.
 pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> {
-    /// Whether playback or source preparation needs output progress.
-    fn wants_output(&self) -> bool;
-
     /// Checks a configuration change without sending it. Receipt intake may
     /// change admission before a subsequent apply. Some contains the number of
     /// deck credits its immediate batch needs; None means no immediate batch,
@@ -30,16 +27,57 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         out: &super::Outbox<'_>,
     ) -> Result<Option<usize>, PlayError>;
 
+    /// Whether the track holds a deck slot or is joining one.
+    fn attached(&self) -> bool {
+        self.snapshot().as_ref().attached
+    }
+
+    /// Opens a silent cue segment with its synchronized speed in one operation.
+    ///
+    /// # Errors
+    /// Returns a checked speed or an admission refusal before either send.
+    fn cue(
+        &mut self,
+        position: Position,
+        speed: SpeedCurve,
+        out: &mut super::Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError>;
+
+    /// Binds a staged attachment to its shared batch or restores returned parts.
+    fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>);
+
     /// Whether the host's tempo, rather than this track's settings, drives its speed.
     fn follows_host(&self) -> bool {
         false
     }
 
-    /// The settings a newly built track inherits, including accepted changes still in flight.
-    fn projected(&self) -> TrackSettings;
+    /// Takes one settled producer result in its lane clock. The driver drains these
+    /// each turn, through every decorator that owns matching work.
+    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>>;
 
-    /// The accepted speed law at the current segment's origin, if still intact.
-    fn prepared_speed(&self) -> Option<&SpeedCurve>;
+    /// Projects media position and instantaneous speed on the output frame.
+    ///
+    /// # Errors
+    /// Returns when no uninterrupted slot mark or effective lane clock is known.
+    fn planned(
+        &self,
+        at: SessionFrame,
+        sample_rate: NonZeroU32,
+    ) -> Result<(Position, f64), PlayError>;
+
+    /// Projects the first media end through accepted speed and jump history.
+    ///
+    /// # Errors
+    /// Returns when the playing segment has no usable mark or effective clock.
+    fn planned_end(&self, sample_rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError>;
+
+    /// Projects the accepted speed law from the output frame on, in output
+    /// frames after it, through every speed command still ahead.
+    ///
+    /// # Errors
+    /// Returns when no uninterrupted slot mark is known or the law cannot be
+    /// restated on another source.
+    fn planned_law(&self, at: SessionFrame) -> Result<SpeedCurve, PlayError>;
 
     /// Prepares the actual entry before its owner's timed batch is assembled.
     /// Returns false until the current segment's readiness receipt arrives.
@@ -66,44 +104,11 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         self.prepare_entry(at, out)
     }
 
-    /// Projects media position and instantaneous speed on the output frame.
-    ///
-    /// # Errors
-    /// Returns when no uninterrupted slot mark or effective lane clock is known.
-    fn planned(
-        &self,
-        at: SessionFrame,
-        sample_rate: NonZeroU32,
-    ) -> Result<(Position, f64), PlayError>;
+    /// The accepted speed law at the current segment's origin, if still intact.
+    fn prepared_speed(&self) -> Option<&SpeedCurve>;
 
-    /// Projects the accepted speed law from the output frame on, in output
-    /// frames after it, through every speed command still ahead.
-    ///
-    /// # Errors
-    /// Returns when no uninterrupted slot mark is known or the law cannot be
-    /// restated on another source.
-    fn planned_law(&self, at: SessionFrame) -> Result<SpeedCurve, PlayError>;
-
-    /// Projects the first media end through accepted speed and jump history.
-    ///
-    /// # Errors
-    /// Returns when the playing segment has no usable mark or effective clock.
-    fn planned_end(&self, sample_rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError>;
-
-    /// Takes one settled producer result in its lane clock. The driver drains these
-    /// each turn, through every decorator that owns matching work.
-    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>>;
-
-    /// The dispatcher request this source still awaits, on the shared dispatcher channel.
-    fn source_request(&self) -> Option<Seq>;
-
-    /// The source scope has completed retirement and its final intake.
-    fn source_closed(&self) -> bool;
-
-    /// Whether the track holds a deck slot or is joining one.
-    fn attached(&self) -> bool {
-        self.snapshot().as_ref().attached
-    }
+    /// The settings a newly built track inherits, including accepted changes still in flight.
+    fn projected(&self) -> TrackSettings;
 
     /// Seeks and names the batch whose answer settles the seek: the deck's
     /// while the track is attached, its lane's otherwise.
@@ -128,19 +133,14 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
     /// returns None and a retired request returns false.
     fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
 
-    /// Binds a staged attachment to its shared batch or restores returned parts.
-    fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>);
+    /// The source scope has completed retirement and its final intake.
+    fn source_closed(&self) -> bool;
 
-    /// Opens a silent cue segment with its synchronized speed in one operation.
-    ///
-    /// # Errors
-    /// Returns a checked speed or an admission refusal before either send.
-    fn cue(
-        &mut self,
-        position: Position,
-        speed: SpeedCurve,
-        out: &mut super::Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError>;
+    /// The dispatcher request this source still awaits, on the shared dispatcher channel.
+    fn source_request(&self) -> Option<Seq>;
+
+    /// Whether playback or source preparation needs output progress.
+    fn wants_output(&self) -> bool;
 }
 
 /// How a queue builds the track that plays one item.

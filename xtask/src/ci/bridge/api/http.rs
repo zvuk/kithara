@@ -27,6 +27,24 @@ impl Api {
         })
     }
 
+    fn build_request(
+        &self,
+        method: &Method,
+        url: &Url,
+        authorization: (&str, &str),
+        payload: Option<&Payload<'_>>,
+    ) -> RequestBuilder {
+        let request = self
+            .client
+            .request(method.clone(), url.clone())
+            .header(authorization.0, authorization.1);
+        match payload {
+            Some(Payload::Json(body)) => request.json(body),
+            Some(Payload::Form(form)) => request.form(form),
+            None => request,
+        }
+    }
+
     pub(super) fn request(
         &self,
         method: &Method,
@@ -54,24 +72,6 @@ impl Api {
             url,
             true,
         )
-    }
-
-    fn build_request(
-        &self,
-        method: &Method,
-        url: &Url,
-        authorization: (&str, &str),
-        payload: Option<&Payload<'_>>,
-    ) -> RequestBuilder {
-        let request = self
-            .client
-            .request(method.clone(), url.clone())
-            .header(authorization.0, authorization.1);
-        match payload {
-            Some(Payload::Json(body)) => request.json(body),
-            Some(Payload::Form(form)) => request.form(form),
-            None => request,
-        }
     }
 }
 

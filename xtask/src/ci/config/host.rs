@@ -146,6 +146,72 @@ pub(crate) struct WindowsGuest {
 }
 
 impl CiHost {
+    /// `launchd` starts agents with a minimal PATH, so any agent that shells
+    /// out to a Homebrew or Cargo tool has to be told where they live.
+    pub(crate) fn agent_path(&self, home: &Path) -> String {
+        format!(
+            "{}:{}:{}:/usr/bin:/bin:/usr/sbin:/sbin",
+            self.brew_root.join("bin").display(),
+            self.brew_root.join("sbin").display(),
+            home.join(".cargo/bin").display()
+        )
+    }
+
+    pub(crate) fn brew_tool(&self, name: &str) -> PathBuf {
+        self.brew_root.join("bin").join(name)
+    }
+
+    pub(crate) fn build_cache_budget_bytes(&self) -> Result<u64> {
+        parse_build_cache_size(&self.build_cache_size)
+            .context("CI host profile build_cache_size is invalid")
+    }
+
+    pub(crate) fn build_root(&self) -> &Path {
+        self.build_root.as_deref().unwrap_or(&self.host_root)
+    }
+
+    pub(crate) fn cleanup_deadline(&self) -> Duration {
+        Duration::from_secs(self.cleanup_deadline_seconds)
+    }
+
+    /// The headroom a job insists on before it starts. The host stops handing
+    /// out work once the CI volume passes `reject_bytes`, so the room left at
+    /// that point is what the policy already considers too little to start on.
+    pub(crate) const fn free_bytes_for_a_job(&self) -> u64 {
+        self.quota_bytes.saturating_sub(self.reject_bytes)
+    }
+
+    pub(crate) fn gitlab_origin(&self) -> String {
+        self.gitlab_url.as_str().trim_end_matches('/').to_string()
+    }
+
+    /// The guest mounts this bundle instead of carrying its own Xcode, so the
+    /// pinned version is whatever the host has, and the image stays small.
+    pub(crate) fn host_xcode_app(&self) -> Result<&Path> {
+        self.host_xcode_developer_dir
+            .parent()
+            .and_then(Path::parent)
+            .filter(|bundle| bundle.extension().is_some_and(|kind| kind == "app"))
+            .context("host_xcode_developer_dir must be <Xcode>.app/Contents/Developer")
+    }
+
+    pub(crate) fn java_home(&self) -> PathBuf {
+        self.brew_root
+            .join("opt/openjdk@17/libexec/openjdk.jdk/Contents/Home")
+    }
+
+    /// How long the gate lets a full volume come back before it refuses.
+    ///
+    /// The room a refused job is missing is room its neighbours hold, not room
+    /// that is gone: eight slots share this volume, and a checkout stops being
+    /// active on its own once the job holding it ends. Six merge requests were
+    /// refused in one afternoon, one of them 53 MB short, and every one of them
+    /// passed on a manual retry against unchanged code. Waiting costs the slot
+    /// that retry costs anyway.
+    pub(crate) const fn job_room_wait(&self) -> Duration {
+        Duration::from_secs(self.job_room_wait_seconds)
+    }
+
     /// Loads and validates a host profile.
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
@@ -156,9 +222,33 @@ impl CiHost {
         Ok(host)
     }
 
+    pub(crate) fn require_macos_guest(&self) -> Result<&MacosGuest> {
+        self.macos_guest.as_ref().context(
+            "this command requires a [macos_guest] section in the macOS CI host profile; \
+             native-only hosts omit it",
+        )
+    }
+
     pub(crate) fn stage(&self, path: &Path) -> Result<super::StagedToml> {
         let text = toml::to_string_pretty(self).context("serializing CI host profile")?;
         super::stage_toml(path, "CI host profile", &text)
+    }
+
+    /// `tart` resolves VM names under `TART_HOME`, and the configured bundle
+    /// is `<TART_HOME>/vms/<name>`. A launch agent inherits none of the
+    /// shell's environment, so without this it looks in `~/.tart` and cannot
+    /// see the base image at all. Native-only hosts omit `[macos_guest]` and
+    /// return `Ok(None)`.
+    pub(crate) fn tart_home(&self) -> Result<Option<&Path>> {
+        let Some(guest) = &self.macos_guest else {
+            return Ok(None);
+        };
+        guest
+            .vm_bundle
+            .parent()
+            .and_then(Path::parent)
+            .map(Some)
+            .context("macos_guest.vm_bundle must be <TART_HOME>/vms/<name>")
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -291,96 +381,6 @@ impl CiHost {
             bail!("CI host profile build_root must be an absolute macOS path");
         }
         Ok(())
-    }
-
-    pub(crate) fn require_macos_guest(&self) -> Result<&MacosGuest> {
-        self.macos_guest.as_ref().context(
-            "this command requires a [macos_guest] section in the macOS CI host profile; \
-             native-only hosts omit it",
-        )
-    }
-
-    pub(crate) fn gitlab_origin(&self) -> String {
-        self.gitlab_url.as_str().trim_end_matches('/').to_string()
-    }
-
-    pub(crate) fn build_root(&self) -> &Path {
-        self.build_root.as_deref().unwrap_or(&self.host_root)
-    }
-
-    pub(crate) fn build_cache_budget_bytes(&self) -> Result<u64> {
-        parse_build_cache_size(&self.build_cache_size)
-            .context("CI host profile build_cache_size is invalid")
-    }
-
-    pub(crate) fn cleanup_deadline(&self) -> Duration {
-        Duration::from_secs(self.cleanup_deadline_seconds)
-    }
-
-    /// The headroom a job insists on before it starts. The host stops handing
-    /// out work once the CI volume passes `reject_bytes`, so the room left at
-    /// that point is what the policy already considers too little to start on.
-    pub(crate) const fn free_bytes_for_a_job(&self) -> u64 {
-        self.quota_bytes.saturating_sub(self.reject_bytes)
-    }
-
-    /// How long the gate lets a full volume come back before it refuses.
-    ///
-    /// The room a refused job is missing is room its neighbours hold, not room
-    /// that is gone: eight slots share this volume, and a checkout stops being
-    /// active on its own once the job holding it ends. Six merge requests were
-    /// refused in one afternoon, one of them 53 MB short, and every one of them
-    /// passed on a manual retry against unchanged code. Waiting costs the slot
-    /// that retry costs anyway.
-    pub(crate) const fn job_room_wait(&self) -> Duration {
-        Duration::from_secs(self.job_room_wait_seconds)
-    }
-
-    /// `tart` resolves VM names under `TART_HOME`, and the configured bundle
-    /// is `<TART_HOME>/vms/<name>`. A launch agent inherits none of the
-    /// shell's environment, so without this it looks in `~/.tart` and cannot
-    /// see the base image at all. Native-only hosts omit `[macos_guest]` and
-    /// return `Ok(None)`.
-    pub(crate) fn tart_home(&self) -> Result<Option<&Path>> {
-        let Some(guest) = &self.macos_guest else {
-            return Ok(None);
-        };
-        guest
-            .vm_bundle
-            .parent()
-            .and_then(Path::parent)
-            .map(Some)
-            .context("macos_guest.vm_bundle must be <TART_HOME>/vms/<name>")
-    }
-
-    /// The guest mounts this bundle instead of carrying its own Xcode, so the
-    /// pinned version is whatever the host has, and the image stays small.
-    pub(crate) fn host_xcode_app(&self) -> Result<&Path> {
-        self.host_xcode_developer_dir
-            .parent()
-            .and_then(Path::parent)
-            .filter(|bundle| bundle.extension().is_some_and(|kind| kind == "app"))
-            .context("host_xcode_developer_dir must be <Xcode>.app/Contents/Developer")
-    }
-
-    /// `launchd` starts agents with a minimal PATH, so any agent that shells
-    /// out to a Homebrew or Cargo tool has to be told where they live.
-    pub(crate) fn agent_path(&self, home: &Path) -> String {
-        format!(
-            "{}:{}:{}:/usr/bin:/bin:/usr/sbin:/sbin",
-            self.brew_root.join("bin").display(),
-            self.brew_root.join("sbin").display(),
-            home.join(".cargo/bin").display()
-        )
-    }
-
-    pub(crate) fn brew_tool(&self, name: &str) -> PathBuf {
-        self.brew_root.join("bin").join(name)
-    }
-
-    pub(crate) fn java_home(&self) -> PathBuf {
-        self.brew_root
-            .join("opt/openjdk@17/libexec/openjdk.jdk/Contents/Home")
     }
 }
 

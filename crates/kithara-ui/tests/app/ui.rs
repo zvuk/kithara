@@ -526,13 +526,13 @@ struct Counted<'a> {
 }
 
 impl SourceResolver for Counted<'_> {
-    fn fills(&self) -> Vec<&Fill> {
-        self.inner.fills()
-    }
-
     fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError> {
         self.loads.set(self.loads.get() + 1);
         self.inner.bytes(base, rel)
+    }
+
+    fn fills(&self) -> Vec<&Fill> {
+        self.inner.fills()
     }
 
     fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {
@@ -3374,16 +3374,16 @@ impl<'a> Counting<'a> {
 }
 
 impl SourceResolver for Counting<'_> {
+    fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {
+        self.loads.set(self.loads.get() + 1);
+        self.inner.load(base, rel)
+    }
+
     delegate::delegate! {
         to self.inner {
             fn fills(&self) -> Vec<&Fill>;
             fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError>;
         }
-    }
-
-    fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {
-        self.loads.set(self.loads.get() + 1);
-        self.inner.load(base, rel)
     }
 }
 

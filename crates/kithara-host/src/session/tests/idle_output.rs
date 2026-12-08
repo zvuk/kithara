@@ -62,43 +62,10 @@ impl std::ops::DerefMut for IdleSession {
 }
 
 impl IdleSession {
-    fn with_start<F>(start: F) -> Self
-    where
-        F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<PausableStream, String>
-            + Send
-            + 'static,
-    {
-        Self(test_state(start))
-    }
-
     fn new() -> Self {
         let mut session = Self::with_start(Self::start);
         session.add_deck();
         session
-    }
-
-    fn start(
-        ctx: &mut SessionGraph,
-        sample_rate: u32,
-        _decks: &mut [DeckNode],
-    ) -> Result<PausableStream, String> {
-        let sample_rate = NonZeroU32::new(sample_rate).expect("non-zero session rate");
-        let processor = ctx
-            .activate(ActivateInfo {
-                sample_rate,
-                max_block_frames: NonZeroU32::new(512).expect("fixture block size is non-zero"),
-                num_stream_in_channels: 0,
-                num_stream_out_channels: 2,
-                input_to_output_latency_seconds: 0.0,
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(PausableStream {
-            processor,
-            suspension: Ok(true),
-            frames: 0,
-            sample_rate,
-            audible: false,
-        })
     }
 
     fn add_deck(&mut self) {
@@ -106,6 +73,10 @@ impl IdleSession {
         if let Err(error) = self.install(id, EventBus::default()) {
             panic!("the deck failed to start: {error}");
         }
+    }
+
+    fn clock_samples(&self) -> i64 {
+        self.ctx.as_ref().expect("context").audio_clock().samples.0
     }
 
     /// Renders one device block unless the device is paused.
@@ -152,14 +123,43 @@ impl IdleSession {
         false
     }
 
-    fn clock_samples(&self) -> i64 {
-        self.ctx.as_ref().expect("context").audio_clock().samples.0
-    }
-
     fn set_tempo(&mut self, at: When<SessionFrame>) {
         let tempo = Tempo::new(128.0).expect("fixture tempo");
         self.exec(HostSettingsChange::Tempo(tempo), at, &mut ())
             .expect("tempo change reaches the session");
+    }
+
+    fn start(
+        ctx: &mut SessionGraph,
+        sample_rate: u32,
+        _decks: &mut [DeckNode],
+    ) -> Result<PausableStream, String> {
+        let sample_rate = NonZeroU32::new(sample_rate).expect("non-zero session rate");
+        let processor = ctx
+            .activate(ActivateInfo {
+                sample_rate,
+                max_block_frames: NonZeroU32::new(512).expect("fixture block size is non-zero"),
+                num_stream_in_channels: 0,
+                num_stream_out_channels: 2,
+                input_to_output_latency_seconds: 0.0,
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(PausableStream {
+            processor,
+            suspension: Ok(true),
+            frames: 0,
+            sample_rate,
+            audible: false,
+        })
+    }
+
+    fn with_start<F>(start: F) -> Self
+    where
+        F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<PausableStream, String>
+            + Send
+            + 'static,
+    {
+        Self(test_state(start))
     }
 }
 

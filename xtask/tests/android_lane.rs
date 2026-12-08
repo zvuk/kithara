@@ -30,6 +30,14 @@ struct Lane {
 }
 
 impl Lane {
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.trace)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn refusing_demo_stop() -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("repo");
@@ -119,14 +127,6 @@ api_level = "26"
             .stdin(Stdio::null())
             .output()
             .context("run the Android lane")
-    }
-
-    fn calls(&self) -> Vec<String> {
-        fs::read_to_string(&self.trace)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
     }
 }
 

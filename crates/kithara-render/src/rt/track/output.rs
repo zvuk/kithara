@@ -27,50 +27,6 @@ impl Default for SlotOutput {
 }
 
 impl SlotOutput {
-    delegate::delegate! {
-        to self.state.program {
-            #[call(applied)]
-            pub(super) fn program(&self) -> Option<Seq>;
-            pub(super) fn active(&self) -> Option<Seq>;
-        }
-    }
-
-    pub(super) fn authority(&self) -> Option<Seq> {
-        self.state.authority
-    }
-
-    pub(super) fn replace(&mut self, seq: Seq) -> Option<Seq> {
-        let previous = self.active();
-        self.state.begin(seq);
-        previous
-    }
-
-    /// Retire only custody; the last applied amplitude remains authoritative.
-    pub(super) fn finish(&mut self) -> Option<Seq> {
-        let seq = self.active()?;
-        self.state.program = ProgramState::Held(seq);
-        Some(seq)
-    }
-
-    pub(super) fn cancel(&mut self) -> Option<Seq> {
-        let previous = self.active();
-        self.state.program = ProgramState::Manual;
-        previous
-    }
-
-    pub(super) fn revoke(&mut self, seq: Seq) -> Option<Seq> {
-        self.state.authority = Some(seq);
-        self.cancel()
-    }
-
-    fn observe(&mut self, curve: &ParameterCurve, at: SessionFrame) {
-        if at >= curve.start() {
-            let mut value = [self.gain];
-            self.state.write(curve, at, &mut value);
-            self.gain = value[0];
-        }
-    }
-
     /// Multiply the combined post-effect PCM before the independent `TrackFade`.
     pub(super) fn apply(
         &mut self,
@@ -110,28 +66,60 @@ impl SlotOutput {
             }
         }
     }
+
+    pub(super) fn authority(&self) -> Option<Seq> {
+        self.state.authority
+    }
+
+    pub(super) fn cancel(&mut self) -> Option<Seq> {
+        let previous = self.active();
+        self.state.program = ProgramState::Manual;
+        previous
+    }
+
+    /// Retire only custody; the last applied amplitude remains authoritative.
+    pub(super) fn finish(&mut self) -> Option<Seq> {
+        let seq = self.active()?;
+        self.state.program = ProgramState::Held(seq);
+        Some(seq)
+    }
+
+    fn observe(&mut self, curve: &ParameterCurve, at: SessionFrame) {
+        if at >= curve.start() {
+            let mut value = [self.gain];
+            self.state.write(curve, at, &mut value);
+            self.gain = value[0];
+        }
+    }
+
+    pub(super) fn replace(&mut self, seq: Seq) -> Option<Seq> {
+        let previous = self.active();
+        self.state.begin(seq);
+        previous
+    }
+
+    pub(super) fn revoke(&mut self, seq: Seq) -> Option<Seq> {
+        self.state.authority = Some(seq);
+        self.cancel()
+    }
+
+    delegate::delegate! {
+        to self.state.program {
+            #[call(applied)]
+            pub(super) fn program(&self) -> Option<Seq>;
+            pub(super) fn active(&self) -> Option<Seq>;
+        }
+    }
 }
 
 impl PlayerTrack {
-    pub(in crate::rt) fn slot_binding(&self, epoch: SessionEpoch) -> Option<SlotBinding> {
-        Some(SlotBinding::new(
-            self.item_id,
-            self.attachment?,
-            self.segment(),
-            epoch,
-        ))
-    }
-
-    pub(in crate::rt) fn output_snapshot(&self) -> SlotOutputSnapshot {
-        SlotOutputSnapshot::new(
-            self.output.gain(),
-            self.output.program(),
-            self.output.authority(),
-        )
-    }
-
-    pub(in crate::rt) fn output_program(&self) -> Option<Seq> {
-        self.output.active()
+    pub(in crate::rt) fn advance_output(
+        &mut self,
+        curve: &ParameterCurve,
+        at: SessionFrame,
+    ) -> Option<Seq> {
+        self.output.observe(curve, at);
+        (curve.end() <= at).then(|| self.output.finish()).flatten()
     }
 
     pub(in crate::rt) fn begin_output(
@@ -150,27 +138,6 @@ impl PlayerTrack {
         }
     }
 
-    pub(in crate::rt) fn advance_output(
-        &mut self,
-        curve: &ParameterCurve,
-        at: SessionFrame,
-    ) -> Option<Seq> {
-        self.output.observe(curve, at);
-        (curve.end() <= at).then(|| self.output.finish()).flatten()
-    }
-
-    pub(in crate::rt) fn revoke_output(
-        &mut self,
-        seq: Seq,
-        curve: Option<&ParameterCurve>,
-        at: SessionFrame,
-    ) -> Option<Seq> {
-        if let Some(curve) = curve {
-            self.output.observe(curve, at);
-        }
-        self.output.revoke(seq)
-    }
-
     pub(in crate::rt) fn cancel_output(
         &mut self,
         curve: Option<&ParameterCurve>,
@@ -180,6 +147,18 @@ impl PlayerTrack {
             self.output.observe(curve, at);
         }
         self.output.cancel()
+    }
+
+    pub(in crate::rt) fn output_program(&self) -> Option<Seq> {
+        self.output.active()
+    }
+
+    pub(in crate::rt) fn output_snapshot(&self) -> SlotOutputSnapshot {
+        SlotOutputSnapshot::new(
+            self.output.gain(),
+            self.output.program(),
+            self.output.authority(),
+        )
     }
 
     pub(in crate::rt) fn poll_output_end(
@@ -194,6 +173,27 @@ impl PlayerTrack {
             return None;
         }
         self.cancel_output(curve, sink.at(offset))
+    }
+
+    pub(in crate::rt) fn revoke_output(
+        &mut self,
+        seq: Seq,
+        curve: Option<&ParameterCurve>,
+        at: SessionFrame,
+    ) -> Option<Seq> {
+        if let Some(curve) = curve {
+            self.output.observe(curve, at);
+        }
+        self.output.revoke(seq)
+    }
+
+    pub(in crate::rt) fn slot_binding(&self, epoch: SessionEpoch) -> Option<SlotBinding> {
+        Some(SlotBinding::new(
+            self.item_id,
+            self.attachment?,
+            self.segment(),
+            epoch,
+        ))
     }
 }
 

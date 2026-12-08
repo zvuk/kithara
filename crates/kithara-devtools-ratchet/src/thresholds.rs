@@ -14,6 +14,22 @@ pub struct Thresholds {
 }
 
 impl Thresholds {
+    /// Deserialize only the built-in sections into their typed family config.
+    ///
+    /// # Errors
+    /// Returns an error for invalid built-in fields.
+    pub fn built_ins<C: DeserializeOwned>(&self, ids: &[&str]) -> Result<C> {
+        let table = self
+            .table
+            .iter()
+            .filter(|(id, _)| ids.contains(&id.as_str()))
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect();
+        toml::Value::Table(table)
+            .try_into()
+            .context("parse built-in thresholds")
+    }
+
     /// Load and validate every top-level ID before any check executes.
     ///
     /// # Errors
@@ -63,22 +79,6 @@ impl Thresholds {
             .try_into()
             .with_context(|| format!("parse thresholds for `{id}`"))
     }
-
-    /// Deserialize only the built-in sections into their typed family config.
-    ///
-    /// # Errors
-    /// Returns an error for invalid built-in fields.
-    pub fn built_ins<C: DeserializeOwned>(&self, ids: &[&str]) -> Result<C> {
-        let table = self
-            .table
-            .iter()
-            .filter(|(id, _)| ids.contains(&id.as_str()))
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
-        toml::Value::Table(table)
-            .try_into()
-            .context("parse built-in thresholds")
-    }
 }
 
 /// Project a plugin onto a family's typed configuration without type erasure.
@@ -88,6 +88,14 @@ struct PluginCheck<'a> {
 }
 
 impl<C: CheckConfig> Check<C> for PluginCheck<'_> {
+    fn fix(&self, ctx: &CheckContext<'_, C>, apply: bool) -> Result<crate::fix::FixOutcome> {
+        self.check.fix(&ctx.with_config(self.thresholds), apply)
+    }
+
+    fn run(&self, ctx: &CheckContext<'_, C>) -> Result<Vec<Violation>> {
+        self.check.run(&ctx.with_config(self.thresholds))
+    }
+
     delegate::delegate! {
         to self.check {
             fn id(&self) -> &'static str;
@@ -96,14 +104,6 @@ impl<C: CheckConfig> Check<C> for PluginCheck<'_> {
             fn autofix_hint(&self, namespace: Namespace) -> Option<String>;
             fn is_fixable(&self) -> bool;
         }
-    }
-
-    fn run(&self, ctx: &CheckContext<'_, C>) -> Result<Vec<Violation>> {
-        self.check.run(&ctx.with_config(self.thresholds))
-    }
-
-    fn fix(&self, ctx: &CheckContext<'_, C>, apply: bool) -> Result<crate::fix::FixOutcome> {
-        self.check.fix(&ctx.with_config(self.thresholds), apply)
     }
 }
 

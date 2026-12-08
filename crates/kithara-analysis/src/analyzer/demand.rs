@@ -30,12 +30,6 @@ impl AnalysisDemand {
         self.contains(Self::BEAT)
     }
 
-    /// Whether a waveform is asked for.
-    #[must_use]
-    pub const fn waveform(self) -> bool {
-        self.contains(Self::WAVEFORM)
-    }
-
     /// Whether an energy map is asked for.
     #[must_use]
     pub const fn energy(self) -> bool {
@@ -46,6 +40,12 @@ impl AnalysisDemand {
     #[must_use]
     pub const fn key(self) -> bool {
         self.contains(Self::KEY)
+    }
+
+    /// Whether a waveform is asked for.
+    #[must_use]
+    pub const fn waveform(self) -> bool {
+        self.contains(Self::WAVEFORM)
     }
 }
 

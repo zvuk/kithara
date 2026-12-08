@@ -24,18 +24,18 @@ struct Sources {
 }
 
 impl SourceResolver for Sources {
-    delegate::delegate! {
-        to self.inner {
-            fn fills(&self) -> Vec<&Fill>;
-            fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError>;
-        }
-    }
-
     fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError> {
         if rel == "skin/picture.json" {
             self.reads.set(self.reads.get() + 1);
         }
         self.inner.bytes(base, rel)
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn fills(&self) -> Vec<&Fill>;
+            fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError>;
+        }
     }
 }
 

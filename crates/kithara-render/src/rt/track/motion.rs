@@ -64,19 +64,6 @@ impl<'a, I: Iterator<Item = (&'a PcmPacket, usize)>> Window<I> {
 }
 
 impl Motion {
-    fn relative(&self, frames: u64) -> Option<SourceSpan> {
-        let local = self
-            .span
-            .for_output_range(self.start..self.start.checked_add(frames)?)?;
-        local
-            .scaled_from(
-                local.source_ratio_at(0)?,
-                (0, NonZeroU128::MIN),
-                (1, NonZeroU128::from(local.sample_rate())),
-            )
-            .map(|span| span.with_mapping_revision(None).with_render_revision(0))
-    }
-
     fn matches(&self, other: &Self, frames: u64) -> bool {
         let Some((left, right)) = self.relative(frames).zip(other.relative(frames)) else {
             kithara::probe_event!(
@@ -121,6 +108,19 @@ impl Motion {
             );
         }
         mismatch.is_none()
+    }
+
+    fn relative(&self, frames: u64) -> Option<SourceSpan> {
+        let local = self
+            .span
+            .for_output_range(self.start..self.start.checked_add(frames)?)?;
+        local
+            .scaled_from(
+                local.source_ratio_at(0)?,
+                (0, NonZeroU128::MIN),
+                (1, NonZeroU128::from(local.sample_rate())),
+            )
+            .map(|span| span.with_mapping_revision(None).with_render_revision(0))
     }
 }
 

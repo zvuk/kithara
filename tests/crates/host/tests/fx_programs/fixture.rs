@@ -47,6 +47,10 @@ impl Tone {
 }
 
 impl DeckEffect for Tone {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         for (input, wet) in input.into_iter().zip(wet) {
             for (sample, out) in input.iter().zip(wet) {
@@ -55,10 +59,6 @@ impl DeckEffect for Tone {
                     .expect("a bounded wet sample fits f32");
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.parameters
     }
 
     fn set(&mut self, change: FxParamChange) {

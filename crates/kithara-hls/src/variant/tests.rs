@@ -4962,6 +4962,8 @@ mod alias_publication {
             metadata.target() == "kithara_hls_probe"
         }
 
+        fn enter(&self, _: &Id) {}
+
         fn event(&self, event: &Event<'_>) {
             let fields = event.metadata().fields();
             if fields.field("found_seg").is_some() {
@@ -4978,14 +4980,12 @@ mod alias_publication {
             }
         }
 
+        fn exit(&self, _: &Id) {}
         fn new_span(&self, attrs: &Attributes<'_>) -> Id {
             NoSubscriber::new().new_span(attrs)
         }
-
         fn record(&self, _: &Id, _: &Record<'_>) {}
         fn record_follows_from(&self, _: &Id, _: &Id) {}
-        fn enter(&self, _: &Id) {}
-        fn exit(&self, _: &Id) {}
     }
 
     #[kithara::test(tokio)]

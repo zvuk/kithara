@@ -13,6 +13,34 @@ use crate::{
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl AudioPlayer {
+    /// The Host's confirmed tempo target in BPM.
+    ///
+    /// # Errors
+    /// Returns a retired session.
+    pub fn session_tempo(&self) -> Result<f64, FfiError> {
+        session::with_active(|host| Ok(f64::from(host.settings().tempo()))).map_err(Into::into)
+    }
+
+    /// Sets pitch holding for current and later tracks through the queue.
+    ///
+    /// # Errors
+    /// Returns unsupported renderer controls or the queue's refusal.
+    pub fn set_key_lock(&self, enabled: bool) -> Result<(), FfiError> {
+        self.inner.queue.step_pitch(PitchStep::Keylock(enabled))?;
+        Ok(())
+    }
+
+    /// Changes the shared Host tempo through the existing transport owner.
+    ///
+    /// # Errors
+    /// Refuses an invalid tempo or a rejected Host command.
+    pub fn set_session_tempo(&self, beats_per_minute: f64) -> Result<(), FfiError> {
+        let tempo = Tempo::new(beats_per_minute).map_err(|error| FfiError::InvalidArgument {
+            reason: error.to_string(),
+        })?;
+        session::with_active(|host| host.set_tempo(tempo)).map_err(Into::into)
+    }
+
     /// Requests alignment on this queue, preserving other queues' policies.
     ///
     /// # Errors
@@ -31,34 +59,6 @@ impl AudioPlayer {
     /// Applied per-occurrence states, independently of the enable request.
     pub fn sync_snapshot(&self) -> FfiSyncSnapshot {
         self.inner.sync.borrow().clone()
-    }
-
-    /// The Host's confirmed tempo target in BPM.
-    ///
-    /// # Errors
-    /// Returns a retired session.
-    pub fn session_tempo(&self) -> Result<f64, FfiError> {
-        session::with_active(|host| Ok(f64::from(host.settings().tempo()))).map_err(Into::into)
-    }
-
-    /// Changes the shared Host tempo through the existing transport owner.
-    ///
-    /// # Errors
-    /// Refuses an invalid tempo or a rejected Host command.
-    pub fn set_session_tempo(&self, beats_per_minute: f64) -> Result<(), FfiError> {
-        let tempo = Tempo::new(beats_per_minute).map_err(|error| FfiError::InvalidArgument {
-            reason: error.to_string(),
-        })?;
-        session::with_active(|host| host.set_tempo(tempo)).map_err(Into::into)
-    }
-
-    /// Sets pitch holding for current and later tracks through the queue.
-    ///
-    /// # Errors
-    /// Returns unsupported renderer controls or the queue's refusal.
-    pub fn set_key_lock(&self, enabled: bool) -> Result<(), FfiError> {
-        self.inner.queue.step_pitch(PitchStep::Keylock(enabled))?;
-        Ok(())
     }
 }
 

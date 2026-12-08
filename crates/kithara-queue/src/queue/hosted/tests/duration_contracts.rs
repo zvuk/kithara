@@ -70,6 +70,22 @@ impl DurationRig {
         }
     }
 
+    fn apply(&mut self, command: QueueCommand<TestPools>) {
+        self.in_pass(|queue, out| Player::apply(queue, command, out))
+            .expect("queue command");
+    }
+
+    fn configure_duration(&mut self, duration: f32) {
+        let settings = CrossfadeSettings {
+            duration: Seconds(duration),
+            ..self.queue.control().crossfade_settings()
+        };
+        self.apply(QueueCommand::ConfigureQueue(
+            QueueSettingsChange::Crossfade(settings),
+            When::Next,
+        ));
+    }
+
     fn in_pass<Value>(
         &mut self,
         run: impl FnOnce(&mut Queue<TestPools>, &mut Outbox<'_>) -> Value,
@@ -100,9 +116,50 @@ impl DurationRig {
         run(&mut self.queue, &mut out)
     }
 
-    fn apply(&mut self, command: QueueCommand<TestPools>) {
-        self.in_pass(|queue, out| Player::apply(queue, command, out))
-            .expect("queue command");
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+    async fn pump(mut self, blocks: usize) -> (Self, Vec<f32>) {
+        kithara_platform::tokio::task::spawn_blocking(move || {
+            let mut rendered = Vec::with_capacity(blocks * BLOCK_FRAMES);
+            for _ in 0..blocks {
+                hang_tick!();
+                let mut pcm = [vec![0.0; BLOCK_FRAMES], vec![0.0; BLOCK_FRAMES]];
+                let [left, right] = &mut pcm;
+                self.mixer
+                    .block_frames(SessionFrame::new(self.frame), [left, right])
+                    .expect("real mixer block");
+                while let Some(ScopedReceipt::Scope(_, receipt)) = self.mixer.ring.receipt() {
+                    hang_tick!();
+                    let seq = receipt.seq();
+                    let (outcome, mut batch) = receipt.into();
+                    self.in_pass(|queue, out| {
+                        Player::settle(
+                            queue,
+                            TrackReceipt::Deck {
+                                seq,
+                                outcome: &outcome,
+                                batch: &mut batch,
+                            },
+                            out,
+                        )
+                    });
+                    hang_reset!();
+                }
+                let events = self.mixer.ends.events.drain().collect::<Vec<_>>();
+                for event in events {
+                    hang_tick!();
+                    self.in_pass(|queue, out| {
+                        Player::settle(queue, TrackReceipt::Event(event), out)
+                    });
+                    hang_reset!();
+                }
+                self.frame += 128;
+                rendered.extend_from_slice(&pcm[0]);
+                hang_reset!();
+            }
+            (self, rendered)
+        })
+        .await
+        .expect("duration render must join")
     }
 
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
@@ -191,63 +248,6 @@ impl DurationRig {
             .next()
             .expect("load receipt");
         self.in_pass(|queue, out| Player::settle(queue, TrackReceipt::Loaded(receipt), out));
-    }
-
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    async fn pump(mut self, blocks: usize) -> (Self, Vec<f32>) {
-        kithara_platform::tokio::task::spawn_blocking(move || {
-            let mut rendered = Vec::with_capacity(blocks * BLOCK_FRAMES);
-            for _ in 0..blocks {
-                hang_tick!();
-                let mut pcm = [vec![0.0; BLOCK_FRAMES], vec![0.0; BLOCK_FRAMES]];
-                let [left, right] = &mut pcm;
-                self.mixer
-                    .block_frames(SessionFrame::new(self.frame), [left, right])
-                    .expect("real mixer block");
-                while let Some(ScopedReceipt::Scope(_, receipt)) = self.mixer.ring.receipt() {
-                    hang_tick!();
-                    let seq = receipt.seq();
-                    let (outcome, mut batch) = receipt.into();
-                    self.in_pass(|queue, out| {
-                        Player::settle(
-                            queue,
-                            TrackReceipt::Deck {
-                                seq,
-                                outcome: &outcome,
-                                batch: &mut batch,
-                            },
-                            out,
-                        )
-                    });
-                    hang_reset!();
-                }
-                let events = self.mixer.ends.events.drain().collect::<Vec<_>>();
-                for event in events {
-                    hang_tick!();
-                    self.in_pass(|queue, out| {
-                        Player::settle(queue, TrackReceipt::Event(event), out)
-                    });
-                    hang_reset!();
-                }
-                self.frame += 128;
-                rendered.extend_from_slice(&pcm[0]);
-                hang_reset!();
-            }
-            (self, rendered)
-        })
-        .await
-        .expect("duration render must join")
-    }
-
-    fn configure_duration(&mut self, duration: f32) {
-        let settings = CrossfadeSettings {
-            duration: Seconds(duration),
-            ..self.queue.control().crossfade_settings()
-        };
-        self.apply(QueueCommand::ConfigureQueue(
-            QueueSettingsChange::Crossfade(settings),
-            When::Next,
-        ));
     }
 }
 

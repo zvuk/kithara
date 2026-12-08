@@ -101,16 +101,12 @@ struct ProvenanceDumpContext<'a> {
 }
 
 trait DiagnosticContext {
-    fn onset_window(&self) -> Option<usize>;
     fn b_onset_window(&self) -> Option<usize>;
     fn dump(&self) -> String;
+    fn onset_window(&self) -> Option<usize>;
 }
 
 impl DiagnosticContext for ProvenanceDumpContext<'_> {
-    fn onset_window(&self) -> Option<usize> {
-        self.onset_window
-    }
-
     fn b_onset_window(&self) -> Option<usize> {
         self.b_onset_window
     }
@@ -137,6 +133,10 @@ impl DiagnosticContext for ProvenanceDumpContext<'_> {
                 )
             },
         )
+    }
+
+    fn onset_window(&self) -> Option<usize> {
+        self.onset_window
     }
 }
 
@@ -2017,6 +2017,11 @@ impl RenderProgress {
         }
     }
 
+    fn has_b_postroll(&self) -> bool {
+        self.descending_seen_at
+            .is_some_and(|frame| self.rendered_frames() >= frame.saturating_add(POST_ROLL_FRAMES))
+    }
+
     fn push_block(
         &mut self,
         block: &[f32],
@@ -2075,11 +2080,6 @@ impl RenderProgress {
 
     fn rendered_frames(&self) -> usize {
         self.rendered.len() / usize::from(CHANNELS)
-    }
-
-    fn has_b_postroll(&self) -> bool {
-        self.descending_seen_at
-            .is_some_and(|frame| self.rendered_frames() >= frame.saturating_add(POST_ROLL_FRAMES))
     }
 }
 
@@ -2204,6 +2204,11 @@ impl ToneRenderProgress {
         }
     }
 
+    fn has_b_postroll(&self) -> bool {
+        self.b_seen_at
+            .is_some_and(|frame| self.rendered_frames() >= frame.saturating_add(POST_ROLL_FRAMES))
+    }
+
     fn push_block(&mut self, block: &[f32], sample_rate: u32) {
         let block_left = deinterleave_left(block, usize::from(CHANNELS));
         self.left.extend_from_slice(&block_left);
@@ -2225,11 +2230,6 @@ impl ToneRenderProgress {
 
     fn rendered_frames(&self) -> usize {
         self.left.len()
-    }
-
-    fn has_b_postroll(&self) -> bool {
-        self.b_seen_at
-            .is_some_and(|frame| self.rendered_frames() >= frame.saturating_add(POST_ROLL_FRAMES))
     }
 }
 

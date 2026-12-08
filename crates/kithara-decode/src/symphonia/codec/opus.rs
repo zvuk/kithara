@@ -75,16 +75,6 @@ impl AudioDecoder for OpusDecoder {
         &self.params
     }
 
-    fn reset(&mut self) {
-        self.reset_error = self
-            .decoder
-            .lock()
-            .reset_state()
-            .err()
-            .map(|_| Error::DecodeError("opus: reset failed"));
-        self.output.clear();
-    }
-
     fn decode_ref(&mut self, packet: &PacketRef<'_>) -> Result<GenericAudioBufferRef<'_>> {
         if let Some(error) = self.reset_error.take() {
             return Err(error);
@@ -107,6 +97,16 @@ impl AudioDecoder for OpusDecoder {
 
     fn last_decoded(&self) -> GenericAudioBufferRef<'_> {
         self.output.as_generic_audio_buffer_ref()
+    }
+
+    fn reset(&mut self) {
+        self.reset_error = self
+            .decoder
+            .lock()
+            .reset_state()
+            .err()
+            .map(|_| Error::DecodeError("opus: reset failed"));
+        self.output.clear();
     }
 }
 

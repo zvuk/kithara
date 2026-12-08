@@ -177,6 +177,97 @@ impl Run {
         }
     }
 
+    fn await_pcm(&mut self, item: &Arc<AudioPlayerItem>, right: bool) {
+        wait_until_blocking(
+            Duration::from_secs(3),
+            "fresh nonzero PCM for the requested item",
+            || {
+                self.advance();
+                assert_ne!(
+                    item.state().status,
+                    FfiItemStatus::Failed,
+                    "{:?}",
+                    item.state()
+                );
+                self.player
+                    .current_item()
+                    .is_some_and(|current| Arc::ptr_eq(&current, item))
+                    && self.player.rate() == 1.0
+                    && self.player.current_time() > 0.1
+                    && self
+                        .meter
+                        .latest()
+                        .is_some_and(|levels| self.useful(levels, right))
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{error}; {:?}; {:?}; PCM={:?}",
+                self.player.snapshot(),
+                item.state(),
+                self.meter.latest()
+            )
+        });
+    }
+
+    fn pause(&mut self, item: &Arc<AudioPlayerItem>, duration: Duration, jump: Option<Duration>) {
+        self.player.pause();
+        wait_until_blocking(Duration::from_secs(1), "applied pause", || {
+            self.player.rate() == 0.0
+        })
+        .expect("pause applies");
+        let position = self.player.current_time();
+        if self.radio.is_some()
+            && let Some(jump) = jump
+        {
+            self.offset += jump - duration;
+        }
+        let end = WallInstant::now() + duration;
+        let paused_at = WallInstant::now();
+        self.evidence.levels = None;
+        self.report("paused");
+        while WallInstant::now() < end {
+            self.advance();
+            assert_eq!(
+                self.player.rate(),
+                0.0,
+                "live refresh resumed a paused item"
+            );
+            assert!(
+                (self.player.current_time() - position).abs() < 0.05,
+                "paused clock advanced"
+            );
+            assert!(
+                self.player
+                    .current_item()
+                    .is_some_and(|current| Arc::ptr_eq(&current, item))
+            );
+            if let Some(levels) = self.meter.poll() {
+                let audible = levels.left.max(levels.right) > 0.0001;
+                if paused_at.elapsed() >= Duration::from_millis(100) {
+                    assert!(!audible, "paused output still contains nonzero PCM");
+                }
+                self.evidence.observe(levels, audible);
+            }
+            self.evidence.heartbeat(
+                self.started.elapsed(),
+                "paused",
+                0.0,
+                self.player.current_time(),
+            );
+            pace(Duration::from_millis(20));
+        }
+    }
+
+    fn report(&mut self, phase: &str) {
+        self.evidence.write(
+            self.started.elapsed(),
+            phase,
+            self.player.rate(),
+            self.player.current_time(),
+        );
+    }
+
     fn start(&mut self, right: bool) -> Arc<AudioPlayerItem> {
         self.advance();
         let item = AudioPlayerItem::new(FfiItemConfig {
@@ -219,52 +310,6 @@ impl Run {
             "initial unchanged seek settles"
         );
         item
-    }
-
-    fn useful(&self, levels: FfiOutputLevels, right: bool) -> bool {
-        if self.radio.is_some() {
-            let (signal, silence) = if right {
-                (levels.right, levels.left)
-            } else {
-                (levels.left, levels.right)
-            };
-            signal > 0.01 && silence < signal * 0.1
-        } else {
-            levels.left.max(levels.right) > 0.0001
-        }
-    }
-
-    fn await_pcm(&mut self, item: &Arc<AudioPlayerItem>, right: bool) {
-        wait_until_blocking(
-            Duration::from_secs(3),
-            "fresh nonzero PCM for the requested item",
-            || {
-                self.advance();
-                assert_ne!(
-                    item.state().status,
-                    FfiItemStatus::Failed,
-                    "{:?}",
-                    item.state()
-                );
-                self.player
-                    .current_item()
-                    .is_some_and(|current| Arc::ptr_eq(&current, item))
-                    && self.player.rate() == 1.0
-                    && self.player.current_time() > 0.1
-                    && self
-                        .meter
-                        .latest()
-                        .is_some_and(|levels| self.useful(levels, right))
-            },
-        )
-        .unwrap_or_else(|error| {
-            panic!(
-                "{error}; {:?}; {:?}; PCM={:?}",
-                self.player.snapshot(),
-                item.state(),
-                self.meter.latest()
-            )
-        });
     }
 
     fn steady(
@@ -349,62 +394,17 @@ impl Run {
         self.report(phase);
     }
 
-    fn pause(&mut self, item: &Arc<AudioPlayerItem>, duration: Duration, jump: Option<Duration>) {
-        self.player.pause();
-        wait_until_blocking(Duration::from_secs(1), "applied pause", || {
-            self.player.rate() == 0.0
-        })
-        .expect("pause applies");
-        let position = self.player.current_time();
-        if self.radio.is_some()
-            && let Some(jump) = jump
-        {
-            self.offset += jump - duration;
+    fn useful(&self, levels: FfiOutputLevels, right: bool) -> bool {
+        if self.radio.is_some() {
+            let (signal, silence) = if right {
+                (levels.right, levels.left)
+            } else {
+                (levels.left, levels.right)
+            };
+            signal > 0.01 && silence < signal * 0.1
+        } else {
+            levels.left.max(levels.right) > 0.0001
         }
-        let end = WallInstant::now() + duration;
-        let paused_at = WallInstant::now();
-        self.evidence.levels = None;
-        self.report("paused");
-        while WallInstant::now() < end {
-            self.advance();
-            assert_eq!(
-                self.player.rate(),
-                0.0,
-                "live refresh resumed a paused item"
-            );
-            assert!(
-                (self.player.current_time() - position).abs() < 0.05,
-                "paused clock advanced"
-            );
-            assert!(
-                self.player
-                    .current_item()
-                    .is_some_and(|current| Arc::ptr_eq(&current, item))
-            );
-            if let Some(levels) = self.meter.poll() {
-                let audible = levels.left.max(levels.right) > 0.0001;
-                if paused_at.elapsed() >= Duration::from_millis(100) {
-                    assert!(!audible, "paused output still contains nonzero PCM");
-                }
-                self.evidence.observe(levels, audible);
-            }
-            self.evidence.heartbeat(
-                self.started.elapsed(),
-                "paused",
-                0.0,
-                self.player.current_time(),
-            );
-            pace(Duration::from_millis(20));
-        }
-    }
-
-    fn report(&mut self, phase: &str) {
-        self.evidence.write(
-            self.started.elapsed(),
-            phase,
-            self.player.rate(),
-            self.player.current_time(),
-        );
     }
 }
 
@@ -441,6 +441,13 @@ impl Evidence {
         }
     }
 
+    fn heartbeat(&mut self, elapsed: Duration, phase: &str, rate: f32, position: f64) {
+        if elapsed >= self.next {
+            self.write(elapsed, phase, rate, position);
+            self.next = elapsed + Duration::from_secs(30);
+        }
+    }
+
     fn observe(&mut self, levels: FfiOutputLevels, useful: bool) {
         assert!(
             levels.left.is_finite() && levels.right.is_finite(),
@@ -449,13 +456,6 @@ impl Evidence {
         self.windows += 1;
         self.useful += u64::from(useful);
         self.levels = Some(levels);
-    }
-
-    fn heartbeat(&mut self, elapsed: Duration, phase: &str, rate: f32, position: f64) {
-        if elapsed >= self.next {
-            self.write(elapsed, phase, rate, position);
-            self.next = elapsed + Duration::from_secs(30);
-        }
     }
 
     fn write(&mut self, elapsed: Duration, phase: &str, rate: f32, position: f64) {

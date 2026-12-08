@@ -362,6 +362,30 @@ impl SeekCheck {
         }
     }
 
+    fn assert_valid(&self) {
+        assert_eq!(self.successful_reads, consts::SEEK_ITERATIONS as u64);
+        assert_eq!(
+            self.channel_mismatches, 0,
+            "L/R channel data diverged {} times - data corruption",
+            self.channel_mismatches
+        );
+        assert_eq!(
+            self.content_errors, 0,
+            "fractional saw content or geometry differs: {:?}",
+            self.first_content_error
+        );
+    }
+
+    fn log(&self, message: &str) {
+        info!(
+            successful_reads = self.successful_reads,
+            total_samples_read = self.total_samples_read,
+            channel_mismatches = self.channel_mismatches,
+            content_errors = self.content_errors,
+            "{message}"
+        );
+    }
+
     /// Check the returned PCM and its exact source law against the requested seek.
     fn record(
         &mut self,
@@ -401,30 +425,6 @@ impl SeekCheck {
 
         self.successful_reads += 1;
         self.total_samples_read += chunk.len() as u64;
-    }
-
-    fn log(&self, message: &str) {
-        info!(
-            successful_reads = self.successful_reads,
-            total_samples_read = self.total_samples_read,
-            channel_mismatches = self.channel_mismatches,
-            content_errors = self.content_errors,
-            "{message}"
-        );
-    }
-
-    fn assert_valid(&self) {
-        assert_eq!(self.successful_reads, consts::SEEK_ITERATIONS as u64);
-        assert_eq!(
-            self.channel_mismatches, 0,
-            "L/R channel data diverged {} times - data corruption",
-            self.channel_mismatches
-        );
-        assert_eq!(
-            self.content_errors, 0,
-            "fractional saw content or geometry differs: {:?}",
-            self.first_content_error
-        );
     }
 }
 

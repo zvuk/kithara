@@ -26,6 +26,16 @@ impl Default for SceneState {
 }
 
 impl SceneState {
+    pub(crate) fn get(&self, endpoint: &str) -> Option<ReadValue<'static>> {
+        let value = match endpoint {
+            "gallery.scene.one" => ReadValue::Point(self.one),
+            "gallery.scene.two" => ReadValue::Point(self.two),
+            "gallery.scene.sparked" => ReadValue::Bool(self.sparked),
+            _ => return None,
+        };
+        Some(value)
+    }
+
     /// Answers the press on the artwork, which turns the flag it switches
     /// on, and the point a drag published for one of the placements.
     pub(crate) fn write(&mut self, id: &str, value: &WriteValue) {
@@ -35,16 +45,6 @@ impl SceneState {
             ("gallery.scene.two", WriteValue::Point(at)) => self.two = *at,
             _ => {}
         }
-    }
-
-    pub(crate) fn get(&self, endpoint: &str) -> Option<ReadValue<'static>> {
-        let value = match endpoint {
-            "gallery.scene.one" => ReadValue::Point(self.one),
-            "gallery.scene.two" => ReadValue::Point(self.two),
-            "gallery.scene.sparked" => ReadValue::Bool(self.sparked),
-            _ => return None,
-        };
-        Some(value)
     }
 }
 

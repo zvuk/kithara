@@ -83,9 +83,82 @@ impl Sampler {
         Ok(sampler)
     }
 
+    pub(in crate::measure_child) fn finish(
+        &mut self,
+        status: ExitStatus,
+        started: Instant,
+        elapsed: Duration,
+        user: Duration,
+        system: Duration,
+        observation_error: Option<&anyhow::Error>,
+    ) -> Result<()> {
+        let host = self.host_sample(None, started);
+        let observation_error = observation_error.or_else(|| host.as_ref().err());
+        self.record(&json!({
+            "kind": "exit", "elapsed_ns": started.elapsed().as_nanos(),
+            "child_wall_ns": elapsed.as_nanos(),
+            "wait4_user_ns": user.as_nanos(), "wait4_system_ns": system.as_nanos(),
+            "wait4_cpu_scope": "direct child and descendants reaped by it",
+            "exit_code": status.code(), "signal": status.signal(),
+            "samples": self.samples, "host_samples": self.host_samples,
+            "descendant_samples": self.descendant_samples,
+            "observations_complete": observation_error.is_none(),
+            "observation_error": observation_error.map(|error| format!("{error:#}")),
+        }))?;
+        self.output.flush().context("retain OS observations")?;
+        host
+    }
+
+    fn host_sample(&mut self, child_pid: Option<u32>, started: Instant) -> Result<()> {
+        let sampled_at = started.elapsed();
+        let mut record = host::observe(&self.host_directory, self.host_samples, child_pid)?;
+        record["kind"] = json!("host");
+        record["observation_started_ns"] = json!(sampled_at.as_nanos());
+        record["elapsed_ns"] = json!(started.elapsed().as_nanos());
+        self.record(&record)?;
+        self.host_samples += 1;
+        Ok(())
+    }
+
     fn record(&mut self, value: &Value) -> Result<()> {
         serde_json::to_writer(&mut self.output, value).context("serialize OS observation")?;
         self.output.write_all(b"\n").context("write OS observation")
+    }
+
+    fn sample_until(&mut self, pid: u32, started: Instant, stopped: &Receiver<()>) -> Result<()> {
+        let mut host_at = Instant::now();
+        if stopped.try_recv() == Err(TryRecvError::Disconnected) {
+            return Ok(());
+        }
+        self.host_sample(Some(pid), started)?;
+        loop {
+            if stopped.try_recv() == Err(TryRecvError::Disconnected) {
+                return Ok(());
+            }
+            let mut sample = usage(pid)?;
+            sample["kind"] = json!("sample");
+            sample["phase"] = json!("periodic");
+            sample["elapsed_ns"] = json!(started.elapsed().as_nanos());
+            sample["sample_sequence"] = json!(self.samples);
+            let root_start = sample["process_start_abstime"]
+                .as_u64()
+                .context("direct child kernel identity unavailable")?;
+            self.record(&sample)?;
+            for descendant in descendants::snapshot(pid, root_start, self.samples, started)? {
+                if descendant["kind"] == "descendant_sample" {
+                    self.descendant_samples += 1;
+                }
+                self.record(&descendant)?;
+            }
+            self.samples += 1;
+            if stopped.recv_timeout(self.interval) == Err(RecvTimeoutError::Disconnected) {
+                return Ok(());
+            }
+            if host_at.elapsed() >= Duration::from_secs(1) {
+                self.host_sample(Some(pid), started)?;
+                host_at = Instant::now();
+            }
+        }
     }
 
     pub(in crate::measure_child) fn wait(
@@ -145,79 +218,6 @@ impl Sampler {
                 Ok(())
             });
         Ok((status, elapsed, cpu, observations.and(retained)))
-    }
-
-    fn sample_until(&mut self, pid: u32, started: Instant, stopped: &Receiver<()>) -> Result<()> {
-        let mut host_at = Instant::now();
-        if stopped.try_recv() == Err(TryRecvError::Disconnected) {
-            return Ok(());
-        }
-        self.host_sample(Some(pid), started)?;
-        loop {
-            if stopped.try_recv() == Err(TryRecvError::Disconnected) {
-                return Ok(());
-            }
-            let mut sample = usage(pid)?;
-            sample["kind"] = json!("sample");
-            sample["phase"] = json!("periodic");
-            sample["elapsed_ns"] = json!(started.elapsed().as_nanos());
-            sample["sample_sequence"] = json!(self.samples);
-            let root_start = sample["process_start_abstime"]
-                .as_u64()
-                .context("direct child kernel identity unavailable")?;
-            self.record(&sample)?;
-            for descendant in descendants::snapshot(pid, root_start, self.samples, started)? {
-                if descendant["kind"] == "descendant_sample" {
-                    self.descendant_samples += 1;
-                }
-                self.record(&descendant)?;
-            }
-            self.samples += 1;
-            if stopped.recv_timeout(self.interval) == Err(RecvTimeoutError::Disconnected) {
-                return Ok(());
-            }
-            if host_at.elapsed() >= Duration::from_secs(1) {
-                self.host_sample(Some(pid), started)?;
-                host_at = Instant::now();
-            }
-        }
-    }
-
-    fn host_sample(&mut self, child_pid: Option<u32>, started: Instant) -> Result<()> {
-        let sampled_at = started.elapsed();
-        let mut record = host::observe(&self.host_directory, self.host_samples, child_pid)?;
-        record["kind"] = json!("host");
-        record["observation_started_ns"] = json!(sampled_at.as_nanos());
-        record["elapsed_ns"] = json!(started.elapsed().as_nanos());
-        self.record(&record)?;
-        self.host_samples += 1;
-        Ok(())
-    }
-
-    pub(in crate::measure_child) fn finish(
-        &mut self,
-        status: ExitStatus,
-        started: Instant,
-        elapsed: Duration,
-        user: Duration,
-        system: Duration,
-        observation_error: Option<&anyhow::Error>,
-    ) -> Result<()> {
-        let host = self.host_sample(None, started);
-        let observation_error = observation_error.or_else(|| host.as_ref().err());
-        self.record(&json!({
-            "kind": "exit", "elapsed_ns": started.elapsed().as_nanos(),
-            "child_wall_ns": elapsed.as_nanos(),
-            "wait4_user_ns": user.as_nanos(), "wait4_system_ns": system.as_nanos(),
-            "wait4_cpu_scope": "direct child and descendants reaped by it",
-            "exit_code": status.code(), "signal": status.signal(),
-            "samples": self.samples, "host_samples": self.host_samples,
-            "descendant_samples": self.descendant_samples,
-            "observations_complete": observation_error.is_none(),
-            "observation_error": observation_error.map(|error| format!("{error:#}")),
-        }))?;
-        self.output.flush().context("retain OS observations")?;
-        host
     }
 }
 

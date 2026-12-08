@@ -85,22 +85,27 @@ impl<'a> Reader<'a> {
         Ok(f64::from_le_bytes(self.read_array::<8>()?))
     }
 
-    delegate::delegate! {
-        to self {
-            /// Read a `u64` length prefix as a `usize`.
-            ///
-            /// # Errors
-            ///
-            /// Errors if the blob ends early or the length exceeds `usize`.
-            #[expr(usize::try_from($?).map_err(|_| BlobError::Corrupt))]
-            #[call(read_u64)]
-            pub fn read_len(&mut self) -> Result<usize, BlobError>;
-            /// # Errors
-            /// Rejects a truncated integer.
-            #[expr(Ok(u16::from_le_bytes($?)))]
-            #[call(read_array)]
-            pub fn read_u16(&mut self) -> Result<u16, BlobError>;
+    /// Read fresh magic, v1 and flags, refusing legacy headers before their body.
+    ///
+    /// # Errors
+    /// Rejects foreign magic/version, reserved flags and truncation.
+    pub fn read_header(&mut self, magic: [u8; 4], allowed: u16) -> Result<u16, BlobError> {
+        let found = self.read_u32()?;
+        if found != u32::from_le_bytes(magic) {
+            return Err(BlobError::Version { found, expected: 1 });
         }
+        let version = self.read_u16()?;
+        if version != 1 {
+            return Err(BlobError::Version {
+                found: u32::from(version),
+                expected: 1,
+            });
+        }
+        let flags = self.read_u16()?;
+        if flags & !allowed != 0 {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(flags)
     }
 
     /// # Errors
@@ -173,48 +178,6 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes(self.read_array::<4>()?))
     }
 
-    /// Read a canonical unsigned LEB128 integer.
-    ///
-    /// # Errors
-    /// Rejects truncation, overflow and redundant high zero groups.
-    pub fn read_varint(&mut self) -> Result<u64, BlobError> {
-        let mut value = 0;
-        for shift in (0..70).step_by(7) {
-            let byte = self.read_u8()?;
-            if shift == 63 && byte > 1 || shift > 0 && byte == 0 {
-                return Err(BlobError::Corrupt);
-            }
-            value |= u64::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Ok(value);
-            }
-        }
-        Err(BlobError::Corrupt)
-    }
-
-    /// Read fresh magic, v1 and flags, refusing legacy headers before their body.
-    ///
-    /// # Errors
-    /// Rejects foreign magic/version, reserved flags and truncation.
-    pub fn read_header(&mut self, magic: [u8; 4], allowed: u16) -> Result<u16, BlobError> {
-        let found = self.read_u32()?;
-        if found != u32::from_le_bytes(magic) {
-            return Err(BlobError::Version { found, expected: 1 });
-        }
-        let version = self.read_u16()?;
-        if version != 1 {
-            return Err(BlobError::Version {
-                found: u32::from(version),
-                expected: 1,
-            });
-        }
-        let flags = self.read_u16()?;
-        if flags & !allowed != 0 {
-            return Err(BlobError::Corrupt);
-        }
-        Ok(flags)
-    }
-
     /// # Errors
     ///
     /// Errors if fewer than eight bytes are left.
@@ -235,10 +198,47 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
+    /// Read a canonical unsigned LEB128 integer.
+    ///
+    /// # Errors
+    /// Rejects truncation, overflow and redundant high zero groups.
+    pub fn read_varint(&mut self) -> Result<u64, BlobError> {
+        let mut value = 0;
+        for shift in (0..70).step_by(7) {
+            let byte = self.read_u8()?;
+            if shift == 63 && byte > 1 || shift > 0 && byte == 0 {
+                return Err(BlobError::Corrupt);
+            }
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+        }
+        Err(BlobError::Corrupt)
+    }
+
     /// Bytes not yet consumed.
     #[must_use]
     pub const fn remaining(&self) -> usize {
         self.bytes.len() - self.cursor
+    }
+
+    delegate::delegate! {
+        to self {
+            /// Read a `u64` length prefix as a `usize`.
+            ///
+            /// # Errors
+            ///
+            /// Errors if the blob ends early or the length exceeds `usize`.
+            #[expr(usize::try_from($?).map_err(|_| BlobError::Corrupt))]
+            #[call(read_u64)]
+            pub fn read_len(&mut self) -> Result<usize, BlobError>;
+            /// # Errors
+            /// Rejects a truncated integer.
+            #[expr(Ok(u16::from_le_bytes($?)))]
+            #[call(read_array)]
+            pub fn read_u16(&mut self) -> Result<u16, BlobError>;
+        }
     }
 }
 

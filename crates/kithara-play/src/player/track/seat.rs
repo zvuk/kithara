@@ -39,12 +39,10 @@ pub(super) enum Seat {
 }
 
 impl Seat {
-    pub(super) fn slot(&self) -> Option<Slot> {
+    pub(super) fn attached_at(&self) -> Option<SessionFrame> {
         match *self {
-            Self::Unseated => None,
-            Self::Named(slot) | Self::Attaching { slot, .. } | Self::Attached { slot, .. } => {
-                Some(slot)
-            }
+            Self::Attached { at, .. } => Some(at),
+            _ => None,
         }
     }
 
@@ -62,13 +60,6 @@ impl Seat {
         }
     }
 
-    pub(super) fn attached_at(&self) -> Option<SessionFrame> {
-        match *self {
-            Self::Attached { at, .. } => Some(at),
-            _ => None,
-        }
-    }
-
     pub(super) fn attachment(&self) -> Option<Seq> {
         match self {
             Self::Attached { seq, .. } => Some(*seq),
@@ -76,24 +67,12 @@ impl Seat {
         }
     }
 
-    /// A release asked for while a replacement was in flight: the detach goes
-    /// out once the replacement lands.
-    pub(super) fn releasing(&self) -> bool {
-        matches!(
-            self,
-            Self::Attaching {
-                releasing: true,
-                ..
-            } | Self::Attached {
-                releasing: true,
-                ..
-            }
-        )
-    }
-
-    pub(super) fn release_on_landing(&mut self) {
-        if let Self::Attaching { releasing, .. } = self {
-            *releasing = true;
+    /// The deck let the consumer go; an attach still in flight stays.
+    pub(super) fn detached(&mut self) {
+        match self {
+            Self::Attached { slot, .. } => *self = Self::Named(*slot),
+            Self::Attaching { releasing, .. } => *releasing = false,
+            Self::Unseated | Self::Named(_) => {}
         }
     }
 
@@ -112,12 +91,33 @@ impl Seat {
         }
     }
 
-    /// The deck let the consumer go; an attach still in flight stays.
-    pub(super) fn detached(&mut self) {
-        match self {
-            Self::Attached { slot, .. } => *self = Self::Named(*slot),
-            Self::Attaching { releasing, .. } => *releasing = false,
-            Self::Unseated | Self::Named(_) => {}
+    pub(super) fn release_on_landing(&mut self) {
+        if let Self::Attaching { releasing, .. } = self {
+            *releasing = true;
+        }
+    }
+
+    /// A release asked for while a replacement was in flight: the detach goes
+    /// out once the replacement lands.
+    pub(super) fn releasing(&self) -> bool {
+        matches!(
+            self,
+            Self::Attaching {
+                releasing: true,
+                ..
+            } | Self::Attached {
+                releasing: true,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn slot(&self) -> Option<Slot> {
+        match *self {
+            Self::Unseated => None,
+            Self::Named(slot) | Self::Attaching { slot, .. } | Self::Attached { slot, .. } => {
+                Some(slot)
+            }
         }
     }
 

@@ -109,15 +109,8 @@ impl Gate {
         self.requested.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) async fn wait_until_released(&self) {
-        let mut rx = self.released.subscribe();
-        self.arrived.send_replace(());
-        let _ = rx.wait_for(|released| *released).await;
-    }
-
-    pub(crate) async fn wait_until_pending(&self) {
-        let mut rx = self.arrived.subscribe();
-        let _ = rx.wait_for(|()| self.pending() > 0).await;
+    pub(crate) fn pending(&self) -> usize {
+        self.released.receiver_count()
     }
 
     pub(crate) fn release(&self) {
@@ -128,8 +121,15 @@ impl Gate {
         self.requested.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn pending(&self) -> usize {
-        self.released.receiver_count()
+    pub(crate) async fn wait_until_pending(&self) {
+        let mut rx = self.arrived.subscribe();
+        let _ = rx.wait_for(|()| self.pending() > 0).await;
+    }
+
+    pub(crate) async fn wait_until_released(&self) {
+        let mut rx = self.released.subscribe();
+        self.arrived.send_replace(());
+        let _ = rx.wait_for(|released| *released).await;
     }
 }
 
@@ -168,21 +168,15 @@ impl SegmentGate {
         }
     }
 
-    /// Mark the segment's HEAD (size) response to report `Content-Length: 0`
-    /// until [`Self::release_head`]. Independent of the body GET withhold.
-    pub(crate) fn withhold_head(&self) {
-        self.head_withheld.store(true, Ordering::Relaxed);
-    }
-
     /// Whether the HEAD (size) response is currently being withheld
     /// (reports `Content-Length: 0`). Observed in-process by the route.
     pub(crate) fn head_is_withheld(&self) -> bool {
         self.head_withheld.load(Ordering::Relaxed)
     }
 
-    /// Reveal the true size on subsequent HEAD (size) requests.
-    pub(crate) fn release_head(&self) {
-        self.head_withheld.store(false, Ordering::Relaxed);
+    /// In-process count of HEAD (size) requests that reached this gate.
+    pub(crate) fn head_requested(&self) -> u64 {
+        self.head_requested.load(Ordering::Relaxed)
     }
 
     /// Mark that a HEAD (size) request reached this gate.
@@ -190,9 +184,15 @@ impl SegmentGate {
         self.head_requested.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// In-process count of HEAD (size) requests that reached this gate.
-    pub(crate) fn head_requested(&self) -> u64 {
-        self.head_requested.load(Ordering::Relaxed)
+    /// Reveal the true size on subsequent HEAD (size) requests.
+    pub(crate) fn release_head(&self) {
+        self.head_withheld.store(false, Ordering::Relaxed);
+    }
+
+    /// Mark the segment's HEAD (size) response to report `Content-Length: 0`
+    /// until [`Self::release_head`]. Independent of the body GET withhold.
+    pub(crate) fn withhold_head(&self) {
+        self.head_withheld.store(true, Ordering::Relaxed);
     }
 }
 
@@ -295,27 +295,6 @@ impl TestServerState {
         })
     }
 
-    pub(crate) fn insert_behavior(&self, behavior: FixtureBehavior) -> String {
-        let token = Uuid::new_v4().to_string();
-        let mut map = self.behaviors.write().expect("behaviors poisoned");
-        let body_gate =
-            matches!(behavior.delivery, Delivery::Gated { .. }).then(|| Arc::new(Gate::new()));
-        map.insert(
-            token.clone(),
-            Arc::new(BehaviorEntry {
-                behavior,
-                hits: AtomicU64::new(0),
-                body_gate,
-            }),
-        );
-        token
-    }
-
-    pub(crate) fn get_behavior(&self, token: &str) -> Option<FixtureBehavior> {
-        let map = self.behaviors.read().expect("behaviors poisoned");
-        map.get(token).map(|e| e.behavior.clone())
-    }
-
     pub(crate) fn behavior_body_gate(&self, token: &str) -> Option<Arc<Gate>> {
         self.behaviors
             .read()
@@ -325,82 +304,17 @@ impl TestServerState {
             .clone()
     }
 
+    pub(crate) fn behavior_hits(&self, token: &str) -> Option<u64> {
+        let map = self.behaviors.read().expect("behaviors poisoned");
+        map.get(token).map(|e| e.hits.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn bump_behavior(&self, token: &str) -> u64 {
         let map = self.behaviors.read().expect("behaviors poisoned");
         match map.get(token) {
             Some(e) => e.hits.fetch_add(1, Ordering::Relaxed) + 1,
             None => 0,
         }
-    }
-
-    pub(crate) fn behavior_hits(&self, token: &str) -> Option<u64> {
-        let map = self.behaviors.read().expect("behaviors poisoned");
-        map.get(token).map(|e| e.hits.load(Ordering::Relaxed))
-    }
-
-    pub(crate) fn network_mode(&self) -> NetworkMode {
-        *self.network_mode.read().expect("network mode poisoned")
-    }
-
-    pub(crate) fn set_network_mode(&self, mode: NetworkMode) {
-        *self.network_mode.write().expect("network mode poisoned") = mode;
-    }
-
-    /// Register a withhold gate for one `(hls token, variant, segment)` and
-    /// return its handle. The matching segment GET parks until [`SegmentGate::release`].
-    pub(crate) fn register_segment_gate(
-        &self,
-        hls_token: &str,
-        variant: usize,
-        segment: usize,
-    ) -> Arc<SegmentGate> {
-        let key = segment_gate_key(hls_token, variant, segment);
-        register_gate(&self.segment_gates, key, SegmentGate::new())
-    }
-
-    pub(crate) fn segment_gate(
-        &self,
-        hls_token: &str,
-        variant: usize,
-        segment: usize,
-    ) -> Option<Arc<SegmentGate>> {
-        let key = segment_gate_key(hls_token, variant, segment);
-        get_gate(&self.segment_gates, &key)
-    }
-
-    /// Register a withhold gate for one `(hls token, variant)` init
-    /// (`EXT-X-MAP`) segment and return its handle. The matching init GET
-    /// parks until [`InitGate::release`], holding the owning track's loader in
-    /// `Loading`.
-    pub(crate) fn register_init_gate(&self, hls_token: &str, variant: usize) -> Arc<InitGate> {
-        register_gate(
-            &self.init_gates,
-            init_gate_key(hls_token, variant),
-            InitGate::new(),
-        )
-    }
-
-    pub(crate) fn init_gate(&self, hls_token: &str, variant: usize) -> Option<Arc<InitGate>> {
-        get_gate(&self.init_gates, &init_gate_key(hls_token, variant))
-    }
-
-    pub(crate) fn register_media_playlist_gate(
-        &self,
-        hls_token: &str,
-        variant: usize,
-    ) -> Arc<Gate> {
-        register_gate(
-            &self.media_playlist_gates,
-            format!("{hls_token}|v{variant}"),
-            Gate::new(),
-        )
-    }
-
-    pub(crate) fn media_playlist_gate(&self, hls_token: &str, variant: usize) -> Option<Arc<Gate>> {
-        get_gate(
-            &self.media_playlist_gates,
-            &format!("{hls_token}|v{variant}"),
-        )
     }
 
     pub(crate) async fn delay_response(&self, hls_token: &str, duration: Duration) {
@@ -416,33 +330,34 @@ impl TestServerState {
         .await;
     }
 
-    /// Record one size-probe (`HEAD` or single-byte ranged `GET`) served for
-    /// `(hls token, variant, segment)`. Always live — no gate registration.
-    pub(crate) fn mark_size_probe(&self, hls_token: &str, variant: usize, segment: usize) {
-        let key = size_probe_key(hls_token, variant, segment);
-        {
-            let map = self.size_probes.read().expect("size probes poisoned");
-            if let Some(counter) = map.get(&key) {
-                counter.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-        }
-        let mut map = self.size_probes.write().expect("size probes poisoned");
-        map.entry(key)
-            .or_insert_with(|| AtomicU64::new(0))
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Size-probes served for one `(hls token, variant, segment)`.
-    pub(crate) fn size_probe_count(&self, hls_token: &str, variant: usize, segment: usize) -> u64 {
-        let map = self.size_probes.read().expect("size probes poisoned");
-        map.get(&size_probe_key(hls_token, variant, segment))
-            .map_or(0, |counter| counter.load(Ordering::Relaxed))
+    pub(crate) fn get_behavior(&self, token: &str) -> Option<FixtureBehavior> {
+        let map = self.behaviors.read().expect("behaviors poisoned");
+        map.get(token).map(|e| e.behavior.clone())
     }
 
     pub(crate) fn get_hls(&self, token: &str) -> Option<Arc<GeneratedHls>> {
         let store = self.tokens.read().expect("token store poisoned");
         store.get(token).map(|hls| Arc::clone(&hls.fixture))
+    }
+
+    pub(crate) fn init_gate(&self, hls_token: &str, variant: usize) -> Option<Arc<InitGate>> {
+        get_gate(&self.init_gates, &init_gate_key(hls_token, variant))
+    }
+
+    pub(crate) fn insert_behavior(&self, behavior: FixtureBehavior) -> String {
+        let token = Uuid::new_v4().to_string();
+        let mut map = self.behaviors.write().expect("behaviors poisoned");
+        let body_gate =
+            matches!(behavior.delivery, Delivery::Gated { .. }).then(|| Arc::new(Gate::new()));
+        map.insert(
+            token.clone(),
+            Arc::new(BehaviorEntry {
+                behavior,
+                hits: AtomicU64::new(0),
+                body_gate,
+            }),
+        );
+        token
     }
 
     pub(crate) fn insert_hls_spec(&self, spec: HlsSpec) -> Result<String, HlsSpecError> {
@@ -466,6 +381,34 @@ impl TestServerState {
         load_hls(&self.hls_cache, spec)
     }
 
+    /// Record one size-probe (`HEAD` or single-byte ranged `GET`) served for
+    /// `(hls token, variant, segment)`. Always live — no gate registration.
+    pub(crate) fn mark_size_probe(&self, hls_token: &str, variant: usize, segment: usize) {
+        let key = size_probe_key(hls_token, variant, segment);
+        {
+            let map = self.size_probes.read().expect("size probes poisoned");
+            if let Some(counter) = map.get(&key) {
+                counter.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        }
+        let mut map = self.size_probes.write().expect("size probes poisoned");
+        map.entry(key)
+            .or_insert_with(|| AtomicU64::new(0))
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn media_playlist_gate(&self, hls_token: &str, variant: usize) -> Option<Arc<Gate>> {
+        get_gate(
+            &self.media_playlist_gates,
+            &format!("{hls_token}|v{variant}"),
+        )
+    }
+
+    pub(crate) fn network_mode(&self) -> NetworkMode {
+        *self.network_mode.read().expect("network mode poisoned")
+    }
+
     pub(crate) fn parse_hls_spec(&self, encoded: &str) -> Result<ResolvedHlsSpec, HlsSpecError> {
         parse_hls_spec_with(encoded, |key| self.resolve_hls_blob(key))
     }
@@ -479,6 +422,42 @@ impl TestServerState {
         key
     }
 
+    /// Register a withhold gate for one `(hls token, variant)` init
+    /// (`EXT-X-MAP`) segment and return its handle. The matching init GET
+    /// parks until [`InitGate::release`], holding the owning track's loader in
+    /// `Loading`.
+    pub(crate) fn register_init_gate(&self, hls_token: &str, variant: usize) -> Arc<InitGate> {
+        register_gate(
+            &self.init_gates,
+            init_gate_key(hls_token, variant),
+            InitGate::new(),
+        )
+    }
+
+    pub(crate) fn register_media_playlist_gate(
+        &self,
+        hls_token: &str,
+        variant: usize,
+    ) -> Arc<Gate> {
+        register_gate(
+            &self.media_playlist_gates,
+            format!("{hls_token}|v{variant}"),
+            Gate::new(),
+        )
+    }
+
+    /// Register a withhold gate for one `(hls token, variant, segment)` and
+    /// return its handle. The matching segment GET parks until [`SegmentGate::release`].
+    pub(crate) fn register_segment_gate(
+        &self,
+        hls_token: &str,
+        variant: usize,
+        segment: usize,
+    ) -> Arc<SegmentGate> {
+        let key = segment_gate_key(hls_token, variant, segment);
+        register_gate(&self.segment_gates, key, SegmentGate::new())
+    }
+
     fn resolve_hls_blob(&self, key: &str) -> Result<Arc<Vec<u8>>, HlsSpecError> {
         let blobs = self.hls_blobs.read().expect("hls blob store poisoned");
         blobs
@@ -489,6 +468,27 @@ impl TestServerState {
 
     pub(crate) fn resolve_hls_spec(&self, spec: HlsSpec) -> Result<ResolvedHlsSpec, HlsSpecError> {
         resolve_hls_spec_with(spec, |key| self.resolve_hls_blob(key))
+    }
+
+    pub(crate) fn segment_gate(
+        &self,
+        hls_token: &str,
+        variant: usize,
+        segment: usize,
+    ) -> Option<Arc<SegmentGate>> {
+        let key = segment_gate_key(hls_token, variant, segment);
+        get_gate(&self.segment_gates, &key)
+    }
+
+    pub(crate) fn set_network_mode(&self, mode: NetworkMode) {
+        *self.network_mode.write().expect("network mode poisoned") = mode;
+    }
+
+    /// Size-probes served for one `(hls token, variant, segment)`.
+    pub(crate) fn size_probe_count(&self, hls_token: &str, variant: usize, segment: usize) -> u64 {
+        let map = self.size_probes.read().expect("size probes poisoned");
+        map.get(&size_probe_key(hls_token, variant, segment))
+            .map_or(0, |counter| counter.load(Ordering::Relaxed))
     }
 }
 

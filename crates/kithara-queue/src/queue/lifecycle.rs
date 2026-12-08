@@ -24,31 +24,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(super) fn insert_entry(
-        &mut self,
-        id: TrackId,
-        source: TrackSource<S>,
-        position: Position,
-        placement: Placement,
-    ) {
-        let record = TrackRecord::new(id, extract_track_name(&source), source, position);
-        let records = self.tracks.records_mut();
-        let index = match placement {
-            Placement::Append => {
-                records.push(record);
-                records.len() - 1
-            }
-            Placement::At(index) => {
-                records.insert(index, record);
-                index
-            }
-        };
-        self.navigation.insert(id, self.current);
-        self.announce(QueueEvent::TrackAdded { id, index });
-        self.read_analysis(id);
-        self.read_beat_grid(id);
-    }
-
     pub(super) fn arm_initial_load(
         &mut self,
         output: Option<&OutputSnapshot>,
@@ -69,39 +44,26 @@ where
         }
     }
 
-    pub(super) fn replace_entry(
+    pub(super) fn clear_entries(
         &mut self,
-        index: usize,
-        id: TrackId,
-        source: TrackSource<S>,
-        output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        let old = self
-            .tracks
-            .records()
-            .get(index)
-            .ok_or_else(|| QueueError::InvalidIndex {
-                index,
-                len: self.tracks.records().len(),
-            })?
-            .id;
-        self.evict_entry(index, old, Some((id, source)), output, out)
-    }
-
-    pub(super) fn remove_entry(
-        &mut self,
-        id: TrackId,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let index = self
-            .tracks
-            .records()
-            .iter()
-            .position(|record| record.id == id)
-            .ok_or(QueueError::UnknownTrackId(id))?;
-        self.evict_entry(index, id, None, output, out)
+        let sent = self.release_all(out)?;
+        self.target = None;
+        self.current = None;
+        self.held_position = None;
+        let ids = self.track_ids();
+        self.tracks.records_mut().clear();
+        let repeat = self.navigation.repeat_mode();
+        let order = self.navigation.playback_order();
+        self.navigation = NavigationState::new(self.navigation.history_limit());
+        self.navigation.set_repeat(repeat);
+        self.navigation.set_playback_order(order, &[], None);
+        for id in ids {
+            self.announce(QueueEvent::TrackRemoved { id });
+        }
+        self.reap_released();
+        Ok(sent)
     }
 
     fn evict_entry(
@@ -171,27 +133,29 @@ where
         Ok(sent)
     }
 
-    fn remove_record(&mut self, index: usize, id: TrackId, replacement: Option<TrackId>) {
-        drop(self.tracks.records_mut().remove(index));
-        if self.current == Some(id) && replacement.is_none() {
-            self.current = None;
-            self.held_position = None;
-            self.announce(QueueEvent::CurrentTrackChanged { id: None });
-        }
-        self.navigation.reconcile(&self.track_ids());
-        self.announce(QueueEvent::TrackRemoved { id });
-    }
-
-    fn neighbor_id(&self, index: usize) -> Option<TrackId> {
-        let records = self.tracks.records();
-        records
-            .get(index + 1)
-            .or_else(|| {
+    pub(super) fn insert_entry(
+        &mut self,
+        id: TrackId,
+        source: TrackSource<S>,
+        position: Position,
+        placement: Placement,
+    ) {
+        let record = TrackRecord::new(id, extract_track_name(&source), source, position);
+        let records = self.tracks.records_mut();
+        let index = match placement {
+            Placement::Append => {
+                records.push(record);
+                records.len() - 1
+            }
+            Placement::At(index) => {
+                records.insert(index, record);
                 index
-                    .checked_sub(1)
-                    .and_then(|previous| records.get(previous))
-            })
-            .map(|record| record.id)
+            }
+        };
+        self.navigation.insert(id, self.current);
+        self.announce(QueueEvent::TrackAdded { id, index });
+        self.read_analysis(id);
+        self.read_beat_grid(id);
     }
 
     fn is_entry_playing(&self, id: TrackId) -> bool {
@@ -208,6 +172,18 @@ where
                         .pending_playing
                         .unwrap_or(matches!(snapshot.status, PlayingStatus::Playing { .. }))
             })
+    }
+
+    fn neighbor_id(&self, index: usize) -> Option<TrackId> {
+        let records = self.tracks.records();
+        records
+            .get(index + 1)
+            .or_else(|| {
+                index
+                    .checked_sub(1)
+                    .and_then(|previous| records.get(previous))
+            })
+            .map(|record| record.id)
     }
 
     fn release_removed_item(
@@ -244,26 +220,50 @@ where
         Ok((sent, removal_seq))
     }
 
-    pub(super) fn clear_entries(
+    pub(super) fn remove_entry(
         &mut self,
+        id: TrackId,
+        output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        let sent = self.release_all(out)?;
-        self.target = None;
-        self.current = None;
-        self.held_position = None;
-        let ids = self.track_ids();
-        self.tracks.records_mut().clear();
-        let repeat = self.navigation.repeat_mode();
-        let order = self.navigation.playback_order();
-        self.navigation = NavigationState::new(self.navigation.history_limit());
-        self.navigation.set_repeat(repeat);
-        self.navigation.set_playback_order(order, &[], None);
-        for id in ids {
-            self.announce(QueueEvent::TrackRemoved { id });
+        let index = self
+            .tracks
+            .records()
+            .iter()
+            .position(|record| record.id == id)
+            .ok_or(QueueError::UnknownTrackId(id))?;
+        self.evict_entry(index, id, None, output, out)
+    }
+
+    fn remove_record(&mut self, index: usize, id: TrackId, replacement: Option<TrackId>) {
+        drop(self.tracks.records_mut().remove(index));
+        if self.current == Some(id) && replacement.is_none() {
+            self.current = None;
+            self.held_position = None;
+            self.announce(QueueEvent::CurrentTrackChanged { id: None });
         }
-        self.reap_released();
-        Ok(sent)
+        self.navigation.reconcile(&self.track_ids());
+        self.announce(QueueEvent::TrackRemoved { id });
+    }
+
+    pub(super) fn replace_entry(
+        &mut self,
+        index: usize,
+        id: TrackId,
+        source: TrackSource<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let old = self
+            .tracks
+            .records()
+            .get(index)
+            .ok_or_else(|| QueueError::InvalidIndex {
+                index,
+                len: self.tracks.records().len(),
+            })?
+            .id;
+        self.evict_entry(index, old, Some((id, source)), output, out)
     }
 }
 
@@ -272,6 +272,83 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    fn evict_for(
+        &mut self,
+        id: TrackId,
+        role: Role,
+        taken: Option<Parked<F::Track>>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let staging = (|| {
+            if let Some(index) = self.active.replacement_index() {
+                self.release_track(index, out)?;
+                self.reap_released();
+            }
+            // A source change continues inside its own slot; another sounding
+            // slot cannot receive the continuation.
+            let victim = if self.tracks.is_changing_source(id) {
+                self.active_current_index()
+            } else {
+                self.active.quietest(&self.deck.mixer, |_| true)
+            };
+            let victim = victim.ok_or_else(|| PlayError::InvalidConfiguration {
+                reason: "a mixer must have at least one slot".into(),
+            })?;
+            Ok::<_, QueueError>(
+                self.active
+                    .get(victim)
+                    .ok_or(QueueError::NotReady(id))?
+                    .slot,
+            )
+        })();
+        let slot = match staging {
+            Ok(slot) => slot,
+            Err(error) => {
+                if let Some(parked) = taken {
+                    self.active.park(parked);
+                }
+                return Err(error);
+            }
+        };
+        let (track, load) = if let Some(mut parked) = taken {
+            if let Some(to) = self.held_position.and_then(SeekPosition::held) {
+                if !Self::holds_position(&parked.track, to)
+                    && let Err(error) = parked.track.apply(TrackCommand::Seek { to }, out)
+                {
+                    if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
+                        warn!(%error, "a refused background seek waits to release");
+                    }
+                    self.active.park(parked);
+                    return Err(error.into());
+                }
+                self.held_position = None;
+            }
+            (parked.track, parked.load)
+        } else {
+            let (track, seq) = self.open_track(
+                id,
+                None,
+                self.held_position.and_then(SeekPosition::held),
+                output,
+                out,
+            )?;
+            if matches!(self.held_position, Some(SeekPosition::Held(_))) {
+                self.held_position = None;
+            }
+            (track, seq.map(LoadState::Opening))
+        };
+        let seq = load.map(LoadState::seq);
+        self.active.stage(Active {
+            item: id,
+            slot,
+            track,
+            role,
+            load,
+        });
+        Ok(seq)
+    }
+
     pub(super) fn load_track(
         &mut self,
         id: TrackId,
@@ -412,83 +489,6 @@ where
         self.tracks.begin_load(id, load);
         Ok((track, seq))
     }
-
-    fn evict_for(
-        &mut self,
-        id: TrackId,
-        role: Role,
-        taken: Option<Parked<F::Track>>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let staging = (|| {
-            if let Some(index) = self.active.replacement_index() {
-                self.release_track(index, out)?;
-                self.reap_released();
-            }
-            // A source change continues inside its own slot; another sounding
-            // slot cannot receive the continuation.
-            let victim = if self.tracks.is_changing_source(id) {
-                self.active_current_index()
-            } else {
-                self.active.quietest(&self.deck.mixer, |_| true)
-            };
-            let victim = victim.ok_or_else(|| PlayError::InvalidConfiguration {
-                reason: "a mixer must have at least one slot".into(),
-            })?;
-            Ok::<_, QueueError>(
-                self.active
-                    .get(victim)
-                    .ok_or(QueueError::NotReady(id))?
-                    .slot,
-            )
-        })();
-        let slot = match staging {
-            Ok(slot) => slot,
-            Err(error) => {
-                if let Some(parked) = taken {
-                    self.active.park(parked);
-                }
-                return Err(error);
-            }
-        };
-        let (track, load) = if let Some(mut parked) = taken {
-            if let Some(to) = self.held_position.and_then(SeekPosition::held) {
-                if !Self::holds_position(&parked.track, to)
-                    && let Err(error) = parked.track.apply(TrackCommand::Seek { to }, out)
-                {
-                    if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
-                        warn!(%error, "a refused background seek waits to release");
-                    }
-                    self.active.park(parked);
-                    return Err(error.into());
-                }
-                self.held_position = None;
-            }
-            (parked.track, parked.load)
-        } else {
-            let (track, seq) = self.open_track(
-                id,
-                None,
-                self.held_position.and_then(SeekPosition::held),
-                output,
-                out,
-            )?;
-            if matches!(self.held_position, Some(SeekPosition::Held(_))) {
-                self.held_position = None;
-            }
-            (track, seq.map(LoadState::Opening))
-        };
-        let seq = load.map(LoadState::seq);
-        self.active.stage(Active {
-            item: id,
-            slot,
-            track,
-            role,
-            load,
-        });
-        Ok(seq)
-    }
 }
 
 /// The analysis reads of the queue's tracks: started as a track enters the
@@ -555,58 +555,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(super) fn release_track(
-        &mut self,
-        index: usize,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let replacement = self.active.is_replacement(index);
-        let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
-        let sent = active.track.apply(TrackCommand::Release, out)?;
-        let slot = active.slot;
-        active.role = Role::Leaving;
-        if !replacement {
-            self.active.clear_fade(slot);
-        }
-        Ok(sent)
-    }
-
-    pub(super) fn release_all(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        let detach = self.active.iter().any(|active| active.track.attached());
-        let dispatcher = self
-            .active
-            .tracks()
-            .filter(|track| {
-                !track.attached() && !track.source_closed() && track.source_request().is_none()
-            })
-            .count();
-        if detach && out.deck_available() == 0 {
-            return Err(PlayError::Full("deck"));
-        }
-        if out.dispatcher_available() < dispatcher {
-            return Err(PlayError::Full("dispatcher"));
-        }
-        let mut release = |out: &mut Outbox<'_>| {
-            for active in self.active.iter_mut() {
-                active.track.apply(TrackCommand::Release, out)?;
-            }
-            for parked in self.active.parked_iter_mut() {
-                parked.track.apply(TrackCommand::Release, out)?;
-            }
-            Ok::<(), PlayError>(())
-        };
-        let sent = if detach {
-            out.together(When::Next, release)?.1
-        } else {
-            release(out)?;
-            None
-        };
-        for active in self.active.iter_mut() {
-            active.role = Role::Leaving;
-        }
-        Ok(sent)
-    }
-
     pub(super) fn close_tracks(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
         let sent = self.release_all(out)?;
         self.target = None;
@@ -616,6 +564,44 @@ where
         self.tracks.cancel_loads();
         self.reap_released();
         Ok(sent)
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog]
+    pub(super) fn pump_loads(&mut self, output: Option<&OutputSnapshot>, out: &mut Outbox<'_>) {
+        if self.shutdown.is_cancelled() || output.is_none() {
+            return;
+        }
+        while self.active.parked_len() < self.config.max_concurrent_loads.get()
+            && out.dispatcher_available() > consts::SELECT_DISPATCH_RESERVE
+        {
+            hang_tick!();
+            let Some(id) = self
+                .tracks
+                .records()
+                .iter()
+                .find(|record| record.status == TrackStatus::Pending)
+                .map(|record| record.id)
+            else {
+                break;
+            };
+            match self.open_track(id, None, None, output, out) {
+                Ok((track, load)) => self.active.park(Parked {
+                    item: id,
+                    track,
+                    load: load.map(LoadState::Opening),
+                }),
+                Err(QueueError::Play(PlayError::Full(_) | PlayError::Closed)) => break,
+                Err(error) => {
+                    self.tracks.fail(id, &error);
+                    self.announce(QueueEvent::TrackLoadFailed {
+                        id,
+                        reason: error.to_string(),
+                        auto_skipped: false,
+                    });
+                }
+            }
+            hang_reset!();
+        }
     }
 
     pub(super) fn reap_released(&mut self) {
@@ -658,42 +644,56 @@ where
         }
     }
 
-    #[kithara_test_utils::kithara::hang_watchdog]
-    pub(super) fn pump_loads(&mut self, output: Option<&OutputSnapshot>, out: &mut Outbox<'_>) {
-        if self.shutdown.is_cancelled() || output.is_none() {
-            return;
+    pub(super) fn release_all(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        let detach = self.active.iter().any(|active| active.track.attached());
+        let dispatcher = self
+            .active
+            .tracks()
+            .filter(|track| {
+                !track.attached() && !track.source_closed() && track.source_request().is_none()
+            })
+            .count();
+        if detach && out.deck_available() == 0 {
+            return Err(PlayError::Full("deck"));
         }
-        while self.active.parked_len() < self.config.max_concurrent_loads.get()
-            && out.dispatcher_available() > consts::SELECT_DISPATCH_RESERVE
-        {
-            hang_tick!();
-            let Some(id) = self
-                .tracks
-                .records()
-                .iter()
-                .find(|record| record.status == TrackStatus::Pending)
-                .map(|record| record.id)
-            else {
-                break;
-            };
-            match self.open_track(id, None, None, output, out) {
-                Ok((track, load)) => self.active.park(Parked {
-                    item: id,
-                    track,
-                    load: load.map(LoadState::Opening),
-                }),
-                Err(QueueError::Play(PlayError::Full(_) | PlayError::Closed)) => break,
-                Err(error) => {
-                    self.tracks.fail(id, &error);
-                    self.announce(QueueEvent::TrackLoadFailed {
-                        id,
-                        reason: error.to_string(),
-                        auto_skipped: false,
-                    });
-                }
+        if out.dispatcher_available() < dispatcher {
+            return Err(PlayError::Full("dispatcher"));
+        }
+        let mut release = |out: &mut Outbox<'_>| {
+            for active in self.active.iter_mut() {
+                active.track.apply(TrackCommand::Release, out)?;
             }
-            hang_reset!();
+            for parked in self.active.parked_iter_mut() {
+                parked.track.apply(TrackCommand::Release, out)?;
+            }
+            Ok::<(), PlayError>(())
+        };
+        let sent = if detach {
+            out.together(When::Next, release)?.1
+        } else {
+            release(out)?;
+            None
+        };
+        for active in self.active.iter_mut() {
+            active.role = Role::Leaving;
         }
+        Ok(sent)
+    }
+
+    pub(super) fn release_track(
+        &mut self,
+        index: usize,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let replacement = self.active.is_replacement(index);
+        let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+        let sent = active.track.apply(TrackCommand::Release, out)?;
+        let slot = active.slot;
+        active.role = Role::Leaving;
+        if !replacement {
+            self.active.clear_fade(slot);
+        }
+        Ok(sent)
     }
 
     pub(super) fn reopen_requested_load(
@@ -1504,8 +1504,8 @@ mod analysis_tests {
             }
         }
 
-        fn url(&self, path: &str) -> ResourceSrc {
-            ResourceSrc::Url(self.server.url(path))
+        async fn arrived(&self) {
+            self.arrived.opened().await;
         }
 
         fn hits(&self, name: &str) -> usize {
@@ -1516,8 +1516,8 @@ mod analysis_tests {
                 .count()
         }
 
-        async fn arrived(&self) {
-            self.arrived.opened().await;
+        fn url(&self, path: &str) -> ResourceSrc {
+            ResourceSrc::Url(self.server.url(path))
         }
     }
 

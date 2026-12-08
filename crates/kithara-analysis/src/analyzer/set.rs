@@ -231,13 +231,6 @@ where
         builder
     }
 
-    #[must_use]
-    pub const fn with_key(self) -> Self {
-        let mut builder = self;
-        builder.key = true;
-        builder
-    }
-
     /// Enable energy analysis at four native windows per frame, about 250 ms.
     #[must_use]
     #[cfg(feature = "analysis-energy")]
@@ -252,6 +245,13 @@ where
     pub const fn with_energy_windows(mut self, windows: NonZeroU32) -> Self {
         self.energy = Some(windows);
         self
+    }
+
+    #[must_use]
+    pub const fn with_key(self) -> Self {
+        let mut builder = self;
+        builder.key = true;
+        builder
     }
 
     /// Enable waveform analysis, folding this many native windows per bucket.

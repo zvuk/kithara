@@ -36,9 +36,24 @@ use crate::{
 pub(crate) struct MasonryHostedState;
 
 impl HostedState for MasonryHostedState {
-    type Tree = TreeState;
-    type Table = TableState;
     type Search = SearchState;
+    type Table = TableState;
+    type Tree = TreeState;
+
+    fn bind_search(state: &Self::Search, read: Option<&Binding>, cx: Resolving<'_>) {
+        let endpoint = read.map(|binding| cx.ctx.ui.resolve(binding.key).to_owned());
+        let _ = state.source.get_or_init(|| endpoint);
+    }
+
+    fn bind_table(
+        state: &Self::Table,
+        table: &mount::panel::table::host::Table<'_>,
+        read: Option<&Binding>,
+        cx: Resolving<'_>,
+    ) {
+        let source = TableSource::new(table, cx.ctx, read);
+        let _ = state.source.get_or_init(|| source);
+    }
 
     fn bind_tree(
         state: &Self::Tree,
@@ -54,21 +69,6 @@ impl HostedState for MasonryHostedState {
                 .map(|binding| ctx.ui.resolve(binding.key).to_owned()),
         );
         let _ = state.source.get_or_init(|| source);
-    }
-
-    fn bind_table(
-        state: &Self::Table,
-        table: &mount::panel::table::host::Table<'_>,
-        read: Option<&Binding>,
-        cx: Resolving<'_>,
-    ) {
-        let source = TableSource::new(table, cx.ctx, read);
-        let _ = state.source.get_or_init(|| source);
-    }
-
-    fn bind_search(state: &Self::Search, read: Option<&Binding>, cx: Resolving<'_>) {
-        let endpoint = read.map(|binding| cx.ctx.ui.resolve(binding.key).to_owned());
-        let _ = state.source.get_or_init(|| endpoint);
     }
 }
 
@@ -177,13 +177,6 @@ pub(crate) struct TreeSource {
 }
 
 impl HostedControlPlan<MasonryHostedState> {
-    pub(crate) fn carried(&self, path: &str, index: usize) -> Option<crate::hosts::drag::Carried> {
-        match self {
-            Self::Table(plan) if plan.path == path => plan.carried(index),
-            _ => None,
-        }
-    }
-
     pub(crate) fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -256,6 +249,13 @@ impl HostedControlPlan<MasonryHostedState> {
             | Self::HeroWave { path, .. } => {
                 targets.push(Target::new(path, Hit::new(point, bounds)));
             }
+        }
+    }
+
+    pub(crate) fn carried(&self, path: &str, index: usize) -> Option<crate::hosts::drag::Carried> {
+        match self {
+            Self::Table(plan) if plan.path == path => plan.carried(index),
+            _ => None,
         }
     }
 }
@@ -371,10 +371,6 @@ impl TreePlan<MasonryHostedState> {
 }
 
 impl TablePlan<MasonryHostedState> {
-    fn carried(&self, index: usize) -> Option<crate::hosts::drag::Carried> {
-        self.picture.borrow().carried(index)
-    }
-
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -442,6 +438,10 @@ impl TablePlan<MasonryHostedState> {
 
     pub(crate) fn bind_projection(&self, projection: Weak<dyn TableProjection>) {
         let _ = self.state.projection.get_or_init(|| projection);
+    }
+
+    fn carried(&self, index: usize) -> Option<crate::hosts::drag::Carried> {
+        self.picture.borrow().carried(index)
     }
 
     fn complete_view<'a>(

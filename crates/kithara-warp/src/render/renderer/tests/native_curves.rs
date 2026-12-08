@@ -701,17 +701,17 @@ struct GestureStep {
 impl GestureStep {
     const TIME_CONSTANT: f64 = 2_400.0;
 
+    fn rate_at(&self, frame: f64) -> f64 {
+        let elapsed = frame - self.frame.to_f64().expect("gesture frame");
+        self.target + (self.initial - self.target) * (-elapsed / Self::TIME_CONSTANT).exp()
+    }
+
     fn source_at(&self, frame: f64) -> f64 {
         let elapsed = frame - self.frame.to_f64().expect("gesture frame");
         self.source + self.target * elapsed
             - (self.initial - self.target)
                 * Self::TIME_CONSTANT
                 * (-elapsed / Self::TIME_CONSTANT).exp_m1()
-    }
-
-    fn rate_at(&self, frame: f64) -> f64 {
-        let elapsed = frame - self.frame.to_f64().expect("gesture frame");
-        self.target + (self.initial - self.target) * (-elapsed / Self::TIME_CONSTANT).exp()
     }
 }
 

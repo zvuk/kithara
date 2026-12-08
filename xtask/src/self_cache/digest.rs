@@ -32,6 +32,60 @@ impl TreeDigest {
         self.fold(hasher.finalize().into());
     }
 
+    fn add_file(&mut self, physical: &Path, logical: &Path) -> Result<()> {
+        let file = fs::File::open(physical)
+            .with_context(|| format!("read cache input {}", physical.display()))?;
+        let mut reader = BufReader::with_capacity(consts::BUFFER_SIZE, file);
+        let mut buffer = [0_u8; consts::BUFFER_SIZE];
+        let mut hasher = Sha256::new();
+        update_field(&mut hasher, b"file");
+        update_field(&mut hasher, logical.as_os_str().as_encoded_bytes());
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .with_context(|| format!("read cache input {}", physical.display()))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        self.fold(hasher.finalize().into());
+        Ok(())
+    }
+
+    fn add_node(
+        &mut self,
+        physical: &Path,
+        logical: &Path,
+        metadata: &fs::Metadata,
+        stack: &mut Vec<Frame>,
+    ) -> Result<()> {
+        let file_type = metadata.file_type();
+        if file_type.is_file() {
+            self.add_file(physical, logical)
+        } else if file_type.is_dir() {
+            self.add_bytes(b"directory", logical, b"");
+            stack.push(Frame {
+                entries: fs::read_dir(physical).with_context(|| {
+                    format!("read cache input directory {}", physical.display())
+                })?,
+                logical: logical.to_path_buf(),
+                physical: physical.to_path_buf(),
+            });
+            Ok(())
+        } else if file_type.is_symlink() {
+            let target = fs::metadata(physical)
+                .with_context(|| format!("resolve cache input symlink {}", physical.display()))?;
+            if target.file_type().is_file() {
+                self.add_file(physical, logical)
+            } else {
+                bail!("unsupported cache input symlink: {}", physical.display())
+            }
+        } else {
+            bail!("unsupported cache input type: {}", physical.display())
+        }
+    }
+
     pub(super) fn add_path(&mut self, path: &Path, label: &Path) -> Result<()> {
         let metadata = fs::symlink_metadata(path)
             .with_context(|| format!("read cache input metadata {}", path.display()))?;
@@ -68,60 +122,6 @@ impl TreeDigest {
             hasher.update(value.to_be_bytes());
         }
         encode_hex(&hasher.finalize())
-    }
-
-    fn add_node(
-        &mut self,
-        physical: &Path,
-        logical: &Path,
-        metadata: &fs::Metadata,
-        stack: &mut Vec<Frame>,
-    ) -> Result<()> {
-        let file_type = metadata.file_type();
-        if file_type.is_file() {
-            self.add_file(physical, logical)
-        } else if file_type.is_dir() {
-            self.add_bytes(b"directory", logical, b"");
-            stack.push(Frame {
-                entries: fs::read_dir(physical).with_context(|| {
-                    format!("read cache input directory {}", physical.display())
-                })?,
-                logical: logical.to_path_buf(),
-                physical: physical.to_path_buf(),
-            });
-            Ok(())
-        } else if file_type.is_symlink() {
-            let target = fs::metadata(physical)
-                .with_context(|| format!("resolve cache input symlink {}", physical.display()))?;
-            if target.file_type().is_file() {
-                self.add_file(physical, logical)
-            } else {
-                bail!("unsupported cache input symlink: {}", physical.display())
-            }
-        } else {
-            bail!("unsupported cache input type: {}", physical.display())
-        }
-    }
-
-    fn add_file(&mut self, physical: &Path, logical: &Path) -> Result<()> {
-        let file = fs::File::open(physical)
-            .with_context(|| format!("read cache input {}", physical.display()))?;
-        let mut reader = BufReader::with_capacity(consts::BUFFER_SIZE, file);
-        let mut buffer = [0_u8; consts::BUFFER_SIZE];
-        let mut hasher = Sha256::new();
-        update_field(&mut hasher, b"file");
-        update_field(&mut hasher, logical.as_os_str().as_encoded_bytes());
-        loop {
-            let read = reader
-                .read(&mut buffer)
-                .with_context(|| format!("read cache input {}", physical.display()))?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-        }
-        self.fold(hasher.finalize().into());
-        Ok(())
     }
 
     fn fold(&mut self, digest: [u8; 32]) {

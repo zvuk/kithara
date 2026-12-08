@@ -8,16 +8,32 @@ use super::{super::model::CheckStatus, Github, http::paginated};
 use crate::consts;
 
 impl Github {
-    pub(in crate::ci::bridge) fn report_status(
+    pub(in crate::ci::bridge) fn latest_statuses(
         &self,
         sha: &str,
-        state: &str,
-        description: &str,
-        target_url: Option<&str>,
-    ) -> Result<()> {
-        let body = check_status_body(consts::STATUS_CONTEXT, state, description, target_url);
-        let latest = self.latest_statuses(sha)?;
-        self.write_status(sha, &body, latest.get(consts::STATUS_CONTEXT))
+    ) -> Result<BTreeMap<String, Value>> {
+        let statuses = paginated(
+            |page| {
+                self.request(
+                    &Method::GET,
+                    &format!(
+                        "/repos/{}/commits/{sha}/status?per_page=100&page={page}",
+                        self.config.github_repo
+                    ),
+                    None,
+                )
+            },
+            Some("statuses"),
+        )?;
+        let mut latest = BTreeMap::new();
+        for status in statuses {
+            let context = status["context"]
+                .as_str()
+                .context("GitHub commit status has no context")?
+                .to_owned();
+            latest.entry(context).or_insert(status);
+        }
+        Ok(latest)
     }
 
     pub(in crate::ci::bridge) fn report_check_status(
@@ -47,6 +63,18 @@ impl Github {
         Ok(())
     }
 
+    pub(in crate::ci::bridge) fn report_status(
+        &self,
+        sha: &str,
+        state: &str,
+        description: &str,
+        target_url: Option<&str>,
+    ) -> Result<()> {
+        let body = check_status_body(consts::STATUS_CONTEXT, state, description, target_url);
+        let latest = self.latest_statuses(sha)?;
+        self.write_status(sha, &body, latest.get(consts::STATUS_CONTEXT))
+    }
+
     fn write_status(&self, sha: &str, body: &Value, previous: Option<&Value>) -> Result<()> {
         if previous.is_some_and(|previous| same_status(previous, body)) {
             return Ok(());
@@ -57,34 +85,6 @@ impl Github {
             Some(body),
         )?;
         Ok(())
-    }
-
-    pub(in crate::ci::bridge) fn latest_statuses(
-        &self,
-        sha: &str,
-    ) -> Result<BTreeMap<String, Value>> {
-        let statuses = paginated(
-            |page| {
-                self.request(
-                    &Method::GET,
-                    &format!(
-                        "/repos/{}/commits/{sha}/status?per_page=100&page={page}",
-                        self.config.github_repo
-                    ),
-                    None,
-                )
-            },
-            Some("statuses"),
-        )?;
-        let mut latest = BTreeMap::new();
-        for status in statuses {
-            let context = status["context"]
-                .as_str()
-                .context("GitHub commit status has no context")?
-                .to_owned();
-            latest.entry(context).or_insert(status);
-        }
-        Ok(latest)
     }
 }
 

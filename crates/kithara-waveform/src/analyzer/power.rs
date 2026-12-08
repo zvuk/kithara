@@ -13,12 +13,12 @@ pub struct BandPower {
 
 impl BandPower {
     #[must_use]
-    pub const fn mean_square(self) -> [[f64; 5]; 2] {
-        self.mean
+    pub const fn frames(self) -> NonZeroU32 {
+        self.frames
     }
 
     #[must_use]
-    pub const fn frames(self) -> NonZeroU32 {
-        self.frames
+    pub const fn mean_square(self) -> [[f64; 5]; 2] {
+        self.mean
     }
 }

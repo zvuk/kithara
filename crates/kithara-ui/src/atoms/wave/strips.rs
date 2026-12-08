@@ -73,13 +73,13 @@ impl StripGeometry {
         })
     }
 
-    pub(crate) fn strip_width_px(self) -> u32 {
-        consts::TOTAL_STRIP_BARS.saturating_mul(self.pitch_px)
-    }
-
     pub(crate) fn strip_width_logical(self) -> f32 {
         let width_f: f32 = self.strip_width_px().as_();
         width_f / self.scale
+    }
+
+    pub(crate) fn strip_width_px(self) -> u32 {
+        consts::TOTAL_STRIP_BARS.saturating_mul(self.pitch_px)
     }
 }
 
@@ -198,26 +198,6 @@ impl WaveStrips {
         self.source = None;
     }
 
-    pub(crate) fn strip_images(&mut self, request: &StripRequest<'_>) -> Option<&[StripTile]> {
-        let key = StripKey {
-            scope: request.scope,
-            first_bar: request.first_bar,
-            colors_rgba: request.colors.map(rgba_bytes),
-        };
-        let tiles = match self.strips.entry(key) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(rasterise_strip(request, key)?),
-        };
-        Some(tiles)
-    }
-
-    /// Retains only strips for the active scope within `[min_bar, max_bar]`.
-    pub(crate) fn prune(&mut self, scope: StripScope, min_bar: i64, max_bar: i64) {
-        self.strips.retain(|key, _| {
-            key.scope == scope && key.first_bar >= min_bar && key.first_bar <= max_bar
-        });
-    }
-
     /// Cached `(width_px + 2) x 1` image for a sub-pixel vertical mark.
     ///
     /// Border texels carry the mark's RGB with zero alpha so linear sampling
@@ -251,9 +231,29 @@ impl WaveStrips {
         Some(image)
     }
 
+    /// Retains only strips for the active scope within `[min_bar, max_bar]`.
+    pub(crate) fn prune(&mut self, scope: StripScope, min_bar: i64, max_bar: i64) {
+        self.strips.retain(|key, _| {
+            key.scope == scope && key.first_bar >= min_bar && key.first_bar <= max_bar
+        });
+    }
+
     #[cfg(test)]
     pub(crate) fn strip_count(&self) -> usize {
         self.strips.len()
+    }
+
+    pub(crate) fn strip_images(&mut self, request: &StripRequest<'_>) -> Option<&[StripTile]> {
+        let key = StripKey {
+            scope: request.scope,
+            first_bar: request.first_bar,
+            colors_rgba: request.colors.map(rgba_bytes),
+        };
+        let tiles = match self.strips.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(rasterise_strip(request, key)?),
+        };
+        Some(tiles)
     }
 }
 

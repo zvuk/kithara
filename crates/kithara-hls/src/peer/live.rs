@@ -68,34 +68,6 @@ where
             .min()
     }
 
-    fn request(
-        loaders: Vec<(usize, VariantPlaylist<S>)>,
-        keys: KeyStore<S>,
-        delay: Duration,
-        cancel: CancelToken,
-    ) -> JoinHandle<HlsResult<RefreshBatch>> {
-        spawn(async move {
-            kithara_platform::tokio::select! {
-                biased;
-                _ = cancel.cancelled() => Err(HlsError::Cancelled),
-                result = async {
-                    time::sleep(delay).await;
-                    Ok(join_all(loaders.into_iter().map(|(index, loader)| {
-                        let keys = keys.clone();
-                        async move {
-                            let result = async {
-                                let playlist = loader.refresh().await?;
-                                keys.prefetch_aes128_keys(std::slice::from_ref(&playlist)).await?;
-                                Ok(playlist)
-                            }.await;
-                            (index, result)
-                        }
-                    })).await)
-                } => result,
-            }
-        })
-    }
-
     pub(super) fn poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -172,6 +144,34 @@ where
         } else {
             Poll::Ready(Ok(RefreshProgress::Complete))
         }
+    }
+
+    fn request(
+        loaders: Vec<(usize, VariantPlaylist<S>)>,
+        keys: KeyStore<S>,
+        delay: Duration,
+        cancel: CancelToken,
+    ) -> JoinHandle<HlsResult<RefreshBatch>> {
+        spawn(async move {
+            kithara_platform::tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(HlsError::Cancelled),
+                result = async {
+                    time::sleep(delay).await;
+                    Ok(join_all(loaders.into_iter().map(|(index, loader)| {
+                        let keys = keys.clone();
+                        async move {
+                            let result = async {
+                                let playlist = loader.refresh().await?;
+                                keys.prefetch_aes128_keys(std::slice::from_ref(&playlist)).await?;
+                                Ok(playlist)
+                            }.await;
+                            (index, result)
+                        }
+                    })).await)
+                } => result,
+            }
+        })
     }
 }
 

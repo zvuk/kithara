@@ -70,22 +70,18 @@ impl MinimumWindow {
         Ok(window)
     }
 
-    /// Restart from unity history with windows of `len` targets, keeping the storage.
-    ///
-    /// # Errors
-    /// [`WindowTooLong`] when `len` exceeds the capacity given to [`new`](Self::new); the
-    /// window keeps its length and its history.
-    pub fn set_len(&mut self, len: NonZeroUsize) -> Result<(), WindowTooLong> {
-        let span = len.get().saturating_sub(1);
-        if span > self.older.len() {
-            return Err(WindowTooLong {
-                len: len.get(),
-                capacity: self.older.len().saturating_add(1),
-            });
+    /// Turn the full block into its minimums from each slot to its end and open the next.
+    fn fold(&mut self) {
+        let mut newer = f32::INFINITY;
+        for slot in self.older.iter_mut().take(self.span).rev() {
+            if newer < *slot {
+                *slot = newer;
+            } else {
+                newer = *slot;
+            }
         }
-        self.span = span;
-        self.reset();
-        Ok(())
+        self.filled = 0;
+        self.newer = f32::INFINITY;
     }
 
     /// Replace targets with their window minimums; return their count.
@@ -128,18 +124,22 @@ impl MinimumWindow {
         self.newer = f32::INFINITY;
     }
 
-    /// Turn the full block into its minimums from each slot to its end and open the next.
-    fn fold(&mut self) {
-        let mut newer = f32::INFINITY;
-        for slot in self.older.iter_mut().take(self.span).rev() {
-            if newer < *slot {
-                *slot = newer;
-            } else {
-                newer = *slot;
-            }
+    /// Restart from unity history with windows of `len` targets, keeping the storage.
+    ///
+    /// # Errors
+    /// [`WindowTooLong`] when `len` exceeds the capacity given to [`new`](Self::new); the
+    /// window keeps its length and its history.
+    pub fn set_len(&mut self, len: NonZeroUsize) -> Result<(), WindowTooLong> {
+        let span = len.get().saturating_sub(1);
+        if span > self.older.len() {
+            return Err(WindowTooLong {
+                len: len.get(),
+                capacity: self.older.len().saturating_add(1),
+            });
         }
-        self.filled = 0;
-        self.newer = f32::INFINITY;
+        self.span = span;
+        self.reset();
+        Ok(())
     }
 }
 

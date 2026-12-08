@@ -684,6 +684,30 @@ fn send_stopped(
 }
 
 impl Worker<'_> {
+    fn poll_batch_control(&mut self, generation: u64, retained_bytes: usize) -> Option<BatchStop> {
+        if self.control.is_cancelled() {
+            return Some(BatchStop::Exit);
+        }
+        loop {
+            match self.requests.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => break,
+                Ok(Request::Retire) | Err(_) => return Some(BatchStop::Exit),
+                Ok(Request::Stop { generation: stop }) if stop == generation => {
+                    return Some(send_stopped(self.completed, self.control, generation));
+                }
+                Ok(Request::Stop { .. }) => {}
+                Ok(other) => {
+                    self.queued = Some(other);
+                    return Some(send_stopped(self.completed, self.control, generation));
+                }
+            }
+        }
+        if retained_bytes >= NATIVE_PARSER_ENCODED_BYTE_TARGET {
+            return Some(send_stopped(self.completed, self.control, generation));
+        }
+        None
+    }
+
     fn run(mut self) {
         let mut failed = None;
         while let Some(request) = self.queued.take().or_else(|| self.requests.recv().ok()) {
@@ -721,30 +745,6 @@ impl Worker<'_> {
         }
         drop(self.completed.send(Reply::Retired));
         self.control.notify_progress();
-    }
-
-    fn poll_batch_control(&mut self, generation: u64, retained_bytes: usize) -> Option<BatchStop> {
-        if self.control.is_cancelled() {
-            return Some(BatchStop::Exit);
-        }
-        loop {
-            match self.requests.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => break,
-                Ok(Request::Retire) | Err(_) => return Some(BatchStop::Exit),
-                Ok(Request::Stop { generation: stop }) if stop == generation => {
-                    return Some(send_stopped(self.completed, self.control, generation));
-                }
-                Ok(Request::Stop { .. }) => {}
-                Ok(other) => {
-                    self.queued = Some(other);
-                    return Some(send_stopped(self.completed, self.control, generation));
-                }
-            }
-        }
-        if retained_bytes >= NATIVE_PARSER_ENCODED_BYTE_TARGET {
-            return Some(send_stopped(self.completed, self.control, generation));
-        }
-        None
     }
 
     fn run_read_batch(
@@ -1014,28 +1014,22 @@ mod tests {
             &self.format
         }
 
+        fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+        where
+            Self: 's,
+        {
+            MediaSourceStream::new(
+                Box::new(io::Cursor::new(Vec::<u8>::new())),
+                MediaSourceStreamOptions::default(),
+            )
+        }
+
         fn media_info(&self) -> &MediaInfo {
             &self.media
         }
 
         fn metadata(&mut self) -> Metadata<'_> {
             self.metadata.metadata()
-        }
-
-        fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
-            let target = match to {
-                SeekTo::Timestamp { ts, .. } => ts,
-                SeekTo::Time { .. } => Timestamp::ZERO,
-            };
-            Ok(SeekedTo {
-                track_id: 0,
-                required_ts: target,
-                actual_ts: target,
-            })
-        }
-
-        fn tracks(&self) -> &[Track] {
-            &self.tracks
         }
 
         fn next_packet(&mut self) -> Result<Option<Packet>> {
@@ -1059,14 +1053,20 @@ mod tests {
             next
         }
 
-        fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
-        where
-            Self: 's,
-        {
-            MediaSourceStream::new(
-                Box::new(io::Cursor::new(Vec::<u8>::new())),
-                MediaSourceStreamOptions::default(),
-            )
+        fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
+            let target = match to {
+                SeekTo::Timestamp { ts, .. } => ts,
+                SeekTo::Time { .. } => Timestamp::ZERO,
+            };
+            Ok(SeekedTo {
+                track_id: 0,
+                required_ts: target,
+                actual_ts: target,
+            })
+        }
+
+        fn tracks(&self) -> &[Track] {
+            &self.tracks
         }
     }
 
@@ -2008,20 +2008,22 @@ mod tests {
                 &self.format
             }
 
+            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+            where
+                Self: 's,
+            {
+                MediaSourceStream::new(
+                    Box::new(Cursor::new(Vec::<u8>::new())),
+                    MediaSourceStreamOptions::default(),
+                )
+            }
+
             fn media_info(&self) -> &MediaInfo {
                 &self.media
             }
 
             fn metadata(&mut self) -> Metadata<'_> {
                 self.metadata.metadata()
-            }
-
-            fn seek(&mut self, _mode: SeekMode, _to: SeekTo) -> Result<SeekedTo> {
-                Err(Error::Unsupported("stub seek"))
-            }
-
-            fn tracks(&self) -> &[Track] {
-                &[]
             }
 
             fn next_packet(&mut self) -> Result<Option<Packet>> {
@@ -2033,14 +2035,12 @@ mod tests {
                 Ok(None)
             }
 
-            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
-            where
-                Self: 's,
-            {
-                MediaSourceStream::new(
-                    Box::new(Cursor::new(Vec::<u8>::new())),
-                    MediaSourceStreamOptions::default(),
-                )
+            fn seek(&mut self, _mode: SeekMode, _to: SeekTo) -> Result<SeekedTo> {
+                Err(Error::Unsupported("stub seek"))
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &[]
             }
         }
 
