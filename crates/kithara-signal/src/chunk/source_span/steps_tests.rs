@@ -2,6 +2,10 @@ use std::num::{NonZeroU32, NonZeroU128};
 
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
+use proptest::{
+    prelude::*,
+    test_runner::{Config, TestRunner},
+};
 
 use super::{
     SourceSpan, SourceStep, SourceSteps,
@@ -1172,4 +1176,111 @@ fn approach_randomized_property_parity() {
             }
         }
     }
+}
+
+fn assert_composed_span_matches_oracle(span: SourceSpan, split: u64) {
+    assert_span_matches_oracle(span, 2, "shrinking span");
+    let words: [u64; 24] = span.into();
+    let restored = SourceSpan::try_from(words).expect("wire roundtrip");
+    assert_eq!(restored, span);
+    assert_span_matches_oracle(restored, 2, "shrinking wire");
+    let first = span.for_output_range(0..split).expect("first");
+    let second = span
+        .for_output_range(split..span.output_frames())
+        .expect("second");
+    assert_eq!(first.followed_by(second), Some(span));
+    assert_span_matches_oracle(second, 2, "shrinking slice");
+    let nested = second.for_output_range(0..1).expect("nested slice");
+    assert_span_matches_oracle(nested, 2, "shrinking nested");
+    if let Some(scaled) = span.scaled_from(
+        (0, NonZeroU128::MIN),
+        (3, nz128(5)),
+        (147, nz128(160)),
+    ) {
+        assert_span_matches_oracle(scaled, 2, "shrinking affine");
+    }
+}
+
+#[kithara::test]
+fn rational_shrinking_property_parity() {
+    let denominators = vec![1u128, 3, 160, 44_100 * 1024, 1 << 32, 1 << 90, 1 << 96];
+    let strategy = (
+        proptest::sample::select(denominators),
+        0u128..1_000,
+        1u128..1_000,
+        -16i128..17,
+        2u64..33,
+        any::<u64>(),
+    );
+    let mut runner = TestRunner::new(Config {
+        cases: if cfg!(miri) { 8 } else { 128 },
+        source_file: Some(file!()),
+        ..Config::default()
+    });
+    runner
+        .run(&strategy, |(den, origin, step, change, frames, split)| {
+            let rational = Rational {
+                numerator: origin * den + 1,
+                denominator: nz128(den),
+                step: step * den / 160,
+                step_change: change,
+            };
+            assert_mapping_matches_oracle(
+                Mapping::Rational(rational),
+                frames + 2,
+                "shrinking rational",
+            );
+            if let Ok(span) = SourceSpan::try_from((
+                rational.numerator,
+                rational.step,
+                change,
+                rational.denominator,
+                rate_48k(),
+                frames,
+            )) {
+                assert_composed_span_matches_oracle(span, split % frames);
+            }
+            Ok(())
+        })
+        .expect("shrinking rational parity");
+}
+
+#[kithara::test]
+fn approach_shrinking_property_parity() {
+    let strategy = (
+        (16u32..241, 16u32..241, 0u32..48_001),
+        0u64..513,
+        prop_oneof![0u64..10_000, Just((1u64 << 53) + 3), Just(u64::MAX / 2)],
+        (0u128..10_000, proptest::sample::select(vec![1u128, 3, 160, 1 << 32, 1 << 90])),
+        2u64..33,
+        any::<u64>(),
+    );
+    let mut runner = TestRunner::new(Config {
+        cases: if cfg!(miri) { 8 } else { 128 },
+        source_file: Some(file!()),
+        ..Config::default()
+    });
+    runner
+        .run(&strategy, |((initial, target, tau), phase, elapsed, (origin, den), frames, split)| {
+            let curve = ExponentialApproach::new(
+                f64::from(initial) / 64.0,
+                f64::from(target) / 64.0,
+                f64::from(tau),
+            )
+            .expect("curve")
+            .resumed(phase)
+            .expect("resumed");
+            if let Some(span) = SourceSpan::approaching(
+                origin * den + 1,
+                nz128(den),
+                curve,
+                elapsed,
+                rate_48k(),
+                frames,
+            ) {
+                assert_composed_span_matches_oracle(span, split % frames);
+            }
+            Ok(())
+        })
+        .expect("shrinking approach parity");
 }
