@@ -365,7 +365,7 @@ struct KitharaPlayerTests {
     }
 
     @Test("first inserted or appended item becomes current before playback", arguments: [false, true])
-    func firstInsertedItemBecomesCurrentBeforePlayback(appends: Bool) async throws {
+    func firstInsertedOrAppendedItemBecomesCurrentBeforePlayback(appends: Bool) async throws {
         let player = KitharaPlayer()
         player.isMuted = true
         let delivery = AsyncStream<Int64?>.makeStream()
@@ -402,8 +402,7 @@ struct KitharaPlayerTests {
         try player.append(tail)
 
         let items = player.items()
-        #expect(items.count == 3)
-        #expect(zip(items, [head, middle, tail]).allSatisfy { $0 === $1 })
+        #expect(items.map(ObjectIdentifier.init) == [head, middle, tail].map(ObjectIdentifier.init))
     }
 
     @Test("insert after an absent item reports one error and leaves no registration")
@@ -435,6 +434,8 @@ struct KitharaPlayerTests {
         let lateFailure = player.playerError(
             from: .trackLoadFailed(itemId: attempted.ffiTrackId, reason: "late", autoSkipped: false)
         )
+        // Pins public attribution: the refused track id must not resolve to an audio id,
+        // independent of reconcile retiring orphaned native entries after the mutation.
         #expect(lateFailure?.itemId == nil, "a refused insertion leaves no wrapper to attribute")
     }
 
