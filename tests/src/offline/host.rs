@@ -126,13 +126,40 @@ pub(super) const fn offline_pools<S>(config: &HostConfig<S>) -> &PoolRegion<S> {
     }
 }
 
+/// Per-block zero-progress timeout enforced by [`OfflineHostHarness`].
+const RENDER_LIVENESS_BUDGET: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+struct RenderProgress {
+    frames: u64,
+    at: Option<Instant>,
+}
+
+impl RenderProgress {
+    const INITIAL: Self = Self {
+        frames: 0,
+        at: None,
+    };
+}
+
+fn record_render_progress(progress: &watch::Sender<RenderProgress>, frames: u64) {
+    if frames == 0 {
+        return;
+    }
+    let current = progress.borrow().frames;
+    progress.send_replace(RenderProgress {
+        frames: current.saturating_add(frames),
+        at: Some(Instant::now()),
+    });
+}
+
 pub(super) struct HostState<S, O: Owner<S>>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     host: Host<S, RenderClock<O>>,
     position: Arc<AtomicU64>,
-    rendered_frames: Arc<AtomicU64>,
+    progress: watch::Sender<RenderProgress>,
     render_started: watch::Receiver<Option<(u64, Instant)>>,
 }
 
@@ -157,7 +184,7 @@ where
 {
     off: HostOwner<HostState<S, O>>,
     position: Arc<AtomicU64>,
-    rendered_frames: Arc<AtomicU64>,
+    progress: watch::Receiver<RenderProgress>,
     max_block_frames: NonZeroU32,
 }
 
@@ -384,15 +411,14 @@ where
         let block = u64::from(max_block_frames.get());
         let position = Arc::new(AtomicU64::new(0));
         let owned = Arc::clone(&position);
-        let rendered_frames = Arc::new(AtomicU64::new(0));
-        let owned_rendered = Arc::clone(&rendered_frames);
+        let (progress_tx, progress_rx) = watch::channel(RenderProgress::INITIAL);
         let (started, render_started) = watch::channel(None);
         let start = move || {
             Host::layered(config, move |core| RenderClock::new(layer(core), started)).map(|host| {
                 HostState {
                     host,
                     position: owned,
-                    rendered_frames: owned_rendered,
+                    progress: progress_tx,
                     render_started,
                 }
             })
@@ -421,7 +447,7 @@ where
         Ok(Self {
             off,
             position,
-            rendered_frames,
+            progress: progress_rx,
             max_block_frames,
         })
     }
@@ -463,32 +489,42 @@ where
     where
         R: MaybeSend + 'static,
     {
-        let mut seen = self.rendered_frames.load(Ordering::Acquire);
+        let mut seen = self.progress.borrow().frames;
+        let mut deadline = Instant::now() + RENDER_LIVENESS_BUDGET;
         let mut call = std::pin::pin!(self.off.call(job));
         loop {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .min(__hang_detector.remaining());
             hang_tick!(format!(
-                "Host render: awaiting owner-thread progress (rendered_frames={seen})"
+                "Host render: awaiting owner-thread progress (rendered_frames={seen}, remaining={remaining:?})"
             ));
-            if let Ok(answer) =
-                kithara::platform::time::timeout(__hang_detector.remaining(), call.as_mut()).await
-            {
+            if let Ok(answer) = kithara::platform::time::timeout(remaining, call.as_mut()).await {
                 hang_reset!();
                 return answer;
             }
-            let current = self.rendered_frames.load(Ordering::Acquire);
-            if current > seen {
-                seen = current;
-                hang_reset!();
-            } else {
-                hang_tick!(format!(
-                    "Host render: no rendered-frame progress within liveness budget (rendered_frames={seen})"
-                ));
-                panic!("offline Host render made no progress within its liveness budget");
+            let current = *self.progress.borrow();
+            let now = Instant::now();
+            if current.frames > seen
+                && let Some(last_progress) = current.at
+            {
+                let next_deadline = last_progress.min(now) + RENDER_LIVENESS_BUDGET;
+                if next_deadline > now {
+                    seen = current.frames;
+                    deadline = next_deadline;
+                    hang_reset!();
+                    continue;
+                }
             }
+            hang_tick!(format!(
+                "Host render: no rendered-frame progress within liveness budget (rendered_frames={}, seen={seen})",
+                current.frames
+            ));
+            panic!("offline Host render made no progress within its liveness budget");
         }
     }
 
-    /// Run a sequence whose caller owns per-operation progress and test deadlines.
+    /// Runs a render sequence supervised by the per-block progress liveness watchdog.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn sequence<R>(
         &self,
@@ -497,10 +533,10 @@ where
     where
         R: Send + 'static,
     {
-        self.off.call(job).await
+        self.call_progress(job).await
     }
 
-    /// Runs an owner-thread render sequence whose caller tracks per-block progress.
+    /// Runs an owner-thread render sequence supervised by the per-block progress liveness watchdog.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn on_owner<R>(
         &self,
@@ -510,7 +546,7 @@ where
         R: Send + 'static,
     {
         let max_block_frames = self.max_block_frames;
-        self.sequence(move |state| {
+        self.call_progress(move |state| {
             job(OfflineHostRender {
                 state,
                 max_block_frames,
@@ -744,7 +780,7 @@ where
     let mut sink = ProgressSink {
         samples: out,
         channels: usize::from(spec.channels()),
-        rendered_frames: &state.rendered_frames,
+        progress: &state.progress,
     };
     state
         .host
@@ -793,9 +829,7 @@ where
         cursor = end;
         rendered += report.frames;
         if report.frames > 0 {
-            state
-                .rendered_frames
-                .fetch_add(report.frames, Ordering::Release);
+            record_render_progress(&state.progress, report.frames);
             hang_reset!();
         }
     }
@@ -816,7 +850,7 @@ impl RenderSink for DiscardSink {
 struct ProgressSink<'a> {
     samples: &'a mut Vec<f32>,
     channels: usize,
-    rendered_frames: &'a AtomicU64,
+    progress: &'a watch::Sender<RenderProgress>,
 }
 
 impl RenderSink for ProgressSink<'_> {
@@ -824,9 +858,7 @@ impl RenderSink for ProgressSink<'_> {
         self.samples.extend_from_slice(samples);
         let frames = u64::try_from(samples.len() / self.channels)
             .expect("rendered block frame count fits u64");
-        if frames > 0 {
-            self.rendered_frames.fetch_add(frames, Ordering::Release);
-        }
+        record_render_progress(self.progress, frames);
         Ok(())
     }
 }

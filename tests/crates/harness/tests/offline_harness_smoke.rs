@@ -211,8 +211,16 @@ fn offline_slow_host_config()
         .build()
 }
 
-#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
-async fn progressing_multiblock_render_outlives_one_block_liveness_budget() {
+#[cfg(feature = "flash")]
+async fn slow_offline_host(
+    delay: Duration,
+) -> (
+    kithara_integration_tests::offline::OfflineHostHarness<
+        kithara_integration_tests::bufpool_ext::TestPools,
+        SlowBlockOwner<kithara_integration_tests::bufpool_ext::TestPools>,
+    >,
+    kithara::platform::sync::Arc<kithara::platform::sync::CondvarGate<u64>>,
+) {
     let gate = kithara::platform::sync::Arc::new(kithara::platform::sync::CondvarGate::new(0_u64));
     let owner_gate = kithara::platform::sync::Arc::clone(&gate);
     let host = kithara_integration_tests::offline::OfflineHostHarness::<
@@ -221,12 +229,45 @@ async fn progressing_multiblock_render_outlives_one_block_liveness_budget() {
     >::layered(offline_slow_host_config(), None, move |core| {
         SlowBlockOwner {
             core,
-            delay: Duration::from_secs(1),
+            delay,
             gate: owner_gate,
         }
     })
     .await
     .expect("slow offline host opens");
+    (host, gate)
+}
+
+#[cfg(feature = "flash")]
+async fn expect_watchdog_panic<F: Future>(fut: F, label: &str) {
+    let panic = {
+        let mut fut = std::pin::pin!(fut);
+        std::future::poll_fn(|cx| {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Future::poll(fut.as_mut(), cx)
+            })) {
+                Ok(std::task::Poll::Ready(_)) => std::task::Poll::Ready(None),
+                Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+                Err(payload) => std::task::Poll::Ready(Some(payload)),
+            }
+        })
+        .await
+    };
+    let payload = panic.unwrap_or_else(|| panic!("{label}: expected 5s watchdog panic"));
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        message.contains("call_progress") || message.contains("liveness budget"),
+        "{label}: unexpected watchdog panic: {message}"
+    );
+}
+
+#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+async fn progressing_multiblock_render_outlives_one_block_liveness_budget() {
+    let (host, gate) = slow_offline_host(Duration::from_secs(1)).await;
     let started = time::Instant::now();
     let samples = host.render(6 * BLOCK_FRAMES).await;
     assert_eq!(samples, vec![0.0; 6 * BLOCK_FRAMES * OUTPUT_CHANNELS]);
@@ -251,36 +292,80 @@ async fn stalled_render_still_trips_liveness_budget() {
         let since = owner_gate.current();
         owner_gate.wait_timeout(since, Duration::from_secs(6));
     });
-    let panic = {
-        let mut fut = std::pin::pin!(host.render_observed(BLOCK_FRAMES, move |_| {
+    expect_watchdog_panic(
+        host.render_observed(BLOCK_FRAMES, move |_| {
             if let Some(wait) = stalled.take() {
                 wait();
             }
-        }));
-        std::future::poll_fn(|cx| {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Future::poll(fut.as_mut(), cx)
-            })) {
-                Ok(std::task::Poll::Ready(_)) => std::task::Poll::Ready(None),
-                Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
-                Err(payload) => std::task::Poll::Ready(Some(payload)),
-            }
-        })
-        .await
-    };
+        }),
+        "stalled_render_still_trips_liveness_budget",
+    )
+    .await;
     let elapsed = started.elapsed();
     gate.signal();
-    let payload = panic.expect("stalled offline render must trip 5s watchdog");
-    let message = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or("");
-    assert!(
-        message.contains("call_progress") || message.contains("liveness budget"),
-        "unexpected watchdog panic: {message}"
-    );
     assert!(elapsed < Duration::from_secs(6));
+    host.close().await;
+}
+
+#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+async fn progress_then_stall_still_trips_liveness_budget() {
+    use kithara::platform::sync::WaitGate as _;
+
+    let stall_gate =
+        kithara::platform::sync::Arc::new(kithara::platform::sync::CondvarGate::new(0_u64));
+    let owner_stall = kithara::platform::sync::Arc::clone(&stall_gate);
+    let (host, render_gate) = slow_offline_host(Duration::from_secs(1)).await;
+    let started = time::Instant::now();
+    let mut calls = 0_u8;
+    expect_watchdog_panic(
+        host.render_observed(BLOCK_FRAMES, move |_| {
+            calls += 1;
+            if calls == 2 {
+                let since = owner_stall.current();
+                owner_stall.wait_timeout(since, Duration::from_secs(6));
+            }
+        }),
+        "progress_then_stall_still_trips_liveness_budget",
+    )
+    .await;
+    let elapsed = started.elapsed();
+    stall_gate.signal();
+    assert!(
+        elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(7),
+        "watchdog must trip 5s after the 1s block completed (elapsed={elapsed:?})"
+    );
+    assert_eq!(host.position(), BLOCK_FRAMES as u64);
+    drop(render_gate);
+    host.close().await;
+}
+
+#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+async fn stalled_on_owner_still_trips_liveness_budget() {
+    use kithara::platform::sync::WaitGate as _;
+
+    let stall_gate =
+        kithara::platform::sync::Arc::new(kithara::platform::sync::CondvarGate::new(0_u64));
+    let owner_stall = kithara::platform::sync::Arc::clone(&stall_gate);
+    let (host, render_gate) = slow_offline_host(Duration::from_secs(1)).await;
+    let started = time::Instant::now();
+    expect_watchdog_panic(
+        host.on_owner(move |mut owner| {
+            let mut out = Vec::new();
+            let _ = owner.render_into(BLOCK_FRAMES, &mut out);
+            let since = owner_stall.current();
+            owner_stall.wait_timeout(since, Duration::from_secs(6));
+        }),
+        "stalled_on_owner_still_trips_liveness_budget",
+    )
+    .await;
+    let elapsed = started.elapsed();
+    stall_gate.signal();
+    assert!(
+        elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(7),
+        "batched on_owner watchdog must trip 5s after the 1s block completed (elapsed={elapsed:?})"
+    );
+    assert_eq!(host.position(), BLOCK_FRAMES as u64);
+    drop(render_gate);
     host.close().await;
 }
 
