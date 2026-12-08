@@ -19,8 +19,10 @@ use crate::{
 
 impl DriverIo for MmapDriver {
     /// A re-download writes the new generation to a temp file so it never aliases the
-    /// still-published committed snapshot; commit flushes that temp generation's dirty pages before
-    /// dropping the map and renaming, so the republished mmap sees them.
+    /// still-published committed snapshot; commit drops that map and renames the temp file over the
+    /// canonical path. The read-only reopen shares the page cache with the dropped writable map, so
+    /// it sees the new generation without `msync`; Windows flushes the view first. Durability
+    /// belongs to the caller's barrier.
     fn commit(&self, final_len: Option<u64>) -> StorageResult<()> {
         self.retired.lock().collect();
         let mut mmap_guard = self.mmap.lock();

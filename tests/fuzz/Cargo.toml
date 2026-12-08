@@ -38,11 +38,13 @@ pool-bytes = 67108864
 max-sample-rate = 384000
 max-channels = 8
 
-# The deliberate control runs only when it is named.
+# The deliberate control runs only when it is named. The RSS bound sits above
+# the instrumented binary's resting footprint (about 150 MiB under ASan on
+# x86_64 Linux), so a stalled open ends on the timeout rather than on memory.
 [package.metadata.kithara.fuzz.policy.invocation-control]
 base = "shared"
 timeout-secs = 5
-rss-limit-mb = 128
+rss-limit-mb = 512
 max-len = 4096
 
 [package.metadata.kithara.fuzz.targets]
