@@ -74,11 +74,7 @@ struct SvfFixedPrepared {
     coefficients: [f64; 4],
 }
 
-fn prepare_svf_fixed(
-    frames: usize,
-    response: Response,
-    mode: SvfFixedMode,
-) -> SvfFixedPrepared {
+fn prepare_svf_fixed(frames: usize, response: Response, mode: SvfFixedMode) -> SvfFixedPrepared {
     let rate = NonZeroU32::new(48_000).expect("rate");
     let samples: Vec<_> = tone(frames)
         .into_iter()
@@ -343,8 +339,12 @@ struct LayoutPrepared {
 }
 
 fn prepare_planar(samples: &[f32], channels: NonZeroUsize, frames: usize) -> PlanarBuffer {
-    let spec = AudioSpec::new(ChannelLayout::unspecified(u16::try_from(channels.get()).expect("bench channel count")), NonZeroU32::MIN);
-    let mut buffer = PlanarBuffer::new(&pools(), spec, FrameCount::new(frames)).expect("prepared storage fits");
+    let spec = AudioSpec::new(
+        ChannelLayout::unspecified(u16::try_from(channels.get()).expect("bench channel count")),
+        NonZeroU32::MIN,
+    );
+    let mut buffer =
+        PlanarBuffer::new(&pools(), spec, FrameCount::new(frames)).expect("prepared storage fits");
     buffer.as_samples_mut().copy_from_slice(samples);
     buffer
 }
@@ -359,7 +359,11 @@ fn prepare_layout(
         frames,
         channels,
         operation,
-        planar: prepare_planar(&planes.concat()[..channels.get() * frames], channels, frames),
+        planar: prepare_planar(
+            &planes.concat()[..channels.get() * frames],
+            channels,
+            frames,
+        ),
         restored: planes.clone(),
         interleaved: vec![0.0_f32; channels.get() * frames],
         noisy: vec![f32::from_bits(1); frames],
@@ -437,16 +441,21 @@ fn native_layout(mut prepared: LayoutPrepared) -> LayoutPrepared {
             0..prepared.frames,
         ),
         LayoutOperation::Interleave => {
-            kithara_dsp::interleave_into(std::hint::black_box(prepared.planar.view()), &mut prepared.interleaved)
-                .expect("prepared output fits");
-        },
+            kithara_dsp::interleave_into(
+                std::hint::black_box(prepared.planar.view()),
+                &mut prepared.interleaved,
+            )
+            .expect("prepared output fits");
+        }
         LayoutOperation::Deinterleave => kithara_dsp::deinterleave_variable(
             std::hint::black_box(&prepared.interleaved),
             prepared.channels,
             &mut prepared.restored,
             0..prepared.frames,
         ),
-        LayoutOperation::Sanitize => kithara_dsp::sanitize(std::hint::black_box(&mut prepared.noisy)),
+        LayoutOperation::Sanitize => {
+            kithara_dsp::sanitize(std::hint::black_box(&mut prepared.noisy))
+        }
     }
     prepared
 }
@@ -456,7 +465,9 @@ struct VectorPrepared {
 }
 
 fn prepare_vector(size: usize) -> VectorPrepared {
-    VectorPrepared { samples: tone(size) }
+    VectorPrepared {
+        samples: tone(size),
+    }
 }
 
 #[metabench::benchmark(KERNEL_VECTOR, "vector", "case", gungraun_setup = prepare_vector)]
@@ -639,24 +650,27 @@ struct RatioRampPrepared {
     kernel: kithara_dsp::routes::ratio_ramp::Kernel,
 }
 
-fn prepare_ratio_ramp(
-    frames: usize,
-    implementation: RatioImplementation,
-) -> RatioRampPrepared {
+fn prepare_ratio_ramp(frames: usize, implementation: RatioImplementation) -> RatioRampPrepared {
     let native: kithara_dsp::routes::ratio_ramp::Kernel = kithara_dsp::ratio_ramp;
     let kernel = match implementation {
-        RatioImplementation::Simd => kithara_dsp::routes::ratio_ramp::routes()
-            .next()
-            .expect("ratio route")
-            .1,
-        RatioImplementation::Scalar => kithara_dsp::routes::ratio_ramp::routes()
-            .nth(1)
-            .expect("ratio route")
-            .1,
-        RatioImplementation::Entry => kithara_dsp::routes::ratio_ramp::routes()
-            .nth(2)
-            .expect("ratio route")
-            .1,
+        RatioImplementation::Simd => {
+            kithara_dsp::routes::ratio_ramp::routes()
+                .next()
+                .expect("ratio route")
+                .1
+        }
+        RatioImplementation::Scalar => {
+            kithara_dsp::routes::ratio_ramp::routes()
+                .nth(1)
+                .expect("ratio route")
+                .1
+        }
+        RatioImplementation::Entry => {
+            kithara_dsp::routes::ratio_ramp::routes()
+                .nth(2)
+                .expect("ratio route")
+                .1
+        }
         RatioImplementation::Native => native,
     };
     RatioRampPrepared {
@@ -730,7 +744,8 @@ struct MultiplySquaredPrepared {
 }
 
 fn prepare_multiply_squared(
-    frames: usize, implementation: NativeOrScalar,
+    frames: usize,
+    implementation: NativeOrScalar,
 ) -> MultiplySquaredPrepared {
     MultiplySquaredPrepared {
         output: tone(frames),
@@ -1074,16 +1089,12 @@ fn native_crossover(mut prepared: CrossoverPrepared) -> CrossoverPrepared {
             prepared.frames,
         );
     } else {
-        prepared
-            .svf
-            .as_mut()
-            .expect("SVF implementation")
-            .sum_with(
-                std::hint::black_box(&mut prepared.io),
-                std::hint::black_box(&prepared.gains),
-                prepared.frames,
-                prepared.kernel.expect("split kernel"),
-            );
+        prepared.svf.as_mut().expect("SVF implementation").sum_with(
+            std::hint::black_box(&mut prepared.io),
+            std::hint::black_box(&prepared.gains),
+            prepared.frames,
+            prepared.kernel.expect("split kernel"),
+        );
     }
     std::hint::black_box(&prepared.io);
     prepared
@@ -1132,12 +1143,11 @@ struct SvfPrepared {
 
 fn prepare_svf(frames: usize, response: Response) -> SvfPrepared {
     let rate = NonZeroU32::new(48_000).expect("rate");
-    let tone: Vec<f32> = std::iter::successors(Some(0.0_f32), |phase| {
-        Some(phase + consts::TONE_STEP)
-    })
-    .take(frames)
-    .map(|phase| 0.25 * phase.sin())
-    .collect();
+    let tone: Vec<f32> =
+        std::iter::successors(Some(0.0_f32), |phase| Some(phase + consts::TONE_STEP))
+            .take(frames)
+            .map(|phase| 0.25 * phase.sin())
+            .collect();
     let planes = [tone.clone(), tone];
     let cutoffs = vec![4000.0; frames];
     let mut filter = StateVariableFilter::<2>::new();
@@ -1199,12 +1209,11 @@ fn prepare_interp(ratio: f64, method: Interpolation) -> InterpPrepared {
         .map(f32::sin)
         .take(1028)
         .collect();
-    let positions: Vec<f32> = std::iter::successors(Some(1.0_f64), |position| {
-        Some(position + ratio)
-    })
-    .take_while(|position| *position < 1024.0)
-    .filter_map(|position| position.to_f32())
-    .collect();
+    let positions: Vec<f32> =
+        std::iter::successors(Some(1.0_f64), |position| Some(position + ratio))
+            .take_while(|position| *position < 1024.0)
+            .filter_map(|position| position.to_f32())
+            .collect();
     InterpPrepared {
         method,
         window,
@@ -1437,8 +1446,7 @@ struct AutocorrelationPrepared {
 fn prepare_autocorrelation(size: usize) -> AutocorrelationPrepared {
     let region = pools();
     AutocorrelationPrepared {
-        acf: Autocorrelation::new(NonZeroUsize::new(size).expect("size"), &region)
-            .expect("acf"),
+        acf: Autocorrelation::new(NonZeroUsize::new(size).expect("size"), &region).expect("acf"),
         frame: tone(size),
         output: vec![0.0_f32; size],
     }
