@@ -295,8 +295,14 @@ where
     /// to the playhead. The peer serializes publication off the audio thread.
     pub(crate) fn refresh_cached(&self) {
         let session = self.active_session();
-        let cached = session.variant().cached_duration(session.position());
+        let variant = session.variant();
+        // Check completion before sampling the span so a concurrent final commit cannot outrun it.
+        let completion = variant.take_cache_complete();
+        let cached = variant.cached_duration(session.position());
         self.playhead.set_cached(CachedSpan::Duration(cached));
+        if let Some(completion) = completion {
+            variant.event_bus().publish(completion);
+        }
     }
 
     /// Install the peer's `reader_advanced` wake so the `on_slow` hook can
@@ -3135,6 +3141,33 @@ pub(super) mod tests {
         ));
         coord.refresh_cached();
         (coord, ctx)
+    }
+
+    #[kithara::test(tokio)]
+    async fn cache_complete_follows_active_cached_span_publication() {
+        let (coord, bus, ctx, _abr) = switch_coord_sized(AbrReason::ManualOverride, 4);
+        let mut events = bus.subscribe::<HlsEvent>();
+        let playhead = coord.playhead_read();
+        coord.variants[0].rebuild(&ctx, 0);
+        for command in coord.dispatch_active(&ctx, 4) {
+            settle_command(command);
+        }
+
+        assert_eq!(playhead.cached(), Duration::ZERO);
+        assert!(
+            events.try_recv().is_err(),
+            "cache completion must wait for the reader-side projection"
+        );
+
+        coord.refresh_cached();
+
+        assert_eq!(playhead.cached(), Duration::from_secs(8));
+        assert!(matches!(
+            events.try_recv().expect("cache completion").event,
+            HlsEvent::CacheComplete { .. }
+        ));
+        coord.refresh_cached();
+        assert!(events.try_recv().is_err(), "completion is published once");
     }
 
     #[kithara::test(tokio)]
