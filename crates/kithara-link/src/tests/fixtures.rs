@@ -629,6 +629,7 @@ impl HostedDeck<TestPools> for ScriptedTrack {
     fn wants_output(&self) -> bool {
         Track::wants_output(self)
     }
+
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         None
     }

@@ -77,9 +77,11 @@ impl LibrarySource for Tracks {
     fn id(&self) -> &str {
         "startup"
     }
+
     fn row_key(&self, row: usize) -> Option<&str> {
         self.tracks.get(row).map(|track| track.source.as_str())
     }
+
     fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>> {
         self.tracks
             .iter()

@@ -45,8 +45,8 @@ pub(crate) struct Decision {
 
 impl Decision {
     const ABORTED: usize = usize::MAX - 1;
-
     const PUBLISHED: usize = usize::MAX;
+
     fn abort(&self) -> bool {
         let mut current = self.remaining.load(Ordering::SeqCst);
         while current < Self::ABORTED {

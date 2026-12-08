@@ -4981,9 +4981,11 @@ mod alias_publication {
         }
 
         fn exit(&self, _: &Id) {}
+
         fn new_span(&self, attrs: &Attributes<'_>) -> Id {
             NoSubscriber::new().new_span(attrs)
         }
+
         fn record(&self, _: &Id, _: &Record<'_>) {}
         fn record_follows_from(&self, _: &Id, _: &Id) {}
     }

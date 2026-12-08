@@ -229,6 +229,7 @@ struct FailedSource(TrackFailureKind);
 
 impl AudioSource for FailedSource {
     type Chunk = AudioChunk;
+
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
     }

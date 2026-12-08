@@ -50,9 +50,7 @@ impl Container<'_> {
     /// lasts.
     pub(super) const NICE_LIMIT: u8 = 40;
     pub(super) const PIDS_LIMIT: u32 = 8192;
-
     const TMPDIR: &'static str = "/run/kithara-ci-tests";
-
     pub(super) const WORKSPACE: &'static str = "/runner/_work";
 
     /// Where a runner's jobs build: every lane's directory, the alias pointing
@@ -156,6 +154,7 @@ impl Container<'_> {
     pub(super) fn kache(host: &LinuxHost, runner: &LinuxRunner) -> PathBuf {
         host.compiler_cache_root().join(&runner.cache_scope)
     }
+
     pub(super) fn mount_type(source: &str) -> &'static str {
         if Path::new(source).is_absolute() {
             "bind"

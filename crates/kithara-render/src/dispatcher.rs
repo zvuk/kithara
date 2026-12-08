@@ -114,6 +114,7 @@ pub trait Open: Debug {
 /// Mutable lane state accessed only by the dispatcher that owns the task.
 pub trait LaneTask: Task {
     fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+
     /// Whether the lane holds its preload.
     ///
     /// # Errors

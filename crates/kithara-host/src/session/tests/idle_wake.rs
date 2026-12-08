@@ -407,6 +407,7 @@ impl HostedDeck<TestPools> for ReceiptStagerDeck {
     fn wants_output(&self) -> bool {
         false
     }
+
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         Some(&self.worker)
     }
@@ -516,6 +517,7 @@ impl HostedDeck<TestPools> for TrackDeck {
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         Some(&self.prep.worker)
     }
+
     delegate::delegate! {
         to self.track {
             fn wants_output(&self) -> bool;

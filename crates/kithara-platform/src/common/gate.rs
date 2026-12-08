@@ -158,11 +158,8 @@ impl Default for ThreadGate {
 
 impl ThreadGate {
     const FLAGS: u64 = Self::WAITING | Self::POSTED;
-
     const POSTED: u64 = 1 << 62;
-
     const SEQUENCE_MASK: u64 = !Self::FLAGS;
-
     const WAITING: u64 = 1 << 63;
 
     fn advance(&self) -> u64 {
@@ -180,12 +177,14 @@ impl ThreadGate {
             }
         }
     }
+
     /// Whether a signal moved the edge past `since`. Sequentially consistent:
     /// it pairs with the waiter flag [`signal`](WaitGate::signal) reads, so
     /// either the waiter sees the edge or the signaller sees the waiter.
     fn moved(&self, since: u64) -> bool {
         Self::sequence(self.state.load(Ordering::SeqCst)) != since
     }
+
     /// Record a deferred edge without waking the waiter: one atomic RMW, no
     /// syscall, so a real-time thread may call it. The next wait observes it,
     /// and a [`wait_poll_timeout`](Self::wait_poll_timeout) poll observes it at
@@ -194,6 +193,7 @@ impl ThreadGate {
         self.state.fetch_or(Self::POSTED, Ordering::SeqCst);
         self.backend.post();
     }
+
     /// Writer-held retirees make signal guard drops pure decrements; reclaim
     /// quiesced ones here, off the signal path.
     fn publish_waiter(&self) {
