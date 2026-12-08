@@ -7,6 +7,7 @@ use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 #[cfg(feature = "spectrum")]
 use kithara_dsp::spectrum::{Autocorrelation, Fft, FftLen, prediction_difference};
 use kithara_dsp::{
+    curve::CurveShape,
     fade::{self, FadeCurve},
     filter::{
         Biquad, Coefficients, Crossover, FilterError, Hertz, Response, StateVariableFilter, Type,
@@ -284,6 +285,24 @@ fn interpolation_never_allocates() {
             interpolate(Interpolation::Linear, &window, &[f32::NAN], &mut output),
             Err(InterpError::OutOfWindow)
         );
+    });
+}
+
+#[kithara::test(native)]
+fn parameter_curves_never_allocate() {
+    let shapes = [
+        CurveShape::HOLD,
+        CurveShape::LINEAR,
+        CurveShape::cubic(0.2, 0.6).expect("bounded handles"),
+    ];
+    let mut positions = vec![0.5_f64; 513];
+    assert_no_alloc(|| {
+        for shape in shapes {
+            for frames in [0, 1, 13, 513] {
+                let values = positions.get_mut(..frames).expect("prepared positions");
+                shape.process(values, [0.75, 0.25]);
+            }
+        }
     });
 }
 
