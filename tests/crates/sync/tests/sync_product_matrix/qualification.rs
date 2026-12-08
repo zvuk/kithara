@@ -389,7 +389,7 @@ async fn primary_capture(
         .captured_source_geometry(case, frames)
         .expect("the primary execution retains every native source law");
     assert_eq!(geometry.len(), case.decks);
-    let (events, overflowed) = usdt_trace::recorded();
+    let (mut events, overflowed) = usdt_trace::recorded();
     assert!(
         !overflowed,
         "the primary input window retains its native observations"
@@ -412,9 +412,16 @@ async fn primary_capture(
             "pre-effect-input",
         );
         saved.evidence("input_domain", serde_json::json!({"role":"actual installed DeckEffect input before gain and master", "deck":deck, "frames":frames, "rate":RATE}));
-        saved
-            .retain_native("primary-source", &events, overflowed)
-            .expect("retain primary source correspondence for pre-effect input");
+        let (returned_events, returned_saved) = tokio::task::spawn_blocking(move || {
+            saved
+                .retain_native("primary-source", &events, overflowed)
+                .expect("retain primary source correspondence for pre-effect input");
+            (events, saved)
+        })
+        .await
+        .expect("pre-effect native correspondence artifact joins");
+        events = returned_events;
+        let mut saved = returned_saved;
         saved.push(&pcm);
         if key_lock {
             let reference = rig
