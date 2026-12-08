@@ -62,6 +62,12 @@ pub enum TrackCommand {
         speed: SpeedCurve,
         at: SessionFrame,
     },
+    /// Joins the operation owner's decision with one native lane vote.
+    ProposeSpeed {
+        speed: SpeedCurve,
+        at: SessionFrame,
+        participant: kithara_command::Participant,
+    },
     /// Opens a new segment at the output route's rate.
     SetHostRate {
         rate: NonZeroU32,

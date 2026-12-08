@@ -37,13 +37,13 @@ pub struct Inbox<P: Protocol> {
 pub struct Timed<'inbox, P: Protocol> {
     /// Commands in the order the executor applies them.
     #[field(get(copy))]
-    commands: &'inbox [P::Command],
+    pub(in crate::channel) commands: &'inbox [P::Command],
     /// Whether this batch belongs to the accepted schedule.
     #[field(get(copy))]
-    published: bool,
+    pub(in crate::channel) published: bool,
     /// Frame the batch applies on.
     #[field(get(copy))]
-    at: P::Clock,
+    pub(in crate::channel) at: P::Clock,
 }
 
 /// One stretch of a block an executor renders through [`Inbox::run_block`].
@@ -146,85 +146,12 @@ impl<P: Protocol> Inbox<P> {
     /// Existing future batches are never removed to make a candidate admissible.
     /// The executor must call this before rendering and keep the validated basis
     /// unchanged, or refuse the proposal before changing it.
-    pub fn prepare_timed<F>(&mut self, start: P::Clock, mut validate: F) -> bool
+    pub fn prepare_timed<F>(&mut self, start: P::Clock, validate: F) -> bool
     where
         F: FnMut(Timed<'_, P>) -> Result<(), P::Refusal>,
     {
         self.drain();
-        let mut changed = self.reject_aborted_proposals();
-        while let Some(mut sent) = self.docket.schedule.take_proposal() {
-            let conflict = self.docket.schedule.earliest().is_some()
-                || !self.docket.arrived.is_empty()
-                || !self.docket.parked.is_empty()
-                || !self.docket.committed.is_empty();
-            let Some(participant) = sent.publication.as_mut() else {
-                unreachable!("take_proposal returns a participant");
-            };
-            if participant.state() == PublicationState::Aborted || (conflict && participant.abort())
-            {
-                changed = true;
-                self.level().reject(sent, Rejection::Aborted);
-                continue;
-            }
-            if !self.docket.committed.is_empty() {
-                changed = true;
-                self.level().reject(sent, Rejection::Stale);
-                continue;
-            }
-            if conflict {
-                changed = true;
-                // Only an already accepted proposal can exclude later arrivals.
-                while let Some(other) = self
-                    .docket
-                    .schedule
-                    .pop()
-                    .or_else(|| self.docket.arrived.pop())
-                    .or_else(|| self.docket.parked.pop())
-                {
-                    self.level().reject(other, Rejection::Aborted);
-                }
-            }
-            if !participant.is_prepared() {
-                changed = true;
-                let When::At(at) = sent.when else {
-                    unreachable!("proposals always have a fixed frame");
-                };
-                let rejection = if P::frames_since(at, start).is_none() {
-                    Some(Rejection::Late)
-                } else if !self.docket.ledger.is_current(&sent.batch.basis) {
-                    Some(Rejection::Stale)
-                } else {
-                    validate(Timed {
-                        at,
-                        commands: &sent.batch.commands,
-                        published: false,
-                    })
-                    .err()
-                    .map(Rejection::Refused)
-                };
-                if let Some(rejection) = rejection {
-                    self.level().reject(sent, rejection);
-                    continue;
-                }
-                participant.prepare();
-            }
-            self.docket.schedule.insert(sent);
-            break;
-        }
-        changed
-    }
-
-    fn reject_aborted_proposals(&mut self) -> bool {
-        let mut changed = false;
-        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
-            sent.publication
-                .as_ref()
-                .is_some_and(|participant| participant.state() == PublicationState::Aborted)
-        }) {
-            changed = true;
-            self.level().reject(sent, Rejection::Aborted);
-        }
-        changed
+        self.level().prepare_timed(start, validate)
     }
 
     /// Whether a timed proposal still owns this level.

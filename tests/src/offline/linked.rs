@@ -326,12 +326,23 @@ impl ObservedTrack {
             TrackCommand::Align { to, at, .. } => Some(
                 serde_json::json!({"Align": {"to_ns": to.as_nanos().to_string(), "speed": null, "at": i64::from(*at)}}),
             ),
+            TrackCommand::ProposeSpeed { at, .. } => Some(
+                serde_json::json!({"SetSpeed": {"speed": null, "at": format!("{:?}", When::At(*at))}}),
+            ),
             TrackCommand::SetSpeed { at, .. } => {
                 Some(serde_json::json!({"SetSpeed": {"speed": null, "at": format!("{at:?}")}}))
             }
             _ => None,
         };
         details.map(|details| self.trace_entry("command", &details, out))
+    }
+
+    fn seek_origin(&self, command: &TrackCommand) -> Option<LinkReceiptOrigin> {
+        match (command, self.inner.snapshot().attached) {
+            (TrackCommand::Seek { .. }, true) => Some(LinkReceiptOrigin::Deck),
+            (TrackCommand::Seek { .. }, false) => Some(LinkReceiptOrigin::Lane),
+            _ => None,
+        }
     }
 
     fn native_seek(&self, command: &TrackCommand) -> Option<(Position, TrackSnapshot)> {
@@ -572,16 +583,14 @@ impl Player for ObservedTrack {
         let traced = self.trace_command(&command, out);
         let loading = matches!(command, TrackCommand::Load { .. });
         let native = self.native_seek(&command);
-        let seek_origin = matches!(command, TrackCommand::Seek { .. }).then(|| {
-            if self.inner.snapshot().attached {
-                LinkReceiptOrigin::Deck
-            } else {
-                LinkReceiptOrigin::Lane
-            }
-        });
+        let seek_origin = self.seek_origin(&command);
+        let proposed = matches!(command, TrackCommand::ProposeSpeed { .. });
         let aligned = matches!(command, TrackCommand::Align { .. });
         let speed = match &command {
             TrackCommand::SetSpeed { speed, at } => Some((speed.clone(), *at, None)),
+            TrackCommand::ProposeSpeed { speed, at, .. } => {
+                Some((speed.clone(), When::At(*at), None))
+            }
             TrackCommand::Align { to, speed, at } => Some((
                 speed.clone(),
                 When::At(*at - self.inner.snapshot().declick),
@@ -649,10 +658,10 @@ impl Player for ObservedTrack {
                     .owner_inputs
                     .iter()
                     .rposition(|input| input.item.is_none_or(|item| item == before.item));
-                let host_input = observation
-                    .owner_inputs
-                    .iter()
-                    .rposition(|input| input.trajectory.is_some());
+                let host_input = observation.owner_inputs.iter().rposition(|input| {
+                    input.trajectory.is_some()
+                        || (proposed && matches!(input.kind, LinkOwnerInputKind::Retime))
+                });
                 observation.speeds.push(LinkSpeed {
                     item: before.item,
                     seq: *seq,
@@ -1087,6 +1096,7 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     inner: LinkedQueue<S>,
+    preparing: Option<(usize, kithara_command::PublicationGuard)>,
     observation: Arc<Mutex<LinkObservation>>,
     commands: Arc<Mutex<LinkProbes<S>>>,
 }
@@ -1326,6 +1336,7 @@ where
 {
     delegate::delegate! {
         to self.inner {
+            fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara::play::TempoBounds;
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn resource_prep(&self) -> Option<&ResourcePrep<S>>;
@@ -1334,6 +1345,48 @@ where
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn release(&mut self);
         }
+    }
+
+    fn accept_tempo(&mut self, trajectory: &TempoTrajectory) {
+        let mut observation = self.observation.lock();
+        if let Some((index, _)) = self.preparing.take().filter(|(_, decision)| {
+            decision.state() == kithara_command::PublicationState::Published
+        }) {
+            observation.owner_inputs[index].trajectory = Some(trajectory.clone());
+        } else {
+            observation.owner_inputs.push(LinkOwnerInput {
+                item: None,
+                at: None,
+                trajectory: Some(trajectory.clone()),
+                kind: LinkOwnerInputKind::Retime,
+            });
+        }
+        drop(observation);
+        self.inner.accept_tempo(trajectory);
+    }
+
+    fn prepare_tempo(
+        &mut self,
+        proposal: &mut kithara::play::TempoProposal<'_>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        if let Some(decision) = proposal
+            .participants
+            .last()
+            .map(kithara_command::Participant::guard)
+        {
+            let mut observation = self.observation.lock();
+            let index = observation.owner_inputs.len();
+            observation.owner_inputs.push(LinkOwnerInput {
+                item: None,
+                at: Some(proposal.at),
+                trajectory: None,
+                kind: LinkOwnerInputKind::Retime,
+            });
+            drop(observation);
+            self.preparing = Some((index, decision));
+        }
+        self.inner.prepare_tempo(proposal, out)
     }
 
     fn hold(&mut self, waker: Waker) {
@@ -1599,6 +1652,7 @@ where
             }));
             let deck = host.insert(ObservedQueue {
                 inner: queue,
+                preparing: None,
                 observation: observation.clone(),
                 commands: commands.clone(),
             })?;

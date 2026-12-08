@@ -85,7 +85,12 @@ impl Player for PlayerImpl {
             | TrackCommand::Supersede) => self.apply_transport(command, out),
             TrackCommand::Configure(change, at) => self.configure(change, at, out),
             TrackCommand::SetSpeed { speed, at } => self.set_speed(speed, at, out),
-            TrackCommand::AdmitSpeed { speed, at } => self.admit_speed(speed, at, out),
+            TrackCommand::AdmitSpeed { speed, at } => self.admit_speed(speed, at, out, None),
+            TrackCommand::ProposeSpeed {
+                speed,
+                at,
+                participant,
+            } => self.admit_speed(speed, at, out, Some(participant)),
             TrackCommand::Release => self.release_track(out),
             TrackCommand::Seat { slot, at } => self.seat_at(slot, at, out),
             TrackCommand::Clock(clock) => {

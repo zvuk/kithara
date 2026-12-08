@@ -217,6 +217,7 @@ impl<P: Track> Linked<P> {
 
     /// A new grid turns a track waiting for one to SYNC and aligns a synchronized one.
     fn take_grid(&mut self, model: BeatGridModel, out: &mut Outbox<'_>) {
+        self.tempo = None;
         self.grid = Some(model);
         if self.continuation.is_some() {
             return;
@@ -416,11 +417,12 @@ impl<P: Track> Player for Linked<P> {
     }
 
     fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
+        self.adopt_tempo();
         self.keep_clock(out);
         self.inner.tick(now, out);
         self.drain_lane_receipts();
         self.update_correction();
-        if self.synced() {
+        if self.synced() && self.tempo.is_none() {
             self.renew_plan(out);
             self.realign(out);
         }
@@ -462,6 +464,10 @@ impl<P: Track> Player for Linked<P> {
 }
 
 impl<P: Track> Track for Linked<P> {
+    fn accept_tempo(&mut self, trajectory: &TempoTrajectory) {
+        self.host.clone_from(trajectory);
+    }
+
     fn admit(
         &mut self,
         change: TrackSettingsChange,
@@ -585,6 +591,7 @@ impl<P: Track> Track for Linked<P> {
     }
 
     fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
+        self.adopt_tempo();
         let receipt = self.inner.lane_receipt()?;
         match &receipt {
             Settled::Applied { seq, at } => self.correction_applied(*seq, *at),
@@ -616,12 +623,23 @@ impl<P: Track> Track for Linked<P> {
                 sample_rate: std::num::NonZeroU32,
             ) -> Result<Option<SessionFrame>, PlayError>;
         }
+        to self {
+            #[call(tempo_inputs)]
+            fn tempo_bounds(&self, pass: kithara_play::DeckPass<'_>) -> kithara_play::TempoBounds;
+            #[call(submit_tempo)]
+            fn prepare_tempo(
+                &mut self,
+                proposal: &mut kithara_play::TempoProposal<'_>,
+                out: &mut Outbox<'_>,
+            ) -> Result<(), PlayError>;
+        }
     }
 }
 
 impl<P: Track> LinkedPlayer for Linked<P> {
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
         if !on {
+            self.tempo = None;
             self.mode = SyncMode::Off;
             self.waiting = None;
             self.cue = None;

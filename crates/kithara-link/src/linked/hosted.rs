@@ -19,6 +19,20 @@ impl<S, P> HostedDeck<S> for Linked<P>
 where
     P: Track + HostedDeck<S>,
 {
+    fn accept_tempo(&mut self, trajectory: &crate::TempoTrajectory) {
+        Track::accept_tempo(self, trajectory);
+    }
+    fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds {
+        Track::tempo_bounds(self, pass)
+    }
+    fn prepare_tempo(
+        &mut self,
+        proposal: &mut kithara_play::TempoProposal<'_>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        Track::prepare_tempo(self, proposal, out)
+    }
+
     fn wants_output(&self) -> bool {
         HostedDeck::wants_output(&self.inner)
     }
@@ -29,10 +43,10 @@ where
             fn resource_prep(&self) -> Option<&kithara_play::ResourcePrep<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
             fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>>;
-            fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);
+            fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
         }
     }
 

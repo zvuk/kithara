@@ -98,6 +98,16 @@ impl<P: Track> Linked<P> {
         cause: Cause,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
+        let (planned, mark) = self.plan_slew(&self.host, at, cause)?;
+        self.close_phase(planned, cause, at, mark, out)
+    }
+
+    pub(super) fn plan_slew(
+        &self,
+        trajectory: &crate::TempoTrajectory,
+        at: SessionFrame,
+        cause: Cause,
+    ) -> Result<(Option<Slew>, SlotMark), PlayError> {
         let Some(grid) = self.grid.as_ref() else {
             return Err(PlayError::NotReady);
         };
@@ -129,7 +139,7 @@ impl<P: Track> Linked<P> {
             Cause::Drift => SlewCause::Drift { from },
         };
         let planned = slew(
-            &self.host,
+            trajectory,
             &source,
             position,
             at,
@@ -137,7 +147,7 @@ impl<P: Track> Linked<P> {
             law,
             self.horizon(),
         );
-        self.close_phase(planned, cause, at, mark, out)
+        Ok((planned, mark))
     }
 
     /// Sends a bounded correction without relocating the sounding track.

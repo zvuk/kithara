@@ -4,7 +4,7 @@ use kithara_host::{
 };
 use kithara_play::{HostedDeck, PlayError, SessionError, TrackCommand, TrackReceipt};
 use kithara_render::bridge::{DeckProtocol, Slot};
-use kithara_signal::{FrameCount, SessionFrame};
+use kithara_signal::SessionFrame;
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
 
@@ -747,9 +747,7 @@ fn a_joining_deck_adopts_the_current_axis_after_missed_epochs() {
 #[kithara::test]
 #[case::late(Rejection::Late)]
 #[case::refused(Rejection::Refused(PlayError::Full("host")))]
-fn a_rejected_at_tempo_retimes_decks_on_the_map_without_its_step(
-    #[case] reason: Rejection<PlayError>,
-) {
+fn a_rejected_host_tempo_is_observed_without_a_link_retime(#[case] reason: Rejection<PlayError>) {
     let (mut host, clock) = host();
     let (deck, control, _, _) = sounding();
     let (_, probe) = register(&mut host, deck, &control);
@@ -775,9 +773,9 @@ fn a_rejected_at_tempo_retimes_decks_on_the_map_without_its_step(
     assert_eq!(bpm(&probe, 48_000), 120.0);
     assert_eq!(beats(&probe, 96_000), 4.0);
     assert_eq!(clock.edit(|script| script.sent.len()), 1);
-    assert_eq!(control.commands().len(), 1);
     assert!(
-        matches!(control.commands()[0].1, Command::Speed(_, When::At(frame)) if frame == SessionFrame::new(48_128))
+        control.commands().is_empty(),
+        "the Host owns the terminal tempo outcome"
     );
     control.clear();
     probe.clear();
@@ -820,48 +818,23 @@ fn a_terminal_next_tempo_refusal_settles_without_readmission() {
 }
 
 #[kithara::test]
-fn rejected_next_tempo_replans_with_lane_lead_and_keeps_the_caller() {
+fn a_final_host_refusal_does_not_make_link_send_another_tempo() {
     let (mut host, clock) = host();
     let (deck, control, _, _) = sounding();
-    control.edit(|script| script.snapshot.ring_depth = FrameCount::new(256));
-    let (_, probe) = register(&mut host, deck, &control);
-    let caller = host
-        .apply(
-            HostCommand::Configure(
-                HostSettingsChange::Tempo(Tempo::new(180.0).expect("tempo")),
-                When::Next,
-            )
-            .into(),
-        )
-        .expect("tempo")
-        .expect("sequence");
-    assert_eq!(
-        clock.edit(|script| script.sent[0].2),
-        When::At(SessionFrame::new(384))
-    );
-    clock.at(384);
-    clock.unplan(384);
+    register(&mut host, deck, &control);
+    let caller = next_tempo(&mut host, 180.0)
+        .expect("request")
+        .expect("identity");
     clock.answer(caller, 180.0, Err(Rejection::Late));
     control.clear();
-    assert!(finish(&mut host).is_empty());
-    let sent = clock.edit(|script| script.sent.clone());
-    assert_eq!(sent.len(), 2);
-    let retry = sent[1].0;
-    assert_ne!(retry, caller);
-    assert_eq!(sent[1].2, When::At(SessionFrame::new(768)));
-    assert_eq!(bpm(&probe, 384), 120.0);
-    assert_eq!(bpm(&probe, 768), 120.0);
-    assert_eq!(
-        probe
-            .trajectory()
-            .anchor_at(SessionFrame::new(768))
-            .target_beats_per_second(),
-        3.0
-    );
-    clock.answer(retry, 180.0, Ok(SessionFrame::new(768)));
+    let answers = finish(&mut host);
     assert!(
-        matches!(finish(&mut host).as_slice(), [HostSettled::Settings { seq, outcome: Ok(_), .. }] if *seq == caller)
+        matches!(answers.as_slice(), [HostSettled::Settings { seq, outcome: Err(Rejection::Late), .. }] if *seq == caller)
     );
+    assert_eq!(clock.edit(|script| script.sent.len()), 1);
+    assert!(control.commands().is_empty());
+    host.begin_pass();
+    assert_eq!(clock.edit(|script| script.sent.len()), 1);
 }
 
 #[kithara::test]
@@ -898,8 +871,6 @@ fn a_newer_next_tempo_supersedes_a_rejected_older_one() {
 /// Where the older `When::Next` tempo stands when the newer one arrives.
 enum Older {
     Planned(Option<Rejection<PlayError>>),
-    Replanned,
-    Parked,
 }
 
 /// The newer tempo; `At` names its distance from the older step.
@@ -921,11 +892,6 @@ fn full() -> Rejection<PlayError> {
 #[case::planned_applied_at_later_frame_keeps_its_step(Older::Planned(None), Newer::At(128))]
 #[case::planned_full_at_same_frame(Older::Planned(Some(full())), Newer::At(0))]
 #[case::planned_full_at_later_frame(Older::Planned(Some(full())), Newer::At(128))]
-#[case::replanned_next(Older::Replanned, Newer::Next)]
-#[case::replanned_at_later_frame(Older::Replanned, Newer::At(128))]
-#[case::parked_next(Older::Parked, Newer::Next)]
-#[case::parked_at_same_frame(Older::Parked, Newer::At(0))]
-#[case::parked_at_later_frame(Older::Parked, Newer::At(128))]
 fn a_newer_tempo_replaces_what_it_can(#[case] standing: Older, #[case] arriving: Newer) {
     let (mut host, clock) = host();
     let (deck, control, _, _) = sounding();
@@ -933,22 +899,7 @@ fn a_newer_tempo_replaces_what_it_can(#[case] standing: Older, #[case] arriving:
     let older = next_tempo(&mut host, 180.0)
         .expect("older")
         .expect("sequence");
-    if !matches!(standing, Older::Planned(_)) {
-        let When::At(refused) = clock.edit(|script| script.sent[0].2) else {
-            panic!("a planned tempo names its frame");
-        };
-        clock.unplan(i64::from(refused));
-        clock.answer(older, 180.0, Err(full()));
-    }
-    if matches!(standing, Older::Parked) {
-        let room = clock.edit(|script| std::mem::replace(&mut script.room, 0));
-        assert!(finish(&mut host).is_empty());
-        assert_eq!(clock.edit(|script| script.sent.len()), 1);
-        clock.edit(|script| script.room = room);
-    } else if matches!(standing, Older::Replanned) {
-        assert!(finish(&mut host).is_empty());
-    }
-    let (retry, When::At(step), sent) = clock.edit(|script| {
+    let (_native, When::At(step), sent) = clock.edit(|script| {
         let last = script.sent.last().expect("older tempo sent");
         (last.0, last.2, script.sent.len())
     }) else {
@@ -979,10 +930,7 @@ fn a_newer_tempo_replaces_what_it_can(#[case] standing: Older, #[case] arriving:
     );
     let applied_aside = frame != step && matches!(standing, Older::Planned(None));
     let mut settled = host.pass();
-    assert_eq!(
-        settled.len(),
-        usize::from(matches!(standing, Older::Parked))
-    );
+    assert!(settled.is_empty());
     clock.at(frame);
     // The Host's verdict on the older batch: the newer tempo on its frame
     // took its step, and a refused step leaves the accepted map.
@@ -998,14 +946,8 @@ fn a_newer_tempo_replaces_what_it_can(#[case] standing: Older, #[case] arriving:
             },
         )
     };
-    match standing {
-        Older::Planned(rejection) => clock.answer(older, 180.0, verdict(rejection)),
-        Older::Replanned => {
-            assert_ne!(retry, older);
-            clock.answer(retry, 180.0, verdict(Some(Rejection::Late)));
-        }
-        Older::Parked => {}
-    }
+    let Older::Planned(rejection) = &standing;
+    clock.answer(older, 180.0, verdict(rejection.clone()));
     clock.answer(newer, 90.0, Ok(SessionFrame::new(frame)));
     settled.extend(finish(&mut host));
     assert!(matches!(
@@ -1015,7 +957,9 @@ fn a_newer_tempo_replaces_what_it_can(#[case] standing: Older, #[case] arriving:
             HostSettled::Settings { seq: second, outcome: Ok(_), .. },
         ] if *first == older && *second == newer && match answered {
             Ok(_) => applied_aside,
-            Err(Rejection::Refused(PlayError::Superseded)) => !applied_aside,
+            Err(Rejection::Refused(PlayError::Superseded)) => frame == step,
+            Err(Rejection::Late) => matches!(&standing, Older::Planned(Some(Rejection::Late))),
+            Err(Rejection::Refused(PlayError::Full(actual))) => matches!(&standing, Older::Planned(Some(Rejection::Refused(PlayError::Full(expected)))) if actual == expected),
             Err(_) => false,
         }
     ));

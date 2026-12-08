@@ -112,14 +112,18 @@ impl<P: Protocol> Book<P> {
     }
 
     pub(super) fn settle(&mut self, receipt: &Receipt<P>) {
-        self.credits += 1;
-        self.pending.retain(|pending| pending.seq != receipt.seq());
+        self.cancel(receipt.seq());
         if matches!(receipt.outcome(), Outcome::Applied { .. }) {
             for &(target, _) in &receipt.batch().basis {
                 self.applied[target.index()] =
                     self.applied[target.index()].max(Some(receipt.seq()));
             }
         }
+    }
+
+    pub(super) fn cancel(&mut self, seq: Seq) {
+        self.credits += 1;
+        self.pending.retain(|pending| pending.seq != seq);
     }
 
     pub(super) fn reset(&mut self, targets: usize) {

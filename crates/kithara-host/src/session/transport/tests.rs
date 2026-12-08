@@ -1948,3 +1948,67 @@ fn render_context_retains_mid_block_tempo_spans_under_another_partition() {
     }
     assert_eq!(takes[0], takes[1]);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[kithara::test]
+#[case::publish(true)]
+#[case::expire(false)]
+fn shared_root_callback_votes_without_waking_or_partial_execution(#[case] publish: bool) {
+    struct ForbiddenWake;
+    impl std::task::Wake for ForbiddenWake {
+        fn wake(self: std::sync::Arc<Self>) {
+            panic!("callback cannot invoke the owner waker");
+        }
+    }
+    let (mut extra, mut observed, mut queue) = proc_extra();
+    let mut processor = SessionTransportProcessor::new(65);
+    let (mut decision, mut votes) = kithara_command::Publication::new(std::num::NonZeroUsize::MIN);
+    let waker = std::task::Waker::from(std::sync::Arc::new(ForbiddenWake));
+    assert!(
+        decision
+            .poll_ready(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
+    let at = SessionFrame::new(block_frame(1));
+    let (_, reserved) = queue
+        .reserve_root(Batch {
+            basis: Vec::new(),
+            commands: vec![HostPart::TempoProposal {
+                value: tempo(180.0),
+                epoch: SessionEpoch::new(0),
+            }],
+        })
+        .expect("capacity and identity");
+    let seq = queue
+        .propose_root(
+            reserved,
+            at,
+            votes.pop().expect("root vote").without_notifications(),
+        )
+        .expect("root proposal");
+    queue.publish().expect("visibility");
+    let mut actual_tempo = || observed.read().snapshot().expect("transport").tempo();
+    process_node(&mut processor, &proc_info_at(0), &mut extra);
+    assert_eq!(decision.state(), kithara_command::PublicationState::Ready);
+    assert_eq!(actual_tempo(), tempo(120.0));
+    if publish {
+        decision.publish().expect("one decision");
+    }
+    process_node(&mut processor, &proc_info_at(block_frame(1)), &mut extra);
+    if publish {
+        assert_eq!(actual_tempo(), tempo(180.0));
+    } else {
+        assert_eq!(
+            decision.publish(),
+            Err(kithara_command::PublicationState::Aborted)
+        );
+        assert_eq!(actual_tempo(), tempo(120.0));
+    }
+    let receipt = queue.root_receipt().expect("root custody");
+    assert_eq!(receipt.seq(), seq);
+    assert_eq!(
+        matches!(receipt.outcome(), Outcome::Applied { at: actual, .. } if *actual == at),
+        publish
+    );
+    assert!(queue.root_receipt().is_none());
+}

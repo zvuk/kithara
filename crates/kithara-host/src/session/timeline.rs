@@ -40,6 +40,7 @@ pub(crate) struct Accepted {
     /// A newer change took its place; its batch may still wait for an answer.
     #[field(get, copy, vis = "pub(crate)")]
     superseded: bool,
+    pub(crate) shared: bool,
 }
 
 impl Accepted {
@@ -136,6 +137,7 @@ pub(crate) struct Placement {
     when: When<SessionFrame>,
     /// The caller of the accepted tempo it takes the place of.
     replaced: Option<Seq>,
+    pub(crate) shared: bool,
 }
 
 /// The accepted tempo map of the session and the accepted changes in flight.
@@ -248,6 +250,7 @@ impl SessionTimeline {
             return Ok(Some(Placement {
                 when,
                 replaced: None,
+                shared: false,
             }));
         };
         let replaced = self.entries.iter().rev().find(|entry| {
@@ -283,7 +286,27 @@ impl SessionTimeline {
         Ok(Some(Placement {
             when,
             replaced: replaced.map(Accepted::caller),
+            shared: false,
         }))
+    }
+
+    pub(crate) fn has_tempo(&self, value: Tempo, at: SessionFrame) -> bool {
+        self.trajectory.anchor_at(at).target_beats_per_second() == value.beats_per_second()
+    }
+
+    pub(crate) fn preview(
+        &self,
+        placement: &Placement,
+        value: Tempo,
+    ) -> Result<TempoTrajectory, PlayError> {
+        let mut trajectory = self.trajectory.clone();
+        if let When::At(at) = placement.when {
+            trajectory.withdraw(at);
+            trajectory
+                .push(at, value)
+                .map_err(|e| PlayError::Internal(e.to_string()))?;
+        }
+        Ok(trajectory)
     }
 
     /// Refuses a step the map cannot take on `frame`: the transport already
@@ -333,6 +356,7 @@ impl SessionTimeline {
             asap,
             placed,
             superseded: false,
+            shared: placement.shared,
         });
         self.replan();
     }

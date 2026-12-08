@@ -38,6 +38,14 @@ pub struct ScopeSender<'sender, R: Protocol, M: Protocol> {
 }
 
 impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
+    delegate::delegate! {
+        to self.gate {
+            /// Whether the executor has closed this channel.
+            #[must_use]
+            pub fn is_closed(&self) -> bool;
+        }
+    }
+
     /// Opens a free slot, checking its target count before looking for room.
     ///
     /// # Errors

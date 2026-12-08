@@ -19,9 +19,7 @@ use ringbuf::{
     traits::{Consumer, Producer, Split},
 };
 
-#[cfg(feature = "offline")]
-use super::TransportProcessError;
-use super::TransportState;
+use super::{TransportProcessError, TransportState};
 use crate::session::queue::HostProtocol;
 
 pub(crate) type HostInbox = ScopedInbox<HostProtocol, DeckProtocol>;
@@ -38,6 +36,23 @@ pub(crate) struct InboxExchange {
     pub(super) to_owner: HeapProd<HostInbox>,
     pub(super) from_owner: HeapCons<(HostInbox, usize)>,
     pub(super) remaining_frames: usize,
+}
+
+pub(super) fn prepare_root(
+    inbox: Option<&mut HostInbox>,
+    start: kithara_signal::SessionFrame,
+    epoch: kithara_signal::SessionEpoch,
+    continuity: Result<(), TransportProcessError>,
+) {
+    if let Some(inbox) = inbox {
+        inbox.root().prepare_timed(start, |timed| {
+            continuity?;
+            for part in timed.commands() {
+                part.validate_epoch(epoch)?;
+            }
+            Ok(())
+        });
+    }
 }
 
 #[cfg(feature = "offline")]
@@ -64,6 +79,16 @@ impl OfflineInbox {
             .as_mut()
             .ok_or(TransportProcessError::MissingState)?
             .drain();
+        Ok(())
+    }
+
+    pub(crate) fn confirm_root(
+        &mut self,
+        start: kithara_signal::SessionFrame,
+        epoch: kithara_signal::SessionEpoch,
+    ) -> Result<(), TransportProcessError> {
+        self.drain()?;
+        prepare_root(self.inbox.as_mut(), start, epoch, Ok(()));
         Ok(())
     }
 

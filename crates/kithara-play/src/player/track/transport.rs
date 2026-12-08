@@ -1,7 +1,4 @@
-use std::{
-    num::NonZeroUsize,
-    task::{Context, Poll},
-};
+use std::{num::NonZeroUsize, task::Context};
 
 use kithara_audio::TrackFailureKind;
 use kithara_command::{Batch, Outcome, Publication, PublicationState, Rejection, Seq, When};
@@ -80,6 +77,7 @@ impl PlayerImpl {
         mut speed: SpeedCurve,
         at: SessionFrame,
         out: &Outbox<'_>,
+        participant: Option<kithara_command::Participant>,
     ) -> Result<Option<Seq>, PlayError> {
         let target = check_curve(&mut speed)?;
         let when = When::At(at);
@@ -87,10 +85,12 @@ impl PlayerImpl {
         let When::At(at) = self.lane_when(when, out)? else {
             unreachable!("an exact admission has an exact lane frame");
         };
-        self.propose_speed(speed, target, at, out).map(Some)
+        self.propose_speed(speed, target, at, out, participant)
+            .map(Some)
     }
 
     pub(super) fn settle_lane(&mut self) {
+        self.accept_published_speed();
         let accepting = self.lane.sender().is_some();
         while let Some(receipt) = self.lane.receipt() {
             if accepting {
@@ -223,6 +223,7 @@ impl PlayerImpl {
         target: f32,
         at: LaneFrame,
         out: &Outbox<'_>,
+        shared: Option<kithara_command::Participant>,
     ) -> Result<Seq, PlayError> {
         if self.adoptions.cancelling()
             || self.lane_commands.admission.is_some()
@@ -238,16 +239,23 @@ impl PlayerImpl {
             )],
             commands: vec![LaneCommand::SetSpeed(speed)],
         };
-        let (decision, mut participants) = Publication::new(NonZeroUsize::MIN);
-        let participant = participants
-            .pop()
-            .ok_or_else(|| PlayError::Internal("missing speed admission participant".into()))?;
+        let (owner, participant) = if let Some(participant) = shared {
+            (None, participant)
+        } else {
+            let (owner, mut participants) = Publication::new(NonZeroUsize::MIN);
+            let participant = participants
+                .pop()
+                .ok_or_else(|| PlayError::Internal("missing speed admission participant".into()))?;
+            (Some(owner), participant)
+        };
+        let decision = participant.guard();
         lane.hold(out.waker().clone());
         let (seq, batch) = Outbox::lane(lane, When::At(at), batch, Some(participant))?;
-        if decision
-            .poll_ready(&mut Context::from_waker(out.waker()))
-            .is_ready()
-        {
+        if owner.as_ref().is_some_and(|owner| {
+            owner
+                .poll_ready(&mut Context::from_waker(out.waker()))
+                .is_ready()
+        }) {
             out.waker().wake_by_ref();
         }
         self.lane_commands.admission = Some(SpeedAdmission::Preparing(SpeedCandidate {
@@ -257,6 +265,7 @@ impl PlayerImpl {
             batch,
             target,
             decision,
+            owner,
         }));
         Ok(seq)
     }
@@ -282,29 +291,55 @@ impl PlayerImpl {
             notify_lane(self);
             return;
         }
-        match candidate
-            .decision
-            .poll_ready(&mut Context::from_waker(out.waker()))
-        {
-            Poll::Pending => {
+        match candidate.decision.state() {
+            PublicationState::Preparing => {
                 self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
             }
-            Poll::Ready(PublicationState::Ready) if candidate.decision.publish().is_ok() => {
-                let when = When::At(candidate.at);
-                record_lane_batch(self, candidate.seq, candidate.batch, when);
-                self.settings.track(
-                    candidate.seq,
-                    when,
-                    TrackSettingsChange::Speed(candidate.target),
-                );
-                self.lane_commands.admission = Some(SpeedAdmission::Awaiting(candidate.seq));
+            PublicationState::Ready if candidate.owner.is_none() => {
+                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
+            }
+            PublicationState::Ready
+                if candidate
+                    .owner
+                    .as_mut()
+                    .is_some_and(|owner| owner.publish().is_ok()) =>
+            {
+                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
+                self.accept_published_speed();
                 notify_lane(self);
             }
-            Poll::Ready(_) => {
+            PublicationState::Published => {
+                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
+                self.accept_published_speed();
+            }
+            _ => {
                 drop(candidate);
                 notify_lane(self);
             }
         }
+    }
+
+    fn accept_published_speed(&mut self) {
+        if !matches!(&self.lane_commands.admission, Some(SpeedAdmission::Preparing(candidate)) if candidate.decision.state() == PublicationState::Published)
+        {
+            return;
+        }
+        let Some(SpeedAdmission::Preparing(mut candidate)) = self.lane_commands.admission.take()
+        else {
+            return;
+        };
+        let when = When::At(candidate.at);
+        let batch = Batch {
+            basis: std::mem::take(&mut candidate.batch.basis),
+            commands: std::mem::take(&mut candidate.batch.commands),
+        };
+        record_lane_batch(self, candidate.seq, batch, when);
+        self.settings.track(
+            candidate.seq,
+            when,
+            TrackSettingsChange::Speed(candidate.target),
+        );
+        self.lane_commands.admission = Some(SpeedAdmission::Awaiting(candidate.seq));
     }
 
     pub(super) fn cancel_speed(&mut self) {

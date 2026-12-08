@@ -55,16 +55,16 @@ pub use kithara_render::{
         StreamShape,
     },
 };
-pub use kithara_sync::MIN_SPEED;
+pub use kithara_sync::{MIN_SPEED, TempoTrajectory};
 pub use kithara_warp::{
     BeatGrid, BeatGridId, BeatGridSnapshot, Pitch, PitchStep, Semitones, StretchKind, WarpControls,
     WarpControlsChange,
 };
 pub use player::{
     Bound, DeckControl, DeckPass, HostedDeck, Outbox, Player, PlayerConfig, PlayerFactory,
-    PlayerImpl, Position, SeekBatch, Settled, Track, TrackCommand, TrackFactory, TrackReceipt,
-    TrackSettings, TrackSettingsChange, TrackSettingsPatch, TrackSettingsPatchError, TrackSnapshot,
-    TrackStatus,
+    PlayerImpl, Position, SeekBatch, Settled, TempoBounds, TempoProposal, Track, TrackCommand,
+    TrackFactory, TrackReceipt, TrackSettings, TrackSettingsChange, TrackSettingsPatch,
+    TrackSettingsPatchError, TrackSnapshot, TrackStatus,
 };
 pub use resource::{
     ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
