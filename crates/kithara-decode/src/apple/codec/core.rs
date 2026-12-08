@@ -1,9 +1,10 @@
 use std::{mem::size_of, num::NonZeroU32};
 
 use kithara_apple::audio_toolbox::{
-    AUDIO_CONVERTER_DECOMPRESSION_MAGIC_COOKIE, AUDIO_FORMAT_MPEG4_AAC_HE,
-    AUDIO_FORMAT_MPEG4_AAC_HE_V2, AudioConverter, AudioConverterPrimeInfo,
-    AudioStreamPacketDescription, AudioToolboxError, SingleAudioBufferList, pod_from_prefix,
+    AUDIO_CONVERTER_DECOMPRESSION_MAGIC_COOKIE, AUDIO_CONVERTER_INPUT_CHANNEL_LAYOUT,
+    AUDIO_CONVERTER_OUTPUT_CHANNEL_LAYOUT, AUDIO_FORMAT_MPEG4_AAC_HE, AUDIO_FORMAT_MPEG4_AAC_HE_V2,
+    AudioConverter, AudioConverterPrimeInfo, AudioStreamPacketDescription, AudioToolboxError,
+    SingleAudioBufferList, pod_from_prefix,
 };
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::{Duration, ThreadTime, WallInstant};
@@ -316,6 +317,53 @@ impl AppleCodec {
             output_origin: None,
             decoded_pts: None,
         })
+    }
+
+    /// Negotiates the speaker order declared by a classic mono/stereo WAVE source.
+    pub(crate) fn set_pcm_layout(&mut self, layout: Option<ChannelLayout>) -> DecodeResult<()> {
+        let Some(layout) = layout else {
+            return Ok(());
+        };
+        let tag: u32 = match layout {
+            ChannelLayout::MONO => (100 << 16) | 1,
+            ChannelLayout::STEREO => (101 << 16) | 2,
+            _ => {
+                return Err(DecodeError::InvalidChannelLayout {
+                    detail: "unsupported classic WAVE layout",
+                });
+            }
+        };
+        if self.codec != AudioCodec::Pcm || layout.channels() != self.spec.channels() {
+            return Err(DecodeError::InvalidChannelLayout {
+                detail: "WAVE layout disagrees with native PCM",
+            });
+        }
+        let mut declaration = [0; 12];
+        declaration[..4].copy_from_slice(&tag.to_ne_bytes());
+        for property in [
+            AUDIO_CONVERTER_INPUT_CHANNEL_LAYOUT,
+            AUDIO_CONVERTER_OUTPUT_CHANNEL_LAYOUT,
+        ] {
+            let status = self.converter.set_property_bytes(property, &declaration);
+            if status != consts::NO_ERR {
+                return Err(DecodeError::BackendStatus {
+                    code: status,
+                    op: "AudioConverterSetProperty(PCMChannelLayout)",
+                });
+            }
+        }
+        let spec = negotiated_output_spec(
+            &mut self.converter,
+            self.spec.channels(),
+            self.spec.sample_rate.get(),
+        )?;
+        if spec.layout != layout {
+            return Err(DecodeError::InvalidChannelLayout {
+                detail: "Apple PCM output did not retain the declared WAVE layout",
+            });
+        }
+        self.spec = spec;
+        Ok(())
     }
 
     /// AAC's converter populates `kAudioConverterPrimeInfo` only after

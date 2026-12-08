@@ -96,6 +96,35 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
     Ok((codec, block_align))
 }
 
+/// Classic WAVE mono/stereo defines speaker order; extensible declarations keep their own mask.
+#[cfg(apple_backend)]
+pub(super) fn classic_wav_layout(
+    source: &mut BoxedSource,
+    container: Option<ContainerFormat>,
+) -> DecodeResult<Option<kithara_signal::ChannelLayout>> {
+    if container != Some(ContainerFormat::Wav) {
+        return Ok(None);
+    }
+    let position = source.stream_position()?;
+    let layout = (|| {
+        let range = wav_chunk_range(source, *b"fmt ")?;
+        if range.end - range.start < 16 {
+            return Err(DecodeError::ProbeFailed);
+        }
+        let mut fields = [0; 4];
+        source.read_exact(&mut fields)?;
+        let format = u16::from_le_bytes([fields[0], fields[1]]);
+        let channels = u16::from_le_bytes([fields[2], fields[3]]);
+        Ok(match (format, channels) {
+            (1 | 3, 1) => Some(kithara_signal::ChannelLayout::MONO),
+            (1 | 3, 2) => Some(kithara_signal::ChannelLayout::STEREO),
+            _ => None,
+        })
+    })();
+    source.seek(SeekFrom::Start(position))?;
+    layout
+}
+
 pub(crate) fn wav_data_range(source: &mut BoxedSource) -> DecodeResult<std::ops::Range<u64>> {
     wav_chunk_range(source, *b"data")
 }
@@ -357,6 +386,35 @@ mod tests {
 
     use super::*;
     use crate::{mp4::codec_from_mp4_fourcc, traits::BoxedSource};
+
+    #[cfg(apple_backend)]
+    #[kithara::test(platform = apple)]
+    fn classic_wav_layout_preserves_explicit_and_unestablished_declarations() {
+        use kithara_signal::ChannelLayout;
+
+        let stereo = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes();
+        let mut mono = stereo.to_vec();
+        mono[22..24].copy_from_slice(&1_u16.to_le_bytes());
+        mono[28..32].copy_from_slice(&(44_100_u32 * 4).to_le_bytes());
+        mono[32..34].copy_from_slice(&4_u16.to_le_bytes());
+        let extensible = include_bytes!("../../tests/decode/fixtures/layout-2.wav").to_vec();
+        let mut unspecified = extensible.clone();
+        unspecified[40..44].fill(0);
+        for (bytes, expected) in [
+            (stereo.to_vec(), Some(ChannelLayout::STEREO)),
+            (mono, Some(ChannelLayout::MONO)),
+            (extensible, None),
+            (unspecified, None),
+        ] {
+            let mut source: BoxedSource = Box::new(Cursor::new(bytes));
+            source.seek(SeekFrom::Start(7)).unwrap();
+            assert_eq!(
+                classic_wav_layout(&mut source, Some(ContainerFormat::Wav)).unwrap(),
+                expected
+            );
+            assert_eq!(source.stream_position().unwrap(), 7);
+        }
+    }
 
     struct ShortSource(Cursor<Vec<u8>>);
 

@@ -116,6 +116,7 @@ where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    let pcm_layout = super::super::probe::classic_wav_layout(&mut source, container)?;
     let probed_gapless = if config.gapless {
         scoped_probe(&mut *source, codec, &config.pools)?
     } else {
@@ -145,8 +146,9 @@ where
     if output_track.gapless.is_some() {
         demuxer.set_gapless(output_track.gapless);
     }
-    let codec_impl =
+    let mut codec_impl =
         AppleCodec::open_with_config(&output_track, config.gapless, target_output_rate)?;
+    codec_impl.set_pcm_layout(pcm_layout)?;
     finish(demuxer, codec_impl, config)
 }
 
