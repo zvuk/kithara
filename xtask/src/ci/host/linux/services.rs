@@ -621,46 +621,24 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
         if !matches!(runner.target, RunnerTarget::Github { .. }) {
             continue;
         }
-        let properties = process
-            .capture(
-                "systemctl",
-                &["show", "--property=ActiveState,Result", &runner.service()],
-                "read a runner service state",
-            )
+        let (state, result) = service_state(process, &runner.service())
             .with_context(|| format!("reading service state for {}", runner.name))?;
-        let state = properties
-            .lines()
-            .find_map(|line| line.strip_prefix("ActiveState="))
-            .with_context(|| format!("missing ActiveState for {}", runner.name))?;
-        let result = properties
-            .lines()
-            .find_map(|line| line.strip_prefix("Result="))
-            .with_context(|| format!("missing Result for {}", runner.name))?;
         info!(
             runner = runner.name,
             labels = runner.labels(),
-            state,
-            last_result = result,
+            state = state.as_str(),
+            last_result = result.as_str(),
             "runner service"
         );
-        if result != "success" || !matches!(state, "active" | "activating" | "deactivating") {
+        if result != "success"
+            || !matches!(state.as_str(), "active" | "activating" | "deactivating")
+        {
             unavailable.push(format!("{} ({state}, {result})", runner.name));
         }
     }
     if let Some(manager) = &host.gitlab {
-        let properties = process.capture(
-            "systemctl",
-            &["show", "--property=ActiveState,Result", &manager.service],
-            "read native manager health",
-        )?;
-        let state = properties
-            .lines()
-            .find_map(|line| line.strip_prefix("ActiveState="))
-            .context("missing native manager ActiveState")?;
-        let result = properties
-            .lines()
-            .find_map(|line| line.strip_prefix("Result="))
-            .context("missing native manager Result")?;
+        let (state, result) =
+            service_state(process, &manager.service).context("reading native manager health")?;
         if state != "active" || result != "success" {
             unavailable.push(format!("{} ({state}, {result})", manager.service));
         }
@@ -675,6 +653,23 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
         bail!("CI runner is unavailable: {}", unavailable.join(", "));
     }
     Ok(())
+}
+
+/// A service's `ActiveState` and `Result`, as systemd reports them.
+pub(super) fn service_state(process: &Process, service: &str) -> Result<(String, String)> {
+    let properties = process.capture(
+        "systemctl",
+        &["show", "--property=ActiveState,Result", service],
+        "read a service state",
+    )?;
+    let property = |name: &str| {
+        properties
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .map(str::to_owned)
+            .with_context(|| format!("systemd reported no {name} for {service}"))
+    };
+    Ok((property("ActiveState")?, property("Result")?))
 }
 
 #[cfg(test)]

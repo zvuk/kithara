@@ -1,4 +1,4 @@
-use std::{fmt::Write as _, fs, path::Path, process};
+use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path, process};
 
 use anyhow::{Context, Result, bail};
 use reqwest::{
@@ -6,14 +6,15 @@ use reqwest::{
     header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, USER_AGENT},
 };
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::{info, warn};
 
 use super::{
     container::Container,
-    profile::{LinuxHost, LinuxRunner, RunnerTarget, WindowsGuest},
+    profile::{LinuxHost, LinuxRunner, RepositoryCredential, RunnerTarget, WindowsGuest},
+    services,
 };
 use crate::{
-    ci::{cache::client_environment, kache},
+    ci::{cache::client_environment, kache, process::Process},
     consts,
 };
 
@@ -61,10 +62,7 @@ pub(super) fn configure(host: &LinuxHost, runner: &LinuxRunner, env_file: &Path)
     let credential = host.credential(repository)?;
     let token = read_token(&credential.token_file)?;
     let client = client(&token)?;
-    let endpoint = format!(
-        "https://api.github.com/repos/{}/actions/runners",
-        credential.name
-    );
+    let endpoint = endpoint(credential);
 
     prune_offline(&client, &endpoint, &runner.name)?;
 
@@ -224,19 +222,10 @@ fn registered(host: &LinuxHost, guest: &WindowsGuest) -> Result<Option<Registrat
 /// Drop registrations left behind by runners that never got a job. An ephemeral
 /// runner removes itself once it has served one, but a runner that is restarted
 /// or killed first leaves its name registered forever.
-fn prune_offline(client: &Client, endpoint: &str, prefix: &str) -> Result<()> {
-    let response = client
-        .get(endpoint)
-        .send()
-        .context("listing the repository's runners")?;
-    if !response.status().is_success() {
-        bail!("GitHub refused to list runners: {}", response.status());
-    }
-    let listing: Listing = response.json().context("reading the runner listing")?;
-    for stale in listing
-        .runners
+fn prune_offline(client: &Client, endpoint: &str, runner: &str) -> Result<()> {
+    for stale in registrations(client, endpoint)?
         .iter()
-        .filter(|runner| is_prunable(runner, prefix))
+        .filter(|registration| is_prunable(registration, runner))
     {
         let removed = client
             .delete(format!("{endpoint}/{}", stale.id))
@@ -254,8 +243,99 @@ fn prune_offline(client: &Client, endpoint: &str, prefix: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_prunable(runner: &Registration, prefix: &str) -> bool {
-    runner.status == "offline" && !runner.busy && runner.name.starts_with(prefix)
+fn is_prunable(registration: &Registration, runner: &str) -> bool {
+    registration.status == "offline"
+        && !registration.busy
+        && is_registration_of(&registration.name, runner)
+}
+
+/// Restart every running runner service GitHub holds no registration for.
+///
+/// A listener whose registration was removed under it keeps reporting that it
+/// is listening, and no job reaches it again. Only a new registration brings
+/// the slot back, and the service mints one each time it starts. A runner
+/// that has just finished its job may be restarted on its way out, which
+/// costs that runner nothing.
+pub(super) fn restart_unregistered(process: &Process, host: &LinuxHost) -> Result<()> {
+    let mut running: BTreeMap<&str, Vec<&LinuxRunner>> = BTreeMap::new();
+    for runner in &host.runners {
+        let RunnerTarget::Github { repository } = &runner.target else {
+            continue;
+        };
+        let (state, _) = services::service_state(process, &runner.service())
+            .with_context(|| format!("reading service state for {}", runner.name))?;
+        if state == "active" {
+            running.entry(repository.as_str()).or_default().push(runner);
+        }
+    }
+    for (repository, runners) in running {
+        let credential = host.credential(repository)?;
+        let client = client(&read_token(&credential.token_file)?)?;
+        let held = registrations(&client, &endpoint(credential))?;
+        for runner in unregistered(&runners, &held) {
+            warn!(
+                runner = runner.name,
+                "the runner is running without a GitHub registration; restarting it"
+            );
+            process.run(
+                "systemctl",
+                &["restart", &runner.service()],
+                "restart an unregistered runner",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn unregistered<'a>(runners: &[&'a LinuxRunner], held: &[Registration]) -> Vec<&'a LinuxRunner> {
+    runners
+        .iter()
+        .copied()
+        .filter(|runner| {
+            !held
+                .iter()
+                .any(|registration| is_registration_of(&registration.name, &runner.name))
+        })
+        .collect()
+}
+
+/// Whether a registration was minted for the runner of this name: the name
+/// followed by the id of the process that minted it.
+fn is_registration_of(registration: &str, runner: &str) -> bool {
+    registration
+        .strip_prefix(runner)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn endpoint(credential: &RepositoryCredential) -> String {
+    format!(
+        "https://api.github.com/repos/{}/actions/runners",
+        credential.name
+    )
+}
+
+/// Every registration the repository holds. GitHub lists them a page at a
+/// time, and the fleet's runners can outgrow one page.
+fn registrations(client: &Client, endpoint: &str) -> Result<Vec<Registration>> {
+    const PAGE_SIZE: usize = 100;
+    let mut registrations = Vec::new();
+    for page in 1_u32.. {
+        let response = client
+            .get(format!("{endpoint}?per_page={PAGE_SIZE}&page={page}"))
+            .send()
+            .context("listing the repository's runners")?;
+        if !response.status().is_success() {
+            bail!("GitHub refused to list runners: {}", response.status());
+        }
+        let listing: Listing = response.json().context("reading the runner listing")?;
+        let last = listing.runners.len() < PAGE_SIZE;
+        registrations.extend(listing.runners);
+        if last {
+            break;
+        }
+    }
+    Ok(registrations)
 }
 
 fn client(token: &str) -> Result<Client> {
@@ -305,7 +385,7 @@ pub(super) fn write_secret(path: &Path, contents: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registration, is_prunable, runtime_environment, write_kache};
+    use super::{Registration, is_prunable, runtime_environment, unregistered, write_kache};
     use crate::{
         ci::{
             environment::CacheTrust,
@@ -408,13 +488,17 @@ mod tests {
         );
     }
 
-    fn runner(status: &str, busy: bool) -> Registration {
+    fn registration(name: &str, status: &str, busy: bool) -> Registration {
         Registration {
             id: 1,
-            name: "gerasim13-04-old".to_owned(),
+            name: name.to_owned(),
             status: status.to_owned(),
             busy,
         }
+    }
+
+    fn runner(status: &str, busy: bool) -> Registration {
+        registration("gerasim13-04-2111338", status, busy)
     }
 
     #[test]
@@ -422,5 +506,45 @@ mod tests {
         assert!(!is_prunable(&runner("offline", true), "gerasim13-04"));
         assert!(is_prunable(&runner("offline", false), "gerasim13-04"));
         assert!(!is_prunable(&runner("online", false), "gerasim13-04"));
+    }
+
+    #[test]
+    fn pruning_spares_registrations_of_runners_whose_names_extend_this_one() {
+        assert!(!is_prunable(
+            &registration("gerasim13-14-3097278", "offline", false),
+            "gerasim13-1"
+        ));
+        assert!(!is_prunable(
+            &registration("gerasim13-01-extra-7", "offline", false),
+            "gerasim13-01"
+        ));
+    }
+
+    /// On 2026-12-08 two listeners on splin01 had been "Listening for Jobs"
+    /// for days while GitHub held no registration for either.
+    #[test]
+    fn a_running_runner_without_its_own_registration_is_unregistered() {
+        let mut host = host_fixture();
+        host.runners.truncate(1);
+        let mut second = host.runners[0].clone();
+        second.name = format!("{}0", host.runners[0].name);
+        host.runners.push(second);
+        let runners: Vec<_> = host.runners.iter().collect();
+        let held = [registration(
+            &format!("{}-2579969", runners[1].name),
+            "online",
+            false,
+        )];
+
+        let missing = unregistered(&runners, &held);
+
+        assert_eq!(
+            missing
+                .iter()
+                .map(|runner| &runner.name)
+                .collect::<Vec<_>>(),
+            [&runners[0].name]
+        );
+        assert!(unregistered(&runners[1..], &held).is_empty());
     }
 }

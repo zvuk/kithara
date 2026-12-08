@@ -88,7 +88,8 @@ enum LinuxCommand {
     /// Build the Windows guest again when its licence is about to run out and
     /// it runs no job. A daily timer runs this.
     RenewWindows,
-    /// Check configured runner services and report the guest state.
+    /// Check configured runner services, restart those GitHub holds no
+    /// registration for, and report the guest state.
     Health,
 }
 
@@ -206,6 +207,7 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
             windows::renew(&process, &host, &pins, &root)
         }
         LinuxCommand::Health => {
+            registration::restart_unregistered(&process, &host)?;
             services::health(&process, &host)?;
             windows::health(&process, &host)
         }
