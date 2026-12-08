@@ -1,4 +1,16 @@
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, Layer, Registry, layer::SubscriberExt};
+
+/// Runs a synchronous scope with a thread-local test observation layer.
+///
+/// The previous dispatcher is restored when the scope returns. Keep async waits
+/// outside this scope so unrelated tasks cannot enter the observation layer.
+pub fn with_tracing_layer<L, F, T>(layer: L, scope: F) -> T
+where
+    L: Layer<Registry> + Send + Sync + 'static,
+    F: FnOnce() -> T,
+{
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), scope)
+}
 
 #[cfg(not(rtsan))]
 mod consts {

@@ -1,6 +1,7 @@
 use std::{
     marker::PhantomData,
     ops::{Deref, DerefMut},
+    ptr,
 };
 
 use wasm_safe_thread::guard::{ReadGuard, WriteGuard};
@@ -16,17 +17,24 @@ impl<T> RwLock<T> {
         Self(WstRwLock::new(value), PhantomData)
     }
 
-    delegate::delegate! {
-        to self.0 {
-            #[inline]
-            #[expr(RwLockReadGuard($, PhantomData))]
-            #[call(lock_sync_read)]
-            pub fn read(&self) -> RwLockReadGuard<'_, T>;
-            #[inline]
-            #[expr(RwLockWriteGuard($, PhantomData))]
-            #[call(lock_sync_write)]
-            pub fn write(&self) -> RwLockWriteGuard<'_, T>;
-        }
+    /// Acquires a read guard, reporting contention before waiting for its owner.
+    #[inline]
+    pub fn read(&self) -> RwLockReadGuard<'_, T> {
+        let guard = self.0.try_lock_read().unwrap_or_else(|_| {
+            tracing::trace!(name: "rwlock_read_contended", lock = ?ptr::from_ref(self), "contended rwlock read acquisition");
+            self.0.lock_sync_read()
+        });
+        RwLockReadGuard(guard, PhantomData)
+    }
+
+    /// Acquires a write guard, reporting contention before waiting for its owners.
+    #[inline]
+    pub fn write(&self) -> RwLockWriteGuard<'_, T> {
+        let guard = self.0.try_lock_write().unwrap_or_else(|_| {
+            tracing::trace!(name: "rwlock_write_contended", lock = ?ptr::from_ref(self), "contended rwlock write acquisition");
+            self.0.lock_sync_write()
+        });
+        RwLockWriteGuard(guard, PhantomData)
     }
 }
 

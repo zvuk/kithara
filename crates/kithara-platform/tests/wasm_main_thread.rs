@@ -10,7 +10,7 @@ use std::{
 
 use kithara_platform::{
     sync::{
-        Arc, Notify, OnceLock,
+        Arc, Mutex, Notify, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -20,7 +20,9 @@ use kithara_platform::{
         task::spawn as spawn_local,
     },
 };
-use kithara_test_utils::wait_until;
+use kithara_test_utils::{test::with_tracing_layer, wait_until};
+use tracing::{Event, Metadata, Subscriber};
+use tracing_subscriber::{Layer, layer::Context as LayerContext};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 const HOT_ITERS: usize = 2_000;
@@ -53,7 +55,7 @@ fn poll_once<F: Future + Unpin>(fut: &mut F) -> Poll<F::Output> {
     std::pin::Pin::new(fut).poll(&mut cx)
 }
 
-fn run_with_worker_progress(progress: &AtomicUsize, mut operation: impl FnMut()) {
+fn stress_with_worker_progress<F: FnMut()>(progress: &AtomicUsize, mut operation: F) {
     for _ in 0..HOT_ITERS {
         let before = progress.load(Ordering::Acquire);
         loop {
@@ -66,6 +68,190 @@ fn run_with_worker_progress(progress: &AtomicUsize, mut operation: impl FnMut())
     assert!(progress.load(Ordering::Acquire) >= HOT_ITERS);
 }
 
+struct ContentionWitness {
+    event: &'static str,
+    held: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+    observed: Arc<AtomicUsize>,
+}
+
+impl<S: Subscriber> Layer<S> for ContentionWitness {
+    fn enabled(&self, metadata: &Metadata<'_>, _: LayerContext<'_, S>) -> bool {
+        metadata.name() == self.event
+    }
+
+    fn on_event(&self, event: &Event<'_>, _: LayerContext<'_, S>) {
+        assert_eq!(event.metadata().name(), self.event);
+        assert!(thread::is_main_thread());
+        assert!(self.held.load(Ordering::Acquire));
+        assert!(!self.release.load(Ordering::Acquire));
+        self.observed.fetch_add(1, Ordering::Release);
+        self.release.store(true, Ordering::Release);
+    }
+}
+
+fn hold_until_contended(held: &AtomicBool, release: &AtomicBool) {
+    held.store(true, Ordering::Release);
+    while !release.load(Ordering::Acquire) {
+        std::hint::spin_loop();
+    }
+}
+
+async fn wait_for_holder(held: &AtomicBool) {
+    wait_until(Duration::from_secs(5), "worker holds acquisition", || {
+        held.load(Ordering::Acquire)
+    })
+    .await
+    .expect("worker holds the guard or initializer");
+}
+
+fn witness_contention<F: FnOnce() -> T, T>(
+    event: &'static str,
+    held: &Arc<AtomicBool>,
+    release: &Arc<AtomicBool>,
+    acquire: F,
+) -> T {
+    let observed = Arc::new(AtomicUsize::new(0));
+    let witness = ContentionWitness {
+        event,
+        held: Arc::clone(held),
+        release: Arc::clone(release),
+        observed: Arc::clone(&observed),
+    };
+    let value = with_tracing_layer(witness, acquire);
+    assert_eq!(
+        observed.load(Ordering::Acquire),
+        1,
+        "contended path was entered"
+    );
+    value
+}
+
+#[wasm_bindgen_test]
+fn deterministic_uncontended_acquisitions_do_not_emit_wait_witnesses() {
+    init_main_thread();
+    for event in [
+        "mutex_lock_contended",
+        "rwlock_read_contended",
+        "rwlock_write_contended",
+    ] {
+        let observed = Arc::new(AtomicUsize::new(0));
+        let witness = ContentionWitness {
+            event,
+            held: Arc::new(AtomicBool::new(false)),
+            release: Arc::new(AtomicBool::new(false)),
+            observed: Arc::clone(&observed),
+        };
+        with_tracing_layer(witness, || {
+            let mutex = Mutex::new(41);
+            assert_eq!(*mutex.lock(), 41);
+            let rwlock = RwLock::new(41);
+            assert_eq!(*rwlock.read(), 41);
+            *rwlock.write() = 42;
+            let cell = OnceLock::new();
+            assert_eq!(*cell.get_or_init(|| 41), 41);
+        });
+        assert_eq!(observed.load(Ordering::Acquire), 0);
+    }
+}
+
+#[wasm_bindgen_test]
+async fn deterministic_mutex_main_thread_enters_contended_acquisition() {
+    init_main_thread();
+    let lock = Arc::new(Mutex::new(0usize));
+    let held = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let worker = thread::spawn({
+        let lock = Arc::clone(&lock);
+        let held = Arc::clone(&held);
+        let release = Arc::clone(&release);
+        move || {
+            let mut guard = lock.lock();
+            *guard = 41;
+            hold_until_contended(&held, &release);
+            drop(guard);
+        }
+    });
+    wait_for_holder(&held).await;
+    let guard = witness_contention("mutex_lock_contended", &held, &release, || lock.lock());
+    assert_eq!(*guard, 41);
+    drop(guard);
+    worker.join_async().await.expect("mutex holder joined");
+}
+
+#[wasm_bindgen_test]
+async fn deterministic_rwlock_read_main_thread_enters_contended_acquisition() {
+    init_main_thread();
+    let lock = Arc::new(RwLock::new(0usize));
+    let held = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let worker = thread::spawn({
+        let lock = Arc::clone(&lock);
+        let held = Arc::clone(&held);
+        let release = Arc::clone(&release);
+        move || {
+            let mut guard = lock.write();
+            *guard = 41;
+            hold_until_contended(&held, &release);
+        }
+    });
+    wait_for_holder(&held).await;
+    let guard = witness_contention("rwlock_read_contended", &held, &release, || lock.read());
+    assert_eq!(*guard, 41);
+    drop(guard);
+    worker.join_async().await.expect("rwlock writer joined");
+}
+
+#[wasm_bindgen_test]
+async fn deterministic_rwlock_write_main_thread_enters_contended_acquisition() {
+    init_main_thread();
+    let lock = Arc::new(RwLock::new(41usize));
+    let held = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let worker = thread::spawn({
+        let lock = Arc::clone(&lock);
+        let held = Arc::clone(&held);
+        let release = Arc::clone(&release);
+        move || {
+            let guard = lock.read();
+            assert_eq!(*guard, 41);
+            hold_until_contended(&held, &release);
+            drop(guard);
+        }
+    });
+    wait_for_holder(&held).await;
+    let mut guard = witness_contention("rwlock_write_contended", &held, &release, || lock.write());
+    *guard = 42;
+    drop(guard);
+    worker.join_async().await.expect("rwlock reader joined");
+    assert_eq!(*lock.read(), 42);
+}
+
+#[wasm_bindgen_test]
+async fn deterministic_once_lock_main_thread_enters_contended_acquisition() {
+    init_main_thread();
+    let cell = Arc::new(OnceLock::new());
+    let held = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let worker = thread::spawn({
+        let cell = Arc::clone(&cell);
+        let held = Arc::clone(&held);
+        let release = Arc::clone(&release);
+        move || {
+            cell.get_or_init(|| {
+                hold_until_contended(&held, &release);
+                41usize
+            });
+        }
+    });
+    wait_for_holder(&held).await;
+    assert!(cell.get().is_none());
+    let value = witness_contention("mutex_lock_contended", &held, &release, || {
+        cell.get_or_init(|| panic!("worker owns initialization"))
+    });
+    assert_eq!(*value, 41);
+    worker.join_async().await.expect("initializer joined");
+}
 #[wasm_bindgen_test]
 fn regression_receiver_drop_closes_queued_replies_with_live_senders() {
     init_main_thread();
@@ -119,7 +305,7 @@ fn regression_notify_broadcast_reaches_unpolled_futures_without_spending_permit(
 }
 
 #[wasm_bindgen_test]
-async fn broadcast_main_thread_send_contends_with_worker_receiver() {
+async fn stress_broadcast_main_thread_and_worker_receiver() {
     init_main_thread();
     let (tx, mut worker_rx) = broadcast::channel::<usize>(16);
     let ready = Arc::new(AtomicBool::new(false));
@@ -145,7 +331,7 @@ async fn broadcast_main_thread_send_contends_with_worker_receiver() {
     });
 
     await_worker_start(&ready, &go).await;
-    run_with_worker_progress(&progress, || {
+    stress_with_worker_progress(&progress, || {
         tx.send(1).expect("worker receiver alive");
     });
     stop.store(true, Ordering::Release);
@@ -166,7 +352,7 @@ async fn broadcast_main_thread_send_contends_with_worker_receiver() {
 }
 
 #[wasm_bindgen_test]
-async fn notify_main_thread_notified_contends_with_worker_notify_one() {
+async fn stress_notify_main_thread_and_worker_notify_one() {
     init_main_thread();
     let notify = Arc::new(Notify::new());
     let ready = Arc::new(AtomicBool::new(false));
@@ -190,7 +376,7 @@ async fn notify_main_thread_notified_contends_with_worker_notify_one() {
     });
 
     await_worker_start(&ready, &go).await;
-    run_with_worker_progress(&progress, || {
+    stress_with_worker_progress(&progress, || {
         let mut fut = pin!(notify.notified());
         let _ = poll_once(&mut fut);
     });
@@ -209,7 +395,7 @@ async fn notify_main_thread_notified_contends_with_worker_notify_one() {
 }
 
 #[wasm_bindgen_test]
-async fn watch_main_thread_borrows_and_awaits_while_worker_sends() {
+async fn stress_watch_main_thread_and_worker_sender() {
     init_main_thread();
     let (tx, mut rx) = watch::channel(0usize);
     let ready = Arc::new(AtomicBool::new(false));
@@ -236,7 +422,7 @@ async fn watch_main_thread_borrows_and_awaits_while_worker_sends() {
     });
 
     await_worker_start(&ready, &go).await;
-    run_with_worker_progress(&progress, || {
+    stress_with_worker_progress(&progress, || {
         let a = rx.borrow();
         let b = rx.borrow();
         assert_eq!(*a, *b);
@@ -255,7 +441,7 @@ async fn watch_main_thread_borrows_and_awaits_while_worker_sends() {
 }
 
 #[wasm_bindgen_test]
-async fn once_lock_main_thread_races_worker_initialization() {
+async fn once_lock_worker_initialization_stress() {
     init_main_thread();
     let cells: Arc<Vec<OnceLock<usize>>> =
         Arc::new((0..ONCE_CELLS).map(|_| OnceLock::new()).collect());
@@ -325,7 +511,7 @@ async fn cancelled_mpsc_receives_preserve_the_next_value_and_drain_on_close() {
 }
 
 #[wasm_bindgen_test]
-async fn mpsc_semaphore_and_once_cell_contend_across_main_and_worker() {
+async fn stress_mpsc_semaphore_and_once_cell_across_main_and_worker() {
     init_main_thread();
     let (tx, mut rx) = mpsc::channel::<usize>(4);
     let (utx, mut urx) = mpsc::unbounded_channel::<usize>();
@@ -380,7 +566,7 @@ async fn mpsc_semaphore_and_once_cell_contend_across_main_and_worker() {
     });
 
     await_worker_start(&ready, &go).await;
-    run_with_worker_progress(&progress, || {
+    stress_with_worker_progress(&progress, || {
         let mut acquire = pin!(Arc::clone(&sem).acquire_owned());
         let _ = poll_once(&mut acquire);
     });
