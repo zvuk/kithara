@@ -106,7 +106,12 @@ fn audio_config(
 }
 
 #[kithara::test(tokio, native, timeout(Duration::from_secs(15)), hang_timeout_secs(10))]
-async fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: HlsFixtureBuilder) {
+#[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
+#[case::android(platform = android, DecoderBackend::default())]
+async fn cold_aes_decoder_opens_with_one_shared_blocking_worker(
+    fixture_config: HlsFixtureBuilder,
+    #[case] backend: DecoderBackend,
+) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(1)
@@ -158,11 +163,7 @@ async fn cold_aes_decoder_opens_with_one_shared_blocking_worker(fixture_config: 
                     .container(ContainerFormat::Wav)
                     .build(),
             )
-            .decoder(
-                AudioDecoderConfig::builder()
-                    .backend(DecoderBackend::Symphonia)
-                    .build(),
-            )
+            .decoder(AudioDecoderConfig::builder().backend(backend).build())
             .build();
         let body_released = AtomicBool::new(false);
         let opened = kithara::platform::time::timeout(Duration::from_secs(5), async {
