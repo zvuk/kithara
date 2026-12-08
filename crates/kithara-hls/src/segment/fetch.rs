@@ -439,9 +439,6 @@ where
                     _ => bytes_written,
                 };
                 handle.into_loaded(actual);
-                if let Some(variant) = variant {
-                    variant.maybe_publish_cache_complete();
-                }
             }
             Err(e) => {
                 warn!(

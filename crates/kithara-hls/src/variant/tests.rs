@@ -336,8 +336,9 @@ async fn cache_complete_publishes_once_after_full_commit() {
         segment.state().mark_loaded();
     }
 
-    v.maybe_publish_cache_complete();
-    v.maybe_publish_cache_complete();
+    ctx.bus
+        .publish(v.take_cache_complete().expect("full cache"));
+    assert!(v.take_cache_complete().is_none());
 
     let events = collect_events(&mut events);
     let cache_complete_count = events

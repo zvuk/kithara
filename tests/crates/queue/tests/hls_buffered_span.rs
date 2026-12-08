@@ -140,6 +140,11 @@ async fn hls_download_fills_the_buffer_bar_and_survives_backward_seek(temp_dir: 
     .await
     .unwrap_or_else(|error| panic!("precondition: {error}"));
 
+    queue
+        .run(QueueControl::tick)
+        .await
+        .expect("publish the completed HLS cache through the queue owner");
+
     let initial_view = wait_for_playing_view(&queue, Duration::from_secs(30), None)
         .await
         .unwrap_or_else(|error| panic!("precondition: {error}"));

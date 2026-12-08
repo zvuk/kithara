@@ -491,19 +491,22 @@ where
             .is_some_and(|segment| matches!(segment.content(), SegmentContent::Encrypted(_)))
     }
 
-    pub(crate) fn maybe_publish_cache_complete(&self) {
+    pub(crate) fn take_cache_complete(&self) -> Option<HlsEvent> {
+        if self.cache_complete_emitted.load(Ordering::Acquire) {
+            return None;
+        }
         if !self.layout.is_complete() {
-            return;
+            return None;
         }
         if !self.fetch_plan_satisfied(0) {
-            return;
+            return None;
         }
         if self.cache_complete_emitted.swap(true, Ordering::AcqRel) {
-            return;
+            return None;
         }
-        self.profile.bus.publish(HlsEvent::CacheComplete {
+        Some(HlsEvent::CacheComplete {
             total_bytes: self.authoritative_len(),
-        });
+        })
     }
 
     pub(crate) fn variant_index_u32(&self) -> Option<u32> {
