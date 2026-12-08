@@ -1,9 +1,12 @@
 use kithara::{
     host::wasm,
     platform::{
-        sync::mpsc,
         thread::{assert_not_main_thread, keep_worker_alive},
-        tokio::{self, sync::broadcast::error::RecvError, task::spawn as task_spawn},
+        tokio::{
+            self,
+            sync::{broadcast::error::RecvError, mpsc::UnboundedReceiver},
+            task::spawn as task_spawn,
+        },
     },
     play::{CrossfadeLength, CrossfadeSettings, PlayError},
     queue::{QueueEvent, QueueSettings},
@@ -32,7 +35,7 @@ pub(super) fn worker_main(
     queue: WebQueue,
     host_sender: wasm::HostSender<FfiPools>,
     pools: Pools,
-    analysis_rx: mpsc::Receiver<AnalysisRequest>,
+    mut analysis_rx: UnboundedReceiver<AnalysisRequest>,
 ) {
     assert_not_main_thread(concat!(module_path!(), "::worker_main"));
     tracing::debug!("web queue worker entered");
@@ -54,8 +57,8 @@ pub(super) fn worker_main(
         let mut analysis = AnalysisRuns::new(pools);
         loop {
             tokio::select! {
-                request = analysis_rx.recv_async() => {
-                    let Ok(request) = request else { break };
+                request = analysis_rx.recv() => {
+                    let Some(request) = request else { break };
                     let AnalysisRequest { id, request_id, resources } = request;
                     if let Err(error) = analysis.start_queued(
                         &control, id, request_id, |url| resources.config(url).ok(),

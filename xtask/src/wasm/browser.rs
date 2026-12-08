@@ -197,6 +197,10 @@ fn execute(args: &TestArgs, ctx: &Ctx, process: &Process) -> Result<()> {
         }
         run(&format!("wasm library {package}"), &selection)?;
     }
+    run(
+        "wasm platform main-thread sync",
+        consts::WASM_PLATFORM_MAIN_THREAD_TEST,
+    )?;
     if args.audio_route == AudioRoute::Include {
         run("wasm FFI observer", consts::WASM_OBSERVER_TEST)?;
     }
@@ -431,7 +435,7 @@ mod tests {
                     .iter()
                     .any(|step| values(step, "--test").contains(&test))
             };
-            assert!(has("session") && has("layout"));
+            assert!(has("session") && has("layout") && has("wasm_main_thread"));
             assert_eq!(has("web-observer"), audio_route == AudioRoute::Include);
             assert_eq!(has("web-bootstrap"), audio_route == AudioRoute::Include);
             assert_eq!(has("web-analysis"), audio_route == AudioRoute::Include);

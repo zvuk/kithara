@@ -1,8 +1,8 @@
-use std::{fmt, sync::OnceLock};
+use std::fmt;
 
 use kithara_platform::{
     CancelScope, CancelToken,
-    sync::{Arc, CondvarGate, Notify},
+    sync::{Arc, CondvarGate, Notify, OnceLock},
 };
 
 use crate::{PendingReason, WorkerWake};

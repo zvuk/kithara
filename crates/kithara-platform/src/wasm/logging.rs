@@ -1,7 +1,9 @@
-use std::{panic, sync::Once};
+use std::panic;
 
 use js_sys::JsString;
 use web_sys::console;
+
+use crate::sync::OnceLock;
 
 mod consts {
     /// `String.fromCharCode` takes one argument per code unit.
@@ -41,9 +43,9 @@ pub fn log_error(msg: &str) {
 /// `set_hook` writes one process-wide slot, so a binary's entry point owns this
 /// call. `-C panic=immediate-abort` traps instead and reaches no hook.
 pub fn install_panic_hook() {
-    static INSTALLED: Once = Once::new();
+    static INSTALLED: OnceLock<()> = OnceLock::new();
 
-    INSTALLED.call_once(|| {
+    INSTALLED.get_or_init(|| {
         panic::set_hook(Box::new(|info| {
             let payload = info
                 .payload_as_str()

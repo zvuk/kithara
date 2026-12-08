@@ -1,9 +1,9 @@
-use std::{collections::HashSet, mem, sync::OnceLock};
+use std::{collections::HashSet, mem};
 
 use js_sys::{Function, Reflect};
 use kithara::{
     events::TrackId,
-    platform::sync::{Arc, Mutex},
+    platform::sync::{Arc, Mutex, OnceLock},
 };
 use kithara_command::Seq;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{marker::PhantomData, sync::OnceLock};
+use std::marker::PhantomData;
 
 use kithara_abr::VariantInfo;
 use kithara_assets::{AssetSource, AssetStore, ResourceKey, StorageBackend};
@@ -9,7 +9,11 @@ use kithara_config::ConfigOwner;
 use kithara_download::Peer;
 use kithara_events::EventBus;
 use kithara_platform::{
-    CancelScope, CancelToken, sync::Arc, time::Duration, tokio::sync::mpsc, traits::FromWithParams,
+    CancelScope, CancelToken,
+    sync::{Arc, OnceLock},
+    time::Duration,
+    tokio::sync::mpsc,
+    traits::FromWithParams,
 };
 use kithara_stream::{
     Activity, ActivityWriter, PlayheadState, PlayheadWrite, SourceError, StreamType,

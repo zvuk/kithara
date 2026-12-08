@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-use std::{sync::OnceLock, task::Waker};
+use std::task::Waker;
 
 use kithara_bufpool::HasPool;
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use super::{PendingResourceCleanupError, RemoveResource};

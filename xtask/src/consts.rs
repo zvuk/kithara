@@ -81,6 +81,9 @@ pub(crate) const WASM_ENCODER_TEST: &[&str] = &[
     "session",
 ];
 
+pub(crate) const WASM_PLATFORM_MAIN_THREAD_TEST: &[&str] =
+    &["-p", "kithara-platform", "--test", "wasm_main_thread"];
+
 pub(crate) const WASM_OBSERVER_TEST: &[&str] = &[
     "-p",
     "kithara-ffi",
