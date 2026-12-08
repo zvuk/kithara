@@ -70,19 +70,19 @@ where
         if error.is_some() || !participants.is_empty() {
             return Err(error.unwrap_or(PlayError::NotReady));
         }
-        let waker = DeckWake::waker(&self.inbox, DeckMsg::Receipts);
-        if decision
-            .poll_ready(&mut Context::from_waker(&waker))
-            .is_ready()
-        {
-            waker.wake_by_ref();
-        }
         let start = self.clock().map_or(at, |clock| clock.now);
         #[cfg(feature = "offline")]
         if let Some(crate::session::state::SessionStream::Offline(stream)) =
             &mut self.session.stream
         {
             stream.confirm_root(start, epoch)?;
+        }
+        let waker = DeckWake::waker(&self.inbox, DeckMsg::Receipts);
+        if decision
+            .poll_ready(&mut Context::from_waker(&waker))
+            .is_ready()
+        {
+            waker.wake_by_ref();
         }
         Ok(Prepared {
             seq,
