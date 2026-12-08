@@ -536,6 +536,7 @@ const fn map_codec(codec: AudioCodec) -> DecodeResult<(AudioCodecId, Option<Code
 
 #[cfg(test)]
 mod tests {
+    use kithara_platform::time::Duration;
     use kithara_signal::{ChannelLayout, Speakers};
     use kithara_stream::AudioCodec;
     use kithara_test_utils::kithara;

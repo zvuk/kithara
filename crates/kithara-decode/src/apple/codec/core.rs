@@ -747,6 +747,7 @@ mod priming_table_tests {
 
 #[cfg(test)]
 mod output_rate_tests {
+    use kithara_platform::time::Duration;
     use kithara_stream::AudioCodec;
     use kithara_test_fixtures::unit_fixtures::aac_init;
     use kithara_test_utils::kithara;
