@@ -474,7 +474,7 @@ mod tests {
     };
 
     /// The shape every Linux host file had: written before the prefix existed.
-    fn host_store(directory: &std::path::Path) -> std::path::PathBuf {
+    fn host_store(directory: &Path) -> std::path::PathBuf {
         let path = directory.join("cache.env");
         std::fs::write(
             &path,
@@ -554,7 +554,7 @@ mod tests {
         let cache = config["cache"].as_table().expect("a cache table");
         assert_eq!(
             cache["local_store"].as_str().map(std::path::PathBuf::from),
-            Some(std::path::Path::new(consts::KACHE_MOUNT).join(consts::KACHE_STORE))
+            Some(Path::new(consts::KACHE_MOUNT).join(consts::KACHE_STORE))
         );
         assert_eq!(
             cache["local_max_size"].as_str(),
