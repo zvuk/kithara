@@ -293,6 +293,9 @@ impl SessionTimeline {
     pub(crate) fn has_tempo(&self, value: Tempo, at: SessionFrame) -> bool {
         self.trajectory.anchor_at(at).target_beats_per_second() == value.beats_per_second()
     }
+    pub(crate) fn has_shared_pending(&self) -> bool {
+        self.entries.iter().any(|entry| entry.shared)
+    }
     pub(crate) fn has_pending_tempo(&self) -> bool {
         self.entries
             .iter()

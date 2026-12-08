@@ -190,6 +190,7 @@ fn accepted_tempo_has_one_frame_and_one_terminal_root_receipt() {
     state.owner.pass();
     assert_eq!(accepted_target(&state, target), 3.0);
     assert_eq!(applied_tempo(&state), 120.0);
+    assert!(state.owner.session.timeline.has_shared_pending());
     let capacity = ChannelConfig::builder().build().values().capacity.get();
     tempo(&mut state, 179.0, When::Next).expect("bounded next intent");
     state.owner.each_deck(&mut |_, member, _, _| {
@@ -212,6 +213,7 @@ fn accepted_tempo_has_one_frame_and_one_terminal_root_receipt() {
     let answers = state.owner.pass();
     assert_eq!(answers.iter().filter(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. } if *actual == seq && *frame == target)).count(), 1);
     assert_eq!(applied_tempo(&state), 180.0);
+    assert!(!state.owner.session.timeline.has_shared_pending());
     assert!(state.owner.pass().is_empty());
 }
 #[kithara::test]

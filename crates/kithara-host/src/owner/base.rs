@@ -251,6 +251,7 @@ where
             fn exec_sample_rate(&mut self, value: NonZeroU32, at: Self::At, cx: &mut ()) -> Self::Output;
         }
     }
+
     fn exec_tempo(&mut self, value: crate::api::Tempo, at: Self::At, _cx: &mut ()) -> Self::Output {
         self.request_tempo(value, at)
     }
@@ -550,11 +551,7 @@ where
             .append(&mut self.session.tempo_admission.answers);
         self.session.publish_staged();
         let root_pending = self.session.tempo_admission.pending.is_some()
-            || self
-                .session
-                .channel
-                .as_ref()
-                .is_some_and(kithara_command::ScopedSender::has_root_pending);
+            || self.session.timeline.has_shared_pending();
         if self.session.stream.is_none()
             && self.decks.0.is_empty()
             && !root_pending

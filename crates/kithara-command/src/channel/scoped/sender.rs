@@ -38,11 +38,6 @@ pub struct ScopeSender<'sender, R: Protocol, M: Protocol> {
 }
 
 impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
-    /// Root credits held by reservations or outstanding native receipts.
-    #[must_use]
-    pub fn has_root_pending(&self) -> bool {
-        self.root.available() < self.root_receipts.capacity().get()
-    }
     delegate::delegate! {
         to self.gate {
             /// Whether the executor has closed this channel.
@@ -50,6 +45,7 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
             pub fn is_closed(&self) -> bool;
         }
     }
+
     /// Opens a free slot, checking its target count before looking for room.
     ///
     /// # Errors
