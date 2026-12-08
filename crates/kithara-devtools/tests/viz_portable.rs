@@ -1,3 +1,5 @@
+#![cfg(feature = "viz")]
+
 use std::{
     fs,
     path::{Path, PathBuf},

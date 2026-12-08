@@ -1,3 +1,5 @@
+#![cfg(feature = "commands")]
+
 use std::{fs, path::Path};
 
 use kithara_devtools::common::{

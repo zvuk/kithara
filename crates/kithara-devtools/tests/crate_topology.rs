@@ -1,3 +1,5 @@
+#![cfg(feature = "commands")]
+
 //! Workspace topology contracts for the split devtools crate graph.
 
 use std::{
