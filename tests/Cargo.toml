@@ -321,6 +321,8 @@ mimalloc = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true }
+
+[target.'cfg(all(unix, not(target_os = "android")))'.dev-dependencies]
 symphonia = { workspace = true }
 
 [[test]]

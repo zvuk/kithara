@@ -1,16 +1,16 @@
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 #[path = "support/native_decode.rs"]
 mod workload;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 use std::path::Path;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 use anyhow::{Context, Result, ensure};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 use workload::Workload;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--list"] {
@@ -46,7 +46,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, not(target_os = "android"))))]
 fn main() {
     eprintln!("native decode observation unavailable on this platform");
     std::process::exit(2);
