@@ -1,6 +1,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_dsp::filter::FilterError;
 use kithara_key::KeyError;
 use kithara_resampler::ResamplerBackend;
 use kithara_waveform::AnalyzerError;
@@ -15,7 +16,9 @@ use crate::{
     progress::ResumeShape,
     slots::{
         beat::{self, Config, Slot},
-        key, waveform,
+        key,
+        loudness::Slot as LoudnessSlot,
+        waveform,
     },
 };
 
@@ -30,6 +33,8 @@ pub enum PassError {
     Key(#[from] KeyError),
     #[error(transparent)]
     Metrics(#[from] BlobError),
+    #[error(transparent)]
+    Loudness(#[from] FilterError),
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -41,13 +46,15 @@ where
 {
     beat: Config<B>,
     beat_config: Option<BeatAnalysisConfig<B>>,
+    energy: Option<NonZeroU32>,
     /// Native windows folded into each bucket, when a waveform is configured.
     waveform: Option<NonZeroU32>,
-    /// Whether a key is estimated at all.
-    key: bool,
-    energy: Option<NonZeroU32>,
     #[field(get, vis = "pub(crate)")]
     pools: PoolRegion<S>,
+    /// Whether a key is estimated at all.
+    key: bool,
+    /// Whether a gated loudness summary is measured at all.
+    loudness: bool,
 }
 
 impl<B, S> AnalyzerBuilder<B, S>
@@ -61,10 +68,11 @@ where
         Self {
             pools,
             beat: Config::default(),
+            beat_config: None,
+            energy: None,
             waveform: None,
             key: false,
-            energy: None,
-            beat_config: None,
+            loudness: false,
         }
     }
 
@@ -96,6 +104,7 @@ where
             } else {
                 key::Slot::default()
             },
+            loudness: LoudnessSlot::new(rate, self.loudness && demand.loudness()),
             coverage: RangeSet::new(),
             fingerprint: self.fingerprint_for(demand),
             settled: false,
@@ -145,12 +154,19 @@ where
                     .filter(|_| demand.energy())
                     .map(|_| "active:rms48:lr4-window:v1"),
             )
+            .maybe_loudness(
+                (self.loudness && demand.loudness()).then_some("loudness:bs1770-4:tp4:v1"),
+            )
             .build()
     }
 
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.waveform.is_none() && self.energy.is_none() && !self.key && self.beat.is_empty()
+        self.waveform.is_none()
+            && self.energy.is_none()
+            && !self.key
+            && !self.loudness
+            && self.beat.is_empty()
     }
 
     pub(crate) fn restore(
@@ -177,10 +193,11 @@ where
 
     pub(crate) fn resume_shape(&self) -> ResumeShape {
         ResumeShape {
-            waveform: self.waveform.is_some() || self.energy.is_some(),
-            energy: self.energy.is_some(),
             beat: !self.beat.is_empty(),
+            energy: self.energy.is_some(),
             key: self.key,
+            loudness: self.loudness,
+            waveform: self.waveform.is_some() || self.energy.is_some(),
         }
     }
 
@@ -251,6 +268,15 @@ where
     #[cfg(feature = "analysis-energy")]
     pub const fn with_energy_windows(mut self, windows: NonZeroU32) -> Self {
         self.energy = Some(windows);
+        self
+    }
+
+    /// Enable the ITU-R BS.1770-4 / EBU R128 loudness summary: integrated
+    /// loudness, 4x oversampled true peak and loudness range.
+    #[must_use]
+    #[cfg(feature = "analysis-loudness")]
+    pub const fn with_loudness(mut self) -> Self {
+        self.loudness = true;
         self
     }
 

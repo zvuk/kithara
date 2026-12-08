@@ -17,6 +17,8 @@ bitflags! {
         const KEY = 1 << 2;
         /// A source-addressed energy map is asked for.
         const ENERGY = 1 << 3;
+        /// A gated loudness summary is asked for.
+        const LOUDNESS = 1 << 4;
     }
 }
 
@@ -30,12 +32,6 @@ impl AnalysisDemand {
         self.contains(Self::BEAT)
     }
 
-    /// Whether a waveform is asked for.
-    #[must_use]
-    pub const fn waveform(self) -> bool {
-        self.contains(Self::WAVEFORM)
-    }
-
     /// Whether an energy map is asked for.
     #[must_use]
     pub const fn energy(self) -> bool {
@@ -46,6 +42,18 @@ impl AnalysisDemand {
     #[must_use]
     pub const fn key(self) -> bool {
         self.contains(Self::KEY)
+    }
+
+    /// Whether a loudness summary is asked for.
+    #[must_use]
+    pub const fn loudness(self) -> bool {
+        self.contains(Self::LOUDNESS)
+    }
+
+    /// Whether a waveform is asked for.
+    #[must_use]
+    pub const fn waveform(self) -> bool {
+        self.contains(Self::WAVEFORM)
     }
 }
 

@@ -1,0 +1,53 @@
+use std::{convert::Infallible, num::NonZeroU32, ops::Range};
+
+use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_signal::ChannelLayout;
+use rangemap::RangeSet;
+
+use crate::{BlobError, LoudnessSummary, PassError, TrackAnalysis, progress::LoudnessResume};
+
+/// A slot that never holds a loudness meter: this build has no loudness
+/// analysis.
+pub(crate) struct Slot(Option<Infallible>);
+
+impl Slot {
+    pub(crate) const fn new(_rate: NonZeroU32, _enabled: bool) -> Self {
+        Self(None)
+    }
+
+    pub(crate) fn push<S>(
+        &mut self,
+        _pools: &PoolRegion<S>,
+        _pcm: &[f32],
+        _layout: ChannelLayout,
+        _range: Range<u64>,
+        _coverage: &RangeSet<u64>,
+    ) -> Result<(), PassError>
+    where
+        S: HasPool<f32>,
+    {
+        self.0.as_mut().map_or(Ok(()), |never| match *never {})
+    }
+
+    pub(crate) fn restore(
+        &mut self,
+        resume: Option<LoudnessResume>,
+        _analysis: &TrackAnalysis,
+    ) -> Result<(), BlobError> {
+        super::restore(self.0.as_mut(), resume, |meter, _| match *meter {})
+    }
+
+    pub(crate) fn snapshot<S>(
+        &self,
+        _pools: &PoolRegion<S>,
+    ) -> Result<Option<LoudnessSummary>, BlobError>
+    where
+        S: HasPool<f32>,
+    {
+        self.0.as_ref().map_or(Ok(None), |never| match *never {})
+    }
+
+    pub(crate) fn write_resume(&self) -> Option<Vec<u8>> {
+        self.0.as_ref().map(|never| match *never {})
+    }
+}
