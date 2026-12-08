@@ -89,7 +89,8 @@ enum LinuxCommand {
     /// it runs no job. A daily timer runs this.
     RenewWindows,
     /// Check configured runner services, restart those GitHub holds no
-    /// registration for, and report the guest state.
+    /// registration for, and report the guest state. The service and guest
+    /// report runs even when the registrations cannot be read.
     Health,
 }
 
@@ -207,8 +208,6 @@ pub(crate) fn run(args: &LinuxArgs) -> Result<()> {
             windows::renew(&process, &host, &pins, &root)
         }
         LinuxCommand::Health => {
-            // A forge that cannot be read must not cost the journal the
-            // service and guest report, so reconciliation answers last.
             let reconciled = registration::restart_unregistered(&process, &host);
             services::health(&process, &host)?;
             windows::health(&process, &host)?;

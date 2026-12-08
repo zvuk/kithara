@@ -665,9 +665,9 @@ pub(super) fn health(process: &Process, host: &LinuxHost) -> Result<()> {
 /// What systemd reports for a service.
 pub(super) struct ServiceState {
     pub(super) active: String,
-    pub(super) result: String,
     /// The current run of the service; empty while it has none.
     pub(super) invocation: String,
+    pub(super) result: String,
 }
 
 pub(super) fn service_state(process: &Process, service: &str) -> Result<ServiceState> {
@@ -691,8 +691,8 @@ pub(super) fn service_state(process: &Process, service: &str) -> Result<ServiceS
     };
     Ok(ServiceState {
         active: required("ActiveState")?,
-        result: required("Result")?,
         invocation: property("InvocationID").unwrap_or_default(),
+        result: required("Result")?,
     })
 }
 

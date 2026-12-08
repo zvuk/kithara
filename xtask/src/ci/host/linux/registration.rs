@@ -249,13 +249,9 @@ fn is_prunable(registration: &Registration, runner: &str) -> bool {
         && is_registration_of(&registration.name, runner)
 }
 
-/// Restart every running runner service GitHub holds no registration for.
-///
-/// A listener whose registration was removed under it keeps reporting that it
-/// is listening, and no job reaches it again. Only a new registration brings
-/// the slot back, and the service mints one each time it starts. Each
-/// repository is answered on its own, so one that cannot be read leaves the
-/// others reconciled; every failure is logged and returned together.
+/// Restart every running runner service GitHub holds no registration for: a
+/// listener whose registration was removed never gets a job, and a restart
+/// mints a new one. One repository's failure leaves the others reconciled.
 pub(super) fn restart_unregistered(process: &Process, host: &LinuxHost) -> Result<()> {
     restart_unregistered_from(process, host, |repository| {
         let credential = host.credential(repository)?;
@@ -299,11 +295,8 @@ fn restart_unregistered_from(
     Ok(())
 }
 
-/// The runs are read before the listing, so a run that was active then had
-/// its registration before GitHub answered, and one missing from the answer
-/// was removed. Each run is read again just before its restart and left alone
-/// if it has ended or another run has replaced it: that run minted its own
-/// registration and may already hold a job.
+/// Runs are read before the listing and again before a restart, so a run
+/// that ended or was replaced meanwhile, and may hold a job, is left alone.
 fn restart_repository(
     process: &Process,
     runners: &[&LinuxRunner],
@@ -621,8 +614,6 @@ mod tests {
             .collect()
     }
 
-    /// On 2026-12-08 two listeners on splin01 had been "Listening for Jobs"
-    /// for days while GitHub held no registration for either.
     #[test]
     fn a_running_runner_without_its_own_registration_is_restarted() {
         let host = host_fixture();
@@ -664,14 +655,12 @@ mod tests {
         }
     }
 
-    /// A service that restarted after it was first read minted its own
-    /// registration and may already hold a job.
     #[test]
     fn only_the_run_that_was_read_before_the_listing_is_restarted() {
         let state = |active: &str, invocation: &str| ServiceState {
             active: active.to_owned(),
-            result: "success".to_owned(),
             invocation: invocation.to_owned(),
+            result: "success".to_owned(),
         };
 
         assert!(is_same_run("4f2a", &state("active", "4f2a")));
