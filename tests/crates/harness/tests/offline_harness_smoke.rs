@@ -88,6 +88,287 @@ async fn progressing_owner_sequence_outlives_one_block_liveness_budget() {
     harness.close().await;
 }
 
+#[cfg(feature = "flash")]
+struct SlowBlockOwner<S: 'static> {
+    core: kithara::host::HostCore<S>,
+    delay: Duration,
+    gate: kithara::platform::sync::Arc<kithara::platform::sync::CondvarGate<u64>>,
+}
+
+#[cfg(feature = "flash")]
+impl<S> kithara::host::HostSettingsExec<()> for SlowBlockOwner<S>
+where
+    S: kithara::bufpool::HasPool<f32> + Send + Sync + 'static,
+{
+    type At = <kithara::host::HostCore<S> as kithara::host::HostSettingsExec<()>>::At;
+    type Output = <kithara::host::HostCore<S> as kithara::host::HostSettingsExec<()>>::Output;
+
+    delegate::delegate! {
+        to self.core {
+            fn exec_sample_rate(
+                &mut self,
+                value: std::num::NonZeroU32,
+                at: Self::At,
+                cx: &mut (),
+            ) -> Self::Output;
+            fn exec_tempo(
+                &mut self,
+                value: kithara::host::api::Tempo,
+                at: Self::At,
+                cx: &mut (),
+            ) -> Self::Output;
+            fn exec_live(
+                &mut self,
+                change: kithara::host::HostSettingsChange,
+                at: Self::At,
+                cx: &mut (),
+            ) -> Self::Output;
+        }
+    }
+}
+
+#[cfg(feature = "flash")]
+impl<S> kithara::host::HostOwner<S> for SlowBlockOwner<S>
+where
+    S: kithara::bufpool::HasPool<f32> + Send + Sync + 'static,
+{
+    type Command = <kithara::host::HostCore<S> as kithara::host::HostOwner<S>>::Command;
+    type Deck = <kithara::host::HostCore<S> as kithara::host::HostOwner<S>>::Deck;
+
+    fn render_offline(
+        &mut self,
+        position: u64,
+        frames: usize,
+        output: &mut [f32],
+    ) -> Result<(), kithara::play::PlayError> {
+        use kithara::platform::sync::WaitGate as _;
+
+        if !self.delay.is_zero() {
+            let since = self.gate.current();
+            self.gate.wait_timeout(since, self.delay);
+        }
+        self.core.render_offline(position, frames, output)
+    }
+
+    delegate::delegate! {
+        to self.core {
+            fn poll_output(&mut self) -> std::task::Poll<Result<(), kithara::play::PlayError>>;
+            fn apply(
+                &mut self,
+                command: Self::Command,
+            ) -> <kithara::host::HostCore<S> as kithara::host::HostSettingsExec<()>>::Output;
+            fn register(
+                &mut self,
+                id: kithara::host::DeckId,
+                deck: Box<Self::Deck>,
+            ) -> Result<(), kithara::play::PlayError>;
+            fn each_deck(
+                &mut self,
+                visit: &mut dyn FnMut(
+                    kithara::host::DeckId,
+                    &mut Self::Deck,
+                    &mut kithara::play::Outbox<'_>,
+                    kithara::play::DeckPass<'_>,
+                ),
+            );
+            fn with_deck(
+                &mut self,
+                id: kithara::host::DeckId,
+                visit: &mut dyn FnMut(
+                    &mut Self::Deck,
+                    &mut kithara::play::Outbox<'_>,
+                    kithara::play::DeckPass<'_>,
+                ),
+            ) -> Result<(), kithara::play::PlayError>;
+            fn require_continuous_output(&mut self);
+            fn clock(&self) -> Option<kithara::host::PassClock>;
+            fn prepare_offline(&mut self) -> Result<(), kithara::play::PlayError>;
+            fn transport(&mut self) -> Option<kithara::host::api::SessionTransportSnapshot>;
+            fn host_room(&self) -> usize;
+            fn begin_pass(&mut self);
+            fn pass(&mut self) -> Vec<kithara::host::HostSettled>;
+        }
+    }
+
+    fn release_id(command: &Self::Command) -> Option<kithara::host::DeckId> {
+        kithara::host::HostCore::<S>::release_id(command)
+    }
+}
+
+#[cfg(feature = "flash")]
+fn offline_slow_host_config()
+-> kithara::host::HostConfig<kithara_integration_tests::bufpool_ext::TestPools> {
+    kithara::host::HostConfig::offline(kithara_integration_tests::bufpool_ext::pools())
+        .max_block_frames(
+            std::num::NonZeroU32::new(u32::try_from(BLOCK_FRAMES).expect("block fits u32"))
+                .expect("non-zero block"),
+        )
+        .settings(
+            kithara::host::HostSettings::builder()
+                .sample_rate(consts::NON_ZERO_SAMPLE_RATE)
+                .build(),
+        )
+        .build()
+}
+
+#[cfg(feature = "flash")]
+async fn slow_offline_host(
+    delay: Duration,
+) -> (
+    kithara_integration_tests::offline::OfflineHostHarness<
+        kithara_integration_tests::bufpool_ext::TestPools,
+        SlowBlockOwner<kithara_integration_tests::bufpool_ext::TestPools>,
+    >,
+    kithara::platform::sync::Arc<kithara::platform::sync::CondvarGate<u64>>,
+) {
+    let gate = kithara::platform::sync::Arc::new(kithara::platform::sync::CondvarGate::new(0_u64));
+    let owner_gate = kithara::platform::sync::Arc::clone(&gate);
+    let host = kithara_integration_tests::offline::OfflineHostHarness::<
+        kithara_integration_tests::bufpool_ext::TestPools,
+        SlowBlockOwner<kithara_integration_tests::bufpool_ext::TestPools>,
+    >::layered(offline_slow_host_config(), None, move |core| {
+        SlowBlockOwner {
+            core,
+            delay,
+            gate: owner_gate,
+        }
+    })
+    .await
+    .expect("slow offline host opens");
+    (host, gate)
+}
+
+#[cfg(feature = "flash")]
+async fn expect_watchdog_panic<F: Future>(fut: F, label: &str) {
+    let panic = {
+        let mut fut = std::pin::pin!(fut);
+        std::future::poll_fn(|cx| {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Future::poll(fut.as_mut(), cx)
+            })) {
+                Ok(std::task::Poll::Ready(_)) => std::task::Poll::Ready(None),
+                Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+                Err(payload) => std::task::Poll::Ready(Some(payload)),
+            }
+        })
+        .await
+    };
+    let payload = panic.unwrap_or_else(|| panic!("{label}: expected 5s watchdog panic"));
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        message.contains("call_progress") || message.contains("liveness budget"),
+        "{label}: unexpected watchdog panic: {message}"
+    );
+}
+
+#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+async fn progressing_multiblock_render_outlives_one_block_liveness_budget() {
+    let (host, gate) = slow_offline_host(Duration::from_secs(1)).await;
+    let started = time::Instant::now();
+    let samples = host.render(6 * BLOCK_FRAMES).await;
+    assert_eq!(samples, vec![0.0; 6 * BLOCK_FRAMES * OUTPUT_CHANNELS]);
+    assert_eq!(host.position(), (6 * BLOCK_FRAMES) as u64);
+    assert!(started.elapsed() >= Duration::from_secs(6));
+    drop(gate);
+    host.close().await;
+}
+
+#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+async fn stalled_render_still_trips_liveness_budget() {
+    use kithara::platform::sync::WaitGate as _;
+
+    let gate = kithara::platform::sync::Arc::new(kithara::platform::sync::CondvarGate::new(0_u64));
+    let owner_gate = kithara::platform::sync::Arc::clone(&gate);
+    let host =
+        kithara_integration_tests::offline::OfflineHostHarness::new(offline_slow_host_config())
+            .await
+            .expect("offline host opens");
+    let started = time::Instant::now();
+    let mut stalled = Some(move || {
+        let since = owner_gate.current();
+        owner_gate.wait_timeout(since, Duration::from_secs(6));
+    });
+    expect_watchdog_panic(
+        host.render_observed(BLOCK_FRAMES, move |_| {
+            if let Some(wait) = stalled.take() {
+                wait();
+            }
+        }),
+        "stalled_render_still_trips_liveness_budget",
+    )
+    .await;
+    let elapsed = started.elapsed();
+    gate.signal();
+    assert!(elapsed < Duration::from_secs(6));
+    host.close().await;
+}
+
+#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+async fn progress_then_stall_still_trips_liveness_budget() {
+    use kithara::platform::sync::WaitGate as _;
+
+    let stall_gate =
+        kithara::platform::sync::Arc::new(kithara::platform::sync::CondvarGate::new(0_u64));
+    let owner_stall = kithara::platform::sync::Arc::clone(&stall_gate);
+    let (host, render_gate) = slow_offline_host(Duration::from_secs(1)).await;
+    let started = time::Instant::now();
+    let mut calls = 0_u8;
+    expect_watchdog_panic(
+        host.render_observed(BLOCK_FRAMES, move |_| {
+            calls += 1;
+            if calls == 2 {
+                let since = owner_stall.current();
+                owner_stall.wait_timeout(since, Duration::from_secs(6));
+            }
+        }),
+        "progress_then_stall_still_trips_liveness_budget",
+    )
+    .await;
+    let elapsed = started.elapsed();
+    stall_gate.signal();
+    assert!(
+        elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(7),
+        "watchdog must trip 5s after the 1s block completed (elapsed={elapsed:?})"
+    );
+    assert_eq!(host.position(), BLOCK_FRAMES as u64);
+    drop(render_gate);
+    host.close().await;
+}
+
+#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+async fn stalled_on_owner_still_trips_liveness_budget() {
+    use kithara::platform::sync::WaitGate as _;
+
+    let stall_gate =
+        kithara::platform::sync::Arc::new(kithara::platform::sync::CondvarGate::new(0_u64));
+    let owner_stall = kithara::platform::sync::Arc::clone(&stall_gate);
+    let (host, render_gate) = slow_offline_host(Duration::from_secs(1)).await;
+    let started = time::Instant::now();
+    expect_watchdog_panic(
+        host.on_owner(move |mut owner| {
+            let mut out = Vec::new();
+            let _ = owner.render_into(BLOCK_FRAMES, &mut out);
+            let since = owner_stall.current();
+            owner_stall.wait_timeout(since, Duration::from_secs(6));
+        }),
+        "stalled_on_owner_still_trips_liveness_budget",
+    )
+    .await;
+    let elapsed = started.elapsed();
+    stall_gate.signal();
+    assert!(
+        elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(7),
+        "batched on_owner watchdog must trip 5s after the 1s block completed (elapsed={elapsed:?})"
+    );
+    assert_eq!(host.position(), BLOCK_FRAMES as u64);
+    drop(render_gate);
+    host.close().await;
+}
+
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn render_target(harness: &OfflinePlayer) -> Vec<f32> {

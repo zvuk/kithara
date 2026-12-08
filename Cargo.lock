@@ -6091,6 +6091,7 @@ name = "kithara-harness-tests"
 version = "0.0.1-alpha5"
 dependencies = [
  "cochlea-features",
+ "delegate",
  "js-sys",
  "kithara",
  "kithara-integration-tests",

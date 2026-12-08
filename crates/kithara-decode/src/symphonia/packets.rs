@@ -473,6 +473,7 @@ impl Packets {
                 reader: Some(reader),
                 geometry: native_geometry.as_ref(),
                 byte_pos_handle,
+                #[cfg(feature = "symphonia")]
                 exhausted_isomp4: false,
                 queued: None,
                 requests: &requested,
@@ -662,6 +663,7 @@ struct Worker<'a> {
     reader: Option<Box<dyn FormatReader>>,
     geometry: Option<&'a NativePacketGeometry>,
     byte_pos_handle: Option<Arc<AtomicU64>>,
+    #[cfg(feature = "symphonia")]
     exhausted_isomp4: bool,
     queued: Option<Request>,
     requests: &'a mpsc::Receiver<Request>,
@@ -767,7 +769,10 @@ impl Worker<'_> {
                 .as_ref()
                 .map(|handle| handle.load(Ordering::Acquire));
             let is_eof = matches!(read, Ok(None));
-            self.exhausted_isomp4 = isomp4::is_exhausted(reader, is_eof);
+            #[cfg(feature = "symphonia")]
+            {
+                self.exhausted_isomp4 = isomp4::is_exhausted(reader, is_eof);
+            }
             let is_err = read.is_err();
             let prepared = PreparedRead {
                 result: read,
@@ -795,6 +800,7 @@ impl Worker<'_> {
     }
 
     fn run_seek(&mut self, generation: u64, mode: SeekMode, to: SeekTo) -> BatchStop {
+        #[cfg(feature = "symphonia")]
         if let Err(error) = isomp4::rewind_if_needed(&mut self.reader, &mut self.exhausted_isomp4) {
             return BatchStop::Fail(Reply::Seek {
                 generation,
@@ -861,22 +867,6 @@ mod isomp4 {
         let rebuilt =
             symphonia::default::formats::IsoMp4Reader::try_new(stream, FormatOptions::default())?;
         *reader = Some(Box::new(rebuilt));
-        Ok(())
-    }
-}
-
-#[cfg(not(feature = "symphonia"))]
-mod isomp4 {
-    use symphonia_core::{errors::Result, formats::FormatReader};
-
-    pub(super) const fn is_exhausted(_reader: &dyn FormatReader, _is_eof: bool) -> bool {
-        false
-    }
-
-    pub(super) const fn rewind_if_needed(
-        _reader: &mut Option<Box<dyn FormatReader>>,
-        _exhausted: &mut bool,
-    ) -> Result<()> {
         Ok(())
     }
 }

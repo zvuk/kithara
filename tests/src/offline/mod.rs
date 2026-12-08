@@ -31,6 +31,8 @@ pub use app::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use disk_queue::{DiskQueue, RenderPacing};
+#[cfg(not(target_arch = "wasm32"))]
+pub use host::OfflineHostRender;
 pub use host::{
     OfflineHostHarness, OfflineQueue, OfflineResident, RENDER_PACE, TapProbe,
     assert_playhead_tracks_renderer, audio_clock_pace,

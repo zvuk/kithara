@@ -49,6 +49,7 @@ impl TrackEdit {
         }
     }
 
+    #[cfg(feature = "symphonia")]
     pub(crate) fn presented_end(
         self,
         media: Mp4MediaTiming,

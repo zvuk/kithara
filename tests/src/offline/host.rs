@@ -126,12 +126,40 @@ pub(super) const fn offline_pools<S>(config: &HostConfig<S>) -> &PoolRegion<S> {
     }
 }
 
+/// Per-block zero-progress timeout enforced by [`OfflineHostHarness`].
+const RENDER_LIVENESS_BUDGET: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+struct RenderProgress {
+    frames: u64,
+    at: Option<Instant>,
+}
+
+impl RenderProgress {
+    const INITIAL: Self = Self {
+        frames: 0,
+        at: None,
+    };
+}
+
+fn record_render_progress(progress: &watch::Sender<RenderProgress>, frames: u64) {
+    if frames == 0 {
+        return;
+    }
+    let current = progress.borrow().frames;
+    progress.send_replace(RenderProgress {
+        frames: current.saturating_add(frames),
+        at: Some(Instant::now()),
+    });
+}
+
 pub(super) struct HostState<S, O: Owner<S>>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     host: Host<S, RenderClock<O>>,
     position: Arc<AtomicU64>,
+    progress: watch::Sender<RenderProgress>,
     render_started: watch::Receiver<Option<(u64, Instant)>>,
 }
 
@@ -156,7 +184,48 @@ where
 {
     off: HostOwner<HostState<S, O>>,
     position: Arc<AtomicU64>,
+    progress: watch::Receiver<RenderProgress>,
     max_block_frames: NonZeroU32,
+}
+
+/// Owner-thread render handle for batched multi-block offline sequences.
+#[cfg(not(target_arch = "wasm32"))]
+#[non_exhaustive]
+pub struct OfflineHostRender<'a, S, O: Owner<S>>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    state: &'a mut HostState<S, O>,
+    max_block_frames: NonZeroU32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<S, O: Owner<S>> OfflineHostRender<'_, S, O>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    delegate::delegate! {
+        to self.state {
+            #[field(&mut host)]
+            pub fn host(&mut self) -> &mut Host<S, RenderClock<O>>;
+            #[must_use]
+            pub fn position(&self) -> u64;
+        }
+    }
+
+    /// Render one callback directly into `out`, returning the engine start timestamp.
+    pub fn render_into(&mut self, frames: usize, out: &mut Vec<f32>) -> Instant {
+        assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
+        let start = self.state.position.load(Ordering::Relaxed);
+        render_into_on(self.state, frames, out);
+        let (position, started) = (*self.state.render_started.borrow())
+            .expect("the engine observed the rendered callback");
+        assert_eq!(
+            position, start,
+            "timestamp belongs to the requested callback"
+        );
+        started
+    }
 }
 
 /// Product Host plus the typed control for one resident test facade.
@@ -342,12 +411,14 @@ where
         let block = u64::from(max_block_frames.get());
         let position = Arc::new(AtomicU64::new(0));
         let owned = Arc::clone(&position);
+        let (progress_tx, progress_rx) = watch::channel(RenderProgress::INITIAL);
         let (started, render_started) = watch::channel(None);
         let start = move || {
             Host::layered(config, move |core| RenderClock::new(layer(core), started)).map(|host| {
                 HostState {
                     host,
                     position: owned,
+                    progress: progress_tx,
                     render_started,
                 }
             })
@@ -376,6 +447,7 @@ where
         Ok(Self {
             off,
             position,
+            progress: progress_rx,
             max_block_frames,
         })
     }
@@ -409,7 +481,50 @@ where
         answer
     }
 
-    /// Run a sequence whose caller owns per-operation progress and test deadlines.
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    async fn call_progress<R>(
+        &self,
+        job: impl FnOnce(&mut HostState<S, O>) -> R + MaybeSend + 'static,
+    ) -> R
+    where
+        R: MaybeSend + 'static,
+    {
+        let mut seen = self.progress.borrow().frames;
+        let mut deadline = Instant::now() + RENDER_LIVENESS_BUDGET;
+        let mut call = std::pin::pin!(self.off.call(job));
+        loop {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .min(__hang_detector.remaining());
+            hang_tick!(format!(
+                "Host render: awaiting owner-thread progress (rendered_frames={seen}, remaining={remaining:?})"
+            ));
+            if let Ok(answer) = kithara::platform::time::timeout(remaining, call.as_mut()).await {
+                hang_reset!();
+                return answer;
+            }
+            let current = *self.progress.borrow();
+            let now = Instant::now();
+            if current.frames > seen
+                && let Some(last_progress) = current.at
+            {
+                let next_deadline = last_progress.min(now) + RENDER_LIVENESS_BUDGET;
+                if next_deadline > now {
+                    seen = current.frames;
+                    deadline = next_deadline;
+                    hang_reset!();
+                    continue;
+                }
+            }
+            hang_tick!(format!(
+                "Host render: no rendered-frame progress within liveness budget (rendered_frames={}, seen={seen})",
+                current.frames
+            ));
+            panic!("offline Host render made no progress within its liveness budget");
+        }
+    }
+
+    /// Runs a render sequence supervised by the per-block progress liveness watchdog.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn sequence<R>(
         &self,
@@ -418,7 +533,26 @@ where
     where
         R: Send + 'static,
     {
-        self.off.call(job).await
+        self.call_progress(job).await
+    }
+
+    /// Runs an owner-thread render sequence supervised by the per-block progress liveness watchdog.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn on_owner<R>(
+        &self,
+        job: impl FnOnce(OfflineHostRender<'_, S, O>) -> R + Send + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
+        let max_block_frames = self.max_block_frames;
+        self.call_progress(move |state| {
+            job(OfflineHostRender {
+                state,
+                max_block_frames,
+            })
+        })
+        .await
     }
 
     /// Runs an arbitrary Host operation on the owner thread.
@@ -481,7 +615,8 @@ where
 
     /// Render the next finite block through the product offline protocol.
     pub async fn render(&self, frames: usize) -> Vec<f32> {
-        self.call(move |state| render_on(state, frames)).await
+        self.call_progress(move |state| render_on(state, frames))
+            .await
     }
 
     /// Render and apply `then` before another owner operation can run.
@@ -494,7 +629,7 @@ where
     where
         R: MaybeSend + 'static,
     {
-        self.call(move |state| {
+        self.call_progress(move |state| {
             let samples = render_on(state, frames);
             (samples, then())
         })
@@ -511,7 +646,7 @@ where
     where
         R: MaybeSend + 'static,
     {
-        self.call(move |state| {
+        self.call_progress(move |state| {
             let before = observe(&mut state.host);
             let samples = render_on(state, frames);
             let after = observe(&mut state.host);
@@ -562,7 +697,7 @@ where
             "request fits the output quantum"
         );
         let block = u64::from(block.get());
-        self.call(move |state| render_forward_on(state, block, frames))
+        self.call_progress(move |state| render_forward_on(state, block, frames))
             .await
     }
 
@@ -627,28 +762,41 @@ where
     }
 }
 
-fn render_on<S, O: Owner<S>>(state: &mut HostState<S, O>, frames: usize) -> Vec<f32>
+fn render_into_on<S, O: Owner<S>>(state: &mut HostState<S, O>, frames: usize, out: &mut Vec<f32>)
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    let frames = u64::try_from(frames).expect("offline render frame count fits u64");
+    let frame_count = u64::try_from(frames).expect("offline render frame count fits u64");
     let spec = output_spec(&state.host);
     let start = state.position.load(Ordering::Relaxed);
     let end = start
-        .checked_add(frames)
+        .checked_add(frame_count)
         .expect("offline render timeline fits u64");
     let request = OfflineRenderRequest::builder()
         .spec(spec)
         .frames(start..end)
         .build();
     let cancel = CancelScope::new(None);
-    let mut sink = VecSink::default();
+    let mut sink = ProgressSink {
+        samples: out,
+        channels: usize::from(spec.channels()),
+        progress: &state.progress,
+    };
     state
         .host
         .render(&request, &cancel.token(), &mut sink)
         .unwrap_or_else(|error| panic!("render product offline Host: {error}"));
     state.position.store(end, Ordering::Relaxed);
-    sink.samples
+}
+
+fn render_on<S, O: Owner<S>>(state: &mut HostState<S, O>, frames: usize) -> Vec<f32>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    let channels = usize::from(output_spec(&state.host).channels());
+    let mut samples = Vec::with_capacity(frames.saturating_mul(channels));
+    render_into_on(state, frames, &mut samples);
+    samples
 }
 
 /// Renders `frames` forward from the cursor the owner thread keeps, in `block`
@@ -681,6 +829,7 @@ where
         cursor = end;
         rendered += report.frames;
         if report.frames > 0 {
+            record_render_progress(&state.progress, report.frames);
             hang_reset!();
         }
     }
@@ -698,14 +847,18 @@ impl RenderSink for DiscardSink {
     }
 }
 
-#[derive(Default)]
-struct VecSink {
-    samples: Vec<f32>,
+struct ProgressSink<'a> {
+    samples: &'a mut Vec<f32>,
+    channels: usize,
+    progress: &'a watch::Sender<RenderProgress>,
 }
 
-impl RenderSink for VecSink {
+impl RenderSink for ProgressSink<'_> {
     fn write(&mut self, samples: &[f32]) -> Result<(), RenderSinkError> {
         self.samples.extend_from_slice(samples);
+        let frames = u64::try_from(samples.len() / self.channels)
+            .expect("rendered block frame count fits u64");
+        record_render_progress(self.progress, frames);
         Ok(())
     }
 }
@@ -727,6 +880,12 @@ impl TapProbe {
 
     pub fn drain(&mut self) -> Vec<f32> {
         self.pcm.pop_iter().collect()
+    }
+
+    pub fn drain_into(&mut self, samples: &mut Vec<f32>) -> usize {
+        let before = samples.len();
+        samples.extend(self.pcm.pop_iter());
+        samples.len() - before
     }
 
     /// Drains a delivered batch into preallocated storage, rejecting incomplete PCM.

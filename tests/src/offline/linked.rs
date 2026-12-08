@@ -973,6 +973,20 @@ where
     commands: Arc<Mutex<LinkProbes<S>>>,
 }
 
+impl<S> Clone for LinkedQueueHandle<S>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            control: self.control.clone(),
+            observation: Arc::clone(&self.observation),
+            commands: Arc::clone(&self.commands),
+        }
+    }
+}
+
 impl<S> LinkedQueueHandle<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -1002,6 +1016,26 @@ where
     }
     pub async fn read_snapshot(&self) -> Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)> {
         self.read_snapshot_with(|_, snapshot| snapshot).await
+    }
+
+    /// Queues a synchronized snapshot and outcome query for the next owner drain pass.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn queue_snapshot_with<R>(
+        &self,
+        read: impl FnOnce(&LinkObservation, Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)>) -> R
+        + Send
+        + 'static,
+    ) -> kithara::platform::sync::mpsc::Receiver<R>
+    where
+        R: Send + 'static,
+    {
+        let (answer, reply) = kithara::platform::sync::mpsc::channel();
+        self.probe(LinkProbeCommand::ReadSnapshot {
+            read: Box::new(move |observation, snapshot| {
+                drop(answer.send(read(observation, snapshot)));
+            }),
+        });
+        reply
     }
 
     /// Read tracks and their recorded outcomes in the same owner pass.
@@ -1055,6 +1089,52 @@ where
     commands: Arc<Mutex<LinkProbes<S>>>,
 }
 
+fn record_consumed_slot(
+    capture: &mut LinkCapture,
+    now: SessionFrame,
+    item: TrackId,
+    slot: kithara_render::bridge::Slot,
+    snapshot: SlotSnapshot,
+) {
+    if let (Some(mark), Some(source)) = (snapshot.mark, snapshot.source) {
+        assert_eq!(
+            mark.lane.segment, source.segment,
+            "consumed segment custody"
+        );
+    }
+    let duplicate = capture
+        .consumed
+        .iter()
+        .rev()
+        .take_while(|(at, ..)| *at == now)
+        .any(|(_, owner, seat, prior)| *owner == item && *seat == slot && *prior == snapshot);
+    if !duplicate {
+        assert!(
+            capture.consumed.len() < 65_536,
+            "bounded queue-crossfade capture"
+        );
+        capture.consumed.push((now, item, slot, snapshot));
+    }
+}
+
+fn push_unique_slot<const N: usize>(
+    slots: &mut [kithara_render::bridge::Slot; N],
+    len: &mut usize,
+    overflow: &mut Vec<kithara_render::bridge::Slot>,
+    slot: kithara_render::bridge::Slot,
+) {
+    assert!(
+        !slots[..*len].contains(&slot) && !overflow.contains(&slot),
+        "a consumed slot must have one active Queue owner"
+    );
+    if *len < N {
+        slots[*len] = slot;
+        *len += 1;
+    } else {
+        overflow.push(slot);
+    }
+}
+
 impl<S> ObservedQueue<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -1072,69 +1152,49 @@ where
     }
 
     fn publish_observation(&self, pass: DeckPass<'_>, publish_tracks: bool) {
-        let tracks: Vec<_> = self.inner.tracks_active().map(Player::snapshot).collect();
+        let mut slots = [kithara_render::bridge::Slot::new(0); 8];
+        let mut slot_len = 0usize;
+        let mut slot_overflow = Vec::new();
         let mut observation = self.observation.lock();
-        if let Some(mixer) = observation.mixer.as_mut() {
-            mixer.clone_from(pass.deck);
-        }
-        observation.consumed_rate = NonZeroU32::new(pass.deck.sample_rate);
-        observation.consumed = tracks
-            .iter()
-            .filter_map(|track| {
-                let slot = track.track.slot?;
-                pass.deck
-                    .slots
-                    .get(usize::from(slot.get()))
-                    .copied()
-                    .map(|snapshot| (track.track.item, snapshot))
-            })
-            .collect();
-        if observation.capture.is_some() {
-            let owners: Vec<_> = tracks
-                .iter()
-                .filter_map(|track| track.track.slot.map(|slot| (track.track.item, slot)))
-                .collect();
+        {
             let LinkObservation {
-                consumed, capture, ..
+                mixer,
+                consumed_rate,
+                consumed,
+                capture,
+                tracks,
+                ..
             } = &mut *observation;
-            let capture = capture.as_mut().expect("opt-in typed capture");
-            for (item, snapshot) in consumed.iter() {
-                let slot = &owners
-                    .iter()
-                    .find(|(owner, _)| owner == item)
-                    .expect("active owner")
-                    .1;
-                assert_eq!(
-                    owners.iter().filter(|(_, other)| other == slot).count(),
-                    1,
-                    "a consumed slot must have one active Queue owner"
-                );
-                if let (Some(mark), Some(source)) = (snapshot.mark, snapshot.source) {
-                    assert_eq!(
-                        mark.lane.segment, source.segment,
-                        "consumed segment custody"
-                    );
+            if let Some(mixer) = mixer.as_mut() {
+                mixer.clone_from(pass.deck);
+            }
+            *consumed_rate = NonZeroU32::new(pass.deck.sample_rate);
+            consumed.clear();
+            if publish_tracks {
+                tracks.clear();
+            }
+            for track in self.inner.tracks_active() {
+                let snapshot = track.snapshot();
+                if let Some(slot) = snapshot.track.slot {
+                    if capture.is_some() {
+                        push_unique_slot(&mut slots, &mut slot_len, &mut slot_overflow, slot);
+                    }
+                    if let Some(slot_snapshot) =
+                        pass.deck.slots.get(usize::from(slot.get())).copied()
+                    {
+                        let item = snapshot.track.item;
+                        consumed.push((item, slot_snapshot));
+                        if let Some(capture) = capture.as_mut() {
+                            record_consumed_slot(capture, pass.now, item, slot, slot_snapshot);
+                        }
+                    }
                 }
-                let duplicate = capture
-                    .consumed
-                    .iter()
-                    .rev()
-                    .take_while(|(at, ..)| *at == pass.now)
-                    .any(|(_, owner, seat, prior)| {
-                        owner == item && seat == slot && prior == snapshot
-                    });
-                if !duplicate {
-                    assert!(
-                        capture.consumed.len() < 65_536,
-                        "bounded queue-crossfade capture"
-                    );
-                    capture.consumed.push((pass.now, *item, *slot, *snapshot));
+                if publish_tracks {
+                    tracks.push(snapshot);
                 }
             }
         }
-        if publish_tracks {
-            observation.tracks = tracks;
-        }
+        drop(observation);
     }
 
     fn capture_native(&self, receipt: &TrackReceipt<'_>) {

@@ -434,8 +434,8 @@ where
         }
     }
 
-    /// Run a render sequence on the Host owner, preserving every callback boundary.
-    /// The caller maintains per-block liveness and the enclosing test deadline.
+    /// Run a render sequence on the Host owner, preserving every callback boundary
+    /// under the external per-block progress liveness watchdog.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn on_owner<R>(
         &self,

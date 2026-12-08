@@ -9,7 +9,7 @@ use std::{
 use kithara::{
     events::TrackId,
     link::LinkedSnapshot,
-    platform::time::WallInstant,
+    platform::{sync::mpsc::RecvTimeoutError, time::WallInstant},
     play::{
         CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings, DeckMixSettings,
         DeckMixerConfig, Position, TrackSettings, TrackSnapshot, WarpControls,
@@ -21,7 +21,10 @@ use kithara::{
 use kithara_command::{Rejection, Seq, When, mailbox};
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
-    offline::linked::{LinkCapture, LinkReceiptOrigin, LinkVerdict},
+    offline::{
+        OfflineHostRender,
+        linked::{LinkCapture, LinkReceiptOrigin, LinkVerdict},
+    },
 };
 use kithara_render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState};
 use kithara_test_fixtures::reference::{AudioReference, AudioReferenceHeader};
@@ -865,60 +868,79 @@ fn prepared_physical_reference_preserves_exact_coordinates_and_speed() {
     }
 }
 
-fn reference(
-    voices: &[Voice],
-    capture: &LinkCapture,
-    intervals: &[Interval],
+struct VoiceReference {
+    start: i64,
+    samples: Vec<[f32; 2]>,
+}
+
+struct ReferenceSpec<'a> {
+    voices: &'a [Voice],
+    capture: &'a LinkCapture,
+    intervals: &'a [Interval],
     mixer: DeckMixerConfig,
-    domain: Range<i64>,
-    omit: Option<usize>,
-    shift: Option<usize>,
-) -> Vec<f32> {
-    let frames = usize::try_from(domain.end - domain.start).expect("reference domain");
-    let wall = Instant::now();
-    let mut reported = wall;
-    let mut source_seen = None;
-    let mut expected = vec![0.0_f32; frames * 2];
-    let mut gains = BTreeMap::new();
-    for interval in intervals {
-        if omit == Some(interval.voice) {
-            continue;
+}
+
+fn render_voice_reference(
+    voice_index: usize,
+    voice: &Voice,
+    voice_intervals: &[&Interval],
+    domain: &Range<i64>,
+    shift: bool,
+) -> Option<VoiceReference> {
+    let mut voice_start = i64::MAX;
+    let mut voice_end = i64::MIN;
+    let mut any = false;
+    for interval in voice_intervals {
+        let active_start = interval.active.start.max(domain.start);
+        let active_end = interval.active.end.min(domain.end);
+        if active_start < active_end {
+            voice_start = voice_start.min(active_start);
+            voice_end = voice_end.max(active_end);
+            any = true;
         }
-        let active = interval.active.start.max(domain.start)..interval.active.end.min(domain.end);
-        if active.is_empty() {
-            continue;
-        }
-        let voice = &voices[interval.voice];
-        let gain = gains
-            .entry(interval.voice)
-            .or_insert_with(|| envelope(capture, voice.item, mixer));
-        if source_seen != Some(interval.voice) || reported.elapsed() >= Duration::from_secs(1) {
-            tracing::info!(target: "kithara_test::sync::queue321", phase = "reference_progress",
-                wall_s = wall.elapsed().as_secs_f64(), item = u64::from(voice.item),
-                session_frame = active.start, domain_start = domain.start, domain_end = domain.end,
-                omit = ?omit, shift = ?shift);
-            source_seen = Some(interval.voice);
-            reported = Instant::now();
-        }
-        let mut recording = voice.decoded.lock();
+    }
+    if !any {
+        return None;
+    }
+    tracing::info!(
+        target: "kithara_test::sync::queue321",
+        phase = "reference_progress",
+        item = u64::from(voice.item),
+        session_frame = voice_start,
+        domain_start = domain.start,
+        domain_end = domain.end,
+        shift
+    );
+    let len = usize::try_from(voice_end - voice_start).expect("voice reference domain");
+    let mut samples = vec![[0.0_f32; 2]; len];
+    let mut recording = voice.decoded.lock();
+    {
         let decoded = recording.view();
-        let source_start = u64::try_from(active.start - interval.start).expect("source offset");
-        let source_end = u64::try_from(active.end - interval.start).expect("source endpoint");
-        let span = interval
-            .source
-            .for_output_range(source_start..source_end)
-            .and_then(|source| {
-                physical_reference_span(source, interval.physical_basis, interval.physical_origin)
-            })
-            .expect("the admitted decoded basis projects the active source interval");
-        {
+        for interval in voice_intervals {
+            debug_assert_eq!(interval.voice, voice_index);
+            let active =
+                interval.active.start.max(domain.start)..interval.active.end.min(domain.end);
+            if active.is_empty() {
+                continue;
+            }
+            let source_start = u64::try_from(active.start - interval.start).expect("source offset");
+            let source_end = u64::try_from(active.end - interval.start).expect("source endpoint");
+            let span = interval
+                .source
+                .for_output_range(source_start..source_end)
+                .and_then(|source| {
+                    physical_reference_span(
+                        source,
+                        interval.physical_basis,
+                        interval.physical_origin,
+                    )
+                })
+                .expect("the admitted decoded basis projects the active source interval");
             let mut sample_source = decoded
                 .sampler_at_domain(interval.identity, [0, 1], interval.physical_domain.clone())
                 .unwrap_or_else(|error| {
                     panic!("source {:?} session {}: {error}", voice.item, active.start)
                 });
-            // A frame's endpoint is the next frame's start, so each coordinate is
-            // projected once and carried into the following frame.
             let mut carried = None;
             let mut speeds = super::control::SourceSpeeds::default();
             let active_start = active.start;
@@ -935,7 +957,7 @@ fn reference(
                 let speed = speeds
                     .between(physical, endpoint)
                     .expect("actual source speed");
-                let position = if shift == Some(interval.voice) {
+                let position = if shift {
                     (
                         physical
                             .0
@@ -946,21 +968,83 @@ fn reference(
                 } else {
                     physical
                 };
-                let gain = gain(session);
-                let base = usize::try_from(session - domain.start).expect("reference offset") * 2;
-                let samples = sample_source(position, speed).unwrap_or_else(|error| {
+                let dest = usize::try_from(session - voice_start).expect("voice reference offset");
+                samples[dest] = sample_source(position, speed).unwrap_or_else(|error| {
                     panic!("source {:?} session {session}: {error}", voice.item)
                 });
-                for (channel, sample) in samples.into_iter().enumerate() {
-                    if gain == 1.0 {
-                        expected[base + channel] += sample;
-                    } else if gain != 0.0 {
-                        expected[base + channel] = sample.mul_add(gain, expected[base + channel]);
-                    }
+            }
+        }
+    }
+    drop(recording);
+    Some(VoiceReference {
+        start: voice_start,
+        samples,
+    })
+}
+
+fn render_all_voices_parallel(
+    voices: &[Voice],
+    intervals: &[Interval],
+    domain: &Range<i64>,
+) -> Vec<Option<VoiceReference>> {
+    let mut grouped: Vec<Vec<&Interval>> = vec![Vec::new(); voices.len()];
+    for interval in intervals {
+        grouped[interval.voice].push(interval);
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = voices
+            .iter()
+            .zip(&grouped)
+            .enumerate()
+            .map(|(voice_index, (voice, voice_intervals))| {
+                scope.spawn(move || {
+                    render_voice_reference(voice_index, voice, voice_intervals, domain, false)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("voice reference worker completed"))
+            .collect()
+    })
+}
+
+fn mix_voice_references(
+    spec: &ReferenceSpec<'_>,
+    voice_refs: &[Option<&VoiceReference>],
+    domain: Range<i64>,
+    omit: Option<usize>,
+) -> Vec<f32> {
+    let frames = usize::try_from(domain.end - domain.start).expect("reference domain");
+    let mut expected = vec![0.0_f32; frames * 2];
+    let mut gains = BTreeMap::new();
+    for interval in spec.intervals {
+        if omit == Some(interval.voice) {
+            continue;
+        }
+        let active = interval.active.start.max(domain.start)..interval.active.end.min(domain.end);
+        if active.is_empty() {
+            continue;
+        }
+        let voice = &spec.voices[interval.voice];
+        let gain = gains
+            .entry(interval.voice)
+            .or_insert_with(|| envelope(spec.capture, voice.item, spec.mixer));
+        let voice_ref = voice_refs[interval.voice]
+            .expect("active interval must have a rendered voice reference");
+        for session in active {
+            let src_idx = usize::try_from(session - voice_ref.start).expect("voice sample index");
+            let samples = voice_ref.samples[src_idx];
+            let gain = gain(session);
+            let base = usize::try_from(session - domain.start).expect("reference offset") * 2;
+            for (channel, sample) in samples.into_iter().enumerate() {
+                if gain == 1.0 {
+                    expected[base + channel] += sample;
+                } else if gain != 0.0 {
+                    expected[base + channel] = sample.mul_add(gain, expected[base + channel]);
                 }
             }
         }
-        drop(recording);
     }
     let ceiling = f32::from(kithara::effects::LimiterConfig::default().ceiling());
     for sample in &mut expected {
@@ -1071,6 +1155,703 @@ fn lane_outcome_index_retains_origin_and_item_custody_as_history_grows() {
     assert_eq!(outcomes.recorded, observation.placement_receipts.len());
 }
 
+struct SettledQuery {
+    snapshot: Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)>,
+    settled: bool,
+}
+
+enum MusicStep {
+    Done,
+    DeliverGrids,
+    SettleSnapshot,
+    SettleCopied {
+        prev_snapshot: Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)>,
+        prev_grid: BeatGridSnapshot,
+        prev_now: SessionFrame,
+    },
+}
+
+struct OwnerMusicState {
+    kind: MusicCase,
+    forward_oracle: bool,
+    voices: Vec<Voice>,
+    deck: LinkedQueueHandle<TestPools>,
+    master: TapProbe,
+    output_wav: Option<AudioArtifactTap>,
+    master_wav: Option<AudioArtifactTap>,
+    data: CapturedMusic,
+    grids: Vec<(SessionFrame, BeatGridSnapshot)>,
+    lane_outcomes: LaneOutcomes,
+    max_frames: u64,
+    starts_seen: usize,
+    law_time: Duration,
+    render_time: Duration,
+    wall: Instant,
+    reported: Instant,
+    postroll: Option<i64>,
+    next_beat: Option<i64>,
+    grid: BeatGridSnapshot,
+    snapshot: Option<Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)>>,
+}
+
+impl OwnerMusicState {
+    fn push_rendered_block(&mut self, frames: usize, output_start: usize, pcm_start: usize) {
+        let drained = self.master.drain_into(&mut self.data.pcm);
+        assert_eq!(self.master.drops(), 0, "Master tap retains every sample");
+        assert_eq!(drained, frames * 2, "actual Master frame count");
+        let output_slice = &self.data.output[output_start..];
+        let pcm_slice = &self.data.pcm[pcm_start..];
+        assert_eq!(
+            output_slice.len(),
+            pcm_slice.len(),
+            "actual Output frame count"
+        );
+        self.data.output_delta = output_slice
+            .iter()
+            .zip(pcm_slice)
+            .map(|(a, b)| (a - b).abs())
+            .fold(self.data.output_delta, f32::max);
+        if let Some(tap) = self.output_wav.as_mut() {
+            tap.push(output_slice);
+        }
+        if let Some(tap) = self.master_wav.as_mut() {
+            tap.push(pcm_slice);
+        }
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    fn run_startup(
+        &mut self,
+        owner: &mut OfflineHostRender<'_, TestPools, LinkedOwner<TestPools>>,
+        startup_frames: usize,
+    ) {
+        for offset in (0..startup_frames).step_by(BLOCK - 1) {
+            let frames = (startup_frames - offset).min(BLOCK - 1);
+            hang_tick!(format!(
+                "queue321: startup Host frame {}, remaining {}",
+                owner.position(),
+                startup_frames - offset
+            ));
+            let output_start = self.data.output.len();
+            let pcm_start = self.data.pcm.len();
+            owner.render_into(frames, &mut self.data.output);
+            self.push_rendered_block(frames, output_start, pcm_start);
+            hang_reset!();
+        }
+        if startup_frames > 0 {
+            self.deck
+                .control()
+                .tick()
+                .expect("normal app Queue tick after startup silence");
+        }
+    }
+
+    fn check_step_liveness(&self, position: u64, now: SessionFrame) -> (usize, bool) {
+        let check_loads = self.data.answered.len() < self.voices.len();
+        let (starts, first_start, faults_empty, needs_grid) = self.deck.observe(|o| {
+            let capture = o.capture.as_ref().expect("capture");
+            let needs_grid = check_loads
+                && o.loads.iter().any(|(item, seq)| {
+                    o.dispatcher.contains(&(*seq, LinkVerdict::Applied))
+                        && !self.data.answered.contains(&(*item, *seq))
+                });
+            (
+                capture.starts.len(),
+                capture.starts.first().map(|(_, _, at, _)| *at),
+                capture.faults.is_empty(),
+                needs_grid,
+            )
+        });
+        let origin = first_start.map_or(0, |at| {
+            u64::try_from(frame(at)).expect("native Start is nonnegative")
+        });
+        let elapsed = position
+            .checked_sub(origin)
+            .expect("native Start precedes the current Host frame");
+        assert!(
+            elapsed <= self.max_frames,
+            "the fixed Queue scenario must finish within its declared frame bound"
+        );
+        if !faults_empty {
+            self.deck.observe(|o| {
+                let capture = o.capture.as_ref().expect("typed capture");
+                panic!(
+                    "first native playback fault at {now:?}; faults={:?}; consumed={:?}; \
+                     tracks={:?}; starts={:?}; segments={:?}; fades={:?}; \
+                     consumed_tail={:?}; speeds={:?}; receipts={:?}; deck_events={:?}",
+                    capture.faults,
+                    o.consumed,
+                    o.tracks,
+                    capture.starts,
+                    capture.segments,
+                    capture.fades,
+                    capture.consumed.iter().rev().take(8).collect::<Vec<_>>(),
+                    o.speeds,
+                    o.settled,
+                    o.timeline
+                        .iter()
+                        .filter(|event| event["event"] == "deck event")
+                        .collect::<Vec<_>>(),
+                );
+            });
+        }
+        (starts, needs_grid)
+    }
+
+    fn query_settled(&mut self, now: SessionFrame, remaining: Duration) -> SettledQuery {
+        let mut on_owner = std::mem::take(&mut self.lane_outcomes);
+        let reply = self.deck.queue_snapshot_with(move |o, snapshot| {
+            let settled = on_owner.settled(o, now);
+            if settled {
+                assert!(
+                    cue_preparations_settled(o),
+                    "adopted cue preparation must settle before offline PCM advances: cues={:?}; ready={:?}",
+                    o.cues,
+                    o.ready_cues,
+                );
+            }
+            (on_owner, snapshot, settled)
+        });
+        let (updated, snapshot, settled) = match reply.recv_timeout(Instant::now() + remaining) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("offline Queue snapshot query timed out at {now:?}");
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("offline Queue snapshot query dropped before answering at {now:?}");
+            }
+        };
+        self.lane_outcomes = updated;
+        SettledQuery { snapshot, settled }
+    }
+
+    fn retarget_overlap(
+        &mut self,
+        consumed: &[(TrackId, SlotSnapshot)],
+        now: SessionFrame,
+        host: &mut kithara::host::Host<
+            TestPools,
+            kithara_integration_tests::offline::host::RenderClock<LinkedOwner<TestPools>>,
+        >,
+    ) {
+        if self.data.retarget.is_none()
+            && self
+                .deck
+                .observe(|o| o.capture.as_ref().expect("capture").starts.len() == 3)
+        {
+            let overlap: Vec<_> = consumed
+                .iter()
+                .filter(|(_, slot)| {
+                    slot.state == SlotState::Playing && slot.gain > 0.0 && slot.gain < 1.0
+                })
+                .map(|(item, _)| *item)
+                .collect();
+            if overlap.len() == 2 {
+                let actual_pair = [self.voices[1].item, self.voices[2].item];
+                assert!(
+                    actual_pair.iter().all(|item| overlap.contains(item)),
+                    "second overlap contains its actual outgoing and incoming sources"
+                );
+                host.set_tempo(Tempo::new(120.0).expect("Host retarget"))
+                    .expect("one Host retarget during the actual second overlap");
+                self.data.retarget = Some((now, actual_pair));
+                tracing::info!(target: "kithara_test::sync::queue321", phase = "host_retarget_request",
+                    frame = frame(now), items = ?actual_pair);
+                if let Some(tap) = self.output_wav.as_mut() {
+                    tap.mark("Host tempo request 100 to 120 inside actual second overlap");
+                }
+            }
+        }
+    }
+
+    fn advance_real(
+        &mut self,
+        snapshot: &[(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)],
+        now: SessionFrame,
+    ) -> bool {
+        let (start, count, faded) = self.deck.observe(|o| {
+            let capture = o.capture.as_ref().expect("native capture");
+            assert!(
+                capture.ended.is_empty(),
+                "real tracks do not end inside the bounded take"
+            );
+            (
+                capture.starts.last().copied(),
+                capture.starts.len(),
+                capture.faded.len(),
+            )
+        });
+        let Some((item, _, started, _)) = start else {
+            return false;
+        };
+        assert!(count <= 5, "only the five declared real sources may start");
+        if count < 5 && self.data.next_requests.len() == count {
+            return false;
+        }
+        let beat = (host_beat(&self.grid, frame(started)) / 4.0).ceil() * 4.0 + 32.0;
+        let due = beat_frame(&self.grid, beat);
+        if frame(now) < due {
+            return false;
+        }
+        assert_eq!(
+            frame(now),
+            due,
+            "eight Host bars end on the observed bar boundary"
+        );
+        assert!(
+            snapshot
+                .iter()
+                .any(|(track, slot)| track.track.item == item && slot.state == SlotState::Playing),
+            "the current real source is actually Playing at the capture or Next boundary"
+        );
+        assert_eq!(
+            faded,
+            count - 1,
+            "the preceding outgoing fade completes before another Next"
+        );
+        assert_eq!(
+            self.data.next_requests.len(),
+            count - 1,
+            "one public Next per completed handover"
+        );
+        if count == 5 {
+            assert_eq!(
+                item, self.voices[4].item,
+                "the fifth real source owns the bounded end"
+            );
+            self.data.bounded_end = Some((item, now));
+            return true;
+        }
+        assert_eq!(
+            item,
+            self.voices[count - 1].item,
+            "Next belongs to the outgoing item"
+        );
+        self.deck
+            .control()
+            .next(Transition::Crossfade)
+            .expect("the public Next crossfade is accepted");
+        self.data.next_requests.push((item, now));
+        false
+    }
+
+    fn scenario_done(
+        &mut self,
+        snapshot: &[(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)],
+        position: u64,
+        now: SessionFrame,
+    ) -> bool {
+        match self.kind {
+            MusicCase::Natural => {
+                let final_end = self.deck.observe(|o| {
+                    o.capture
+                        .as_ref()
+                        .expect("capture")
+                        .ended
+                        .iter()
+                        .find(|(item, ..)| *item == self.voices[4].item)
+                        .map(|(_, _, at)| *at)
+                });
+                if let Some(at) = final_end {
+                    let required = *self
+                        .postroll
+                        .get_or_insert_with(|| frame(at) + BLOCK as i64);
+                    if i64::try_from(position).expect("Host frame") >= required {
+                        return true;
+                    }
+                }
+                false
+            }
+            MusicCase::RealNext => self.advance_real(snapshot, now),
+        }
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    fn step_loop(
+        &mut self,
+        owner: &mut OfflineHostRender<'_, TestPools, LinkedOwner<TestPools>>,
+    ) -> MusicStep {
+        loop {
+            let position = owner.position();
+            let now = SessionFrame::new(i64::try_from(position).expect("Host frame"));
+            hang_tick!(format!(
+                "queue321: real Host frame {position}, starts {}, grids {}",
+                self.starts_seen,
+                self.data.answered.len()
+            ));
+            let (starts, needs_grid) = self.check_step_liveness(position, now);
+            if needs_grid {
+                self.snapshot = None;
+                return MusicStep::DeliverGrids;
+            }
+            let snapshot = if let Some(snapshot) = self.snapshot.take() {
+                snapshot
+            } else {
+                let query = self.query_settled(now, __hang_detector.remaining());
+                if !query.settled {
+                    return MusicStep::SettleSnapshot;
+                }
+                query.snapshot
+            };
+            self.grids.push((now, self.grid.clone()));
+            if let Some(current) = self.deck.current()
+                && self.data.selected_items.last() != Some(&current.id)
+            {
+                self.data.selected_items.push(current.id);
+            }
+            let consumed: Vec<_> = snapshot
+                .iter()
+                .map(|(track, slot)| (track.track.item, *slot))
+                .collect();
+            let law_started = WallInstant::now();
+            let cur_grid = self.grid.clone();
+            inspect_bindings_for(
+                &self.deck,
+                &mut self.voices,
+                self.forward_oracle,
+                BindingCheck {
+                    snapshot: &snapshot,
+                    grid: &cur_grid,
+                    point: (now, self.next_beat == Some(frame(now))),
+                    copied: None,
+                },
+                &mut self.data,
+            );
+            self.law_time += law_started.elapsed();
+            self.retarget_overlap(&consumed, now, owner.host());
+            if starts != self.starts_seen || self.reported.elapsed() >= Duration::from_secs(1) {
+                self.trace_runtime(position);
+                self.starts_seen = starts;
+                self.reported = Instant::now();
+            }
+            if self.scenario_done(&snapshot, position, now) {
+                return MusicStep::Done;
+            }
+            let (frames, boundary) = pull_frames(&consumed, &self.grid, now);
+            let output_start = self.data.output.len();
+            let pcm_start = self.data.pcm.len();
+            let render_started = WallInstant::now();
+            owner.render_into(frames, &mut self.data.output);
+            self.deck.control().tick().expect("normal app Queue tick");
+            let next_grid = owner.host().snapshot();
+            self.render_time += render_started.elapsed();
+            self.push_rendered_block(frames, output_start, pcm_start);
+            let needs_copied = self.next_beat == Some(frame(now))
+                && snapshot.iter().any(|(_, slot)| {
+                    slot.state == SlotState::Playing
+                        && slot.mark.zip(slot.source).is_some_and(|(mark, info)| {
+                            mark.lane.frame > 0 && mark.lane.frame == info.lane_frame
+                        })
+                });
+            let next_now = SessionFrame::new(i64::try_from(owner.position()).expect("Host frame"));
+            let next_query = self.query_settled(next_now, __hang_detector.remaining());
+            let prev_grid = std::mem::replace(&mut self.grid, next_grid);
+            self.next_beat = Some(boundary);
+            if next_query.settled {
+                if needs_copied {
+                    let law_started = WallInstant::now();
+                    inspect_bindings_for(
+                        &self.deck,
+                        &mut self.voices,
+                        self.forward_oracle,
+                        BindingCheck {
+                            snapshot: &snapshot,
+                            grid: &prev_grid,
+                            point: (now, true),
+                            copied: Some(&next_query.snapshot),
+                        },
+                        &mut self.data,
+                    );
+                    self.law_time += law_started.elapsed();
+                }
+                self.snapshot = Some(next_query.snapshot);
+            } else if needs_copied {
+                return MusicStep::SettleCopied {
+                    prev_snapshot: snapshot,
+                    prev_grid,
+                    prev_now: now,
+                };
+            }
+            hang_reset!();
+        }
+    }
+
+    fn trace_runtime(&self, position: u64) {
+        trace_runtime_summary(
+            &self.deck,
+            position,
+            self.wall.elapsed().as_secs_f64(),
+            &self.data,
+            self.grids.len(),
+            self.law_time.as_micros(),
+            self.render_time.as_micros(),
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BindingCheck<'a> {
+    snapshot: &'a [(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)],
+    grid: &'a BeatGridSnapshot,
+    point: (SessionFrame, bool),
+    copied: Option<&'a [(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)]>,
+}
+
+async fn deliver_grids_for(
+    host: &OfflineHostHarness<TestPools, LinkedOwner<TestPools>>,
+    deck: &LinkedQueueHandle<TestPools>,
+    voices: &[Voice],
+    data: &mut CapturedMusic,
+) {
+    let target = deck.id();
+    let loads = deck.observe(|observation| {
+        observation
+            .loads
+            .iter()
+            .copied()
+            .filter(|(_, seq)| {
+                observation
+                    .dispatcher
+                    .contains(&(*seq, LinkVerdict::Applied))
+            })
+            .collect::<Vec<_>>()
+    });
+    for (item, load) in loads {
+        if data.answered.contains(&(item, load)) {
+            continue;
+        }
+        let model = voices
+            .iter()
+            .find(|voice| voice.item == item)
+            .expect("one of five sources")
+            .declared
+            .model()
+            .clone();
+        host.send(LinkedHostCommand::Grid {
+            deck: target,
+            answer: GridAnswer {
+                item,
+                model: Ok(model),
+            },
+        })
+        .await
+        .expect("item scoped grid");
+        data.answered.push((item, load));
+    }
+}
+
+fn trace_runtime_summary(
+    deck: &LinkedQueueHandle<TestPools>,
+    position: u64,
+    wall_s: f64,
+    data: &CapturedMusic,
+    grids: usize,
+    law_us: u128,
+    render_us: u128,
+) {
+    let current = deck
+        .current()
+        .map(|track| (u64::from(track.id), format!("{:?}", track.status)));
+    deck.observe(|o| {
+        let capture = o.capture.as_ref().expect("capture");
+        let tracks: Vec<_> = o
+            .tracks
+            .iter()
+            .map(|track| {
+                (
+                    u64::from(track.track.item),
+                    track.track.slot,
+                    format!("{:?}", track.track.status),
+                    format!("{:?}", track.sync),
+                )
+            })
+            .collect();
+        let loaded = o
+            .dispatcher
+            .iter()
+            .filter(|(_, verdict)| *verdict == LinkVerdict::Applied)
+            .count();
+        tracing::info!(target: "kithara_test::sync::queue321", phase = "progress",
+            wall_s, frame = position, loads = ?o.loads, loaded,
+            answered = data.answered.len(), current = ?current, tracks = ?tracks,
+            native_starts = ?capture.starts, faded = ?capture.faded, ended = ?capture.ended,
+            consumed_points = capture.consumed.len(), grids, law_checks = data.checks.len(),
+            law_us, render_us);
+    });
+}
+
+fn panic_voice_binding_failure(
+    deck: &LinkedQueueHandle<TestPools>,
+    item: TrackId,
+    error: &str,
+    now: SessionFrame,
+    first: SlotSnapshot,
+    slot: SlotSnapshot,
+    linked: &LinkedSnapshot<TrackSnapshot>,
+) -> ! {
+    deck.observe(|o| {
+        let capture = o.capture.as_ref().expect("typed capture");
+        panic!(
+            "item {item:?}: {error}; now={now:?}; first={first:?}; \
+             consumed={slot:?}; linked={linked:?}; faults={:?}; \
+             starts={:?}; segments={:?}; consumed_tail={:?}; \
+             speeds={:?}; cues={:?}; receipts={:?}; inputs={:?}; deck_events={:?}",
+            capture.faults,
+            capture.starts,
+            capture.segments,
+            capture.consumed.iter().rev().take(8).collect::<Vec<_>>(),
+            o.speeds,
+            o.cue_curves,
+            o.settled,
+            o.owner_inputs,
+            o.timeline
+                .iter()
+                .filter(|event| event["event"] == "deck event")
+                .collect::<Vec<_>>(),
+        );
+    })
+}
+
+fn inspect_bindings_for(
+    deck: &LinkedQueueHandle<TestPools>,
+    voices: &mut [Voice],
+    forward_oracle: bool,
+    check: BindingCheck<'_>,
+    data: &mut CapturedMusic,
+) {
+    let BindingCheck {
+        snapshot,
+        grid,
+        point: (now, at_beat),
+        copied,
+    } = check;
+    let sample_rate = NonZeroU32::new(RATE).expect("source rate");
+    for voice in voices {
+        let Some((linked, slot)) = snapshot.iter().find(|(track, slot)| {
+            track.track.item == voice.item
+                && slot.state == SlotState::Playing
+                && slot.mark.zip(slot.source).is_some_and(|(mark, info)| {
+                    if copied.is_some() {
+                        at_beat && mark.lane.frame > 0 && mark.lane.frame == info.lane_frame
+                    } else {
+                        mark.lane.frame > info.lane_frame
+                    }
+                })
+        }) else {
+            continue;
+        };
+        let mark = slot.mark.expect("Playing mark");
+        let first = if let Some(copied) = copied {
+            assert_eq!(
+                mark.session, now,
+                "the copied boundary is the exact Host beat"
+            );
+            let seat = linked.track.slot.expect("the real Playing slot");
+            let after = copied
+                .iter()
+                .find(|(track, _)| track.track.item == voice.item && track.track.slot == Some(seat))
+                .expect("the copied beat retains its actual item and slot");
+            data.boundary_copies.push(BoundaryCopy {
+                item: voice.item,
+                seat,
+                before: *slot,
+                after: after.clone(),
+            });
+            *voice
+                .first
+                .get(&mark.lane.segment)
+                .expect("a copied boundary retains the original consumed segment anchor")
+        } else {
+            *voice.first.entry(mark.lane.segment).or_insert(*slot)
+        };
+        let inspect = at_beat
+            || deck.observe(|o| {
+                let capture = o.capture.as_ref().expect("typed capture");
+                capture.starts.len() >= 2
+                    && snapshot
+                        .iter()
+                        .filter(|(_, other)| {
+                            other.state == SlotState::Playing
+                                && other.gain > 0.0
+                                && other.gain < 1.0
+                        })
+                        .count()
+                        == 2
+            });
+        if !inspect {
+            continue;
+        }
+        let result = deck.observe(|o| {
+            if forward_oracle {
+                super::binding::queue_observation(
+                    &mut voice.declared,
+                    grid,
+                    o,
+                    linked,
+                    first,
+                    *slot,
+                )
+            } else {
+                super::binding::executed_law(&mut voice.declared, grid, o, linked, first, *slot)
+            }
+        });
+        let (speed, failures, mut evidence, reference) = result.unwrap_or_else(|error| {
+            panic_voice_binding_failure(deck, voice.item, &error, now, first, *slot, linked);
+        });
+        if copied.is_some() {
+            evidence["copied_boundary"] = serde_json::json!({
+                "item": u64::from(voice.item), "frame": frame(now),
+                "actual_copied_domain": [frame(now), frame(now) + 1],
+                "published_source": format!("{:?}", slot.source),
+                "exact_source_coordinates": [0, 1],
+            });
+        }
+        evidence["item"] = serde_json::json!(u64::from(voice.item));
+        evidence["frame"] = serde_json::json!(frame(mark.session));
+        let mut valid = failures.is_empty();
+        evidence["law_failures"] = serde_json::json!(failures);
+        data.failures.extend(
+            failures
+                .into_iter()
+                .map(|failure| format!("item {:?} at {now:?}: {failure}", voice.item)),
+        );
+        if evidence["supplemental_source_support"] == "supported"
+            && !matches!(linked.sync, kithara::link::SyncStatus::Correcting { .. })
+        {
+            let binding = super::binding::check(
+                voice.declared.model(),
+                sample_rate,
+                grid,
+                *slot,
+                speed.as_(),
+                4,
+                reference,
+            )
+            .unwrap_or_else(|error| panic!("item {:?}: {error}", voice.item));
+            let failures = binding.failures();
+            valid &= failures.is_empty();
+            evidence["binding"] = binding.evidence();
+            evidence["binding_failures"] = serde_json::json!(failures);
+            data.failures.extend(
+                failures
+                    .into_iter()
+                    .map(|failure| format!("item {:?} at {now:?}: {failure}", voice.item)),
+            );
+            if valid {
+                voice.bound = Some((*slot, grid.clone(), speed.as_()));
+            }
+        }
+        evidence["passed"] = serde_json::json!(valid);
+        if valid && at_beat {
+            data.primary_beats.push((frame(now), voice.item));
+        }
+        data.checks.push(evidence);
+        if valid {
+            voice.checks += 1;
+        }
+    }
+}
+
 struct QueueMusic {
     kind: MusicCase,
     forward_oracle: bool,
@@ -1078,7 +1859,7 @@ struct QueueMusic {
     deck: LinkedQueueHandle<TestPools>,
     master_wav: Option<AudioArtifactTap>,
     output_wav: Option<AudioArtifactTap>,
-    master: TapProbe,
+    master: Option<TapProbe>,
     host: OfflineHostHarness<TestPools, LinkedOwner<TestPools>>,
     mixer: DeckMixerConfig,
     metronome: MetronomeConfig,
@@ -1368,7 +2149,7 @@ impl QueueMusic {
             forward_oracle,
             host,
             deck,
-            master,
+            master: Some(master),
             mixer,
             metronome,
             voices: Vec::new(),
@@ -1492,25 +2273,75 @@ impl QueueMusic {
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
     async fn run(&mut self, startup_frames: usize) -> CapturedMusic {
         let wall = Instant::now();
-        let mut reported = wall;
-        let mut starts_seen = 0;
-        let mut law_time = Duration::ZERO;
-        let mut render_time = Duration::ZERO;
         let mut data = CapturedMusic::default();
         self.start_clock(&mut data).await;
-        for offset in (0..startup_frames).step_by(BLOCK - 1) {
-            self.render_block((startup_frames - offset).min(BLOCK - 1), &mut data)
+        let expected_main = match self.kind {
+            MusicCase::Natural => RATE as usize * 65,
+            MusicCase::RealNext => RATE as usize * 105,
+        };
+        let reserve_samples = (startup_frames + expected_main) * 2;
+        data.output.reserve(reserve_samples);
+        data.pcm.reserve(reserve_samples);
+
+        let source_count: f64 = self.kind.sources().len().as_();
+        let max_frames: u64 = match self.kind {
+            MusicCase::Natural => (((source_count * 4.0)
+                + self
+                    .voices
+                    .iter()
+                    .map(|voice| 12.0 * voice.declared.model().as_raw().bpm / 100.0)
+                    .sum::<f64>())
+                * f64::from(RATE))
+            .ceil()
+            .as_(),
+            MusicCase::RealNext => u64::from(RATE) * 120,
+        };
+
+        let voices = std::mem::take(&mut self.voices);
+        let master = self.master.take().expect("Master tap present for run");
+        let output_wav = self.output_wav.take();
+        let master_wav = self.master_wav.take();
+        let initial_grid = self.host.session_grid().await;
+        let mut state = OwnerMusicState {
+            kind: self.kind,
+            forward_oracle: self.forward_oracle,
+            voices,
+            deck: self.deck.clone(),
+            master,
+            output_wav,
+            master_wav,
+            data,
+            grids: Vec::new(),
+            lane_outcomes: LaneOutcomes::default(),
+            max_frames,
+            starts_seen: 0,
+            law_time: Duration::ZERO,
+            render_time: Duration::ZERO,
+            wall,
+            reported: wall,
+            postroll: None,
+            next_beat: None,
+            grid: initial_grid,
+            snapshot: None,
+        };
+        if startup_frames > 0 {
+            let (returned, ()) = self
+                .host
+                .on_owner(move |mut owner| {
+                    state.run_startup(&mut owner, startup_frames);
+                    (state, ())
+                })
                 .await;
-            hang_reset!();
+            state = returned;
         }
+        hang_reset!();
         self.deck.observe(|o| {
             assert!(
                 o.capture.as_ref().expect("capture").starts.is_empty(),
                 "startup callbacks precede every source Start"
             );
         });
-        hang_reset!();
-        let first = self.voices[0].item;
+        let first = state.voices[0].item;
         let prepared_at = self.host.position();
         let control = self.deck.control().clone();
         let mut events = control.subscribe();
@@ -1534,172 +2365,79 @@ impl QueueMusic {
             matches!(status, Some(TrackStatus::Loaded | TrackStatus::Consumed)),
             "the finite music clock starts after its first source loads: {first:?}: {status:?}",
         );
-        let source_count: f64 = self.kind.sources().len().as_();
-        let max_frames: u64 = match self.kind {
-            MusicCase::Natural => (((source_count * 4.0)
-                + self
-                    .voices
-                    .iter()
-                    .map(|voice| 12.0 * voice.declared.model().as_raw().bpm / 100.0)
-                    .sum::<f64>())
-                * f64::from(RATE))
-            .ceil()
-            .as_(),
-            MusicCase::RealNext => u64::from(RATE) * 120,
-        };
-        let mut grids = Vec::new();
-        let mut playing = false;
-        let mut postroll = None;
-        let mut next_beat = None;
-        let mut lane_outcomes = LaneOutcomes::default();
         let control = self.deck.control().clone();
-        let mut grid = self
+        state.grid = self
             .host
             .with(move |host| {
                 control.tick().expect("normal app Queue tick");
                 host.snapshot()
             })
             .await;
+
+        let mut playing = false;
         loop {
-            let (starts, first_start) = self.deck.observe(|o| {
-                let capture = o.capture.as_ref().expect("capture");
-                (
-                    capture.starts.len(),
-                    capture.starts.first().map(|(_, _, at, _)| *at),
-                )
-            });
-            hang_tick!(format!(
-                "queue321: real Host frame {}, starts {}, grids {}",
-                self.host.position(),
-                starts,
-                data.answered.len()
-            ));
-            let origin = first_start.map_or(0, |at| {
-                u64::try_from(frame(at)).expect("native Start is nonnegative")
-            });
-            let elapsed = self
+            let (returned, step) = self
                 .host
-                .position()
-                .checked_sub(origin)
-                .expect("native Start precedes the current Host frame");
-            assert!(
-                elapsed <= max_frames,
-                "the fixed Queue scenario must finish within its declared frame bound"
-            );
-            let now = SessionFrame::new(i64::try_from(self.host.position()).expect("Host frame"));
-            self.deck.observe(|o| {
-                let capture = o.capture.as_ref().expect("typed capture");
-                assert!(
-                    capture.faults.is_empty(),
-                    "first native playback fault at {now:?}; faults={:?}; consumed={:?}; \
-                     tracks={:?}; starts={:?}; segments={:?}; fades={:?}; \
-                     consumed_tail={:?}; speeds={:?}; receipts={:?}; deck_events={:?}",
-                    capture.faults,
-                    o.consumed,
-                    o.tracks,
-                    capture.starts,
-                    capture.segments,
-                    capture.fades,
-                    capture.consumed.iter().rev().take(8).collect::<Vec<_>>(),
-                    o.speeds,
-                    o.settled,
-                    o.timeline
-                        .iter()
-                        .filter(|event| event["event"] == "deck event")
-                        .collect::<Vec<_>>(),
-                );
-            });
-            grids.push((now, grid.clone()));
-            self.deliver_grids(&mut data).await;
-            if !playing
-                && data
-                    .answered
-                    .iter()
-                    .any(|(item, _)| *item == self.voices[0].item)
-            {
-                let control = self.deck.control().clone();
-                self.host.run(move || control.play()).await;
-                playing = true;
-            }
-            if let Some(current) = self.deck.current()
-                && data.selected_items.last() != Some(&current.id)
-            {
-                data.selected_items.push(current.id);
-            }
-            let snapshot = self.settled_snapshot(&mut lane_outcomes).await;
-            let consumed: Vec<_> = snapshot
-                .iter()
-                .map(|(track, slot)| (track.track.item, *slot))
-                .collect();
-            let law_started = WallInstant::now();
-            self.inspect_bindings(
-                &snapshot,
-                &grid,
-                (now, next_beat == Some(frame(now))),
-                None,
-                &mut data,
-            );
-            law_time += law_started.elapsed();
-            self.retarget_overlap(&consumed, now, &mut data).await;
-            let starts = self
-                .deck
-                .observe(|o| o.capture.as_ref().expect("capture").starts.len());
-            if starts != starts_seen || reported.elapsed() >= Duration::from_secs(1) {
-                self.trace_runtime(
-                    wall.elapsed().as_secs_f64(),
-                    &data,
-                    grids.len(),
-                    law_time.as_micros(),
-                    render_time.as_micros(),
-                );
-                starts_seen = starts;
-                reported = Instant::now();
-            }
-            match self.kind {
-                MusicCase::Natural => {
-                    let final_end = self.deck.observe(|o| {
-                        o.capture
-                            .as_ref()
-                            .expect("capture")
-                            .ended
-                            .iter()
-                            .find(|(item, ..)| *item == self.voices[4].item)
-                            .map(|(_, _, at)| *at)
-                    });
-                    if let Some(at) = final_end {
-                        let required = *postroll.get_or_insert_with(|| frame(at) + BLOCK as i64);
-                        if i64::try_from(self.host.position()).expect("Host frame") >= required {
-                            break;
-                        }
-                    }
-                }
-                MusicCase::RealNext => {
-                    if self.advance_real(&snapshot, &grid, now, &mut data).await {
-                        break;
-                    }
-                }
-            }
-            let (frames, boundary) = pull_frames(&consumed, &grid, now);
-            let render_started = WallInstant::now();
-            let (_, next_grid) = self.render_block(frames, &mut data).await;
-            render_time += render_started.elapsed();
-            if next_beat == Some(frame(now))
-                && snapshot.iter().any(|(_, slot)| {
-                    slot.state == SlotState::Playing
-                        && slot.mark.zip(slot.source).is_some_and(|(mark, info)| {
-                            mark.lane.frame > 0 && mark.lane.frame == info.lane_frame
-                        })
+                .on_owner(move |mut owner| {
+                    let step = state.step_loop(&mut owner);
+                    (state, step)
                 })
-            {
-                let copied = self.settled_snapshot(&mut lane_outcomes).await;
-                let law_started = WallInstant::now();
-                self.inspect_bindings(&snapshot, &grid, (now, true), Some(&copied), &mut data);
-                law_time += law_started.elapsed();
-            }
-            grid = next_grid;
-            next_beat = Some(boundary);
+                .await;
+            state = returned;
             hang_reset!();
+            match step {
+                MusicStep::Done => break,
+                MusicStep::DeliverGrids => {
+                    deliver_grids_for(&self.host, &self.deck, &state.voices, &mut state.data).await;
+                    if !playing
+                        && state
+                            .data
+                            .answered
+                            .iter()
+                            .any(|(item, _)| *item == state.voices[0].item)
+                    {
+                        let control = self.deck.control().clone();
+                        self.host.run(move || control.play()).await;
+                        playing = true;
+                    }
+                }
+                MusicStep::SettleSnapshot => {
+                    state.snapshot = Some(self.settled_snapshot(&mut state.lane_outcomes).await);
+                }
+                MusicStep::SettleCopied {
+                    prev_snapshot,
+                    prev_grid,
+                    prev_now,
+                } => {
+                    let copied = self.settled_snapshot(&mut state.lane_outcomes).await;
+                    let law_started = WallInstant::now();
+                    inspect_bindings_for(
+                        &self.deck,
+                        &mut state.voices,
+                        self.forward_oracle,
+                        BindingCheck {
+                            snapshot: &prev_snapshot,
+                            grid: &prev_grid,
+                            point: (prev_now, true),
+                            copied: Some(&copied),
+                        },
+                        &mut state.data,
+                    );
+                    state.law_time += law_started.elapsed();
+                    state.snapshot = Some(copied);
+                }
+            }
         }
+
+        let position = self.host.position();
+        state.trace_runtime(position);
+        let mut data = state.data;
+        let grids = state.grids;
+        self.voices = state.voices;
+        self.master = Some(state.master);
+        self.output_wav = state.output_wav;
+        self.master_wav = state.master_wav;
+
         let history = self.deck.observe(|observation| {
             super::binding::published_host_history(
                 observation,
@@ -1711,130 +2449,9 @@ impl QueueMusic {
         if let Err(error) = history {
             data.failures.push(error);
         }
-        self.trace_runtime(
-            wall.elapsed().as_secs_f64(),
-            &data,
-            grids.len(),
-            law_time.as_micros(),
-            render_time.as_micros(),
-        );
         tracing::info!(target: "kithara_test::sync::queue321", phase = "render_complete",
-            wall_s = wall.elapsed().as_secs_f64(), frame = self.host.position(), frames = data.pcm.len() / 2);
+            wall_s = wall.elapsed().as_secs_f64(), frame = position, frames = data.pcm.len() / 2);
         data
-    }
-
-    async fn advance_real(
-        &self,
-        snapshot: &[(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)],
-        grid: &BeatGridSnapshot,
-        now: SessionFrame,
-        data: &mut CapturedMusic,
-    ) -> bool {
-        let (start, count, faded) = self.deck.observe(|o| {
-            let capture = o.capture.as_ref().expect("native capture");
-            assert!(
-                capture.ended.is_empty(),
-                "real tracks do not end inside the bounded take"
-            );
-            (
-                capture.starts.last().copied(),
-                capture.starts.len(),
-                capture.faded.len(),
-            )
-        });
-        let Some((item, _, started, _)) = start else {
-            return false;
-        };
-        assert!(count <= 5, "only the five declared real sources may start");
-        if count < 5 && data.next_requests.len() == count {
-            return false;
-        }
-        let beat = (host_beat(grid, frame(started)) / 4.0).ceil() * 4.0 + 32.0;
-        let due = beat_frame(grid, beat);
-        if frame(now) < due {
-            return false;
-        }
-        assert_eq!(
-            frame(now),
-            due,
-            "eight Host bars end on the observed bar boundary"
-        );
-        assert!(
-            snapshot
-                .iter()
-                .any(|(track, slot)| track.track.item == item && slot.state == SlotState::Playing),
-            "the current real source is actually Playing at the capture or Next boundary"
-        );
-        assert_eq!(
-            faded,
-            count - 1,
-            "the preceding outgoing fade completes before another Next"
-        );
-        assert_eq!(
-            data.next_requests.len(),
-            count - 1,
-            "one public Next per completed handover"
-        );
-        if count == 5 {
-            assert_eq!(
-                item, self.voices[4].item,
-                "the fifth real source owns the bounded end"
-            );
-            data.bounded_end = Some((item, now));
-            return true;
-        }
-        assert_eq!(
-            item,
-            self.voices[count - 1].item,
-            "Next belongs to the outgoing item"
-        );
-        let control = self.deck.control().clone();
-        self.host
-            .run(move || control.next(Transition::Crossfade))
-            .await
-            .expect("the public Next crossfade is accepted");
-        data.next_requests.push((item, now));
-        false
-    }
-
-    fn trace_runtime(
-        &self,
-        wall_s: f64,
-        data: &CapturedMusic,
-        grids: usize,
-        law_us: u128,
-        render_us: u128,
-    ) {
-        let current = self
-            .deck
-            .current()
-            .map(|track| (u64::from(track.id), format!("{:?}", track.status)));
-        self.deck.observe(|o| {
-            let capture = o.capture.as_ref().expect("capture");
-            let tracks: Vec<_> = o
-                .tracks
-                .iter()
-                .map(|track| {
-                    (
-                        u64::from(track.track.item),
-                        track.track.slot,
-                        format!("{:?}", track.track.status),
-                        format!("{:?}", track.sync),
-                    )
-                })
-                .collect();
-            let loaded = o
-                .dispatcher
-                .iter()
-                .filter(|(_, verdict)| *verdict == LinkVerdict::Applied)
-                .count();
-            tracing::info!(target: "kithara_test::sync::queue321", phase = "progress",
-                wall_s, frame = self.host.position(), loads = ?o.loads, loaded,
-                answered = data.answered.len(), current = ?current, tracks = ?tracks,
-                native_starts = ?capture.starts, faded = ?capture.faded, ended = ?capture.ended,
-                consumed_points = capture.consumed.len(), grids, law_checks = data.checks.len(),
-                law_us, render_us);
-        });
     }
 
     async fn start_clock(&mut self, data: &mut CapturedMusic) {
@@ -1874,84 +2491,6 @@ impl QueueMusic {
             .flatten()
         {
             tap.evidence("startup", evidence.clone());
-        }
-    }
-
-    async fn deliver_grids(&self, data: &mut CapturedMusic) {
-        let target = self.deck.id();
-        let loads = self.deck.observe(|observation| {
-            observation
-                .loads
-                .iter()
-                .copied()
-                .filter(|(_, seq)| {
-                    observation
-                        .dispatcher
-                        .contains(&(*seq, LinkVerdict::Applied))
-                })
-                .collect::<Vec<_>>()
-        });
-        for (item, load) in loads {
-            if data.answered.contains(&(item, load)) {
-                continue;
-            }
-            let model = self
-                .voices
-                .iter()
-                .find(|voice| voice.item == item)
-                .expect("one of five sources")
-                .declared
-                .model()
-                .clone();
-            self.host
-                .send(LinkedHostCommand::Grid {
-                    deck: target,
-                    answer: GridAnswer {
-                        item,
-                        model: Ok(model),
-                    },
-                })
-                .await
-                .expect("item scoped grid");
-            data.answered.push((item, load));
-        }
-    }
-
-    async fn retarget_overlap(
-        &mut self,
-        consumed: &[(TrackId, SlotSnapshot)],
-        now: SessionFrame,
-        data: &mut CapturedMusic,
-    ) {
-        if data.retarget.is_none()
-            && self
-                .deck
-                .observe(|o| o.capture.as_ref().expect("capture").starts.len() == 3)
-        {
-            let overlap: Vec<_> = consumed
-                .iter()
-                .filter(|(_, slot)| {
-                    slot.state == SlotState::Playing && slot.gain > 0.0 && slot.gain < 1.0
-                })
-                .map(|(item, _)| *item)
-                .collect();
-            if overlap.len() == 2 {
-                let actual_pair = [self.voices[1].item, self.voices[2].item];
-                assert!(
-                    actual_pair.iter().all(|item| overlap.contains(item)),
-                    "second overlap contains its actual outgoing and incoming sources"
-                );
-                self.host
-                    .with(|host| host.set_tempo(Tempo::new(120.0).expect("Host retarget")))
-                    .await
-                    .expect("one Host retarget during the actual second overlap");
-                data.retarget = Some((now, actual_pair));
-                tracing::info!(target: "kithara_test::sync::queue321", phase = "host_retarget_request",
-                    frame = frame(now), items = ?actual_pair);
-                if let Some(tap) = self.output_wav.as_mut() {
-                    tap.mark("Host tempo request 100 to 120 inside actual second overlap");
-                }
-            }
         }
     }
 
@@ -2030,165 +2569,6 @@ impl QueueMusic {
         snapshot
     }
 
-    fn inspect_bindings(
-        &mut self,
-        snapshot: &[(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)],
-        grid: &BeatGridSnapshot,
-        point: (SessionFrame, bool),
-        copied: Option<&[(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)]>,
-        data: &mut CapturedMusic,
-    ) {
-        let (now, at_beat) = point;
-        let sample_rate = NonZeroU32::new(RATE).expect("source rate");
-        for voice in &mut self.voices {
-            let Some((linked, slot)) = snapshot.iter().find(|(track, slot)| {
-                track.track.item == voice.item
-                    && slot.state == SlotState::Playing
-                    && slot.mark.zip(slot.source).is_some_and(|(mark, info)| {
-                        if copied.is_some() {
-                            at_beat && mark.lane.frame > 0 && mark.lane.frame == info.lane_frame
-                        } else {
-                            mark.lane.frame > info.lane_frame
-                        }
-                    })
-            }) else {
-                continue;
-            };
-            let mark = slot.mark.expect("Playing mark");
-            let first = if let Some(copied) = copied {
-                assert_eq!(
-                    mark.session, now,
-                    "the copied boundary is the exact Host beat"
-                );
-                let seat = linked.track.slot.expect("the real Playing slot");
-                let after = copied
-                    .iter()
-                    .find(|(track, _)| {
-                        track.track.item == voice.item && track.track.slot == Some(seat)
-                    })
-                    .expect("the copied beat retains its actual item and slot");
-                data.boundary_copies.push(BoundaryCopy {
-                    item: voice.item,
-                    seat,
-                    before: *slot,
-                    after: after.clone(),
-                });
-                *voice
-                    .first
-                    .get(&mark.lane.segment)
-                    .expect("a copied boundary retains the original consumed segment anchor")
-            } else {
-                *voice.first.entry(mark.lane.segment).or_insert(*slot)
-            };
-            let inspect = self.deck.observe(|o| {
-                let capture = o.capture.as_ref().expect("typed capture");
-                let overlapping = capture.starts.len() >= 2
-                    && snapshot
-                        .iter()
-                        .filter(|(_, other)| {
-                            other.state == SlotState::Playing
-                                && other.gain > 0.0
-                                && other.gain < 1.0
-                        })
-                        .count()
-                        == 2;
-                overlapping || at_beat
-            });
-            if !inspect {
-                continue;
-            }
-            let result = self.deck.observe(|o| {
-                if self.forward_oracle {
-                    super::binding::queue_observation(
-                        &mut voice.declared,
-                        grid,
-                        o,
-                        linked,
-                        first,
-                        *slot,
-                    )
-                } else {
-                    super::binding::executed_law(&mut voice.declared, grid, o, linked, first, *slot)
-                }
-            });
-            let (speed, failures, mut evidence, reference) = result.unwrap_or_else(|error| {
-                self.deck.observe(|o| {
-                    let capture = o.capture.as_ref().expect("typed capture");
-                    panic!(
-                        "item {:?}: {error}; now={now:?}; first={first:?}; \
-                         consumed={slot:?}; linked={linked:?}; faults={:?}; \
-                         starts={:?}; segments={:?}; consumed_tail={:?}; \
-                         speeds={:?}; cues={:?}; receipts={:?}; inputs={:?}; deck_events={:?}",
-                        voice.item,
-                        capture.faults,
-                        capture.starts,
-                        capture.segments,
-                        capture.consumed.iter().rev().take(8).collect::<Vec<_>>(),
-                        o.speeds,
-                        o.cue_curves,
-                        o.settled,
-                        o.owner_inputs,
-                        o.timeline
-                            .iter()
-                            .filter(|event| event["event"] == "deck event")
-                            .collect::<Vec<_>>(),
-                    );
-                })
-            });
-            if copied.is_some() {
-                evidence["copied_boundary"] = serde_json::json!({
-                    "item": u64::from(voice.item), "frame": frame(now),
-                    "actual_copied_domain": [frame(now), frame(now) + 1],
-                    "published_source": format!("{:?}", slot.source),
-                    "exact_source_coordinates": [0, 1],
-                });
-            }
-            evidence["item"] = serde_json::json!(u64::from(voice.item));
-            evidence["frame"] = serde_json::json!(frame(mark.session));
-            let mut valid = failures.is_empty();
-            evidence["law_failures"] = serde_json::json!(failures);
-            data.failures.extend(
-                failures
-                    .into_iter()
-                    .map(|failure| format!("item {:?} at {now:?}: {failure}", voice.item)),
-            );
-            if evidence["supplemental_source_support"] == "supported"
-                && !matches!(linked.sync, kithara::link::SyncStatus::Correcting { .. })
-            {
-                let binding = super::binding::check(
-                    voice.declared.model(),
-                    sample_rate,
-                    grid,
-                    *slot,
-                    speed.as_(),
-                    4,
-                    reference,
-                )
-                .unwrap_or_else(|error| panic!("item {:?}: {error}", voice.item));
-                let failures = binding.failures();
-                valid &= failures.is_empty();
-                evidence["binding"] = binding.evidence();
-                evidence["binding_failures"] = serde_json::json!(failures);
-                data.failures.extend(
-                    failures
-                        .into_iter()
-                        .map(|failure| format!("item {:?} at {now:?}: {failure}", voice.item)),
-                );
-                if valid {
-                    voice.bound = Some((*slot, grid.clone(), speed.as_()));
-                }
-            }
-            evidence["passed"] = serde_json::json!(valid);
-            if valid && at_beat {
-                data.primary_beats.push((frame(now), voice.item));
-            }
-            data.checks.push(evidence);
-            if valid {
-                voice.checks += 1;
-            }
-        }
-    }
-
     async fn render_block(
         &mut self,
         frames: usize,
@@ -2202,8 +2582,9 @@ impl QueueMusic {
                 host.snapshot()
             })
             .await;
-        let block = self.master.drain();
-        assert_eq!(self.master.drops(), 0, "Master tap retains every sample");
+        let master = self.master.as_mut().expect("Master tap present");
+        let block = master.drain();
+        assert_eq!(master.drops(), 0, "Master tap retains every sample");
         assert_eq!(block.len(), frames * 2, "actual Master frame count");
         assert_eq!(output.len(), block.len(), "actual Output frame count");
         data.output_delta = output
@@ -2252,6 +2633,7 @@ impl QueueMusic {
             negative_controls.push("one-frame source cue forward law");
         }
         let negative_count = negative_controls.len();
+        let tap_drops = self.master.as_ref().expect("Master tap present").drops();
         let evidence = serde_json::json!({
             "scenario": self.kind.label(),
             "sources": self.kind.sources(), "items": self.voices.iter().map(|voice| u64::from(voice.item)).collect::<Vec<_>>(),
@@ -2266,7 +2648,7 @@ impl QueueMusic {
             "host_retarget_request_frame": frame(issued), "source_open_count": opens,
             "typed_source_intervals": interval_count, "all_host_beat_voice_checks": required_beats, "exact_pcm": true,
             "negative_controls": negative_controls,
-            "grid_law_checks": data.checks, "nonblocking_underruns": 0, "tap_drops": self.master.drops(),
+            "grid_law_checks": data.checks, "nonblocking_underruns": 0, "tap_drops": tap_drops,
             "consumed_capture": {
                 "history_events": events.len(), "consumed_slices": consumed_slices,
                 "geometry_events": geometry_events, "per_probe_capacity": kithara_test_utils::test::usdt::MAX_EVENTS,
@@ -3129,35 +3511,27 @@ fn assert_all_beats(
 }
 
 fn assert_negative_controls(
-    voices: &[Voice],
-    capture: &LinkCapture,
-    intervals: &[Interval],
-    mixer: DeckMixerConfig,
+    spec: &ReferenceSpec<'_>,
+    voice_refs: &[Option<VoiceReference>],
     data: &CapturedMusic,
     laws: &[super::binding::QueueLaw],
     failures: &mut Vec<String>,
 ) -> serde_json::Value {
     let mut outcomes = serde_json::Map::new();
-    let second_start: NativeStart = capture.starts[2];
-    let overlap_end = capture
+    let second_start: NativeStart = spec.capture.starts[2];
+    let overlap_end = spec
+        .capture
         .faded
         .iter()
-        .find(|(item, ..)| *item == voices[1].item)
+        .find(|(item, ..)| *item == spec.voices[1].item)
         .expect("second outgoing Faded")
         .2;
     let overlap = (frame(second_start.2) + 1)..(frame(overlap_end) - 1);
     let actual = &data.pcm[usize::try_from(overlap.start).expect("overlap start") * 2
         ..usize::try_from(overlap.end).expect("overlap end") * 2];
+    let ref_slices: Vec<Option<&VoiceReference>> = voice_refs.iter().map(Option::as_ref).collect();
     for (omit, name) in [(1, "omit_outgoing"), (2, "omit_incoming")] {
-        let negative = reference(
-            voices,
-            capture,
-            intervals,
-            mixer,
-            overlap.clone(),
-            Some(omit),
-            None,
-        );
+        let negative = mix_voice_references(spec, &ref_slices, overlap.clone(), Some(omit));
         let rejected = super::control::compare_pcm(actual, &negative).is_err();
         outcomes.insert(name.to_owned(), serde_json::json!(rejected));
         if !rejected {
@@ -3166,15 +3540,16 @@ fn assert_negative_controls(
             ));
         }
     }
-    let shifted = reference(
-        voices,
-        capture,
-        intervals,
-        mixer,
-        overlap.clone(),
-        None,
-        Some(2),
-    );
+    let voice2_intervals: Vec<_> = spec
+        .intervals
+        .iter()
+        .filter(|interval| interval.voice == 2)
+        .collect();
+    let shifted_voice2 =
+        render_voice_reference(2, &spec.voices[2], &voice2_intervals, &overlap, true);
+    let mut shifted_refs = ref_slices;
+    shifted_refs[2] = shifted_voice2.as_ref();
+    let shifted = mix_voice_references(spec, &shifted_refs, overlap, None);
     let rejected = super::control::compare_pcm(actual, &shifted).is_err();
     outcomes.insert(
         "one_frame_source_cue".to_owned(),
@@ -3185,7 +3560,8 @@ fn assert_negative_controls(
             "a one-frame wrong source cue must fail with retained metadata unchanged".to_owned(),
         );
     }
-    let mut shifted_spans: Vec<_> = intervals
+    let mut shifted_spans: Vec<_> = spec
+        .intervals
         .iter()
         .filter(|interval| interval.voice == 2)
         .map(|interval| {
@@ -3223,6 +3599,14 @@ fn assert_negative_controls(
     serde_json::Value::Object(outcomes)
 }
 
+struct MusicAssertion {
+    intervals: Vec<Interval>,
+    required_beats: usize,
+    evidence: serde_json::Value,
+    voice_refs: Vec<Option<VoiceReference>>,
+    failures: Vec<String>,
+}
+
 fn assert_music(
     voices: &[Voice],
     capture: &LinkCapture,
@@ -3231,7 +3615,7 @@ fn assert_music(
     final_grid: &BeatGridSnapshot,
     laws: &[super::binding::QueueLaw],
     mixer: DeckMixerConfig,
-) -> (Vec<Interval>, usize, serde_json::Value, Vec<String>) {
+) -> MusicAssertion {
     let mut failures = Vec::new();
     let wall = Instant::now();
     let intervals = intervals(voices, capture, consumed, data.bounded_end);
@@ -3298,15 +3682,15 @@ fn assert_music(
     );
     let beat_failures = failures.len() - before_beats;
     tracing::info!(target: "kithara_test::sync::queue321", phase = "full_reference_begin");
-    let expected = reference(
+    let voice_refs = render_all_voices_parallel(voices, &intervals, &domain);
+    let ref_slices: Vec<Option<&VoiceReference>> = voice_refs.iter().map(Option::as_ref).collect();
+    let spec = ReferenceSpec {
         voices,
         capture,
-        &intervals,
+        intervals: &intervals,
         mixer,
-        domain.clone(),
-        None,
-        None,
-    );
+    };
+    let expected = mix_voice_references(&spec, &ref_slices, domain, None);
     tracing::info!(target: "kithara_test::sync::queue321", phase = "full_reference_complete",
         wall_s = wall.elapsed().as_secs_f64(), samples = expected.len());
     let comparison = super::control::compare_pcm(&data.pcm, &expected);
@@ -3316,16 +3700,17 @@ fn assert_music(
             "exact complete source/Host mixed Master PCM: {error}"
         ));
     }
-    (
+    MusicAssertion {
         intervals,
         required_beats,
-        serde_json::json!({
+        evidence: serde_json::json!({
             "all_beats": {"required": required_beats, "failures": beat_failures, "passed": beat_failures == 0},
             "exact_master_pcm": exact_pcm,
             "independent_forward_laws": forward,
         }),
+        voice_refs,
         failures,
-    )
+    }
 }
 
 fn output_contract(
@@ -3599,7 +3984,13 @@ async fn capture_music(
                     (voice.item, capture)
                 })
                 .collect();
-            let (intervals, required_beats, music_checks, music_failures) = assert_music(
+            let MusicAssertion {
+                intervals,
+                required_beats,
+                evidence: music_checks,
+                voice_refs,
+                failures: music_failures,
+            } = assert_music(
                 &voices,
                 &capture,
                 &consumed,
@@ -3624,15 +4015,14 @@ async fn capture_music(
             }
             tracing::info!(target: "kithara_test::sync::queue321", phase = "negative_controls_begin",
                 wall_s = wall.elapsed().as_secs_f64());
-            let negative_controls = assert_negative_controls(
-                &voices,
-                &capture,
-                &intervals,
+            let spec = ReferenceSpec {
+                voices: &voices,
+                capture: &capture,
+                intervals: &intervals,
                 mixer,
-                &data,
-                &laws,
-                &mut failures,
-            );
+            };
+            let negative_controls =
+                assert_negative_controls(&spec, &voice_refs, &data, &laws, &mut failures);
             let boundary_controls = boundary_negative_controls(&data, &consumed, &mut failures);
             tracing::info!(target: "kithara_test::sync::queue321", phase = "negative_controls_complete",
                 wall_s = wall.elapsed().as_secs_f64());
