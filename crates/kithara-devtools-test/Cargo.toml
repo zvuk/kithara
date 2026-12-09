@@ -30,6 +30,7 @@ which = { workspace = true }
 kithara-test-args = { workspace = true, features = ["discovery"] }
 
 tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

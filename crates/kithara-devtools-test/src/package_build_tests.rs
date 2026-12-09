@@ -13,7 +13,7 @@ use super::{
     unit_graph::UnitGraph,
 };
 
-fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
+pub(super) fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
     fs::create_dir(root.join(".config")).unwrap();
