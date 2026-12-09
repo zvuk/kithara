@@ -840,7 +840,7 @@ fn bench_warp_transition(c: &mut Criterion) {
                     .expect("replacement output");
                 std::hint::black_box((produced, output));
             },
-            BatchSize::SmallInput,
+            BatchSize::PerIteration,
         );
     });
     group.finish();

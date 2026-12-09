@@ -16,6 +16,12 @@ use super::{
     command::{PREFLIGHT_STRIP, sha256},
 };
 
+pub(super) const ALLOCATOR_FEATURES: [&str; 3] = [
+    "bench-mimalloc",
+    "bench-mimalloc-v2",
+    "bench-mimalloc-override",
+];
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Target {
     pub(super) native: bool,
@@ -80,7 +86,7 @@ fn select_mode(metadata: &Metadata, selector: &str, native: bool) -> Result<Vec<
         return Ok(available);
     }
     let parts = target_parts(selector)?;
-    let target = available
+    let mut target = available
         .into_iter()
         .find(|target| target.package == parts[0] && target.bench == parts[1])
         .with_context(|| format!("unknown workspace bench target {selector}"))?;
@@ -91,11 +97,22 @@ fn select_mode(metadata: &Metadata, selector: &str, native: bool) -> Result<Vec<
             .map(str::to_owned)
             .collect();
         requested.sort();
+        let allocator_candidate =
+            target.package == "kithara-integration-tests" && target.bench.ends_with("_mimalloc");
         ensure!(
-            requested == target.features,
+            requested.windows(2).all(|pair| pair[0] != pair[1])
+                && target
+                    .features
+                    .iter()
+                    .all(|feature| requested.contains(feature))
+                && requested.iter().all(|feature| {
+                    target.features.contains(feature)
+                        || (allocator_candidate && ALLOCATOR_FEATURES.contains(&feature.as_str()))
+                }),
             "{selector}: features must match manifest-required {}",
             target.features.join(",")
         );
+        target.features = requested;
     }
     Ok(vec![target])
 }

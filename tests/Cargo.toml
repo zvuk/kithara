@@ -48,6 +48,10 @@ analysis = ["audio", "kithara/analysis-beat"]
 catalogue-fixtures = ["audio", "kithara-test-fixtures/remote"]
 link = ["audio", "kithara/link", "kithara/queue"]
 bench-sync-fx = ["analysis", "link", "kithara-test-fixtures/rhythm"]
+# Allocator candidates build separately so Apple interposition cannot reach System.
+bench-mimalloc = ["dep:mimalloc"]
+bench-mimalloc-v2 = ["bench-mimalloc", "mimalloc/v2"]
+bench-mimalloc-override = ["bench-mimalloc", "mimalloc/override"]
 # Helpers used by `kithara-audio-tests`. Cross-component recording and offline
 # player coverage lives in this crate's full integration suite, so this closure
 # excludes the app, analysis, queue and user-simulation support.
@@ -259,6 +263,7 @@ hotpath = { workspace = true, optional = true }
 
 # RSS memory profiling
 memory-stats = { workspace = true, optional = true }
+mimalloc = { workspace = true, optional = true }
 # Storage
 
 # Seeded RNG for user-simulation e2e scenarios. Tests in
@@ -320,7 +325,6 @@ kithara-render = { workspace = true }
 
 criterion = { workspace = true }
 metabench = { workspace = true }
-mimalloc = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true }
@@ -367,6 +371,7 @@ harness = false
 name = "perf_audit_mimalloc"
 path = "benches/allocators/perf_audit_mimalloc.rs"
 harness = false
+required-features = ["bench-mimalloc"]
 
 [[bench]]
 name = "bufpool"
@@ -389,6 +394,7 @@ harness = false
 name = "session_perf_mimalloc"
 path = "benches/allocators/session_perf_mimalloc.rs"
 harness = false
+required-features = ["bench-mimalloc"]
 
 [[bench]]
 name = "sync_fx"
@@ -400,7 +406,7 @@ required-features = ["bench-sync-fx"]
 name = "sync_fx_mimalloc"
 path = "benches/allocators/sync_fx_mimalloc.rs"
 harness = false
-required-features = ["bench-sync-fx"]
+required-features = ["bench-sync-fx", "bench-mimalloc"]
 
 [[bench]]
 name = "native_decode"

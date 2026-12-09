@@ -164,9 +164,14 @@ where
         S: HasPool<f32>,
     {
         let base = absorbed.first().map_or(at, |run| run.start.min(at));
-        let mut out = pools.get::<f32>();
-        let mut cursor = base;
-        let mut stream = None;
+        let mut absorbed = absorbed.into_iter().peekable();
+        let (mut out, mut cursor, mut stream) = match absorbed.next_if(|run| run.start == base) {
+            Some(run) => (run.mono, run.end, run.stream),
+            None => (pools.get::<f32>(), base, None),
+        };
+        if stream.is_none() {
+            pad(&mut out, self.detector_frames(cursor.saturating_sub(base)))?;
+        }
 
         for mut run in absorbed {
             if cursor < run.start {
@@ -581,6 +586,25 @@ mod tests {
                 .max_retained_capacity(1)
                 .build(),
         )
+    }
+
+    #[kithara::test]
+    fn extending_a_run_reuses_its_spare_mono_capacity() {
+        let pools = non_retaining_pools(64 * size_of::<f32>());
+        let mut set = budgeted_with_pools(22_050, usize::MAX, usize::MAX, pools);
+        assert!(set.push(&[0.25; 32], 0, Opens::Run));
+        set.inner.runs[0]
+            .mono
+            .try_reserve(32)
+            .expect("spare mono capacity fits the region");
+        let allocation = set.inner.runs[0].mono.as_ptr();
+
+        assert!(set.push(&[0.5; 32], 32, Opens::Run));
+
+        let mono = &set.inner.runs[0].mono;
+        assert_eq!(mono.as_ptr(), allocation, "a contiguous run keeps its buffer");
+        assert_eq!(&mono[..32], &[0.25; 32]);
+        assert_eq!(&mono[32..], &[0.5; 32]);
     }
 
     fn ramp(input: &[f32], frames: usize, from: u64) -> Vec<f32> {
