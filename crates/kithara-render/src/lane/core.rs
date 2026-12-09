@@ -994,7 +994,7 @@ mod tests {
 
     #[kithara::test]
     fn a_proposal_conflicts_only_with_unaccounted_or_later_shared_speed_work() {
-        let (mut sender, _inbox) = channel(ChannelConfig::builder().build());
+        let (mut sender, _inbox) = channel::<LaneProtocol>(ChannelConfig::builder().build());
         let mut next = || {
             sender
                 .send(
