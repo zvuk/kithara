@@ -247,7 +247,8 @@ impl DecoderFactory {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     #[cfg(feature = "resample-rubato")]
     use kithara_resampler::rubato::RubatoBackend;

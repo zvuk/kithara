@@ -369,7 +369,8 @@ impl FormatReader for AdtsFraming {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use std::{assert_matches, io::Cursor, sync::atomic::AtomicU64};
 

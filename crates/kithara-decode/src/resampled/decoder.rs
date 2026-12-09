@@ -768,7 +768,8 @@ fn round_scaled_frames_lossy(count: u64, source_rate: u32, target_rate: u32) -> 
     round_scaled_frames(count, source_rate, target_rate).unwrap_or(u64::MAX)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod origin_tests {
     #[cfg(feature = "resample-rubato")]
     use kithara_resampler::rubato::RubatoBackend;

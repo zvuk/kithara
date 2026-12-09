@@ -236,7 +236,8 @@ fn bounds_error() -> DecodeError {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use kithara_test_fixtures::unit_fixtures::{aac_init, flac_init};
     use kithara_test_utils::kithara;
