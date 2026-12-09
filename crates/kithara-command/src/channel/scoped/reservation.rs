@@ -2,6 +2,7 @@ use ringbuf::traits::Observer;
 
 use super::{Item, ScopedSender};
 use crate::{Batch, Participant, Protocol, SendError, Seq, When, channel::sender::Sent};
+
 /// Root sequence and credit held until submitted or cancelled through its sender.
 #[must_use]
 #[derive(Debug)]
@@ -9,6 +10,7 @@ pub struct RootReservation<P: Protocol> {
     seq: Seq,
     batch: Batch<P>,
 }
+
 impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
     /// Holds root capacity and identity without publishing or projecting the batch.
     /// # Errors
@@ -31,11 +33,13 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
         self.root.spend(When::Next, seq, &[], None);
         Ok((seq, RootReservation { seq, batch }))
     }
+
     /// Returns an unsent reservation's credit on the owner.
     pub fn cancel_root(&mut self, reserved: RootReservation<R>) {
         self.root.cancel(reserved.seq);
         drop(reserved);
     }
+
     /// Stages a reserved proposal; the shared decision still controls execution.
     /// # Errors
     /// Returns the batch and refunds its credit if the executor closed.

@@ -22,9 +22,11 @@ where
     fn accept_tempo(&mut self, trajectory: &crate::TempoTrajectory) {
         Track::accept_tempo(self, trajectory);
     }
+
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds {
         Track::tempo_bounds(self, pass)
     }
+
     fn prepare_tempo(
         &mut self,
         proposal: &mut kithara_play::TempoProposal<'_>,

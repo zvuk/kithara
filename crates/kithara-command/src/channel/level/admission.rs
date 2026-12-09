@@ -1,5 +1,6 @@
 use super::LevelInbox;
 use crate::{Protocol, PublicationState, Rejection, When};
+
 impl<P: Protocol> LevelInbox<'_, P> {
     /// Confirms bounded proposal safety without executing it or changing its ledger.
     /// Validators must not allocate or block when this is called on a render executor.
@@ -67,6 +68,7 @@ impl<P: Protocol> LevelInbox<'_, P> {
         }
         changed
     }
+
     fn take_conflicting(
         &mut self,
         candidate: &crate::Batch<P>,
@@ -83,6 +85,7 @@ impl<P: Protocol> LevelInbox<'_, P> {
                 })
         })
     }
+
     fn reject_aborted_proposals(&mut self) -> bool {
         let mut changed = false;
         while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {

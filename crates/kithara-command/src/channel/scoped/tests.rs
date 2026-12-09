@@ -223,6 +223,7 @@ fn root_reservations_return_capacity_without_executor_custody() {
     assert_eq!(decision.state(), crate::PublicationState::Aborted);
     assert!(sender.root_receipt().is_none());
 }
+
 impl Protocol for Test {
     type Applied = ();
     type Clock = u64;

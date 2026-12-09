@@ -40,6 +40,7 @@ pub trait HostedDeck<S>: Send + 'static {
     ) -> Result<(), PlayError> {
         Ok(())
     }
+
     /// Whether pending deck work needs the output clock to advance.
     fn wants_output(&self) -> bool;
 

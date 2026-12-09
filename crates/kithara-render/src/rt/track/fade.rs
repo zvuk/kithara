@@ -347,6 +347,7 @@ impl TrackFade {
             .checked_add(remaining)
             .map(|end| crate::FadeEnd::Frame(SessionFrame::new(end)))
     }
+
     pub(super) fn stop(&mut self) {
         self.direction = Direction::Out;
         self.frame = 1;

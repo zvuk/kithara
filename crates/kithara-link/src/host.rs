@@ -18,8 +18,8 @@ type LinkedVisit<'a, S> = dyn FnMut(&mut dyn LinkedDeck<S>, &mut Outbox<'_>, Dec
 
 /// Owner commands for a linked Host and the decks it holds.
 pub enum LinkedHostCommand<S> {
-    /// A Host command: registration and tempo go through the decorator,
-    /// the rest to the owner it wraps.
+    /// A Host command: registration and configuration go through the
+    /// decorator, the rest to the owner it wraps.
     Host(HostCommand<LinkedHostDeck<S>>),
     Sync {
         deck: DeckId,
@@ -37,8 +37,8 @@ impl<S> From<HostCommand<LinkedHostDeck<S>>> for LinkedHostCommand<S> {
     }
 }
 
-/// Decorates the session owner with synchronized deck retiming on the tempo
-/// map the Host accepted.
+/// Decorates the session owner with linked deck registration and retiming
+/// on the tempo map the Host publishes.
 pub struct LinkedHost<S, H> {
     inner: H,
     epoch: Option<SessionEpoch>,
@@ -46,7 +46,7 @@ pub struct LinkedHost<S, H> {
 }
 
 impl<S: 'static, H: HostOwner<S>> LinkedHost<S, H> {
-    /// Starts with no tempo batches in flight.
+    /// Starts before observing any session axis.
     #[must_use]
     pub fn new(config: LinkedHostConfig<H>) -> Self {
         let LinkedHostConfig { mut inner } = config;

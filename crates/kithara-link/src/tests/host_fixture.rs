@@ -81,6 +81,7 @@ impl HostedDeck<TestPools> for ObservedDeck {
             .read(|observation| observation.planned.clone_from(trajectory));
         HostedDeck::accept_tempo(&mut self.inner, trajectory);
     }
+
     fn wants_output(&self) -> bool {
         HostedDeck::wants_output(&self.inner)
     }

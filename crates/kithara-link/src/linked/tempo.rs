@@ -10,6 +10,7 @@ use super::{
     Linked, LinkedPlayer,
     state::{Cause, CorrectionState, RunningCorrection, SpeedOperation},
 };
+
 pub(super) struct PendingTempo {
     seq: Seq,
     at: SessionFrame,
@@ -18,12 +19,17 @@ pub(super) struct PendingTempo {
     mark: SlotMark,
     decision: PublicationGuard,
 }
+
 impl Drop for PendingTempo {
     fn drop(&mut self) {
-        tracing::debug!(seq = ?self.seq, state = ?self.decision.state(), "tempo vote released");
+        let state = self.decision.state();
+        if state != PublicationState::Published {
+            tracing::debug!(seq = ?self.seq, ?state, "tempo vote released");
+        }
         self.decision.abort();
     }
 }
+
 impl<P: Track> Linked<P> {
     pub(super) fn tempo_inputs(&self, pass: DeckPass<'_>) -> TempoBounds {
         let track = self.inner.snapshot();
@@ -37,6 +43,7 @@ impl<P: Track> Linked<P> {
                 || (self.start.is_none() && self.tempo.is_none() && !track.as_ref().pending_lane),
         }
     }
+
     pub(super) fn submit_tempo(
         &mut self,
         proposal: &mut TempoProposal<'_>,
@@ -85,6 +92,7 @@ impl<P: Track> Linked<P> {
         });
         Ok(())
     }
+
     pub(super) fn adopt_tempo(&mut self) {
         let Some(pending) = self.tempo.take() else {
             return;

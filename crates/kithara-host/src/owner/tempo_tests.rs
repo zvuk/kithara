@@ -16,19 +16,23 @@ use kithara_test_utils::{
 use kithara_warp::BeatGridId;
 
 use crate::{HostOwner, HostSettingsExec, api::Tempo, mock::TestState};
+
 struct Member {
     lane: Sender<LaneProtocol>,
     worker: PlayWorker<TestPools>,
     ready: bool,
+    affected: bool,
 }
+
 impl HostedDeck<TestPools> for Member {
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {
         TempoBounds {
-            participants: 1,
+            participants: usize::from(self.affected),
             earliest: pass.earliest(),
             ready: self.ready,
         }
     }
+
     fn prepare_tempo(
         &mut self,
         proposal: &mut TempoProposal<'_>,
@@ -52,27 +56,35 @@ impl HostedDeck<TestPools> for Member {
             .map_err(|e| PlayError::Internal(e.to_string()))?;
         Ok(())
     }
+
     fn wants_output(&self) -> bool {
         true
     }
+
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         Some(&self.worker)
     }
+
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
+
     fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>> {
         Vec::new()
     }
+
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
         Ok(())
     }
+
     fn hold(&mut self, _waker: Waker) {}
     fn release(&mut self) {}
 }
+
 fn member() -> (Member, Inbox<LaneProtocol>) {
     let (lane, inbox) = channel(ChannelConfig::builder().build());
     (
@@ -80,10 +92,12 @@ fn member() -> (Member, Inbox<LaneProtocol>) {
             lane,
             worker: PlayWorker::new(PlayWorkerConfig::builder(pools()).build()),
             ready: true,
+            affected: true,
         },
         inbox,
     )
 }
+
 #[kithara::test]
 fn a_second_member_refusal_preserves_the_root_and_first_lane() {
     let (mut state, [mut ai, mut bi]) = pair();
@@ -121,6 +135,7 @@ fn a_second_member_refusal_preserves_the_root_and_first_lane() {
         assert!(member.lane.receipts().next().is_none());
     });
 }
+
 fn pair() -> (TestState<Member>, [Inbox<LaneProtocol>; 2]) {
     let mut state = TestState::<Member>::new(crate::session::offline::mock::start);
     let (a, ai) = member();
@@ -135,6 +150,7 @@ fn pair() -> (TestState<Member>, [Inbox<LaneProtocol>; 2]) {
     through(&mut state, 0, 128);
     (state, [ai, bi])
 }
+
 fn ready(lanes: &mut [Inbox<LaneProtocol>; 2]) -> LaneFrame {
     let start = LaneFrame {
         segment: SegmentId::FIRST,
@@ -147,13 +163,16 @@ fn ready(lanes: &mut [Inbox<LaneProtocol>; 2]) -> LaneFrame {
     assert_eq!(lanes[1].next_timed().expect("peer").at(), at);
     at
 }
+
 fn applied_tempo(state: &TestState<Member>) -> f64 {
     state.settings.config().tempo().beats_per_minute()
 }
+
 fn accepted_target(state: &TestState<Member>, at: SessionFrame) -> f64 {
     let anchor = state.timeline.trajectory().anchor_at(at);
     anchor.target_beats_per_second()
 }
+
 fn tempo(
     state: &mut TestState<Member>,
     bpm: f64,
@@ -164,6 +183,7 @@ fn tempo(
         .exec_tempo(Tempo::new(bpm).expect("tempo"), when, &mut ())
         .expect("request admitted")
 }
+
 fn through(state: &mut TestState<Member>, from: u64, to: u64) {
     let frames = usize::try_from(to - from).expect("frames");
     let owner = &mut state.owner;
@@ -172,6 +192,7 @@ fn through(state: &mut TestState<Member>, from: u64, to: u64) {
         .expect("render");
     owner.begin_pass();
 }
+
 #[kithara::test]
 fn accepted_tempo_has_one_frame_and_one_terminal_root_receipt() {
     let (mut state, mut lanes) = pair();
@@ -208,6 +229,7 @@ fn accepted_tempo_has_one_frame_and_one_terminal_root_receipt() {
     assert!(!state.owner.session.timeline.has_shared_pending());
     assert!(state.owner.pass().is_empty());
 }
+
 #[kithara::test]
 fn a_late_owner_cannot_publish_after_root_expiry() {
     let (mut state, mut lanes) = pair();
@@ -224,6 +246,7 @@ fn a_late_owner_cannot_publish_after_root_expiry() {
     }
     assert!(state.owner.pass().is_empty());
 }
+
 #[kithara::test]
 fn unaccepted_earliest_tempo_coalesces_without_projecting_or_staging_lanes() {
     let (mut state, mut lanes) = pair();
@@ -255,6 +278,7 @@ fn unaccepted_earliest_tempo_coalesces_without_projecting_or_staging_lanes() {
     let at = SessionFrame::new(i64::try_from(at.frame).expect("at"));
     assert_eq!(accepted_target(&state, at), 3.0);
 }
+
 #[kithara::test]
 #[case::exact(true)]
 #[case::earliest(false)]
@@ -301,6 +325,7 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
         assert_eq!(applied_tempo(&state), 180.0);
     }
 }
+
 #[kithara::test]
 fn closing_an_affected_scope_cancels_the_unaccepted_group() {
     let (mut state, mut lanes) = pair();
@@ -320,4 +345,60 @@ fn closing_an_affected_scope_cancels_the_unaccepted_group() {
     for lane in &mut lanes {
         assert!(lane.next_due(at, 1).is_none());
     }
+}
+
+#[kithara::test]
+fn a_moved_asap_tempo_yields_to_a_newer_queued_intent() {
+    let (mut state, mut lanes) = pair();
+    let old = tempo(&mut state, 180.0, When::Next).expect("root");
+    ready(&mut lanes);
+    state.owner.pass();
+    let new = tempo(&mut state, 179.0, When::Next).expect("newer intent");
+    for lane in &mut lanes {
+        assert!(lane.refuse_proposals(kithara_audio::TrackFailureKind::Render));
+    }
+    state.owner.each_deck(&mut |_, member, _, _| {
+        for receipt in member.lane.receipts() {
+            assert!(matches!(receipt.outcome(), Outcome::Rejected(_)));
+        }
+    });
+    state
+        .owner
+        .apply(crate::HostCommand::Restart)
+        .expect("restart");
+    let mut answers = state.owner.pass();
+    through(&mut state, 0, 128);
+    answers.extend(state.owner.pass());
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Refused(PlayError::Superseded)), .. } if *seq == old)));
+    assert!(
+        !answers.iter().any(
+            |answer| matches!(answer, crate::HostSettled::Settings { seq, .. } if *seq == new)
+        )
+    );
+    let at = ready(&mut lanes);
+    state.owner.pass();
+    through(&mut state, 128, at.frame + 128);
+    answers.extend(state.owner.pass());
+    assert_eq!(answers.iter().filter(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Ok(_), .. } if *seq == new)).count(), 1);
+    assert_eq!(applied_tempo(&state), 179.0);
+}
+
+#[kithara::test]
+fn an_unaffected_tempo_waits_for_the_outstanding_shared_publication() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let shared = tempo(&mut state, 180.0, When::At(target)).expect("root");
+    ready(&mut lanes);
+    state.owner.pass();
+    state.owner.each_deck(&mut |_, member, _, _| {
+        member.affected = false;
+    });
+    let next = tempo(&mut state, 179.0, When::Next).expect("queued intent");
+    assert!(state.owner.session.timeline.has_shared_pending());
+    assert!(state.owner.session.tempo_admission.pending.is_some());
+    let mut answers = state.owner.pass();
+    through(&mut state, 128, 16_512);
+    answers.extend(state.owner.pass());
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Ok(frame), .. } if *seq == shared && *frame == target)));
+    assert!(!answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(_), .. } if *seq == next)));
 }

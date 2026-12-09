@@ -1,4 +1,4 @@
-use kithara_command::{Batch, Publication, PublicationGuard, Seq};
+use kithara_command::{Batch, Publication, PublicationGuard, PublicationState, Seq};
 use kithara_render::{LaneFrame, LaneProtocol};
 use kithara_signal::SessionEpoch;
 
@@ -16,9 +16,13 @@ pub(super) struct SpeedCandidate {
     pub(super) decision: PublicationGuard,
     pub(super) owner: Option<Publication>,
 }
+
 impl Drop for SpeedCandidate {
     fn drop(&mut self) {
-        tracing::debug!(seq = ?self.seq, state = ?self.decision.state(), "speed vote released");
+        let state = self.decision.state();
+        if state != PublicationState::Published {
+            tracing::debug!(seq = ?self.seq, ?state, "speed vote released");
+        }
         self.decision.abort();
     }
 }

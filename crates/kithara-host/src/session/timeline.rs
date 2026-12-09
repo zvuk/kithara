@@ -293,14 +293,17 @@ impl SessionTimeline {
     pub(crate) fn has_tempo(&self, value: Tempo, at: SessionFrame) -> bool {
         self.trajectory.anchor_at(at).target_beats_per_second() == value.beats_per_second()
     }
+
     pub(crate) fn has_shared_pending(&self) -> bool {
         self.entries.iter().any(|entry| entry.shared)
     }
+
     pub(crate) fn has_pending_tempo(&self) -> bool {
         self.entries
             .iter()
             .any(|entry| matches!(entry.change, HostSettingsChange::Tempo(_)))
     }
+
     pub(crate) fn preview(
         &self,
         placement: &Placement,
@@ -315,6 +318,7 @@ impl SessionTimeline {
         }
         Ok(trajectory)
     }
+
     /// Refuses a step the map cannot take on `frame`: the transport already
     /// passed a frame at or before an executed step.
     fn check_step(&self, frame: SessionFrame, tempo: Tempo) -> Result<(), PlayError> {

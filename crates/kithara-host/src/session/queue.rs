@@ -32,6 +32,7 @@ pub(crate) enum HostPart {
         epoch: SessionEpoch,
     },
 }
+
 impl From<HostPart> for HostSettingsChange {
     fn from(part: HostPart) -> Self {
         match part {
@@ -40,6 +41,7 @@ impl From<HostPart> for HostSettingsChange {
         }
     }
 }
+
 impl HostPart {
     pub(crate) fn validate_epoch(self, actual: SessionEpoch) -> Result<(), TransportProcessError> {
         if matches!(self, Self::TempoProposal { epoch, .. } if epoch != actual) {
@@ -73,6 +75,7 @@ impl Protocol for HostProtocol {
             })
         })
     }
+
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {
         at.frames_since(start)
     }
@@ -285,8 +288,10 @@ pub(crate) fn place_moved<T, S>(state: &mut SessionState<T, S>, moved: Vec<Moved
         when,
     } in moved
     {
+        let newer = accepted.shared && state.tempo_admission.supersedes(accepted.caller());
         if accepted.shared
             && !accepted.superseded()
+            && !newer
             && let HostSettingsChange::Tempo(value) = change
         {
             let Some(epoch) = state
@@ -309,7 +314,7 @@ pub(crate) fn place_moved<T, S>(state: &mut SessionState<T, S>, moved: Vec<Moved
             }
             continue;
         }
-        let outcome = if accepted.superseded() {
+        let outcome = if accepted.superseded() || newer {
             Err(Rejection::Refused(PlayError::Superseded))
         } else {
             match state.place(Some(accepted.caller()), change, When::Next) {

@@ -255,6 +255,7 @@ where
     fn exec_tempo(&mut self, value: crate::api::Tempo, at: Self::At, _cx: &mut ()) -> Self::Output {
         self.request_tempo(value, at)
     }
+
     fn exec_live(&mut self, change: HostSettingsChange, at: Self::At, cx: &mut ()) -> Self::Output {
         if let HostSettingsChange::Tempo(value) = change {
             self.request_tempo(value, at)

@@ -5,11 +5,14 @@ use crate::{CrossfadeLength, CrossfadeSettings};
 
 /// The actual outgoing envelope's terminal frame or beat.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum FadeEnd {
     Frame(SessionFrame),
     Beat(SessionBeat),
 }
+
 impl FadeEnd {
+    /// Whether the fade still sounds at `at` on the accepted tempo map.
     #[must_use]
     pub fn is_after(self, at: SessionFrame, tempo: &TempoTrajectory) -> bool {
         match self {
@@ -18,6 +21,7 @@ impl FadeEnd {
         }
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MusicalInterval {
     start: SessionBeat,

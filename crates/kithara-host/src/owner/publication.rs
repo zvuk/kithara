@@ -13,6 +13,7 @@ use crate::{
     HostSettingsChange,
     session::decks::{DeckMsg, DeckWake},
 };
+
 impl<S, D> HostCore<S, D>
 where
     S: HasPool<f32> + Send + Sync + 'static,
@@ -47,15 +48,9 @@ where
             .ok_or(PlayError::Full("tempo participants"))?;
         let (decision, mut participants) = Publication::new(count);
         let root = participants.swap_remove(0).without_notifications();
-        let reserved = request.reserved.take().ok_or(PlayError::NotReady)?;
-        let seq = self
-            .session
-            .channel
-            .as_mut()
-            .ok_or(PlayError::Closed)?
-            .propose_root(reserved, at, root)
-            .map_err(|_| PlayError::Closed)?;
-        self.session.publish_staged();
+        if request.reserved.is_none() {
+            return Err(PlayError::NotReady);
+        }
         let mut error = None;
         let mut proposal = TempoProposal {
             trajectory: &trajectory,
@@ -70,6 +65,16 @@ where
         if error.is_some() || !participants.is_empty() {
             return Err(error.unwrap_or(PlayError::NotReady));
         }
+        // A refusing deck leaves the reservation for synchronous cancellation.
+        let reserved = request.reserved.take().ok_or(PlayError::NotReady)?;
+        let seq = self
+            .session
+            .channel
+            .as_mut()
+            .ok_or(PlayError::Closed)?
+            .propose_root(reserved, at, root)
+            .map_err(|_| PlayError::Closed)?;
+        self.session.publish_staged();
         let start = self.clock().map_or(at, |clock| clock.now);
         #[cfg(feature = "offline")]
         if let Some(crate::session::state::SessionStream::Offline(stream)) =
@@ -92,11 +97,16 @@ where
             placement,
         })
     }
+
     pub(super) fn accept_tempo(&mut self, request: Request, mut prepared: Prepared) {
-        if self.tempo_bounds().map(|bounds| bounds.participants) != Some(prepared.participants)
-            || prepared.decision.publish().is_err()
-        {
-            tracing::debug!(state = ?prepared.decision.state(), "tempo not published");
+        let actual = self.tempo_bounds().map(|bounds| bounds.participants);
+        if actual != Some(prepared.participants) || prepared.decision.publish().is_err() {
+            tracing::debug!(
+                expected = prepared.participants,
+                ?actual,
+                state = ?prepared.decision.state(),
+                "tempo not published"
+            );
             self.retire_tempo(request, Rejection::Aborted);
             return;
         }

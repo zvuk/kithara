@@ -1955,6 +1955,7 @@ fn render_context_retains_mid_block_tempo_spans_under_another_partition() {
 #[case::expire(false)]
 fn shared_root_callback_votes_without_waking_or_partial_execution(#[case] publish: bool) {
     struct ForbiddenWake;
+
     impl std::task::Wake for ForbiddenWake {
         fn wake(self: std::sync::Arc<Self>) {
             panic!("callback cannot invoke the owner waker");

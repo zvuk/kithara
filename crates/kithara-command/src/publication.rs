@@ -26,16 +26,20 @@ pub struct Publication(Arc<Decision>);
 /// A member's view of the shared decision; dropping a view does not decide it.
 #[derive(Clone, Debug)]
 pub struct PublicationGuard(Arc<Decision>);
+
 impl PublicationGuard {
+    /// The shared decision as this member sees it now.
     #[must_use]
     pub fn state(&self) -> PublicationState {
         Decision::state(self.0.remaining.load(Ordering::SeqCst))
     }
+
     /// Aborts preparation if publication has not won.
     pub fn abort(&self) {
         self.0.abort();
     }
 }
+
 /// Unique custody of one proposal's vote. Send it through [`crate::Sender::propose`].
 /// Dropping an unsent participant aborts the whole unpublished decision.
 #[derive(Debug, fieldwork::Fieldwork)]
@@ -77,6 +81,7 @@ impl Decision {
     fn abort(&self) -> bool {
         self.abort_notifying(true)
     }
+
     fn abort_notifying(&self, notify: bool) -> bool {
         let mut current = self.remaining.load(Ordering::SeqCst);
         while current < Self::ABORTED {
@@ -166,11 +171,13 @@ impl Participant {
         self.notify = false;
         self
     }
+
     /// Observes and can cancel this proposal without duplicating its vote.
     #[must_use]
     pub fn guard(&self) -> PublicationGuard {
         PublicationGuard(Arc::clone(&self.decision))
     }
+
     pub(crate) fn state(&self) -> PublicationState {
         Decision::state(self.decision.remaining.load(Ordering::SeqCst))
     }

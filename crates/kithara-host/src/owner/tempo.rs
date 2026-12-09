@@ -17,6 +17,7 @@ use crate::{
         timeline::Placement,
     },
 };
+
 pub(super) struct Prepared {
     pub(super) seq: Seq,
     pub(super) at: SessionFrame,
@@ -24,6 +25,7 @@ pub(super) struct Prepared {
     pub(super) decision: Publication,
     pub(super) placement: Placement,
 }
+
 pub(crate) struct Request {
     pub(super) caller: Seq,
     pub(super) value: Tempo,
@@ -32,11 +34,13 @@ pub(crate) struct Request {
     pub(super) reserved: Option<RootReservation<HostProtocol>>,
     pub(super) prepared: Option<Prepared>,
 }
+
 #[derive(Default)]
 pub(crate) struct TempoAdmission {
     pub(super) pending: Option<Request>,
     pub(super) answers: Vec<HostSettled>,
 }
+
 impl TempoAdmission {
     pub(crate) fn receipt(&mut self, receipt: &Receipt<HostProtocol>) -> bool {
         let Some(mut request) = self.pending.take_if(|request| {
@@ -62,6 +66,14 @@ impl TempoAdmission {
         }
         true
     }
+
+    /// Whether a queued intent newer than `caller` decides the tempo.
+    pub(crate) fn supersedes(&self, caller: Seq) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|newer| newer.caller > caller)
+    }
+
     fn answer(&mut self, request: &Request, outcome: Result<SessionFrame, Rejection<PlayError>>) {
         self.answers.push(HostSettled::Settings {
             seq: request.caller,
@@ -69,6 +81,7 @@ impl TempoAdmission {
             outcome,
         });
     }
+
     pub(crate) fn replay(
         &mut self,
         caller: Seq,
@@ -84,6 +97,7 @@ impl TempoAdmission {
             prepared: None,
         })
     }
+
     pub(crate) fn retire(
         &mut self,
         mut request: Request,
@@ -101,6 +115,7 @@ impl TempoAdmission {
         self.answer(&request, Err(reason));
     }
 }
+
 impl<S, D> HostCore<S, D>
 where
     S: HasPool<f32> + Send + Sync + 'static,
@@ -112,12 +127,14 @@ where
             .as_mut()
             .map(|view| view.read().session_grid().epoch())
     }
+
     pub(super) fn tempo_bounds(&mut self) -> Option<TempoBounds> {
         let clock = self.clock()?;
         let mut bounds = TempoBounds::empty_at(clock.now + clock.delivery);
         self.each_deck(&mut |_, deck, _, pass| bounds.include(deck.tempo_bounds(pass)));
         Some(bounds)
     }
+
     pub(super) fn request_tempo(
         &mut self,
         value: Tempo,
@@ -127,7 +144,8 @@ where
             return Err(PlayError::Untimed);
         }
         self.session.check_when(when)?;
-        if self.session.channel.is_none() || self.decks.0.is_empty() {
+        let shared = self.session.timeline.has_shared_pending();
+        if !shared && (self.session.channel.is_none() || self.decks.0.is_empty()) {
             return self.exec_unaffected_tempo(value, when);
         }
         let bounds = self.tempo_bounds();
@@ -148,7 +166,7 @@ where
             self.cancel_tempo(Rejection::Refused(PlayError::Superseded));
             return Ok(None);
         }
-        if bounds.is_some_and(|bounds| bounds.participants == 0 && bounds.ready) {
+        if !shared && bounds.is_some_and(|bounds| bounds.participants == 0 && bounds.ready) {
             self.cancel_tempo(Rejection::Refused(PlayError::Superseded));
             return self.exec_unaffected_tempo(value, when);
         }
@@ -166,6 +184,7 @@ where
         self.poll_tempo();
         Ok(Some(caller))
     }
+
     fn exec_unaffected_tempo(
         &mut self,
         value: Tempo,
@@ -178,6 +197,7 @@ where
         });
         Ok(sent)
     }
+
     fn reserve_tempo(
         &mut self,
         value: Tempo,
@@ -199,16 +219,19 @@ where
                 }
             })
     }
+
     pub(super) fn retire_tempo(&mut self, request: Request, reason: Rejection<PlayError>) {
         self.session
             .tempo_admission
             .retire(request, reason, &mut self.session.channel);
     }
+
     pub(super) fn cancel_tempo(&mut self, reason: Rejection<PlayError>) {
         if let Some(request) = self.session.tempo_admission.pending.take() {
             self.retire_tempo(request, reason);
         }
     }
+
     pub(super) fn close_tempo_member(&mut self, id: crate::DeckId) -> Result<(), PlayError> {
         let mut result = Ok(());
         let mut affected = false;
@@ -221,6 +244,7 @@ where
         }
         result
     }
+
     pub(super) fn poll_tempo(&mut self) {
         let Some(mut request) = self.session.tempo_admission.pending.take() else {
             return;
@@ -231,6 +255,7 @@ where
             Err(reason) => self.retire_tempo(request, reason),
         }
     }
+
     fn advance_tempo(
         &mut self,
         request: &mut Request,
@@ -270,6 +295,7 @@ where
         self.place_tempo(request, epoch)?;
         Ok(None)
     }
+
     fn place_tempo(
         &mut self,
         request: &mut Request,
