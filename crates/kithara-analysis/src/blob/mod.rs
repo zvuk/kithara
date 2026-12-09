@@ -4,7 +4,7 @@
 //! nothing about what it carries; this module holds only the `Blob`
 //! implementations for analysis artifacts.
 
-mod energy;
+pub(crate) mod energy;
 pub(crate) mod frame;
 mod metrics;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]

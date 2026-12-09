@@ -1,18 +1,24 @@
 use std::{collections::BTreeMap, num::NonZeroU32, ops::Range};
 
+use kithara_signal::ChannelLayout;
 use kithara_waveform::BandPower;
 use num_traits::ToPrimitive;
 
 use crate::{
-    ActiveBounds, BlobError, EnergyMap, RangeSet, blob::Writer, consts, progress::EnergyResume,
+    ActiveBounds, BlobError, EnergyMap, RangeSet,
+    blob::{Writer, energy::write_layout},
+    consts,
+    progress::EnergyResume,
 };
 
 /// Native-window measurements from the waveform owner's single LR4 pass.
+/// The first admitted range fixes the pass's source layout.
 pub(crate) struct EnergyAnalyzer {
-    rate: NonZeroU32,
-    body: NonZeroU32,
-    step: NonZeroU32,
     windows: BTreeMap<u64, (u32, [f64; 5])>,
+    body: NonZeroU32,
+    rate: NonZeroU32,
+    step: NonZeroU32,
+    layout: Option<ChannelLayout>,
 }
 
 impl EnergyAnalyzer {
@@ -26,15 +32,63 @@ impl EnergyAnalyzer {
             rate,
             body,
             step,
+            layout: None,
             windows: BTreeMap::new(),
         })
     }
 
+    /// Whether a range in `layout` fits the pass: it has channels and matches a fixed layout.
+    pub(crate) fn accepts(&self, layout: ChannelLayout) -> bool {
+        layout.channels() > 0 && self.layout.is_none_or(|fixed| fixed == layout)
+    }
+
+    pub(crate) fn active_bounds(
+        &self,
+        extent: Option<u64>,
+    ) -> Result<Option<ActiveBounds>, BlobError> {
+        let threshold_dbfs = -48.0_f32;
+        let threshold = 10.0_f64.powf(f64::from(threshold_dbfs) / 10.0);
+        let span = self
+            .windows
+            .iter()
+            .filter(|(_, (_, mean))| mean[0] > threshold)
+            .map(|(&at, (frames, _))| {
+                let end = at + u64::from(*frames);
+                at..extent.map_or(end, |extent| end.min(extent))
+            })
+            .filter(|span| span.start < span.end)
+            .reduce(|first, next| first.start.min(next.start)..first.end.max(next.end));
+        span.map(|span| ActiveBounds::new(span.start, span.end - 1, threshold_dbfs))
+            .transpose()
+    }
+
+    /// Fix the pass layout once a range in it was admitted.
+    pub(crate) fn latch(&mut self, layout: ChannelLayout) {
+        self.layout.get_or_insert(layout);
+    }
+
+    /// Record a window of a natively measured layout; others stay uncovered.
     pub(crate) fn record(&mut self, span: Range<u64>, power: BandPower) {
+        if !self.layout.is_some_and(EnergyMap::measures) {
+            return;
+        }
         let mean = power.mean_square();
         let mean = std::array::from_fn(|channel| 0.5 * (mean[0][channel] + mean[1][channel]));
         self.windows
             .insert(span.start, (power.frames().get(), mean));
+    }
+
+    pub(crate) fn restore(&mut self, resume: EnergyResume) -> Result<(), BlobError> {
+        if resume.body != self.body || resume.step != self.step {
+            return Err(BlobError::Corrupt);
+        }
+        self.layout = resume.layout;
+        self.windows = resume
+            .windows
+            .into_iter()
+            .map(|(at, frames, mean)| (at, (frames, mean)))
+            .collect();
+        Ok(())
     }
 
     pub(crate) fn snapshot(&self, extent: Option<u64>) -> Result<EnergyMap, BlobError> {
@@ -76,32 +130,20 @@ impl EnergyAnalyzer {
                     .ok_or(BlobError::Corrupt)?;
             }
         }
-        EnergyMap::new(self.rate, self.step, -72.0..0.0, values, coverage)
-    }
-
-    pub(crate) fn active_bounds(
-        &self,
-        extent: Option<u64>,
-    ) -> Result<Option<ActiveBounds>, BlobError> {
-        let threshold_dbfs = -48.0_f32;
-        let threshold = 10.0_f64.powf(f64::from(threshold_dbfs) / 10.0);
-        let span = self
-            .windows
-            .iter()
-            .filter(|(_, (_, mean))| mean[0] > threshold)
-            .map(|(&at, (frames, _))| {
-                let end = at + u64::from(*frames);
-                at..extent.map_or(end, |extent| end.min(extent))
-            })
-            .filter(|span| span.start < span.end)
-            .reduce(|first, next| first.start.min(next.start)..first.end.max(next.end));
-        span.map(|span| ActiveBounds::new(span.start, span.end - 1, threshold_dbfs))
-            .transpose()
+        EnergyMap::new(
+            self.rate,
+            self.layout,
+            self.step,
+            -72.0..0.0,
+            values,
+            coverage,
+        )
     }
 
     pub(crate) fn write_resume(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut writer = Writer::new(&mut bytes);
+        write_layout(&mut writer, self.layout);
         writer.write_u32(self.body.get());
         writer.write_u32(self.step.get());
         writer.write_len(self.windows.len());
@@ -113,17 +155,5 @@ impl EnergyAnalyzer {
             }
         }
         bytes
-    }
-
-    pub(crate) fn restore(&mut self, resume: EnergyResume) -> Result<(), BlobError> {
-        if resume.body != self.body || resume.step != self.step {
-            return Err(BlobError::Corrupt);
-        }
-        self.windows = resume
-            .windows
-            .into_iter()
-            .map(|(at, frames, mean)| (at, (frames, mean)))
-            .collect();
-        Ok(())
     }
 }

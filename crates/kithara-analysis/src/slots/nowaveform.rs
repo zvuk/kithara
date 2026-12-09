@@ -1,6 +1,7 @@
 use std::{convert::Infallible, num::NonZeroU32};
 
 use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_signal::ChannelLayout;
 use kithara_waveform::{AnalyzerError, WaveformResume};
 use rangemap::RangeSet;
 
@@ -21,6 +22,13 @@ where
         Ok(Self(None))
     }
 }
+
+/// No waveform owner means no layout-sensitive artifact.
+pub(crate) const fn accepts_layout(_slot: &Slot, _layout: ChannelLayout) -> bool {
+    true
+}
+
+pub(crate) const fn latch_layout(_slot: &mut Slot, _layout: ChannelLayout) {}
 
 pub(crate) const fn cache_tag(_fold: Option<NonZeroU32>) -> Option<String> {
     None

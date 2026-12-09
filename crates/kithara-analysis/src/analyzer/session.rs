@@ -6,9 +6,9 @@ use std::{
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::time::Duration;
 use kithara_resampler::ResamplerBackend;
-use kithara_signal::{AudioChunk, FrameCoverage};
 #[cfg(feature = "analysis-beat")]
-use kithara_signal::{AudioSpec, ChannelLayout};
+use kithara_signal::AudioSpec;
+use kithara_signal::{AudioChunk, ChannelLayout, FrameCoverage};
 use num_traits::cast::ToPrimitive;
 use rangemap::RangeSet;
 use tracing::warn;
@@ -31,6 +31,7 @@ pub(crate) enum Ingest {
     Deferred,
     ForeignRate,
     ForeignClock,
+    ForeignLayout,
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -118,15 +119,33 @@ where
         self.coverage.frames()
     }
 
+    /// Whether a layout-sensitive artifact refuses `layout`, decided before any state changes.
+    fn foreign_layout(&self, layout: ChannelLayout, range: &Range<u64>) -> bool {
+        let foreign = !waveform::accepts_layout(&self.waveform, layout);
+        if foreign {
+            warn!(
+                ?layout,
+                ?range,
+                "analysis: range layout differs from the energy pass layout; range dropped"
+            );
+        }
+        foreign
+    }
+
     fn ingest(
         &mut self,
         pcm: &[f32],
-        channels: NonZeroUsize,
+        layout: ChannelLayout,
         range: Range<u64>,
         opens: Opens,
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
+        if !range.is_empty() {
+            waveform::latch_layout(&mut self.waveform, layout);
+        }
+        let channels =
+            NonZeroUsize::new(usize::from(layout.channels())).unwrap_or(NonZeroUsize::MIN);
         extent.deliver(&range);
         let seen = self.coverage.covers(&range);
         if !seen {
@@ -214,16 +233,17 @@ where
             );
             return Ok(Ingest::ForeignRate);
         }
-
+        let layout = chunk.spec().layout;
+        let range = chunk.meta.frame_range();
+        if self.foreign_layout(layout, &range) {
+            return Ok(Ingest::ForeignLayout);
+        }
         if !self.take_origins(chunk.meta.media_origin, chunk.meta.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
-        let channels =
-            NonZeroUsize::new(usize::from(chunk.spec().channels())).unwrap_or(NonZeroUsize::MIN);
-        let range = chunk.meta.frame_range();
         self.ingest(
             &chunk.samples[..],
-            channels,
+            layout,
             range,
             Opens::Run,
             extent,
@@ -238,15 +258,19 @@ where
         extent: &mut Extent,
         detector: Option<&mut beat::Detector>,
     ) -> Result<Ingest, PassError> {
+        let channels = usize::from(span.spec.channels());
+        let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
+        let range = span.start..span.start + frames;
+        if self.foreign_layout(span.spec.layout, &range) {
+            return Ok(Ingest::ForeignLayout);
+        }
         if !self.take_origins(span.media_origin, span.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
-        let channels = usize::from(span.spec.channels());
-        let frames = (pcm.len() / channels).to_u64().unwrap_or(0);
         self.ingest(
             pcm,
-            NonZeroUsize::new(channels).unwrap_or(NonZeroUsize::MIN),
-            span.start..span.start + frames,
+            span.spec.layout,
+            range,
             Opens::Extends,
             extent,
             detector,

@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use kithara_signal::FrameCoverage;
+use kithara_signal::{ChannelLayout, FrameCoverage, Speakers};
 
 use super::{
     Reader, Writer,
@@ -34,6 +34,7 @@ impl TrackAnalysis {
 impl EnergyMap {
     pub(crate) fn write_section(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
         let mut writer = Writer::new(out);
+        write_layout(&mut writer, self.channel_layout());
         writer.write_u32(self.step_frames().get());
         let db = self.db_range();
         writer.write_f32(db.start);
@@ -52,6 +53,7 @@ impl EnergyMap {
 
     pub(crate) fn read_section(bytes: &[u8], rate: NonZeroU32) -> Result<Self, BlobError> {
         let mut reader = Reader::new(bytes);
+        let layout = read_layout(&mut reader)?;
         let step = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let db = reader.read_f32()?..reader.read_f32()?;
         let count = usize::try_from(reader.read_u32()?).map_err(|_| BlobError::Corrupt)?;
@@ -68,6 +70,37 @@ impl EnergyMap {
         }
         let coverage = read_ranges(&mut reader)?.into_iter().collect();
         reader.finish()?;
-        Self::new(rate, step, db, values, coverage)
+        Self::new(rate, layout, step, db, values, coverage)
+    }
+}
+
+/// Encode an optional source layout as absent, positioned speakers or an unspecified count.
+pub(crate) fn write_layout(writer: &mut Writer<'_>, layout: Option<ChannelLayout>) {
+    match layout.map(|layout| (layout.speakers(), layout.channels())) {
+        None => writer.write_u8(0),
+        Some((Some(speakers), _)) => {
+            writer.write_u8(1);
+            writer.write_u16(speakers.bits());
+        }
+        Some((None, channels)) => {
+            writer.write_u8(2);
+            writer.write_u16(channels);
+        }
+    }
+}
+
+/// Decode [`write_layout`], rejecting unknown speaker bits and empty layouts.
+pub(crate) fn read_layout(reader: &mut Reader<'_>) -> Result<Option<ChannelLayout>, BlobError> {
+    match reader.read_u8()? {
+        0 => Ok(None),
+        1 => Speakers::from_bits(reader.read_u16()?)
+            .and_then(|speakers| ChannelLayout::try_from(speakers).ok())
+            .map(Some)
+            .ok_or(BlobError::Corrupt),
+        2 => match reader.read_u16()? {
+            0 => Err(BlobError::Corrupt),
+            channels => Ok(Some(ChannelLayout::unspecified(channels))),
+        },
+        _ => Err(BlobError::Corrupt),
     }
 }

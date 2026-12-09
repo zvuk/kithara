@@ -40,6 +40,45 @@ where
     }
 }
 
+pub(crate) use layout::{accepts_layout, latch_layout};
+
+/// Energy is the only layout-sensitive artifact: a pass checks a range's layout
+/// before any state changes and fixes it once the range is admitted.
+#[cfg(feature = "analysis-energy")]
+mod layout {
+    use kithara_signal::ChannelLayout;
+
+    use super::Slot;
+
+    /// Whether a requested energy map can take a range in `layout`.
+    pub(crate) fn accepts_layout(slot: &Slot, layout: ChannelLayout) -> bool {
+        slot.energy
+            .as_ref()
+            .is_none_or(|energy| energy.accepts(layout))
+    }
+
+    /// Fix a requested energy map's layout after a range in it was admitted.
+    pub(crate) fn latch_layout(slot: &mut Slot, layout: ChannelLayout) {
+        if let Some(energy) = &mut slot.energy {
+            energy.latch(layout);
+        }
+    }
+}
+
+/// Without energy analysis no artifact is layout-sensitive.
+#[cfg(not(feature = "analysis-energy"))]
+mod layout {
+    use kithara_signal::ChannelLayout;
+
+    use super::Slot;
+
+    pub(crate) const fn accepts_layout(_slot: &Slot, _layout: ChannelLayout) -> bool {
+        true
+    }
+
+    pub(crate) const fn latch_layout(_slot: &mut Slot, _layout: ChannelLayout) {}
+}
+
 pub(crate) fn cache_tag(fold: Option<NonZeroU32>) -> Option<String> {
     fold.map(|fold| format!("wave:fold{fold}:v4"))
 }
