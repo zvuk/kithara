@@ -609,7 +609,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 impl DecoderRuntime<crate::test_pools::TestPools> {
     /// Test-only runtime with a crate-local typed pool region.
     pub(crate) fn for_test() -> Self {

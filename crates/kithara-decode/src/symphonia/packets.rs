@@ -891,14 +891,16 @@ fn read_packet(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::sync::atomic::AtomicUsize;
     use std::{
         collections::VecDeque,
         future::Future,
         pin::pin,
-        sync::atomic::AtomicUsize,
         task::{Context, Poll, Waker},
     };
 
+    #[cfg(not(target_arch = "wasm32"))]
     use kithara_platform::sync::CondvarGate;
     use kithara_test_utils::kithara;
     use symphonia_core::{
@@ -907,6 +909,9 @@ mod tests {
             CODEC_ID_MP3, CODEC_ID_PCM_ALAW, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_MULAW,
             CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24LE,
         },
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    use symphonia_core::{
         formats::{FormatInfo, MediaInfo, Track, well_known::FORMAT_ID_MP3},
         io::{MediaSourceStream, MediaSourceStreamOptions},
         meta::{Metadata, MetadataLog},
@@ -967,6 +972,7 @@ mod tests {
         (generation, credits, retained_bytes)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn wait_gate(gate: &CondvarGate<bool>) {
         let mut guard = gate.lock();
         while !*guard {
@@ -975,6 +981,7 @@ mod tests {
         drop(guard);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     struct ScriptedFormatReader {
         format: FormatInfo,
         media: MediaInfo,
@@ -988,6 +995,7 @@ mod tests {
         gate_entered: Option<Arc<CondvarGate<bool>>>,
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     impl ScriptedFormatReader {
         fn new(items: Vec<Result<Option<Packet>>>) -> Self {
             Self {
@@ -1009,6 +1017,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     impl FormatReader for ScriptedFormatReader {
         fn format_info(&self) -> &FormatInfo {
             &self.format

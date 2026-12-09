@@ -12,6 +12,10 @@ categories = ["multimedia::audio"]
 [package.metadata.cargo-machete]
 ignored = ["unimock"]
 
+[package.metadata.kithara.wasm-lib-tests]
+default-features = false
+features = ["client-reqwest", "symphonia", "tls-rustls", "webcodecs"]
+
 [features]
 # Default pulls in Symphonia + fdk-aac so `cargo build` on any platform
 # produces a usable decoder with HE-AAC v1/v2 support. Consumers wanting

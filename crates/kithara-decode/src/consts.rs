@@ -10,16 +10,16 @@ pub(crate) const NATIVE_PARSER_MAX_PREPARED_PACKETS: usize = 4;
 #[cfg(symphonia_demuxer)]
 pub(crate) const NATIVE_PARSER_ENCODED_BYTE_TARGET: usize = 64 * 1024;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) const OUTPUT_SAMPLE_RATE: u32 = 48_000;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) const PACKET_COUNT: u64 = 6;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) const PACKET_FRAMES: u32 = 1024;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) const SAMPLE_RATE: u32 = 44_100;
 
 pub(crate) const SAMPLE_TABLE_PATH: [[u8; 4]; 6] =
@@ -73,16 +73,16 @@ pub(crate) const FREEFORM_MAX_BYTES: usize = 64 * 1024;
 pub(crate) const ITUNES_MEAN: &str = "com.apple.iTunes";
 pub(crate) const ITUNSMPB_NAME: &str = "iTunSMPB";
 
-#[cfg(all(test, feature = "symphonia"))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 pub(crate) const INTERRUPTED_MESSAGE: &str = "synthetic MPEG frame interruption";
 
-#[cfg(all(test, feature = "symphonia"))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 pub(crate) const MPEG_FRAME_LEN: usize = 417;
 
-#[cfg(all(test, feature = "symphonia"))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 pub(crate) const MPEG_FRAME_DUR: i64 = 1152;
 
-#[cfg(all(test, feature = "symphonia"))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 pub(crate) const MAX_SEEK_RETRIES: usize = 32;
 
 #[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]

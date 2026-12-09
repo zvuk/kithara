@@ -236,15 +236,13 @@ fn bounds_error() -> DecodeError {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    #[cfg(not(target_arch = "wasm32"))]
     use kithara_test_fixtures::unit_fixtures::{aac_init, flac_init};
     use kithara_test_utils::kithara;
 
     use super::*;
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn extended_ancestors(bytes: &[u8], path: &[[u8; 4]]) -> Vec<u8> {
         let mut offset = 0;
         while offset + 8 <= bytes.len() {
@@ -292,7 +290,6 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn size_to_end_sample_entry(
         bytes: &[u8],
         path: &[[u8; 4]],

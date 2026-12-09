@@ -57,7 +57,7 @@ pub(crate) struct SymphoniaDemuxer {
     track_id: u32,
 }
 
-#[cfg(all(test, feature = "symphonia"))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 mod raw_clock_tests {
     use std::{assert_matches, collections::VecDeque, io::Cursor};
 
@@ -516,7 +516,7 @@ mod raw_clock_tests {
     }
 }
 
-#[cfg(all(test, feature = "symphonia"))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 mod ogg_raw_clock_tests {
     use std::{io::Cursor, sync::atomic::AtomicU64};
 
@@ -1156,7 +1156,7 @@ impl SymphoniaDemuxer {
     }
 }
 
-#[cfg(all(test, feature = "symphonia"))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 mod tests {
     use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 
