@@ -9,6 +9,12 @@ use crate::{
     worker::PcmPacket,
 };
 
+/// Liveness budget of a parked reader: the wait these tests observe ends only
+/// at this deadline, so it is their whole wall cost.
+#[cfg(not(target_arch = "wasm32"))]
+const PARK_BUDGET: kithara_platform::time::Duration =
+    kithara_platform::time::Duration::from_millis(250);
+
 fn pop_blocking(reader: &mut PcmReceiver) -> Option<PcmPacket> {
     wait_for_packet(reader);
     reader.pop()
@@ -111,11 +117,12 @@ async fn playback_publication_is_deferred_even_for_an_offline_receiver(#[case] b
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[kithara::test(hang_timeout_secs(1))]
+#[kithara::test]
 #[case::receiver(false)]
 #[case::fixture(true)]
 #[should_panic(expected = "wait_for_packet")]
 fn blocking_recv_without_preload_panics_when_no_chunk_arrives(#[case] fixture_wait: bool) {
+    let _budget = kithara_test_utils::hang::override_timeout(PARK_BUDGET);
     let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -129,10 +136,11 @@ fn blocking_recv_without_preload_panics_when_no_chunk_arrives(#[case] fixture_wa
     }
 }
 
-#[kithara::test(native, hang_timeout_secs(1))]
+#[kithara::test(native)]
 #[case::receiver(false)]
 #[case::fixture(true)]
 fn ready_packet_is_checked_after_a_timed_park(#[case] fixture_wait: bool) {
+    let _budget = kithara_test_utils::hang::override_timeout(PARK_BUDGET);
     let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
