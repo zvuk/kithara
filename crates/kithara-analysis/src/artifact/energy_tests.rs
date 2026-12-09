@@ -16,15 +16,21 @@ use crate::{
     },
 };
 
+/// A four-band bin whose five measured channels all read `level`.
+const fn bin(level: u8) -> [u8; EnergyMap::CHANNELS] {
+    [level, level, level, level, level, 0]
+}
+
 #[kithara::test]
 fn energy_ranges_preserve_missing_silence_and_power_averaging() {
     let coverage: RangeSet<_> = [0..100, 200..400].into_iter().collect();
     let map = EnergyMap::new(
         NonZeroU32::new(100).expect("rate"),
         Some(ChannelLayout::STEREO),
+        4,
         NonZeroU32::new(100).expect("step"),
         -72.0..0.0,
-        vec![[0; 5], [255; 5], [255; 5], [0; 5]],
+        vec![bin(0), bin(255), bin(255), bin(0)],
         coverage,
     )
     .expect("map");
@@ -49,6 +55,7 @@ fn a_seed_1770_high_entropy_map_round_trips_above_the_corpus_budget() {
     let map = EnergyMap::new(
         rate,
         Some(ChannelLayout::STEREO),
+        5,
         step,
         -72.0..0.0,
         frames,
@@ -64,7 +71,7 @@ fn a_seed_1770_high_entropy_map_round_trips_above_the_corpus_budget() {
         .coverage(coverage)
         .fingerprint(
             AnalysisFingerprint::builder()
-                .energy("energy:lr4:w4:v2")
+                .energy("energy:lr4:w4:v3")
                 .build(),
         )
         .energy(map.clone())
@@ -84,9 +91,10 @@ fn bar_queries_translate_media_zero_to_the_source_axis() {
     let map = EnergyMap::new(
         NonZeroU32::new(100).expect("rate"),
         Some(ChannelLayout::STEREO),
+        4,
         NonZeroU32::new(100).expect("step"),
         -72.0..0.0,
-        vec![[0; 5], [255; 5], [255; 5], [0; 5], [0; 5]],
+        vec![bin(0), bin(255), bin(255), bin(0), bin(0)],
         coverage,
     )
     .expect("map");
@@ -111,7 +119,7 @@ fn bar_queries_translate_media_zero_to_the_source_axis() {
     .expect("grid");
     assert_eq!(
         map.energy_per_bar(&grid, Duration::from_secs(1)),
-        vec![Some([0.0; 5]), Some([-72.0; 5])]
+        vec![Some(vec![0.0; 5]), Some(vec![-72.0; 5])]
     );
 }
 
@@ -122,9 +130,10 @@ fn an_energy_document_rejects_a_conflicting_source_axis() {
     let map = EnergyMap::new(
         rate,
         Some(ChannelLayout::STEREO),
+        4,
         rate,
         -72.0..0.0,
-        vec![[128; 5]],
+        vec![bin(128)],
         coverage.clone(),
     )
     .expect("map");
@@ -157,9 +166,10 @@ fn energy_layout_provenance_round_trips_and_gates_measured_ranges() {
         EnergyMap::new(
             rate,
             layout,
+            4,
             rate,
             -72.0..0.0,
-            vec![[0; 5], [9; 5], [255; 5]],
+            vec![bin(0), bin(9), bin(255)],
             coverage.clone(),
         )
     };

@@ -12,7 +12,7 @@ use super::{
     session::TrackAnalyzers,
 };
 use crate::{
-    AnalysisProgress, BlobError,
+    AnalysisParams, AnalysisProgress, BlobError,
     progress::ResumeShape,
     slots::{
         beat::{self, Config, Slot},
@@ -47,6 +47,8 @@ where
     beat: Config<B>,
     beat_config: Option<BeatAnalysisConfig<B>>,
     energy: Option<NonZeroU32>,
+    /// Crossover boundaries and band layout of the shared window pass.
+    params: AnalysisParams,
     /// Native windows folded into each bucket, when a waveform is configured.
     waveform: Option<NonZeroU32>,
     #[field(get, vis = "pub(crate)")]
@@ -70,6 +72,7 @@ where
             beat: Config::default(),
             beat_config: None,
             energy: None,
+            params: AnalysisParams::default(),
             waveform: None,
             key: false,
             loudness: false,
@@ -84,12 +87,12 @@ where
         demand: AnalysisDemand,
     ) -> Result<TrackAnalyzers<B, S>, PassError> {
         let waveform = match self.waveform.filter(|_| demand.waveform()) {
-            Some(fold) => waveform::Slot::try_from((fold, rate, &self.pools))?,
+            Some(fold) => waveform::Slot::try_from((fold, rate, self.params, &self.pools))?,
             None => waveform::Slot::default(),
         };
         let energy = self.energy.filter(|_| demand.energy());
         #[cfg(feature = "analysis-energy")]
-        let waveform = waveform.enable_energy(rate, energy, &self.pools)?;
+        let waveform = waveform.enable_energy(rate, energy, self.params, &self.pools)?;
         Ok(TrackAnalyzers {
             revision,
             token,
@@ -140,14 +143,14 @@ where
             .maybe_waveform(
                 demand
                     .waveform()
-                    .then(|| waveform::cache_tag(self.waveform))
+                    .then(|| waveform::cache_tag(self.waveform, self.params))
                     .flatten(),
             )
             .maybe_key(demand.key().then(|| key::cache_tag(self.key)).flatten())
             .maybe_energy(
                 self.energy
                     .filter(|_| demand.energy())
-                    .map(|windows| format!("energy:lr4:w{windows}:v2")),
+                    .map(|windows| self.energy_tag(windows)),
             )
             .maybe_bounds(match self.energy.filter(|_| demand.energy()) {
                 Some(_) => Some("active:rms48:lr4-window:v1"),
@@ -157,6 +160,16 @@ where
                 (self.loudness && demand.loudness()).then_some("loudness:bs1770-4:tp4:v1"),
             )
             .build()
+    }
+
+    /// The default crossovers are implied; any other layout names its edges.
+    fn energy_tag(&self, windows: NonZeroU32) -> String {
+        let layout = self.params.layout_tag();
+        if layout == AnalysisParams::default().layout_tag() {
+            format!("energy:lr4:w{windows}:v3")
+        } else {
+            format!("energy:lr4:e{layout}:w{windows}:v3")
+        }
     }
 
     #[must_use]
@@ -267,6 +280,15 @@ where
     #[cfg(feature = "analysis-energy")]
     pub const fn with_energy_windows(mut self, windows: NonZeroU32) -> Self {
         self.energy = Some(windows);
+        self
+    }
+
+    /// Set the crossover boundaries and band layout (four or five bands) of the
+    /// shared window pass; waveform columns and energy bands both follow it.
+    #[must_use]
+    #[cfg(feature = "analysis-waveform")]
+    pub const fn with_analysis_params(mut self, params: AnalysisParams) -> Self {
+        self.params = params;
         self
     }
 

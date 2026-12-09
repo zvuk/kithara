@@ -5,20 +5,22 @@ use kithara_signal::ChannelLayout;
 use kithara_waveform::{AnalyzerError, WaveformResume};
 use rangemap::RangeSet;
 
-use crate::{BlobError, Waveform};
+use crate::{AnalysisParams, BlobError, Waveform};
 
 /// A slot that never holds a waveform pass: this build has no waveform
 /// analysis.
 #[derive(Default)]
 pub(crate) struct Slot(Option<Infallible>);
 
-impl<S> TryFrom<(NonZeroU32, NonZeroU32, &PoolRegion<S>)> for Slot
+impl<S> TryFrom<(NonZeroU32, NonZeroU32, AnalysisParams, &PoolRegion<S>)> for Slot
 where
     S: HasPool<f32>,
 {
     type Error = AnalyzerError;
 
-    fn try_from(_: (NonZeroU32, NonZeroU32, &PoolRegion<S>)) -> Result<Self, Self::Error> {
+    fn try_from(
+        _: (NonZeroU32, NonZeroU32, AnalysisParams, &PoolRegion<S>),
+    ) -> Result<Self, Self::Error> {
         Ok(Self(None))
     }
 }
@@ -30,7 +32,10 @@ pub(crate) const fn accepts_layout(_slot: &Slot, _layout: ChannelLayout) -> bool
 
 pub(crate) const fn latch_layout(_slot: &mut Slot, _layout: ChannelLayout) {}
 
-pub(crate) const fn cache_tag(_fold: Option<NonZeroU32>) -> Option<String> {
+pub(crate) const fn cache_tag(
+    _fold: Option<NonZeroU32>,
+    _params: AnalysisParams,
+) -> Option<String> {
     None
 }
 

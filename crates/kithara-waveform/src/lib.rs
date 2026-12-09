@@ -21,7 +21,7 @@ pub use bucket::{Bucket, MAX_BUCKETS, WAVEFORM_BYTES_VERSION, Waveform, Waveform
 pub use error::AnalyzerError;
 #[cfg(all(test, feature = "dsp", not(target_arch = "wasm32")))]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
-pub use params::AnalysisParams;
+pub use params::{AnalysisParams, BandLayout};
 pub use resume::{WaveformPartialResume, WaveformResume};
 mod consts;
 

@@ -4,12 +4,21 @@ use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_dsp::filter::{Biquad, Coefficients, FilterError, Hertz, Type};
 
 use super::{BandPower, waveform::Columns};
-use crate::{AnalysisParams, AnalyzerError, bucket::quantize, consts};
+use crate::{AnalysisParams, AnalyzerError, BandLayout, bucket::quantize, consts};
+
+/// The two bands a five-band layout makes of the display's high band, per side:
+/// lanes are left upper-mid, left top, right upper-mid, right top.
+struct Top {
+    filter: Biquad,
+    samples: SampleBuffer,
+}
 
 pub(super) struct Envelope {
     filter: Biquad,
     samples: SampleBuffer,
+    top: Option<Top>,
     gain: [f32; 4],
+    bands: usize,
     column_frames: usize,
 }
 
@@ -53,10 +62,36 @@ impl Envelope {
             }
         }
         let frames = column_frames * consts::WINDOW_COLUMNS;
+        let top = match params.layout() {
+            BandLayout::Four => None,
+            BandLayout::Five { split_hz } => {
+                if !split_hz.is_finite() || split_hz <= edges[2] {
+                    return Err(FilterError::Parameters.into());
+                }
+                let mut filter = Biquad::new(
+                    NonZeroUsize::MIN.saturating_add(3),
+                    NonZeroUsize::MIN.saturating_add(3),
+                )?;
+                let high = design(Type::HighPass, edges[2], rate)?;
+                let split_low = design(Type::LowPass, split_hz, rate)?;
+                let split_high = design(Type::HighPass, split_hz, rate)?;
+                for side in [0, 2] {
+                    lr4(&mut filter, side, 0, high)?;
+                    lr4(&mut filter, side, 2, split_low)?;
+                    lr4(&mut filter, side + 1, 0, split_high)?;
+                }
+                Some(Top {
+                    filter,
+                    samples: pools.get_with_len::<f32>(frames * 4)?,
+                })
+            }
+        };
         Ok(Self {
+            top,
             filter,
             gain,
             column_frames,
+            bands: params.layout().bands(),
             samples: pools.get_with_len::<f32>(frames * 8)?,
         })
     }
@@ -81,6 +116,19 @@ impl Envelope {
         }
         lanes[valid_frames..].fill([0.0; 8]);
         self.filter.process_window(&mut self.samples, 0..frames)?;
+        if let Some(top) = &mut self.top {
+            let lanes = top.samples.as_chunks_mut::<4>().0;
+            for (target, frame) in lanes
+                .iter_mut()
+                .zip(samples.as_chunks::<2>().0)
+                .take(valid_frames)
+            {
+                let [left, right] = *frame;
+                *target = [left, left, right, right];
+            }
+            lanes[valid_frames..].fill([0.0; 4]);
+            top.filter.process_window(&mut top.samples, 0..frames)?;
+        }
         let mut columns = peaks.then(|| Box::new([[0; 8]; consts::COLUMNS]));
         let offset = if first { 0 } else { frames / 4 };
         let lanes = self.samples.as_chunks::<8>().0;
@@ -88,7 +136,7 @@ impl Envelope {
         let body = &lanes[offset.min(end)..end];
         let count = u32::try_from(body.len()).map_err(|_| FilterError::Shape)?;
         let count = NonZeroU32::new(count).ok_or(FilterError::Shape)?;
-        let mut mean = [[0.0; 5]; 2];
+        let mut mean = [[0.0; BandPower::CHANNELS]; 2];
         if power {
             for (filtered, raw) in body
                 .iter()
@@ -98,6 +146,18 @@ impl Envelope {
                     sum[0] += f64::from(*sample).powi(2);
                     for (target, lane) in sum[1..].iter_mut().zip([0, 4, 5, 1]) {
                         *target += f64::from(filtered[lane + side * 2]).powi(2);
+                    }
+                }
+            }
+            if let Some(top) = &self.top {
+                let lanes = top.samples.as_chunks::<4>().0;
+                for sum in &mut mean {
+                    sum[4] = 0.0;
+                }
+                for filtered in &lanes[offset.min(end)..end] {
+                    for (side, sum) in mean.iter_mut().enumerate() {
+                        sum[4] += f64::from(filtered[side * 2]).powi(2);
+                        sum[5] += f64::from(filtered[side * 2 + 1]).powi(2);
                     }
                 }
             }
@@ -136,6 +196,7 @@ impl Envelope {
             BandPower {
                 mean,
                 frames: count,
+                bands: self.bands,
             },
         ))
     }

@@ -7,36 +7,45 @@ use rangemap::RangeSet;
 
 use crate::{BeatGridModel, BlobError, consts};
 
+const CHANNELS: usize = 6;
+
 /// Quantized source-addressed raw power, independent of analysis engines.
 /// Each value is the mean per-channel power of the native mono or stereo source.
-/// Channels are broadband followed by the four bands in waveform frequency order.
+/// Channels are broadband followed by the layout's four or five bands in frequency order.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct EnergyMap {
     rate: NonZeroU32,
     step: NonZeroU32,
     layout: Option<ChannelLayout>,
+    bands: usize,
     db: Range<f32>,
     coverage: RangeSet<u64>,
-    values: Vec<[u8; 5]>,
+    values: Vec<[u8; CHANNELS]>,
 }
 
 impl EnergyMap {
+    /// Broadband plus the most bands any layout measures; slots past
+    /// [`Self::channels`] stay zero.
+    pub const CHANNELS: usize = CHANNELS;
+
     /// Validate frame geometry, finite increasing dB limits and measured source ranges.
     /// `layout` is the pass's source layout, unknown until a range was admitted.
     ///
     /// # Errors
     /// Returns corruption for invalid geometry or coverage, measured ranges without a
-    /// natively measured layout, or an oversized value array.
+    /// natively measured layout, a band count other than four or five, unmeasured
+    /// slots holding values, or an oversized value array.
     pub fn new(
         rate: NonZeroU32,
         layout: Option<ChannelLayout>,
+        bands: usize,
         step: NonZeroU32,
         db: Range<f32>,
-        values: Vec<[u8; 5]>,
+        values: Vec<[u8; Self::CHANNELS]>,
         coverage: RangeSet<u64>,
     ) -> Result<Self, BlobError> {
-        if values.len() > consts::MAX_DECODED_ANALYSIS_BYTES / 5 {
+        if values.len() > consts::MAX_DECODED_ANALYSIS_BYTES / Self::CHANNELS {
             return Err(BlobError::TooLarge);
         }
         let horizon = u64::try_from(values.len())
@@ -48,6 +57,10 @@ impl EnergyMap {
             || db.start >= db.end
             || !(db.end - db.start).is_finite()
             || coverage.iter().any(|span| span.end > horizon)
+            || !matches!(bands, 4 | 5)
+            || values
+                .iter()
+                .any(|value| value[bands + 1..].iter().any(|slot| *slot != 0))
             || layout.is_some_and(|layout| layout.channels() == 0)
             || (!coverage.is_empty() && !layout.is_some_and(Self::measures))
         {
@@ -57,17 +70,28 @@ impl EnergyMap {
             rate,
             step,
             layout,
+            bands,
             db,
             coverage,
             values,
         })
     }
 
-    /// Read one channel: zero is broadband, the others are `1 + Band::idx()`.
+    /// Bands measured after the broadband channel: four or five.
+    #[must_use]
+    pub const fn bands(&self) -> usize {
+        self.bands
+    }
+
+    /// Read one channel: zero is broadband, band `n` in frequency order is `1 + n`.
     /// Unmeasured bins and out-of-range channel or bin indices return `None`.
     #[must_use]
     pub fn band_db(&self, channel: usize, index: usize) -> Option<f32> {
-        let sample = *self.values.get(index)?.get(channel)?;
+        let sample = *self
+            .values
+            .get(index)?
+            .get(..self.channels())?
+            .get(channel)?;
         let start = u64::try_from(index)
             .ok()?
             .checked_mul(u64::from(self.step.get()))?;
@@ -77,7 +101,21 @@ impl EnergyMap {
         Some(self.db.start + f32::from(sample) / 255.0 * (self.db.end - self.db.start))
     }
 
+    /// Whether measured bin `index` holds the source's first frame. Its first
+    /// window has no pre-roll to settle the band filters, so its band powers
+    /// are lower bounds, unlike every later bin.
+    #[must_use]
+    pub fn is_context_limited(&self, index: usize) -> bool {
+        index == 0 && self.band_db(0, 0).is_some()
+    }
+
     /// Native source layout the powers describe, or `None` before any admitted range.
+    /// Broadband plus the measured bands.
+    #[must_use]
+    pub const fn channels(&self) -> usize {
+        self.bands + 1
+    }
+
     #[must_use]
     pub const fn channel_layout(&self) -> Option<ChannelLayout> {
         self.layout
@@ -100,7 +138,7 @@ impl EnergyMap {
         &self,
         grid: &BeatGridModel,
         media_origin: Duration,
-    ) -> Vec<Option<[f32; 5]>> {
+    ) -> Vec<Option<Vec<f32>>> {
         let Ok(origin) =
             AudioSpec::new(ChannelLayout::unspecified(1), self.rate).frame_at(media_origin)
         else {
@@ -127,14 +165,14 @@ impl EnergyMap {
             .collect()
     }
 
-    /// Average linear power over covered source time, then return five dB levels.
+    /// Average linear power over covered source time, then return one dB level per channel.
     #[must_use]
-    pub fn mean_db_in_range(&self, seconds: Range<f64>) -> Option<[f32; 5]> {
+    pub fn mean_db_in_range(&self, seconds: Range<f64>) -> Option<Vec<f32>> {
         let (range, bins) = self.query_range(seconds)?;
         let step = u64::from(self.step.get());
-        let mut sum = [0.0_f64; 5];
+        let mut sum = [0.0_f64; Self::CHANNELS];
         let mut count = 0_u64;
-        let mut scale = [f64::from(self.db.start); 5];
+        let mut scale = [f64::from(self.db.start); Self::CHANNELS];
         for index in bins {
             let start = u64::try_from(index).ok()?.checked_mul(step)?;
             let bin = start.max(range.start)..(start + step).min(range.end);
@@ -147,7 +185,7 @@ impl EnergyMap {
                 continue;
             }
             count += frames;
-            for (channel, target) in sum.iter_mut().enumerate() {
+            for (channel, target) in sum.iter_mut().enumerate().take(self.channels()) {
                 if let Some(db) = self.band_db(channel, index) {
                     let db = f64::from(db);
                     let maximum = scale[channel].max(db);
@@ -160,11 +198,11 @@ impl EnergyMap {
         if count == 0 {
             return None;
         }
-        let mut result = [0.0; 5];
-        for ((target, power), scale) in result.iter_mut().zip(sum).zip(scale) {
-            *target = (scale + 10.0 * (power / count.to_f64()?).log10()).to_f32()?;
-        }
-        Some(result)
+        sum.iter()
+            .zip(scale)
+            .take(self.channels())
+            .map(|(power, scale)| (scale + 10.0 * (power / count.to_f64()?).log10()).to_f32())
+            .collect()
     }
 
     /// Whether the shared stereo window pass measures every channel of `layout`.
@@ -200,7 +238,7 @@ impl EnergyMap {
     }
 
     #[must_use]
-    pub fn samples(&self) -> &[[u8; 5]] {
+    pub fn samples(&self) -> &[[u8; Self::CHANNELS]] {
         &self.values
     }
 

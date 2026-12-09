@@ -33,7 +33,7 @@
   ],
   "channels": 2,
   "document": {
-    "energy_tag": "energy:lr4:w4:v2",
+    "energy_tag": "energy:lr4:w4:v3",
     "media_origin_ns": 0,
     "revision": 1,
     "settled": true,

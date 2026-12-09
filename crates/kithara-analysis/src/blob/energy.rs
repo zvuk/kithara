@@ -35,12 +35,13 @@ impl EnergyMap {
     pub(crate) fn write_section(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
         let mut writer = Writer::new(out);
         write_layout(&mut writer, self.channel_layout());
+        writer.write_u8(u8::try_from(self.bands()).map_err(|_| BlobError::Corrupt)?);
         writer.write_u32(self.step_frames().get());
         let db = self.db_range();
         writer.write_f32(db.start);
         writer.write_f32(db.end);
         writer.write_u32(u32::try_from(self.samples().len()).map_err(|_| BlobError::TooLarge)?);
-        for channel in 0..5 {
+        for channel in 0..self.channels() {
             let mut previous = 0_u8;
             for value in self.samples() {
                 writer.write_u8(value[channel].wrapping_sub(previous));
@@ -54,14 +55,18 @@ impl EnergyMap {
     pub(crate) fn read_section(bytes: &[u8], rate: NonZeroU32) -> Result<Self, BlobError> {
         let mut reader = Reader::new(bytes);
         let layout = read_layout(&mut reader)?;
+        let bands = usize::from(reader.read_u8()?);
+        if !matches!(bands, 4 | 5) {
+            return Err(BlobError::Corrupt);
+        }
         let step = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let db = reader.read_f32()?..reader.read_f32()?;
         let count = usize::try_from(reader.read_u32()?).map_err(|_| BlobError::Corrupt)?;
-        if count > reader.remaining() / 5 {
+        if count > reader.remaining() / (bands + 1) {
             return Err(BlobError::Corrupt);
         }
-        let mut values = vec![[0; 5]; count];
-        for channel in 0..5 {
+        let mut values = vec![[0; Self::CHANNELS]; count];
+        for channel in 0..=bands {
             let mut previous = 0_u8;
             for value in &mut values {
                 previous = previous.wrapping_add(reader.read_u8()?);
@@ -70,7 +75,7 @@ impl EnergyMap {
         }
         let coverage = read_ranges(&mut reader)?.into_iter().collect();
         reader.finish()?;
-        Self::new(rate, layout, step, db, values, coverage)
+        Self::new(rate, layout, bands, step, db, values, coverage)
     }
 }
 
