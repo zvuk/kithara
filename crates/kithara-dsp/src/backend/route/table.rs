@@ -71,13 +71,13 @@ macro_rules! vector_routes {
                 simd: crate::backend::curve::parameter::linear_kernel;
                 scalar: crate::backend::curve::parameter::linear_scalar;
                 entry: crate::backend::curve::parameter::linear;
-                targets: [Simd, Scalar, Simd];
+                targets: [Simd, Simd, Simd];
             }
             parameter_cubic(positions: &mut [f64], endpoints: [f64; 2], first: f64, second: f64) -> () {
                 simd: crate::backend::curve::parameter::cubic_kernel;
                 scalar: crate::backend::curve::parameter::cubic_scalar;
                 entry: crate::backend::curve::parameter::cubic;
-                targets: [Simd, Scalar, Simd];
+                targets: [Simd, Simd, Simd];
             }
             crossover(filter: &mut crate::filter::Crossover, input: &[&[f32]], bands: &mut [&mut [f32]]) -> usize {
                 simd: crate::filter::Crossover::split_simd;
