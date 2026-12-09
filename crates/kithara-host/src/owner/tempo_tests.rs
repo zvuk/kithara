@@ -559,3 +559,43 @@ fn closing_a_member_after_the_last_vote_keeps_the_published_change() {
     assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. } if *actual == seq && *frame == target)));
     assert_eq!(applied_tempo(&state), 180.0);
 }
+
+#[kithara::test]
+fn a_source_failure_after_acceptance_keeps_the_applied_tempo() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let seq = tempo(&mut state, 180.0, When::At(target)).expect("root");
+    let at = ready(&mut lanes);
+    state.owner.pass();
+    assert!(
+        lanes[0].refuse_proposals(kithara_audio::TrackFailureKind::Render),
+        "a source failure after acceptance is an execution fault, not an admission refusal"
+    );
+    lanes[1]
+        .next_due(at, 1)
+        .expect("the peer keeps its published frame")
+        .apply(kithara_render::LaneApplied {
+            source_basis: None,
+            engine_latency: kithara_signal::FrameCount::new(0),
+            ready: None,
+        });
+    through(&mut state, 128, 16_512);
+    let answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. } if *actual == seq && *frame == target)));
+    assert!(!answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Err(_), .. } if *actual == seq)));
+    assert_eq!(applied_tempo(&state), 180.0);
+    let mut refused = 0;
+    let mut applied = 0;
+    state.owner.each_deck(&mut |_, member, _, _| {
+        for receipt in member.lane.receipts() {
+            match receipt.outcome() {
+                Outcome::Rejected(Rejection::Refused(kithara_audio::TrackFailureKind::Render)) => {
+                    refused += 1;
+                }
+                Outcome::Applied { .. } => applied += 1,
+                Outcome::Rejected(_) => {}
+            }
+        }
+    });
+    assert_eq!((refused, applied), (1, 1));
+}

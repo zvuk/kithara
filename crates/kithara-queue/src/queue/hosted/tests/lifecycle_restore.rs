@@ -1180,3 +1180,40 @@ async fn prebound_session_rejects_a_player_built_for_another_sample_rate(
     drop(queue);
     dir.finish().await;
 }
+
+#[kithara::test(tokio)]
+async fn a_late_timed_next_is_refused_without_a_future_target(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let (mut queue, first, second, mut rig, dir) =
+        crate::mock::selected(&worker_owner.0, FixtureSource::Synthetic).await;
+    let late = apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::Next {
+            transition: Transition::None,
+            at: When::At(SessionFrame::new(0)),
+        },
+    );
+    assert!(matches!(late, Err(PlayError::Late)), "{late:?}");
+    assert!(
+        queue.target.is_none(),
+        "a refused timed Next queues no future target"
+    );
+    assert_eq!(queue.current, Some(first));
+    apply(
+        &mut queue,
+        &mut rig,
+        QueueCommand::Next {
+            transition: Transition::None,
+            at: When::Next,
+        },
+    )
+    .expect("the untimed Next contract is unchanged");
+    answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
+    crate::mock::finish(&mut queue, &mut rig);
+    assert_eq!(queue.current, Some(second));
+    assert_eq!(queue.control().current_index(), Some(1));
+    drop((queue, rig));
+    dir.finish().await;
+}
