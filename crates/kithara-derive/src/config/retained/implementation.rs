@@ -1086,6 +1086,7 @@ mod tests {
             "a field without live has no variant"
         );
     }
+
     #[kithara::test(native)]
     fn a_nested_live_conversion_names_the_foreign_change_enum() {
         let expanded = expansion(quote! {

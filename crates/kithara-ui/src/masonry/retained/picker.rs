@@ -401,6 +401,7 @@ impl SearchProjection for EngineProjection {
     fn project(&self, plan: &SearchPlan<MasonryHostedState>) -> Option<TextInputSnapshot> {
         self.engine.borrow().text_input_snapshot(&plan.path)
     }
+
     fn reconcile(&self) {
         self.reconcile_engine();
     }

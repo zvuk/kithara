@@ -727,6 +727,7 @@ impl<T, S> AudioSession for LaneAudio<T, S> {
     fn event_bus(&self) -> &EventBus {
         &self.bus
     }
+
     fn is_preloaded(&self) -> bool {
         self.ready == Some(self.segment)
     }

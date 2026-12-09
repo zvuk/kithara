@@ -51,8 +51,10 @@ impl Container<'_> {
             consts::SERVICE_SLICE.to_owned()
         }
     }
+
     pub(super) const WORKSPACE: &'static str = "/runner/_work";
     pub(super) const CACHE: &'static str = "/cache";
+
     /// The volumes this runner mounts.
     ///
     /// The build root is the runner's own: one job runs per container, and the
@@ -236,7 +238,6 @@ impl Container<'_> {
     }
 
     pub(super) const PIDS_LIMIT: u32 = 8192;
-
     const TMPDIR: &'static str = "/run/kithara-ci-tests";
 
     /// Disposable job files stay within the runner's memory ceiling.

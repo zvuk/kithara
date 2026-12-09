@@ -128,6 +128,7 @@ impl EncoderDelays {
             }
         }
     }
+
     pub(super) fn pending_profile(&self, variant: usize) -> Option<DelayReason> {
         self.variants
             .lock()

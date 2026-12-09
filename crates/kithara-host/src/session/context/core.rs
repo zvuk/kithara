@@ -183,6 +183,7 @@ impl SessionGraph {
 
 impl Deref for SessionGraph {
     type Target = FirewheelContext;
+
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref().expect("context is owned until drop")
     }

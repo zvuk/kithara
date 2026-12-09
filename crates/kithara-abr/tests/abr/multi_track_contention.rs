@@ -21,6 +21,7 @@ impl kithara_abr::Abr for TestPeer {
     fn variants(&self) -> Vec<VariantInfo> {
         self.variants.clone()
     }
+
     fn state(&self) -> Option<Arc<AbrState>> {
         Some(Arc::clone(&self.state))
     }

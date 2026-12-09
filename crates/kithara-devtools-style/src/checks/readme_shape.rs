@@ -643,6 +643,7 @@ mod tests {
             "crates/kithara-demo/src/sub/README.md"
         ));
     }
+
     fn workspace_findings(settings: ReadmeShapeConfig) -> Vec<Violation> {
         let (directory, metadata) = readme_workspace("docs/README.md");
         for package in &metadata.packages {

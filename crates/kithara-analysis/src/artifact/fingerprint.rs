@@ -26,6 +26,7 @@ impl AnalysisFingerprint {
     pub fn loudness(&self) -> Option<&str> {
         self.loudness.as_deref()
     }
+
     /// Active-window geometry and RMS threshold.
     #[must_use]
     pub fn bounds(&self) -> Option<&str> {

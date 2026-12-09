@@ -242,6 +242,7 @@ fn p4_silent_for_non_delegate_macro_with_to_self_tokens() {
         "non-delegate macro must not produce P4: {v:?}"
     );
 }
+
 fn assert_separate_owners(pattern: u8, external: bool, left: &str, right: &str) {
     let inline = format!("mod left {{ {left} }} mod right {{ {right} }}");
     let sources = if external {

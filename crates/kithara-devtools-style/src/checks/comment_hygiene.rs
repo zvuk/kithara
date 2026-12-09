@@ -480,6 +480,7 @@ fn collect_macro_spans(file: &File) -> Vec<Range<usize>> {
     struct V {
         spans: Vec<Range<usize>>,
     }
+
     impl<'ast> Visit<'ast> for V {
         fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
             if m.mac.path.is_ident("macro_rules") {
@@ -765,23 +766,28 @@ fn collect_doc_target_lines(file: &File) -> HashSet<usize> {
     struct V {
         lines: HashSet<usize>,
     }
+
     impl<'ast> Visit<'ast> for V {
         fn visit_field(&mut self, f: &'ast syn::Field) {
             self.lines.insert(f.span().start().line);
             visit::visit_field(self, f);
         }
+
         fn visit_impl_item(&mut self, i: &'ast ImplItem) {
             self.lines.insert(i.span().start().line);
             visit::visit_impl_item(self, i);
         }
+
         fn visit_item(&mut self, i: &'ast Item) {
             self.lines.insert(i.span().start().line);
             visit::visit_item(self, i);
         }
+
         fn visit_trait_item(&mut self, i: &'ast TraitItem) {
             self.lines.insert(i.span().start().line);
             visit::visit_trait_item(self, i);
         }
+
         fn visit_variant(&mut self, v: &'ast syn::Variant) {
             self.lines.insert(v.span().start().line);
             visit::visit_variant(self, v);

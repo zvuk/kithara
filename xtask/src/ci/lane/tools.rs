@@ -27,12 +27,14 @@ impl Tool {
             Self::Critcmp => "critcmp tool",
         }
     }
+
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Nextest => "cargo-nextest",
             Self::Critcmp => "critcmp",
         }
     }
+
     const fn version_args(self) -> &'static [&'static str] {
         match self {
             Self::Nextest => &["nextest", "--version"],

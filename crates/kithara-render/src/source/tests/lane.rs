@@ -648,6 +648,7 @@ fn an_engine_and_a_speed_batch_on_one_frame_engage_the_new_engine() {
         );
     }
 }
+
 #[cfg(feature = "stretch-identity")]
 #[kithara::test]
 fn identity_source_preserves_buffers_despite_initial_and_live_controls(quarter: Vec<f32>) {

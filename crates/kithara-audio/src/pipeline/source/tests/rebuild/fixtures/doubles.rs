@@ -1,4 +1,5 @@
 use super::*;
+
 pub(in crate::pipeline::source) fn produced_data(fetch: Fetch<AudioChunk>) -> AudioChunk {
     let Fetch::Data { data, .. } = fetch else {
         panic!("TrackStep::Produced must carry PCM data");

@@ -536,6 +536,7 @@ where
     fn anchor_at_time(&self, position: Duration) -> StreamResult<Option<SourceSeekAnchor>> {
         self.seek_time_anchor(position)
     }
+
     delegate::delegate! {
         to self.active() {
             fn init_segment_range(&self) -> Range<u64>;

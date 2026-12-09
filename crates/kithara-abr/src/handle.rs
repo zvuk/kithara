@@ -453,6 +453,7 @@ mod tests {
         );
         assert!(handle.current_variant().is_none());
     }
+
     /// Exact promotion runs on the audio worker, which is not a runtime
     /// thread. Deliberately *not* a `tokio` test: a reactor here would hide a
     /// `task::spawn` creeping back into this path.

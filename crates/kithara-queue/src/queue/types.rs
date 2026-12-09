@@ -190,6 +190,7 @@ fn name_from_raw(s: &str) -> String {
         .unwrap_or("Unknown")
         .to_string()
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;

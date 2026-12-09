@@ -45,10 +45,12 @@ struct DecoderDeps<B, S> {
     decoder: AudioDecoderConfig<B>,
     pools: PoolRegion<S>,
 }
+
 impl<B: Default + ResamplerBackend, S> DecoderDeps<B, S> {
     fn resampler_config(&self, rate: Option<NonZeroU32>) -> Option<DecoderResamplerConfig<B>> {
         self.decoder.build_resampler_config(rate)
     }
+
     fn publish_initial_events(
         &self,
         bus: &EventBus,
@@ -89,17 +91,20 @@ impl<B: Default + ResamplerBackend, S> DecoderDeps<B, S> {
         }
     }
 }
+
 impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
     /// Returns the unified source and decoder event bus.
     #[must_use]
     pub fn event_bus(&self) -> &EventBus {
         AudioSession::event_bus(self)
     }
+
     /// Subscribes to source and decoder events.
     #[must_use]
     pub fn events<E: EventSet>(&self) -> EventReceiver<E> {
         self.event_bus().subscribe()
     }
+
     /// Open the complete decoded source for transfer to its owning lane.
     ///
     /// # Errors
@@ -208,6 +213,7 @@ impl<T: StreamType<Events = EventBus>> Audio<Stream<T>> {
         ))
     }
 }
+
 fn create_decoder_factory<B, S>(
     deps: &DecoderDeps<B, S>,
     user_info: Option<MediaInfo>,
@@ -244,6 +250,7 @@ where
     )
     .with_variants(variants)
 }
+
 async fn create_initial_decoder(
     reader: OpenedReader,
     info: Option<MediaInfo>,
@@ -367,6 +374,7 @@ const fn merge_user_and_stream_media_info(
         (None, stream) => stream,
     }
 }
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use kithara_assets::{AssetStore, StorageBackend};

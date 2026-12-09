@@ -36,8 +36,10 @@ pub(super) use crate::mock::ScriptedSource;
 pub(super) fn produced() -> TrackStep<AudioChunk> {
     TrackStep::Produced(Fetch::data(empty_chunk(&pools())))
 }
+
 /// Where [`segment`] positions the source.
 pub(in crate::worker) const SEGMENT_FROM: Duration = Duration::from_secs(1);
+
 /// The first chunk a source produces once it landed at `at`.
 fn produced_at(at: Duration) -> TrackStep<AudioChunk> {
     let spec = empty_chunk(&pools()).spec();
@@ -50,6 +52,7 @@ fn produced_at(at: Duration) -> TrackStep<AudioChunk> {
         &[0.0, 0.0],
     )))
 }
+
 pub(in crate::worker) fn segment(lane: &mut Sender<LaneProtocol>) -> SegmentId {
     let id = SegmentId::FIRST.next();
     lane.send(

@@ -30,10 +30,12 @@ impl FakeSegmented {
             publication: Arc::new(Mutex::new((0..count, true))),
         }
     }
+
     fn retained(&self) -> impl Iterator<Item = &SegmentDescriptor> + Clone {
         let window = self.publication.lock().0.clone();
         window.filter_map(|index| self.segments.get(index as usize))
     }
+
     /// The same segments described with a playlist duration of `extinf`
     /// each, so the running EXTINF sum drifts from the segments' own times.
     pub(crate) fn with_extinf(self, extinf: Duration) -> Self {
@@ -58,22 +60,26 @@ impl ByteMap for FakeSegmented {
     fn init_segment_range(&self) -> Range<u64> {
         self.init_range.clone()
     }
+
     fn len(&self) -> Option<u64> {
         if !self.publication.lock().1 {
             return None;
         }
         self.segments.last().map(|segment| segment.byte_range.end)
     }
+
     fn segment_after_byte(&self, byte_offset: u64) -> Option<SegmentDescriptor> {
         self.retained()
             .find(|desc| desc.byte_range.start >= byte_offset)
             .cloned()
     }
+
     fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
         self.retained()
             .find(|segment| segment.byte_range.contains(&byte))
             .cloned()
     }
+
     fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
         if self.publishing.load(Ordering::Acquire) {
             Poll::Pending
@@ -178,14 +184,17 @@ pub(crate) fn build_test_layout(
 pub(crate) fn aac_one() -> (Vec<u8>, FakeSegmented) {
     build_test_layout(TestLayoutCodec::Aac, 1)
 }
+
 #[kithara::fixture]
 pub(crate) fn aac_three() -> (Vec<u8>, FakeSegmented) {
     build_test_layout(TestLayoutCodec::Aac, 3)
 }
+
 #[kithara::fixture]
 pub(crate) fn aac_five() -> (Vec<u8>, FakeSegmented) {
     build_test_layout(TestLayoutCodec::Aac, 5)
 }
+
 #[kithara::fixture]
 pub(crate) fn flac_three() -> (Vec<u8>, FakeSegmented) {
     build_test_layout(TestLayoutCodec::Flac, 3)
@@ -197,6 +206,7 @@ pub(crate) struct LiveWindowSource {
     pub(crate) status: Result<PendingReason, ErrorKind>,
     pub(crate) withdraw_on_read: bool,
 }
+
 impl Read for LiveWindowSource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if let Some(first) = self
@@ -229,6 +239,7 @@ impl Read for LiveWindowSource {
         Ok(n)
     }
 }
+
 impl Seek for LiveWindowSource {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
         self.inner.seek(from)

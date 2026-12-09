@@ -306,6 +306,7 @@ mod tests {
             assert_send_sync::<PendingResourceCleanupError>();
         }
     }
+
     mod fixtures {
         use std::{
             sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -396,6 +397,7 @@ mod tests {
             (lease, writer)
         }
     }
+
     mod lifecycle {
         use super::*;
 
@@ -596,6 +598,7 @@ mod tests {
             );
         }
     }
+
     mod session {
         use super::*;
 
@@ -832,6 +835,7 @@ mod tests {
             drop(first_lease);
         }
     }
+
     mod wake {
         use super::*;
 

@@ -402,6 +402,7 @@ mod raw_clock_tests {
         fn tracks(&self) -> &[Track] {
             &self.tracks
         }
+
         fn next_packet(&mut self) -> SymphoniaResult<Option<Packet>> {
             Ok(self.packets.pop_front())
         }

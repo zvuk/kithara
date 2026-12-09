@@ -9,10 +9,12 @@ use crate::{
     mock::pcm_fixture::{PcmFixture, chunk},
     worker::PcmPacket,
 };
+
 struct RingFixture {
     resource: PlayerResource,
     transport: PcmFixture,
 }
+
 impl RingFixture {
     async fn new() -> Self {
         let mut transport = PcmFixture::new(8, false).await;
@@ -22,11 +24,13 @@ impl RingFixture {
             transport,
         }
     }
+
     fn push(&mut self, segment: SegmentId, samples: &[f32]) {
         self.transport
             .push(PcmPacket::Chunk(Box::new(chunk(segment, samples))))
             .expect("PCM ring");
     }
+
     fn eof(&mut self, segment: SegmentId) {
         let mut terminal = chunk(segment, &[]);
         terminal.meta.end_of_track = true;
@@ -34,6 +38,7 @@ impl RingFixture {
             .push(PcmPacket::Chunk(Box::new(terminal)))
             .expect("EOF ring");
     }
+
     fn failure(&mut self, segment: SegmentId) {
         self.transport
             .push(PcmPacket::Failed {
@@ -44,6 +49,7 @@ impl RingFixture {
             })
             .expect("failure ring");
     }
+
     fn read(&mut self) -> (ReadOutcome, [f32; 2]) {
         let mut left = [-1.0; 2];
         let mut right = [-1.0; 2];

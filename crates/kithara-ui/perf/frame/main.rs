@@ -304,6 +304,7 @@ static BACKENDS: [LazyLock<Result<Backend, String>>; 2] = [
     LazyLock::new(|| Backend::try_from(Host::Immediate)),
     LazyLock::new(|| Backend::try_from(Host::Retained)),
 ];
+
 fn shared_backend(host: Host) -> &'static Backend {
     let backend = match host {
         Host::Immediate => &BACKENDS[0],

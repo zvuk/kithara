@@ -236,6 +236,7 @@ mod tests {
             "every channel of {frames} frames survives, bit for bit"
         );
     }
+
     #[kithara::test]
     fn observing_a_chunk_preserves_both_origins_and_the_raw_offset(producer_mono: Vec<f32>) {
         let (mut producer, mut reader) = producer(64, 4);

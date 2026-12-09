@@ -35,10 +35,12 @@ struct SnapshotTrack(
     /// Lane-pending state observed by the last owner tick.
     Option<bool>,
 );
+
 struct SnapshotFactory;
 
 impl TrackFactory for SnapshotFactory {
     type Track = SnapshotTrack;
+
     fn track(&self, config: PlayerConfig) -> Result<Self::Track, PlayError> {
         Ok(SnapshotTrack(
             TrackSnapshot {
@@ -73,11 +75,13 @@ impl TrackFactory for SnapshotFactory {
 impl Player for SnapshotTrack {
     type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
+
     fn entry(&self, bound: Bound) -> Option<SessionFrame> {
         Some(match bound {
             Bound::AtOrAfter(at) | Bound::AtOrBefore(at) => at,
         })
     }
+
     fn apply(
         &mut self,
         command: Self::Command,
@@ -99,6 +103,7 @@ impl Player for SnapshotTrack {
         }
         Ok(None)
     }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, _out: &mut Outbox<'_>) -> Settled {
         if let TrackReceipt::Deck {
             seq,
@@ -116,9 +121,11 @@ impl Player for SnapshotTrack {
         }
         Settled::Pending
     }
+
     fn tick(&mut self, _now: SessionFrame, _out: &mut Outbox<'_>) {
         self.4 = Some(self.0.pending_lane);
     }
+
     fn snapshot(&self) -> Self::Snapshot {
         self.0.clone()
     }
@@ -204,6 +211,7 @@ impl Track for SnapshotTrack {
     fn source_request(&self) -> Option<Seq> {
         None
     }
+
     fn source_closed(&self) -> bool {
         true
     }

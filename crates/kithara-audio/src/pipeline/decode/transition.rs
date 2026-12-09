@@ -935,6 +935,7 @@ pub(super) fn shares_trim_profile(
 ) -> bool {
     active.spec() == incoming.spec() && active.gapless() == incoming.gapless()
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;

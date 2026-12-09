@@ -8,6 +8,7 @@ use crate::DemoReads;
 
 const CELL: &str = "modules/deck/transport/stream/cell";
 const MENU: &str = "modules/quality";
+
 fn text(state: &DemoReads, endpoint: &str) -> String {
     match state.get(endpoint) {
         Some(ReadValue::Text(value)) => value.to_owned(),

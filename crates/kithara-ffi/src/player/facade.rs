@@ -70,9 +70,11 @@ impl AudioPlayer {
     pub fn append(self: &Arc<Self>, item: Arc<AudioPlayerItem>) -> Result<(), FfiError> {
         self.inner.append(&item)
     }
+
     pub fn crossfade_settings(&self) -> FfiCrossfadeSettings {
         self.inner.crossfade_settings()
     }
+
     /// Currently playing item (if any). Resolves the queue's current
     /// track id against the player's Swift-owned item registry so
     /// callers get back the same `AudioPlayerItem` instance they passed

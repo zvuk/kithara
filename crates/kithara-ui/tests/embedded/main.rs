@@ -59,12 +59,15 @@ impl App for Editor {
     fn document(&self) -> &str {
         "one.klayout.ron"
     }
+
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
         with(self)
     }
+
     fn skin(&self) -> &Skin {
         skin()
     }
+
     fn update(&mut self, event: UiEvent) {
         if let UiEvent::Write { key, value } = event {
             match (key.as_str(), value) {

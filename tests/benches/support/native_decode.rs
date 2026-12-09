@@ -44,6 +44,7 @@ impl Workload {
         Self::Apple,
         Self::Yuby,
     ];
+
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::FactoryFile => "native_decode/case/factory_file",
@@ -54,12 +55,14 @@ impl Workload {
             Self::Yuby => "native_decode/case/yuby",
         }
     }
+
     pub(crate) fn available(self) -> bool {
         matches!(
             self,
             Self::FactoryFile | Self::FactoryMemory | Self::DirectFile | Self::DirectMemory
         ) || (matches!(self, Self::Apple) && cfg!(any(target_os = "macos", target_os = "ios")))
     }
+
     pub(crate) fn inventory(self) -> Value {
         let factory = matches!(self, Self::FactoryFile | Self::FactoryMemory);
         json!({"id":self.id(),"status":if self.available(){"available"}else{"unavailable"},"precision":if matches!(self,Self::Yuby){"s16"}else{"f32"},
@@ -77,6 +80,7 @@ struct Output {
     first: Option<f64>,
     pcm: Option<Vec<u8>>,
 }
+
 impl Output {
     fn add(&mut self, samples: &[f32], rate: u32, channels: u32, start: Instant) -> Result<()> {
         ensure!(

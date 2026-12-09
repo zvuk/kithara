@@ -406,6 +406,7 @@ where
         }
         self.pause_settled(index, seq, applied, settled, out)
     }
+
     fn repeat_settled(
         &mut self,
         seq: Seq,

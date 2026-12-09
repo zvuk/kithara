@@ -142,11 +142,13 @@ fn create_test_peer_handle() -> PeerHandle {
     struct TestPeer {
         cancel: CancelToken,
     }
+
     impl kithara::abr::Abr for TestPeer {
         fn cancel(&self) -> CancelToken {
             self.cancel.clone()
         }
     }
+
     impl Peer for TestPeer {}
     let cancel = CancelToken::never();
     let client = create_test_net();

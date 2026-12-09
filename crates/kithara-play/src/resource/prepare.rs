@@ -588,6 +588,7 @@ mod tests {
                 && budget_frames == response_budget
         ));
     }
+
     #[kithara::test(tokio)]
     #[case::hls("https://example.com/live.m3u8")]
     #[case::file("https://example.com/song.mp3")]

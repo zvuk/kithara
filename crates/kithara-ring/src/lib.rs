@@ -9,6 +9,7 @@
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 mod readme {}
+
 mod ring;
 mod storage;
 

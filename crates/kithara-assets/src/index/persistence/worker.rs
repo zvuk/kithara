@@ -125,14 +125,17 @@ mod tests {
             publication_state: PublicationState,
             flushes: AtomicUsize,
         }
+
         impl Flushable for Source {
             fn publication(&self) -> &PublicationState {
                 &self.publication_state
             }
+
             fn flush(&self) -> AssetsResult<()> {
                 self.flushes.fetch_add(1, Ordering::AcqRel);
                 Ok(())
             }
+
             fn name(&self) -> &'static str {
                 "final-owner"
             }
@@ -167,10 +170,12 @@ mod tests {
             release: Mutex<mpsc::Receiver<()>>,
             flushed: mpsc::Sender<bool>,
         }
+
         impl Flushable for Source {
             fn publication(&self) -> &PublicationState {
                 &self.publication_state
             }
+
             fn flush(&self) -> AssetsResult<()> {
                 self.release.lock().recv().expect("release in-flight flush");
                 let hub = self.owner.lock().take().expect("last external hub owner");
@@ -181,6 +186,7 @@ mod tests {
                     .expect("report worker ownership");
                 Ok(())
             }
+
             fn name(&self) -> &'static str {
                 "worker-owner"
             }

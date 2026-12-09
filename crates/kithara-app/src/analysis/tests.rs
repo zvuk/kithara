@@ -1260,6 +1260,7 @@ async fn the_source_gave_everything_it_can(url: &str) {
 }
 
 const MPEG_FRAME_SAMPLES: u64 = 1152;
+
 #[kithara::test]
 fn a_settled_pass_owes_the_key_until_its_tag_is_published() {
     let active = AnalysisFingerprint::builder()

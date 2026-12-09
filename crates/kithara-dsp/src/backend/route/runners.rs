@@ -61,10 +61,13 @@ macro_rules! define_cascade_runner {
 
 #[cfg(all(feature = "routes", any(target_os = "macos", target_os = "ios")))]
 define_cascade_runner!(pub, platform: crate::backend::accelerate::Cascade);
+
 #[cfg(all(not(feature = "routes"), any(target_os = "macos", target_os = "ios")))]
 define_cascade_runner!(pub(crate), platform: crate::backend::accelerate::Cascade);
+
 #[cfg(all(feature = "routes", not(any(target_os = "macos", target_os = "ios"))))]
 define_cascade_runner!(pub);
+
 #[cfg(all(
     not(feature = "routes"),
     not(any(target_os = "macos", target_os = "ios"))
@@ -151,6 +154,7 @@ mod fft {
 
     #[cfg(feature = "routes")]
     define_fft_runner!(pub);
+
     #[cfg(not(feature = "routes"))]
     define_fft_runner!(pub(crate));
 

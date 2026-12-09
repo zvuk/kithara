@@ -266,6 +266,7 @@ impl IcedWidget<Published, Theme, Renderer> for PickerWidget<'_> {
             shell.invalidate_layout();
         }
     }
+
     delegate::delegate! {
         to self.anchor.as_widget() {
             fn size(&self) -> Size<Length>;

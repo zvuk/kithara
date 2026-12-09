@@ -14,6 +14,7 @@ use crate::session::{
     state::DeckNode,
     transport::{OfflineInbox, TransportState},
 };
+
 #[derive(Config, Clone, Copy)]
 #[config(construction, builder(state_mod(vis = "pub(crate)")))]
 pub(in crate::session::offline) struct BackendConfig {

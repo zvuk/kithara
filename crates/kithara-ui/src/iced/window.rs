@@ -268,6 +268,7 @@ mod tests {
         assert_eq!(layer.cursor_at(pointer), CursorShape::None);
     }
 }
+
 impl SharedControlsProgram {
     pub(crate) fn height(&self) -> Length {
         match self.controls {

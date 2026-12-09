@@ -314,6 +314,7 @@ fn directory_bytes(path: &Path) -> Result<u64> {
 
 mod wasm_patcher_regex {
     use super::*;
+
     pub(super) static RE_INTEGRITY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#" integrity="[^"]*""#).expect("valid regex"));
     pub(super) static RE_CROSSORIGIN: LazyLock<Regex> =

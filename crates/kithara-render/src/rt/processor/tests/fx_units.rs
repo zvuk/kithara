@@ -490,6 +490,7 @@ fn a_route_programmed_open_on_a_silent_deck_fades_its_gate_in_from_the_crossing_
 fn a_closed_slot_on_an_idle_deck_takes_the_latest_value_before_processing() {
     /// It keeps every value set on its one parameter and has no tail.
     struct Logged([FxParamDescriptor; 1], Arc<Mutex<Vec<f64>>>);
+
     impl DeckEffect for Logged {
         fn process(&mut self, _: [&[f32]; 2], wet: [&mut [f32]; 2]) {
             let held = self

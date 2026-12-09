@@ -22,6 +22,7 @@ impl AudioPlayer {
         let (outgoing, incoming) = settings.gains(progress);
         Ok(FfiCrossfadeGains { outgoing, incoming })
     }
+
     /// Advance with the queue owner's transition, or do nothing at queue exhaustion.
     ///
     /// # Errors

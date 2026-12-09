@@ -191,10 +191,12 @@ pub(crate) mod gen_probe {
     use fearless_simd::Simd;
 
     use super::route;
+
     pub(crate) struct State<const C: usize> {
         pub(crate) form: Option<Discriminant<Form>>,
         pub(crate) _p: [f32; C],
     }
+
     #[derive(Debug)]
     pub(crate) enum Form {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -202,18 +204,21 @@ pub(crate) mod gen_probe {
         Scalar,
         Simd,
     }
+
     pub(crate) fn unit<const C: usize, I: std::ops::Deref<Target = [f32]>>(
         s: &mut State<C>,
         _i: &[I; C],
     ) {
         route!(super::unit_probe => (s, _i));
     }
+
     pub(crate) fn unit_scalar<const C: usize, I: std::ops::Deref<Target = [f32]>>(
         s: &mut State<C>,
         _i: &[I; C],
     ) {
         s.form = Some(discriminant(&Form::Scalar));
     }
+
     #[inline(always)]
     pub(crate) fn unit_simd<const C: usize, I: std::ops::Deref<Target = [f32]>>(
         s: &mut State<C>,
@@ -221,12 +226,14 @@ pub(crate) mod gen_probe {
     ) {
         s.form = Some(discriminant(&Form::Simd));
     }
+
     pub(crate) fn boolean<const C: usize, I: std::ops::Deref<Target = [f32]>>(
         s: &mut State<C>,
         _i: &[I; C],
     ) -> bool {
         route!(super::bool_probe => (s, _i))
     }
+
     pub(crate) fn boolean_scalar<const C: usize, I: std::ops::Deref<Target = [f32]>>(
         s: &mut State<C>,
         _i: &[I; C],
@@ -234,6 +241,7 @@ pub(crate) mod gen_probe {
         s.form = Some(discriminant(&Form::Scalar));
         true
     }
+
     #[inline(always)]
     pub(crate) fn boolean_simd<const C: usize, I: std::ops::Deref<Target = [f32]>>(
         s: &mut State<C>,
@@ -242,24 +250,29 @@ pub(crate) mod gen_probe {
         s.form = Some(discriminant(&Form::Simd));
         false
     }
+
     // The entry obtains the prepared S via the ordinary outer dispatch once, then routes with it.
     pub(crate) fn prepared_entry<S: Simd>(prepared: S, state: &mut State<2>) -> bool {
         route!(super::prepared_probe => (prepared, state))
     }
+
     pub(crate) fn prepared_scalar<S: Simd>(_prepared: S, state: &mut State<2>) -> bool {
         state.form = Some(discriminant(&Form::Scalar));
         true
     }
+
     #[inline(always)]
     pub(crate) fn prepared_simd<S: Simd>(_prepared: S, state: &mut State<2>) -> bool {
         state.form = Some(discriminant(&Form::Simd));
         false
     }
+
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(crate) fn platform_bool<S: Simd>(_prepared: S, state: &mut State<2>) -> bool {
         state.form = Some(discriminant(&Form::Platform));
         true
     }
+
     pub(crate) fn platform_entry<S: Simd>(prepared: S, state: &mut State<2>) -> bool {
         route!(super::gen_platform_probe => (prepared, state))
     }
@@ -599,6 +612,7 @@ impl ProbeTarget for ProbePlatform {
 }
 
 pub(crate) struct ProbeSimd;
+
 impl ProbeTarget for ProbeSimd {
     const FORM: &'static str = "simd";
 }

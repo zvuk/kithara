@@ -220,6 +220,7 @@ impl<T: AtomicPrimitive + fmt::Debug, R: ReadOrder, W: WriteOrder> fmt::Debug
             .finish()
     }
 }
+
 /// Floating-point atomic value using relaxed loads and stores.
 pub type RelaxedAtomicF32 = AtomicValue<f32, Relaxed, Relaxed>;
 

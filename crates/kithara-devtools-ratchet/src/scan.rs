@@ -482,6 +482,7 @@ mod tests {
         assert_eq!(scan.digest(&path), Some(expected_digest));
         assert!(Arc::ptr_eq(winning_text, &scan_text));
     }
+
     #[cfg(unix)]
     #[test]
     fn aliases_share_a_snapshot_and_writes_publish_to_all_spellings() {
@@ -513,6 +514,7 @@ mod tests {
             "struct After;"
         );
     }
+
     #[cfg(unix)]
     #[test]
     fn creating_a_file_under_a_symlinked_root_unifies_captured_absence() {

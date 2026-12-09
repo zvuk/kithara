@@ -130,8 +130,10 @@ pub(in crate::backend) fn update<S: Simd, I: Inputs<S>>(
 pub(in crate::backend) trait Inputs<S: Simd>: Copy {
     /// One vector per input.
     type Vectors;
+
     /// `len` capped at every input's length.
     fn bound(self, len: usize) -> usize;
+
     /// The vectors of `start..end`, zero-padded to full lanes.
     fn load(self, simd: S, start: usize, end: usize) -> Self::Vectors;
 }

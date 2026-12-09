@@ -7,6 +7,7 @@ use serde::Serialize;
 /// a hang fires.
 pub trait HangDump {
     fn dump_json(&self) -> String;
+
     fn label(&self) -> Option<&str> {
         None
     }

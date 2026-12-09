@@ -16,6 +16,7 @@ impl<T: Sync> MaybeSync for T {}
 /// fn poll_demand(&mut self) -> impl MaybeSendFuture<Output = Option<Plan>>;
 /// ```
 pub trait MaybeSendFuture: Future + Send {}
+
 impl<T: Future + Send> MaybeSendFuture for T {}
 
 /// Boxed future that is `Send` on native, unrestricted on WASM.

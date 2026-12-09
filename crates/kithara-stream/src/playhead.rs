@@ -75,6 +75,7 @@ pub trait PlayheadRead: Send + Sync {
     /// [`Self::decoded_frontier`]: bytes can be cached long before they are
     /// decoded, and a decoder can run ahead of what the download side reported.
     fn cached(&self) -> Duration;
+
     fn decoded_frontier(&self) -> Duration;
     fn duration(&self) -> Option<Duration>;
     fn position(&self) -> Duration;
@@ -85,15 +86,20 @@ pub trait PlayheadRead: Send + Sync {
 pub trait PlayheadWrite: PlayheadRead {
     /// Advance to a consumed raw endpoint, capped in the chunk's source clock.
     fn advance(&self, pos: &ChunkPosition);
+
     /// Advance partial raw progress using the matching consumed chunk geometry.
     fn advance_partial(&self, position: Duration, visible_origin: Option<Duration>);
+
     /// Pin after a seek to decoder truth, even when duration metadata is stale.
     fn land(&self, pos: &ChunkPosition);
+
     /// Publish source cache coverage. The source's download side is the only
     /// writer and owns what the asset store holds.
     fn set_cached(&self, cached: CachedSpan);
+
     fn set_decoded_frontier(&self, t: Duration);
     fn set_duration(&self, duration: Option<Duration>);
+
     /// Absolute seek/reset write, not capped by duration metadata.
     fn set_position(&self, position: Duration);
 }

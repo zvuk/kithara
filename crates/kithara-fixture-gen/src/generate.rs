@@ -569,12 +569,14 @@ mod tests {
         fn build(_: crate::context::BuildContext<'_>, _: &[&[u8]]) -> crate::registry::AssetBuild {
             crate::registry::AssetBuild::Ready(b"abc".to_vec())
         }
+
         fn must_not_build(
             _: crate::context::BuildContext<'_>,
             _: &[&[u8]],
         ) -> crate::registry::AssetBuild {
             panic!("a reusable private entry must not invoke its producer");
         }
+
         const REUSE: AssetDef = AssetDef {
             dependencies: &[],
             env: &[],

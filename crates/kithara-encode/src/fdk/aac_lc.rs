@@ -36,6 +36,7 @@ impl AacStream for FdkStream {
     fn encoder_delay_frames(&self) -> Option<u32> {
         Some(self.encoder_delay_frames)
     }
+
     fn finish(mut self: Box<Self>) -> EncodeResult<Vec<EncodedAccessUnit>> {
         let mut units: Vec<EncodedAccessUnit> = Vec::new();
         if self.pending_len > 0 {

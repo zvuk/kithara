@@ -417,6 +417,7 @@ where
     let window = ctx.look_ahead_segments?;
     Some(u32::try_from(window.max(1)).unwrap_or(u32::MAX))
 }
+
 #[cfg(test)]
 mod tests {
     use std::{io, path::PathBuf};

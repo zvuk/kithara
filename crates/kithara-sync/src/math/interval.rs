@@ -32,6 +32,7 @@ impl Interval {
     pub(super) fn beat_at(&self, frame: f64) -> Option<f64> {
         interpolate(frame, &self.frames, &self.beats)
     }
+
     pub(super) fn bpm(&self, rate: NonZeroU32) -> Option<f64> {
         let frames = self.frames.end() - self.frames.start();
         let beats = self.beats.end() - self.beats.start();

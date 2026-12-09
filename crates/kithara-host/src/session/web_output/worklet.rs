@@ -41,6 +41,7 @@ impl HostOutput {
             right: [0.0; crate::consts::WEB_RENDER_QUANTUM],
         }
     }
+
     fn render_chunk(&mut self, count: usize, now: f64) -> Result<(), JsValue> {
         let samples = count
             .checked_mul(2)

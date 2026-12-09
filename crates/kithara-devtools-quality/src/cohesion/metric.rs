@@ -378,6 +378,7 @@ mod tests {
             && group.fields == BTreeSet::from(["a".to_owned(), "b".to_owned()])));
         assert_eq!(report.types[1].groups.len(), 1);
     }
+
     #[test]
     fn lcom4_handles_tuple_fields_trait_names_and_unresolved_owners() {
         let temp = tempdir().expect("directory");

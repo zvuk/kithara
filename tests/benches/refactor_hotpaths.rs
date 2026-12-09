@@ -676,6 +676,7 @@ fn bench_render_buffers(c: &mut Criterion) {
     }
     group.finish();
 }
+
 #[path = "support/deck_eq_curves.rs"]
 mod deck_eq_curves;
 #[path = "support/filter_sweep.rs"]

@@ -63,6 +63,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
             },
         ))
     }
+
     #[cfg(feature = "offline")]
     pub(in crate::host) fn offline(
         config: HostConfig<S>,

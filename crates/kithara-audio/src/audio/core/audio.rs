@@ -70,15 +70,18 @@ impl<S> Audio<S> {
             marker: PhantomData,
         }
     }
+
     /// Transfer the sole loader-priority writer to the owning lane.
     pub fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
         self.activity_writer.take()
     }
+
     /// Read-only loader-priority snapshot.
     #[must_use]
     pub fn activity(&self) -> Activity {
         self.activity.clone()
     }
+
     /// Adaptive bitrate control for this open source.
     #[must_use]
     pub fn abr_handle(&self) -> Option<kithara_abr::AbrHandle> {
@@ -116,16 +119,19 @@ impl<S> Audio<S> {
     pub fn current_variant(&self) -> Option<kithara_abr::VariantInfo> {
         self.abr.as_ref()?.current_variant()
     }
+
     /// Whether initial input preparation was requested.
     #[must_use]
     pub const fn is_preloaded(&self) -> bool {
         self.preloaded
     }
+
     /// Track metadata captured at open.
     #[must_use]
     pub const fn metadata(&self) -> &TrackMetadata {
         &self.metadata
     }
+
     /// Current decoded output format.
     #[must_use]
     pub fn spec(&self) -> AudioSpec {
@@ -148,6 +154,7 @@ impl<S> Audio<S> {
         }
         Ok(())
     }
+
     /// Seek inside the open source, discarding locally buffered PCM.
     /// Pending input is continued by deferred preparation on the owning lane.
     ///
@@ -188,6 +195,7 @@ impl<S> Audio<S> {
         self.source.finish_deferred();
         result
     }
+
     fn seek_controlled(
         &mut self,
         position: Duration,
@@ -224,6 +232,7 @@ impl<S> Audio<S> {
         }
         self.source.finish_deferred();
     }
+
     fn pull_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
         if let Some(failure) = self.failure {
             return Err(AudioReadError::Stream {
@@ -263,6 +272,7 @@ impl<S> Audio<S> {
             }),
         }
     }
+
     /// Pull a chunk on the owning thread.
     ///
     /// # Errors
@@ -293,6 +303,7 @@ impl<S> Audio<S> {
         }
         Ok(outcome)
     }
+
     /// Copy interleaved samples from the open source.
     ///
     /// # Errors
@@ -300,6 +311,7 @@ impl<S> Audio<S> {
     pub fn read(&mut self, output: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(ReadBuffer::Interleaved(output))
     }
+
     /// Copy samples into equal-length channel planes.
     ///
     /// # Errors
@@ -310,6 +322,7 @@ impl<S> Audio<S> {
     ) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(ReadBuffer::Planar(output))
     }
+
     #[kithara::hang_watchdog]
     fn read_into(&mut self, mut output: ReadBuffer<'_, '_>) -> Result<ReadOutcome, AudioReadError> {
         let capacity = output.capacity()?;
@@ -525,6 +538,7 @@ impl<S> Drop for Audio<S> {
         self.release_seek_lock();
     }
 }
+
 impl<S> AudioRead for Audio<S> {
     fn cached_span(&self) -> Duration {
         self.playhead.cached()
@@ -549,6 +563,7 @@ impl<S> AudioRead for Audio<S> {
         }
     }
 }
+
 impl<S> AudioSession for Audio<S> {
     delegate::delegate! {
         to self {
@@ -565,6 +580,7 @@ impl<S> AudioSession for Audio<S> {
         self.emit.bus()
     }
 }
+
 impl<S> AudioControl for Audio<S> {
     delegate::delegate! {
         to self {
@@ -577,6 +593,7 @@ impl<S> AudioControl for Audio<S> {
         self.seek_controlled(position, false)
     }
 }
+
 impl<S: 'static> AudioSource for Audio<S> {
     type Chunk = AudioChunk;
 

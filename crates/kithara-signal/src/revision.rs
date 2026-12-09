@@ -69,6 +69,7 @@ mod tests {
             Value: Clone + Copy + Debug + Display + Eq + Hash + Ord + Into<u64> + From<NonZeroU64>,
         >() {
         }
+
         const FIRST: Revision<Tag> = Revision::first();
 
         assert_traits::<Revision<Tag>>();

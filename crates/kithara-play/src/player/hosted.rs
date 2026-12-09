@@ -12,6 +12,7 @@ use crate::{OutputSnapshot, PlayError, PlayWorker, ResourcePrep};
 pub trait DeckControl {
     /// The handle retained while the owner holds the deck.
     type Control;
+
     /// Hands out a control handle without binding or seating the deck.
     fn control(&self) -> Self::Control;
 }

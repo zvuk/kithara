@@ -49,18 +49,23 @@ impl SourceProbe for FixedProbe {
     fn byte_map(&self) -> Option<Arc<dyn crate::ByteMap>> {
         None
     }
+
     fn len(&self) -> Option<u64> {
         self.len
     }
+
     fn phase(&self) -> SourcePhase {
         self.phase
     }
+
     fn phase_at(&self, _range: Range<u64>) -> SourcePhase {
         self.phase
     }
+
     fn position(&self) -> u64 {
         self.position.load(Ordering::Acquire)
     }
+
     fn set_position(&self, pos: u64) {
         self.position.store(pos, Ordering::Release);
     }

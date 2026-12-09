@@ -315,6 +315,7 @@ fn collect_products<'a>(expr: &'a Expr, out: &mut Vec<Vec<&'a Expr>>) {
     struct Products<'a, 'o> {
         out: &'o mut Vec<Vec<&'a Expr>>,
     }
+
     impl<'a> Visit<'a> for Products<'a, '_> {
         fn visit_expr(&mut self, expr: &'a Expr) {
             if let Some((left, right)) = product(expr) {
@@ -410,6 +411,7 @@ fn reads_sequence(
         tainted: &'a BTreeSet<String>,
         found: bool,
     }
+
     impl<'ast> Visit<'ast> for Reads<'_> {
         fn visit_expr(&mut self, expr: &'ast Expr) {
             if self.found || self.place.is_some_and(|place| key(expr) == place) {
@@ -417,6 +419,7 @@ fn reads_sequence(
             }
             visit::visit_expr(self, expr);
         }
+
         fn visit_expr_path(&mut self, path: &'ast ExprPath) {
             if let Some(name) = path.path.get_ident()
                 && self.owner != Some(name)
@@ -441,6 +444,7 @@ fn contains(expr: &Expr, place: &str) -> bool {
         place: &'a str,
         found: bool,
     }
+
     impl<'ast> Visit<'ast> for Contains<'_> {
         fn visit_expr(&mut self, expr: &'ast Expr) {
             if key(expr) == self.place {
@@ -462,6 +466,7 @@ fn idents(pat: &Pat, out: &mut BTreeSet<String>) {
     struct Idents<'a> {
         out: &'a mut BTreeSet<String>,
     }
+
     impl<'ast> Visit<'ast> for Idents<'_> {
         fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
             self.out.insert(pat.ident.to_string());

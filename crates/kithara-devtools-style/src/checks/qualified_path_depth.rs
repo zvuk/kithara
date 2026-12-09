@@ -1231,6 +1231,7 @@ impl QualifiedPathDepthConfig {
         matches_any(&included, rel) && !matches_any(&excluded, rel)
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1530,6 +1531,7 @@ mod tests {
 
         assert_eq!(once, twice, "the fix reaches a fixed point");
     }
+
     #[test]
     fn a_gated_match_arm_does_not_earn_an_import() {
         let src = "use kithara_decode::Backend as B;\nfn f(b: B) -> u8 {\n    match b {\n        #[cfg(feature = \"apple\")]\n        kithara_decode::Backend::Apple => 1,\n        _ => 0,\n    }\n}\n";

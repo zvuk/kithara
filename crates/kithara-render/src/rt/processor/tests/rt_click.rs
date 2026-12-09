@@ -24,6 +24,7 @@ use crate::{
         packet_tests::{PacketRing, chunk},
     },
 };
+
 const SAMPLE_RATE: u32 = 48_000;
 const BLOCK_FRAMES: usize = 128;
 const SECOND_LEVEL: f32 = 0.25;

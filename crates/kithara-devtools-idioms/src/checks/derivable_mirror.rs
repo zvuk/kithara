@@ -221,6 +221,7 @@ impl From<Policy> for Output { fn from(value: Policy) -> Self { match value { Po
 "#;
         assert!(check_source(source).is_empty());
     }
+
     #[test]
     fn ignores_empty_matches_for_uninhabited_sources() {
         let source = r#"

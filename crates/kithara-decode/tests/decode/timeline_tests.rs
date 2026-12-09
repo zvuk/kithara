@@ -12,6 +12,7 @@ use kithara_test_utils::{
 type TestDecoderConfig = DecoderConfig<NoResamplerBackend, TestPools>;
 
 use kithara_test_fixtures::fixtures::tone_wav;
+
 #[kithara::test(platform = all)]
 fn test_progressive_file_timeline_monotonic(tone_wav: &'static [u8]) {
     let reader = Cursor::new(tone_wav);

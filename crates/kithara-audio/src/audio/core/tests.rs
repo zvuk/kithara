@@ -27,8 +27,10 @@ struct StagedSource {
     pending_seek: bool,
     preparations: Option<Arc<AtomicU64>>,
 }
+
 impl AudioSource for StagedSource {
     type Chunk = AudioChunk;
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, crate::AudioReadError> {
         self.chunks.clear();
         if self.pending_seek {
@@ -44,18 +46,22 @@ impl AudioSource for StagedSource {
             landed_at: target,
         })
     }
+
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
         self.spec.sample_rate = rate;
     }
+
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         Some(self.spec.sample_rate)
     }
+
     fn prepare_deferred(&mut self) -> Option<AudioSpec> {
         if let Some(preparations) = &self.preparations {
             preparations.fetch_add(1, Ordering::Relaxed);
         }
         None
     }
+
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         if let Some(failure) = self.failure.take() {
             return TrackStep::Failed(failure);
@@ -67,6 +73,7 @@ impl AudioSource for StagedSource {
             })
     }
 }
+
 fn fixture(spec: AudioSpec, chunks: Vec<AudioChunk>) -> Audio<()> {
     Audio::new(
         Box::new(StagedSource {
@@ -96,6 +103,7 @@ fn context() -> AudioContext {
         cancel: CancelScope::new(None).token(),
     }
 }
+
 fn timed_chunk(
     pools: &Pools,
     pcm: &[f32],
@@ -391,6 +399,7 @@ fn seek_owns_one_abr_lock_until_post_seek_consumption(
         assert!(!handle.is_locked());
     }
 }
+
 #[kithara::test]
 fn reads_preserve_consecutive_rendered_source_spans_and_revisions(cursor_half: Vec<f32>) {
     let pools = pools();
@@ -475,6 +484,7 @@ fn reads_preserve_consecutive_rendered_source_spans_and_revisions(cursor_half: V
         SourceSpan::new(112, 114, rate, 1).map(|span| span.with_render_revision(8))
     );
 }
+
 #[kithara::test]
 fn planar_read_crosses_chunks_but_preserves_mapping_boundaries() {
     let config = kithara_bufpool::PoolConfig::builder()
@@ -545,6 +555,7 @@ fn planar_read_crosses_chunks_but_preserves_mapping_boundaries() {
     );
     assert_eq!(audio.cursor.consumed_frames(), 0);
 }
+
 #[cfg(not(target_arch = "wasm32"))]
 #[kithara::test(hang_timeout_secs(1))]
 fn preload_returns_when_the_producer_has_delivered_nothing() {

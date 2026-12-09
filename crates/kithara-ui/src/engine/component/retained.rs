@@ -26,12 +26,15 @@ pub(crate) trait Component {
     fn cancel_pointer(&mut self) {}
     fn captures_pointer(&self) -> bool;
     fn cursor(&self, hit: &Hit) -> CursorShape;
+
     fn event_path(&self) -> &str {
         self.path()
     }
+
     fn focusable(&self) -> bool {
         false
     }
+
     fn handle(
         &mut self,
         input: Input<'_>,
@@ -39,9 +42,11 @@ pub(crate) trait Component {
         index: Option<usize>,
         now: Instant,
     ) -> (Outcome<EngineEvent>, Option<&'static str>);
+
     fn handle_key(&mut self, _input: Input<'_>) -> (Outcome<EngineEvent>, Option<&'static str>) {
         (Outcome::IGNORED, None)
     }
+
     fn kind(&self) -> Kind;
     fn path(&self) -> &str;
 }

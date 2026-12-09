@@ -730,6 +730,7 @@ where
         Ok(())
     }
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_assets::{AssetStore, StorageBackend};
@@ -1349,6 +1350,7 @@ mod tests {
             "config failure must not emit Loading"
         );
     }
+
     #[kithara::test]
     fn initial_load_output_demand_ignores_failed_and_cancelled_entries(
         #[by_ref] worker_owner: &WorkerOwner,

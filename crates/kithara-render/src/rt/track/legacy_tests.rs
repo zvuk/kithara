@@ -33,6 +33,7 @@ enum TrackStateScenario {
     StartPreloading,
     StopAfterPlay,
 }
+
 #[derive(Clone, Copy)]
 enum ReadOutcomeScenario {
     Playing,
@@ -43,20 +44,25 @@ struct Fixture {
     track: PlayerTrack,
     packets: PacketRing,
 }
+
 impl std::ops::Deref for Fixture {
     type Target = PlayerTrack;
+
     fn deref(&self) -> &Self::Target {
         &self.track
     }
 }
+
 impl std::ops::DerefMut for Fixture {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.track
     }
 }
+
 fn spec() -> AudioSpec {
     AudioSpec::stereo(NonZeroU32::new(44_100).expect("sample rate"))
 }
+
 fn packet(input: &'static [u8], frames: usize, source: u64, segment: SegmentId) -> PcmPacket {
     let samples: Vec<_> = input
         .as_chunks::<4>()
@@ -69,6 +75,7 @@ fn packet(input: &'static [u8], frames: usize, source: u64, segment: SegmentId) 
     let pcm = chunk(spec(), segment, 0, source, &samples);
     PcmPacket::Chunk(Box::new(pcm))
 }
+
 fn make_track_with(input: &'static [u8], seconds: f64, _slot: Slot) -> Fixture {
     let duration = Duration::from_secs_f64(seconds);
     let frames = u64::try_from(spec().frames_for(duration).expect("source frames").get())
@@ -92,15 +99,18 @@ fn make_track_with(input: &'static [u8], seconds: f64, _slot: Slot) -> Fixture {
         packets,
     }
 }
+
 fn make_track(input: &'static [u8]) -> Fixture {
     make_track_with(input, 60.0, ITEM)
 }
+
 fn start(track: &mut PlayerTrack) {
     track.start(Fade::Crossfade(crate::mock::envelope(CrossfadeSettings {
         duration: Seconds(0.0),
         ..Default::default()
     })));
 }
+
 fn render_track(
     track: &mut PlayerTrack,
     scratch: &mut [&mut [f32]],
@@ -137,6 +147,7 @@ fn render_track(
     track.advance(range, sink);
     outcome
 }
+
 fn collect_notifications(rx: &mut impl Consumer<Item = DeckEvent>) -> Vec<DeckEvent> {
     let mut events = Vec::new();
     while let Some(event) = rx.try_pop() {
@@ -144,6 +155,7 @@ fn collect_notifications(rx: &mut impl Consumer<Item = DeckEvent>) -> Vec<DeckEv
     }
     events
 }
+
 fn drain_eof_stop_notifications(
     rx: &mut impl Consumer<Item = DeckEvent>,
     saw_partial: bool,
@@ -158,6 +170,7 @@ fn drain_eof_stop_notifications(
     }
     count
 }
+
 #[kithara::test(tokio)]
 #[case(TrackStateScenario::StartPreloading, (SlotState::Stopped, true, false))]
 #[case(TrackStateScenario::FadeIn, (SlotState::Playing, false, false))]

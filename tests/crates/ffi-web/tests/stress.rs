@@ -1367,6 +1367,7 @@ async fn stress_seek_pcm_window_after_seek_must_not_loop_fragment_jitter(
 async fn stress_source() -> (TestServerHelper, Url) {
     create_stress_source(false).await
 }
+
 #[kithara::fixture]
 async fn jitter_source() -> (TestServerHelper, Url) {
     create_stress_source(true).await

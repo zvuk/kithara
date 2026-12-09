@@ -9,6 +9,7 @@ use crate::{consts, store::AssetStoreConfig};
 pub trait CachePolicy: Clone + Send + Sync + 'static {
     /// Base number of entries before pinned entries extend the cache.
     fn capacity(&self) -> NonZeroUsize;
+
     /// Optional byte limit used when a cached reader or writer is released.
     fn max_bytes(&self) -> Option<u64>;
 }

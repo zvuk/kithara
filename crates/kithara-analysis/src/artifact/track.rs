@@ -70,6 +70,7 @@ impl TrackAnalysis {
     pub const fn loudness(&self) -> Option<LoudnessSummary> {
         self.loudness
     }
+
     #[must_use]
     pub const fn active_bounds(&self) -> Option<ActiveBounds> {
         self.active_bounds

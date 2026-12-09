@@ -45,9 +45,11 @@ const SEED: usize = 512;
 fn rate() -> NonZeroU32 {
     NonZeroU32::new(RATE).expect("fixture rate")
 }
+
 fn spec() -> AudioSpec {
     AudioSpec::stereo(rate())
 }
+
 fn instant() -> Fade {
     Fade::Crossfade(kithara_render::mock::envelope(CrossfadeSettings {
         duration: Seconds(0.0),

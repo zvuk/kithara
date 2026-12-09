@@ -26,6 +26,7 @@ pub(super) const LIBRARY: &[&str] = &[
 pub(super) const TUNNEL: &[&str] = &["library_mp3_zvuk_27390231"];
 /// A straight 48 kHz techno track, the Tunnel's counterpart at the session rate.
 pub(super) const ZVUK_176114086: &[&str] = &["library_flac_48k_zvuk_176114086"];
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Provider {
     Synthetic,

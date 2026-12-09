@@ -71,6 +71,7 @@ pub(super) fn validate_callback_tail_targets(directory: &Path) -> Result<()> {
     io::reject_symlink(&directory.join(format!("{stem}.md")))?;
     Ok(())
 }
+
 pub(super) fn write_callback_tail(
     directory: &Path,
     summary: &CallbackTailSummary<'_>,

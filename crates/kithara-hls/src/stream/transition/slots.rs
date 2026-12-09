@@ -21,6 +21,7 @@ use super::super::{
     session::HlsSession,
 };
 use crate::variant::HlsVariant;
+
 pub(in crate::stream) struct SessionSlots<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -572,6 +573,7 @@ pub(super) fn unsupported_pending_claim() -> StreamError {
         "unsupported pending ABR claim state",
     )))
 }
+
 #[cfg(test)]
 mod tests {
     use std::io::Read;

@@ -7,6 +7,7 @@ use super::rebuild::{route_signal_source, test_source};
 use crate::{
     AudioSource, SeekOutcome, TrackStep, WaitingReason, pipeline::source::core::OwnerPhase,
 };
+
 #[kithara::test(tokio)]
 async fn is_terminal_for_each_phase() {
     let mut fixture = test_source(0).await;
@@ -25,6 +26,7 @@ async fn is_terminal_for_each_phase() {
     };
     assert!(matches!(fixture.source.step_track(), TrackStep::Failed(_)));
 }
+
 #[kithara::test(tokio)]
 async fn map_source_phase_table(route_pcm: RoutePcm) {
     for (phase, expected) in [
@@ -57,6 +59,7 @@ async fn map_source_phase_table(route_pcm: RoutePcm) {
     };
     assert!(matches!(fixture.source.step_track(), TrackStep::Failed(_)));
 }
+
 #[kithara::test]
 fn seek_context_copy_and_eq() {
     let ctx = SeekOutcome::Landed {
@@ -71,6 +74,7 @@ fn seek_context_copy_and_eq() {
     assert_eq!(landed_at, Duration::from_secs(42));
     assert_eq!(target, Duration::from_millis(500));
 }
+
 #[kithara::test(tokio)]
 async fn at_eof_allows_seek_transition() {
     let mut fixture = test_source(0).await;

@@ -58,6 +58,7 @@ use crate::{HostCore, HostOwner, HostSettings, PlayError, consts, rt::SessionOut
 
 #[cfg(feature = "offline")]
 type BaseCommand = HostCommand<dyn HostedDeck<TestPools>>;
+
 #[cfg(feature = "offline")]
 enum Command {
     Host(BaseCommand),
@@ -66,14 +67,17 @@ enum Command {
         reply: mpsc::Sender<Vec<f32>>,
     },
 }
+
 #[cfg(feature = "offline")]
 impl From<BaseCommand> for Command {
     fn from(command: BaseCommand) -> Self {
         Self::Host(command)
     }
 }
+
 #[cfg(feature = "offline")]
 struct RigOwner(HostCore<TestPools>);
+
 #[cfg(feature = "offline")]
 impl HostSettingsExec<()> for RigOwner {
     type At = When<SessionFrame>;
@@ -102,10 +106,12 @@ impl HostSettingsExec<()> for RigOwner {
         }
     }
 }
+
 #[cfg(feature = "offline")]
 impl HostOwner<TestPools> for RigOwner {
     type Command = Command;
     type Deck = dyn HostedDeck<TestPools>;
+
     fn apply(&mut self, command: Command) -> Result<Option<Seq>, PlayError> {
         match command {
             Command::Host(command) => self.0.apply(command),

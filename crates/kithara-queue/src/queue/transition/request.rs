@@ -758,6 +758,7 @@ where
         }
         Ok(())
     }
+
     fn reject_load(
         &mut self,
         index: usize,

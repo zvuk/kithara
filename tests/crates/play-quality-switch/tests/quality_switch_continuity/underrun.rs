@@ -24,7 +24,6 @@ const CAPTURE_FRAME: usize = SAMPLE_RATE as usize;
 /// The target segment the switch at [`CAPTURE_FRAME`] lands on.
 const TARGET_SWITCH_SEGMENT: usize = 1;
 const MAX_EXTRA_SILENT_FRAMES: usize = 2;
-
 const AAC_TO_FLAC: Transition = Transition::new("aac-to-flac", AAC_HIGH, FLAC);
 
 #[derive(Debug)]

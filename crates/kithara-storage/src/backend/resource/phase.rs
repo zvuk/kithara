@@ -23,6 +23,7 @@ pub trait ResourcePhase: sealed::Sealed {
     gat
 )]
 pub struct Active;
+
 /// Sealed, fully-written phase: read-final, reactivatable.
 #[derive(kithara_derive::Phase)]
 #[phase(
@@ -34,6 +35,7 @@ pub struct Active;
     gat
 )]
 pub struct Committed;
+
 /// Cloneable read-only view minted from an `Active` or `Committed` handle.
 #[derive(kithara_derive::Phase)]
 #[phase(

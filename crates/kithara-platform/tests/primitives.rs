@@ -13,9 +13,11 @@ mod mutex_bounds {
         trait AmbiguousIfSend<A> {
             const CHECK: bool;
         }
+
         impl<T: ?Sized> AmbiguousIfSend<()> for T {
             const CHECK: bool = true;
         }
+
         impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {
             const CHECK: bool = true;
         }
@@ -26,9 +28,11 @@ mod mutex_bounds {
         trait AmbiguousIfSync<A> {
             const CHECK: bool;
         }
+
         impl<T: ?Sized> AmbiguousIfSync<()> for T {
             const CHECK: bool = true;
         }
+
         impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {
             const CHECK: bool = true;
         }

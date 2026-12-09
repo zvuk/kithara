@@ -38,36 +38,42 @@ impl ReferenceAudio {
             Self::Hls(audio) => audio.event_bus().subscribe(),
         }
     }
+
     fn spec(&self) -> AudioSpec {
         match self {
             Self::File(audio) => audio.spec(),
             Self::Hls(audio) => audio.spec(),
         }
     }
+
     fn media_origin(&self) -> Option<Duration> {
         match self {
             Self::File(audio) => audio.media_origin(),
             Self::Hls(audio) => audio.media_origin(),
         }
     }
+
     fn segment(&self) -> SegmentId {
         match self {
             Self::File(audio) => audio.segment(),
             Self::Hls(audio) => audio.segment(),
         }
     }
+
     fn committed_segment(&self) -> Option<SegmentId> {
         match self {
             Self::File(audio) => audio.committed_segment(),
             Self::Hls(audio) => audio.committed_segment(),
         }
     }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         match self {
             Self::File(audio) => audio.seek(target),
             Self::Hls(audio) => audio.seek(target),
         }
     }
+
     async fn preload(&mut self) -> Result<(), AudioReadError> {
         match self {
             Self::File(audio) => {
@@ -80,6 +86,7 @@ impl ReferenceAudio {
             }
         }
     }
+
     fn read_planar<'a>(
         &mut self,
         output: &'a mut [&'a mut [f32]],

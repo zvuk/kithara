@@ -1,4 +1,5 @@
 use std::num::{NonZeroU32, NonZeroUsize};
+
 /// Why a stream's geometry cannot size a deck's decoder buffers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum BufferGeometryError {

@@ -72,6 +72,7 @@ pub struct TestMixer {
 
 impl std::ops::Deref for TestMixer {
     type Target = DeckMixer<TestSessionInbox>;
+
     fn deref(&self) -> &Self::Target {
         &self.mixer
     }
@@ -84,6 +85,7 @@ pub struct TestEnds {
 
 impl std::ops::Deref for TestEnds {
     type Target = DeckEnds;
+
     fn deref(&self) -> &Self::Target {
         &self.deck
     }

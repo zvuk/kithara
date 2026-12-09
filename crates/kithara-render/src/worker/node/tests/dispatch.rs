@@ -28,6 +28,7 @@ struct Gated {
 impl Open for Gated {
     type Opened = ();
     type Lane = Self;
+
     async fn open(self, _: Duration, _: LaneStart, _: Inbox<LaneProtocol>) -> OpenResult<(), Self> {
         Ok(((), self, FrameCount::new(0)))
     }
@@ -58,6 +59,7 @@ impl Task for Gated {
         }
         result
     }
+
     fn recycle(&mut self) {
         self.node.recycle();
         if let Some(reached) = self.reached.take() {

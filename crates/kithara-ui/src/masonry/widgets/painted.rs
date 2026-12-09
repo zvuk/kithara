@@ -291,6 +291,7 @@ where
         }
         list.finish()
     }
+
     fn hover(&mut self, hovered: bool) -> bool {
         if !Painter::READS_POINTER {
             return false;

@@ -1251,6 +1251,7 @@ fn seek_rearms_preload_gate_before_worker_refill() {
     fixture.begin_at(SegmentId::FIRST.next().next(), Duration::from_millis(250));
     assert!(!fixture.lane.is_preloaded());
 }
+
 #[kithara::test]
 fn off_rt_read_publishes_the_seek_completion_it_births() {
     let mut fixture = LaneFixture::new();
@@ -1265,6 +1266,7 @@ fn off_rt_read_publishes_the_seek_completion_it_births() {
     );
     assert!(fixture.sender.receipts().next().is_none());
 }
+
 #[kithara::test]
 fn an_adopted_realtime_mode_moves_the_reader_events_with_the_ring() {
     let mut fixture = LaneFixture::new();
@@ -1284,6 +1286,7 @@ fn an_adopted_realtime_mode_moves_the_reader_events_with_the_ring() {
     );
     assert!(fixture.sender.receipts().next().is_none());
 }
+
 #[kithara::test]
 fn realtime_read_leaves_its_seek_completion_for_the_shell() {
     let mut fixture = LaneFixture::new();
@@ -1304,6 +1307,7 @@ fn realtime_read_leaves_its_seek_completion_for_the_shell() {
     );
     assert!(fixture.sender.receipts().next().is_none());
 }
+
 #[kithara::test]
 fn post_seek_output_reaches_the_bus_once_the_shell_flushes() {
     let mut fixture = LaneFixture::new();

@@ -346,6 +346,7 @@ where
         self.tracks.cancel_loads();
     }
 }
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::{

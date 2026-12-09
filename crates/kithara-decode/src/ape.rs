@@ -127,6 +127,7 @@ where
     fn spec(&self) -> AudioSpec {
         self.spec
     }
+
     fn media_origin(&self) -> Option<Duration> {
         Some(Duration::ZERO)
     }
@@ -138,6 +139,7 @@ where
     fn duration(&self) -> Option<crate::DecoderDuration> {
         Some(crate::DecoderDuration::RawLength(self.duration))
     }
+
     fn update_byte_len(&self, _len: u64) {}
 
     fn prepare_next_chunk(&mut self) {

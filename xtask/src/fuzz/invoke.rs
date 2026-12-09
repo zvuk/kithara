@@ -409,6 +409,7 @@ mod tests {
     use crate::fuzz::record::test_record;
 
     struct RemoveOnDrop(Vec<PathBuf>);
+
     impl Drop for RemoveOnDrop {
         fn drop(&mut self) {
             for p in &self.0 {

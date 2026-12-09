@@ -26,6 +26,7 @@ use crate::{
 
 mod consts {
     use super::Duration;
+
     /// One beat of the 120 BPM fixture at 48 kHz.
     pub(super) const BEAT_FRAMES: usize = 24_000;
     pub(super) const BEAT_ENERGY_TOLERANCE: f64 = 0.05;

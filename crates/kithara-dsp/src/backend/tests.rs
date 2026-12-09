@@ -668,6 +668,7 @@ const CUTOFFS: [[f64; 4]; 2] = [
     [1_000.0, 2_000.0, 4_000.0, 8_000.0],
     [3_000.0, 5_000.0, 7_000.0, 9_000.0],
 ];
+
 /// Section coefficients per half of the stream: the second half retunes.
 fn halves(sections: usize) -> [Vec<[f32; 5]>; 2] {
     CUTOFFS.map(|cutoffs| {
@@ -2022,6 +2023,7 @@ fn native_and_fallback_interpolation_keep_scalar_order_and_endpoints() {
         }
     }
 }
+
 #[kithara::test]
 fn native_and_fallback_ratio_and_conversion_keep_integer_precision_and_prefix() {
     for first in [

@@ -56,6 +56,7 @@ fn typed_layout_operations_reuse_preallocated_signal_storage() {
     assert_eq!(left, [0.25; 8]);
     assert_eq!(right, [0.25; 8]);
 }
+
 const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 const SIX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(5);
 const TWELVE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(11);

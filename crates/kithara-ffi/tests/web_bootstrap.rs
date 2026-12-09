@@ -282,6 +282,7 @@ mod admission {
         pub(super) fn worklet_imports(&self) -> u32 {
             self.observation.imports.get()
         }
+
         pub(super) fn bootstrap_requests(&self) -> u32 {
             self.observation.requests.get()
         }
@@ -469,9 +470,11 @@ mod admission {
     fn get(object: &JsValue, name: &str) -> Result<JsValue, JsValue> {
         Reflect::get(object, &name.into())
     }
+
     fn function(object: &JsValue, name: &str) -> Result<Function, JsValue> {
         get(object, name)?.dyn_into()
     }
+
     fn apply(target: &JsValue, receiver: &JsValue, args: &JsValue) -> Result<JsValue, JsValue> {
         Reflect::apply(
             target.unchecked_ref::<Function>(),
