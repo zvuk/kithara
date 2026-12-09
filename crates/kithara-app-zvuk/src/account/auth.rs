@@ -124,7 +124,8 @@ fn decode<T: DeserializeOwned, E>(reply: Result<Bytes, E>) -> Option<T> {
         .map(|envelope| envelope.result)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use bytes::Bytes;
     use kithara_app_library::AccessToken;
