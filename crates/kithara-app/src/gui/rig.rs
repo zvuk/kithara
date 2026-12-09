@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use arc_swap::ArcSwap;
 use iced::window::Id;
 #[cfg(feature = "broadcast")]
@@ -79,6 +81,12 @@ impl Rig {
     /// Budget for a wait the engine answers on its own: a command lands, a
     /// snapshot publishes, a deck reports what it opened.
     pub(crate) const DEADLINE: Duration = Duration::from_secs(2);
+
+    /// Frames one callback of the rig's device renders. The offline host
+    /// takes each callback as a single quantum, so a callback costs one turn
+    /// of the session task rather than one per default host block.
+    pub(crate) const DEVICE_BLOCK_FRAMES: NonZeroU32 =
+        NonZeroU32::new(1_024).expect("nonzero block");
 
     /// Budget for a wait that only ends once `audio` has played: a track
     /// reaching its own end, an entry quantized to the host's bar, a
@@ -261,8 +269,12 @@ impl Rig {
     pub(super) fn playback_rig(analysis: AnalysisHandle, queue: QueueConfigPatch) -> Self {
         let (runtime, mut config) = test_fixture::runtime_and_config();
         config.queue = queue;
-        let host = crate::pools::host(HostConfig::offline(config.worker.pools().clone()).build())
-            .expect("test host");
+        let host = crate::pools::host(
+            HostConfig::offline(config.worker.pools().clone())
+                .max_block_frames(Self::DEVICE_BLOCK_FRAMES)
+                .build(),
+        )
+        .expect("test host");
         Self::with_host(
             runtime,
             &config,
@@ -368,7 +380,7 @@ impl Rig {
         loop {
             let _ = __hang_detector.remaining();
             let before = progress(self);
-            crate::engine::render_fixture(self, 1024);
+            crate::engine::render_fixture(self, Self::DEVICE_BLOCK_FRAMES.get().into());
             self.engine.tick();
             self.engine.publish();
             step(self);
@@ -403,8 +415,12 @@ impl Rig {
     pub(crate) fn offline_with(configure: impl FnOnce(&mut AppConfig)) -> Self {
         let (runtime, mut config) = test_fixture::runtime_and_config();
         configure(&mut config);
-        let host = crate::pools::host(HostConfig::offline(config.worker.pools().clone()).build())
-            .expect("test host");
+        let host = crate::pools::host(
+            HostConfig::offline(config.worker.pools().clone())
+                .max_block_frames(Self::DEVICE_BLOCK_FRAMES)
+                .build(),
+        )
+        .expect("test host");
 
         let mut states = Vec::new();
         let mut rig = Self::build(
