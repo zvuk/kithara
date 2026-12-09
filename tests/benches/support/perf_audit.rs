@@ -1,4 +1,3 @@
-
 struct NativeWork<F> {
     action: F,
     case: usize,

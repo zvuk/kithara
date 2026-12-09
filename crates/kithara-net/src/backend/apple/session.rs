@@ -28,6 +28,7 @@ use crate::{
 };
 
 pub(super) type TaskId = NSUInteger;
+
 #[derive(Clone, Debug, Eq, PartialEq, kithara_derive::Mirror)]
 #[mirror(from_ref = NetOptions)]
 struct SharedSessionKey {

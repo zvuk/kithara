@@ -183,6 +183,7 @@ pub enum DownloaderEvent {
         to: RequestPriority,
     },
 }
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU64;

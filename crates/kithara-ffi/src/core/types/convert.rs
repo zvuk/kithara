@@ -96,6 +96,7 @@ impl From<CrossfadeSettings> for FfiCrossfadeSettings {
 
 impl TryFrom<FfiCrossfadeSettings> for CrossfadeSettings {
     type Error = FfiError;
+
     fn try_from(value: FfiCrossfadeSettings) -> Result<Self, Self::Error> {
         let curve = match value.curve {
             FfiCrossfadeCurve::Linear => CrossfadeCurve::Linear,
@@ -114,6 +115,7 @@ impl TryFrom<FfiCrossfadeSettings> for CrossfadeSettings {
 
 impl TryFrom<FfiPlaybackOrder> for PlaybackOrder {
     type Error = FfiError;
+
     fn try_from(value: FfiPlaybackOrder) -> Result<Self, Self::Error> {
         match value {
             FfiPlaybackOrder::Sequential => Ok(Self::Sequential),
@@ -137,6 +139,7 @@ impl From<PlaybackOrder> for FfiPlaybackOrder {
 
 impl TryFrom<FfiActionAtItemEnd> for ActionAtItemEnd {
     type Error = FfiError;
+
     fn try_from(value: FfiActionAtItemEnd) -> Result<Self, Self::Error> {
         match value {
             FfiActionAtItemEnd::Advance => Ok(Self::Advance),
@@ -195,6 +198,7 @@ impl From<TimeRange> for FfiTimeRange {
 
 impl TryFrom<FfiTransition> for Transition {
     type Error = FfiError;
+
     fn try_from(t: FfiTransition) -> Result<Self, Self::Error> {
         Ok(match t {
             FfiTransition::Cut => Self::None,

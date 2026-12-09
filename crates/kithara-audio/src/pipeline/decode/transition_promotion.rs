@@ -341,8 +341,8 @@ pub(crate) mod preparation {
         pub(crate) fn prepare(mut self, wait: PrepareWait) -> PreparedIncoming {
             let outcome = self.generation.prepare_incoming(self.target, wait);
             PreparedIncoming {
-                generation: self.generation,
                 outcome,
+                generation: self.generation,
             }
         }
     }

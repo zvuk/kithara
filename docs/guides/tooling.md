@@ -21,6 +21,8 @@ count printed ahead of it.
 
 - `just lint style --fix`, `just lint idioms --fix`, and `just lint all --fix`
   rewrite in place, then re-run the checks so the printed report is what remains.
+  The style fixers run as a chain repeated until none of them writes, so a
+  reorder never leaves touching items for `declaration_spacing` to report.
 - `just lint arch --fix` only prints the plan; add `--apply` to write.
 - `just lint ast-grep --fix` applies the rules declaring a `fix:` block; the rest
   stay reporting-only. `just lint typos --fix` and `just lint audit-clippy --fix`

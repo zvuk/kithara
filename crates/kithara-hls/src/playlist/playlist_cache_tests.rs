@@ -37,6 +37,7 @@ impl kithara_abr::Abr for MockPeer {
         self.cancel.clone()
     }
 }
+
 impl Peer for MockPeer {}
 
 async fn playlist_server(body: Bytes) -> (TestHttpServer, Arc<AtomicUsize>) {

@@ -22,6 +22,7 @@ impl Decoder for LayoutSequence {
     fn duration(&self) -> Option<crate::DecoderDuration> {
         None
     }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         Ok(match self.chunks.pop_front() {
             Some(chunk) => {
@@ -31,12 +32,15 @@ impl Decoder for LayoutSequence {
             None => DecoderChunkOutcome::Eof,
         })
     }
+
     fn seek(&mut self, _: Duration) -> DecodeResult<DecoderSeekOutcome> {
         unreachable!("sequence is not seekable")
     }
+
     fn spec(&self) -> AudioSpec {
         self.spec
     }
+
     fn update_byte_len(&self, _: u64) {}
 }
 

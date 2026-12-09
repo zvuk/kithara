@@ -127,8 +127,8 @@ where
         self.load_error = Some(failure);
         self.pending = Some(PendingPacket {
             packet: PcmPacket::Failed {
-                segment: self.source.cursor().segment,
                 failure,
+                segment: self.source.cursor().segment,
             },
             source_end: None,
         });
@@ -372,6 +372,7 @@ where
         self.source.finish_deferred();
         self.port.flush();
     }
+
     fn tick(&mut self) -> TickResult {
         if let Err(error) = self.synchronize() {
             self.fail(error);

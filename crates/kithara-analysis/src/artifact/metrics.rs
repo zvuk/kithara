@@ -36,10 +36,12 @@ impl LoudnessSummary {
     pub const fn integrated_lufs(self) -> f32 {
         self.integrated_lufs
     }
+
     #[must_use]
     pub const fn true_peak_dbtp(self) -> f32 {
         self.true_peak_dbtp
     }
+
     #[must_use]
     pub const fn lra_lu(self) -> Option<f32> {
         self.lra_lu
@@ -77,10 +79,12 @@ impl ActiveBounds {
     pub const fn first_sound_frame(self) -> u64 {
         self.first_sound_frame
     }
+
     #[must_use]
     pub const fn last_sound_frame(self) -> u64 {
         self.last_sound_frame
     }
+
     #[must_use]
     pub const fn threshold_dbfs(self) -> f32 {
         self.threshold_dbfs

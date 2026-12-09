@@ -208,6 +208,7 @@ impl<T: StreamType> StreamAudioSource<T> {
 
 impl<T: StreamType> AudioSource for StreamAudioSource<T> {
     type Chunk = AudioChunk;
+
     fn commit_source_end(&mut self, end: crate::SourceEnd, meta: kithara_signal::AudioChunkInfo) {
         if meta.source_revision == self.decode.discontinuity().revision()
             && meta.visible_origin == self.decode.active().visible_origin()
@@ -217,6 +218,7 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         }
         self.release_seek_abr();
     }
+
     delegate::delegate! {
         to self.decode.active() {
             fn native_pcm_basis(&self) -> Option<kithara_signal::AudioChunkInfo>;
@@ -240,21 +242,26 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
             decoded_end,
         )
     }
+
     fn discontinuity(&self) -> Option<crate::SourceDiscontinuity> {
         Some(self.decode.discontinuity())
     }
+
     fn seek(&mut self, position: Duration) -> Result<SeekOutcome, crate::AudioReadError> {
         self.seek_selected(position, false)
     }
+
     fn seek_for_render(
         &mut self,
         position: Duration,
     ) -> Result<SeekOutcome, crate::AudioReadError> {
         self.seek_selected(position, true)
     }
+
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         self.host_rate
     }
+
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
         if matches!(self.phase, OwnerPhase::Failed { .. }) || self.host_rate == Some(rate) {
             return;
@@ -294,6 +301,7 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         }
         self.emit.flush();
     }
+
     fn prepare_deferred(&mut self) -> Option<kithara_signal::AudioSpec> {
         if matches!(
             self.phase,
@@ -315,6 +323,7 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         }
         Some(self.decode.output_spec())
     }
+
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         if matches!(
             self.phase,
@@ -353,6 +362,7 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         );
         self.apply_decode_action(action)
     }
+
     fn warm_up(&mut self) {
         let _ = self.shared_stream.len();
     }
@@ -615,8 +625,8 @@ impl<T: StreamType> StreamAudioSource<T> {
         enqueue_generation_installed(
             &self.emit,
             &GenerationInstalled {
-                backend: self.decoder_backend,
                 cause,
+                backend: self.decoder_backend,
                 generation: self.decode.active(),
                 gapless_mode: self.decode.gapless_mode(),
                 host_sample_rate: self.host_rate.map_or(0, NonZeroU32::get),

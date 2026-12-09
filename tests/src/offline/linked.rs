@@ -1014,6 +1014,7 @@ where
     pub fn observe<Value>(&self, read: impl FnOnce(&LinkObservation) -> Value) -> Value {
         read(&self.observation.lock())
     }
+
     pub async fn read_snapshot(&self) -> Vec<(LinkedSnapshot<TrackSnapshot>, SlotSnapshot)> {
         self.read_snapshot_with(|_, snapshot| snapshot).await
     }
@@ -1075,6 +1076,7 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     type Target = QueueControl<S>;
+
     fn deref(&self) -> &Self::Target {
         &self.control
     }
@@ -1407,6 +1409,7 @@ where
         }
         self.publish();
     }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         if let TrackReceipt::Loaded(receipt) = &receipt {
             let verdict = match receipt.outcome() {
@@ -1441,6 +1444,7 @@ where
         HostedDeck::settle(&mut self.inner, receipt, pass, out);
         self.publish_pass(pass);
     }
+
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::tick(&mut self.inner, pass, out);
         self.publish_pass(pass);
@@ -1457,6 +1461,7 @@ where
     fn entry(&self, bound: Bound) -> Option<SessionFrame> {
         Player::entry(&self.inner, bound)
     }
+
     fn apply(
         &mut self,
         command: Self::Command,
@@ -1466,15 +1471,18 @@ where
         self.publish();
         Ok(seq)
     }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
         let settled = Player::settle(&mut self.inner, receipt, out);
         self.publish();
         settled
     }
+
     fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
         Player::tick(&mut self.inner, now, out);
         self.publish();
     }
+
     fn snapshot(&self) -> Self::Snapshot {
         Player::snapshot(&self.inner)
     }
@@ -1514,6 +1522,7 @@ where
         self.publish();
         Ok(seq)
     }
+
     fn retime(
         &mut self,
         trajectory: &TempoTrajectory,
@@ -1532,6 +1541,7 @@ where
         LinkedPlayer::retime(&mut self.inner, trajectory, frames, out);
         self.publish();
     }
+
     fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
         self.observation.lock().owner_inputs.push(LinkOwnerInput {
             item: Some(answer.item),
@@ -1544,18 +1554,23 @@ where
         LinkedPlayer::grid(&mut self.inner, answer, out);
         self.publish();
     }
+
     fn synced(&self) -> bool {
         LinkedPlayer::synced(&self.inner)
     }
+
     fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
         LinkedPlayer::lead(&self.inner, delivery)
     }
+
     fn lane_room(&self) -> usize {
         LinkedPlayer::lane_room(&self.inner)
     }
+
     fn scope_parts(&self) -> usize {
         LinkedPlayer::scope_parts(&self.inner)
     }
+
     fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
         self.observation.lock().owner_inputs.push(LinkOwnerInput {
             item: None,

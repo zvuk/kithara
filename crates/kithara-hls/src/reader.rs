@@ -209,6 +209,7 @@ where
         self.bus.reader_seek(self.route.byte_map(), from, to);
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::sync::OnceLock;

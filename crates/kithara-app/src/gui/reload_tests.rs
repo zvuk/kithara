@@ -67,21 +67,27 @@ impl LibrarySource for Tracks {
     fn analysis_key(&self, _row: usize) -> Option<&str> {
         None
     }
+
     fn branch(&self) -> &BranchNode {
         &self.branch
     }
+
     fn id(&self) -> &str {
         "startup"
     }
+
     fn expand(&mut self, _node: &str) {}
     fn select(&mut self, _node: &str) {}
     fn tick(&mut self) {}
+
     fn status(&self) -> PageStatus<'_> {
         PageStatus::Ready
     }
+
     fn row_key(&self, row: usize) -> Option<&str> {
         self.tracks.get(row).map(|track| track.source.as_str())
     }
+
     fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>> {
         self.tracks
             .iter()

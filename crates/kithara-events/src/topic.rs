@@ -83,6 +83,7 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct A;
+
     #[derive(Clone, Debug)]
     struct B;
 

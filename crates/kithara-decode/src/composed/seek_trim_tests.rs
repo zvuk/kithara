@@ -110,6 +110,7 @@ impl Demuxer for ThreeFrameDemuxer {
     fn duration(&self) -> Option<crate::DecoderDuration> {
         Some(crate::DecoderDuration::RawLength(Duration::from_millis(60)))
     }
+
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
         let pts_ms = match self.idx {
             0 => 0,
@@ -125,9 +126,11 @@ impl Demuxer for ThreeFrameDemuxer {
             packet_desc: &[],
         }))
     }
+
     fn track_info(&self) -> &TrackInfo {
         &self.track
     }
+
     reset_demuxer_seek!(idx = 0);
 }
 

@@ -1256,8 +1256,8 @@ mod capture_tests {
             });
             let mut receiver = bus.subscribe::<TestEvent>();
             bus.publish(DownloaderEvent::RequestCompleted {
-                request_id: RequestId::new(NonZeroU64::MIN),
                 bytes_transferred,
+                request_id: RequestId::new(NonZeroU64::MIN),
                 duration: Duration::ZERO,
                 bandwidth_bps: 0,
             });

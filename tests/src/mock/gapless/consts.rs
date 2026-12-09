@@ -12,6 +12,7 @@ impl ContinuityMetric {
     pub const MAX_RATIO: f32 = 3.0;
     pub const MIN_CONTROL_WINDOWS: usize = 2;
 }
+
 /// How much audio a wait for an item's end may render before it reports that
 /// the item never ended.
 ///

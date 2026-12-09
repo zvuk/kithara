@@ -279,9 +279,9 @@ fn tempo_gestures_keep_keylocked_tone_continuous(
         .collect();
     let scenario = Scenario {
         backend,
-        keylock: true,
         speed,
         presses,
+        keylock: true,
     };
     assert_continuous(&warp_sine, &scenario, &mut twins);
 }
@@ -348,9 +348,9 @@ fn assert_tempo_level(
         .collect();
     let scenario = Scenario {
         backend,
-        keylock: true,
         speed,
         presses,
+        keylock: true,
     };
     let output = scenario.played(warp_sine);
     let steady = render(

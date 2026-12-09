@@ -155,9 +155,9 @@ impl TestServerHelper {
     pub fn register_behavior(&self, behavior: FixtureBehavior) -> BehaviorHandle {
         let token = self.state.insert_behavior(behavior);
         BehaviorHandle {
+            token,
             state: Arc::clone(&self.state),
             base_url: self.base_url.clone(),
-            token,
         }
     }
 

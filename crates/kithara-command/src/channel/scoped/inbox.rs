@@ -31,8 +31,8 @@ impl<R: Protocol, M: Protocol> ScopedInbox<R, M> {
                         scope.docket.insert(sent);
                     } else {
                         Sink::Scope {
-                            answers: &mut self.scope_answers,
                             id,
+                            answers: &mut self.scope_answers,
                         }
                         .reply(
                             Receipt {

@@ -27,6 +27,7 @@ impl Demuxer for NativeClock {
     fn duration(&self) -> Option<crate::DecoderDuration> {
         Some(self.duration)
     }
+
     fn media_origin(&self) -> Option<Duration> {
         self.media_origin
     }
@@ -60,6 +61,7 @@ impl FrameCodec for RebasedCodec {
     fn decoder_algo_delay(&self, _: AudioCodec) -> u64 {
         self.algorithmic
     }
+
     fn track_info(&self) -> crate::DecoderTrackInfo {
         crate::DecoderTrackInfo {
             gapless: self.gapless,

@@ -155,8 +155,8 @@ fn load_drm_keys(
 fn parse_drm_manifest(drm_manifest_bytes: &[u8]) -> Result<Manifest, HydrateError> {
     let drm_text =
         std::str::from_utf8(drm_manifest_bytes).map_err(|source| HydrateError::Utf8 {
-            url: RedactedUrl::label("bundle://manifest.toml"),
             source,
+            url: RedactedUrl::label("bundle://manifest.toml"),
         })?;
     Ok(toml::from_str(drm_text)?)
 }

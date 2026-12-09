@@ -1,4 +1,5 @@
 use kithara::play::{CurveShape, GainDb};
+
 struct NativeWork<F> {
     action: F,
 }

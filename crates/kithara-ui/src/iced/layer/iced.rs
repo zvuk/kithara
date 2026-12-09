@@ -598,6 +598,7 @@ mod tests {
         assert_eq!(node.children()[0].size(), Size::new(20.0, 10.0));
     }
 }
+
 pub(crate) fn handle<A: Copy>(
     layers: &[HostLayer<A>],
     input: Input<'_>,

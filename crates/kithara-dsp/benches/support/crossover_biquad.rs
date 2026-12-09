@@ -184,10 +184,7 @@ impl Svf {
         let input = io.each_ref().map(|plane| &plane[..frames]);
         let band_len = gains.len() * frames;
         {
-            let mut bands = self
-                .bands
-                .each_mut()
-                .map(|plane| &mut plane[..band_len]);
+            let mut bands = self.bands.each_mut().map(|plane| &mut plane[..band_len]);
             assert_eq!(
                 std::hint::black_box(split)(&mut self.filter, &input, &mut bands),
                 frames
@@ -276,23 +273,30 @@ pub(crate) fn bench(c: &mut Criterion) {
                     format!("{shape}_{bands}band")
                 };
                 let mut baseline = Frame::new(&frequencies);
-                group.bench_function(BenchmarkId::new(
-                        "case",
-                        canonical_id(format!("df1_{variant}_{frames}")),
-                    ), |b| {
-                    b.iter_batched_ref(
-                        || (*input).clone(),
-                        |io| {
-                            baseline.sum(std::hint::black_box(&mut *io), std::hint::black_box(&gains), frames);
-                            std::hint::black_box(&*io);
-                        },
-                        BatchSize::SmallInput,
-                    );
-                });
+                group.bench_function(
+                    BenchmarkId::new("case", canonical_id(format!("df1_{variant}_{frames}"))),
+                    |b| {
+                        b.iter_batched_ref(
+                            || (*input).clone(),
+                            |io| {
+                                baseline.sum(
+                                    std::hint::black_box(&mut *io),
+                                    std::hint::black_box(&gains),
+                                    frames,
+                                );
+                                std::hint::black_box(&*io);
+                            },
+                            BatchSize::SmallInput,
+                        );
+                    },
+                );
                 for (name, kernel) in kithara_dsp::routes::crossover::routes() {
                     let mut svf = Svf::new(&frequencies, frames);
                     group.bench_function(
-                        BenchmarkId::new("case", canonical_id(format!("{name}_{variant}_{frames}"))),
+                        BenchmarkId::new(
+                            "case",
+                            canonical_id(format!("{name}_{variant}_{frames}")),
+                        ),
                         |b| {
                             b.iter_batched_ref(
                                 || (*input).clone(),

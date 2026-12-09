@@ -353,6 +353,7 @@ fn net_cause<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e NetError> {
     hang_reset!();
     None
 }
+
 #[cfg(test)]
 mod tests {
     use std::{

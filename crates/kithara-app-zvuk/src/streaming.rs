@@ -33,9 +33,9 @@ impl Streaming {
             State::Loading(access(runtime, cancel, path.clone(), None))
         });
         Self {
-            adaptive: true,
             path,
             state,
+            adaptive: true,
             fault: String::new(),
         }
     }

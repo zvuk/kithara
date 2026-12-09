@@ -32,6 +32,7 @@ const RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("rate");
 fn high_pass() -> Section {
     Section::new(Response::HighPass, 2300.0, 1.0)
 }
+
 fn low_pass() -> Section {
     Section::new(Response::LowPass, 1500.0, 0.25)
 }
@@ -196,9 +197,9 @@ impl Model {
     fn play(section: Section, gain: f32, input: &Planes, changes: &[(usize, Change)]) -> Planes64 {
         let mut model = Self {
             channels: [(); 2].map(|()| Channel {
+                section,
                 history: Vec::new(),
                 output: Vec::new(),
-                section,
             }),
             gain: f64::from(gain),
             delay: DELAY,

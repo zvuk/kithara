@@ -590,6 +590,7 @@ fn a_marker_past_the_stated_length_is_dropped_rather_than_published() {
 
     assert_eq!(times(&model), [(0, 0.0), (1, 0.5), (2, 1.0)]);
 }
+
 #[kithara::test]
 fn a_raw_grid_with_an_origin_matches_the_imported_media_grid() {
     let imported = BeatGridModel::try_from(RawBeatGrid {

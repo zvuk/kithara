@@ -52,6 +52,7 @@ fn analyze_file(rel: &str, file: &syn::File, sup: &Suppressions, out: &mut Vec<V
         sup: &'a Suppressions,
         out: &'a mut Vec<Violation>,
     }
+
     impl<'ast> Visit<'ast> for V<'_> {
         fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
             let reset = reset_flags(&f.block);
@@ -65,6 +66,7 @@ fn analyze_file(rel: &str, file: &syn::File, sup: &Suppressions, out: &mut Vec<V
             );
             visit::visit_item_fn(self, f);
         }
+
         fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
             let reset = reset_flags(&f.block);
             scan_block(
@@ -90,6 +92,7 @@ fn reset_flags(block: &Block) -> HashSet<String> {
     struct Reset {
         names: HashSet<String>,
     }
+
     impl<'ast> Visit<'ast> for Reset {
         fn visit_expr_assign(&mut self, e: &'ast ExprAssign) {
             if is_false_lit(&e.right)
@@ -99,6 +102,7 @@ fn reset_flags(block: &Block) -> HashSet<String> {
             }
             visit::visit_expr_assign(self, e);
         }
+
         fn visit_expr_binary(&mut self, e: &'ast ExprBinary) {
             if matches!(e.op, BinOp::BitAndAssign(_))
                 && is_false_lit(&e.right)
@@ -272,10 +276,12 @@ fn read_idents(body: &Block) -> HashSet<String> {
     struct Reads {
         names: HashSet<String>,
     }
+
     impl<'ast> Visit<'ast> for Reads {
         fn visit_expr_assign(&mut self, e: &'ast ExprAssign) {
             self.visit_expr(&e.right);
         }
+
         fn visit_expr_binary(&mut self, e: &'ast ExprBinary) {
             if matches!(e.op, BinOp::BitOrAssign(_) | BinOp::BitAndAssign(_)) {
                 self.visit_expr(&e.right);
@@ -284,6 +290,7 @@ fn read_idents(body: &Block) -> HashSet<String> {
                 self.visit_expr(&e.right);
             }
         }
+
         fn visit_expr_path(&mut self, p: &'ast ExprPath) {
             if let Some(name) = single_ident_path(p) {
                 self.names.insert(name);
@@ -314,6 +321,7 @@ impl<'ast> Visit<'ast> for WriteScanner<'_> {
         }
         visit::visit_expr_assign(self, e);
     }
+
     fn visit_expr_binary(&mut self, e: &'ast ExprBinary) {
         if self.in_if > 0
             && matches!(e.op, BinOp::BitOrAssign(_))
@@ -325,6 +333,7 @@ impl<'ast> Visit<'ast> for WriteScanner<'_> {
         }
         visit::visit_expr_binary(self, e);
     }
+
     fn visit_expr_if(&mut self, e: &'ast ExprIf) {
         self.in_if += 1;
         visit::visit_expr_if(self, e);

@@ -29,8 +29,8 @@ impl<'a> Retained<'a> {
         let picture = picture(&mut ui);
         Self {
             ui,
-            counted: 0,
             picture,
+            counted: 0,
         }
     }
 

@@ -29,6 +29,7 @@ pub(crate) struct GraphSession<T> {
 
 impl<T> std::ops::Deref for GraphSession<T> {
     type Target = SessionState<T, TestPools>;
+
     fn deref(&self) -> &Self::Target {
         &self.state
     }

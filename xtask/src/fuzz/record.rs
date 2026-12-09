@@ -262,9 +262,9 @@ pub(crate) fn test_record(
         mode,
         target: target_name.to_owned(),
         source: SourceIdentity {
+            target_path,
             manifest: consts::FUZZ_MANIFEST.to_owned(),
             manifest_sha256: "0".repeat(64),
-            target_path,
             target_sha256: "1".repeat(64),
             git_commit: "a".repeat(40),
             git_dirty: false,

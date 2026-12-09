@@ -250,6 +250,7 @@ pub(crate) struct WindowTracker {
     pub(crate) carrying: bool,
     pub(crate) drops: bool,
 }
+
 pub(crate) enum ColorTarget {
     ActiveBackground { alpha: f32 },
     Text { active_uses_base: bool },
@@ -408,6 +409,7 @@ fn show_color(
         changed
     })
 }
+
 /// Where one node stands, as the root reads it out of the tree.
 ///
 /// A mounted surface that answers a hand - a control an engine drives, a

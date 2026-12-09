@@ -68,6 +68,7 @@ mod fixture {
     pub(crate) struct Inbox(
         pub(crate) kithara_platform::sync::Mutex<kithara_platform::sync::mpsc::Sender<DeckMsg>>,
     );
+
     impl DeckInbox for Inbox {
         #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
         fn post(&self, message: DeckMsg) -> Result<(), PlayError> {
@@ -82,12 +83,15 @@ mod fixture {
         pub(crate) owner: HostCore<TestPools, D>,
         pub(crate) messages: kithara_platform::sync::mpsc::Receiver<DeckMsg>,
     }
+
     impl<D: HostedDeck<TestPools>> std::ops::Deref for TestState<D> {
         type Target = SessionState<DeviceBackend, TestPools>;
+
         fn deref(&self) -> &Self::Target {
             &self.owner.session
         }
     }
+
     impl<D: HostedDeck<TestPools>> std::ops::DerefMut for TestState<D> {
         fn deref_mut(&mut self) -> &mut Self::Target {
             &mut self.owner.session

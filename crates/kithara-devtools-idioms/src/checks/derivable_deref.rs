@@ -19,9 +19,11 @@ impl Check<crate::config::IdiomsConfig> for DerivableDeref {
     fn fixer(&self) -> Option<Fixer> {
         Some(Self::apply_fix)
     }
+
     fn id(&self) -> &'static str {
         Kind::Deref.id()
     }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         derivable_support::run(
             ctx,

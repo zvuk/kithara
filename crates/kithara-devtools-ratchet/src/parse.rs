@@ -470,6 +470,7 @@ pub fn collect_self_field_writes(method: &ImplItemFn, writer_methods: &[String])
             }
             visit::visit_expr_assign(self, ea);
         }
+
         fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
             let method = mc.method.to_string();
             if self.writers.contains(&method)

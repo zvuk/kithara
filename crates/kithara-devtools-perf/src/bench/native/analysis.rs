@@ -145,6 +145,7 @@ fn all_pass(intervals: &[Interval], strict: bool) -> bool {
         }
     })
 }
+
 fn worse(intervals: &[Interval]) -> bool {
     intervals.iter().all(|i| i.lower > 1.0)
 }

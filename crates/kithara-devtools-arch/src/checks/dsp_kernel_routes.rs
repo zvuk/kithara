@@ -1765,6 +1765,7 @@ mod tests {
     fn ws0(prod: &str, t: &str, b: &str) -> Result<TempDir> {
         ws(prod, t, b, &[])
     }
+
     fn ok_ws(t: &str, b: &str) -> Result<TempDir> {
         ws("pub fn ok() {}", t, b, &[])
     }
@@ -1803,23 +1804,27 @@ mod tests {
     fn rep(d: &TempDir) -> Result<String> {
         Ok(check(d.path(), &[], &[])?.join("\n"))
     }
+
     fn has(out: &str, needles: &str) {
         for n in needles.split('|') {
             assert!(out.contains(n), "missing `{n}` in:\n{out}");
         }
     }
+
     fn missing_all(out: &str, kind: &str) {
         for r in ["ramp", "first_quiet", "fft_dft"] {
             let msg = format!("`{r}` has no {kind}");
             assert!(out.contains(&msg), "missing `{r}` ({kind}) in:\n{out}");
         }
     }
+
     fn missing_both(d: &TempDir) -> Result<()> {
         let r = rep(d)?;
         missing_all(&r, "parity test");
         missing_all(&r, "benchmark row");
         Ok(())
     }
+
     fn ok(d: &TempDir) -> Result<()> {
         let out = check(d.path(), &[], &[])?;
         assert!(out.is_empty(), "{out:?}");
@@ -2064,6 +2069,7 @@ mod tests {
         );
         Ok(())
     }
+
     #[test]
     fn helper_identity_keeps_modules_impls_and_targets_separate() -> Result<()> {
         let calls = "let _ = (table::ramp::routes(), table::first_quiet::routes(), table::fft_dft::routes());";

@@ -359,6 +359,7 @@ where
             IcedSize::new(measured.width, measured.height),
         ))
     }
+
     fn paint_indexed_into(
         &self,
         state: &ControlState<Painter>,

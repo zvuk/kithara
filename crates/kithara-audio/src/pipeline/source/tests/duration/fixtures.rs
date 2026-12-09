@@ -60,6 +60,7 @@ impl PhysicalDecoder {
             observing_original: !extent.reports_origin,
         }
     }
+
     fn end_frame(&self) -> u64 {
         (self.extent.origin + self.extent.frames) * u64::from(self.spec.sample_rate.get()) / 1_000
     }
@@ -98,6 +99,7 @@ impl Decoder for PhysicalDecoder {
             });
         info
     }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         if self.next_frame >= self.end_frame() {
             return Ok(DecoderChunkOutcome::Eof);
@@ -132,6 +134,7 @@ impl Decoder for PhysicalDecoder {
             sample_buffer(&self.pools, &samples),
         ))))
     }
+
     fn seek(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
         if !position.is_zero() {
             self.observing_original = false;
@@ -152,9 +155,11 @@ impl Decoder for PhysicalDecoder {
             clock: kithara_decode::LandingClock::Kept,
         })
     }
+
     fn spec(&self) -> AudioSpec {
         self.spec
     }
+
     fn update_byte_len(&self, _len: u64) {}
 }
 

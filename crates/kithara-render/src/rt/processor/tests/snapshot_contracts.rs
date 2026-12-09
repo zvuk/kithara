@@ -99,6 +99,7 @@ fn processor_fade_in_restarts_track_from_zero() {
     );
     assert!(seeks.try_iter().next().is_none(), "no hidden seek(0)");
 }
+
 #[kithara::test]
 fn snapshot_carries_the_owner_origin_without_rewriting_raw_pcm_position() {
     let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("millisecond source"));

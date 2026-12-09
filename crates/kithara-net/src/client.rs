@@ -374,6 +374,7 @@ impl RawNet for RawHttp {
         let resp = self.send_checked(req, url, false, observer).await?;
         body_bytes(resp, self.options.inactivity_timeout).await
     }
+
     async fn get_range(
         &self,
         url: Url,
@@ -392,6 +393,7 @@ impl RawNet for RawHttp {
             .await?;
         Ok(self.wrap_resumable(first, url, range.start, range.end, headers, observer))
     }
+
     async fn head(
         &self,
         url: Url,
@@ -410,6 +412,7 @@ impl RawNet for RawHttp {
         body_bytes(resp, self.options.inactivity_timeout).await?;
         Ok(out)
     }
+
     async fn post_bytes(
         &self,
         url: Url,

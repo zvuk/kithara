@@ -470,6 +470,7 @@ async fn wake_signal() {
         .expect("ring push");
     assert_ne!(ready.current(), since);
 }
+
 #[kithara::test(tokio)]
 async fn wake_skipped_when_parking_in_overflow() {
     let mut fixture = PcmFixture::new(1, true).await;
@@ -497,6 +498,7 @@ async fn wake_skipped_when_parking_in_overflow() {
     fixture.push(packet).expect("admit retained packet");
     assert_eq!(ready.current(), since + 2);
 }
+
 #[kithara::test(tokio)]
 async fn wake_fires_every_ring_push() {
     let mut fixture = PcmFixture::new(2, true).await;
@@ -542,6 +544,7 @@ async fn output_wake_is_deferred_until_the_scheduler_shell_flushes() {
     assert!(!kithara_worker::mock::flush_deferred(&wake));
     assert_eq!(kithara_worker::mock::wake_state(&wake), (0, false));
 }
+
 #[kithara::test(tokio)]
 async fn reader_output_wake_is_deferred_and_coalesced() {
     let wake = kithara_worker::Wake::default();
@@ -560,6 +563,7 @@ async fn reader_output_wake_is_deferred_and_coalesced() {
         "a second flush delivers no extra pass"
     );
 }
+
 #[kithara::test(tokio)]
 #[case::offline(true)]
 #[case::realtime_nonblocking(false)]

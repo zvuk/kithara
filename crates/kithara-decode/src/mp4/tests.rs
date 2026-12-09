@@ -113,6 +113,7 @@ mod cursors {
         }
     }
 }
+
 use cursors::{CountingCursor, NoEndSeekCursor, TrickleCursor};
 
 /// Fixture visitor that simply records every callback. Tests assert on the
@@ -599,6 +600,7 @@ fn visitor_break_stops_scan_at_track_end() {
     struct BreakAfterFirstTrack {
         tracks_seen: u32,
     }
+
     impl BreakAfterFirstTrack {
         fn visit(&mut self, event: Mp4Event<'_>) -> ControlFlow<()> {
             if matches!(event, Mp4Event::TrackEnd) {

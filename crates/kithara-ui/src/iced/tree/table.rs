@@ -14,6 +14,7 @@ use crate::{
     module::TableFrame,
     skin::TableSkin,
 };
+
 pub(super) struct TableHost {
     skin: TableSkin,
     frame: TableFrame,

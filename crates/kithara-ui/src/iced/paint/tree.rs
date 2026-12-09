@@ -17,6 +17,7 @@ impl Tree {
         list.finish()
     }
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;

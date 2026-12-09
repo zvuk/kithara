@@ -84,6 +84,7 @@ impl Demuxer for StubDemuxer {
     fn duration(&self) -> Option<crate::DecoderDuration> {
         None
     }
+
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
         match self.next.pop() {
             Some(StubOutcome::Frame { pts, duration }) => Ok(DemuxOutcome::Frame(Frame {
@@ -96,6 +97,7 @@ impl Demuxer for StubDemuxer {
             None => Ok(DemuxOutcome::Eof),
         }
     }
+
     fn seek(
         &mut self,
         _pos: Duration,
@@ -105,9 +107,11 @@ impl Demuxer for StubDemuxer {
             duration: Duration::ZERO,
         }))
     }
+
     fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
         Ok(self.seek.pop())
     }
+
     fn track_info(&self) -> &TrackInfo {
         &self.track
     }

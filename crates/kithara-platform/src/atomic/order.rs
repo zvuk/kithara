@@ -23,10 +23,13 @@ pub trait WriteOrder: sealed::Sealed {
 
 /// Relaxed load or store ordering.
 pub struct Relaxed;
+
 /// Acquire load ordering.
 pub struct Acquire;
+
 /// Release store ordering.
 pub struct Release;
+
 /// Sequentially consistent load or store ordering.
 pub struct SeqCst;
 

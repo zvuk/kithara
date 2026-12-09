@@ -24,6 +24,7 @@ where
     S: HasPool<f32>,
 {
     type Error = AnalyzerError;
+
     fn try_from(
         (fold, rate, pools): (NonZeroU32, NonZeroU32, &PoolRegion<S>),
     ) -> Result<Self, Self::Error> {

@@ -484,6 +484,7 @@ pub(crate) mod tests {
     fn a_long_deck_title_stays_on_one_line_inside_the_summary() {
         const TITLE: &str = "Big Man, Little Dignity (Re: DOM & JD BECK)";
         struct SummaryReads;
+
         impl Reads for SummaryReads {
             fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
                 (endpoint == "deck.track.title@deck=a").then_some(ReadValue::Text(TITLE))

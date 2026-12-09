@@ -346,6 +346,7 @@ where
         self.tracks.cancel_loads();
     }
 }
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::{
@@ -948,8 +949,8 @@ pub(crate) mod tests {
             &mut queue,
             &mut rig,
             QueueCommand::Append {
-                position: Position::ZERO,
                 id,
+                position: Position::ZERO,
                 source: "https://example.com/a.mp3".into(),
             },
         )

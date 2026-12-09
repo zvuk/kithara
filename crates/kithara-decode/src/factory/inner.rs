@@ -80,6 +80,7 @@ pub enum DecoderBackend {
     #[display("symphonia")]
     Symphonia,
 }
+
 /// Creates decoders under the backend selected by [`DecoderConfig::backend`].
 ///
 /// Backend variants are available only on their configured targets. Android

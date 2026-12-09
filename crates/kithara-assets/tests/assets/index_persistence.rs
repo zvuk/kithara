@@ -19,12 +19,15 @@ use super::support::{asset_scope, resource};
 fn index_dir(root: &Path) -> PathBuf {
     root.join("_index")
 }
+
 fn pins_path(root: &Path) -> PathBuf {
     index_dir(root).join("pins.bin")
 }
+
 fn lru_path(root: &Path) -> PathBuf {
     index_dir(root).join("lru.bin")
 }
+
 fn availability_path(root: &Path) -> PathBuf {
     index_dir(root).join("availability.bin")
 }

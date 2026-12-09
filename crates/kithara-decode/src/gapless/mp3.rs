@@ -37,6 +37,7 @@ pub(crate) fn read_lame_trim(data: &[u8]) -> Option<LameTrim> {
         sample_rate: tag.sample_rate,
     })
 }
+
 struct XingTag<'a> {
     tag: &'a [u8],
     flags: u32,

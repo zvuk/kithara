@@ -31,6 +31,7 @@ struct Stats {
     peak: f32,
     sum_sq: f64,
 }
+
 struct Monitor {
     st: Stats,
     done: Option<SyncSender<Stats>>,
@@ -40,6 +41,7 @@ impl LiveOutput for Monitor {
     fn reconfigure(&mut self, spec: AudioSpec) {
         self.st.rate = spec.sample_rate.get();
     }
+
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
         self.st.frames += u64::try_from(frames).unwrap_or(u64::MAX);
         for &s in left.iter().take(frames).chain(right.iter().take(frames)) {

@@ -34,6 +34,7 @@ impl Artwork {
 
         span.mul_add(through, frames.start)
     }
+
     /// Parses one owned artwork for a skin or application resource catalog.
     ///
     /// # Errors

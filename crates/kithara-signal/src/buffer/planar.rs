@@ -566,6 +566,7 @@ mod tests {
             .expect("reused planar storage fits");
         assert_eq!(reused.as_samples().as_ptr(), ptr);
     }
+
     #[kithara::test]
     fn fixed_shape_releases_oversized_recycled_capacity() {
         let pools = pools_with_budget(64 * size_of::<f32>());

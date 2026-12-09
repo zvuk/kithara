@@ -470,6 +470,7 @@ fn live_unity_hands_over_within_its_quantum_and_a_seek_discards_the_held_source(
 #[kithara::test(native)]
 async fn rejected_staged_quantum_retains_both_owning_buffers(quarter: Vec<f32>) {
     const FRAMES: usize = 64;
+
     #[kithara::allow_block]
     fn prepare(quarter: &[f32]) -> (WarpSource<RawSource, TestPools>, *const f32, *const f32) {
         let pools = pools();
@@ -494,10 +495,12 @@ async fn rejected_staged_quantum_retains_both_owning_buffers(quarter: Vec<f32>) 
         source.warp.reset();
         (source, decoded_pointer, staged_pointer)
     }
+
     #[kithara::no_block(budget_ms = 1_000)]
     async fn reject(source: &mut WarpSource<RawSource, TestPools>) -> TrackStep<AudioChunk> {
         source.render_staged(FRAMES)
     }
+
     #[kithara::allow_block]
     fn release(source: WarpSource<RawSource, TestPools>) {
         drop(source);

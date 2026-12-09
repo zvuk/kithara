@@ -36,8 +36,8 @@ fn observe(reader: &mut PlayerResource) -> Option<ReadOutcome> {
 
 fn failed_packet(failure: TrackFailureKind) -> PcmPacket {
     PcmPacket::Failed {
-        segment: SegmentId::FIRST,
         failure,
+        segment: SegmentId::FIRST,
     }
 }
 
@@ -230,12 +230,15 @@ struct FailedSource(TrackFailureKind);
 impl AudioSource for FailedSource {
     type Chunk = AudioChunk;
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
     }
+
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         TrackStep::Failed(self.0)
     }
+
     fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
         Ok(SeekOutcome::Landed {
             target: position,
@@ -439,8 +442,8 @@ fn checked_stream_terminal_reads(reader: &mut PlayerResource) -> [bool; 3] {
             return false;
         };
         let error = AudioReadError::Stream {
-            what: "read PCM",
             source,
+            what: "read PCM",
         };
         let result = matches!(
             error,
@@ -547,17 +550,21 @@ struct SeekFailureSource;
 
 impl AudioSource for SeekFailureSource {
     type Chunk = AudioChunk;
+
     fn seek_for_render(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seek(target)
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
     }
+
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         TrackStep::StateChanged
     }
+
     fn seek(&mut self, _position: Duration) -> Result<SeekOutcome, AudioReadError> {
         Err(kithara_audio::DecodeError::Interrupted.into())
     }

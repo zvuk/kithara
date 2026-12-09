@@ -68,9 +68,9 @@ impl MockReader {
     fn with_behavior(spec: AudioSpec, behavior: MockBehavior) -> Self {
         Self {
             behavior,
+            spec,
             bus: EventBus::default(),
             metadata: TrackMetadata::default(),
-            spec,
         }
     }
 

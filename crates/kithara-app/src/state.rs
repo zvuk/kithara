@@ -540,8 +540,8 @@ impl Held {
             GridState::Refused(refusal) => Err(refusal),
         };
         Some(GridAnswer {
-            item: self.track,
             model,
+            item: self.track,
         })
     }
 }

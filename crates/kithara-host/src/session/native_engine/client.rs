@@ -15,6 +15,7 @@ impl<C: Send + 'static> HostDispatcher<C> for SessionClient<C> {
         let ticket = self.postbox.post(command).map_err(not_taken)?;
         Ok(ticket)
     }
+
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(kithara_platform::time::Duration::from_secs(4)))]
     fn shutdown(&self) {
         let (completion, completed) = mpsc::channel();

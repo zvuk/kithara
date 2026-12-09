@@ -28,8 +28,8 @@ mod consts {
 fn audio_behavior(helper: &TestServerHelper, content_type: Option<&'static str>) -> Url {
     let handle = helper.register_behavior(FixtureBehavior {
         content: Content::StaticBytes {
-            bytes: Arc::new(consts::AUDIO_DATA.to_vec()),
             content_type,
+            bytes: Arc::new(consts::AUDIO_DATA.to_vec()),
         },
         delivery: Delivery::Range,
     });

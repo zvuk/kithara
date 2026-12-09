@@ -308,8 +308,8 @@ mod tests {
     #[case::headerless(Mp3Shape::Headerless)]
     fn signal_spec_serves_a_generated_body(#[case] shape: Mp3Shape) {
         let content = content_from_spec(ContentSpec::Signal {
-            name: "signal_mp3_track_sine440_187s.mp3".to_owned(),
             shape,
+            name: "signal_mp3_track_sine440_187s.mp3".to_owned(),
         })
         .expect("the generated MP3 must resolve");
         let Content::StaticBytes {

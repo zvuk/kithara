@@ -25,10 +25,12 @@ pub(crate) struct SessionClient<C> {
 }
 
 pub(super) struct SessionWake(pub(super) Mutex<mpsc::Sender<EngineMsg>>);
+
 impl Wake for SessionWake {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
     }
+
     fn wake_by_ref(self: &Arc<Self>) {
         drop(self.0.lock().send(EngineMsg::Posted));
     }

@@ -159,6 +159,7 @@ fn assign_target_is_loop_var(target: &Expr, loop_vars: &[String]) -> bool {
 
 fn pat_idents(pat: &Pat) -> Vec<String> {
     struct C(Vec<String>);
+
     impl<'ast> Visit<'ast> for C {
         fn visit_pat_ident(&mut self, pi: &'ast PatIdent) {
             self.0.push(pi.ident.to_string());

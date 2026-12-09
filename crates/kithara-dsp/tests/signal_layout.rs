@@ -14,6 +14,7 @@ const RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("48 kHz is non-zero");
 fn spec(channels: u16) -> AudioSpec {
     AudioSpec::new(ChannelLayout::unspecified(channels), RATE)
 }
+
 fn stereo() -> AudioSpec {
     spec(2)
 }

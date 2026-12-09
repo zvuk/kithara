@@ -41,8 +41,8 @@ impl PreparedQueue {
         Self {
             queue,
             items,
-            delivered: Vec::new(),
             state,
+            delivered: Vec::new(),
         }
     }
 
@@ -145,6 +145,7 @@ impl PreparedQueue {
 
 impl DeckControl for PreparedQueue {
     type Control = PreparedQueueControl;
+
     fn control(&self) -> Self::Control {
         PreparedQueueControl {
             queue: self.queue.control(),
@@ -172,11 +173,13 @@ impl HostedDeck<FfiPools> for PreparedQueue {
         self.deliver(out);
         self.publish();
     }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::settle(&mut self.queue, receipt, pass, out);
         self.deliver(out);
         self.publish();
     }
+
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::tick(&mut self.queue, pass, out);
         self.deliver(out);
@@ -194,6 +197,7 @@ impl kithara::link::LinkedDeck<FfiPools> for PreparedQueue {
         }
         result
     }
+
     fn retime(
         &mut self,
         trajectory: &TempoTrajectory,
@@ -202,21 +206,27 @@ impl kithara::link::LinkedDeck<FfiPools> for PreparedQueue {
     ) {
         LinkedPlayer::retime(&mut self.queue, trajectory, frames, out);
     }
+
     fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
         LinkedPlayer::grid(&mut self.queue, answer, out);
     }
+
     fn synced(&self) -> bool {
         LinkedPlayer::synced(&self.queue)
     }
+
     fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
         LinkedPlayer::lead(&self.queue, delivery)
     }
+
     fn lane_room(&self) -> usize {
         LinkedPlayer::lane_room(&self.queue)
     }
+
     fn scope_parts(&self) -> usize {
         LinkedPlayer::scope_parts(&self.queue)
     }
+
     fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
         LinkedPlayer::realign(&mut self.queue, trajectory, at, out);
     }

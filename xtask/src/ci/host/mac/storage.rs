@@ -477,9 +477,9 @@ impl<'a> HostStorage<'a> {
         #[cfg(test)]
         if let Some(available) = self.available_sequence.borrow_mut().pop_front() {
             let volume = Volume {
+                available,
                 path: self.host_root.clone(),
                 total: self.config.host.quota_bytes,
-                available,
             };
             return Ok((self.pressure_of(&volume), volume));
         }
@@ -1786,9 +1786,9 @@ mod tests {
         // already being refused for free space. Judged by what is left, a
         // volume half the quota's size reaches every step.
         let half = |available| Volume {
+            available,
             path: PathBuf::from("/elsewhere"),
             total: 150,
-            available,
         };
 
         assert_eq!(storage.pressure_of(&half(61)), Pressure::Normal);

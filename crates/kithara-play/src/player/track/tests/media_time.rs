@@ -111,7 +111,7 @@ pub(super) fn assert_quiet_curve_source_span_projection() {
         SpeedCurve::Constant(0.5),
         SpeedCurve::Constant(1.5),
         SpeedCurve::Constant(1.1),
-        SpeedCurve::Ramp { to: 2.0, frames },
+        SpeedCurve::Ramp { frames, to: 2.0 },
         SpeedCurve::Steps(Arc::from([(960, 2.0)])),
         SpeedCurve::Steps(Arc::from([(0, 1.25), (960, 2.0)])),
         SpeedCurve::Approach(
@@ -162,7 +162,7 @@ fn assert_quiet_curve_projection(
         &mut track,
         &mut rig,
         TrackCommand::SetSpeed {
-            speed: SpeedCurve::Ramp { to: 3.0, frames },
+            speed: SpeedCurve::Ramp { frames, to: 3.0 },
             at: When::Next,
         },
     )

@@ -9,9 +9,9 @@ fn sets(root: &Path, width: u32) -> (std::path::PathBuf, std::path::PathBuf) {
     let left = root.join("left");
     let right = root.join("right");
     let frame = Geometry {
+        width,
         height: 1,
         scale: 1.0,
-        width,
     };
     for dir in [&left, &right] {
         fs::create_dir_all(dir).expect("a capture set directory");

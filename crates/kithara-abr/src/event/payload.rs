@@ -118,6 +118,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
     #[kithara::test]
     fn variant_duration_equality() {
         assert_eq!(

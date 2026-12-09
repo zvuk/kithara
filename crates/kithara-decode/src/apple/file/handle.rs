@@ -178,7 +178,7 @@ impl AppleAudioFile {
         handle
             .callbacks()
             .set_packet_window(pools.get_with_len::<u8>(window_size)?);
-        Ok(FlacFrontier { packet: 0, byte })
+        Ok(FlacFrontier { byte, packet: 0 })
     }
 
     /// Open a streamed source without an eager packet-count scan; headers supply its metadata.

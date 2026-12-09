@@ -28,6 +28,7 @@ use crate::{
     render::{ReadValue, Skin, TableRow, TreeRow, Zoom, document::Ctx},
     shaping::TextContext,
 };
+
 /// What a control plan is resolved against: the compiled document that names
 /// things, the model that answers a reading, and the skin that sizes it.
 #[derive(Clone, Copy)]

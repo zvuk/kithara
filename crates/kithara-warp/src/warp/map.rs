@@ -94,6 +94,7 @@ mod tests {
         assert_eq!(cursor.source(), 80);
         assert_eq!(cursor.output(), SessionFrame::new(120));
     }
+
     #[cfg(feature = "render")]
     #[kithara::test]
     fn projected_map_uses_absolute_source_endpoints() {

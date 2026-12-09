@@ -82,6 +82,7 @@ pub(in crate::factory) fn track_with_profile(
     }
     Ok(track)
 }
+
 #[cfg(any(apple_backend, android_backend, feature = "symphonia"))]
 pub(in crate::factory) fn build_adts_decoder<B, S, C>(
     source: BoxedSource,
@@ -155,6 +156,7 @@ pub(crate) struct AdtsFraming {
     next_timestamp: Timestamp,
     pending_payload: Option<usize>,
 }
+
 impl AdtsFraming {
     pub(crate) fn open(
         stream: MediaSourceStream<'static>,
@@ -187,7 +189,9 @@ impl AdtsFraming {
             pending_payload: None,
         })
     }
+
     const OUT_OF_RANGE: Error = Error::SeekError(SeekErrorKind::OutOfRange);
+
     fn read_error(error: io::Error) -> Error {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             Error::DecodeError("truncated ADTS frame or ID3 tag")
@@ -195,6 +199,7 @@ impl AdtsFraming {
             Error::IoError(error)
         }
     }
+
     fn payload_length(&mut self) -> Result<Option<usize>> {
         if let Some(length) = self.pending_payload.take() {
             return Ok(Some(length));
@@ -238,6 +243,7 @@ impl AdtsFraming {
             return Ok(Some(length - header_length));
         }
     }
+
     fn position_for_seek(&mut self, required_ts: Timestamp) -> Result<()> {
         if let Some((map, origin)) = &self.segment_source {
             let base = self.tracks[0].time_base.ok_or(Self::OUT_OF_RANGE)?;
@@ -278,31 +284,38 @@ impl AdtsFraming {
         }
         Ok(())
     }
+
     fn next_timestamp(&self) -> Result<Timestamp> {
         self.next_timestamp
             .checked_add(Duration::from(1024_u64))
             .ok_or(Error::DecodeError("ADTS timestamp overflow"))
     }
 }
+
 impl FormatReader for AdtsFraming {
     fn format_info(&self) -> &FormatInfo {
         &self.format
     }
+
     fn media_info(&self) -> &MediaInfo {
         &self.media
     }
+
     fn metadata(&mut self) -> Metadata<'_> {
         self.external_data
             .metadata
             .get_or_insert_default()
             .metadata()
     }
+
     fn chapters(&self) -> Option<&ChapterGroup> {
         self.external_data.chapters.as_ref()
     }
+
     fn tracks(&self) -> &[Track] {
         &self.tracks
     }
+
     fn next_packet(&mut self) -> Result<Option<Packet>> {
         let Some(length) = self.payload_length()? else {
             return Ok(None);
@@ -320,6 +333,7 @@ impl FormatReader for AdtsFraming {
         self.next_timestamp = next;
         Ok(Some(packet))
     }
+
     fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
         let required_ts = match to {
             SeekTo::Timestamp { ts, .. } => ts,
@@ -341,11 +355,12 @@ impl FormatReader for AdtsFraming {
         }
         self.pending_payload = Some(self.payload_length()?.ok_or(Self::OUT_OF_RANGE)?);
         Ok(SeekedTo {
-            track_id: 0,
             required_ts,
+            track_id: 0,
             actual_ts: self.next_timestamp,
         })
     }
+
     fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
     where
         Self: 's,
@@ -353,6 +368,7 @@ impl FormatReader for AdtsFraming {
         self.reader
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::{assert_matches, io::Cursor, sync::atomic::AtomicU64};
@@ -377,6 +393,7 @@ mod tests {
             outcome => panic!("expected resident ADTS frame: {outcome:?}"),
         }
     }
+
     #[kithara::test(native)]
     #[case::known(false)]
     #[case::unknown(true)]
@@ -442,6 +459,7 @@ mod tests {
     fn invalid_adts_configuration_is_rejected(#[case] header: [u8; 7]) {
         assert!(audio_specific_config(header).is_err());
     }
+
     #[kithara::test(native)]
     #[case::truncated_tag(b"ID3\x03\0\0\0\0\0\x64xx".as_slice(), false, true)]
     #[case::partial_tag_header(b"ID3".as_slice(), false, true)]
@@ -480,6 +498,7 @@ mod tests {
             assert_matches!(tail, Ok(DemuxOutcome::Eof));
         }
     }
+
     #[kithara::test(native)]
     #[case::last_sample(1023, true)]
     #[case::end(1024, false)]
@@ -510,6 +529,7 @@ mod tests {
             assert_matches!(result, Err(Error::SeekError(SeekErrorKind::OutOfRange)));
         }
     }
+
     #[cfg(feature = "symphonia")]
     #[kithara::test(native)]
     #[case::native_original(0, false, true, Duration::ZERO, false, 32_000)]

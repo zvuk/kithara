@@ -14,6 +14,7 @@ use crate::{
         FfiPlayerStatus, FfiRepeatMode,
     },
 };
+
 impl NativeInner {
     pub(crate) fn notify_interruption(&self, kind: InterruptionKind) {
         if let Err(error) = self.queue.notify_interruption(kind) {

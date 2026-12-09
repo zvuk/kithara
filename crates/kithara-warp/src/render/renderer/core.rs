@@ -165,6 +165,7 @@ where
     S: HasPool<f32>,
 {
     pub(in crate::render) const MAX_OUTPUT_FRAMES: usize = 163_840;
+
     /// Build the slot at the source `spec` from the construction values of `config`.
     pub(crate) fn new(config: &WarpConfig, spec: AudioSpec, pools: PoolRegion<S>) -> Self {
         let requested_pitch = config.controls().pitch();

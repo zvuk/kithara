@@ -47,6 +47,7 @@ impl<S, O: HostOwner<S>> HostDispatcher<O::Command> for SessionClient<S, O> {
         }
         Ok(ticket)
     }
+
     fn shutdown(&self) {
         if let SessionHost::Local { state, route } = &self.host {
             route.close();

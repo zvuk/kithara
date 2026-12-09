@@ -4,6 +4,7 @@ use kithara_platform::{flash, time::Duration};
 
 pub trait HangDump {
     fn dump_json(&self) -> String;
+
     fn label(&self) -> Option<&str> {
         None
     }

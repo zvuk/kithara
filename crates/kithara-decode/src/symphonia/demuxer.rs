@@ -402,6 +402,7 @@ mod raw_clock_tests {
         fn tracks(&self) -> &[Track] {
             &self.tracks
         }
+
         fn next_packet(&mut self) -> SymphoniaResult<Option<Packet>> {
             Ok(self.packets.pop_front())
         }
@@ -1105,9 +1106,9 @@ impl SymphoniaDemuxer {
             let pts = self.ts_to_duration(packet.pts)?;
             let duration = self.dur_to_duration(packet.dur)?;
             return Ok(DemuxOutcome::Frame(Frame {
-                data: self.format_reader.data(),
                 duration,
                 pts,
+                data: self.format_reader.data(),
                 packet_desc: &[],
             }));
         }

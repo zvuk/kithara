@@ -114,6 +114,7 @@ impl Jump {
             Self::Up { .. } => progress.min(1.0),
         }
     }
+
     fn output_limit(self, at: u64) -> usize {
         match self {
             Self::Down { start, frames, .. } => frames
@@ -634,8 +635,10 @@ mod tests {
         struct TerminalSource {
             requested: Option<Duration>,
         }
+
         impl AudioSource for TerminalSource {
             type Chunk = AudioChunk;
+
             fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
                 self.requested = Some(target);
                 let duration = Duration::from_secs(1);
@@ -648,13 +651,17 @@ mod tests {
                     }
                 })
             }
+
             fn seek_for_render(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
                 self.seek(target)
             }
+
             fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
             fn host_sample_rate(&self) -> Option<NonZeroU32> {
                 None
             }
+
             fn step_track(&mut self) -> TrackStep<AudioChunk> {
                 TrackStep::Eof
             }
@@ -862,9 +869,9 @@ mod tests {
                             }
                         } else {
                             Jump::Down {
-                                to: Duration::ZERO,
                                 start,
                                 frames,
+                                to: Duration::ZERO,
                                 gain: 0.75,
                             }
                         });

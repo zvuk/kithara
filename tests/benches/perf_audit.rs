@@ -1031,6 +1031,7 @@ fn bench_source_window(c: &mut Criterion) {
     }
     group.finish();
 }
+
 fn criterion_benchmarks(c: &mut Criterion) {
     bench_quality_switch(c);
     bench_warp_transition(c);

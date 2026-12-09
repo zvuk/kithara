@@ -360,6 +360,7 @@ mod spectrum_items {
 vector_routes!();
 dispatch_routes!(@dispatch);
 stateful_routes!();
+
 #[cfg(any(
     test,
     feature = "routes",

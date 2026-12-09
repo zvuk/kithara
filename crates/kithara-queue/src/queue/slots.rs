@@ -259,6 +259,7 @@ fn gain(deck: &DeckSnapshot, slot: Slot) -> f32 {
         .get(usize::from(slot.get()))
         .map_or(0.0, |slot| slot.gain)
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_play::SlotSnapshot;
@@ -313,6 +314,7 @@ mod tests {
 
         assert_eq!(victim, Some(1));
     }
+
     #[kithara::test]
     #[case::only_leaving(false)]
     #[case::current_elsewhere(true)]

@@ -113,8 +113,8 @@ mod tests {
         let mut commands = Vec::new();
         while let Some(due) = inbox.next_due(
             LaneFrame {
-                segment: SegmentId::FIRST,
                 frame,
+                segment: SegmentId::FIRST,
             },
             1,
         ) {

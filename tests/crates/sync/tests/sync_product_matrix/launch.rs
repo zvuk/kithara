@@ -765,8 +765,8 @@ async fn refused_timed_next_keeps_the_sounding_queue_unchanged() {
         ] {
             let answer = fixture
                 .post(QueueCommand::Next {
-                    transition: Transition::None,
                     at,
+                    transition: Transition::None,
                 })
                 .await;
             assert!(

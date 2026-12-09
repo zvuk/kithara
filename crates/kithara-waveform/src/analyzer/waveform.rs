@@ -55,8 +55,8 @@ impl WaveformAnalyzer {
         let envelope = Envelope::new(sample_rate, params, column_frames, pools)?;
         Ok(Self {
             envelope,
-            capture_peaks: true,
             column_frames,
+            capture_peaks: true,
             columns: BTreeMap::new(),
             partial: BTreeMap::new(),
             opened: 0,
@@ -317,6 +317,7 @@ impl WaveformAnalyzer {
 pub(super) const fn selected(index: u64) -> bool {
     index == 0 || index % 3 == 2
 }
+
 pub(super) const fn body(index: u64) -> u64 {
     index / 3 + (index % 3 + 1) / 3
 }

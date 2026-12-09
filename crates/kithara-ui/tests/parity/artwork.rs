@@ -41,12 +41,15 @@ impl App for Picture {
     fn document(&self) -> &str {
         "layout.ron"
     }
+
     fn skin(&self) -> &Skin {
         &self.skin
     }
+
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
         with(self)
     }
+
     fn update(&mut self, _: UiEvent) {}
 }
 

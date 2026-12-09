@@ -81,6 +81,7 @@ where
         }
         Ok(sent)
     }
+
     fn prepare_transition(
         &mut self,
         incoming: usize,

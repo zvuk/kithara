@@ -44,17 +44,21 @@ impl Decoder for FailedDecoder {
             Duration::from_secs(60),
         ))
     }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         Err(DecodeError::InvalidData {
             detail: "fixture decode failure",
         })
     }
+
     fn seek(&mut self, _position: Duration) -> DecodeResult<DecoderSeekOutcome> {
         Err(self.seek_error.take().expect("one scripted seek"))
     }
+
     fn spec(&self) -> AudioSpec {
         AudioSpec::stereo(NonZeroU32::MIN)
     }
+
     fn update_byte_len(&self, _len: u64) {}
 }
 
@@ -380,6 +384,7 @@ impl Decoder for ByteEofDecoder {
     fn duration(&self) -> Option<kithara_decode::DecoderDuration> {
         None
     }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         if *self.phase.lock() == SourcePhase::Waiting {
             Ok(DecoderChunkOutcome::Pending(
@@ -391,6 +396,7 @@ impl Decoder for ByteEofDecoder {
             Ok(DecoderChunkOutcome::Eof)
         }
     }
+
     fn seek(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
         Ok(DecoderSeekOutcome::Landed {
             landed_at: position,
@@ -400,9 +406,11 @@ impl Decoder for ByteEofDecoder {
             clock: kithara_decode::LandingClock::Kept,
         })
     }
+
     fn spec(&self) -> AudioSpec {
         AudioSpec::stereo(NonZeroU32::MIN)
     }
+
     fn update_byte_len(&self, _len: u64) {}
 }
 

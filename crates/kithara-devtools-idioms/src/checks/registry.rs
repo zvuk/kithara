@@ -12,6 +12,7 @@ use super::{
     manual_question_mark, multi_accumulator_loop, nested_if_let_pyramid, no_passthrough_builder,
     parallel_loops, pointwise_loop, retry_fallback, thin_wrapper_economy,
 };
+
 pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, IdiomsConfig>;
 pub(crate) type Fixer = kithara_devtools_ratchet::Fixer<IdiomsConfig>;
 pub use kithara_devtools_ratchet::RedundantAccessorsLookup;

@@ -232,8 +232,8 @@ impl Lane {
 
     fn send_at(&mut self, frame: u64, command: LaneCommand) {
         let at = LaneFrame {
-            segment: self.source.cursor().segment,
             frame,
+            segment: self.source.cursor().segment,
         };
         self.sender
             .send(When::At(at), command_batch(command))

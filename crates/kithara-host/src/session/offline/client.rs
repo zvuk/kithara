@@ -42,6 +42,7 @@ impl<C> OfflineSessionClient<C> {
             position,
         }
     }
+
     /// Last completed render, without posting another session operation.
     pub(crate) fn published_position(&self) -> Result<u64, OfflineSessionError> {
         let position = self
@@ -50,6 +51,7 @@ impl<C> OfflineSessionClient<C> {
             .ok_or(OfflineSessionError::SessionGone)?;
         Ok(position.load(Ordering::Acquire))
     }
+
     pub(crate) fn render(
         &self,
         position: u64,
@@ -64,6 +66,7 @@ impl<C> OfflineSessionClient<C> {
         .map_err(|_| OfflineSessionError::SessionGone)?;
         receive(&receipt, "render").map_err(|_| OfflineSessionError::SessionGone)?
     }
+
     fn send(&self, message: OfflineMsg) -> Result<(), PlayError> {
         self.cmd_tx
             .lock()
@@ -83,6 +86,7 @@ impl<C: MaybeSend + 'static> HostDispatcher<C> for OfflineSessionClient<C> {
             .map_err(HostDispatchError::NotTaken)?;
         Ok(ticket)
     }
+
     fn shutdown(&self) {
         let (completion, completed) = mpsc::channel();
         if self.send(OfflineMsg::Shutdown(completion)).is_ok() {
@@ -102,9 +106,9 @@ impl<C: MaybeSend + 'static> DeckInbox for OfflineSessionClient<C> {
     #[cfg(target_arch = "wasm32")]
     fn waker(self: Arc<Self>, message: DeckMsg) -> std::task::Waker {
         std::task::Waker::from(Arc::new(OfflineDeckWake {
+            message,
             cmd_tx: self.cmd_tx.clone(),
             notify: self.control.notify().clone(),
-            message,
         }))
     }
 }

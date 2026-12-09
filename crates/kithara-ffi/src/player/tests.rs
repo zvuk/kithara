@@ -700,8 +700,8 @@ mod item_load_and_early_seek_tests {
     fn load_pair() -> (Arc<SignalLoadCallback>, mpsc::Receiver<FfiItemLoadResult>) {
         let (tx, rx) = mpsc::channel();
         let cb = Arc::new(SignalLoadCallback {
-            cell: Arc::new(LoadResultCell::default()),
             tx,
+            cell: Arc::new(LoadResultCell::default()),
         });
         (cb, rx)
     }

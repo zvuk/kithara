@@ -72,8 +72,8 @@ impl<'a, 'b: 'a> Node<'a> for &'a SourcesNode<'b> {
         let source = self.library.source(at)?;
         if segment == "column" {
             return Some(Box::new(ColumnsNode {
-                library: self.library,
                 at,
+                library: self.library,
             }));
         }
         let value = match segment {

@@ -469,6 +469,7 @@ mod tests {
             );
         }
     }
+
     #[kithara::test]
     fn ramp_inversion_covers_rising_and_falling_tempo_extremes() {
         for (start, target) in [(1.0 / 60.0, 1_000.0 / 60.0), (1_000.0 / 60.0, 1.0 / 60.0)] {
@@ -484,6 +485,7 @@ mod tests {
             }
         }
     }
+
     #[kithara::test]
     fn ramp_inversion_refuses_a_non_finite_integral() {
         let ramp = anchor_at(0, 0.0)

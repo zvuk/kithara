@@ -91,6 +91,7 @@ impl Stage {
         self.args.extend(paths.iter().cloned());
         self
     }
+
     /// A stage whose tool is not provisioned by this repository's own CI
     /// tooling (see `.config/ci-pins.toml` and `xtask/src/ci/image.rs`).
     /// `ENV_SKIP_MARKERS` exists for transient, environment-level noise on

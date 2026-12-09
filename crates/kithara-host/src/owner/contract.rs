@@ -51,6 +51,7 @@ pub trait HostOwner<S>:
     /// Returns [`PlayError::Internal`] for owner setup failure, and
     /// [`PlayError::Closed`] for a retired command channel.
     fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError>;
+
     /// Builds and holds a deck's mixer and owner record.
     ///
     /// # Errors
@@ -60,8 +61,10 @@ pub trait HostOwner<S>:
     /// scope allocation failure, or invalid mixer settings. Returns
     /// [`PlayError::Closed`] for a retired channel or deck scope.
     fn register(&mut self, id: DeckId, deck: Box<Self::Deck>) -> Result<(), PlayError>;
+
     /// Lends each deck its outbox and current pass.
     fn each_deck(&mut self, visit: EachDeckVisit<'_, Self::Deck>);
+
     /// Lends the named deck its outbox and current pass.
     ///
     /// # Errors
@@ -69,16 +72,20 @@ pub trait HostOwner<S>:
     /// [`SessionError::DeckNotFound`](crate::session::SessionError::DeckNotFound) if the
     /// deck is absent, or [`PlayError::Closed`] if its channel or scope is retired.
     fn with_deck(&mut self, id: DeckId, visit: DeckVisit<'_, Self::Deck>) -> Result<(), PlayError>;
+
     /// Keeps the session clock advancing even when its output is silent.
     fn require_continuous_output(&mut self);
+
     /// The current pass's clock, absent before a render graph exists or while suspended.
     fn clock(&self) -> Option<PassClock>;
+
     /// Prepares the offline stream before the block's owner publication.
     ///
     /// # Errors
     /// Returns [`PlayError::Session`] on graph or backend startup failure, or
     /// [`PlayError::Internal`] when offline support is absent or the host is realtime.
     fn prepare_offline(&mut self) -> Result<(), PlayError>;
+
     /// Processes one offline block after the owner has published its commands.
     ///
     /// # Errors
@@ -90,14 +97,19 @@ pub trait HostOwner<S>:
         frames: usize,
         output: &mut [f32],
     ) -> Result<(), PlayError>;
+
     /// Reads the latest applied transport anchor from its processor observation.
     fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot>;
+
     /// Available batches in the host ring.
     fn host_room(&self) -> usize;
+
     /// Reads the iteration clock and settles receipts before handling posts.
     fn begin_pass(&mut self);
+
     /// A release post waits for this deck's scope retirement.
     fn release_id(command: &Self::Command) -> Option<DeckId>;
+
     /// Settles executor receipts and publishes the owner snapshot.
     fn pass(&mut self) -> Vec<HostSettled>;
 }

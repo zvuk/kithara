@@ -658,6 +658,7 @@ mod tests {
             self.cancel.clone()
         }
     }
+
     impl Peer for MockPeer {}
 
     struct HostResolver {

@@ -924,6 +924,7 @@ mod tests {
         fn resources(&self) -> Option<&TextResources> {
             None
         }
+
         fn size(&self) -> SolveSize<SolveLength> {
             SolveSize::new(SolveLength::Fill, SolveLength::Fill)
         }

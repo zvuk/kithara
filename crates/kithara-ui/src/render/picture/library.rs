@@ -27,6 +27,7 @@ impl std::fmt::Debug for Pictures {
             .finish()
     }
 }
+
 impl PartialEq for Pictures {
     fn eq(&self, other: &Self) -> bool {
         self.sheets == other.sheets
@@ -39,6 +40,7 @@ impl PartialEq for Pictures {
             })
     }
 }
+
 impl Eq for Pictures {}
 
 impl Pictures {
@@ -103,6 +105,7 @@ impl Pictures {
     pub fn sheet(&self, name: &str) -> Option<&Arc<Sheet>> {
         self.sheets.get(name)
     }
+
     pub(crate) fn artwork(&self, name: &str) -> Option<&Arc<Artwork>> {
         self.artworks.get(name)
     }

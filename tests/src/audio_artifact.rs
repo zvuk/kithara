@@ -336,16 +336,16 @@ impl AudioArtifactTap {
         probes_truncated: bool,
     ) -> io::Result<Vec<u8>> {
         let header = ManifestHeader {
+            output,
+            timeline,
+            underruns,
+            probes_truncated,
             case: &self.case,
             frames: self.frames,
             channels: self.channels,
             sample_rate: self.sample_rate,
             markers: &self.markers,
-            output,
-            timeline,
             timeline_events: self.timeline.events(),
-            underruns,
-            probes_truncated,
         };
         let mut bytes = serde_json::to_vec(&header).map_err(io::Error::other)?;
         if bytes.pop() != Some(b'}') {

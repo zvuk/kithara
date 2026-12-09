@@ -120,6 +120,7 @@ pub fn drive(picture: &RefCell<Picture>, source: &OnceCell<Source>) {
     assert!(!lists(&unreached, "Picture::hovered"), "{unreached:?}");
     assert!(!lists(&unreached, "Source::picture"), "{unreached:?}");
 }
+
 #[test]
 fn generic_fields_returns_and_aliased_deref_keep_the_actual_argument() {
     let unreached = unreached(

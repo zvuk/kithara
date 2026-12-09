@@ -72,6 +72,7 @@ pub(crate) fn resolve_target(cached: Option<&MediaInfo>, current: &MediaInfo) ->
         },
     ))
 }
+
 #[cfg(test)]
 mod tests {
     use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};

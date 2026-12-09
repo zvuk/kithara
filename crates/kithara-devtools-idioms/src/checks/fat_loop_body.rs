@@ -55,20 +55,24 @@ fn analyze_file(
         sup: &'a Suppressions,
         out: &'a mut Vec<Violation>,
     }
+
     impl<'ast> Visit<'ast> for V<'_> {
         fn visit_expr_for_loop(&mut self, fl: &'ast ExprForLoop) {
             self.check(&fl.body, fl.for_token.span.start().line, "for");
             visit::visit_expr_for_loop(self, fl);
         }
+
         fn visit_expr_while(&mut self, w: &'ast ExprWhile) {
             self.check(&w.body, w.while_token.span.start().line, "while");
             visit::visit_expr_while(self, w);
         }
+
         fn visit_expr_loop(&mut self, l: &'ast ExprLoop) {
             self.check(&l.body, l.loop_token.span.start().line, "loop");
             visit::visit_expr_loop(self, l);
         }
     }
+
     impl V<'_> {
         fn check(&mut self, body: &Block, line: usize, kind: &str) {
             let stmt_count = count_significant_stmts(body);

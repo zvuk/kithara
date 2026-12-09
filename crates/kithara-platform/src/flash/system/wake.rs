@@ -51,6 +51,7 @@ impl Token {
             cv: Condvar::default(),
         })
     }
+
     pub(crate) fn fire(&self) {
         {
             let mut g = self.woken.lock();
@@ -58,6 +59,7 @@ impl Token {
         }
         self.cv.notify_all();
     }
+
     pub(crate) fn wait(&self) {
         let _nb_permit = crate::no_block::permit();
         wait_set(&self.cv, self.woken.lock());

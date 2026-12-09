@@ -113,6 +113,7 @@ trait PullBridge {
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
     fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
+
     fn report_pull_checks(
         &self,
         pull: &PullRequest,
@@ -120,6 +121,7 @@ trait PullBridge {
         target: GitlabTarget,
         scope: Scope,
     ) -> Result<()>;
+
     fn workspace(&self, commit: &str) -> Result<Workspace>;
     fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>>;
     fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>>;
@@ -130,17 +132,20 @@ trait PullBridge {
     fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()>;
     fn failed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
     fn unpassed_downstream_jobs(&self, pipeline_id: u64) -> Result<Vec<String>>;
+
     fn pipeline_observation(
         &self,
         pipeline_id: u64,
         kind: PipelineKind,
     ) -> Result<PipelineObservation>;
+
     fn verification_pipelines(
         &self,
         reference: &str,
         head_sha: &str,
         base_sha: &str,
     ) -> Result<Vec<u64>>;
+
     fn create_pipeline(&self, reference: &str, key: (&str, &str), run: Run<'_>) -> Result<u64>;
     fn cancel_pipelines(&self, reference: &str) -> Result<()>;
     fn gitlab_quarantine_refs(&self) -> Result<Vec<String>>;

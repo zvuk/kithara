@@ -314,12 +314,15 @@ pub(crate) struct FatLoopBodyConfig {
 const fn default_for_stmt_threshold() -> usize {
     6
 }
+
 const fn default_while_stmt_threshold() -> usize {
     6
 }
+
 const fn default_loop_stmt_threshold() -> usize {
     4
 }
+
 const fn default_nested_ctrl_threshold() -> usize {
     1
 }
@@ -350,6 +353,7 @@ pub(crate) struct ConstGroupEnumShapeConfig {
 const fn default_min_group_size() -> usize {
     3
 }
+
 const fn default_min_prefix_chars() -> usize {
     3
 }
@@ -425,12 +429,15 @@ impl Default for BranchChainsConfig {
 const fn default_homogeneous_arms() -> usize {
     3
 }
+
 const fn default_heterogeneous_arms() -> usize {
     4
 }
+
 const fn default_general_arms() -> usize {
     5
 }
+
 fn default_exempt_files() -> Vec<String> {
     ["**/tests/**", "**/benches/**"]
         .iter()

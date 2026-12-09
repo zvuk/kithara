@@ -103,6 +103,7 @@ where
     pub fn play(&self) {
         let _ = self.call(QueueCommand::Play { at: When::Next });
     }
+
     pub fn pause(&self) {
         let _ = self.call(QueueCommand::Pause { at: When::Next });
     }
@@ -122,8 +123,8 @@ where
             PlayError::Internal("position diagnostic cannot be represented as f32".into())
         })?;
         let to = Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
-            name: "position".into(),
             value,
+            name: "position".into(),
         })?;
         self.call(QueueCommand::Seek { to })
     }
@@ -241,9 +242,11 @@ where
     pub fn set_repeat(&self, mode: RepeatMode) {
         let _ = self.call(QueueCommand::SetRepeat(mode));
     }
+
     pub fn set_playback_order(&self, order: PlaybackOrder) {
         let _ = self.call(QueueCommand::SetPlaybackOrder(order));
     }
+
     pub fn set_action_at_item_end(&self, action: ActionAtItemEnd) {
         let _ = self.call(QueueCommand::SetActionAtItemEnd(action));
     }

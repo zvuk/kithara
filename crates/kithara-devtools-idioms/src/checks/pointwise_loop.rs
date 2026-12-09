@@ -47,6 +47,7 @@ fn analyze_file(rel: &str, file: &syn::File, sup: &Suppressions, out: &mut Vec<V
         sup: &'a Suppressions,
         out: &'a mut Vec<Violation>,
     }
+
     impl<'ast> Visit<'ast> for V<'_> {
         fn visit_expr_for_loop(&mut self, fl: &'ast ExprForLoop) {
             if is_pointwise_loop(fl) {

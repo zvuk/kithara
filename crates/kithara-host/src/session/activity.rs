@@ -6,6 +6,7 @@ use super::{
     graph::idle,
     state::{OutputPhase, SessionState, SessionStream},
 };
+
 mod consts {
     pub(super) const IDLE_QUIESCENT_BLOCKS: u8 = 2;
 }

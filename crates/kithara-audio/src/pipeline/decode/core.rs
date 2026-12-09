@@ -446,11 +446,13 @@ impl ActiveDecode {
         };
         self.blender.is_steady() && self.active.spec() == generation.spec()
     }
+
     pub(crate) fn notify_seek(&mut self) -> Option<DecoderGeneration> {
         self.active.notify_seek();
         self.reset();
         self.discard_incoming()
     }
+
     /// Content zero of the active generation under this pipeline's gapless mode.
     pub(crate) fn media_origin(&self) -> Option<Duration> {
         self.active.content_origin(self.gapless_mode)
@@ -518,6 +520,7 @@ pub(crate) fn panic_message(payload: Box<dyn Any + Send>) -> String {
         ),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::num::{NonZeroU32, NonZeroU128};

@@ -3091,6 +3091,7 @@ mod tests {
             entered: Option<oneshot::Sender<()>>,
             release: mpsc::Receiver<()>,
         }
+
         impl Drop for ExitGate {
             fn drop(&mut self) {
                 if let Some(entered) = self.entered.take() {

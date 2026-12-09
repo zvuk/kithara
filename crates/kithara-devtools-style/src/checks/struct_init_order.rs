@@ -13,7 +13,7 @@ use kithara_devtools_ratchet::{
     violation::Violation,
     walker::relative_to,
 };
-use proc_macro2::{Span, TokenTree};
+use proc_macro2::Span;
 use syn::{
     ExprStruct, FieldValue, Fields, ItemEnum, ItemImpl, ItemStruct, Member, Token, Type,
     punctuated::Punctuated,
@@ -183,7 +183,7 @@ fn try_fix_expr_struct(
         return Err("contains `..base` rest".to_string());
     }
 
-    if has_shorthand_use_def_conflict(&e.fields) {
+    if shorthand_first_may_move_a_borrow(&e.fields) {
         return Err("shorthand field is moved before another field reads it".to_string());
     }
 
@@ -493,9 +493,9 @@ fn classify(cfg: &StructInitOrderConfig, fv: &FieldValue) -> InitKey {
     }
 }
 
-/// Mirrors the autofix safety model: a `..base` rest, or a shorthand field read by an earlier
-/// explicit initializer, makes reordering to declaration order a use-after-move, so detection
-/// refuses these the same way the fix does.
+/// Mirrors the autofix safety model: a `..base` rest, or an explicit initializer reading a local
+/// that a shorthand field may move first, makes reordering a possible use-after-move, so
+/// detection refuses these the same way the fix does.
 fn check_expr_struct(rel: &str, e: &ExprStruct, order: ExpectedOrder, out: &mut Vec<Violation>) {
     if e.fields.len() < 2 {
         return;
@@ -503,7 +503,7 @@ fn check_expr_struct(rel: &str, e: &ExprStruct, order: ExpectedOrder, out: &mut 
     if e.dot2_token.is_some() || e.rest.is_some() {
         return;
     }
-    if has_shorthand_use_def_conflict(&e.fields) {
+    if shorthand_first_may_move_a_borrow(&e.fields) {
         return;
     }
     let ExpectedOrder {
@@ -544,70 +544,42 @@ fn check_expr_struct(rel: &str, e: &ExprStruct, order: ExpectedOrder, out: &mut 
     out.push(Violation::warn(consts::ID, key, msg));
 }
 
-/// True iff some shorthand field name is referenced by another field's
-/// explicit expression. In that case, moving the shorthand first would
-/// move/borrow the value before the explicit expression runs, which is
-/// a compile error or behaviour change. The check is conservative: it
-/// only inspects identifier references, not field-access paths or
-/// method-call receivers (those start with the same identifier).
-fn has_shorthand_use_def_conflict(fields: &Punctuated<FieldValue, Token![,]>) -> bool {
-    let shorthand_names: HashSet<String> = fields
-        .iter()
-        .filter(|fv| fv.colon_token.is_none())
-        .filter_map(|fv| match &fv.member {
-            Member::Named(id) => Some(id.to_string()),
-            Member::Unnamed(_) => None,
-        })
-        .collect();
-    if shorthand_names.is_empty() {
-        return false;
-    }
-    for fv in fields.iter().filter(|fv| fv.colon_token.is_some()) {
-        let mut v = IdentScanner {
-            names: &shorthand_names,
-            found: false,
-        };
-        v.visit_expr(&fv.expr);
-        if v.found {
-            return true;
-        }
-    }
-    false
+/// True iff the literal has a shorthand field and some explicit initializer
+/// reads a local binding. Putting the shorthand fields first moves their
+/// locals ahead of that read, and a local can borrow from a moved one without
+/// naming it: `let hash = root.name(); S { hash: hash.to_owned(), root }`
+/// stops compiling once `root` moves first. Only types could prove a read
+/// independent, and a binding may be spelled in any case, so every unqualified
+/// single-segment expression path other than `self` counts, and so does every
+/// macro, whose tokens and format strings no visitor reads.
+fn shorthand_first_may_move_a_borrow(fields: &Punctuated<FieldValue, Token![,]>) -> bool {
+    fields.iter().any(|fv| fv.colon_token.is_none())
+        && fields
+            .iter()
+            .filter(|fv| fv.colon_token.is_some())
+            .any(|fv| {
+                let mut reads = LocalReads(false);
+                reads.visit_expr(&fv.expr);
+                reads.0
+            })
 }
 
-struct IdentScanner<'a> {
-    names: &'a HashSet<String>,
-    found: bool,
-}
+/// Whether an expression reads something that may be a local binding.
+struct LocalReads(bool);
 
-impl<'ast> Visit<'ast> for IdentScanner<'_> {
-    /// `Visit` does not parse macro bodies, so a `vec![x.clone()]` read of a shorthand field is
-    /// invisible to `visit_path`; the raw token stream is scanned instead.
-    fn visit_macro(&mut self, m: &'ast syn::Macro) {
-        if !self.found && tokens_contain_ident(m.tokens.clone(), self.names) {
-            self.found = true;
-        }
-        visit::visit_macro(self, m);
+impl<'ast> Visit<'ast> for LocalReads {
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        let local = path.qself.is_none()
+            && path.path.leading_colon.is_none()
+            && path.path.segments.len() == 1
+            && path.path.segments[0].ident != "self";
+        self.0 |= local;
+        visit::visit_expr_path(self, path);
     }
 
-    fn visit_path(&mut self, p: &'ast syn::Path) {
-        if let Some(first) = p.segments.first()
-            && p.leading_colon.is_none()
-            && self.names.contains(&first.ident.to_string())
-        {
-            self.found = true;
-            return;
-        }
-        visit::visit_path(self, p);
+    fn visit_macro(&mut self, _: &'ast syn::Macro) {
+        self.0 = true;
     }
-}
-
-fn tokens_contain_ident(tokens: proc_macro2::TokenStream, names: &HashSet<String>) -> bool {
-    tokens.into_iter().any(|tt| match tt {
-        TokenTree::Ident(id) => names.contains(&id.to_string()),
-        TokenTree::Group(g) => tokens_contain_ident(g.stream(), names),
-        TokenTree::Punct(_) | TokenTree::Literal(_) => false,
-    })
 }
 
 fn type_span_start_line(e: &ExprStruct) -> usize {
@@ -818,19 +790,16 @@ fn main() {
     }
 
     #[test]
-    fn nested_literal_inside_moved_field_defers_then_converges() {
+    fn a_nested_literal_is_reordered_inside_an_outer_one_left_alone() {
         let src = "fn main() { let _ = Foo { x: Bar { b: 2, a, }, y, }; }";
-        let (pass1, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
-        assert!(
-            pass1.contains("Foo { y, x: Bar { b: 2, a, }, }"),
-            "outer reordered, inner deferred: {pass1}"
+        let (out, skipped) = run_fix(src);
+        assert_eq!(
+            out, "fn main() { let _ = Foo { x: Bar { a, b: 2, }, y, }; }",
+            "`x` reads `a`, which may borrow `y`, so only `Bar` moves"
         );
-        let (pass2, skipped) = run_fix(&pass1);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
         assert!(
-            pass2.contains("Foo { y, x: Bar { a, b: 2, }, }"),
-            "inner reordered on the next pass: {pass2}"
+            skipped.iter().any(|s| s.contains("moved before")),
+            "skipped: {skipped:?}"
         );
     }
 
@@ -979,9 +948,9 @@ fn make(pcm: Pcm) -> Self {
     #[test]
     fn unrelated_shorthand_still_swapped() {
         let src = "\
-fn make(value: u32, label: String) -> Self {
+fn make(value: u32) -> Self {
     Self {
-        label: label.clone(),
+        label: String::new(),
         value,
     }
 }
@@ -989,8 +958,49 @@ fn make(value: u32, label: String) -> Self {
         let (out, skipped) = run_fix(src);
         assert!(skipped.is_empty(), "skipped: {skipped:?}");
         let value_pos = out.find("value,").expect("value");
-        let label_pos = out.find("label: label.clone()").expect("label");
+        let label_pos = out.find("label: String::new()").expect("label");
         assert!(value_pos < label_pos, "shorthand first:\n{out}");
+    }
+
+    #[test]
+    fn an_uppercase_local_counts_as_a_read_that_may_borrow() {
+        let src = "\
+fn make(root: String) -> Self {
+    let Name = root.as_str();
+    Self {
+        name: Name.to_owned(),
+        root,
+    }
+}
+";
+        let (out, skipped) = run_fix(src);
+        assert_eq!(
+            out, src,
+            "a binding spelled in capitals may borrow `root` too"
+        );
+        assert!(
+            skipped.iter().any(|s| s.contains("moved before")),
+            "skipped: {skipped:?}"
+        );
+    }
+
+    #[test]
+    fn a_shorthand_is_not_moved_ahead_of_a_read_that_may_borrow_it() {
+        let src = "\
+fn make(root: PathBuf) -> Self {
+    let hash = root.file_name();
+    Self {
+        hash: hash.to_owned(),
+        root,
+    }
+}
+";
+        let (out, skipped) = run_fix(src);
+        assert_eq!(out, src, "moving `root` first ends the borrow `hash` holds");
+        assert!(
+            skipped.iter().any(|s| s.contains("moved before")),
+            "skipped: {skipped:?}"
+        );
     }
 }
 
@@ -1116,9 +1126,9 @@ fn build(ui_state: UiState, controller: Controller) -> Self {
     #[test]
     fn unrelated_shorthand_is_still_flagged() {
         let src = "\
-fn make(value: u32, label: String) -> Self {
+fn make(value: u32) -> Self {
     Self {
-        label: label.clone(),
+        label: String::new(),
         value,
     }
 }
@@ -1126,7 +1136,7 @@ fn make(value: u32, label: String) -> Self {
         assert_eq!(
             detect(src).len(),
             1,
-            "no use-def conflict: `value` is not read by `label`'s init — must still flag"
+            "`label`'s init reads no local, so `value` may move first - must still flag"
         );
     }
 }

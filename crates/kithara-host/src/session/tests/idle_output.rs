@@ -49,6 +49,7 @@ type TestState = IdleSession;
 
 impl std::ops::Deref for IdleSession {
     type Target = GraphSession<PausableStream>;
+
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -75,6 +76,7 @@ impl IdleSession {
         session.add_deck();
         session
     }
+
     fn start(
         ctx: &mut SessionGraph,
         sample_rate: u32,

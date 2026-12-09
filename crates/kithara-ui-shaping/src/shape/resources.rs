@@ -191,6 +191,7 @@ fn register_fallbacks(collection: &mut Collection) -> Result<(), TextError> {
     }
     Ok(())
 }
+
 fn outline_collection(font: FontId) -> Result<OutlineGlyphCollection<'static>, TextError> {
     let font_ref =
         FontRef::new(font.bytes()).map_err(|source| TextError::InvalidFont { font, source })?;

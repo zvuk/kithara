@@ -178,8 +178,8 @@ where
         if ready || self.earliest()? >= start {
             self.request_transition(
                 TransitionRequest {
-                    at: When::Next,
                     id,
+                    at: When::Next,
                     transition: Transition::Crossfade,
                     reason: AdvanceReason::NaturalEof,
                     auto: true,

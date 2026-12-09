@@ -243,6 +243,7 @@ fn interpolated_position(meta: AudioChunkInfo, consumed_frames: u64) -> Duration
     let nanos = u64::try_from(interpolated).unwrap_or(u64::MAX);
     Duration::from_nanos(nanos)
 }
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
@@ -439,6 +440,7 @@ mod tests {
         assert_eq!(sliced.end(), 32);
         assert_eq!(sliced.mapping_revision(), first_map);
     }
+
     #[kithara::test]
     #[case::zero_origin(0)]
     #[case::nonzero_origin(100)]

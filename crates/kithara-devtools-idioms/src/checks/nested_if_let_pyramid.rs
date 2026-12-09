@@ -56,6 +56,7 @@ fn analyze_file(
         out: &'a mut Vec<Violation>,
         in_pyramid: bool,
     }
+
     impl<'ast> Visit<'ast> for V<'_> {
         fn visit_expr_if(&mut self, e: &'ast ExprIf) {
             if self.in_pyramid {

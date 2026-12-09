@@ -450,6 +450,7 @@ fn native_curves_leaving_the_rate_limit_keep_requests_bounded(#[case] backend: S
         }
     }
 }
+
 fn source_at(frame: f64, approaching: bool) -> f64 {
     let initial = f64::from(INITIAL_SPEED);
     let target = f64::from(TARGET_SPEED);

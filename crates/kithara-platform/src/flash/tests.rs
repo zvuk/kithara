@@ -101,6 +101,7 @@ fn run_parked_waiters_on(flash: &Arc<FlashInner>, secs: &[u64]) {
 
 /// No-op waker for manually polling a future without a runtime.
 struct NoopWake;
+
 impl Wake for NoopWake {
     fn wake(self: Arc<Self>) {}
     fn wake_by_ref(self: &Arc<Self>) {}
@@ -2941,6 +2942,7 @@ fn a_timed_panicking_child_releases_its_joiner_and_preserves_the_payload() {
 fn a_platform_thread_is_finished_when_its_closure_returns() {
     /// Holds the OS thread past its closure until the test lets it go.
     struct HeldTeardown(mpsc::Receiver<()>);
+
     impl Drop for HeldTeardown {
         fn drop(&mut self) {
             let _ = self.0.recv();

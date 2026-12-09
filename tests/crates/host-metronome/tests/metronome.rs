@@ -168,8 +168,8 @@ pub(super) fn clicks(pcm: &[f32]) -> Vec<Click> {
             }
             _ => found.push(Click {
                 frame,
-                frames: 1,
                 peak,
+                frames: 1,
             }),
         }
         last_sounding = Some(frame);

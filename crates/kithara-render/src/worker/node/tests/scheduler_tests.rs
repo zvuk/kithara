@@ -51,6 +51,7 @@ impl MockSource {
 
 impl AudioSource for MockSource {
     type Chunk = AudioChunk;
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
         self.origin = tests::empty_chunk(&self.pools)
             .spec()
@@ -62,13 +63,16 @@ impl AudioSource for MockSource {
             landed_at: target,
         })
     }
+
     fn seek_for_render(
         &mut self,
         target: Duration,
     ) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
         self.seek(target)
     }
+
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
     }
@@ -94,13 +98,16 @@ struct FailingSource;
 
 impl AudioSource for FailingSource {
     type Chunk = AudioChunk;
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
         Ok(SeekOutcome::Landed {
             target,
             landed_at: target,
         })
     }
+
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
     }
@@ -271,6 +278,7 @@ mod probed {
 
     impl AudioSource for EndlessSource {
         type Chunk = AudioChunk;
+
         fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
             self.cursor = 0;
             Ok(SeekOutcome::Landed {
@@ -278,7 +286,9 @@ mod probed {
                 landed_at: target,
             })
         }
+
         fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
         fn host_sample_rate(&self) -> Option<NonZeroU32> {
             None
         }
@@ -299,13 +309,16 @@ mod probed {
 
     impl AudioSource for WaitingSource {
         type Chunk = AudioChunk;
+
         fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
             Ok(SeekOutcome::Landed {
                 target,
                 landed_at: target,
             })
         }
+
         fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
         fn host_sample_rate(&self) -> Option<NonZeroU32> {
             None
         }

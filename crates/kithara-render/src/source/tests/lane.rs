@@ -372,8 +372,8 @@ fn keylock_speed_changes_known_a_latency_ahead_keep_the_engine() {
                 let seq = lane
                     .send(
                         When::At(LaneFrame {
-                            segment: SegmentId::FIRST,
                             frame,
+                            segment: SegmentId::FIRST,
                         }),
                         speed_batch(speed),
                     )
@@ -447,8 +447,8 @@ fn a_transpose_lands_on_its_frame_and_moves_the_pitch() {
                         frame: AT,
                     }),
                     Batch {
-                        basis: Vec::new(),
                         commands,
+                        basis: Vec::new(),
                     },
                 )
                 .expect("the lane has room for the change");
@@ -648,6 +648,7 @@ fn an_engine_and_a_speed_batch_on_one_frame_engage_the_new_engine() {
         );
     }
 }
+
 #[cfg(feature = "stretch-identity")]
 #[kithara::test]
 fn identity_source_preserves_buffers_despite_initial_and_live_controls(quarter: Vec<f32>) {

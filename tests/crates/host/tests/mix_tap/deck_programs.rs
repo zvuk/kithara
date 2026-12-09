@@ -216,7 +216,7 @@ async fn public_deck_programs_refuse_an_unknown_band_and_a_stale_layout_as_one_b
     let snapshot = harness.deck_snapshot();
     let layout = snapshot.eq.layout().expect("observed EQ layout");
     let next = after(snapshot.at, 64);
-    let unknown = held(DeckParameter::EqBand { band: 1, layout }, next, -6.0);
+    let unknown = held(DeckParameter::EqBand { layout, band: 1 }, next, -6.0);
     assert!(matches!(
         harness
             .with_queue(move |queue| queue.deck_programs(vec![unknown]))
@@ -226,7 +226,7 @@ async fn public_deck_programs_refuse_an_unknown_band_and_a_stale_layout_as_one_b
             bands: 1
         }))
     ));
-    let band = DeckParameter::EqBand { band: 0, layout };
+    let band = DeckParameter::EqBand { layout, band: 0 };
     let running = DeckProgram::new(
         band,
         [(next, 0.0), (after(next, 4096), -12.0)]

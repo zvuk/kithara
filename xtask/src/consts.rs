@@ -149,9 +149,7 @@ pub(crate) const WASM_WEBCODECS_TEST: &[&str] = &[
 ];
 
 pub(crate) const PATCH_BYTES: usize = 16 * 1024 * 1024;
-
 pub(crate) const PATCH_OPERATIONS: usize = 4096;
-
 pub(crate) const PATH_BYTES: usize = 4096;
 
 #[cfg(test)]
@@ -164,15 +162,10 @@ pub(crate) const RUST_TARGETS: &[(&str, &str)] = &[
 ];
 
 pub(crate) const ATTACH_POLL: Duration = Duration::from_millis(500);
-
 pub(crate) const ATTACH_DEADLINE: Duration = Duration::from_secs(180);
-
 pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
-
 pub(crate) const EMULATOR: &str = "the emulator this run booted";
-
 pub(crate) const ORIGIN_PROBE: Duration = Duration::from_secs(5);
-
 pub(crate) const PACKAGE: &str = "com.kithara.nativetest";
 
 #[cfg(test)]
@@ -268,7 +261,6 @@ pub(crate) const CHILD_POLL: Duration = Duration::from_millis(20);
 pub(crate) const GRACE: Duration = Duration::from_secs(10);
 
 pub(crate) const STATUS_CONTEXT: &str = "kithara/gitlab-verification";
-
 pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 
 /// Files outside every workspace member that every member builds with. A
@@ -594,9 +586,7 @@ pub(crate) const GUEST_SHARE: &str = "/opt/kithara";
 pub(crate) const JOB_VM_NAME: &str = "kithara-ci-job";
 
 pub(crate) const BOOT_ATTEMPTS: u32 = 40;
-
 pub(crate) const BOOT_POLL: Duration = Duration::from_secs(5);
-
 pub(crate) const WAIT_SECONDS: u32 = 7200;
 
 /// How many jobs a guest serves before it is thrown away. The build
@@ -617,7 +607,6 @@ pub(crate) const WAIT_SECONDS: u32 = 7200;
 pub(crate) const MAX_BUILDS: u32 = 6;
 
 pub(crate) const LAUNCHCTL: &str = "/bin/launchctl";
-
 pub(crate) const AGENT_RUNNING: &str = "running";
 
 /// A host with no launchd has no agents to be wrong about, and the Linux
@@ -760,7 +749,6 @@ pub(crate) const CONNECTION_REFUSED_CODE: Option<&str> = if cfg!(target_os = "ma
 };
 
 pub(crate) const SCCACHE_COMMAND_ERROR: i32 = 2;
-
 pub(crate) const SCCACHE_CONNECT_ERROR: &str = "sccache: error: couldn't connect to server";
 
 pub(crate) const SCCACHE_MISSING_UDS_CODE: Option<&str> = if cfg!(unix) {
@@ -961,33 +949,19 @@ pub(crate) const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(20);
 pub(crate) const CHILD_TERMINATION_GRACE: Duration = Duration::from_secs(2);
 
 pub(crate) const BUFFER_SIZE: usize = 64 * 1024;
-
 pub(crate) const BINARY: &str = if cfg!(windows) { "xtask.exe" } else { "xtask" };
-
 pub(crate) const CACHE_DIRECTORY: &str = "xtask-cache";
-
 pub(crate) const GENERATION_PREFIX: &str = "generation-";
-
 pub(crate) const LEASE_FILE: &str = "lease.lock";
-
 pub(crate) const LOCATOR_FILE: &str = "active";
-
 pub(crate) const MANIFEST_FILE: &str = "manifest.json";
-
 pub(crate) const REFRESH_LOCK: &str = "refresh.lock";
-
 pub(crate) const BUILD_LOCK: &str = "xtask-build.lock";
-
 pub(crate) const STAMP_FILE: &str = "stamp";
-
 pub(crate) const CONTROL_FILE_LIMIT: usize = 16 * 1024;
-
 pub(crate) const BUILD_RECIPE: u32 = 1;
-
 pub(crate) const CACHE_SCHEMA: u32 = 1;
-
 pub(crate) const MANIFEST_LIMIT: usize = 1024 * 1024;
-
 pub(crate) const RESERVATION_ATTEMPTS: usize = 1_000;
 
 /// The line the server prints once its listener is bound. Its origin is
@@ -995,7 +969,6 @@ pub(crate) const RESERVATION_ATTEMPTS: usize = 1_000;
 pub(crate) const STARTUP_RECORD: &str = "test server listening on";
 
 pub(crate) const TEST_SERVER_POLL: Duration = Duration::from_millis(200);
-
 pub(crate) const READY: Duration = Duration::from_secs(60);
 
 pub(crate) const TEXT_DECODER_POLYFILL: &str = "\
@@ -1100,11 +1073,8 @@ pub(crate) const SERVICE_SYSTEMD_ROOT: &str = "/etc/systemd/system";
 pub(crate) const SERVICE_SLICE: &str = "kithara-ci.slice";
 
 pub(crate) const SERVICE_CLEANUP_UNIT: &str = "kithara-ci-cleanup.service";
-
 pub(crate) const SERVICE_CLEANUP_TIMER: &str = "kithara-ci-cleanup.timer";
-
 pub(crate) const SERVICE_HEALTH_UNIT: &str = "kithara-ci-health.service";
-
 pub(crate) const SERVICE_HEALTH_TIMER: &str = "kithara-ci-health.timer";
 
 /// Outside endpoints every lane reaches: the crate index and the forge.
@@ -1115,7 +1085,6 @@ pub(crate) const EXTERNAL_ENDPOINTS: [&str; 2] = ["index.crates.io:443", "github
 pub(crate) const EXTERNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) const SERVICE_RENEWAL_UNIT: &str = "kithara-ci-windows-renewal.service";
-
 pub(crate) const SERVICE_RENEWAL_TIMER: &str = "kithara-ci-windows-renewal.timer";
 
 /// A package of its own, for the tests that ask Cargo whether it builds.

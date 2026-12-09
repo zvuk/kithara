@@ -374,8 +374,8 @@ fn staged_neutral(shown: bool) -> Vec<Rect> {
         &ui.root,
         &ui,
         &Blocks {
-            document: "stage.klayout.ron",
             shown,
+            document: "stage.klayout.ron",
         },
         &view::EMPTY,
         builtin::skin(),

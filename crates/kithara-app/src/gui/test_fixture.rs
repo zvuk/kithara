@@ -231,6 +231,7 @@ impl LibrarySource for Probe {
     fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         (endpoint == "query").then_some(ReadValue::Text(&self.query))
     }
+
     fn write(&mut self, endpoint: &str, value: &WriteValue) {
         self.calls.borrow_mut().written.push(endpoint.to_owned());
         if let ("query", WriteValue::Text(query)) = (endpoint, value) {

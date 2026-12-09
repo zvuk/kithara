@@ -228,6 +228,7 @@ mod tests {
             })
         );
     }
+
     #[cfg(any(
         feature = "stretch-signalsmith",
         feature = "stretch-bungee",

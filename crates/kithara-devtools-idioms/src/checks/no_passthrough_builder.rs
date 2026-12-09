@@ -402,6 +402,7 @@ fn expr_touches_param_anywhere(expr: &Expr, param: &str) -> bool {
         param: &'a str,
         hit: bool,
     }
+
     impl<'ast> Visit<'ast> for V<'_> {
         fn visit_expr_field(&mut self, ef: &'ast syn::ExprField) {
             if let Expr::Path(p) = &*ef.base
@@ -411,6 +412,7 @@ fn expr_touches_param_anywhere(expr: &Expr, param: &str) -> bool {
             }
             visit::visit_expr_field(self, ef);
         }
+
         fn visit_expr_path(&mut self, ep: &'ast syn::ExprPath) {
             if ep.path.is_ident(self.param) {
                 self.hit = true;

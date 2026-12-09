@@ -32,6 +32,7 @@ impl Membership {
             flags: window.map(|_| AtomicBool::new(false)).collect(),
         }
     }
+
     fn flag(&self, index: u32) -> Option<&AtomicBool> {
         self.flags.get((index as usize).checked_sub(self.first)?)
     }

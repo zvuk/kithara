@@ -62,6 +62,7 @@ impl MmapState {
             Self::Empty => None,
         }
     }
+
     pub(super) fn len(&self) -> u64 {
         match self {
             Self::Active(m) => m.len(),

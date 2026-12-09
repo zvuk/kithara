@@ -5,6 +5,7 @@ use crate::types::{
     FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeSettings, FfiError, FfiPlaybackOrder,
     FfiRepeatMode, peak_bitrate_cap,
 };
+
 impl NativeInner {
     pub(crate) fn eq_band_count(&self) -> u32 {
         let n = self.queue.eq_band_count();

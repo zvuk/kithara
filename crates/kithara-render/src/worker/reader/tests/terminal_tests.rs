@@ -81,9 +81,11 @@ struct RecreateFailureSource;
 
 impl kithara_audio::AudioSource for RecreateFailureSource {
     type Chunk = AudioChunk;
+
     fn step_track(&mut self) -> kithara_audio::TrackStep<AudioChunk> {
         kithara_audio::TrackStep::Failed(TrackFailureKind::RecreateFailed { offset: 0 })
     }
+
     fn seek(
         &mut self,
         position: Duration,
@@ -93,9 +95,11 @@ impl kithara_audio::AudioSource for RecreateFailureSource {
             landed_at: position,
         })
     }
+
     fn host_sample_rate(&self) -> Option<std::num::NonZeroU32> {
         None
     }
+
     fn set_host_sample_rate(&mut self, _rate: std::num::NonZeroU32) {}
 }
 

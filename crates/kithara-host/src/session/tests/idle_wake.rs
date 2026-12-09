@@ -58,8 +58,8 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
         let mut session = Self {
             state,
             id,
-            frame: 0,
             source,
+            frame: 0,
         };
         session.step();
         session
@@ -205,8 +205,8 @@ impl HostedIdle<Queue<TestPools>> {
     fn append(&mut self) -> TrackId {
         let id = TrackId::allocate();
         self.command(QueueCommand::Append {
-            position: Position::ZERO,
             id,
+            position: Position::ZERO,
             source: TrackSource::Uri(
                 self.source
                     .path()
@@ -379,16 +379,21 @@ impl HostedDeck<TestPools> for ReceiptStagerDeck {
     fn wants_output(&self) -> bool {
         false
     }
+
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         Some(&self.worker)
     }
+
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
+
     fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
         Vec::new()
     }
+
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         if matches!(receipt, TrackReceipt::Deck { .. }) && !self.restaged {
             self.restaged = true;
@@ -396,10 +401,13 @@ impl HostedDeck<TestPools> for ReceiptStagerDeck {
                 .expect("receipt-triggered mix batch");
         }
     }
+
     fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
         Ok(())
     }
+
     fn hold(&mut self, _waker: std::task::Waker) {}
     fn release(&mut self) {}
 }
@@ -484,25 +492,33 @@ impl HostedDeck<TestPools> for TrackDeck {
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         Some(&self.prep.worker)
     }
+
     fn resource_prep(&self) -> Option<&ResourcePrep<TestPools>> {
         Some(&self.prep)
     }
+
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
+
     fn take_fx(&mut self) -> Vec<Box<dyn kithara_effects::DeckEffect>> {
         Vec::new()
     }
+
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         self.track.settle(receipt, out);
     }
+
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         self.track.tick(pass.now, out);
     }
+
     fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
         self.track.apply(TrackCommand::Release, out).map(|_| ())
     }
+
     fn hold(&mut self, _waker: std::task::Waker) {}
     fn release(&mut self) {}
 }

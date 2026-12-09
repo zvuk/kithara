@@ -115,6 +115,7 @@ pub trait Open: Debug {
 pub trait LaneTask: Task {
     fn set_priority(&mut self, class: ServiceClass);
     fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+
     /// Whether the lane holds its preload.
     ///
     /// # Errors
@@ -566,16 +567,20 @@ mod tests {
             }
         }
     }
+
     impl Task for TestLane {
         fn tick(&mut self) -> TickResult {
             TickResult::Waiting
         }
     }
+
     impl LaneTask for TestLane {
         fn preload_status(&mut self) -> Result<bool, LoadRefusal> {
             Ok(self.ready)
         }
+
         fn set_priority(&mut self, _class: ServiceClass) {}
+
         fn poll_commands(&mut self, _cx: &mut Context<'_>) -> Poll<()> {
             Poll::Pending
         }

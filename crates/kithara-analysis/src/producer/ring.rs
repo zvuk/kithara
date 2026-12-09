@@ -238,6 +238,7 @@ mod tests {
         assert_eq!(rx.pop(&mut out).map(|span| span.start), Some(8));
         assert_eq!(&out[..], &[2.0, 2.0, 2.0, 2.0]);
     }
+
     #[kithara::test]
     fn every_ingest_span_preserves_original_clock_facts(pcm_ramp: Vec<f32>) {
         let pools = pools();

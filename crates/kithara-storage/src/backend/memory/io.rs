@@ -116,6 +116,7 @@ impl DriverIo for MemDriver {
         let state = self.state.lock();
         state.len
     }
+
     fn write_at(&self, offset: u64, data: &[u8], committed: bool) -> StorageResult<()> {
         if committed {
             return Err(StorageError::Failed(

@@ -627,6 +627,7 @@ mod tests {
             assert_eq!(bytes, expected);
         }
     }
+
     #[cfg(not(target_arch = "wasm32"))]
     use std::{sync::Barrier, thread};
     use std::{sync::atomic::AtomicU64, task::Waker};
@@ -962,6 +963,7 @@ mod tests {
             assert_eq!(wake.count(), first_count);
         }
     }
+
     mod metadata {
         use super::*;
 
@@ -1169,6 +1171,7 @@ mod tests {
             assert!(response_contract(&wrong_length, 0, Some(16)).invalid);
         }
     }
+
     mod ownership {
         use super::*;
 
@@ -1570,6 +1573,7 @@ mod tests {
             ));
         }
     }
+
     mod seek {
         use super::*;
 

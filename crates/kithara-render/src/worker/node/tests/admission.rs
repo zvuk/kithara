@@ -48,8 +48,8 @@ pub(super) fn source_at(spec: AudioSpec) -> ScriptedSource {
 
 pub(super) fn at(frame: u64) -> LaneFrame {
     LaneFrame {
-        segment: SegmentId::FIRST,
         frame,
+        segment: SegmentId::FIRST,
     }
 }
 

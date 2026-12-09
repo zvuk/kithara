@@ -42,6 +42,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
     #[kithara::test]
     fn source_access_delegates_to_the_resident_value() {
         let config = WarpConfig::builder().build();

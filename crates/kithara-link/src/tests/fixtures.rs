@@ -550,9 +550,11 @@ impl Track for ScriptedTrack {
     fn planned_end(&self, _rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError> {
         Ok(None)
     }
+
     fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
         self.control.edit(|script| script.speeds.pop_front())
     }
+
     fn seek_applied(&mut self, seq: Seq) -> Option<bool> {
         self.control.edit(|script| {
             if script
@@ -571,9 +573,11 @@ impl Track for ScriptedTrack {
             )
         })
     }
+
     fn source_request(&self) -> Option<Seq> {
         None
     }
+
     fn source_closed(&self) -> bool {
         true
     }
@@ -603,22 +607,29 @@ impl HostedDeck<TestPools> for ScriptedTrack {
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         None
     }
+
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
+
     fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>> {
         Vec::new()
     }
+
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         Player::settle(self, receipt, out);
     }
+
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         Player::tick(self, pass.now, out);
     }
+
     fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
         self.apply(TrackCommand::Release, out).map(|_| ())
     }
+
     fn hold(&mut self, _waker: Waker) {}
     fn release(&mut self) {}
 }

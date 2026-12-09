@@ -52,9 +52,11 @@ impl TestDecoder {
 
 impl Decoder for TestDecoder {
     fn update_byte_len(&self, _: u64) {}
+
     fn encoder_delay(&self) -> Option<EncoderDelay> {
         Some(self.delay)
     }
+
     fn delay_profile(&self) -> Option<DelayProfile> {
         Some(DelayProfile {
             codec: self.codec,
@@ -63,6 +65,7 @@ impl Decoder for TestDecoder {
             rebase_frames: 0,
         })
     }
+
     fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
         if let Some(on_set) = self.on_set.take() {
             on_set(delay);
@@ -70,9 +73,11 @@ impl Decoder for TestDecoder {
         self.delay = delay;
         Ok(())
     }
+
     fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {
         (self.prepared && !self.fail).then_some(self.delay)
     }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         if self.fail {
             return Err(DecodeError::InvalidData {
@@ -93,15 +98,19 @@ impl Decoder for TestDecoder {
             sample_buffer(&pools(), &samples),
         ))))
     }
+
     fn spec(&self) -> AudioSpec {
         AudioSpec::mono(self.delay.sample_rate)
     }
+
     fn track_info(&self) -> DecoderTrackInfo {
         DecoderTrackInfo::default()
     }
+
     fn duration(&self) -> Option<crate::DecoderDuration> {
         None
     }
+
     fn seek(&mut self, _: Duration) -> DecodeResult<DecoderSeekOutcome> {
         panic!("head acquisition must not seek the playing decoder")
     }
@@ -136,6 +145,7 @@ impl VariantControl for Candidates {
     fn delay_candidates(&self) -> Option<Vec<MediaInfo>> {
         Some(self.info.clone())
     }
+
     fn open_inactive_reader(
         &self,
         index: usize,
@@ -154,18 +164,23 @@ impl VariantControl for Candidates {
             )
         }))
     }
+
     fn bind_active_reader(&self, _: OpenedReader) -> OpenedReader {
         unreachable!()
     }
+
     fn abort_variant(&self, _: VariantTransition) -> bool {
         unreachable!()
     }
+
     fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
         unreachable!()
     }
+
     fn plan_variant_reader(&self, _: Option<Duration>) -> StreamResult<Option<VariantReaderPlan>> {
         unreachable!()
     }
+
     fn prepare_variant_reader(
         &self,
         _: VariantReaderPlan,
@@ -173,9 +188,11 @@ impl VariantControl for Candidates {
     ) -> StreamResult<Option<VariantTransition>> {
         unreachable!()
     }
+
     fn promote_variant(&self, _: VariantTransition) -> VariantPromotion {
         unreachable!()
     }
+
     fn take_prepared_variant_reader(
         &self,
         _: VariantTransition,

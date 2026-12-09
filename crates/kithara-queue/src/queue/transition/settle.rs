@@ -311,8 +311,8 @@ where
         if !source_changed {
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
             self.announce(QueueEvent::CurrentTrackAdvance {
-                id: self.current,
                 reason,
+                id: self.current,
             });
         }
         self.tracks.set_status(target.to, TrackStatus::Consumed);
@@ -406,6 +406,7 @@ where
         }
         self.pause_settled(index, seq, applied, settled, out)
     }
+
     fn repeat_settled(
         &mut self,
         seq: Seq,

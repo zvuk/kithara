@@ -158,6 +158,7 @@ impl CheckConfig for Thresholds {}
 pub trait Check<C: CheckConfig = Thresholds>: Sync {
     #[must_use]
     fn id(&self) -> &'static str;
+
     /// # Errors
     /// Returns a checker or input error.
     fn run(&self, ctx: &CheckContext<'_, C>) -> Result<Vec<Violation>>;
