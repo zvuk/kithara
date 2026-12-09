@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{
     NextestAction,
     draft::DraftScope,
-    inventory::{TestId, matched_cases},
+    inventory::TestId,
     package_build::admit,
     package_build_tests::workspace,
     request::TestRequest,
@@ -97,7 +97,25 @@ fn selected(
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    matched_cases(&String::from_utf8(output.stdout)?)
+    let listed: Value = serde_json::from_slice(&output.stdout)?;
+    let suites = listed["rust-suites"]
+        .as_object()
+        .context("Nextest listed no Rust suites")?;
+    let mut cases = BTreeMap::new();
+    for (binary, suite) in suites {
+        let Some(tests) = suite["testcases"].as_object() else {
+            continue;
+        };
+        for (name, case) in tests {
+            if case["filter-match"]["status"] == "matches" {
+                let ignored = case["ignored"]
+                    .as_bool()
+                    .context("Nextest case without an ignored flag")?;
+                cases.insert((binary.clone(), name.clone()), ignored);
+            }
+        }
+    }
+    Ok(cases)
 }
 
 /// Admits the lane's Draft package build, returning what it logged.

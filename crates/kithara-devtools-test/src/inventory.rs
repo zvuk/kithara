@@ -320,20 +320,8 @@ pub(super) fn complete_inventory(json: &str) -> Result<BTreeMap<String, BTreeMap
     Ok(binaries)
 }
 
-/// The cases a filtered `nextest list` selects, each with its ignored flag.
-pub(super) fn matched_cases(json: &str) -> Result<BTreeMap<TestId, bool>> {
-    matched(decode_inventory(json)?)
-}
-
 fn selected_inventory(inventory: Inventory) -> Result<BTreeSet<TestId>> {
-    Ok(matched(inventory)?
-        .into_iter()
-        .filter_map(|(test, ignored)| (!ignored).then_some(test))
-        .collect())
-}
-
-fn matched(inventory: Inventory) -> Result<BTreeMap<TestId, bool>> {
-    let mut tests = BTreeMap::new();
+    let mut tests = BTreeSet::new();
     let mut inventory_cases = 0usize;
     for (suite, inventory) in inventory.rust_suites {
         if suite.trim().is_empty() || inventory.binary_id.trim().is_empty() {
@@ -354,10 +342,10 @@ fn matched(inventory: Inventory) -> Result<BTreeMap<TestId, bool>> {
                 bail!("stress inventory contains an empty test name");
             }
             match case.filter_match.status.as_str() {
-                "matches" => {
-                    tests.insert((suite.clone(), name), case.ignored);
+                "matches" if !case.ignored => {
+                    tests.insert((suite.clone(), name));
                 }
-                "mismatch" => {}
+                "matches" | "mismatch" => {}
                 status => bail!("stress inventory contains unknown filter status `{status}`"),
             }
         }
