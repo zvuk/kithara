@@ -1,4 +1,7 @@
-use std::num::{NonZeroU32, NonZeroU64};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    ops::Range,
+};
 
 use kithara_platform::time::Duration;
 use kithara_resampler::NoResamplerBackend;
@@ -11,7 +14,8 @@ use kithara_test_utils::{
 use num_traits::ToPrimitive;
 
 use crate::{
-    AnalysisDemand, AnalyzerBuilder, BlobError, LoudnessSummary, TrackAnalysis, analyzer::Extent,
+    AnalysisDemand, AnalyzerBuilder, BlobError, LoudnessSummary, TrackAnalysis,
+    analyzer::{Extent, TrackAnalyzers},
 };
 
 const RATE: u32 = 48_000;
@@ -63,31 +67,81 @@ fn builder(pools: &Pools) -> AnalyzerBuilder<NoResamplerBackend, TestPools> {
     AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_loudness()
 }
 
+fn open(pools: &Pools) -> TrackAnalyzers<NoResamplerBackend, TestPools> {
+    builder(pools)
+        .build(rate(), "loudness".into(), 0, AnalysisDemand::ALL)
+        .expect("pass")
+}
+
+/// Push source frames `span` of interleaved `pcm`.
+fn push(
+    pass: &mut TrackAnalyzers<NoResamplerBackend, TestPools>,
+    pools: &Pools,
+    layout: ChannelLayout,
+    pcm: &[f32],
+    span: Range<usize>,
+) {
+    let channels = usize::from(layout.channels());
+    let at = span.start.to_u64().expect("frame");
+    pass.push(
+        &layout_chunk(
+            pools,
+            layout,
+            &pcm[span.start * channels..span.end * channels],
+            at,
+        ),
+        &mut Extent::default(),
+        None,
+    )
+    .expect("PCM");
+}
+
+/// Push `pcm` as the frame `spans`, in their order.
+fn measure_spans(
+    layout: ChannelLayout,
+    pcm: &[f32],
+    spans: impl IntoIterator<Item = Range<usize>>,
+) -> TrackAnalysis {
+    let pools = pools();
+    let mut pass = open(&pools);
+    for span in spans {
+        push(&mut pass, &pools, layout, pcm, span);
+    }
+    let frames = pcm.len() / usize::from(layout.channels());
+    pass.snapshot(None, false, frames.to_u64())
+        .expect("snapshot")
+}
+
 /// Push `pcm` in `CHUNK`-frame pieces in the given piece order.
 fn measure(
     layout: ChannelLayout,
     pcm: &[f32],
     order: impl Fn(Vec<usize>) -> Vec<usize>,
 ) -> TrackAnalysis {
-    let pools = pools();
-    let channels = usize::from(layout.channels());
-    let frames = pcm.len() / channels;
-    let mut pass = builder(&pools)
-        .build(rate(), "loudness".into(), 0, AnalysisDemand::ALL)
-        .expect("pass");
+    let frames = pcm.len() / usize::from(layout.channels());
     let starts = order((0..frames).step_by(CHUNK).collect());
-    for start in starts {
-        let end = (start + CHUNK).min(frames);
-        let at = start.to_u64().expect("frame");
-        pass.push(
-            &layout_chunk(&pools, layout, &pcm[start * channels..end * channels], at),
-            &mut Extent::default(),
-            None,
-        )
-        .expect("PCM");
+    measure_spans(
+        layout,
+        pcm,
+        starts
+            .into_iter()
+            .map(|start| start..(start + CHUNK).min(frames)),
+    )
+}
+
+/// Spans of 1 to 14 frames covering `range` in source order.
+fn short_spans(range: Range<usize>) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut start = range.start;
+    for len in (1..=14).cycle() {
+        if start >= range.end {
+            break;
+        }
+        let end = (start + len).min(range.end);
+        spans.push(start..end);
+        start = end;
     }
-    pass.snapshot(None, false, frames.to_u64())
-        .expect("snapshot")
+    spans
 }
 
 fn summary(analysis: &TrackAnalysis) -> LoudnessSummary {
@@ -129,13 +183,13 @@ fn loudness_reference_sine_matches_bs1770_in_any_chunk_order() {
     assert_near(
         reversed.integrated_lufs(),
         f64::from(loudness.integrated_lufs()),
-        0.05,
+        0.01,
         "reversed chunks",
     );
     assert_near(
         reversed.true_peak_dbtp(),
         f64::from(loudness.true_peak_dbtp()),
-        0.05,
+        0.01,
         "reversed true peak",
     );
 }
@@ -310,5 +364,162 @@ fn loudness_resume_continues_an_interrupted_pass() {
         f64::from(uninterrupted.true_peak_dbtp()),
         0.01,
         "resumed true peak",
+    );
+}
+
+/// `frames` each at -30, -20 and -36 dBFS, so the gates see real changes.
+fn steps(frames: usize) -> Vec<f32> {
+    [-30.0, -20.0, -36.0]
+        .into_iter()
+        .flat_map(|level| stereo_tone(level, frames))
+        .collect()
+}
+
+fn assert_same(actual: &TrackAnalysis, expected: LoudnessSummary, what: &str) {
+    let actual = summary(actual);
+    assert_near(
+        actual.integrated_lufs(),
+        f64::from(expected.integrated_lufs()),
+        0.01,
+        what,
+    );
+    assert_near(
+        actual.true_peak_dbtp(),
+        f64::from(expected.true_peak_dbtp()),
+        0.01,
+        what,
+    );
+    assert_eq!(
+        actual.lra_lu().is_some(),
+        expected.lra_lu().is_some(),
+        "{what}"
+    );
+    if let Some((range, expected)) = actual.lra_lu().zip(expected.lra_lu()) {
+        assert_near(range, f64::from(expected), 0.01, what);
+    }
+}
+
+#[kithara::test]
+fn loudness_matches_sequential_arrival_for_reversed_and_shuffled_chunks() {
+    let pcm = steps(seconds(2));
+    let sequential = summary(&measure(ChannelLayout::STEREO, &pcm, |starts| starts));
+    let reversed = measure(ChannelLayout::STEREO, &pcm, |mut starts| {
+        starts.reverse();
+        starts
+    });
+    assert_same(&reversed, sequential, "reversed");
+    let shuffled = measure(ChannelLayout::STEREO, &pcm, |starts| {
+        (0..3)
+            .rev()
+            .flat_map(|phase| starts.iter().skip(phase).step_by(3).copied())
+            .collect()
+    });
+    assert_same(&shuffled, sequential, "every third chunk first");
+}
+
+#[kithara::test]
+fn loudness_takes_chunks_of_one_to_fourteen_frames() {
+    let level = seconds(1) / 2;
+    let pcm = steps(level);
+    let frames = pcm.len() / 2;
+    let sequential = summary(&measure(ChannelLayout::STEREO, &pcm, |starts| starts));
+    assert_same(
+        &measure_spans(ChannelLayout::STEREO, &pcm, short_spans(0..frames)),
+        sequential,
+        "short chunks in order",
+    );
+    let (first, second) = (level, 2 * level);
+    let islands = short_spans(0..first)
+        .into_iter()
+        .chain(short_spans(second..frames))
+        .chain(short_spans(first..second));
+    assert_same(
+        &measure_spans(ChannelLayout::STEREO, &pcm, islands),
+        sequential,
+        "short chunks around a gap",
+    );
+    let tail_first = short_spans(0..level).into_iter().rev().chain(
+        (level..frames)
+            .step_by(CHUNK)
+            .map(|start| start..(start + CHUNK).min(frames)),
+    );
+    assert_same(
+        &measure_spans(ChannelLayout::STEREO, &pcm, tail_first),
+        sequential,
+        "short chunks in reverse",
+    );
+}
+
+#[kithara::test]
+fn loudness_resume_keeps_the_source_an_island_still_needs() {
+    let pcm = steps(seconds(2));
+    let frames = pcm.len() / 2;
+    let extent = frames.to_u64();
+    let sequential = summary(&measure(ChannelLayout::STEREO, &pcm, |starts| starts));
+    let pools = pools();
+    let builder = builder(&pools);
+    let mut first = open(&pools);
+    for span in [seconds(3)..seconds(4), 0..seconds(1)] {
+        push(&mut first, &pools, ChannelLayout::STEREO, &pcm, span);
+    }
+    let progress = first
+        .progress(None, false, NonZeroU64::MIN, extent)
+        .expect("checkpoint");
+    let mut resumed = builder
+        .restore(&progress, NonZeroU64::MIN)
+        .expect("restore");
+    for span in short_spans(seconds(1)..seconds(3))
+        .into_iter()
+        .chain([seconds(4)..seconds(5), seconds(5)..frames])
+    {
+        push(&mut resumed, &pools, ChannelLayout::STEREO, &pcm, span);
+    }
+    assert_same(
+        &resumed.snapshot(None, false, extent).expect("snapshot"),
+        sequential,
+        "resumed around an island",
+    );
+}
+
+#[kithara::test]
+fn loudness_only_pass_measures_active_bounds() {
+    let head = seconds(3);
+    let tail = seconds(4);
+    let mut pcm = vec![0.0; 2 * head];
+    pcm.extend(stereo_tone(-20.0, seconds(2)));
+    pcm.resize(pcm.len() + 2 * tail, 0.0);
+    let analysis = measure(ChannelLayout::STEREO, &pcm, |mut starts| {
+        starts.reverse();
+        starts
+    });
+    assert_eq!(
+        analysis.fingerprint().bounds(),
+        Some("active:rms48:segment:v1")
+    );
+    let bounds = analysis.active_bounds().expect("audible middle");
+    assert_eq!(bounds.first_sound_frame(), head.to_u64().expect("frame"));
+    assert_eq!(
+        bounds.last_sound_frame() + 1,
+        (head + seconds(2)).to_u64().expect("frame")
+    );
+    assert_eq!(bounds.threshold_dbfs(), -48.0);
+    let mut bytes = Vec::new();
+    analysis.write_to(&mut bytes).expect("bounds section");
+    let read = TrackAnalysis::try_from(bytes.as_slice()).expect("reader");
+    assert_eq!(read.active_bounds(), Some(bounds));
+}
+
+#[cfg(feature = "analysis-energy")]
+#[kithara::test]
+fn energy_keeps_the_active_bounds_of_a_loudness_pass() {
+    let pools = pools();
+    let both = builder(&pools).with_energy();
+    assert_eq!(
+        both.fingerprint().bounds(),
+        Some("active:rms48:lr4-window:v1")
+    );
+    assert_eq!(
+        both.fingerprint_for(AnalysisDemand::LOUDNESS).bounds(),
+        Some("active:rms48:segment:v1")
     );
 }

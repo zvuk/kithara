@@ -122,12 +122,13 @@ where
 
     /// Whether a layout-sensitive artifact refuses `layout`, decided before any state changes.
     fn foreign_layout(&self, layout: ChannelLayout, range: &Range<u64>) -> bool {
-        let foreign = !waveform::accepts_layout(&self.waveform, layout);
+        let foreign =
+            !waveform::accepts_layout(&self.waveform, layout) || !self.loudness.accepts(layout);
         if foreign {
             warn!(
                 ?layout,
                 ?range,
-                "analysis: range layout differs from the energy pass layout; range dropped"
+                "analysis: range layout differs from the pass layout; range dropped"
             );
         }
         foreign
@@ -144,6 +145,7 @@ where
     ) -> Result<Ingest, PassError> {
         if !range.is_empty() {
             waveform::latch_layout(&mut self.waveform, layout);
+            self.loudness.latch(layout);
         }
         let channels =
             NonZeroUsize::new(usize::from(layout.channels())).unwrap_or(NonZeroUsize::MIN);
@@ -151,7 +153,7 @@ where
         let seen = self.coverage.covers(&range);
         if !seen {
             self.loudness
-                .push(&self.pools, pcm, layout, range.clone(), &self.coverage)?;
+                .push(&self.pools, pcm, range.clone(), &self.coverage)?;
             self.coverage.insert(range.clone());
             waveform::push(
                 &mut self.waveform,
@@ -342,6 +344,7 @@ where
         #[cfg(not(feature = "analysis-energy"))]
         let (energy, bounds) = (None, None);
         let loudness = self.loudness.snapshot(&self.pools)?;
+        let bounds = bounds.or(self.loudness.bounds()?);
         let state = self.beat_state();
         let beat = self
             .beat

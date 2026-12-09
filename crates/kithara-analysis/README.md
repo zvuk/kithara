@@ -96,8 +96,9 @@ engine-free dependency guarantee in a separate consumer's normal/build graph.
   bars to the raw source axis. These queries need no analysis engine.
 - `LoudnessSummary` / `ActiveBounds` - finite loudness/true-peak values and inclusive
   active source-frame bounds with engine-free binary codecs. Energy analysis
-  derives bounds from native broadband windows at -48 dBFS; `with_loudness()`
-  measures the summary.
+  derives bounds from native broadband windows at -48 dBFS; a loudness pass
+  without energy derives them from its unweighted 100 ms segments.
+  `with_loudness()` measures the summary.
 - `BlobError` - format, corruption, and pooled restore errors from the artifact
   and composite byte codecs.
 
@@ -114,10 +115,11 @@ engine-free dependency guarantee in a separate consumer's normal/build graph.
   blocks, loudness range from 3 s blocks gated at -20 LU, and true peak from
   the samples and three windowed-sinc phases between them (4x). Channels are
   weighted by the decoded layout: front 1.0, surround 1.41, LFE excluded;
-  unspecified channels weigh 1.0. Power is summed per 100 ms source segment,
-  so chunks may arrive in any order; a chunk that does not continue the
-  previous one restarts the filters from its first level. Silence or a track
-  below the absolute gate has no summary.
+  unspecified channels weigh 1.0. Power is summed per 100 ms source segment.
+  A frame is measured once the 100 ms of source before it, or everything from
+  frame zero, has arrived: the filters forget their state within that span, so
+  any arrival order gives the in-order result. Silence or a track below the
+  absolute gate has no summary.
 - `analysis-beat` (default) - beat-analysis pass; pick a detector with
   `beat-dsp` (no model) or `beat-nn` (neural network). `beat-nn-small`,
   `beat-nn-full`, `beat-nn-full-int8` embed a model; `beat-cuda` runs it on

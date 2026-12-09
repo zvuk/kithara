@@ -16,6 +16,10 @@ pub(crate) const RESUME_TESTS_EXTENT: u64 = 4 * RESUME_TESTS_CHUNK_FRAMES;
 
 pub(crate) const VERSION: u32 = 1;
 
+/// Broadband level a frame must exceed to count as active sound.
+#[cfg(any(feature = "analysis-energy", feature = "analysis-loudness"))]
+pub(crate) const ACTIVE_THRESHOLD_DBFS: f32 = -48.0;
+
 /// Hard ceiling checked before allocating any inflated analysis body.
 pub(crate) const MAX_DECODED_ANALYSIS_BYTES: usize = 16 * 1024 * 1024;
 

@@ -87,9 +87,9 @@ where
             Some(fold) => waveform::Slot::try_from((fold, rate, &self.pools))?,
             None => waveform::Slot::default(),
         };
+        let energy = self.energy.filter(|_| demand.energy());
         #[cfg(feature = "analysis-energy")]
-        let waveform =
-            waveform.enable_energy(rate, self.energy.filter(|_| demand.energy()), &self.pools)?;
+        let waveform = waveform.enable_energy(rate, energy, &self.pools)?;
         Ok(TrackAnalyzers {
             revision,
             token,
@@ -104,7 +104,7 @@ where
             } else {
                 key::Slot::default()
             },
-            loudness: LoudnessSlot::new(rate, self.loudness && demand.loudness()),
+            loudness: LoudnessSlot::new(rate, self.loudness && demand.loudness(), energy.is_none()),
             coverage: RangeSet::new(),
             fingerprint: self.fingerprint_for(demand),
             settled: false,
@@ -149,11 +149,10 @@ where
                     .filter(|_| demand.energy())
                     .map(|windows| format!("energy:lr4:w{windows}:v2")),
             )
-            .maybe_bounds(
-                self.energy
-                    .filter(|_| demand.energy())
-                    .map(|_| "active:rms48:lr4-window:v1"),
-            )
+            .maybe_bounds(match self.energy.filter(|_| demand.energy()) {
+                Some(_) => Some("active:rms48:lr4-window:v1"),
+                None => (self.loudness && demand.loudness()).then_some("active:rms48:segment:v1"),
+            })
             .maybe_loudness(
                 (self.loudness && demand.loudness()).then_some("loudness:bs1770-4:tp4:v1"),
             )

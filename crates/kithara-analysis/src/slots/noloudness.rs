@@ -4,22 +4,37 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_signal::ChannelLayout;
 use rangemap::RangeSet;
 
-use crate::{BlobError, LoudnessSummary, PassError, TrackAnalysis, progress::LoudnessResume};
+use crate::{
+    ActiveBounds, BlobError, LoudnessSummary, PassError, TrackAnalysis, progress::LoudnessResume,
+};
 
 /// A slot that never holds a loudness meter: this build has no loudness
 /// analysis.
 pub(crate) struct Slot(Option<Infallible>);
 
 impl Slot {
-    pub(crate) const fn new(_rate: NonZeroU32, _enabled: bool) -> Self {
+    pub(crate) const fn new(_rate: NonZeroU32, _enabled: bool, _bounds: bool) -> Self {
         Self(None)
+    }
+
+    pub(crate) fn accepts(&self, _layout: ChannelLayout) -> bool {
+        self.0.as_ref().is_none_or(|never| match *never {})
+    }
+
+    pub(crate) fn bounds(&self) -> Result<Option<ActiveBounds>, BlobError> {
+        self.0.as_ref().map_or(Ok(None), |never| match *never {})
+    }
+
+    pub(crate) fn latch(&mut self, _layout: ChannelLayout) {
+        if let Some(never) = &self.0 {
+            match *never {}
+        }
     }
 
     pub(crate) fn push<S>(
         &mut self,
         _pools: &PoolRegion<S>,
         _pcm: &[f32],
-        _layout: ChannelLayout,
         _range: Range<u64>,
         _coverage: &RangeSet<u64>,
     ) -> Result<(), PassError>

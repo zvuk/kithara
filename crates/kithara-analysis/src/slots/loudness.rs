@@ -5,32 +5,49 @@ use kithara_signal::ChannelLayout;
 use rangemap::RangeSet;
 
 use crate::{
-    BlobError, LoudnessSummary, PassError, TrackAnalysis, analyzer::loudness::LoudnessAnalyzer,
-    progress::LoudnessResume,
+    ActiveBounds, BlobError, LoudnessSummary, PassError, TrackAnalysis,
+    analyzer::loudness::LoudnessAnalyzer, progress::LoudnessResume,
 };
 
 /// The loudness meter of a pass opened with loudness demand.
 pub(crate) struct Slot(Option<LoudnessAnalyzer>);
 
 impl Slot {
-    pub(crate) fn new(rate: NonZeroU32, enabled: bool) -> Self {
-        Self(enabled.then(|| LoudnessAnalyzer::new(rate)))
+    /// A meter when `enabled`; it measures the active bounds when `bounds`
+    /// holds, that is when no energy pass owns them.
+    pub(crate) fn new(rate: NonZeroU32, enabled: bool, bounds: bool) -> Self {
+        Self(enabled.then(|| LoudnessAnalyzer::new(rate, bounds)))
+    }
+
+    pub(crate) fn accepts(&self, layout: ChannelLayout) -> bool {
+        self.0.as_ref().is_none_or(|meter| meter.accepts(layout))
+    }
+
+    pub(crate) fn bounds(&self) -> Result<Option<ActiveBounds>, BlobError> {
+        self.0
+            .as_ref()
+            .map_or(Ok(None), LoudnessAnalyzer::active_bounds)
+    }
+
+    pub(crate) fn latch(&mut self, layout: ChannelLayout) {
+        if let Some(meter) = &mut self.0 {
+            meter.latch(layout);
+        }
     }
 
     pub(crate) fn push<S>(
         &mut self,
         pools: &PoolRegion<S>,
         pcm: &[f32],
-        layout: ChannelLayout,
         range: Range<u64>,
         coverage: &RangeSet<u64>,
     ) -> Result<(), PassError>
     where
         S: HasPool<f32>,
     {
-        self.0.as_mut().map_or(Ok(()), |meter| {
-            meter.push(pools, pcm, layout, range, coverage)
-        })
+        self.0
+            .as_mut()
+            .map_or(Ok(()), |meter| meter.push(pools, pcm, range, coverage))
     }
 
     pub(crate) fn restore(

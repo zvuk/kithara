@@ -46,8 +46,7 @@ impl EnergyAnalyzer {
         &self,
         extent: Option<u64>,
     ) -> Result<Option<ActiveBounds>, BlobError> {
-        let threshold_dbfs = -48.0_f32;
-        let threshold = 10.0_f64.powf(f64::from(threshold_dbfs) / 10.0);
+        let threshold = 10.0_f64.powf(f64::from(consts::ACTIVE_THRESHOLD_DBFS) / 10.0);
         let span = self
             .windows
             .iter()
@@ -58,7 +57,7 @@ impl EnergyAnalyzer {
             })
             .filter(|span| span.start < span.end)
             .reduce(|first, next| first.start.min(next.start)..first.end.max(next.end));
-        span.map(|span| ActiveBounds::new(span.start, span.end - 1, threshold_dbfs))
+        span.map(|span| ActiveBounds::new(span.start, span.end - 1, consts::ACTIVE_THRESHOLD_DBFS))
             .transpose()
     }
 
