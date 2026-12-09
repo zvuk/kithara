@@ -9,7 +9,7 @@ use kithara_platform::{
 };
 
 use super::ComputePool;
-use crate::{Wake, WorkerConfig, config::PoolConfig};
+use crate::{Wake, WorkerConfig, config::PoolConfig, threads::Threads};
 
 /// Worker-owned compute seam pairing budget admission with a platform pool.
 pub(crate) struct ComputeRuntime {
@@ -19,26 +19,14 @@ pub(crate) struct ComputeRuntime {
 }
 
 impl ComputeRuntime {
-    pub(crate) fn new(
-        config: WorkerConfig,
-        #[cfg(not(target_arch = "wasm32"))] threads: Arc<crate::threads::Threads>,
-    ) -> Self {
+    pub(crate) fn new(config: WorkerConfig, threads: Arc<Threads>) -> Self {
         Self {
             config,
             budget: Arc::new(Budget::default()),
-            pool: ComputePool::new(
-                #[cfg(not(target_arch = "wasm32"))]
-                threads,
-            ),
+            pool: ComputePool::new(threads),
         }
     }
 
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) const fn pool(&self) -> &ComputePool {
-        &self.pool
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn stop(&self) {
         self.pool.stop();
     }
@@ -104,15 +92,10 @@ impl ComputeRuntime {
 /// In-flight admission counter.
 #[derive(Default)]
 pub(crate) struct Budget {
-    active: AtomicUsize,
+    pub(super) active: AtomicUsize,
 }
 
 impl Budget {
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(super) fn active(&self) -> usize {
-        self.active.load(Ordering::Acquire)
-    }
-
     fn try_acquire(budget: &Arc<Self>, limit: NonZeroUsize) -> Option<BudgetPermit> {
         let mut active = budget.active.load(Ordering::Acquire);
         while active < limit.get() {

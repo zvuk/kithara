@@ -10,11 +10,11 @@ use super::ComputeSubmitError;
 use crate::{OwnedPoolConfig, config::PoolConfig, threads::Threads};
 
 pub(crate) struct ComputePool {
-    pub(crate) owned: Mutex<PoolState>,
+    owned: Mutex<PoolState>,
     threads: Arc<Threads>,
 }
 
-pub(crate) enum PoolState {
+enum PoolState {
     Uninitialized,
     Running(Arc<rayon::ThreadPool>),
     Failed,
@@ -27,11 +27,6 @@ impl ComputePool {
             threads,
             owned: Mutex::new(PoolState::Uninitialized),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn owned_is_initialized(&self) -> bool {
-        !matches!(*self.owned.lock(), PoolState::Uninitialized)
     }
 
     pub(super) fn spawner(&self, config: &PoolConfig) -> Result<Spawner, ComputeSubmitError> {
@@ -94,7 +89,7 @@ mod tests {
 
     use kithara_platform::{
         CancelScope,
-        sync::{Arc, mpsc},
+        sync::{Arc, atomic::Ordering, mpsc},
         time::{Duration, Instant},
     };
     use kithara_test_utils::kithara;
@@ -104,6 +99,25 @@ mod tests {
         OwnedPoolConfig, Wake, WorkerConfig,
         compute::{Budget, ComputeRuntime, ComputeSubmitError},
     };
+
+    impl ComputeRuntime {
+        pub(crate) fn owned_is_initialized(&self) -> bool {
+            !matches!(*self.pool.owned.lock(), PoolState::Uninitialized)
+        }
+
+        pub(crate) fn owned_threads(&self) -> Option<usize> {
+            match &*self.pool.owned.lock() {
+                PoolState::Running(pool) => Some(pool.current_num_threads()),
+                _ => None,
+            }
+        }
+    }
+
+    impl Budget {
+        pub(super) fn active(&self) -> usize {
+            self.active.load(Ordering::Acquire)
+        }
+    }
 
     #[kithara::test(native)]
     fn owned_pool_failure_returns_payload_and_releases_both_permits() {

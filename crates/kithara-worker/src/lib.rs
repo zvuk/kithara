@@ -3,7 +3,6 @@ mod config;
 mod dispatcher;
 mod observer;
 mod task;
-#[cfg(not(target_arch = "wasm32"))]
 mod threads;
 mod wake;
 
@@ -23,7 +22,6 @@ pub use task::{Priority, Task, TaskContext, TaskControl, TaskId, TickResult};
 pub use threads::ShutdownError;
 pub use wake::Wake;
 pub use worker::Worker;
-mod consts;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
