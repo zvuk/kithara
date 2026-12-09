@@ -33,14 +33,3 @@ mod pool_budget_tests;
 mod seek_trim_tests;
 #[cfg(any(feature = "symphonia", android_backend))]
 mod smoke_tests;
-
-impl DecoderRuntime<TestPools> {
-    /// Test-only runtime with a crate-local typed pool region.
-    pub(crate) fn for_test() -> Self {
-        Self {
-            pools: crate::test_pools::pools(),
-            byte_len_handle: None,
-            hooks: None,
-        }
-    }
-}
