@@ -94,11 +94,9 @@ revision.
 ### Axes
 
 - `flash` is the default axis and defaults ON.
-- `flash(false)` MUST NOT be added to ordinary unit or deterministic
-  async/integration tests; reserve it strictly for tests whose contract
-  genuinely requires real wall-clock timing, OS signals or subprocesses,
-  hardware or GPU windows, live network, or testing the Flash runtime itself
-  (and document why when retained).
+- Reserve `flash(false)` for tests whose contract genuinely requires real
+  wall-clock timing, OS signals or subprocesses, hardware or GPU windows, live
+  network, or testing the Flash runtime itself (and document why when retained).
 - A raw `#[test]` whose body drives `block_on(...)` must not be converted to
   `#[kithara::test(native)]`: that wraps the synchronous body in
   `participate_sync`, which holds synchronous activity credit while `block_on`

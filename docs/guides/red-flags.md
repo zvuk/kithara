@@ -1,7 +1,9 @@
 # Agent Red Flags
 
-This expands the short gate in `AGENTS.md`. Use it for non-trivial work, design
-checks, handoffs, or lint failures.
+This expands the architectural red flags in `AGENTS.md` for non-trivial design
+checks or reviews. `just lint fast` already enforces mechanical style,
+visibility, import, and suppression gates, so this guide focuses on design-level
+issues.
 
 ## Ownership And State
 
@@ -37,26 +39,17 @@ checks, handoffs, or lint failures.
 
 - Bare `pub`, public fields, constructor argument growth, or public test hooks
   appear without a documented contract and tests.
-- A public API returns `anyhow` instead of a typed error.
-- Errors are matched by string or substring.
-- `Result` is discarded or manually forwarded without domain work.
+- Errors lose domain context, depend on string/substring matching, or `Result`
+  is discarded or manually forwarded without domain work.
 - `unwrap` or `expect` appears in production code without an explicit invariant.
 - Retry or degraded-mode vocabulary appears outside the owner of that behavior.
-- Production diagnostics use `println!`, `dbg!`, or logs without useful fields.
+- Production logs lack structured context fields.
 
-## Size, Style, And Performance
+## Structure And Dependencies
 
-- A file, directory, type, impl, module, or trait grows because unrelated behavior
-  was placed together.
-- `lib.rs` or `mod.rs` gains real items instead of declarations and re-exports.
-- Imports move inside functions, deep qualified paths clutter bodies, or banner
-  comments explain structure that should be named in code.
-- Hot paths allocate in loops, collect only to iterate again, call
-  `iter().count()` where `len()` exists, or bypass workspace byte/PCM pools.
+- A file, type, `impl`, module, or trait accumulates unrelated responsibilities
+  rather than delegating to focused owners.
+- Hot paths allocate in loops, collect only to iterate again, or bypass
+  workspace byte/PCM pools (see `docs/guides/performance.md`).
 - A new dependency is added for a small utility already covered by the workspace
   or standard library.
-- The patch needs `#[allow]`, `#[expect]`, `#![allow]`, `xtask-lint-ignore`, or
-  baseline growth.
-
-See `docs/guides/performance.md` for the hot-path antipatterns behind these
-performance bullets and the kithara-specific fixes.

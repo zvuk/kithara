@@ -43,7 +43,7 @@ Do not invent raw platform commands or launch iOS/Android/gallery builds unless 
 ### 2. Run the selected target
 
 1. Confirm whether custom track inputs or platform flags were requested (pass extra app args to `just run -- <track-path-or-url>`).
-1. Run the mapped command directly without guessing alternative workspace binaries.
+1. Run the matching recipe directly.
 1. For retained gallery capture flags before invoking, check `--help` via `just gallery -- --help` or `cargo run -p kithara-ui-gallery --bin gallery -- --help`.
 
 ## Examples

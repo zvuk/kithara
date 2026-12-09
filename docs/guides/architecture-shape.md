@@ -83,3 +83,21 @@ recover meaning.
   belongs lower in the stack.
 - External code must not depend on internal cache layout or a specific HTTP
   client unless that is explicitly part of the contract.
+
+## Boundaries And State Spaces
+
+- Keep surface-specific behavior (browser, Apple, Android, FFI, demo UI) in
+  adapter or app layers unless truly shared.
+- Keep protocol-specific policy in protocol crates; shared crates own reusable
+  stream, storage, decode, playback, and runtime abstractions.
+- Treat crate boundaries as architectural seams, not folders; if a change seems
+  to belong in two layers, stop and assign one owner.
+- Relays forward owner types directly rather than mirroring fields in a
+  per-field API, avoiding schema drift and parallel ownership.
+- When more than one coordinate or state space exists (such as metadata,
+  committed, virtual-reader, or playback-time spaces), add an explicit
+  translation boundary instead of passing raw values across spaces.
+- Prefer explicit state or session objects over free-floating `pending_*` or
+  shadow flags when control flow spans multiple steps or owners.
+- Before proposing a large rewrite, check whether a minimal fix or structural
+  middle path solves the owned bug without moving the contract.

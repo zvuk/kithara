@@ -2,41 +2,26 @@
 
 ## Goal
 
-One short paragraph describing the user-visible outcome.
+Short description of the outcome and why it matters.
 
-## Success Signal
+## Completion Criteria
 
-- [ ] What is true when the task is done.
+- [ ] What must be true when the work is done.
 - [ ] What must not regress.
 
-## Affected Paths
+## Scope And Boundaries
 
-- `path-or-crate`
-- `path-or-crate`
+- **Affected paths:** `path-or-crate`
+- **Constraints:** key invariants or compatibility limits
+- **Non-goals:** what is intentionally out of scope
 
-## Required Reads
+When parallelizing across independent write scopes, list per-agent owned paths,
+sequencing dependencies, and the integrator here.
 
-- `README or doc path`
-- `README or doc path`
+## Validation
 
-## Validation Scope
+- Smallest relevant acceptance command set (or docs-only note)
 
-- Smallest command set or explicit docs-only validation note
+## Risks
 
-## Split Map
-
-- `agent-or-scope`: owned paths
-- `agent-or-scope`: owned paths
-
-## Sequencing Dependencies
-
-- What must land first, if anything.
-
-## Integrator
-
-- `name or role`: who owns the final integration summary.
-
-## Risks And Non-Goals
-
-- Known risks:
-- Non-goals:
+- Known risks or follow-ups

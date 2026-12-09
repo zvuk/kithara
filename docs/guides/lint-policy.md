@@ -15,8 +15,7 @@ Forbidden in production code:
 - `#[rustfmt::skip]`;
 - baseline growth.
 
-An unavoidable lint means STOP and fix the underlying code. Do not make a commit
-pass by suppressing the symptom.
+When a lint triggers, fix the underlying code rather than suppressing the symptom.
 
 Cast-group fixes use `num-traits` (`num_traits::cast`, `AsPrimitive`, `ToPrimitive`), not
 `as` or per-site `try_from().expect()`.

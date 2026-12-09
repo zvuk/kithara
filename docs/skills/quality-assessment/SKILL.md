@@ -30,7 +30,7 @@ Do not use this skill merely to strip redundant comments in a diff (use `code-hy
 
 ### 1. Map the request to exact `just quality assess` options
 
-Never spend turns discovering subcommands with `just --list`. Map directly:
+Map the request directly to `just quality assess` flags (no `just --list` needed):
 
 | Scope / depth requested | Options |
 |---|---|

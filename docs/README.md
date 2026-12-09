@@ -21,7 +21,7 @@ documents and reusable agent assets that should be loaded only when relevant.
 | --- | --- |
 | `guides/rust-shape.md` | Rust idiom, naming, imports, visibility, file shape, or error quality |
 | `guides/architecture-shape.md` | owner graphs, shared state, channels, god objects, callback flows, coupling |
-| `guides/red-flags.md` | non-trivial work, a design check, a handoff, or a lint failure |
+| `guides/red-flags.md` | design check before non-trivial changes or architectural review |
 | `guides/rule-placement.md` | deciding where a new rule belongs |
 | `guides/test-harness.md` | adding or debugging tests, a flaky test or a stress report, changing test utilities, explaining validation scope |
 | `guides/tooling.md` | repo tooling, an autofix, formatter/lint config, dependency policy, `arch viz` or `quality assess` flags |
@@ -29,7 +29,7 @@ documents and reusable agent assets that should be loaded only when relevant.
 | `guides/performance.md` | a hot path, allocations, or a performance regression |
 | `guides/cancel-policy.md` | touching cancellation |
 | `guides/agent-hooks.md` | tool adapters, hook behavior, or command routing |
-| `guides/review-validation.md` | before a handoff or PR notes, or after a substantial agent-written chunk |
+| `guides/review-validation.md` | before finalizing a PR, handoff, or validation summary |
 | `guides/ci-host.md` | the dedicated CI host and its `xtask ci` ownership |
 | `guides/ci-linux-host.md` | Linux native provider profiles, Docker worker setup or safe host deployment |
 | `guides/ci-bridge.md` | repository synchronization, PR check projection, bridge deployment or the CI verdict |
