@@ -21,7 +21,7 @@ use tempfile::TempDir;
 use super::{
     collector::{
         CallbackTailCollector, dtrace_script, parse_dtrace_drops, parse_dtrace_line,
-        render_markdown, run_verdict_controls,
+        render_markdown, run_verdict_controls, verify_event_log,
     },
     model::{
         CallbackTailObservation, CallbackTailReport, CollectionMethod, CollectionProvenance,
@@ -40,6 +40,17 @@ pub struct CallbackTailArgs {
 enum CallbackTailCommand {
     /// Run deterministic verdict and failure controls.
     Controls,
+    /// Print the `DTrace` script that records the callback operations.
+    Script,
+    /// Require an exact count of complete callback intervals in a `DTrace` event log.
+    VerifyEvents {
+        /// Event log written by the `Script` output.
+        #[arg(long)]
+        log: PathBuf,
+        /// Exact number of complete begin/end intervals expected.
+        #[arg(long)]
+        intervals: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -136,7 +147,7 @@ pub(super) fn remaining_budget(deadline: Instant, step: &str) -> Result<Duration
 ///
 /// # Errors
 ///
-/// Returns an error if controls fail.
+/// Returns an error if controls fail or an event log lacks the expected enabled records.
 pub fn run(args: &CallbackTailArgs) -> Result<()> {
     match &args.command {
         CallbackTailCommand::Controls => {
@@ -144,6 +155,17 @@ pub fn run(args: &CallbackTailArgs) -> Result<()> {
                 "callback-tail verdict controls passed: {}",
                 run_verdict_controls()?
             );
+            Ok(())
+        }
+        CallbackTailCommand::Script => {
+            println!("{}", dtrace_script());
+            Ok(())
+        }
+        CallbackTailCommand::VerifyEvents { log, intervals } => {
+            let text = fs::read_to_string(log)
+                .with_context(|| format!("read event log {}", log.display()))?;
+            verify_event_log(&text, *intervals)?;
+            println!("callback-tail enabled records verified: {intervals} intervals");
             Ok(())
         }
     }

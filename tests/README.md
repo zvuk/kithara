@@ -160,7 +160,10 @@ tail headroom on macOS CoreAudio is collected and gated via raw USDT/DTrace:
 - `just quality lab run audio-callback-tails` (retains every attempt ledger and
   exits non-zero on headroom failure or unavailable native DTrace collection)
 - `just test rtsan-callback-tail` (enabled macOS + USDT RTSan positive and
-  forbidden-allocation negative controls for `F32Output` and `ConvertedOutput`)
+  forbidden-allocation negative controls for `F32Output` and `ConvertedOutput`,
+  then each positive case again under `dtrace` on the same RTSan binary with an
+  exact count of complete begin/end records; a disabled emitter or a host where
+  `dtrace` cannot attach fails)
 - `just _xtask perf callback-tail controls` / `callback_tail_verdict_controls`
   (deterministic collector, variable-block headroom, integrity-loss, and scope
   substitution controls)
