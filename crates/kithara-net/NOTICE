@@ -12,6 +12,6 @@ Kithara extracted the two configured macOS profiles,
 adapted their construction to its private adapter, and retained only the
 certificate compression algorithms used by those profiles.
 
-The package uses the repository's LICENSE-APACHE. Other Kithara code retains
-its MIT OR Apache-2.0 licensing. This notice does not relicense the
-Apache-only portions.
+The package carries the Apache License text in LICENSE-APACHE, so every
+published copy includes it. Other Kithara code retains its MIT OR Apache-2.0
+licensing. This notice does not relicense the Apache-only portions.
