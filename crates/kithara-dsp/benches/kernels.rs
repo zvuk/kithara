@@ -503,44 +503,27 @@ fn curve(c: &mut Criterion) {
         ),
     ] {
         let mut group = c.benchmark_group(format!("curve_{name}"));
-        for frames in [128_u32, 512] {
+        for frames in [13_u32, 128, 512] {
             group.throughput(Throughput::Elements(u64::from(frames)));
             let positions: Vec<_> = (0..frames)
                 .map(|frame| f64::from(frame) / f64::from(frames - 1))
                 .collect();
-            for native in [true, false] {
-                group.bench_with_input(
-                    BenchmarkId::new(
-                        "case",
-                        canonical_id(format!(
-                            "{}_{}",
-                            if native { "native" } else { "scalar" },
-                            frames
-                        )),
-                    ),
-                    &positions,
-                    |b, positions| {
-                        b.iter_batched_ref(
-                            || positions.clone(),
-                            |values| {
-                                if native {
-                                    shape.process(
-                                        std::hint::black_box(values),
-                                        std::hint::black_box([0.75, 0.25]),
-                                    );
-                                } else {
-                                    scalar_curve(
-                                        name,
-                                        std::hint::black_box(values),
-                                        std::hint::black_box([0.75, 0.25]),
-                                    );
-                                }
-                            },
-                            BatchSize::SmallInput,
-                        );
-                    },
-                );
-            }
+            group.bench_with_input(
+                BenchmarkId::new("case", canonical_id(format!("native_{frames}"))),
+                &positions,
+                |b, positions| {
+                    b.iter_batched_ref(
+                        || positions.clone(),
+                        |values| {
+                            shape.process(
+                                std::hint::black_box(values),
+                                std::hint::black_box([0.75, 0.25]),
+                            );
+                        },
+                        BatchSize::SmallInput,
+                    );
+                },
+            );
             let hold = kithara_dsp::routes::parameter_hold::routes();
             let linear = kithara_dsp::routes::parameter_linear::routes();
             for (form, kernel) in hold
@@ -588,42 +571,6 @@ fn curve(c: &mut Criterion) {
             }
         }
         group.finish();
-    }
-}
-
-fn scalar_curve(shape: &str, values: &mut [f64], [left, right]: [f64; 2]) {
-    let write = |time: f64, progress: f64| {
-        if time >= 1.0 {
-            right
-        } else if time <= 0.0 || left == right || progress == 0.0 {
-            left
-        } else if progress == 1.0 {
-            right
-        } else {
-            left + (right - left) * progress
-        }
-    };
-    match shape {
-        "hold" => {
-            for value in values {
-                *value = write(*value, 0.0);
-            }
-        }
-        "linear" => {
-            for value in values {
-                *value = write(*value, *value);
-            }
-        }
-        "cubic" => {
-            for value in values {
-                let time = *value;
-                let remaining = 1.0 - time;
-                let a = 3.0 * remaining * remaining * time * 0.2;
-                let b = 3.0 * remaining * time * time * 0.6;
-                *value = write(time, ((a + b) + time * time * time).clamp(0.0, 1.0));
-            }
-        }
-        _ => unreachable!("registered curve"),
     }
 }
 

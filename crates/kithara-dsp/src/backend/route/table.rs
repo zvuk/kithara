@@ -63,16 +63,19 @@ macro_rules! vector_routes {
             }
             parameter_hold(positions: &mut [f64], endpoints: [f64; 2]) -> () {
                 simd: crate::backend::curve::parameter::hold_kernel;
+                scalar: crate::backend::curve::parameter::hold_scalar;
                 entry: crate::backend::curve::parameter::hold;
                 targets: [Simd, Simd, Simd];
             }
             parameter_linear(positions: &mut [f64], endpoints: [f64; 2]) -> () {
                 simd: crate::backend::curve::parameter::linear_kernel;
+                scalar: crate::backend::curve::parameter::linear_scalar;
                 entry: crate::backend::curve::parameter::linear;
                 targets: [Simd, Simd, Simd];
             }
             parameter_cubic(positions: &mut [f64], endpoints: [f64; 2], first: f64, second: f64) -> () {
                 simd: crate::backend::curve::parameter::cubic_kernel;
+                scalar: crate::backend::curve::parameter::cubic_scalar;
                 entry: crate::backend::curve::parameter::cubic;
                 targets: [Simd, Simd, Simd];
             }
