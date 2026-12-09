@@ -7,6 +7,9 @@ pub(crate) const BAND_LAYOUT: BandLayout = BandLayout::Four;
 pub(crate) const COLUMNS: usize = 48;
 #[cfg(feature = "dsp")]
 pub(crate) const WINDOW_COLUMNS: usize = 64;
+/// Broadband plus the most bands a power layout measures.
+#[cfg(feature = "dsp")]
+pub(crate) const POWER_CHANNELS: usize = 6;
 #[cfg(feature = "dsp")]
 pub(crate) const MAX_PARTIAL: usize = 256;
 

@@ -41,14 +41,17 @@ impl AnalysisParams {
     /// Identity of the crossover boundaries and band layout, for cache tags.
     #[must_use]
     pub fn layout_tag(&self) -> String {
-        let mut edges: Vec<f64> = self.band_edges_hz.to_vec();
-        if let BandLayout::Five { split_hz } = self.layout {
-            edges.push(split_hz);
+        let split = match self.layout {
+            BandLayout::Four => None,
+            BandLayout::Five { split_hz } => Some(split_hz),
+        };
+        let mut tag = String::new();
+        for edge in self.band_edges_hz.into_iter().chain(split) {
+            if !tag.is_empty() {
+                tag.push('/');
+            }
+            tag.push_str(&edge.to_string());
         }
-        edges
-            .iter()
-            .map(f64::to_string)
-            .collect::<Vec<_>>()
-            .join("/")
+        tag
     }
 }

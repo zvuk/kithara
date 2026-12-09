@@ -7,8 +7,6 @@ use rangemap::RangeSet;
 
 use crate::{BeatGridModel, BlobError, consts};
 
-const CHANNELS: usize = 6;
-
 /// Quantized source-addressed raw power, independent of analysis engines.
 /// Each value is the mean per-channel power of the native mono or stereo source.
 /// Channels are broadband followed by the layout's four or five bands in frequency order.
@@ -21,13 +19,13 @@ pub struct EnergyMap {
     bands: usize,
     db: Range<f32>,
     coverage: RangeSet<u64>,
-    values: Vec<[u8; CHANNELS]>,
+    values: Vec<[u8; consts::ENERGY_CHANNELS]>,
 }
 
 impl EnergyMap {
     /// Broadband plus the most bands any layout measures; slots past
     /// [`Self::channels`] stay zero.
-    pub const CHANNELS: usize = CHANNELS;
+    pub const CHANNELS: usize = consts::ENERGY_CHANNELS;
 
     /// Validate frame geometry, finite increasing dB limits and measured source ranges.
     /// `layout` is the pass's source layout, unknown until a range was admitted.
