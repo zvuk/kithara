@@ -111,6 +111,10 @@ let session = Session::new(SessionConfig {
   `#[cfg(target_arch = ...)]`, `target_os`, `target_vendor`, `target_family`,
   `unix`, or `windows` over individual `use` imports, `const`s, functions,
   `struct`/`impl` items, or repeated sibling `mod` declarations.
+- Exception: a single isolated short helper (about 25 lines or fewer) may keep
+  its own gate inline, next to its caller, when a module or file split would
+  only create a micro-file. A second gated helper in the same file means the
+  helpers belong in one platform module.
 - Put a cohesive, non-trivial platform unit in a submodule per target
   (`native.rs` / `wasm.rs`, or `platform/{native,wasm,apple,android}.rs`). The
   parent declares each submodule under one gate and re-exports one uniform

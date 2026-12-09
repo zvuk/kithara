@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![cfg(not(target_arch = "wasm32"))]
 
 #[cfg(feature = "flash")]
 use std::sync::{atomic::AtomicBool, mpsc};
