@@ -24,29 +24,15 @@ Do not use this skill to write commit messages (use `commit`) or to audit code h
 ## Prerequisites
 
 - Git checkout with an identifiable base ref (`main` or upstream tracking branch).
-- Canonical template available in `docs/workflows/pr-description.md` (single source of truth—never invent a competing PR template).
+- Canonical template available in `docs/workflows/pr-description.md` (single source of truth -- never invent a competing PR template).
 
 ## Instructions
 
-1. **Resolve the merge base** cleanly using bounded Git commands:
+1. **Inspect branch history and diff against the merge base**:
 
-```bash
-base_ref=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo main)
-merge_base=$(git merge-base HEAD "$base_ref")
-```
-
-1. **Inspect committed history and bounded diff stats**:
-
-```bash
-git log --oneline "${merge_base}..HEAD"
-git diff --stat "${merge_base}..HEAD"
-git diff "${merge_base}..HEAD"
-```
-
-1. **Inspect uncommitted changes cleanly**:
-
-- If `${merge_base}..HEAD` has no commits, inspect `git status --short`, `git diff`, and `git diff --cached` and draft from those working-tree changes.
-- If commits already exist AND staged/unstaged edits are present, include uncommitted edits only if requested, and offer to commit them first before finalizing the PR description.
+- Compare `HEAD` against its upstream branch or `main` merge base (`git log`, `git diff --stat`, and focused `git diff`) to see committed changes.
+- If the branch has no commits ahead of the base yet, inspect working-tree changes (`git status --short`, `git diff`, `git diff --cached`).
+- If commits exist alongside uncommitted edits, include uncommitted edits only if requested, and offer to commit them first before finalizing the PR description.
 
 1. **Follow `docs/workflows/pr-description.md` structure**:
 
@@ -63,7 +49,7 @@ git diff "${merge_base}..HEAD"
 
 ## Examples
 
-- **Should trigger — committed feature branch**:
+- **Should trigger -- committed feature branch**:
   User: *"Draft a PR description for this branch against main."*
   Example output:
 
@@ -89,9 +75,9 @@ Align repository skills and thresholds with deterministic Tier 1 validation so s
 - Upstream OpenSpec vendor templates remain unmodified until regenerated.
 ```
 
-- **Should trigger — uncommitted local prototype**:
+- **Should trigger -- uncommitted local prototype**:
   User: *"Summarize my unstaged changes as PR notes."* -> inspects `git diff` + `git diff --cached`, drafts notes, offers `commit` first.
-- **Should NOT trigger — creating commits**:
+- **Should NOT trigger -- creating commits**:
   *"Commit these staged files"* -> handle via `commit`.
 
 ## Limitations

@@ -1,10 +1,9 @@
 # Review And Validation
 
-Use this before handoff, PR notes, or after a substantial agent-written chunk.
+Use before finalizing a PR, handoff, or non-trivial change.
 
 ## Review Discipline
 
-- Review the diff as a reviewer would. Every hunk needs a one-sentence reason.
 - Fix the whole bug class in the same concern: sibling entry points, sync/async
   twins, fast/slow paths, platform branches, and copied patterns.
 - One concern per PR. Same-class fixes are one concern; drive-by refactors are
@@ -12,8 +11,6 @@ Use this before handoff, PR notes, or after a substantial agent-written chunk.
 - Treat test expectation changes as suspicious until the contract change is
   explicit.
 - Do not weaken, skip, or delete existing tests or safety nets silently.
-- Comments must be load-bearing and true. If a comment explains a non-obvious
-  invariant, make sure the code enforces it.
 
 ## Tests
 

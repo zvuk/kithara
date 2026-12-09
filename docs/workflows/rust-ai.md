@@ -1,140 +1,43 @@
-# Kithara Workflow
+# Kithara Coordination Workflow
 
-This file is the lazy-loaded workflow index for coding agents. `AGENTS.md` is the
-always-on contract. Open this file when a task needs planning, split execution,
-handoff, integration, or a workflow decision.
+`AGENTS.md` is the always-on repo contract. Open this file when coordinating
+multi-agent execution, parallel worktrees, or handoffs.
 
-## Recommended Flow
+## Reference Routing
 
-- Start with quick discovery: confirm the goal, affected paths, and matching crate
-  `README.md` and linked wiki contracts files.
-- Use a `Task Packet` when coordination would otherwise be ambiguous. Small
-  single-owner tasks can keep this lightweight.
-- A non-trivial `Task Packet` is incomplete until `Constraints`, `Non-goals`, and
-  `Validation scope` are named.
-- Keep the primary acceptance target visible. After local fixes, check whether the
-  top-level goal moved, not just a nearby symptom.
-- When behavior changes, prefer a small TDD loop: failing contract test, minimal
-  fix, then refactor.
-- Split only when write scopes are independent. Freeze shared boundaries before
-  parallel work starts.
-- When work changes hands, use the handoff shape from `AGENTS.md` and state what
-  was or was not validated.
+- `docs/README.md` maps optional guides (`docs/guides/*`) to the situations
+  where they apply; load only what matches the current task.
+- When a lint fails, open only the reported rule or matching guide rather than
+  scanning the full `ast-grep` or `xtask` tree.
+- Cross-domain and state-space architecture boundaries live in
+  `docs/guides/architecture-shape.md`.
 
-## Load Only What Applies
+## Direct Execution Vs. Written Plan
 
-- `docs/guides/rule-placement.md`: deciding where a new agent rule belongs.
-- `docs/guides/red-flags.md`: expanding the `AGENTS.md` red-flag gate.
-- `docs/guides/rust-shape.md`: Rust idioms, standard traits, loops, errors, and
-  ownership shape.
-- `docs/guides/performance.md`: hot-path antipatterns, allocation discipline, and
-  optimization how-to.
-- `docs/guides/architecture-shape.md`: owners, `Arc`, atomics, channels, call
-  flow, and god objects.
-- `docs/guides/review-validation.md`: tests, review discipline, PR readiness, and
-  validation scope.
-- `docs/guides/test-harness.md`: test entrypoints, scoped probes, regression
-  proof, and shared harness helpers.
-- `docs/guides/cancel-policy.md`: cancellation hierarchy details.
-- `docs/guides/lint-policy.md`: lint-suppression policy and sanctioned exception
-  details.
-- `docs/guides/tooling.md`: formatter, lint, dependency-audit, and external-tool
-  ownership.
-- `docs/guides/agent-hooks.md`: tool adapter hooks and command guard behavior.
+- Execute focused single-owner tasks directly without ceremony.
+- Write a short plan under `docs/plans/YYYY-MM-DD-<slug>.md` (optionally using
+  `docs/plans/_template.md`) when aligning on public API or shared-type
+  changes, subtle perf/platform trade-offs, or multi-agent work.
+- For behavior changes, prefer a small TDD loop: failing contract test, minimal
+  fix, then cleanup. Keep the top-level acceptance goal visible rather than
+  patching symptoms.
 
-If a lint fails, open only the reported rule or the matching reference file. Do
-not pre-load the whole `ast-grep` or `xtask` tree.
+## When To Split Or Delegate
 
-## Cross-Domain Guardrails
+- Delegate or split only when subtasks need genuinely separate context or have
+  independent write scopes. Avoid mandatory delegation and fixed org-chart
+  subagent roles.
+- Do not split work that contends on the same file, shared type, or unresolved
+  design boundary.
+- Before parallel work starts, agree on shared interfaces, assign explicit
+  owned paths and an integrator, and isolate concurrent edits with `git worktree`.
+- Serialize heavy local Cargo jobs when they target the same build outputs.
 
-- Do not push surface-specific behavior into shared crates. Browser, Apple,
-  Android, FFI, demo UI, and other surface concerns stay in adapter or app layers
-  unless the behavior is truly shared.
-- Keep protocol-specific logic in protocol crates. Shared crates own reusable
-  stream, storage, decode, playback, and runtime abstractions, not HLS- or
-  file-specific policy.
-- Treat crate boundaries as architectural seams, not folders. If a change seems
-  to belong in two layers, stop and name the owner.
-- Tests and tooling validate contracts but should not silently redefine them.
-  Fix the owned runtime or API boundary first, then update fixtures, harnesses,
-  or workflow docs to match.
-- When more than one coordinate or state space exists, add an explicit translation
-  boundary. Do not move raw values freely between metadata, committed,
-  virtual-reader, playback-time, or similar spaces.
-- Prefer explicit state or session objects over free-floating `pending_*` or
-  shadow flags when control flow spans multiple steps or owners.
-- Before proposing a large rewrite, check whether a minimal fix or structural
-  middle path can solve the owned bug without moving the contract.
+## Handoffs And Final Reports
 
-## When A Full Plan Is Required
+Keep handoffs and final summaries plain, concise, and verifiable:
 
-Use `docs/plans/_template.md` when the task:
-
-- changes public API or shared types;
-- changes workflow, tooling, hooks, or docs that affect multiple agents;
-- affects wasm or perf-sensitive behavior;
-- uses split execution.
-
-Create or update the plan in `docs/plans/YYYY-MM-DD-<slug>.md`.
-
-## Validation Ownership
-
-Validation details are secondary in this document. Use repo commands and crate
-READMEs as the source of truth for which commands to run.
-
-What matters for coordination:
-
-- the `Task Packet` names the expected validation scope;
-- each handoff states what was or was not checked;
-- the final report lists the commands actually run.
-
-## Worktree Policy
-
-Use raw `git worktree` when multiple agents need isolated write scopes.
-Keep heavy local jobs serialized when they target the same build outputs.
-
-## Coordination Shapes
-
-These are the stable shapes for the whole repository. Do not create parallel
-template documents for them.
-
-<task_packet>
-Goal:
-Affected paths:
-Read first:
-Same-as example:
-Constraints:
-Non-goals:
-Expected output:
-Validation scope:
-Split proposal:
-</task_packet>
-
-<split_policy>
-Prefer split execution when write boundaries are explicit and independent.
-
-Every split task must define:
-
-- owned paths per agent
-- forbidden paths per agent
-- required reads per agent
-- sequencing dependencies
-- one integrator owner
-
-Do not split when two agents would contend on the same file, the same shared type, or the same unresolved design boundary.
-</split_policy>
-
-<handoff_contract>
-Done:
-Remaining:
-Touched paths:
-Decisions made:
-Validation:
-Open risks:
-</handoff_contract>
-
-<final_report>
-Changed files:
-Commands run:
-Risks or follow-ups:
-</final_report>
+- **Handoff:** state what changed, what remains, key decisions or open risks,
+  and exact validation run or skipped.
+- **Final report:** list changed files, exact validation commands run (and any
+  unrun or scoped caveats), and remaining risks or follow-ups.

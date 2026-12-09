@@ -25,8 +25,7 @@ everything and ignores it. Both keys are optional:
 
 ## Checklist
 
-- [ ] `cargo fmt --all --check` passes
-- [ ] `just check clippy` passes
+- [ ] `just lint fast` passes (formatting, Clippy, ast-grep, typos, arch, style)
 - [ ] Tests added/updated
 - [ ] No `unwrap()`/`expect()` in production code
 - [ ] Documentation updated (if applicable)
