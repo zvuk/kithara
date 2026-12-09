@@ -492,30 +492,40 @@ pub(crate) fn check_duck(output: &[f32]) {
 pub(super) fn bench(c: &mut Criterion) {
     let runtime = super::make_runtime();
     let mut group = c.benchmark_group("render_buffers");
-    let mut adopt = adopt_fixture();
-    let output = adopt.render(257);
-    check_adopt(&mut adopt, &output);
+    // Each oracle runs once inside its own case, so a filtered or listing run skips it.
+    let mut checked = false;
     group.bench_function(BenchmarkId::new("case", "adopt_partial_tail_257"), |b| {
+        if !std::mem::replace(&mut checked, true) {
+            let mut adopt = adopt_fixture();
+            let output = adopt.render(257);
+            check_adopt(&mut adopt, &output);
+        }
         b.iter_batched_ref(
             adopt_fixture,
             |fixture| fixture.render(257),
             BatchSize::PerIteration,
         );
     });
-    let (mut refill, gain) = refill_fixture();
-    let output = refill.render(16);
-    check_refill(&mut refill, gain, &output);
+    let mut checked = false;
     group.bench_function(BenchmarkId::new("case", "slot_refill_16"), |b| {
+        if !std::mem::replace(&mut checked, true) {
+            let (mut refill, gain) = refill_fixture();
+            let output = refill.render(16);
+            check_refill(&mut refill, gain, &output);
+        }
         b.iter_batched_ref(
             refill_fixture,
             |(fixture, _)| fixture.render(16),
             BatchSize::PerIteration,
         );
     });
-    let mut jump = runtime.block_on(jump_fixture());
-    let output = jump.run();
-    check_jump(&mut jump, &output);
+    let mut checked = false;
     group.bench_function(BenchmarkId::new("case", "jump_240"), |b| {
+        if !std::mem::replace(&mut checked, true) {
+            let mut jump = runtime.block_on(jump_fixture());
+            let output = jump.run();
+            check_jump(&mut jump, &output);
+        }
         b.iter_batched_ref(
             || runtime.block_on(jump_fixture()),
             JumpFixture::run,
@@ -523,13 +533,16 @@ pub(super) fn bench(c: &mut Criterion) {
         );
     });
     let player = runtime.block_on(super::render_player(SessionDuckingMode::Off));
-    runtime.block_on(async {
-        prepare_duck(&player).await;
-        check_duck(&player.render(513).await);
-    });
-    runtime.block_on(player.close());
-    let player = runtime.block_on(super::render_player(SessionDuckingMode::Off));
+    let mut checked = false;
     group.bench_function(BenchmarkId::new("case", "duck_spans_513"), |b| {
+        if !std::mem::replace(&mut checked, true) {
+            let oracle = runtime.block_on(super::render_player(SessionDuckingMode::Off));
+            runtime.block_on(async {
+                prepare_duck(&oracle).await;
+                check_duck(&oracle.render(513).await);
+            });
+            runtime.block_on(oracle.close());
+        }
         b.iter_batched(
             || runtime.block_on(prepare_duck(&player)),
             |()| runtime.block_on(player.render(513)),
