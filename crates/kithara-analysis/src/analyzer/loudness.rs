@@ -132,7 +132,7 @@ impl LoudnessAnalyzer {
     fn accumulate(
         &mut self,
         planes: &[&mut [f32]],
-        weights: &[f64],
+        weight_of: impl Fn(usize) -> f64,
         from: u64,
         Range { mut start, end }: Range<u64>,
         add: impl Fn(&mut Segment, u32, f64),
@@ -144,11 +144,11 @@ impl LoudnessAnalyzer {
             let (low, high) = (frame_index(start - from)?, frame_index(stop - from)?);
             let power = planes
                 .iter()
-                .zip(weights)
-                .map(|(plane, weight)| {
+                .enumerate()
+                .map(|(channel, plane)| {
                     plane
                         .get(low..high)
-                        .map(|part| weight * f64::from(sum_squares(part)))
+                        .map(|part| weight_of(channel) * f64::from(sum_squares(part)))
                         .ok_or(BlobError::Corrupt)
                 })
                 .sum::<Result<f64, BlobError>>()?;
@@ -245,10 +245,9 @@ impl LoudnessAnalyzer {
         let mut planes: Vec<&mut [f32]> = samples.chunks_exact_mut(frames).collect();
         self.true_peak
             .scan(pools, &planes, frame_index(span.start - from)?)?;
-        let unweighted = vec![1.0; channels];
         self.accumulate(
             &planes,
-            &unweighted,
+            |_| 1.0,
             from,
             span.clone(),
             |sums, _, power| {
@@ -389,12 +388,9 @@ impl LoudnessAnalyzer {
             None => (self.filter(lanes)?, 0),
         };
         filter.process(planes, filtered..frames)?;
-        let weights: Vec<f64> = (0..planes.len())
-            .map(|channel| weight(layout, channel))
-            .collect();
         self.accumulate(
             planes,
-            &weights,
+            |channel| weight(layout, channel),
             from,
             span.clone(),
             |sums, frames, power| {
@@ -551,7 +547,7 @@ impl LoudnessAnalyzer {
         writer.write_u32(self.segment.get());
         write_layout(&mut writer, self.layout);
         writer.write_f32(self.true_peak.peak);
-        writer.write_len(self.measured.iter().count());
+        writer.write_len(self.measured.len());
         for run in self.measured.iter() {
             writer.write_u64(run.start);
             writer.write_u64(run.end);
