@@ -1313,10 +1313,11 @@ runner.nextest.filter = "binary(frame_perf_oracle) | binary(page_perf_oracle) | 
 default_backend = "none"
 default_flash = false
 undeclared_toggles = ["flash", "no-block", "load"]
-cargo.packages = ["xtask"]
+cargo.packages = ["xtask", "kithara-devtools-test"]
 cargo.profile = "test-release"
 runner.cargo.name_filters = [
   "affected::command::tests::native_configurations_match_stable_artifacts",
+  "package_build_workspace_tests::real_workspace_draft_admissions_match_native_builds_and_inventories",
 ]
 runner.cargo.no_capture = true
 

@@ -20,6 +20,8 @@ mod leak_tests;
 #[cfg(test)]
 mod package_build_tests;
 #[cfg(test)]
+mod package_build_workspace_tests;
+#[cfg(test)]
 mod repository_tests;
 #[cfg(test)]
 mod testing;

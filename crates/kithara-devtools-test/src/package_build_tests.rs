@@ -124,7 +124,10 @@ fn a_package_only_draft_runs_its_test_without_compiling_an_optional_broken_packa
     assert!(!cases[0].failed);
 }
 
-fn inventory(lane: &ResolvedLane, root: &Path) -> BTreeMap<String, BTreeMap<String, bool>> {
+pub(super) fn inventory(
+    lane: &ResolvedLane,
+    root: &Path,
+) -> BTreeMap<String, BTreeMap<String, bool>> {
     let args = [
         "--message-format=json",
         "--ignore-default-filter",
