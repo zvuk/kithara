@@ -892,6 +892,38 @@ mod tests {
         }
 
         #[kithara::test(timeout(Duration::from_secs(1)))]
+        fn a_write_completing_the_extent_commits_without_cancelling_its_producer() {
+            let index = PendingResourceIndex::new(CancelToken::never());
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "inline-commit");
+            let (lease, writer) = attach(&index, &store, &key, entry(0, None));
+            let writer = writer.expect("first writer");
+            let producer = writer.writer_cancel().child();
+            let (reader_count, reader_waker) = counting_waker();
+            let (peer_count, peer_waker) = counting_waker();
+            lease.register_reader_waker(&reader_waker);
+            lease.register_peer_waker(&peer_waker);
+
+            writer
+                .epoch()
+                .write_at(0, b"done", Some(4))
+                .current()
+                .expect("current write")
+                .expect("completing write commits");
+
+            assert!(matches!(
+                store.resource_state(&key).expect("resource state"),
+                AssetResourceState::Committed { final_len: Some(4) }
+            ));
+            assert_eq!(reader_count.0.load(Ordering::SeqCst), 1);
+            assert_eq!(peer_count.0.load(Ordering::SeqCst), 1);
+            assert!(
+                !producer.is_cancelled(),
+                "the producer that delivered the last bytes must finish its response"
+            );
+        }
+
+        #[kithara::test(timeout(Duration::from_secs(1)))]
         fn follower_attach_and_progress_wake_the_current_writer_peer() {
             let index = PendingResourceIndex::new(CancelToken::never());
             let store = test_store();

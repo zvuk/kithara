@@ -675,8 +675,9 @@ mod tests {
             });
             inner.set_worker_wake(wake.clone());
             inner.arm_reader_waker();
+            let fetch_cancel = writer.writer_cancel().child();
             let fetch = FetchWriter {
-                cancel: inner.source.cancel.child(),
+                cancel: fetch_cancel.clone(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
                 invalid_response: Arc::new(AtomicBool::new(false)),
@@ -684,6 +685,10 @@ mod tests {
             };
             fetch.write(b"done").expect("complete body");
             assert!(!wake.active.load(Ordering::Acquire));
+            assert!(
+                !fetch_cancel.is_cancelled(),
+                "the fetch that wrote the last bytes must complete, not be cancelled"
+            );
             assert!(matches!(
                 inner.asset.reader.status(),
                 ResourceStatus::Committed { final_len: Some(4) }
