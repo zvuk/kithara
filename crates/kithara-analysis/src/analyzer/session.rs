@@ -20,7 +20,7 @@ use crate::{
     slots::{
         Intake, Opens,
         beat::{self, Slot},
-        key, waveform,
+        key, loudness, waveform,
     },
 };
 
@@ -52,6 +52,7 @@ where
     pub(super) beat: Slot<B>,
     pub(super) waveform: waveform::Slot,
     pub(super) key: key::Slot,
+    pub(super) loudness: loudness::Slot,
     pub(super) settled: bool,
     pub(super) revision: u64,
 }
@@ -121,12 +122,13 @@ where
 
     /// Whether a layout-sensitive artifact refuses `layout`, decided before any state changes.
     fn foreign_layout(&self, layout: ChannelLayout, range: &Range<u64>) -> bool {
-        let foreign = !waveform::accepts_layout(&self.waveform, layout);
+        let foreign =
+            !waveform::accepts_layout(&self.waveform, layout) || !self.loudness.accepts(layout);
         if foreign {
             warn!(
                 ?layout,
                 ?range,
-                "analysis: range layout differs from the energy pass layout; range dropped"
+                "analysis: range layout differs from the pass layout; range dropped"
             );
         }
         foreign
@@ -143,12 +145,15 @@ where
     ) -> Result<Ingest, PassError> {
         if !range.is_empty() {
             waveform::latch_layout(&mut self.waveform, layout);
+            self.loudness.latch(layout);
         }
         let channels =
             NonZeroUsize::new(usize::from(layout.channels())).unwrap_or(NonZeroUsize::MIN);
         extent.deliver(&range);
         let seen = self.coverage.covers(&range);
         if !seen {
+            self.loudness
+                .push(&self.pools, pcm, range.clone(), &self.coverage)?;
             self.coverage.insert(range.clone());
             waveform::push(
                 &mut self.waveform,
@@ -207,12 +212,14 @@ where
             let energy = self.waveform.write_energy_resume();
             #[cfg(not(feature = "analysis-energy"))]
             let energy: Option<Vec<u8>> = None;
+            let loudness = self.loudness.write_resume();
             Some(AnalysisResume::capture(
                 chunk_frames,
                 waveform.as_deref(),
                 beat.as_deref(),
                 key.as_deref(),
                 energy.as_deref(),
+                loudness.as_deref(),
             ))
         };
         Ok(AnalysisProgress::new(analysis, resume))
@@ -311,6 +318,7 @@ where
         if resume.energy.is_some() {
             return Err(BlobError::Corrupt);
         }
+        self.loudness.restore(resume.loudness, analysis)?;
         self.coverage = analysis.coverage().clone();
         self.media_origin = analysis.media_origin();
         self.settled = false;
@@ -335,6 +343,8 @@ where
         let (energy, bounds) = (self.waveform.energy(extent)?, self.waveform.bounds(extent)?);
         #[cfg(not(feature = "analysis-energy"))]
         let (energy, bounds) = (None, None);
+        let loudness = self.loudness.snapshot(&self.pools)?;
+        let bounds = bounds.or(self.loudness.bounds()?);
         let state = self.beat_state();
         let beat = self
             .beat
@@ -354,6 +364,7 @@ where
             .maybe_key(key)
             .maybe_energy(energy)
             .maybe_active_bounds(bounds)
+            .maybe_loudness(loudness)
             .maybe_beat(beat)
             .build())
     }

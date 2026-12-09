@@ -6,6 +6,8 @@ mod hold;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod ingest;
 mod key;
+#[cfg(feature = "analysis-loudness")]
+mod loudness;
 mod node;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod order;

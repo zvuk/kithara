@@ -759,7 +759,11 @@ fn apple_test_lane_matches_target_dependencies() {
     let workspace = &config["test"]["lanes"]["workspace"];
     assert_eq!(
         strings(&apple["default_features"]),
-        ["kithara-ffi/apple", "kithara-analysis/analysis-energy"]
+        [
+            "kithara-ffi/apple",
+            "kithara-analysis/analysis-energy",
+            "kithara-analysis/analysis-loudness",
+        ]
     );
     assert_eq!(apple["cargo"]["profile"], workspace["cargo"]["profile"]);
 }

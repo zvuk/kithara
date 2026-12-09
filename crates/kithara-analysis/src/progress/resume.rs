@@ -6,7 +6,7 @@ use kithara_signal::{CoverageRead, FrameCoverage};
 use kithara_waveform::WaveformResume;
 use rangemap::RangeSet;
 
-use super::EnergyResume;
+use super::{EnergyResume, LoudnessResume};
 use crate::{
     BlobError,
     blob::{
@@ -18,10 +18,11 @@ use crate::{
 /// Which analyzers a resume record carries state for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ResumeShape {
-    pub(crate) waveform: bool,
     pub(crate) beat: bool,
-    pub(crate) key: bool,
     pub(crate) energy: bool,
+    pub(crate) key: bool,
+    pub(crate) loudness: bool,
+    pub(crate) waveform: bool,
 }
 
 #[derive(Clone, derive_more::Debug)]
@@ -43,6 +44,7 @@ impl AnalysisResume {
         beat: Option<&[u8]>,
         key: Option<&[u8]>,
         energy: Option<&[u8]>,
+        loudness: Option<&[u8]>,
     ) -> Self {
         let mut bytes = Vec::new();
         let mut writer = Writer::new(&mut bytes);
@@ -51,14 +53,16 @@ impl AnalysisResume {
         write_section(&mut writer, beat);
         write_section(&mut writer, key);
         write_section(&mut writer, energy);
+        write_section(&mut writer, loudness);
         Self {
             chunk_frames,
             bytes: Arc::from(bytes),
             shape: ResumeShape {
-                waveform: waveform.is_some(),
                 beat: beat.is_some(),
-                key: key.is_some(),
                 energy: energy.is_some(),
+                key: key.is_some(),
+                loudness: loudness.is_some(),
+                waveform: waveform.is_some(),
             },
         }
     }
@@ -79,10 +83,11 @@ impl AnalysisResume {
             bytes,
             chunk_frames: state.chunk_frames,
             shape: ResumeShape {
-                waveform: state.waveform.is_some(),
                 beat: state.beat.is_some(),
-                key: state.key.is_some(),
                 energy: state.energy.is_some(),
+                key: state.key.is_some(),
+                loudness: state.loudness.is_some(),
+                waveform: state.waveform.is_some(),
             },
         })
     }
@@ -99,9 +104,10 @@ impl TryFrom<&[u8]> for AnalysisResume {
 pub(crate) struct ResumeState {
     pub(crate) chunk_frames: NonZeroU64,
     pub(crate) beat: Option<BeatResume>,
-    pub(crate) waveform: Option<WaveformResume>,
-    pub(crate) key: Option<KeyResume>,
     pub(crate) energy: Option<EnergyResume>,
+    pub(crate) key: Option<KeyResume>,
+    pub(crate) loudness: Option<LoudnessResume>,
+    pub(crate) waveform: Option<WaveformResume>,
 }
 
 pub(crate) struct BeatResume {
@@ -247,13 +253,15 @@ fn decode_resume(bytes: &[u8]) -> Result<ResumeState, BlobError> {
     let beat = decode_section(&mut reader, BeatResume::decode)?;
     let key = decode_section(&mut reader, KeyResume::decode)?;
     let energy = decode_section(&mut reader, EnergyResume::decode)?;
+    let loudness = decode_section(&mut reader, LoudnessResume::decode)?;
     reader.finish()?;
     Ok(ResumeState {
         chunk_frames,
         beat,
-        waveform,
-        key,
         energy,
+        key,
+        loudness,
+        waveform,
     })
 }
 

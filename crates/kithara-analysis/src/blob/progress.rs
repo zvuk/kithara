@@ -166,6 +166,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )),
         )
     }
@@ -289,6 +290,7 @@ mod tests {
                     Some(&beat),
                     None,
                     None,
+                    None,
                 )),
             );
             let mut bytes = Vec::new();
@@ -323,6 +325,7 @@ mod tests {
                     None,
                     None,
                     Some(&key),
+                    None,
                     None,
                 )),
             );

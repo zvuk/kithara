@@ -96,9 +96,9 @@ engine-free dependency guarantee in a separate consumer's normal/build graph.
   bars to the raw source axis. These queries need no analysis engine.
 - `LoudnessSummary` / `ActiveBounds` - finite loudness/true-peak values and inclusive
   active source-frame bounds with engine-free binary codecs. Energy analysis
-  derives bounds from native broadband windows at -48 dBFS. Loudness generation
-  requires the separate decoded channel-layout prerequisite; these reader values
-  do not enable a meter.
+  derives bounds from native broadband windows at -48 dBFS; a loudness pass
+  without energy derives them from its unweighted 100 ms segments.
+  `with_loudness()` measures the summary.
 - `BlobError` - format, corruption, and pooled restore errors from the artifact
   and composite byte codecs.
 
@@ -110,6 +110,16 @@ engine-free dependency guarantee in a separate consumer's normal/build graph.
   (256 ms at 48 kHz); `with_energy_windows(...)` selects another integer count.
   A combined waveform/energy pass filters each window once; energy-only passes
   allocate no peak columns.
+- `analysis-loudness` (opt-in) - ITU-R BS.1770-4 / EBU R128 summary:
+  K-weighted integrated loudness gated at -70 LUFS and -10 LU over 400 ms
+  blocks, loudness range from 3 s blocks gated at -20 LU, and true peak from
+  the samples and three windowed-sinc phases between them (4x). Channels are
+  weighted by the decoded layout: front 1.0, surround 1.41, LFE excluded;
+  unspecified channels weigh 1.0. Power is summed per 100 ms source segment.
+  A frame is measured once the 100 ms of source before it, or everything from
+  frame zero, has arrived: the filters forget their state within that span, so
+  any arrival order gives the in-order result. Silence or a track below the
+  absolute gate has no summary.
 - `analysis-beat` (default) - beat-analysis pass; pick a detector with
   `beat-dsp` (no model) or `beat-nn` (neural network). `beat-nn-small`,
   `beat-nn-full`, `beat-nn-full-int8` embed a model; `beat-cuda` runs it on
