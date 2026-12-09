@@ -577,7 +577,7 @@ deployment-target = "17.3"
         let common: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(include_str!("../../../../.gitlab/ci/common.yml")).unwrap();
         let extends = apple["apple:ios-test"]["extends"].as_sequence().unwrap();
-        for owner in [".apple-device-job", ".measured"] {
+        for owner in [".apple-device-job", ".measured-on-mac"] {
             assert!(extends.iter().any(|value| value.as_str() == Some(owner)));
         }
         assert_eq!(
@@ -585,8 +585,8 @@ deployment-target = "17.3"
             Some("kithara-apple-device")
         );
         assert_eq!(
-            common[".measured"]["resource_group"].as_str(),
-            Some("kithara-suite-$CI_JOB_NAME_SLUG")
+            common[".measured-on-mac"]["resource_group"].as_str(),
+            Some("kithara-mac-measured")
         );
     }
 

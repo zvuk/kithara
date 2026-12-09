@@ -1569,8 +1569,14 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
                 .effective_value(job, "resource_group")
                 .as_ref()
                 .and_then(Value::as_str),
-            Some("kithara-suite-$CI_JOB_NAME_SLUG"),
-            "{job} must queue only behind its own runs"
+            Some("kithara-mac-measured"),
+            "{job} must not overlap another Apple suite measured on the Mac"
+        );
+    }
+    for job in ["apple:xcframework", "apple:lint", "apple:msrv"] {
+        assert!(
+            config.effective_value(job, "resource_group").is_none(),
+            "{job} must keep building beside the measured suites"
         );
     }
 }

@@ -137,7 +137,10 @@ throttles Cargo and the single-threaded source linters.
 Dispatch waits for its child's verdict without holding a host resource group.
 Independent pipelines can therefore fill the runner's available slots. A
 measured child job holds `kithara-suite-<job>`, so only runs of one job
-serialize; the runner limits total parallelism, each job owns its checkout and
+serialize, except the Apple suites measured on the Mac mini (`apple:test`,
+`apple:test-flash-off`, `apple:net-units`, `apple:ios-test`, `apple:safari`):
+they share `kithara-mac-measured`, because one of them disturbs another
+across runners on the same host. The runner limits total parallelism, each job owns its checkout and
 compiler-cache slot, and the verdict journal locks its read-modify-write
 transaction. Raising the runner limit is a separate host-capacity
 change, not a prerequisite for removing idle time between pipelines.
