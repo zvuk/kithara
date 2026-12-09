@@ -62,18 +62,22 @@ impl Protocol for HostProtocol {
     type Refusal = TransportProcessError;
     type Target = Infallible;
 
+    /// A tempo sent before the proposal is on its planned trajectory; only a
+    /// later tempo that applies at or before the proposal invalidates it.
     fn conflicts(
-        proposal: &kithara_command::Batch<Self>,
-        retained: &kithara_command::Batch<Self>,
+        (seq, when, proposal): (Seq, When<SessionFrame>, &kithara_command::Batch<Self>),
+        (other_seq, other_when, retained): (Seq, When<SessionFrame>, &kithara_command::Batch<Self>),
     ) -> bool {
-        [proposal, retained].into_iter().all(|batch| {
-            batch.commands.iter().any(|part| {
-                matches!(
-                    HostSettingsChange::from(*part),
-                    HostSettingsChange::Tempo(_)
-                )
+        other_seq > seq
+            && other_when <= when
+            && [proposal, retained].into_iter().all(|batch| {
+                batch.commands.iter().any(|part| {
+                    matches!(
+                        HostSettingsChange::from(*part),
+                        HostSettingsChange::Tempo(_)
+                    )
+                })
             })
-        })
     }
 
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {

@@ -294,14 +294,18 @@ impl SessionTimeline {
         self.trajectory.anchor_at(at).target_beats_per_second() == value.beats_per_second()
     }
 
-    pub(crate) fn has_shared_pending(&self) -> bool {
-        self.entries.iter().any(|entry| entry.shared)
+    /// Whether a live shared tempo still in flight steps after `at`: a shared
+    /// step at `at` would make its children stale before they apply.
+    pub(crate) fn has_shared_after(&self, at: SessionFrame) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.shared
+                && !entry.superseded
+                && matches!(entry.placed, Placed::At { frame, .. } if frame > at)
+        })
     }
 
-    pub(crate) fn has_pending_tempo(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| matches!(entry.change, HostSettingsChange::Tempo(_)))
+    pub(crate) fn has_shared_pending(&self) -> bool {
+        self.entries.iter().any(|entry| entry.shared)
     }
 
     pub(crate) fn preview(

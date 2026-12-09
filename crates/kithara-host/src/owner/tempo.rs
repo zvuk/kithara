@@ -356,7 +356,7 @@ where
         if self.session.timeline.has_tempo(request.value, at) {
             return Err(Rejection::Refused(PlayError::Superseded));
         }
-        if !bounds.ready || self.session.timeline.has_pending_tempo() {
+        if !bounds.ready || self.session.timeline.has_shared_after(at) {
             return Ok(());
         }
         if request.epoch != epoch {

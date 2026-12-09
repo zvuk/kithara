@@ -17,7 +17,12 @@ impl<P: Protocol> LevelInbox<'_, P> {
                 .iter()
                 .chain(&self.docket.arrived)
                 .chain(&self.docket.parked)
-                .any(|other| P::conflicts(&sent.batch, &other.batch))
+                .any(|other| {
+                    P::conflicts(
+                        (sent.seq, sent.when, &sent.batch),
+                        (other.seq, other.when, &other.batch),
+                    )
+                })
                 || !self.docket.committed.is_empty();
             let Some(participant) = sent.publication.as_mut() else {
                 unreachable!("take_proposal returns a participant");
@@ -35,7 +40,7 @@ impl<P: Protocol> LevelInbox<'_, P> {
             }
             if conflict {
                 changed = true;
-                while let Some(other) = self.take_conflicting(&sent.batch) {
+                while let Some(other) = self.take_conflicting((sent.seq, sent.when, &sent.batch)) {
                     self.reborrow().reject(other, Rejection::Aborted);
                 }
             }
@@ -71,9 +76,11 @@ impl<P: Protocol> LevelInbox<'_, P> {
 
     fn take_conflicting(
         &mut self,
-        candidate: &crate::Batch<P>,
+        candidate: (crate::Seq, When<P::Clock>, &crate::Batch<P>),
     ) -> Option<super::super::sender::Sent<P>> {
-        let matches = |other: &super::super::sender::Sent<P>| P::conflicts(candidate, &other.batch);
+        let matches = |other: &super::super::sender::Sent<P>| {
+            P::conflicts(candidate, (other.seq, other.when, &other.batch))
+        };
         self.docket.schedule.take_if(matches).or_else(|| {
             [&mut self.docket.arrived, &mut self.docket.parked]
                 .into_iter()

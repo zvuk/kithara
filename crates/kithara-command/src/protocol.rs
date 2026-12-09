@@ -73,9 +73,17 @@ pub trait Protocol {
     /// Frames from `start` to `at`, or `None` when `at` comes before `start`.
     fn frames_since(at: Self::Clock, start: Self::Clock) -> Option<u64>;
 
-    /// Whether retained work invalidates a prepared proposal at this level.
+    /// Whether a retained batch invalidates a prepared proposal at this level.
+    ///
+    /// Each side is the batch's number, its moment and the batch. Retained
+    /// work the proposal already accounts for, or work that can only apply
+    /// after it, leaves the proposal valid; by default every retained batch
+    /// conflicts.
     #[must_use]
-    fn conflicts(_proposal: &Batch<Self>, _retained: &Batch<Self>) -> bool
+    fn conflicts(
+        _proposal: (Seq, When<Self::Clock>, &Batch<Self>),
+        _retained: (Seq, When<Self::Clock>, &Batch<Self>),
+    ) -> bool
     where
         Self: Sized,
     {

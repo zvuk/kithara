@@ -593,9 +593,102 @@ fn a_source_failure_after_acceptance_keeps_the_applied_tempo() {
                     refused += 1;
                 }
                 Outcome::Applied { .. } => applied += 1,
-                Outcome::Rejected(_) => {}
+                other @ Outcome::Rejected(_) => panic!("unexpected lane receipt: {other:?}"),
             }
         }
     });
     assert_eq!((refused, applied), (1, 1));
+}
+
+fn lane_at(frame: u64) -> LaneFrame {
+    LaneFrame {
+        segment: SegmentId::FIRST,
+        frame,
+    }
+}
+
+fn vote(lanes: &mut [Inbox<LaneProtocol>; 2], refuse: bool) {
+    lanes[0].prepare_timed(lane_at(0), |_| Ok(()));
+    lanes[1].prepare_timed(lane_at(0), |_| {
+        if refuse {
+            Err(kithara_audio::TrackFailureKind::Render)
+        } else {
+            Ok(())
+        }
+    });
+}
+
+fn settled_ok(answers: &[crate::HostSettled], seq: kithara_command::Seq, at: SessionFrame) -> bool {
+    answers.iter().any(|answer| {
+        matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. }
+            if *actual == seq && *frame == at)
+    })
+}
+
+#[kithara::test]
+fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
+    let (mut state, mut lanes) = pair();
+    let (first_at, second_at) = (SessionFrame::new(16_384), SessionFrame::new(32_768));
+    let first = tempo(&mut state, 180.0, When::At(first_at)).expect("first root");
+    ready(&mut lanes);
+    state.owner.pass();
+    let second = tempo(&mut state, 150.0, When::At(second_at)).expect("second root");
+    vote(&mut lanes, false);
+    state.owner.pass();
+    assert_eq!(accepted_target(&state, first_at), 3.0);
+    assert_eq!(
+        accepted_target(&state, second_at),
+        2.5,
+        "an independent later tempo is admitted while the earlier one is in flight"
+    );
+    apply(&mut lanes, lane_at(16_384));
+    apply(&mut lanes, lane_at(32_768));
+    through(&mut state, 128, 32_896);
+    let answers = state.owner.pass();
+    assert!(settled_ok(&answers, first, first_at));
+    assert!(settled_ok(&answers, second, second_at));
+    assert_eq!(applied_tempo(&state), 150.0);
+}
+
+#[kithara::test]
+fn a_refused_replacement_leaves_the_accepted_tempo_live() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let old = tempo(&mut state, 180.0, When::At(target)).expect("accepted root");
+    let at = ready(&mut lanes);
+    state.owner.pass();
+    let new = tempo(&mut state, 150.0, When::At(target)).expect("replacement root");
+    vote(&mut lanes, true);
+    let mut answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Aborted), .. } if *seq == new)));
+    assert_eq!(
+        accepted_target(&state, target),
+        3.0,
+        "a refused replacement does not withdraw the accepted tempo"
+    );
+    apply(&mut lanes, at);
+    through(&mut state, 128, 16_512);
+    answers.extend(state.owner.pass());
+    assert!(settled_ok(&answers, old, target));
+    assert_eq!(applied_tempo(&state), 180.0);
+}
+
+#[kithara::test]
+fn an_accepted_replacement_supersedes_the_old_tempo_at_its_frame() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let old = tempo(&mut state, 180.0, When::At(target)).expect("accepted root");
+    let at = ready(&mut lanes);
+    state.owner.pass();
+    let new = tempo(&mut state, 150.0, When::At(target)).expect("replacement root");
+    vote(&mut lanes, false);
+    state.owner.pass();
+    assert_eq!(accepted_target(&state, target), 2.5);
+    apply(&mut lanes, at);
+    apply(&mut lanes, at);
+    through(&mut state, 128, 16_512);
+    let answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Refused(PlayError::Superseded)), .. } if *seq == old)));
+    assert!(settled_ok(&answers, new, target));
+    assert_eq!(applied_tempo(&state), 150.0);
 }
