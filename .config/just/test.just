@@ -421,8 +421,8 @@ rtsan-callback-tail:
     cases="f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit:3 converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit:1 enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls:1"
     for entry in $cases; do
         name="${entry%%:*}"; intervals="${entry##*:}"
-        events="$work/$name.events"; run_log="$work/$name.log"
-        dtrace -q -o "$events" -n "$script" -c "$binary --exact session::native_engine::cpal::tests::$name --nocapture" >"$run_log" 2>&1 || { cat "$run_log" >&2; echo "dtrace could not attach: enabled emitter unavailable for $name" >&2; exit 1; }
-        grep -q "test result: ok. 1 passed" "$run_log" || { cat "$run_log" >&2; echo "enabled run of $name did not pass under RTSan" >&2; exit 1; }
-        just _xtask perf callback-tail verify-events --log "$events" --intervals "$intervals"
+        events="$work/$name.events"; run_log="$work/$name.log"; diag_log="$work/$name.dtrace.log"
+        dtrace -q -o "$events" -n "$script" -c "$binary --exact session::native_engine::cpal::tests::$name --nocapture" >"$run_log" 2>"$diag_log" || { cat "$run_log" "$diag_log" >&2; echo "dtrace could not attach: enabled emitter unavailable for $name" >&2; exit 1; }
+        grep -q "test result: ok. 1 passed" "$run_log" || { cat "$run_log" "$diag_log" >&2; echo "enabled run of $name did not pass under RTSan" >&2; exit 1; }
+        just _xtask perf callback-tail verify-events --log "$events" --diagnostics "$diag_log" --intervals "$intervals"
     done

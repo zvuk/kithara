@@ -47,6 +47,9 @@ enum CallbackTailCommand {
         /// Event log written by the `Script` output.
         #[arg(long)]
         log: PathBuf,
+        /// `dtrace` stderr whose drop reports count as recorder loss.
+        #[arg(long)]
+        diagnostics: PathBuf,
         /// Exact number of complete begin/end intervals expected.
         #[arg(long)]
         intervals: u64,
@@ -161,10 +164,16 @@ pub fn run(args: &CallbackTailArgs) -> Result<()> {
             println!("{}", dtrace_script());
             Ok(())
         }
-        CallbackTailCommand::VerifyEvents { log, intervals } => {
+        CallbackTailCommand::VerifyEvents {
+            log,
+            diagnostics,
+            intervals,
+        } => {
             let text = fs::read_to_string(log)
                 .with_context(|| format!("read event log {}", log.display()))?;
-            verify_event_log(&text, *intervals)?;
+            let diag = fs::read_to_string(diagnostics)
+                .with_context(|| format!("read dtrace diagnostics {}", diagnostics.display()))?;
+            verify_event_log(&text, &diag, *intervals)?;
             println!("callback-tail enabled records verified: {intervals} intervals");
             Ok(())
         }

@@ -444,11 +444,14 @@ mod callback_tail_verdict_controls {
             complete += &log_line(ts, b, [7, seq, 512, 48_000, g]);
             complete += &log_line(ts + 100_000, e, [7, seq, 512, sub, 0]);
         }
-        assert!(verify_event_log(&complete, 3).is_ok());
-        assert!(verify_event_log(&complete, 4).is_err());
-        assert!(verify_event_log("", 3).is_err());
+        assert!(verify_event_log(&complete, "", 3).is_ok());
+        assert!(verify_event_log(&complete, "", 4).is_err());
+        assert!(verify_event_log("", "", 3).is_err());
         let missing_end = complete.lines().take(5).collect::<Vec<_>>().join("\n");
-        assert!(verify_event_log(&missing_end, 3).is_err());
-        assert!(verify_event_log("KTH_CB 1 2", 1).is_err());
+        assert!(verify_event_log(&missing_end, "", 3).is_err());
+        assert!(verify_event_log("KTH_CB 1 2", "", 1).is_err());
+        let drops = "dtrace: 4 drops on CPU 0\n";
+        assert_eq!(parse_dtrace_drops(drops), 4);
+        assert!(verify_event_log(&complete, drops, 3).is_err());
     }
 }
