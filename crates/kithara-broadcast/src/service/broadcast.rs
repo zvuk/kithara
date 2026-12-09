@@ -26,8 +26,20 @@ use crate::{
 };
 
 mod consts {
+    #[cfg(test)]
+    use kithara_platform::time::Duration;
+
     pub(super) const CHANNELS: u16 = 2;
     pub(super) const STEREO: usize = 2;
+
+    #[cfg(test)]
+    pub(super) const AMPLITUDE: f32 = 0.25;
+
+    #[cfg(test)]
+    pub(super) const BROADCAST_SAMPLE_RATE: usize = 48_000;
+
+    #[cfg(test)]
+    pub(super) const TARGET: Duration = Duration::from_millis(500);
 }
 
 #[derive(Clone, Copy)]
@@ -374,7 +386,6 @@ mod tests {
     use kithara_worker::{Worker, WorkerConfig};
 
     use super::*;
-    use crate::consts;
 
     fn config() -> BroadcastConfig<TestPools> {
         BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
