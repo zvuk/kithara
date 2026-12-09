@@ -35,5 +35,5 @@ from its codec configuration. The M4A configuration declares eight channels;
 positioned roles still must come from the actual MediaCodec output mask.
 Android conformance verifies that mask, every packet's 1024-frame span, and
 each decoded channel's dominant tone. Standalone FLAC goes through Android's
-PCM-producing extractor without an output role declaration; it separately
-verifies all lossless samples and seeks.
+PCM-producing extractor without an output mask, so mono and stereo keep the
+roles FLAC defines; tests verify all lossless samples and seeks.

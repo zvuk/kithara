@@ -11,6 +11,7 @@ use kithara_android::media::{
 };
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::AudioSpec;
+use kithara_stream::AudioCodec;
 
 use super::output_spec;
 use crate::{
@@ -229,7 +230,7 @@ impl AndroidMediaExtractor {
                     let output = OutputFormat::read(&format)?;
                     self.pcm_output = Some(PcmOutput {
                         encoding: output.pcm_encoding,
-                        spec: output_spec(&output)?,
+                        spec: output_spec(&output, AudioCodec::Pcm)?,
                     });
                 }
                 return Ok((info, format));

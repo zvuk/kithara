@@ -2,6 +2,7 @@
 
 use kithara_android::{AndroidBackendError, media::OutputFormat};
 use kithara_signal::AudioSpec;
+use kithara_stream::AudioCodec;
 
 use crate::{
     error::{DecodeError, DecodeResult},
@@ -9,9 +10,9 @@ use crate::{
 };
 
 /// Signal spec of a codec or extractor output format.
-pub(crate) fn output_spec(output: &OutputFormat) -> DecodeResult<AudioSpec> {
+pub(crate) fn output_spec(output: &OutputFormat, codec: AudioCodec) -> DecodeResult<AudioSpec> {
     checked_audio_spec(
-        super::layout::output_layout(output.channel_mask, output.channels)?,
+        super::layout::output_layout(codec, output.channel_mask, output.channels)?,
         output.sample_rate,
         "android.codec.output",
     )

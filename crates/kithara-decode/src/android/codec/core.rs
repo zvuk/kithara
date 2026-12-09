@@ -101,7 +101,7 @@ impl AndroidCodec {
         }
         let codec = OwnedCodec::create_with_format(format)?;
         let output = OutputFormat::read(&codec.output_format()?)?;
-        let spec = output_spec(&output)?;
+        let spec = output_spec(&output, track.codec)?;
         let pcm_encoding = output.pcm_encoding;
         let media_time_rebase = if track.codec == AudioCodec::Mp3 {
             let sample_rate =
@@ -322,7 +322,7 @@ impl AndroidCodec {
                     if out.is_empty() && self.queued_output.is_empty() {
                         self.apply_output_format(&format)?;
                     } else {
-                        output_spec(&format)?;
+                        output_spec(&format, self.input_codec)?;
                         self.queued_output.push_back(QueuedOutput::Format(format));
                     }
                 }
@@ -420,7 +420,7 @@ impl AndroidCodec {
     }
 
     fn apply_output_format(&mut self, format: &OutputFormat) -> DecodeResult<()> {
-        let spec = output_spec(format)?;
+        let spec = output_spec(format, self.input_codec)?;
         self.track_info.gapless = self
             .declared_gapless
             .map(|declaration| declaration.at(spec.sample_rate))
