@@ -37,11 +37,26 @@ pub(crate) struct Request {
 
 #[derive(Default)]
 pub(crate) struct TempoAdmission {
+    /// A newer intent waiting behind a moved earlier change it must follow.
+    pub(super) deferred: Option<Request>,
     pub(super) pending: Option<Request>,
     pub(super) answers: Vec<HostSettled>,
 }
 
 impl TempoAdmission {
+    fn answer(&mut self, request: &Request, outcome: Result<SessionFrame, Rejection<PlayError>>) {
+        self.answers.push(HostSettled::Settings {
+            seq: request.caller,
+            change: HostSettingsChange::Tempo(request.value),
+            outcome,
+        });
+    }
+
+    /// Whether any admitted intent still waits for its decision.
+    pub(crate) const fn is_pending(&self) -> bool {
+        self.pending.is_some() || self.deferred.is_some()
+    }
+
     pub(crate) fn receipt(&mut self, receipt: &Receipt<HostProtocol>) -> bool {
         let Some(mut request) = self.pending.take_if(|request| {
             request
@@ -67,35 +82,27 @@ impl TempoAdmission {
         true
     }
 
-    /// Whether a queued intent newer than `caller` decides the tempo.
-    pub(crate) fn supersedes(&self, caller: Seq) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|newer| newer.caller > caller)
-    }
-
-    fn answer(&mut self, request: &Request, outcome: Result<SessionFrame, Rejection<PlayError>>) {
-        self.answers.push(HostSettled::Settings {
-            seq: request.caller,
-            change: HostSettingsChange::Tempo(request.value),
-            outcome,
-        });
-    }
-
     pub(crate) fn replay(
         &mut self,
         caller: Seq,
         value: Tempo,
         epoch: SessionEpoch,
     ) -> Option<Request> {
-        self.pending.replace(Request {
+        let moved = Request {
             caller,
             value,
             when: When::Next,
             epoch,
             reserved: None,
             prepared: None,
-        })
+        };
+        match self.pending.replace(moved) {
+            Some(newer) if newer.caller > caller && newer.prepared.is_none() => {
+                self.deferred = Some(newer);
+                None
+            }
+            displaced => displaced,
+        }
     }
 
     pub(crate) fn retire(
@@ -113,6 +120,13 @@ impl TempoAdmission {
         }
         request.prepared = None;
         self.answer(&request, Err(reason));
+    }
+
+    /// Whether a queued earliest intent newer than `caller` decides the tempo now.
+    pub(crate) fn supersedes(&self, caller: Seq) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|newer| newer.caller > caller && newer.when == When::Next)
     }
 }
 
@@ -149,12 +163,12 @@ where
             return self.exec_unaffected_tempo(value, when);
         }
         let bounds = self.tempo_bounds();
-        if self
-            .session
-            .tempo_admission
-            .pending
-            .as_ref()
-            .is_some_and(|old| old.when != When::Next || when != When::Next)
+        let admission = &self.session.tempo_admission;
+        if admission.deferred.is_some()
+            || admission
+                .pending
+                .as_ref()
+                .is_some_and(|old| old.when != When::Next || when != When::Next)
         {
             return Err(PlayError::Full("tempo admission"));
         }
@@ -246,7 +260,12 @@ where
     }
 
     pub(super) fn poll_tempo(&mut self) {
-        let Some(mut request) = self.session.tempo_admission.pending.take() else {
+        let admission = &mut self.session.tempo_admission;
+        let Some(mut request) = admission
+            .pending
+            .take()
+            .or_else(|| admission.deferred.take())
+        else {
             return;
         };
         match self.advance_tempo(&mut request) {
@@ -301,6 +320,9 @@ where
         request: &mut Request,
         epoch: SessionEpoch,
     ) -> Result<(), Rejection<PlayError>> {
+        if request.epoch != epoch && request.when != When::Next {
+            return Err(Rejection::Stale);
+        }
         if !self.session.timeline.confirms(Some(epoch)) {
             return Ok(());
         }

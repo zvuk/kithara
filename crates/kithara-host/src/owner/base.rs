@@ -551,8 +551,8 @@ where
             .settled
             .append(&mut self.session.tempo_admission.answers);
         self.session.publish_staged();
-        let root_pending = self.session.tempo_admission.pending.is_some()
-            || self.session.timeline.has_shared_pending();
+        let root_pending =
+            self.session.tempo_admission.is_pending() || self.session.timeline.has_shared_pending();
         if self.session.stream.is_none()
             && self.decks.0.is_empty()
             && !root_pending

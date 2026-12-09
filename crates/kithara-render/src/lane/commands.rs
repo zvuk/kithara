@@ -53,7 +53,7 @@ impl Lane {
     ) -> bool {
         let cursor = self.state.cursor;
         let source_ready = accepting && self.is_preloaded() && self.state.input_basis.is_some();
-        self.inbox.prepare_timed(cursor, |timed| {
+        let changed = self.inbox.prepare_timed(cursor, |timed| {
             if !source_ready
                 || warp.transition_pending()
                 || timed.at().segment != cursor.segment
@@ -67,7 +67,11 @@ impl Lane {
             };
             warp.validate_speed_at(curve, timed.at().frame.saturating_sub(cursor.frame))
                 .map_err(|_| TrackFailureKind::Render)
-        })
+        });
+        if changed && !self.inbox.has_proposals() {
+            tracing::debug!(?cursor, "lane rejected a proposal at preparation");
+        }
+        changed
     }
 
     /// Executes the batches due at the cursor. A control keeps the renderer on

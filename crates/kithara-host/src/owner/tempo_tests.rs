@@ -38,6 +38,9 @@ impl HostedDeck<TestPools> for Member {
         proposal: &mut TempoProposal<'_>,
         _out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
+        if !self.affected {
+            return Ok(());
+        }
         let participant = proposal.participants.pop().ok_or(PlayError::NotReady)?;
         let at = LaneFrame {
             segment: SegmentId::FIRST,
@@ -74,7 +77,9 @@ impl HostedDeck<TestPools> for Member {
     }
 
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
 
     fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
@@ -82,6 +87,7 @@ impl HostedDeck<TestPools> for Member {
     }
 
     fn hold(&mut self, _waker: Waker) {}
+
     fn release(&mut self) {}
 }
 
@@ -401,4 +407,60 @@ fn an_unaffected_tempo_waits_for_the_outstanding_shared_publication() {
     answers.extend(state.owner.pass());
     assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Ok(frame), .. } if *seq == shared && *frame == target)));
     assert!(!answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(_), .. } if *seq == next)));
+}
+
+#[kithara::test]
+fn a_moved_asap_tempo_stays_ahead_of_a_newer_exact_intent() {
+    let (mut state, mut lanes) = pair();
+    let old = tempo(&mut state, 180.0, When::Next).expect("root");
+    ready(&mut lanes);
+    state.owner.pass();
+    let exact = tempo(&mut state, 150.0, When::At(SessionFrame::new(65_536))).expect("exact");
+    state.owner.pass();
+    let epoch = state.owner.transport().expect("axis").session_epoch();
+    let admission = &mut state.owner.session.tempo_admission;
+    assert!(
+        !admission.supersedes(old),
+        "a later exact change cannot decide now"
+    );
+    let value = Tempo::new(180.0).expect("tempo");
+    assert!(admission.replay(old, value, epoch).is_none());
+    assert_eq!(
+        admission.pending.as_ref().map(|request| request.caller),
+        Some(old)
+    );
+    assert_eq!(
+        admission.deferred.as_ref().map(|request| request.caller),
+        Some(exact)
+    );
+    assert!(admission.is_pending());
+    assert!(matches!(
+        state
+            .owner
+            .request_tempo(Tempo::new(170.0).expect("tempo"), When::Next),
+        Err(PlayError::Full(_))
+    ));
+}
+
+#[kithara::test]
+fn an_unprepared_exact_tempo_is_refused_on_a_new_session_axis() {
+    let (mut state, _lanes) = pair();
+    state.owner.each_deck(&mut |_, member, _, _| {
+        member.ready = false;
+    });
+    let target = SessionFrame::new(16_384);
+    let exact = tempo(&mut state, 180.0, When::At(target)).expect("exact");
+    let mut answers = state.owner.pass();
+    assert!(state.owner.session.tempo_admission.pending.is_some());
+    state
+        .owner
+        .apply(crate::HostCommand::Restart)
+        .expect("restart");
+    answers.extend(state.owner.pass());
+    through(&mut state, 0, 128);
+    answers.extend(state.owner.pass());
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Stale), .. } if *seq == exact)));
+    through(&mut state, 128, 16_512);
+    state.owner.pass();
+    assert_eq!(applied_tempo(&state), 120.0);
 }
