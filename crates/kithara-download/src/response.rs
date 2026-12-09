@@ -5,18 +5,8 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt, stream};
-use kithara_net::{ByteStream, Headers, NetError};
+use kithara_net::{ByteStream, Headers, HttpBody, NetError};
 use kithara_platform::{CancelGroup, tokio};
-
-/// Boxed inner stream used inside [`BodyStream`].
-///
-/// On native: requires `Send` (multi-threaded tokio runtime).
-/// On wasm32: no `Send` bound (JsValue-backed streams are `!Send` and
-/// the browser tokio runtime is single-threaded — `Send` is vacuous).
-#[cfg(not(target_arch = "wasm32"))]
-type InnerStream = Pin<Box<dyn Stream<Item = Result<Bytes, NetError>> + Send>>;
-#[cfg(target_arch = "wasm32")]
-type InnerStream = Pin<Box<dyn Stream<Item = Result<Bytes, NetError>>>>;
 
 /// Response from a fetch — headers available immediately, body as
 /// async stream.
@@ -37,7 +27,7 @@ pub struct FetchResponse {
 #[derive(derive_more::Debug)]
 pub struct BodyStream {
     #[debug(skip)]
-    inner: InnerStream,
+    inner: HttpBody,
 }
 
 /// Bytes-backed body — `Send` on every target. Used to ferry a fully buffered
@@ -138,11 +128,7 @@ struct WrapState {
 /// limit. The idle/stall timeout (and its retry/resume) is owned by the net
 /// crate's resilient body one layer down, so there is no second idle timer
 /// here — only the per-fetch cancel races the body.
-fn wrap_with_cancel(
-    byte_stream: ByteStream,
-    cancel: CancelGroup,
-    limit: Option<u64>,
-) -> InnerStream {
+fn wrap_with_cancel(byte_stream: ByteStream, cancel: CancelGroup, limit: Option<u64>) -> HttpBody {
     Box::pin(stream::unfold(
         WrapState {
             cancel,

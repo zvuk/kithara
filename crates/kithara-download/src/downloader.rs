@@ -3,14 +3,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use futures::task::AtomicWaker;
 use kithara_abr::{Abr, AbrController, AbrPeerId};
 use kithara_events::EventBus;
-#[cfg(target_arch = "wasm32")]
-use kithara_platform::thread::{keep_worker_alive, spawn};
 use kithara_platform::{
     CancelScope, CancelToken, SerialLane,
     sync::{Arc, Mutex},
     time::Duration,
     tokio,
-    tokio::{sync::mpsc, task},
+    tokio::sync::mpsc,
 };
 use kithara_test_utils::kithara;
 
@@ -125,10 +123,7 @@ impl Downloader {
         let mut abr_settings = std::mem::take(&mut config.abr_settings);
         abr_settings.cancel = Some(cancel.clone());
         let abr = AbrController::new(abr_settings);
-        #[cfg(not(target_arch = "wasm32"))]
-        let lane = SerialLane::new(config.runtime.clone());
-        #[cfg(target_arch = "wasm32")]
-        let lane = SerialLane::default();
+        let lane = Self::lane(&config);
         Self {
             _owner: Arc::new(LoopOwner {
                 cancel: cancel.clone(),
@@ -202,7 +197,7 @@ impl Downloader {
     /// unspawned commands own completion callbacks that must settle their claims.
     /// Watchdog progress resets on `Advanced`, ignores legitimate `Idle`, and counts only `Stalled`.
     #[kithara::hang_watchdog(timeout = Self::HANG_TIMEOUT)]
-    async fn run(
+    pub(super) async fn run(
         inner: Arc<DownloaderInner>,
         mut register_rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>,
     ) {
@@ -227,28 +222,13 @@ impl Downloader {
         }
         registry.shutdown().await;
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn spawn_run(inner: Arc<DownloaderInner>, rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>) {
-        let handle = inner.config.runtime.clone();
-        task::spawn_on(&handle, Self::run(inner, rx));
-    }
-
-    /// Runs the download loop on a dedicated Web Worker: the decoder blocks the engine worker in
-    /// `wait_range` via `Atomics.wait`, so a `spawn_local` loop on that same worker would never be
-    /// polled and its fetches would never complete the bytes the blocking read waits for.
-    #[cfg(target_arch = "wasm32")]
-    fn spawn_run(inner: Arc<DownloaderInner>, rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>) {
-        spawn(move || {
-            keep_worker_alive();
-            drop(task::spawn(Self::run(inner, rx)));
-        });
-    }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use kithara_net::{HttpClient, NetOptions};
+    use kithara_platform::tokio::task;
     use kithara_test_utils::{bufpool::pools, cancel_token, kithara};
 
     use super::*;

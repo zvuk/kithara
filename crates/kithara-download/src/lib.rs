@@ -15,6 +15,7 @@ mod peer;
 mod registry;
 mod request;
 mod response;
+mod runtime;
 #[cfg(test)]
 mod tests;
 
