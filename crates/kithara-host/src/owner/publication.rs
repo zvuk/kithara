@@ -1,7 +1,7 @@
 use std::{num::NonZeroUsize, task::Context};
 
 use kithara_bufpool::HasPool;
-use kithara_command::{Publication, Rejection, When};
+use kithara_command::{Publication, PublicationState, Rejection, When};
 use kithara_play::{HostedDeck, PlayError, TempoBounds, TempoProposal};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
@@ -46,7 +46,7 @@ where
         let count = NonZeroUsize::MIN
             .checked_add(bounds.participants)
             .ok_or(PlayError::Full("tempo participants"))?;
-        let (decision, mut participants) = Publication::new(count);
+        let (mut decision, mut participants) = Publication::new(count);
         let root = participants.swap_remove(0).without_notifications();
         if request.reserved.is_none() {
             return Err(PlayError::NotReady);
@@ -75,6 +75,9 @@ where
             .propose_root(reserved, at, root)
             .map_err(|_| PlayError::Closed)?;
         self.session.publish_staged();
+        decision
+            .publish_when_ready()
+            .map_err(|_| PlayError::NotReady)?;
         let start = self.clock().map_or(at, |clock| clock.now);
         #[cfg(feature = "offline")]
         if let Some(crate::session::state::SessionStream::Offline(stream)) =
@@ -92,21 +95,17 @@ where
         Ok(Prepared {
             seq,
             at,
-            participants: bounds.participants,
             decision,
             placement,
         })
     }
 
     pub(super) fn accept_tempo(&mut self, request: Request, mut prepared: Prepared) {
-        let actual = self.tempo_bounds().map(|bounds| bounds.participants);
-        if actual != Some(prepared.participants) || prepared.decision.publish().is_err() {
-            tracing::debug!(
-                expected = prepared.participants,
-                ?actual,
-                state = ?prepared.decision.state(),
-                "tempo not published"
-            );
+        if !matches!(
+            prepared.decision.publish(),
+            Ok(()) | Err(PublicationState::Published)
+        ) {
+            tracing::debug!(state = ?prepared.decision.state(), "tempo not published");
             self.retire_tempo(request, Rejection::Aborted);
             return;
         }

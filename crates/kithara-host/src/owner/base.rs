@@ -535,6 +535,7 @@ where
             }
         }
         self.retire_stopped_scopes();
+        self.poll_tempo();
         self.route_receipts(timed);
         self.poll_events();
     }
@@ -545,6 +546,7 @@ where
         }
         self.session.publish_staged();
         self.retire_stopped_scopes();
+        self.poll_tempo();
         self.route_receipts(self.clock());
         self.poll_tempo();
         self.session

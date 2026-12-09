@@ -21,7 +21,6 @@ use crate::{
 pub(super) struct Prepared {
     pub(super) seq: Seq,
     pub(super) at: SessionFrame,
-    pub(super) participants: usize,
     pub(super) decision: Publication,
     pub(super) placement: Placement,
 }
@@ -261,6 +260,8 @@ where
         result
     }
 
+    /// Runs before receipts are routed: a unanimous decision executes without
+    /// an owner turn, so the owner accepts it before its root receipt.
     pub(super) fn poll_tempo(&mut self) {
         let admission = &mut self.session.tempo_admission;
         let Some(mut request) = admission
@@ -299,7 +300,9 @@ where
                     .decision
                     .poll_ready(&mut Context::from_waker(&waker))
                 {
-                    Poll::Ready(PublicationState::Ready) => Ok(Some(prepared)),
+                    Poll::Ready(PublicationState::Ready | PublicationState::Published) => {
+                        Ok(Some(prepared))
+                    }
                     Poll::Ready(PublicationState::Aborted) => Err(Rejection::Aborted),
                     _ => {
                         request.prepared = Some(prepared);

@@ -78,7 +78,7 @@ impl Lane {
                 ?cursor,
                 ?next,
                 ?due,
-                "lane rejected a proposal at preparation"
+                "lane rejected or cleared a proposal at preparation"
             );
         }
         changed
@@ -384,10 +384,6 @@ fn next_due<'a>(
     if deferred && state.deferred.is_some() {
         let seq = state.deferred.take().ok_or(TrackFailureKind::Render)?;
         Ok(inbox.resume(seq, state.cursor, state.cursor))
-    } else if inbox.next_timed().is_some_and(|timed| !timed.published()) {
-        // A lane renders ahead of the output; an unpublished proposal expires
-        // at its output-clock deadline, not when this lookahead reaches it.
-        Ok(None)
     } else {
         Ok(inbox.next_due(state.cursor, 1))
     }

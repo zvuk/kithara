@@ -1,6 +1,6 @@
 use std::{
     num::NonZeroUsize,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::{Context, Poll},
 };
 
@@ -57,6 +57,9 @@ pub struct Participant {
 /// and publishes the final decision without waiting on an executor thread.
 #[derive(Debug)]
 pub(crate) struct Decision {
+    /// The owner's standing acceptance: the last vote publishes at once,
+    /// unless expiry already won the CAS.
+    authorized: AtomicBool,
     remaining: AtomicUsize,
     ready: AtomicWaker,
 }
@@ -116,6 +119,7 @@ impl Publication {
             "participant count exceeds decision capacity"
         );
         let decision = Arc::new(Decision {
+            authorized: AtomicBool::new(false),
             remaining: AtomicUsize::new(count.get()),
             ready: AtomicWaker::new(),
         });
@@ -141,6 +145,19 @@ impl Publication {
         match self.state() {
             PublicationState::Preparing => Poll::Pending,
             state => Poll::Ready(state),
+        }
+    }
+
+    /// Accepts in advance: the last vote publishes without another owner turn.
+    /// Expiry or refusal that wins the CAS first still aborts the decision.
+    ///
+    /// # Errors
+    /// Returns the current state when expiry or refusal already won.
+    pub fn publish_when_ready(&mut self) -> Result<(), PublicationState> {
+        self.0.authorized.store(true, Ordering::SeqCst);
+        match self.publish() {
+            Ok(()) | Err(PublicationState::Preparing | PublicationState::Published) => Ok(()),
+            Err(state) => Err(state),
         }
     }
 
@@ -196,6 +213,14 @@ impl Participant {
                 Ordering::SeqCst,
             ) {
                 Ok(previous) => {
+                    if previous == 1 && self.decision.authorized.load(Ordering::SeqCst) {
+                        let _ = self.decision.remaining.compare_exchange(
+                            0,
+                            Decision::PUBLISHED,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        );
+                    }
                     if previous == 1 && self.notify {
                         self.decision.ready.wake();
                     }

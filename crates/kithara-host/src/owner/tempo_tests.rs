@@ -237,11 +237,19 @@ fn accepted_tempo_has_one_frame_and_one_terminal_root_receipt() {
 }
 
 #[kithara::test]
-fn a_late_owner_cannot_publish_after_root_expiry() {
+fn a_missing_vote_cannot_publish_after_root_expiry() {
     let (mut state, mut lanes) = pair();
     let target = SessionFrame::new(16_384);
     let seq = tempo(&mut state, 180.0, When::At(target)).expect("root");
-    let at = ready(&mut lanes);
+    let start = LaneFrame {
+        segment: SegmentId::FIRST,
+        frame: 0,
+    };
+    lanes[0].prepare_timed(start, |_| Ok(()));
+    let at = LaneFrame {
+        segment: SegmentId::FIRST,
+        frame: 16_384,
+    };
     through(&mut state, 128, 16_512);
     let answers = state.owner.pass();
     assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Err(_), .. } if *actual == seq)));
@@ -336,7 +344,10 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
 fn closing_an_affected_scope_cancels_the_unaccepted_group() {
     let (mut state, mut lanes) = pair();
     let seq = tempo(&mut state, 180.0, When::At(SessionFrame::new(16_384))).expect("root");
-    let at = ready(&mut lanes);
+    let at = LaneFrame {
+        segment: SegmentId::FIRST,
+        frame: 16_384,
+    };
     let mut id = None;
     state.owner.each_deck(&mut |deck, _, _, _| {
         id.get_or_insert(deck);
@@ -463,4 +474,24 @@ fn an_unprepared_exact_tempo_is_refused_on_a_new_session_axis() {
     through(&mut state, 128, 16_512);
     state.owner.pass();
     assert_eq!(applied_tempo(&state), 120.0);
+}
+
+#[kithara::test]
+fn a_unanimous_decision_executes_without_an_owner_turn() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let seq = tempo(&mut state, 180.0, When::At(target)).expect("root");
+    let at = ready(&mut lanes);
+    for lane in &mut lanes {
+        let due = lane.next_due(at, 1).expect("published by the last vote");
+        due.apply(kithara_render::LaneApplied {
+            source_basis: None,
+            engine_latency: kithara_signal::FrameCount::new(0),
+            ready: None,
+        });
+    }
+    through(&mut state, 128, 16_512);
+    let answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. } if *actual == seq && *frame == target)));
+    assert_eq!(applied_tempo(&state), 180.0);
 }
