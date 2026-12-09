@@ -793,7 +793,7 @@ pub(crate) const LINUX_LINKER_ENV: [(&str, &str); 2] = [
     ),
 ];
 
-pub(crate) const LINUX_LINKER_RUSTFLAGS: &str = "-Clink-arg=-fuse-ld=lld";
+pub(crate) const LINUX_LINKER_RUSTFLAGS: &str = "-Clink-arg=-fuse-ld=mold";
 
 /// A runner owns one cache daemon for the life of its job or container.
 ///
