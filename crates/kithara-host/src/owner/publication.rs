@@ -80,6 +80,7 @@ where
         decision
             .publish_when_ready()
             .map_err(|_| PlayError::NotReady)?;
+        #[cfg(feature = "offline")]
         let start = self.clock().map_or(at, |clock| clock.now);
         #[cfg(feature = "offline")]
         if let Some(crate::session::state::SessionStream::Offline(stream)) =
@@ -111,7 +112,7 @@ where
             self.retire_tempo(request, Rejection::Aborted);
             return;
         }
-        accept_published(&mut self.session, request, prepared);
+        accept_published(&mut self.session, &request, &prepared);
         self.adopt_tempo();
     }
 
@@ -127,7 +128,11 @@ where
 }
 
 /// Records a published shared tempo in the settings and the accepted map.
-fn accept_published<T, S>(session: &mut SessionState<T, S>, request: Request, prepared: Prepared) {
+fn accept_published<T, S>(
+    session: &mut SessionState<T, S>,
+    request: &Request,
+    prepared: &Prepared,
+) {
     let change = HostSettingsChange::Tempo(request.value);
     session
         .settings
@@ -154,6 +159,6 @@ pub(crate) fn adopt_published<T, S>(session: &mut SessionState<T, S>, seq: Seq) 
         return;
     };
     if let Some(prepared) = request.prepared.take() {
-        accept_published(session, request, prepared);
+        accept_published(session, &request, &prepared);
     }
 }
