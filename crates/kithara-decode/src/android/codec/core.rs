@@ -17,8 +17,8 @@ use kithara_platform::time::Duration;
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_stream::AudioCodec;
 
-use super::output_spec;
 use crate::{
+    android::output_spec,
     codec::{CodecPriming, FrameCodec},
     demuxer::TrackInfo,
     error::{DecodeError, DecodeResult},
@@ -501,6 +501,10 @@ fn append_pcm_float(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {
 }
 
 #[cfg(test)]
+#[path = "layout_tests.rs"]
+mod channel_layout_tests;
+
+#[cfg(test)]
 mod tests {
     use kithara_test_fixtures::{
         assets::{he_aac_implicit_declared, he_aac_implicit_undeclared},
@@ -572,7 +576,7 @@ mod tests {
                 false,
             ),
             (
-                3,
+                0xc,
                 AndroidPcmEncoding::Float,
                 [0.75f32.to_le_bytes(), 1.0f32.to_le_bytes()].concat(),
                 2_000_000,

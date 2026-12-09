@@ -159,15 +159,14 @@ impl AndroidMediaExtractor {
 
     /// Read the current sample into `buf`. Returns `Ok(Some((n, pts_us)))`
     /// or `Ok(None)` at EOF.
-    pub(crate) fn read_sample(&mut self, buf: &mut [u8]) -> DecodeResult<Option<(usize, i64)>> {
+    pub(crate) fn read_sample(&mut self, buf: &mut Vec<u8>) -> DecodeResult<Option<(usize, i64)>> {
         self.prepare_sample()?;
-        let Some(read) = self.inner.read_sample(buf) else {
-            return self
-                .inner
-                .source_mut()
-                .error
-                .take()
-                .map_or_else(|| Ok(None), |source| Err(DecodeError::Io { source }));
+        let result = self.inner.read_sample(buf);
+        if let Some(source) = self.inner.source_mut().error.take() {
+            return Err(DecodeError::Io { source });
+        }
+        let Some(read) = result? else {
+            return Ok(None);
         };
         let pts_us = self.inner.sample_time_us();
         let next_pcm = self

@@ -109,6 +109,7 @@ unsafe extern "C" {
         buffer: *mut u8,
         capacity: usize,
     ) -> SSize;
+    pub fn AMediaExtractor_getSampleSize(extractor: *mut AMediaExtractor) -> SSize;
     pub fn AMediaExtractor_getSampleTime(extractor: *mut AMediaExtractor) -> i64;
     pub fn AMediaExtractor_advance(extractor: *mut AMediaExtractor) -> bool;
 

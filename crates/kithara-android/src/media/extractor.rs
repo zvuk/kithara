@@ -101,15 +101,34 @@ impl<S: MediaDataSource> OwnedExtractor<S> {
         })
     }
 
-    /// Fetch the next sample's bytes. `None` reports that the platform
-    /// returned no sample, which is end of input unless the source recorded a
-    /// failure of its own.
-    pub fn read_sample(&mut self, buf: &mut [u8]) -> Option<usize> {
-        // SAFETY: the extractor is live and buf is writable for its declared length.
+    /// Fetch the current sample, growing the buffer to its native size.
+    /// `None` reports that the platform holds no sample.
+    ///
+    /// # Errors
+    /// Returns an error when the sample cannot be allocated or read completely.
+    pub fn read_sample(&mut self, buf: &mut Vec<u8>) -> Result<Option<usize>, AndroidBackendError> {
+        // SAFETY: the extractor is live and exclusively borrowed.
+        let size = unsafe { sys::AMediaExtractor_getSampleSize(self.raw.as_ptr()) };
+        let Ok(size) = usize::try_from(size) else {
+            return Ok(None);
+        };
+        if size > buf.len() {
+            buf.try_reserve(size - buf.len()).map_err(|error| {
+                AndroidBackendError::operation("extractor-sample-buffer", error.to_string())
+            })?;
+            buf.resize(size, 0);
+        }
+        // SAFETY: the extractor is live and buf covers the complete native sample.
         let read = unsafe {
             sys::AMediaExtractor_readSampleData(self.raw.as_ptr(), buf.as_mut_ptr(), buf.len())
         };
-        usize::try_from(read).ok()
+        if usize::try_from(read).ok() != Some(size) {
+            return Err(AndroidBackendError::operation(
+                "extractor-read-sample",
+                format!("expected {size} bytes, read {read}"),
+            ));
+        }
+        Ok(Some(size))
     }
 
     /// Presentation time of the current sample in microseconds, or -1 when
