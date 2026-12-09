@@ -65,7 +65,7 @@ pub(crate) enum AcceptEncodingPolicy {
     Identity,
 }
 
-#[cfg(not(any(target_arch = "wasm32", feature = "client-host")))]
+#[cfg(native_backend)]
 pub(crate) fn accept_encoding_value(compression: Compression) -> String {
     let mut codings: Vec<&'static str> = Vec::new();
     if compression.contains(Compression::GZIP) {
@@ -502,97 +502,95 @@ mod tests {
         assert_eq!(headers.get(lookup), Some(value));
         assert_eq!(headers.iter().collect::<Vec<_>>(), entries);
     }
-}
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod settings_tests {
-    mod kithara {
-        pub(crate) use kithara_test_macros::test;
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native {
+        use super::*;
 
-    use super::{Compression, Duration, NetOptions, NetOptionsPatch, RetryPolicy};
+        #[kithara::test(native)]
+        #[case::default_deadline(30)]
+        #[case::custom_deadline(90)]
+        #[case::long_deadline(300)]
+        #[case::extended_deadline(1_000)]
+        fn a_patch_writes_only_the_fields_it_names(#[case] timeout_secs: u64) {
+            let document =
+                format!("inactivity_timeout: {timeout_secs}s\npool_idle_timeout: 250ms\n");
+            let settings: NetOptionsPatch =
+                serde_yaml_ng::from_str(&document).expect("the document types");
+            let mut options = NetOptions::builder().body_queue_capacity(7).build();
 
-    #[kithara::test(native)]
-    #[case::default_deadline(30)]
-    #[case::custom_deadline(90)]
-    #[case::long_deadline(300)]
-    #[case::extended_deadline(1_000)]
-    fn a_patch_writes_only_the_fields_it_names(#[case] timeout_secs: u64) {
-        let document = format!("inactivity_timeout: {timeout_secs}s\npool_idle_timeout: 250ms\n");
-        let settings: NetOptionsPatch =
-            serde_yaml_ng::from_str(&document).expect("the document types");
-        let mut options = NetOptions::builder().body_queue_capacity(7).build();
+            options.apply(settings);
 
-        options.apply(settings);
+            assert_eq!(
+                options.inactivity_timeout,
+                Duration::from_secs(timeout_secs)
+            );
+            assert_eq!(options.pool_idle_timeout, Duration::from_millis(250));
+            assert_eq!(
+                options.body_queue_capacity, 7,
+                "a silent field must keep the value it already had"
+            );
+        }
 
-        assert_eq!(
-            options.inactivity_timeout,
-            Duration::from_secs(timeout_secs)
-        );
-        assert_eq!(options.pool_idle_timeout, Duration::from_millis(250));
-        assert_eq!(
-            options.body_queue_capacity, 7,
-            "a silent field must keep the value it already had"
-        );
-    }
+        #[kithara::test(native)]
+        fn a_nested_retry_patch_reaches_the_inner_field() {
+            let settings: NetOptionsPatch =
+                serde_yaml_ng::from_str("retry_policy:\n  max_retries: 7\n  base_delay: 250ms\n")
+                    .expect("the document types");
+            let mut options = NetOptions::builder()
+                .retry_policy(
+                    RetryPolicy::builder()
+                        .max_delay(Duration::from_secs(11))
+                        .build(),
+                )
+                .build();
 
-    #[kithara::test(native)]
-    fn a_nested_retry_patch_reaches_the_inner_field() {
-        let settings: NetOptionsPatch =
-            serde_yaml_ng::from_str("retry_policy:\n  max_retries: 7\n  base_delay: 250ms\n")
-                .expect("the document types");
-        let mut options = NetOptions::builder()
-            .retry_policy(
-                RetryPolicy::builder()
-                    .max_delay(Duration::from_secs(11))
-                    .build(),
-            )
-            .build();
+            options.apply(settings);
 
-        options.apply(settings);
+            assert_eq!(options.retry_policy.max_retries, 7);
+            assert_eq!(options.retry_policy.base_delay, Duration::from_millis(250));
+            assert_eq!(
+                options.retry_policy.max_delay,
+                Duration::from_secs(11),
+                "a silent inner field must keep the value it already had"
+            );
+        }
 
-        assert_eq!(options.retry_policy.max_retries, 7);
-        assert_eq!(options.retry_policy.base_delay, Duration::from_millis(250));
-        assert_eq!(
-            options.retry_policy.max_delay,
-            Duration::from_secs(11),
-            "a silent inner field must keep the value it already had"
-        );
-    }
+        #[kithara::test(native)]
+        fn an_unknown_field_is_rejected_and_named() {
+            let error = serde_yaml_ng::from_str::<NetOptionsPatch>("inactivity_timeout_ms: 1s\n")
+                .expect_err("a typo must not be silently ignored");
 
-    #[kithara::test(native)]
-    fn an_unknown_field_is_rejected_and_named() {
-        let error = serde_yaml_ng::from_str::<NetOptionsPatch>("inactivity_timeout_ms: 1s\n")
-            .expect_err("a typo must not be silently ignored");
+            assert!(
+                format!("{error}").contains("inactivity_timeout_ms"),
+                "{error}"
+            );
+        }
 
-        assert!(
-            format!("{error}").contains("inactivity_timeout_ms"),
-            "{error}"
-        );
-    }
+        #[kithara::test(native)]
+        fn compression_is_read_as_the_list_of_names_a_document_spells() {
+            let settings: NetOptionsPatch =
+                serde_yaml_ng::from_str("compression: [gzip, deflate]\n")
+                    .expect("the document types");
+            let mut options = NetOptions::builder().build();
 
-    #[kithara::test(native)]
-    fn compression_is_read_as_the_list_of_names_a_document_spells() {
-        let settings: NetOptionsPatch =
-            serde_yaml_ng::from_str("compression: [gzip, deflate]\n").expect("the document types");
-        let mut options = NetOptions::builder().build();
+            options.apply(settings);
 
-        options.apply(settings);
+            assert_eq!(
+                options.compression,
+                Compression::GZIP.union(Compression::DEFLATE)
+            );
+        }
 
-        assert_eq!(
-            options.compression,
-            Compression::GZIP.union(Compression::DEFLATE)
-        );
-    }
+        #[kithara::test(native)]
+        fn an_empty_compression_list_disables_negotiation() {
+            let settings: NetOptionsPatch =
+                serde_yaml_ng::from_str("compression: []\n").expect("the document types");
+            let mut options = NetOptions::builder().build();
 
-    #[kithara::test(native)]
-    fn an_empty_compression_list_disables_negotiation() {
-        let settings: NetOptionsPatch =
-            serde_yaml_ng::from_str("compression: []\n").expect("the document types");
-        let mut options = NetOptions::builder().build();
+            options.apply(settings);
 
-        options.apply(settings);
-
-        assert_eq!(options.compression, Compression::empty());
+            assert_eq!(options.compression, Compression::empty());
+        }
     }
 }

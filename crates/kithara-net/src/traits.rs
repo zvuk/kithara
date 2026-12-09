@@ -14,19 +14,11 @@ mod kithara {
     pub(crate) use kithara_test_macros::mock;
 }
 
+pub use crate::platform::HttpBody;
 use crate::{
     error::NetError,
     types::{Headers, RangeSpec},
 };
-
-/// HTTP response body after the transport's native decoding.
-///
-/// On native: requires `Send` (multi-threaded tokio runtime).
-/// On wasm32: no `Send` bound (JsValue-based streams are `!Send`).
-#[cfg(not(target_arch = "wasm32"))]
-pub type HttpBody = Pin<Box<dyn Stream<Item = Result<Bytes, NetError>> + Send>>;
-#[cfg(target_arch = "wasm32")]
-pub type HttpBody = Pin<Box<dyn Stream<Item = Result<Bytes, NetError>>>>;
 
 /// HTTP byte stream with response headers.
 ///

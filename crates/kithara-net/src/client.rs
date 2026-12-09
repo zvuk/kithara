@@ -19,6 +19,7 @@ use crate::{
     error::{NetError, truncate_error_body},
     metrics::ConnectionMetrics,
     observe::Observer,
+    platform::consts,
     range_response::{accepts_response_status, validate_range_response},
     resumable::{Refetch, Resumed, resumable_body},
     retry::{RawNet, RetryClient, RetryNet},
@@ -47,7 +48,6 @@ async fn body_bytes(resp: Response<HttpBody>, inactivity: Duration) -> Result<By
     Ok(buf.freeze())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn reject_undecoded_content_encoding(resp: &Response<HttpBody>, url: &Url) -> Result<(), NetError> {
     for value in resp.headers().get_all("content-encoding") {
         let value = value.to_str().map_err(|error| {
@@ -190,8 +190,9 @@ impl RawHttp {
             return Err(status_error(url, status.as_u16(), body));
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        reject_undecoded_content_encoding(&resp, &url)?;
+        if consts::ENCODING_HEADER_TRACKS_BODY {
+            reject_undecoded_content_encoding(&resp, &url)?;
+        }
 
         Ok(resp)
     }

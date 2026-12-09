@@ -7,5 +7,5 @@ mod stream;
 
 pub(crate) use client::Transport;
 
-#[cfg(all(test, feature = "client-apple", target_os = "macos"))]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;

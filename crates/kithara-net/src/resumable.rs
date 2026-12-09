@@ -8,6 +8,7 @@ use kithara_platform::{
 use num_traits::{AsPrimitive, ToPrimitive};
 use url::Url;
 
+pub(crate) use crate::platform::Refetch;
 use crate::{
     ByteStream, HttpBody,
     error::{NetError, Retryability},
@@ -25,18 +26,6 @@ pub(crate) struct Resumed {
     pub(crate) stream: ByteStream,
     pub(crate) skip: u64,
 }
-
-/// Re-issue the fetch resuming from `consumed` absolute body bytes (the caller
-/// closes over the url/range/headers and the inner `Net`, mapping `consumed`
-/// onto `RangeSpec { start: orig_start + consumed, .. }`, and computes `skip`
-/// from the response status).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type Refetch = Box<
-    dyn Fn(u64) -> futures::future::BoxFuture<'static, Result<Resumed, NetError>> + Send + Sync,
->;
-#[cfg(target_arch = "wasm32")]
-pub(crate) type Refetch =
-    Box<dyn Fn(u64) -> futures::future::LocalBoxFuture<'static, Result<Resumed, NetError>>>;
 
 /// Per-stream state threaded through the `unfold`.
 struct State {

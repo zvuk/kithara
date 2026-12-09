@@ -1,32 +1,17 @@
 pub(crate) use ::wreq::{Client, ClientBuilder};
 
-use super::metrics::CountConnectionsLayer;
-use crate::{metrics::ConnectionMetrics, types::NetOptions};
+use crate::types::NetOptions;
 
 pub(crate) type BackendError = ::wreq::Error;
 
-/// Build the HTTP `Client` (`client-wreq` backend): `BoringSSL` plus browser
-/// TLS/HTTP2 emulation so anti-bot WAFs that fingerprint the `ClientHello`
-/// (JA3) see a real browser. Applies pool / cert / compression knobs.
-///
-/// No client-level `.read_timeout`: the idle/stall timeout is owned by the
-/// resilient body (`resumable_body`), whose `sleep(inactivity_timeout)` routes
-/// through `kithara_platform::time` and so collapses under `flash`. A
-/// wall-clock client timer would double-own the stall and break simulation
-/// determinism.
-pub(crate) fn build_client(
-    options: &NetOptions,
-    metrics: &ConnectionMetrics,
-) -> Result<Client, BackendError> {
-    let base = Client::builder()
-        .connector_layer(CountConnectionsLayer::new(metrics.clone()))
+/// Start the `client-wreq` builder: `BoringSSL` plus browser TLS/HTTP2
+/// emulation so anti-bot WAFs that fingerprint the `ClientHello` (JA3) see a
+/// real browser.
+pub(crate) fn builder(options: &NetOptions) -> ClientBuilder {
+    Client::builder()
         .emulation(super::emulate::emulation(options.impersonate))
         .redirect(::wreq::redirect::Policy::default())
-        .cookie_store(true)
-        .pool_max_idle_per_host(options.pool_max_idle_per_host)
-        .pool_idle_timeout(Some(options.pool_idle_timeout))
-        .tls_cert_verification(!options.is_insecure);
-    super::apply_compression(base, options.compression).build()
+        .tls_cert_verification(!options.is_insecure)
 }
 
 #[cfg(test)]
