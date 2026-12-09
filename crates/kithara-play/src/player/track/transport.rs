@@ -2,7 +2,7 @@ use std::{num::NonZeroUsize, task::Context};
 
 use kithara_audio::TrackFailureKind;
 use kithara_command::{
-    Batch, Outcome, Publication, PublicationState, Rejection, Seq, Target, When,
+    Batch, Outcome, Publication, PublicationState, Receipt, Rejection, Seq, Target, When,
 };
 use kithara_config::{ConfigOwner, LiveConfig};
 use kithara_render::{
@@ -98,31 +98,7 @@ impl PlayerImpl {
         self.accept_published_speed();
         let accepting = self.lane.sender().is_some();
         while let Some(receipt) = self.lane.receipt() {
-            if accepting {
-                self.settings.settle(&receipt);
-            }
-            let seq = receipt.seq();
-            finish_speed(self, seq);
-            let settled = match receipt.outcome() {
-                Outcome::Applied { at, data } => {
-                    if accepting {
-                        apply_lane(self, seq, *at, data);
-                    }
-                    Settled::Applied { seq, at: *at }
-                }
-                Outcome::Rejected(reason) => {
-                    if accepting {
-                        self.segment.answer_request(seq, Err(*reason));
-                        self.lane_commands.retain(|operation| operation.seq != seq);
-                    }
-                    warn!(?reason, "lane command was rejected");
-                    Settled::Rejected {
-                        seq,
-                        reason: rejection(reason, |failure| PlayError::Lane(*failure)),
-                    }
-                }
-            };
-            self.lane_commands.receipts.push_back(settled);
+            self.settle_lane_receipt(&receipt, accepting);
         }
         if !accepting {
             return;
@@ -321,6 +297,37 @@ impl PlayerImpl {
         }
     }
 
+    /// Settles one lane receipt. A candidate its votes published since the
+    /// last check is accepted first, so the receipt finds its tracked change.
+    pub(super) fn settle_lane_receipt(&mut self, receipt: &Receipt<LaneProtocol>, accepting: bool) {
+        self.accept_published_speed();
+        if accepting {
+            self.settings.settle(receipt);
+        }
+        let seq = receipt.seq();
+        finish_speed(self, seq);
+        let settled = match receipt.outcome() {
+            Outcome::Applied { at, data } => {
+                if accepting {
+                    apply_lane(self, seq, *at, data);
+                }
+                Settled::Applied { seq, at: *at }
+            }
+            Outcome::Rejected(reason) => {
+                if accepting {
+                    self.segment.answer_request(seq, Err(*reason));
+                    self.lane_commands.retain(|operation| operation.seq != seq);
+                }
+                warn!(?reason, "lane command was rejected");
+                Settled::Rejected {
+                    seq,
+                    reason: rejection(reason, |failure| PlayError::Lane(*failure)),
+                }
+            }
+        };
+        self.lane_commands.receipts.push_back(settled);
+    }
+
     fn accept_published_speed(&mut self) {
         if !matches!(&self.lane_commands.admission, Some(SpeedAdmission::Preparing(candidate)) if candidate.decision.state() == PublicationState::Published)
         {
@@ -344,8 +351,15 @@ impl PlayerImpl {
         self.lane_commands.admission = Some(SpeedAdmission::Awaiting(candidate.seq));
     }
 
+    /// Withdraws the candidate, or accepts it when its votes already published it.
     pub(super) fn cancel_speed(&mut self) {
         match self.lane_commands.admission.take() {
+            Some(SpeedAdmission::Preparing(candidate))
+                if candidate.decision.withdraw().is_err() =>
+            {
+                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
+                self.accept_published_speed();
+            }
             Some(SpeedAdmission::Preparing(candidate)) => {
                 drop(candidate);
                 notify_lane(self);

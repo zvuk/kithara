@@ -1085,3 +1085,67 @@ fn a_fade_receipt_after_faded_does_not_rearm_fade_exclusion() {
         matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
     );
 }
+
+fn propose_shared(track: &mut Track, rig: &mut Rig) -> (Publication, Seq) {
+    let (owner, mut participants) = Publication::new(std::num::NonZeroUsize::MIN);
+    let seq = command_at_zero(
+        track,
+        rig,
+        TrackCommand::ProposeSpeed {
+            speed: SpeedCurve::Constant(2.0),
+            at: frame(TARGET),
+            participant: participants.pop().expect("vote"),
+        },
+    )
+    .expect("one shared candidate");
+    (owner, seq)
+}
+
+fn apply_target(track: &Track, inbox: &mut Inbox<LaneProtocol>) {
+    let at = LaneFrame {
+        segment: track.segment.id,
+        frame: u64::try_from(TARGET).expect("positive target"),
+    };
+    inbox
+        .next_due(at, 1)
+        .expect("published shared frame")
+        .apply(LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+}
+
+#[kithara::test]
+fn a_shared_speed_published_before_its_receipt_settles_as_applied() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let (mut owner, seq) = propose_shared(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    owner.publish().expect("published by its votes");
+    apply_target(&track, &mut inbox);
+    let receipt = track.lane.receipt().expect("applied receipt");
+    track.settle_lane_receipt(&receipt, true);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+    );
+    assert!(!track.speed_unanswered());
+    assert_eq!(track.projected().speed(), 2.0);
+}
+
+#[kithara::test]
+fn cancelling_a_published_shared_speed_accepts_it() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let (mut owner, seq) = propose_shared(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    owner.publish().expect("published by its votes");
+    track.cancel_speed();
+    assert!(track.speed_unanswered());
+    assert_eq!(track.projected().speed(), 2.0);
+    apply_target(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+    );
+}

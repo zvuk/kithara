@@ -4,6 +4,7 @@ use crate::{Protocol, PublicationState, Rejection, When};
 impl<P: Protocol> LevelInbox<'_, P> {
     /// Confirms bounded proposal safety without executing it or changing its ledger.
     /// Validators must not allocate or block when this is called on a render executor.
+    /// Only an already accepted proposal can exclude later arrivals.
     pub fn prepare_timed<F>(&mut self, start: P::Clock, mut validate: F) -> bool
     where
         F: FnMut(crate::Timed<'_, P>) -> Result<(), P::Refusal>,
@@ -34,7 +35,6 @@ impl<P: Protocol> LevelInbox<'_, P> {
             }
             if conflict {
                 changed = true;
-                // Only an already accepted proposal can exclude later arrivals.
                 while let Some(other) = self.take_conflicting(&sent.batch) {
                     self.reborrow().reject(other, Rejection::Aborted);
                 }

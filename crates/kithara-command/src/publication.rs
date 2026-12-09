@@ -38,6 +38,18 @@ impl PublicationGuard {
     pub fn abort(&self) {
         self.0.abort();
     }
+
+    /// Withdraws the decision unless publication already won.
+    ///
+    /// # Errors
+    /// Returns [`PublicationState::Published`] when publication won the CAS.
+    pub fn withdraw(&self) -> Result<(), PublicationState> {
+        if self.0.abort() {
+            Ok(())
+        } else {
+            Err(self.state())
+        }
+    }
 }
 
 /// Unique custody of one proposal's vote. Send it through [`crate::Sender::propose`].
