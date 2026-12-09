@@ -15,6 +15,8 @@ mod segment;
 mod signal;
 mod stream;
 #[cfg(test)]
+mod test_downloader;
+#[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod variant;
 

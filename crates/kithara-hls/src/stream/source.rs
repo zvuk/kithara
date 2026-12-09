@@ -176,11 +176,6 @@ where
 #[cfg(test)]
 mod tests {
     use std::sync::OnceLock;
-    #[cfg(not(target_arch = "wasm32"))]
-    use std::{
-        future::{Future, poll_fn},
-        task::{Context, Poll, Wake, Waker},
-    };
 
     use kithara_abr::{Abr, AbrController, AbrMock, AbrMode, AbrSettings, AbrState, VariantIndex};
     use kithara_assets::{AssetResource, AssetSource, AssetStore, StorageBackend};
@@ -190,19 +185,8 @@ mod tests {
         sync::{Mutex, ThreadGate},
         time::Duration as PlatformDuration,
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    use kithara_platform::{
-        sync::{
-            WaitGate,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        },
-        time::{self, Instant},
-        tokio::task,
-    };
     use kithara_stream::{ActivityWriter, AudioCodec, ContainerFormat, PlayheadState};
     use kithara_test_utils::kithara;
-    #[cfg(not(target_arch = "wasm32"))]
-    use kithara_test_utils::test::usdt;
     use unimock::{MockFn, Unimock, matching};
 
     use super::*;
@@ -220,32 +204,6 @@ mod tests {
     type TestHlsSource = HlsSource<crate::test_pools::TestPools>;
     type TestHlsVariant = HlsVariant<crate::test_pools::TestPools>;
     type TestPlanCtx = PlanCtx<crate::test_pools::TestPools>;
-
-    #[cfg(not(target_arch = "wasm32"))]
-    struct RetainedPeerWake {
-        reader_advanced: Arc<DeferredWake>,
-        reader_gate: Arc<ThreadGate>,
-        measuring: AtomicBool,
-        forwarded: AtomicUsize,
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    impl Wake for RetainedPeerWake {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
-            if !self.measuring.load(Ordering::Acquire) {
-                return;
-            }
-            match self.forwarded.fetch_add(1, Ordering::SeqCst) {
-                0 => self.reader_advanced.notify_now(),
-                1 => self.reader_gate.signal(),
-                _ => {}
-            }
-        }
-    }
 
     /// One HLS track of equal-sized segments behind a real `HlsSource`, with the
     /// peer wake the source arms exposed so a test can observe it.
@@ -341,19 +299,9 @@ mod tests {
                 ),
                 config: Arc::new(
                     HlsConfig::for_url("https://example.com/master.m3u8".parse().expect("url"))
-                        .downloader(kithara_download::Downloader::new({
-                            let config = kithara_download::DownloaderConfig::for_client(
-                                kithara_net::HttpClient::new(
-                                    kithara_net::NetOptions::default(),
-                                    crate::test_pools::pools(),
-                                    kithara_platform::CancelToken::never(),
-                                ),
-                            );
-                            #[cfg(not(target_arch = "wasm32"))]
-                            let config =
-                                config.runtime(kithara_platform::tokio::runtime::Handle::current());
-                            config.build()
-                        }))
+                        .downloader(crate::test_downloader::downloader(
+                            kithara_platform::CancelToken::never(),
+                        ))
                         .store((*store).clone())
                         .pools(crate::test_pools::pools())
                         .download_batch_size(8)
@@ -414,272 +362,328 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(10)))]
-    async fn teardown_releases_an_uncollected_acquisition_outside_tokio() {
-        let trace = usdt::scope();
-        let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
-        let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("bound peer"));
-        let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
-        peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
+    mod native {
+        use std::{
+            future::{Future, poll_fn},
+            task::{Context, Poll, Wake, Waker},
+        };
 
-        let gate = Arc::new(ThreadGate::default());
-        let since = gate.current();
-        let (entered, running) = kithara_platform::tokio::sync::oneshot::channel();
-        drop(fixture.ctx.lane.spawn({
-            let gate = Arc::clone(&gate);
-            move || {
-                entered.send(()).expect("lane entered");
-                assert!(gate.wait_timeout(since, Duration::from_secs(5)));
+        use kithara_platform::{
+            sync::{
+                WaitGate,
+                atomic::{AtomicBool, AtomicUsize, Ordering},
+            },
+            time::{self, Instant},
+            tokio::task,
+        };
+        use kithara_test_utils::test::usdt;
+
+        use super::*;
+
+        struct RetainedPeerWake {
+            reader_advanced: Arc<DeferredWake>,
+            reader_gate: Arc<ThreadGate>,
+            measuring: AtomicBool,
+            forwarded: AtomicUsize,
+        }
+
+        impl Wake for RetainedPeerWake {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
             }
-        }));
-        running.await.expect("lane is gated");
-        let poller = std::thread::spawn(move || {
-            assert!(kithara_platform::tokio::runtime::Handle::try_current().is_err());
-            kithara_download::Peer::poll_next(
-                peer.as_ref(),
-                &mut Context::from_waker(Waker::noop()),
-                1,
-            )
-        });
-        assert!(
-            task::spawn_sync(move || poller.join())
-                .await
-                .expect("poller joined")
-                .expect("off-runtime acquisition queued")
-                .is_pending()
-        );
-        gate.signal();
-        let acquired = fixture.ctx.lane.spawn(|| ());
-        acquired.await.expect("acquisition finished");
-        drop(trace);
-        let key = fixture
-            .ctx
-            .scope
-            .key(&AssetResource::Url(Fixture::segment_url(0)))
-            .expect("segment key");
-        assert_eq!(
-            fixture
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                if !self.measuring.load(Ordering::Acquire) {
+                    return;
+                }
+                match self.forwarded.fetch_add(1, Ordering::SeqCst) {
+                    0 => self.reader_advanced.notify_now(),
+                    1 => self.reader_gate.signal(),
+                    _ => {}
+                }
+            }
+        }
+
+        #[kithara::test(tokio, native, timeout(Duration::from_secs(10)))]
+        async fn teardown_releases_an_uncollected_acquisition_outside_tokio() {
+            let trace = usdt::scope();
+            let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
+            let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("bound peer"));
+            let (_eviction_tx, eviction_rx) =
+                kithara_platform::tokio::sync::mpsc::unbounded_channel();
+            peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
+
+            let gate = Arc::new(ThreadGate::default());
+            let since = gate.current();
+            let (entered, running) = kithara_platform::tokio::sync::oneshot::channel();
+            drop(fixture.ctx.lane.spawn({
+                let gate = Arc::clone(&gate);
+                move || {
+                    entered.send(()).expect("lane entered");
+                    assert!(gate.wait_timeout(since, Duration::from_secs(5)));
+                }
+            }));
+            running.await.expect("lane is gated");
+            let poller = std::thread::spawn(move || {
+                assert!(kithara_platform::tokio::runtime::Handle::try_current().is_err());
+                kithara_download::Peer::poll_next(
+                    peer.as_ref(),
+                    &mut Context::from_waker(Waker::noop()),
+                    1,
+                )
+            });
+            assert!(
+                task::spawn_sync(move || poller.join())
+                    .await
+                    .expect("poller joined")
+                    .expect("off-runtime acquisition queued")
+                    .is_pending()
+            );
+            gate.signal();
+            let acquired = fixture.ctx.lane.spawn(|| ());
+            acquired.await.expect("acquisition finished");
+            drop(trace);
+            let key = fixture
+                .ctx
+                .scope
+                .key(&AssetResource::Url(Fixture::segment_url(0)))
+                .expect("segment key");
+            assert_eq!(
+                fixture
+                    .ctx
+                    .config
+                    .store
+                    .resource_state(&key)
+                    .expect("state"),
+                kithara_assets::AssetResourceState::Active,
+                "the uncollected command retains its writer"
+            );
+            let kithara_assets::AcquisitionResult::Joined(reader) = fixture
                 .ctx
                 .config
                 .store
-                .resource_state(&key)
-                .expect("state"),
-            kithara_assets::AssetResourceState::Active,
-            "the uncollected command retains its writer"
-        );
-        let kithara_assets::AcquisitionResult::Joined(reader) = fixture
-            .ctx
-            .config
-            .store
-            .acquire_resource(&key, None)
-            .expect("join the acquired writer")
-        else {
-            panic!("the uncollected acquisition must retain its writer");
-        };
-        assert!(
-            poll_fn(|cx| {
-                let mut released = std::pin::pin!(reader.writer_released());
-                Poll::Ready(released.as_mut().poll(cx))
-            })
-            .await
-            .is_pending()
-        );
+                .acquire_resource(&key, None)
+                .expect("join the acquired writer")
+            else {
+                panic!("the uncollected acquisition must retain its writer");
+            };
+            assert!(
+                poll_fn(|cx| {
+                    let mut released = std::pin::pin!(reader.writer_released());
+                    Poll::Ready(released.as_mut().poll(cx))
+                })
+                .await
+                .is_pending()
+            );
 
-        let closer = std::thread::spawn(move || {
-            assert!(kithara_platform::tokio::runtime::Handle::try_current().is_err());
-            drop(fixture.source);
-        });
-        task::spawn_sync(move || closer.join())
-            .await
-            .expect("reader joined")
-            .expect("source teardown must not require a current runtime");
-        fixture
-            .ctx
-            .lane
-            .spawn(|| ())
-            .await
-            .expect("cleanup submitted");
-        assert!(
-            poll_fn(|cx| {
-                let mut released = std::pin::pin!(reader.writer_released());
-                Poll::Ready(released.as_mut().poll(cx))
-            })
-            .await
-            .is_ready(),
-            "teardown must release the uncollected writer"
-        );
-    }
-
-    #[kithara::test(tokio, native)]
-    async fn peer_publishes_committed_cache_even_without_dispatch_capacity() {
-        let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES * 4);
-        let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("fixture peer"));
-        let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
-        peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
-        let Some(commands) =
-            poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 4)).await
-        else {
-            panic!("expected all four segment fetches");
-        };
-        assert_eq!(commands.len(), 4);
-        let playhead = fixture.source.playhead_read();
-        assert_eq!(playhead.cached(), PlatformDuration::ZERO);
-
-        let mut cx = Context::from_waker(Waker::noop());
-        for (index, mut command) in commands.into_iter().enumerate() {
-            command.take_writer().expect("streaming writer")(&[7; 100]).expect("segment bytes");
-            command.take_on_complete().expect("segment completion")(100, None, None);
-            assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
-            assert_eq!(
-                playhead.cached(),
-                PlatformDuration::from_secs((index as u64 + 1) * 2)
+            let closer = std::thread::spawn(move || {
+                assert!(kithara_platform::tokio::runtime::Handle::try_current().is_err());
+                drop(fixture.source);
+            });
+            task::spawn_sync(move || closer.join())
+                .await
+                .expect("reader joined")
+                .expect("source teardown must not require a current runtime");
+            fixture
+                .ctx
+                .lane
+                .spawn(|| ())
+                .await
+                .expect("cleanup submitted");
+            assert!(
+                poll_fn(|cx| {
+                    let mut released = std::pin::pin!(reader.writer_released());
+                    Poll::Ready(released.as_mut().poll(cx))
+                })
+                .await
+                .is_ready(),
+                "teardown must release the uncollected writer"
             );
         }
 
-        fixture
-            .source
-            .coord
-            .seek_time_anchor(PlatformDuration::from_secs(6))
-            .expect("forward seek");
-        assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
-        assert_eq!(playhead.cached(), PlatformDuration::from_secs(8));
-        fixture
-            .source
-            .coord
-            .seek_time_anchor(PlatformDuration::ZERO)
-            .expect("backward seek");
-        assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
-        assert_eq!(playhead.cached(), PlatformDuration::from_secs(8));
-    }
+        #[kithara::test(tokio, native)]
+        async fn peer_publishes_committed_cache_even_without_dispatch_capacity() {
+            let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES * 4);
+            let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("fixture peer"));
+            let (_eviction_tx, eviction_rx) =
+                kithara_platform::tokio::sync::mpsc::unbounded_channel();
+            peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
+            let Some(commands) =
+                poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 4)).await
+            else {
+                panic!("expected all four segment fetches");
+            };
+            assert_eq!(commands.len(), 4);
+            let playhead = fixture.source.playhead_read();
+            assert_eq!(playhead.cached(), PlatformDuration::ZERO);
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
-    async fn peer_activation_needs_no_background_executor() {
-        let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
-        let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("fixture peer"));
-        let coord = Arc::clone(&fixture.source.coord);
-        let activating = Arc::clone(&peer);
-        let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
-        std::thread::spawn(move || activating.activate(coord, eviction_rx, None))
-            .join()
-            .expect("peer activation must not require a thread-local executor");
+            let mut cx = Context::from_waker(Waker::noop());
+            for (index, mut command) in commands.into_iter().enumerate() {
+                command.take_writer().expect("streaming writer")(&[7; 100]).expect("segment bytes");
+                command.take_on_complete().expect("segment completion")(100, None, None);
+                assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
+                assert_eq!(
+                    playhead.cached(),
+                    PlatformDuration::from_secs((index as u64 + 1) * 2)
+                );
+            }
 
-        let observer = Arc::new(RetainedPeerWake {
-            reader_advanced: Arc::clone(&fixture.wake),
-            reader_gate: Arc::new(ThreadGate::default()),
-            measuring: AtomicBool::new(false),
-            forwarded: AtomicUsize::new(0),
-        });
-        let waker = Waker::from(Arc::clone(&observer));
-        let opening_commands =
-            poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 3)).await;
-        assert!(
-            opening_commands
-                .as_ref()
-                .is_some_and(|cmds| !cmds.is_empty())
-        );
-        assert!(
-            kithara_download::Peer::poll_next(peer.as_ref(), &mut Context::from_waker(&waker), 0)
-                .is_pending()
-        );
-
-        observer.measuring.store(true, Ordering::Release);
-        fixture.wake.arm();
-        assert_eq!(observer.forwarded.load(Ordering::SeqCst), 0);
-        assert!(fixture.wake.flush());
-        assert_eq!(observer.forwarded.load(Ordering::SeqCst), 2);
-        assert!(!fixture.wake.flush());
-    }
-
-    #[kithara::test(tokio, native, flash(true), timeout(Duration::from_secs(10)))]
-    async fn retained_reader_wake_precedes_an_unrelated_deadline() {
-        let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
-        let peer = Arc::clone(
             fixture
                 .source
-                .hls_peer
-                .as_ref()
-                .expect("the fixture binds a peer"),
-        );
-        let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
-        peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
+                .coord
+                .seek_time_anchor(PlatformDuration::from_secs(6))
+                .expect("forward seek");
+            assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
+            assert_eq!(playhead.cached(), PlatformDuration::from_secs(8));
+            fixture
+                .source
+                .coord
+                .seek_time_anchor(PlatformDuration::ZERO)
+                .expect("backward seek");
+            assert!(kithara_download::Peer::poll_next(peer.as_ref(), &mut cx, 0).is_pending());
+            assert_eq!(playhead.cached(), PlatformDuration::from_secs(8));
+        }
 
-        let gate = Arc::new(ThreadGate::default());
-        let forwarded = Arc::new(RetainedPeerWake {
-            reader_advanced: Arc::clone(&fixture.wake),
-            reader_gate: Arc::clone(&gate),
-            measuring: AtomicBool::new(false),
-            forwarded: AtomicUsize::new(0),
-        });
-        let waker = Waker::from(Arc::clone(&forwarded));
-        let opening_commands =
-            poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 3)).await;
-        assert!(
-            opening_commands
-                .as_ref()
-                .is_some_and(|cmds| !cmds.is_empty()),
-            "the registered peer must retain its active fetch claims through measurement"
-        );
-        assert!(
-            kithara_download::Peer::poll_next(peer.as_ref(), &mut Context::from_waker(&waker), 0)
-                .is_pending()
-        );
-        assert_eq!(forwarded.forwarded.load(Ordering::SeqCst), 0);
+        #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+        async fn peer_activation_needs_no_background_executor() {
+            let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
+            let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("fixture peer"));
+            let coord = Arc::clone(&fixture.source.coord);
+            let activating = Arc::clone(&peer);
+            let (_eviction_tx, eviction_rx) =
+                kithara_platform::tokio::sync::mpsc::unbounded_channel();
+            std::thread::spawn(move || activating.activate(coord, eviction_rx, None))
+                .join()
+                .expect("peer activation must not require a thread-local executor");
 
-        let mut distant_timer = std::pin::pin!(time::sleep(Duration::from_secs(30)));
-        let initial = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
-        assert!(initial.is_pending(), "the distant timer must be armed");
-
-        let reader_budget = Duration::from_secs(3);
-        let since = gate.current();
-        let reader_gate = Arc::clone(&gate);
-        let started = Instant::now();
-        let reader = task::spawn_blocking(move || reader_gate.wait_timeout(since, reader_budget));
-        forwarded.measuring.store(true, Ordering::Release);
-        fixture.wake.notify_now();
-
-        let signaled = reader.await.expect("the waiting reader must complete");
-        let elapsed = started.elapsed();
-        assert!(
-            signaled,
-            "both retained wakes must reach the reader before its backstop"
-        );
-        assert_eq!(forwarded.forwarded.load(Ordering::SeqCst), 2);
-        if kithara_platform::flash::ambient_snapshot() {
-            assert_eq!(
-                elapsed,
-                Duration::ZERO,
-                "forwarding retained work must not wait for a clock advance"
-            );
-        } else {
+            let observer = Arc::new(RetainedPeerWake {
+                reader_advanced: Arc::clone(&fixture.wake),
+                reader_gate: Arc::new(ThreadGate::default()),
+                measuring: AtomicBool::new(false),
+                forwarded: AtomicUsize::new(0),
+            });
+            let waker = Waker::from(Arc::clone(&observer));
+            let opening_commands =
+                poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 3)).await;
             assert!(
-                elapsed < reader_budget,
-                "retained work must precede the reader backstop"
+                opening_commands
+                    .as_ref()
+                    .is_some_and(|cmds| !cmds.is_empty())
             );
-        }
-        let remaining = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
-        assert!(
-            remaining.is_pending(),
-            "retained work must not consume the distant timer"
-        );
+            assert!(
+                kithara_download::Peer::poll_next(
+                    peer.as_ref(),
+                    &mut Context::from_waker(&waker),
+                    0
+                )
+                .is_pending()
+            );
 
-        let quiescent = Instant::now();
-        let pause = Duration::from_millis(1);
-        time::sleep(pause).await;
-        if kithara_platform::flash::ambient_snapshot() {
-            assert_eq!(
-                quiescent.elapsed(),
-                pause,
-                "the forwarder must release its credit once no permit remains"
-            );
+            observer.measuring.store(true, Ordering::Release);
+            fixture.wake.arm();
+            assert_eq!(observer.forwarded.load(Ordering::SeqCst), 0);
+            assert!(fixture.wake.flush());
+            assert_eq!(observer.forwarded.load(Ordering::SeqCst), 2);
+            assert!(!fixture.wake.flush());
         }
-        assert_eq!(forwarded.forwarded.load(Ordering::SeqCst), 2);
-        let remaining = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
-        assert!(
-            remaining.is_pending(),
-            "quiescence must not consume the distant timer"
-        );
-        forwarded.measuring.store(false, Ordering::Release);
-        drop(opening_commands);
+
+        #[kithara::test(tokio, native, flash(true), timeout(Duration::from_secs(10)))]
+        async fn retained_reader_wake_precedes_an_unrelated_deadline() {
+            let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
+            let peer = Arc::clone(
+                fixture
+                    .source
+                    .hls_peer
+                    .as_ref()
+                    .expect("the fixture binds a peer"),
+            );
+            let (_eviction_tx, eviction_rx) =
+                kithara_platform::tokio::sync::mpsc::unbounded_channel();
+            peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
+
+            let gate = Arc::new(ThreadGate::default());
+            let forwarded = Arc::new(RetainedPeerWake {
+                reader_advanced: Arc::clone(&fixture.wake),
+                reader_gate: Arc::clone(&gate),
+                measuring: AtomicBool::new(false),
+                forwarded: AtomicUsize::new(0),
+            });
+            let waker = Waker::from(Arc::clone(&forwarded));
+            let opening_commands =
+                poll_fn(|cx| kithara_download::Peer::poll_next(peer.as_ref(), cx, 3)).await;
+            assert!(
+                opening_commands
+                    .as_ref()
+                    .is_some_and(|cmds| !cmds.is_empty()),
+                "the registered peer must retain its active fetch claims through measurement"
+            );
+            assert!(
+                kithara_download::Peer::poll_next(
+                    peer.as_ref(),
+                    &mut Context::from_waker(&waker),
+                    0
+                )
+                .is_pending()
+            );
+            assert_eq!(forwarded.forwarded.load(Ordering::SeqCst), 0);
+
+            let mut distant_timer = std::pin::pin!(time::sleep(Duration::from_secs(30)));
+            let initial = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
+            assert!(initial.is_pending(), "the distant timer must be armed");
+
+            let reader_budget = Duration::from_secs(3);
+            let since = gate.current();
+            let reader_gate = Arc::clone(&gate);
+            let started = Instant::now();
+            let reader =
+                task::spawn_blocking(move || reader_gate.wait_timeout(since, reader_budget));
+            forwarded.measuring.store(true, Ordering::Release);
+            fixture.wake.notify_now();
+
+            let signaled = reader.await.expect("the waiting reader must complete");
+            let elapsed = started.elapsed();
+            assert!(
+                signaled,
+                "both retained wakes must reach the reader before its backstop"
+            );
+            assert_eq!(forwarded.forwarded.load(Ordering::SeqCst), 2);
+            if kithara_platform::flash::ambient_snapshot() {
+                assert_eq!(
+                    elapsed,
+                    Duration::ZERO,
+                    "forwarding retained work must not wait for a clock advance"
+                );
+            } else {
+                assert!(
+                    elapsed < reader_budget,
+                    "retained work must precede the reader backstop"
+                );
+            }
+            let remaining = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
+            assert!(
+                remaining.is_pending(),
+                "retained work must not consume the distant timer"
+            );
+
+            let quiescent = Instant::now();
+            let pause = Duration::from_millis(1);
+            time::sleep(pause).await;
+            if kithara_platform::flash::ambient_snapshot() {
+                assert_eq!(
+                    quiescent.elapsed(),
+                    pause,
+                    "the forwarder must release its credit once no permit remains"
+                );
+            }
+            assert_eq!(forwarded.forwarded.load(Ordering::SeqCst), 2);
+            let remaining = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
+            assert!(
+                remaining.is_pending(),
+                "quiescence must not consume the distant timer"
+            );
+            forwarded.measuring.store(false, Ordering::Release);
+            drop(opening_commands);
+        }
     }
 
     /// The look-ahead window is anchored on the reader cursor, so the reader

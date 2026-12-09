@@ -152,7 +152,8 @@ where
     pub(crate) event_channel_capacity: usize,
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod document_tests {
     use kithara_assets::{AssetStore, StorageBackend};
     use kithara_test_utils::kithara;

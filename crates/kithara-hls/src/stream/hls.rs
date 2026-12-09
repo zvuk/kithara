@@ -409,17 +409,7 @@ mod tests {
     ) -> HlsConfig<crate::test_pools::TestPools> {
         let url = Url::parse("https://example.com/master.m3u8").expect("valid test URL");
         HlsConfig::for_url(url)
-            .downloader(kithara_download::Downloader::new({
-                let config =
-                    kithara_download::DownloaderConfig::for_client(kithara_net::HttpClient::new(
-                        kithara_net::NetOptions::default(),
-                        crate::test_pools::pools(),
-                        CancelToken::never(),
-                    ));
-                #[cfg(not(target_arch = "wasm32"))]
-                let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
-                config.build()
-            }))
+            .downloader(crate::test_downloader::downloader(CancelToken::never()))
             .store(store)
             .pools(crate::test_pools::pools())
             .build()
@@ -503,8 +493,7 @@ mod tests {
         assert_live_memory_store_preserves_max_bytes(store);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(tokio)]
+    #[kithara::test(tokio, native)]
     async fn live_memory_store_preserves_and_enforces_max_bytes_from_disk() {
         let dir = tempfile::tempdir().expect("tempdir");
         let capacity = NonZeroUsize::new(128).expect("test capacity must be non-zero");
