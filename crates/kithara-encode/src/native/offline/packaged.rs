@@ -2,9 +2,9 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_stream::AudioCodec;
 
 #[cfg(feature = "fdk-aac")]
-use crate::fdk::aac_he::{AacHeEncoder, AacHeProfile};
+use crate::native::fdk::aac_he::{AacHeEncoder, AacHeProfile};
 #[cfg(feature = "ffmpeg")]
-use crate::ffmpeg::{aac::AacFFmpegEncoder, flac::FlacFFmpegEncoder};
+use crate::native::ffmpeg::{aac::AacFFmpegEncoder, flac::FlacFFmpegEncoder};
 use crate::{
     BytesEncodeRequest, EncodeError, EncodeResult, EncodedBytes, EncodedTrack,
     PackagedEncodeRequest,
@@ -29,6 +29,7 @@ impl OfflineEncoder {
             .media_info
             .codec
             .ok_or(EncodeError::InvalidMediaInfo("codec"))?;
+        Self::packaged_frame_samples(codec)?;
         match codec {
             #[cfg(feature = "ffmpeg")]
             AudioCodec::AacLc => AacFFmpegEncoder::encode(_pools, request),

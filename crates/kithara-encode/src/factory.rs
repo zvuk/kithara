@@ -1,10 +1,9 @@
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_stream::AudioCodec;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::offline::OfflineEncoder;
 use crate::{
-    error::{EncodeError, EncodeResult},
+    OfflineEncoder,
+    error::EncodeResult,
     types::{BytesEncodeRequest, EncodedBytes, EncodedTrack, PackagedEncodeRequest},
 };
 
@@ -18,16 +17,7 @@ impl EncoderFactory {
     ///
     /// Returns an error when the target codec/backend rejects the request.
     pub fn encode_bytes(request: &BytesEncodeRequest<'_>) -> EncodeResult<EncodedBytes> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            OfflineEncoder::encode_bytes(request)
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = request;
-            Err(Self::wasm_unsupported())
-        }
+        OfflineEncoder::encode_bytes(request)
     }
 
     /// Encode a finite PCM source into packaged access units for downstream muxing.
@@ -43,21 +33,7 @@ impl EncoderFactory {
     where
         S: HasPool<u8> + HasPool<f32>,
     {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let codec = request
-                .media_info
-                .codec
-                .ok_or(EncodeError::InvalidMediaInfo("codec"))?;
-            OfflineEncoder::packaged_frame_samples(codec)?;
-            OfflineEncoder::encode_packaged(pools, request)
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (pools, request);
-            Err(Self::wasm_unsupported())
-        }
+        OfflineEncoder::encode_packaged(pools, request)
     }
 
     /// Return the natural frame size for packaged encoding of `codec`.
@@ -66,25 +42,13 @@ impl EncoderFactory {
     ///
     /// Returns an error when the codec does not support packaged encoding.
     pub fn frame_samples(codec: AudioCodec) -> EncodeResult<usize> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            OfflineEncoder::packaged_frame_samples(codec)
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = codec;
-            Err(Self::wasm_unsupported())
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn wasm_unsupported() -> EncodeError {
-        EncodeError::InvalidInput("encoding is not supported on wasm32".to_owned())
+        OfflineEncoder::packaged_frame_samples(codec)
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32"), feature = "ffmpeg"))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "ffmpeg")]
 mod tests {
     use kithara_stream::AudioCodec;
     use kithara_test_utils::kithara;

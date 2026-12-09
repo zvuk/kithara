@@ -4,7 +4,7 @@ use num_traits::cast;
 use super::encoder::{Encoder, EncoderParams};
 use crate::{
     error::{EncodeError, EncodeResult},
-    stream::{AacStream, StreamEncoder, StreamParams},
+    native::stream::{AacStream, StreamEncoder, StreamParams},
     types::EncodedAccessUnit,
 };
 

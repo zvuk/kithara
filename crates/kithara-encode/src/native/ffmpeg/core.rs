@@ -164,6 +164,12 @@ pub(crate) fn build_direct_filter(
     Ok(graph)
 }
 
+impl From<FfmpegError> for EncodeError {
+    fn from(error: FfmpegError) -> Self {
+        Self::Backend(Box::new(error))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;

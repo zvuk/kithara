@@ -1,6 +1,7 @@
 mod bytes;
 mod packaged;
-#[cfg(all(test, not(feature = "ffmpeg")))]
+#[cfg(test)]
+#[cfg(not(feature = "ffmpeg"))]
 mod tests;
 
 pub(crate) use self::packaged::OfflineEncoder;

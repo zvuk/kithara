@@ -1,18 +1,15 @@
 use bon::bon;
 
 #[cfg(feature = "fdk-aac")]
-use crate::fdk::aac_lc::FdkStream;
+use crate::native::fdk::aac_lc::FdkStream;
 #[cfg(feature = "ffmpeg")]
-use crate::ffmpeg::stream::FfmpegStream;
+use crate::native::ffmpeg::stream::FfmpegStream;
 use crate::{
     error::{EncodeError, EncodeResult},
     types::EncodedAccessUnit,
 };
 
-#[cfg(all(
-    not(target_arch = "wasm32"),
-    not(any(feature = "ffmpeg", feature = "fdk-aac"))
-))]
+#[cfg(not(any(feature = "ffmpeg", feature = "fdk-aac")))]
 compile_error!(
     "kithara-encode: enable an encode backend - `ffmpeg` for the offline byte, \
      FLAC and packaged paths, `fdk-aac` for HE-AAC and the streaming AAC-LC \

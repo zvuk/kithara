@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     EncodeError, EncodeResult,
-    stream::{AacStream, StreamParams},
+    native::stream::{AacStream, StreamParams},
     types::EncodedAccessUnit,
 };
 

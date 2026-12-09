@@ -1,13 +1,7 @@
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-use std::{ffi::c_void, fs, path::Path};
+use std::{ffi::c_void, fs};
 
+use super::{WideChar, wide_path};
 use crate::{BytesEncodeRequest, BytesEncodeTarget, EncodeError, EncodeResult, EncodedBytes};
-
-#[cfg(windows)]
-type WideChar = u16;
-#[cfg(not(windows))]
-type WideChar = u32;
 
 unsafe extern "system" {
     fn CompressFileW2(
@@ -25,7 +19,7 @@ unsafe extern "system" {
 pub(crate) fn encode(request: &BytesEncodeRequest<'_>) -> EncodeResult<EncodedBytes> {
     const NORMAL_COMPRESSION_LEVEL: i32 = 2000;
 
-    let wav = crate::ffmpeg::bytes::encode_bytes_audio(&BytesEncodeRequest {
+    let wav = crate::native::ffmpeg::bytes::encode_bytes_audio(&BytesEncodeRequest {
         pcm: request.pcm,
         target: BytesEncodeTarget::Wav16,
         bit_rate: None,
@@ -59,29 +53,4 @@ pub(crate) fn encode(request: &BytesEncodeRequest<'_>) -> EncodeResult<EncodedBy
         content_type: "audio/ape",
         media_info: request.media_info(),
     })
-}
-
-#[cfg(windows)]
-fn wide_path(path: &Path) -> EncodeResult<Vec<WideChar>> {
-    let mut value: Vec<_> = path.as_os_str().encode_wide().collect();
-    if value.contains(&0) {
-        return Err(EncodeError::InvalidInput("path contains NUL".to_owned()));
-    }
-    value.push(0);
-    Ok(value)
-}
-
-#[cfg(not(windows))]
-fn wide_path(path: &Path) -> EncodeResult<Vec<WideChar>> {
-    let text = path
-        .to_str()
-        .ok_or_else(|| EncodeError::InvalidInput("path is not Unicode".to_owned()))?;
-    if text.contains('\0') {
-        return Err(EncodeError::InvalidInput("path contains NUL".to_owned()));
-    }
-    Ok(text
-        .chars()
-        .map(u32::from)
-        .chain(std::iter::once(0))
-        .collect())
 }

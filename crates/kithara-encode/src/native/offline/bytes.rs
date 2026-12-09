@@ -5,11 +5,11 @@ use crate::{BytesEncodeRequest, EncodeResult, EncodedBytes};
 pub(crate) fn encode(request: &BytesEncodeRequest<'_>) -> EncodeResult<EncodedBytes> {
     #[cfg(feature = "monkeys-audio")]
     if request.target == crate::BytesEncodeTarget::Ape {
-        return crate::ape::encode(request);
+        return crate::native::ape::encode(request);
     }
     #[cfg(feature = "ffmpeg")]
     {
-        crate::ffmpeg::bytes::encode_bytes_audio(request)
+        crate::native::ffmpeg::bytes::encode_bytes_audio(request)
     }
 
     #[cfg(not(feature = "ffmpeg"))]
