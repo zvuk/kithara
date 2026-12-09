@@ -109,6 +109,10 @@ pub(crate) const OUTPUT_LENGTH_TOLERANCE_FRAMES: u64 = 1;
 #[cfg(test)]
 pub(crate) const RESAMPLED_TEST_PACKETS: usize = 16;
 
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native_test::*;
+
 /// Constants of the test modules that read native-only fixtures.
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
@@ -127,7 +131,3 @@ mod native_test {
     #[cfg(feature = "symphonia")]
     pub(crate) const MAX_SEEK_RETRIES: usize = 32;
 }
-
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native_test::*;
