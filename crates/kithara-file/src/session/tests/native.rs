@@ -1,8 +1,16 @@
 use std::{sync::Barrier, thread};
 
-use kithara_platform::CancelScope;
+use kithara_assets::{ReadSide, WriteSide};
+use kithara_events::EventBus;
+use kithara_platform::{CancelScope, sync::Arc, time::Duration};
+use kithara_storage::{StorageError, WaitOutcome};
+use kithara_stream::{
+    AudioCodec, MediaInfo, Source, SourceError as StreamSourceError, SourcePhase, StreamError,
+};
+use kithara_test_utils::kithara;
 
-use super::*;
+use super::portable::{create_active_resource, local_config, make_coord, make_source, nz_bytes};
+use crate::session::source::{FileLocalConfig, FileSource};
 
 #[kithara::test(native, timeout(Duration::from_secs(2)))]
 fn file_source_blocking_wait_clamps_a_late_tail_at_known_eof() {
