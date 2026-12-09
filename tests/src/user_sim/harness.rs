@@ -42,6 +42,8 @@ use crate::{
     user_sim::actions::Action,
 };
 
+/// Longest a loading track may go without progress before the watchdog fires.
+const LOAD_IDLE_BUDGET: Duration = Duration::from_secs(1);
 /// Tolerance window around the seek target. The reader snaps to
 /// keyframe / segment boundaries, so an exact match is not realistic.
 pub const SEEK_TARGET_TOLERANCE_S: f64 = 1.5;
@@ -1126,12 +1128,28 @@ where
     }
 }
 
-#[kithara::flash(io)]
-#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
+/// Waits for `id` to load while source responses keep arriving within the
+/// ordinary one-second idle budget.
 pub async fn wait_for_loaded<S>(
     queue: &QueueControl<S>,
     id: TrackId,
     deadline: Duration,
+) -> Result<(), String>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    wait_for_loaded_within_idle(queue, id, deadline, LOAD_IDLE_BUDGET).await
+}
+
+/// [`wait_for_loaded`] with an explicit idle budget: the longest the awaited
+/// track may go without a status change or a completed source response.
+#[kithara::flash(io)]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = idle, ctx = String)]
+pub async fn wait_for_loaded_within_idle<S>(
+    queue: &QueueControl<S>,
+    id: TrackId,
+    deadline: Duration,
+    idle: Duration,
 ) -> Result<(), String>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,

@@ -40,6 +40,11 @@ use super::{
 use crate::bufpool_ext::pools;
 
 const WARMUP: Duration = Duration::from_millis(500);
+/// Idle budget of the sequential-source-response load. The three withheld
+/// responses wait `SOURCE_RESPONSE_GAP` each, so the whole load outlasts it
+/// while no single gap does.
+const LOADING_IDLE_BUDGET: Duration = Duration::from_millis(500);
+const SOURCE_RESPONSE_GAP: Duration = Duration::from_millis(200);
 
 /// Matrix of track kinds the user-simulation harness exercises. Each
 /// case lights up a different path through the player. Multi-variant
@@ -201,7 +206,12 @@ async fn loading_progress_survives_sequential_source_responses() {
         .await
         .expect("append gated track");
     {
-        let loaded = super::harness::wait_for_loaded(&queue, id, Duration::from_secs(5));
+        let loaded = super::harness::wait_for_loaded_within_idle(
+            &queue,
+            id,
+            Duration::from_secs(5),
+            LOADING_IDLE_BUDGET,
+        );
         let release = async {
             kithara_test_utils::wait_until(Duration::from_secs(2), "playlist request", || {
                 playlist.requested() > 0
@@ -209,8 +219,8 @@ async fn loading_progress_survives_sequential_source_responses() {
             .await
             .expect("playlist response is withheld");
             assert_eq!(queue.track(id).expect("track").status, TrackStatus::Loading);
-            // Each completed source response advances loading within the one-second idle budget.
-            sleep(Duration::from_millis(400)).await;
+            // Each completed source response advances loading within the idle budget.
+            sleep(SOURCE_RESPONSE_GAP).await;
             playlist.release();
             let mut playlist_request = None;
             loop {
@@ -235,7 +245,7 @@ async fn loading_progress_survives_sequential_source_responses() {
             })
             .await
             .expect("init response is withheld");
-            sleep(Duration::from_millis(400)).await;
+            sleep(SOURCE_RESPONSE_GAP).await;
             init.release();
             kithara_test_utils::wait_until(Duration::from_secs(2), "segment request", || {
                 segment.requested() > 0
@@ -243,7 +253,7 @@ async fn loading_progress_survives_sequential_source_responses() {
             .await
             .expect("first media response is withheld");
             assert_eq!(queue.track(id).expect("track").status, TrackStatus::Loading);
-            sleep(Duration::from_millis(400)).await;
+            sleep(SOURCE_RESPONSE_GAP).await;
             segment.release();
         };
         let (loaded, ()) = kithara::platform::tokio::join!(loaded, release);
