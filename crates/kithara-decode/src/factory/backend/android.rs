@@ -111,14 +111,14 @@ where
     } else {
         None
     };
-    let (demuxer, mut format) = AndroidMediaExtractorDemuxer::open(
+    let (mut demuxer, mut format) = AndroidMediaExtractorDemuxer::open(
         source,
         codec,
         config.byte_map.clone(),
         config.byte_len_handle.clone(),
     )?;
-    let mut track = demuxer.track_info().clone();
-    track.gapless = gapless;
+    demuxer.set_gapless(gapless);
+    let track = demuxer.track_info().clone();
     if gapless.is_some() || !config.gapless {
         format.set_i32(KEY_ENCODER_DELAY, 0);
         format.set_i32(KEY_ENCODER_PADDING, 0);
