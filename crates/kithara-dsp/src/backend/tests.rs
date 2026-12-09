@@ -2025,6 +2025,67 @@ fn native_and_fallback_interpolation_keep_scalar_order_and_endpoints() {
 }
 
 #[kithara::test]
+fn every_parameter_route_blends_overflowing_endpoints_like_fallback() {
+    let positions = [-1.0, 0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0, 2.0];
+    for shape in [
+        Progression::Hold,
+        Progression::Linear,
+        Progression::Cubic {
+            first: 0.2,
+            second: 0.6,
+        },
+    ] {
+        for endpoints in [[-f64::MAX, f64::MAX], [f64::MAX, -0.75 * f64::MAX]] {
+            for length in [1_usize, 3, 7, positions.len()] {
+                let input = positions.get(..length).expect("prepared positions");
+                let mut fallback = input.to_vec();
+                dispatch!(Level::fallback(), simd => curve::parameter::kernel(simd, shape, &mut fallback, endpoints));
+                assert!(
+                    fallback.iter().all(|value| value.is_finite()),
+                    "{shape:?} {endpoints:?}: {fallback:?}"
+                );
+                let mut outputs = Vec::new();
+                let mut run = |name, kernel: &dyn Fn(&mut [f64])| {
+                    let mut actual = input.to_vec();
+                    kernel(&mut actual);
+                    outputs.push((name, actual));
+                };
+                match shape {
+                    Progression::Hold => {
+                        for (name, kernel) in route::table::parameter_hold::routes() {
+                            run(name, &|values| kernel(values, endpoints));
+                        }
+                    }
+                    Progression::Linear => {
+                        for (name, kernel) in route::table::parameter_linear::routes() {
+                            run(name, &|values| kernel(values, endpoints));
+                        }
+                    }
+                    Progression::Cubic { first, second } => {
+                        for (name, kernel) in route::table::parameter_cubic::routes() {
+                            run(name, &|values| kernel(values, endpoints, first, second));
+                        }
+                    }
+                }
+                for (name, actual) in outputs {
+                    assert_eq!(
+                        actual
+                            .iter()
+                            .map(|value| value.to_bits())
+                            .collect::<Vec<_>>(),
+                        fallback
+                            .iter()
+                            .map(|value| value.to_bits())
+                            .collect::<Vec<_>>(),
+                        "{name}: {shape:?} {endpoints:?} length {length}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[kithara::test]
 fn native_and_fallback_ratio_and_conversion_keep_integer_precision_and_prefix() {
     for first in [
         0,

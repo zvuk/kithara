@@ -485,9 +485,15 @@ fn native_sum_squares(prepared: VectorPrepared) -> VectorPrepared {
 #[derive(Clone, Copy)]
 enum CurveImplementation {
     Native,
-    Scalar,
-    Simd,
-    Entry,
+    /// A route table form by name.
+    Route(&'static str),
+}
+
+fn curve_route<K>(mut routes: impl Iterator<Item = (&'static str, K)>, name: &str) -> K {
+    routes
+        .find(|(form, _)| *form == name)
+        .expect("curve route")
+        .1
 }
 
 struct CurvePrepared {
@@ -518,47 +524,24 @@ fn prepare_curve_hold(frames: usize, implementation: CurveImplementation) -> Cur
 
 #[metabench::benchmark(KERNEL_CURVE_HOLD, "curve_hold", "case", gungraun_setup = prepare_curve_hold)]
 #[bench::case_native_13(args = (13_usize, CurveImplementation::Native))]
-#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Scalar))]
-#[bench::case_simd_13(args = (13_usize, CurveImplementation::Simd))]
-#[bench::case_entry_13(args = (13_usize, CurveImplementation::Entry))]
+#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_13(args = (13_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_13(args = (13_usize, CurveImplementation::Route("entry")))]
 #[bench::case_native_128(args = (128_usize, CurveImplementation::Native))]
-#[bench::case_scalar_128(args = (128_usize, CurveImplementation::Scalar))]
-#[bench::case_simd_128(args = (128_usize, CurveImplementation::Simd))]
-#[bench::case_entry_128(args = (128_usize, CurveImplementation::Entry))]
+#[bench::case_scalar_128(args = (128_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_128(args = (128_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_128(args = (128_usize, CurveImplementation::Route("entry")))]
 #[bench::case_native_512(args = (512_usize, CurveImplementation::Native))]
-#[bench::case_scalar_512(args = (512_usize, CurveImplementation::Scalar))]
-#[bench::case_simd_512(args = (512_usize, CurveImplementation::Simd))]
-#[bench::case_entry_512(args = (512_usize, CurveImplementation::Entry))]
+#[bench::case_scalar_512(args = (512_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_512(args = (512_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_512(args = (512_usize, CurveImplementation::Route("entry")))]
 fn native_curve_hold(mut prepared: CurvePrepared) -> CurvePrepared {
+    let values = std::hint::black_box(&mut prepared.values);
+    let endpoints = std::hint::black_box([0.75, 0.25]);
     match prepared.implementation {
-        CurveImplementation::Native => prepared.shape.process(
-            std::hint::black_box(&mut prepared.values),
-            std::hint::black_box([0.75, 0.25]),
-        ),
-        CurveImplementation::Scalar => scalar_curve(
-            "hold",
-            std::hint::black_box(&mut prepared.values),
-            std::hint::black_box([0.75, 0.25]),
-        ),
-        CurveImplementation::Simd => {
-            let kernel = kithara_dsp::routes::parameter_hold::routes()
-                .next()
-                .expect("curve route")
-                .1;
-            kernel(
-                std::hint::black_box(&mut prepared.values),
-                std::hint::black_box([0.75, 0.25]),
-            );
-        }
-        CurveImplementation::Entry => {
-            let kernel = kithara_dsp::routes::parameter_hold::routes()
-                .nth(1)
-                .expect("curve route")
-                .1;
-            kernel(
-                std::hint::black_box(&mut prepared.values),
-                std::hint::black_box([0.75, 0.25]),
-            );
+        CurveImplementation::Native => prepared.shape.process(values, endpoints),
+        CurveImplementation::Route(name) => {
+            curve_route(kithara_dsp::routes::parameter_hold::routes(), name)(values, endpoints);
         }
     }
     prepared
@@ -570,47 +553,24 @@ fn prepare_curve_linear(frames: usize, implementation: CurveImplementation) -> C
 
 #[metabench::benchmark(KERNEL_CURVE_LINEAR, "curve_linear", "case", gungraun_setup = prepare_curve_linear)]
 #[bench::case_native_13(args = (13_usize, CurveImplementation::Native))]
-#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Scalar))]
-#[bench::case_simd_13(args = (13_usize, CurveImplementation::Simd))]
-#[bench::case_entry_13(args = (13_usize, CurveImplementation::Entry))]
+#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_13(args = (13_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_13(args = (13_usize, CurveImplementation::Route("entry")))]
 #[bench::case_native_128(args = (128_usize, CurveImplementation::Native))]
-#[bench::case_scalar_128(args = (128_usize, CurveImplementation::Scalar))]
-#[bench::case_simd_128(args = (128_usize, CurveImplementation::Simd))]
-#[bench::case_entry_128(args = (128_usize, CurveImplementation::Entry))]
+#[bench::case_scalar_128(args = (128_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_128(args = (128_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_128(args = (128_usize, CurveImplementation::Route("entry")))]
 #[bench::case_native_512(args = (512_usize, CurveImplementation::Native))]
-#[bench::case_scalar_512(args = (512_usize, CurveImplementation::Scalar))]
-#[bench::case_simd_512(args = (512_usize, CurveImplementation::Simd))]
-#[bench::case_entry_512(args = (512_usize, CurveImplementation::Entry))]
+#[bench::case_scalar_512(args = (512_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_512(args = (512_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_512(args = (512_usize, CurveImplementation::Route("entry")))]
 fn native_curve_linear(mut prepared: CurvePrepared) -> CurvePrepared {
+    let values = std::hint::black_box(&mut prepared.values);
+    let endpoints = std::hint::black_box([0.75, 0.25]);
     match prepared.implementation {
-        CurveImplementation::Native => prepared.shape.process(
-            std::hint::black_box(&mut prepared.values),
-            std::hint::black_box([0.75, 0.25]),
-        ),
-        CurveImplementation::Scalar => scalar_curve(
-            "linear",
-            std::hint::black_box(&mut prepared.values),
-            std::hint::black_box([0.75, 0.25]),
-        ),
-        CurveImplementation::Simd => {
-            let kernel = kithara_dsp::routes::parameter_linear::routes()
-                .next()
-                .expect("curve route")
-                .1;
-            kernel(
-                std::hint::black_box(&mut prepared.values),
-                std::hint::black_box([0.75, 0.25]),
-            );
-        }
-        CurveImplementation::Entry => {
-            let kernel = kithara_dsp::routes::parameter_linear::routes()
-                .nth(1)
-                .expect("curve route")
-                .1;
-            kernel(
-                std::hint::black_box(&mut prepared.values),
-                std::hint::black_box([0.75, 0.25]),
-            );
+        CurveImplementation::Native => prepared.shape.process(values, endpoints),
+        CurveImplementation::Route(name) => {
+            curve_route(kithara_dsp::routes::parameter_linear::routes(), name)(values, endpoints);
         }
     }
     prepared
@@ -626,23 +586,27 @@ fn prepare_curve_cubic(frames: usize, implementation: CurveImplementation) -> Cu
 
 #[metabench::benchmark(KERNEL_CURVE_CUBIC, "curve_cubic", "case", gungraun_setup = prepare_curve_cubic)]
 #[bench::case_native_13(args = (13_usize, CurveImplementation::Native))]
-#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Scalar))]
+#[bench::case_scalar_13(args = (13_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_13(args = (13_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_13(args = (13_usize, CurveImplementation::Route("entry")))]
 #[bench::case_native_128(args = (128_usize, CurveImplementation::Native))]
-#[bench::case_scalar_128(args = (128_usize, CurveImplementation::Scalar))]
+#[bench::case_scalar_128(args = (128_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_128(args = (128_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_128(args = (128_usize, CurveImplementation::Route("entry")))]
 #[bench::case_native_512(args = (512_usize, CurveImplementation::Native))]
-#[bench::case_scalar_512(args = (512_usize, CurveImplementation::Scalar))]
+#[bench::case_scalar_512(args = (512_usize, CurveImplementation::Route("scalar")))]
+#[bench::case_simd_512(args = (512_usize, CurveImplementation::Route("simd")))]
+#[bench::case_entry_512(args = (512_usize, CurveImplementation::Route("entry")))]
 fn native_curve_cubic(mut prepared: CurvePrepared) -> CurvePrepared {
+    let values = std::hint::black_box(&mut prepared.values);
+    let endpoints = std::hint::black_box([0.75, 0.25]);
     match prepared.implementation {
-        CurveImplementation::Native => prepared.shape.process(
-            std::hint::black_box(&mut prepared.values),
-            std::hint::black_box([0.75, 0.25]),
-        ),
-        CurveImplementation::Scalar => scalar_curve(
-            "cubic",
-            std::hint::black_box(&mut prepared.values),
-            std::hint::black_box([0.75, 0.25]),
-        ),
-        _ => unreachable!("cubic has no routed form"),
+        CurveImplementation::Native => prepared.shape.process(values, endpoints),
+        CurveImplementation::Route(name) => {
+            curve_route(kithara_dsp::routes::parameter_cubic::routes(), name)(
+                values, endpoints, 0.2, 0.6,
+            );
+        }
     }
     prepared
 }
