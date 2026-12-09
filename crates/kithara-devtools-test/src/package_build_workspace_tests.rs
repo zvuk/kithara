@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs, io,
     path::Path,
     process::Command,
     sync::Mutex,
@@ -21,6 +21,20 @@ use super::{
 
 /// What the Draft admission logged for the lane being qualified.
 static ADMISSION_LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Appends formatted admission events to [`ADMISSION_LOG`].
+struct AdmissionLog;
+
+impl io::Write for AdmissionLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        ADMISSION_LOG.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 struct Pins {
     nightly: String,
@@ -70,7 +84,7 @@ fn admission(
 ) -> Result<(ResolvedLane, String, Duration)> {
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
-        .with_writer(&ADMISSION_LOG)
+        .with_writer(|| AdmissionLog)
         .finish();
     ADMISSION_LOG.lock().unwrap().clear();
     let started = Instant::now();
