@@ -1217,8 +1217,8 @@ fn only_a_failed_private_receiver_ends_its_source_change(#[case] fault: Option<P
         .expect("snapshot track");
     track.0.status = fault.map_or(PlayerTrackStatus::Loading, |fault| {
         PlayerTrackStatus::Failed {
-            at: SessionFrame::new(7),
             fault,
+            at: SessionFrame::new(7),
         }
     });
     queue.active.push(Active {
@@ -1305,8 +1305,8 @@ fn an_applied_seat_hands_the_slot_to_its_replacement(#[case] fault: Option<Playb
         .expect("snapshot track");
     track.0.status = fault.map_or(PlayerTrackStatus::Loaded, |fault| {
         PlayerTrackStatus::Failed {
-            at: SessionFrame::new(7),
             fault,
+            at: SessionFrame::new(7),
         }
     });
     queue.active.stage(Active {

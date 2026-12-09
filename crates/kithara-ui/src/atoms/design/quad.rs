@@ -121,8 +121,8 @@ mod tests {
     const fn rounded(border_width: f32, radius: f32) -> FrameSkin {
         FrameSkin {
             border_width,
-            border: ColorRole::Line,
             radius,
+            border: ColorRole::Line,
         }
     }
 

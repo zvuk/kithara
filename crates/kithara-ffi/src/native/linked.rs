@@ -41,8 +41,8 @@ impl PreparedQueue {
         Self {
             queue,
             items,
-            delivered: Vec::new(),
             state,
+            delivered: Vec::new(),
         }
     }
 

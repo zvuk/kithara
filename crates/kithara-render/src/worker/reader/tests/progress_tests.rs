@@ -115,9 +115,9 @@ async fn a_live_producer_serves_consumed_packets_without_underruns(#[case] block
     let _task = dispatcher
         .register(TaskConfig::new(), move |_| ProducerTask {
             producer,
+            produced,
             started: false,
             next: 0,
-            produced,
         })
         .expect("register live producer");
     receive_notice(&empty);

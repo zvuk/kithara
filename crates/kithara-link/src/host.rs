@@ -55,9 +55,9 @@ impl TempoOperation {
 
     fn settled(&self, outcome: Result<SessionFrame, Rejection<PlayError>>) -> HostSettled {
         HostSettled::Settings {
+            outcome,
             seq: self.caller,
             change: HostSettingsChange::Tempo(self.value),
-            outcome,
         }
     }
 }

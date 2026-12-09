@@ -1189,8 +1189,8 @@ fn a_sounding_seek_waits_for_its_own_lane_receipt(#[case] align: bool, #[case] a
     let command = if align {
         TrackCommand::Align {
             to,
-            speed: SpeedCurve::Constant(1.5),
             at,
+            speed: SpeedCurve::Constant(1.5),
         }
     } else {
         TrackCommand::Jump { to, at }

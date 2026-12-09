@@ -30,8 +30,8 @@ impl Listing {
             return;
         };
         let stored = self.entries.entry(entry).or_insert_with(|| Stored {
-            size: 0,
             written_s,
+            size: 0,
             objects: Vec::new(),
         });
         stored.size = stored.size.saturating_add(size);

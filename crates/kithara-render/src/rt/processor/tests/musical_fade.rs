@@ -410,9 +410,9 @@ fn replacement_envelope(bars: Option<u16>, tempo: &TempoTrajectory, at: i64) -> 
         CrossfadeLength::Bars(NonZeroU16::new(bars).expect("nonzero bars"))
     });
     CrossfadeSettings {
+        duration,
         curve: CrossfadeCurve::Linear,
         depth: 1.0,
-        duration,
         position: 0.5,
     }
     .admit(SessionFrame::new(at), Some(tempo))

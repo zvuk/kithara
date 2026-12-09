@@ -99,8 +99,8 @@ where
                 GridDocument::parse(value.as_bytes())
                     .map(|document| document.0)
                     .map_err(|reason| ArtifactLoadError::Decode {
-                        kind: GridDocument::KIND,
                         reason,
+                        kind: GridDocument::KIND,
                     })
             }
         }

@@ -355,8 +355,8 @@ impl FormatReader for AdtsFraming {
         }
         self.pending_payload = Some(self.payload_length()?.ok_or(Self::OUT_OF_RANGE)?);
         Ok(SeekedTo {
-            track_id: 0,
             required_ts,
+            track_id: 0,
             actual_ts: self.next_timestamp,
         })
     }

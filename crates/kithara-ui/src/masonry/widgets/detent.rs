@@ -35,10 +35,10 @@ impl Detent {
         entry: Option<(String, Skin)>,
     ) -> Self {
         Self {
-            surface: SteppingSurface::default(),
             entry,
             map_event,
             path,
+            surface: SteppingSurface::default(),
         }
     }
 

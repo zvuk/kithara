@@ -310,7 +310,7 @@ impl MixHarness {
                     .expect("a finite dB knot")
                 };
                 let program = DeckProgram::new(
-                    DeckParameter::EqBand { band: 0, layout },
+                    DeckParameter::EqBand { layout, band: 0 },
                     vec![
                         knot(start, from, CurveShape::LINEAR),
                         knot(start + SWAP_FRAMES, to, CurveShape::HOLD),

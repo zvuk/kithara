@@ -622,9 +622,9 @@ impl FlashInner {
             let holder = Arc::new(SyncHolder {
                 name: current_thread_name(),
                 state: Mutex::new(SyncHolderState {
-                    running: true,
                     resumed_from,
                     resumed_at_real_ns,
+                    running: true,
                 }),
             });
             self.sync_holders
@@ -639,9 +639,9 @@ impl FlashInner {
             let holder = Arc::new(SyncHolder {
                 name: current_thread_name(),
                 state: Mutex::new(SyncHolderState {
-                    running: true,
                     resumed_from,
                     resumed_at_real_ns,
+                    running: true,
                 }),
             });
             self.sync_holders.lock().insert(key, holder);

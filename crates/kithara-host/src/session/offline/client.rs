@@ -106,9 +106,9 @@ impl<C: MaybeSend + 'static> DeckInbox for OfflineSessionClient<C> {
     #[cfg(target_arch = "wasm32")]
     fn waker(self: Arc<Self>, message: DeckMsg) -> std::task::Waker {
         std::task::Waker::from(Arc::new(OfflineDeckWake {
+            message,
             cmd_tx: self.cmd_tx.clone(),
             notify: self.control.notify().clone(),
-            message,
         }))
     }
 }

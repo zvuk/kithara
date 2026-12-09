@@ -53,8 +53,8 @@ fn processor(block_frames: u32) -> (DeadlineMixer, TestEnds) {
     (
         DeadlineMixer {
             mixer,
-            packets: Vec::new(),
             shape,
+            packets: Vec::new(),
             frame: 0,
         },
         ends,

@@ -197,9 +197,9 @@ impl Model {
     fn play(section: Section, gain: f32, input: &Planes, changes: &[(usize, Change)]) -> Planes64 {
         let mut model = Self {
             channels: [(); 2].map(|()| Channel {
+                section,
                 history: Vec::new(),
                 output: Vec::new(),
-                section,
             }),
             gain: f64::from(gain),
             delay: DELAY,

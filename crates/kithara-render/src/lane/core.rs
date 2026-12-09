@@ -869,9 +869,9 @@ mod tests {
                             }
                         } else {
                             Jump::Down {
-                                to: Duration::ZERO,
                                 start,
                                 frames,
+                                to: Duration::ZERO,
                                 gain: 0.75,
                             }
                         });

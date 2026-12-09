@@ -102,8 +102,8 @@ impl OracleRationalSteps {
             Self::u128_to_f64(self.rest)? / self.scale
         };
         let item = SourceStep {
-            frame: u64::try_from(self.whole).ok()?,
             fraction,
+            frame: u64::try_from(self.whole).ok()?,
             advance: self.advance,
         };
         self.whole = self.whole.checked_add(self.step_whole)?;

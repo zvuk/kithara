@@ -284,8 +284,8 @@ async fn a_selected_resource_adopts_the_session_wake_mode(#[by_ref] worker_owner
     mock::assert_requested_render_off_bus(
         LoadRequest {
             item,
-            class: ServiceClass::Warm,
             inbox,
+            class: ServiceClass::Warm,
             position: Duration::ZERO,
             start: kithara_play::TrackSettings::default().lane_start(),
         },

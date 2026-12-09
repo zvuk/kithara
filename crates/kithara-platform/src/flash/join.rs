@@ -45,8 +45,8 @@ impl JoinState {
 impl Join {
     pub(crate) fn new(counted: bool) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::default(),
             counted,
+            state: Mutex::default(),
         })
     }
 
@@ -129,8 +129,8 @@ impl Join {
         };
         if let Some(receiver) = receiver {
             let _notification = terminal.map(|registration| Notification {
-                join: self,
                 registration,
+                join: self,
             });
             receiver.wake_by_ref();
         }

@@ -127,8 +127,8 @@ where
         self.load_error = Some(failure);
         self.pending = Some(PendingPacket {
             packet: PcmPacket::Failed {
-                segment: self.source.cursor().segment,
                 failure,
+                segment: self.source.cursor().segment,
             },
             source_end: None,
         });

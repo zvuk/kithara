@@ -36,8 +36,8 @@ fn observe(reader: &mut PlayerResource) -> Option<ReadOutcome> {
 
 fn failed_packet(failure: TrackFailureKind) -> PcmPacket {
     PcmPacket::Failed {
-        segment: SegmentId::FIRST,
         failure,
+        segment: SegmentId::FIRST,
     }
 }
 
@@ -442,8 +442,8 @@ fn checked_stream_terminal_reads(reader: &mut PlayerResource) -> [bool; 3] {
             return false;
         };
         let error = AudioReadError::Stream {
-            what: "read PCM",
             source,
+            what: "read PCM",
         };
         let result = matches!(
             error,

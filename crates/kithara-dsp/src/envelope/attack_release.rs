@@ -12,7 +12,7 @@ impl AttackRelease {
     /// Start at unity with the caller's per-sample release coefficient.
     #[must_use]
     pub fn new(release: f32) -> Self {
-        Self { gain: 1.0, release }
+        Self { release, gain: 1.0 }
     }
 
     /// Gain the next target releases from.

@@ -92,12 +92,12 @@ fn prepare_svf_fixed(frames: usize, response: Response, mode: SvfFixedMode) -> S
         frames,
         response,
         mode,
-        filter: StateVariableFilter::<2>::new(),
         planes,
         cutoffs,
         design,
-        state: [[0.0_f64; 2]; 2],
         coefficients,
+        filter: StateVariableFilter::<2>::new(),
+        state: [[0.0_f64; 2]; 2],
     }
 }
 

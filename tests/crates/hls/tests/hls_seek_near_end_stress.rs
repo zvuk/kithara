@@ -105,8 +105,8 @@ impl IterOutcome {
     const fn errored_without_target(iter: u32, error: String) -> Self {
         Self::Errored {
             iter,
-            target: f64::NAN,
             error,
+            target: f64::NAN,
         }
     }
 }

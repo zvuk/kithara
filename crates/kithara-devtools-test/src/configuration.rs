@@ -506,8 +506,8 @@ mod tests {
         let cargo_args = lane.cargo_args("--profile", false);
         let query = Configuration {
             lane,
-            runner_args: Vec::new(),
             cargo_args,
+            runner_args: Vec::new(),
         };
         let graph_cargo = pinned_cargo(nightly, &query.lane().env).unwrap();
         let graph = query.graph(root, &graph_cargo, &[]).unwrap();

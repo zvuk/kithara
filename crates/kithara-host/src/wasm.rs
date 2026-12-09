@@ -83,8 +83,8 @@ impl DeckInbox for HostWake {
 
     fn waker(self: Arc<Self>, message: DeckMsg) -> Waker {
         Waker::from(Arc::new(DeckWake {
-            host: self,
             message,
+            host: self,
         }))
     }
 }

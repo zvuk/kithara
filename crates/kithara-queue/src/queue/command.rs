@@ -172,9 +172,9 @@ where
             | QueueCommand::ResetEq) => self.apply_queue_settings(command, out),
             QueueCommand::Select { id, transition } => self.request_transition(
                 TransitionRequest {
-                    at: When::Next,
                     id,
                     transition,
+                    at: When::Next,
                     reason: AdvanceReason::UserSelect,
                     auto: false,
                     playing: true,
@@ -193,9 +193,9 @@ where
                 self.navigation.prev(&ids).map_or(Ok(None), |id| {
                     self.request_transition(
                         TransitionRequest {
-                            at: When::Next,
                             id,
                             transition,
+                            at: When::Next,
                             reason: AdvanceReason::UserPrev,
                             auto: false,
                             playing: true,
@@ -438,9 +438,9 @@ where
         {
             return self.request_transition(
                 TransitionRequest {
-                    at: When::Next,
                     id,
                     transition,
+                    at: When::Next,
                     reason: AdvanceReason::UserSelect,
                     auto: false,
                     playing: true,

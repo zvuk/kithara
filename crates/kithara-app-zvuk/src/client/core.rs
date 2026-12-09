@@ -342,8 +342,8 @@ impl<N: Net> Client<N> {
         Self {
             net,
             mutations,
-            endpoint: Url::parse(consts::ENDPOINT).expect("BUG: the endpoint is a valid URL"),
             headers,
+            endpoint: Url::parse(consts::ENDPOINT).expect("BUG: the endpoint is a valid URL"),
         }
     }
 }

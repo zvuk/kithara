@@ -625,8 +625,8 @@ impl<T: StreamType> StreamAudioSource<T> {
         enqueue_generation_installed(
             &self.emit,
             &GenerationInstalled {
-                backend: self.decoder_backend,
                 cause,
+                backend: self.decoder_backend,
                 generation: self.decode.active(),
                 gapless_mode: self.decode.gapless_mode(),
                 host_sample_rate: self.host_rate.map_or(0, NonZeroU32::get),
