@@ -613,7 +613,7 @@ fn bench_stretch_process(c: &mut Criterion) {
                             );
                         }
                     },
-                    BatchSize::SmallInput,
+                    BatchSize::PerIteration,
                 );
             },
         );
