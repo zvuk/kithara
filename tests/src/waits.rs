@@ -101,7 +101,6 @@ where
     {
         return Ok(pos);
     }
-    let min_ms = (min_secs * 1000.0) as u64;
     timeout(deadline, async {
         loop {
             if let Some(pos) = queue.position_seconds()
@@ -114,8 +113,9 @@ where
                 .map(|r| r.map(|env| env.event))
             {
                 Ok(Ok(TestEvent::Audio(AudioEvent::PlaybackProgress { position_ms, .. }))) => {
-                    if position_ms >= min_ms {
-                        return Ok(position_ms as f64 / 1000.0);
+                    let pos = position_ms as f64 / 1000.0;
+                    if pos >= min_secs {
+                        return Ok(pos);
                     }
                 }
                 Ok(Ok(_)) | Ok(Err(RecvError::Lagged(_))) | Err(_) => {}
