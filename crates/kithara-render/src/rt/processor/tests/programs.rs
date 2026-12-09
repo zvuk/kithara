@@ -374,3 +374,78 @@ fn held_output_factor_stays_outside_later_manual_remainder_ramps() {
         expected.map(f32::to_bits)
     );
 }
+
+/// Checked-block witness for curved `SlotOutput` automation: a descending
+/// linear and an ascending odd cubic segment, subdivided across two render
+/// calls, match the scalar law at every frame.
+#[kithara::test]
+fn slot_output_automation_renders_curves_inside_the_checked_block() {
+    use num_traits::ToPrimitive;
+
+    use crate::bridge::SlotGainProgram;
+    let (mut mixer, mut ends) =
+        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let level = render_frames(&mut mixer, BLOCK, 8);
+    assert!(
+        level
+            .iter()
+            .all(|sample| sample.to_bits() == level[0].to_bits())
+    );
+    let cubic = CurveShape::cubic(0.2, 0.6).expect("ordered handles");
+    let knots = [
+        (BLOCK + 16, 1.0, CurveShape::LINEAR),
+        (BLOCK + 16 + 37, 0.25, cubic),
+        (BLOCK + 16 + 98, 0.75, CurveShape::HOLD),
+    ];
+    let program = SlotGainProgram::new(
+        knots
+            .iter()
+            .map(|&(frame, value, shape)| {
+                ParameterKnot::new(frame_at(frame), value, shape).expect("slot gain knot")
+            })
+            .collect(),
+    )
+    .expect("curved slot gain program");
+    let observed = ends.deck.snapshot.read().slots[0];
+    send(
+        &mut ends,
+        at(BLOCK + 8),
+        vec![DeckPart::GainProgram {
+            slot: A,
+            binding: observed.binding.expect("bound slot"),
+            authority: observed.output.authority(),
+            program,
+        }],
+    );
+    let mut actual = render_frames(&mut mixer, BLOCK + 8, 61);
+    actual.extend(render_frames(&mut mixer, BLOCK + 8 + 61, 72));
+    let gains: Vec<f64> = (BLOCK + 8..BLOCK + 8 + 133)
+        .map(|frame| {
+            let Some(segment) = knots
+                .windows(2)
+                .find(|pair| (pair[0].0..pair[1].0).contains(&frame))
+            else {
+                return if frame < knots[0].0 { 1.0 } else { 0.75 };
+            };
+            let [(left, from, shape), (right, to, _)] = [segment[0], segment[1]];
+            let mut position = [(frame - left).to_f64().expect("offset")
+                / (right - left).to_f64().expect("duration")];
+            shape.process(&mut position, [from, to]);
+            position[0]
+        })
+        .collect();
+    let mut narrowed = vec![0.0_f32; gains.len()];
+    kithara_dsp::narrow_f64(&gains, &mut narrowed);
+    let expected: Vec<u32> = narrowed
+        .iter()
+        .map(|gain| (level[0] * gain).to_bits())
+        .collect();
+    assert_eq!(
+        actual
+            .iter()
+            .map(|sample| sample.to_bits())
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
