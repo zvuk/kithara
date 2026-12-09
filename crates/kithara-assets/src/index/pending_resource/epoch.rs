@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::fmt;
+use std::{fmt, task::Waker};
 
 use dashmap::mapref::entry::{Entry, OccupiedEntry};
 use kithara_bufpool::HasPool;
@@ -85,18 +85,23 @@ where
         };
         drop(state);
 
-        WriterOutcome::Current(
-            self.commit_writer(occupied, writer, final_len)
-                .map_err(AssetsError::from),
-        )
+        let committed = self
+            .commit_writer(occupied, writer, final_len)
+            .map(|wakers| {
+                session.slot.writer_cancel.cancel();
+                wake(wakers);
+            });
+        WriterOutcome::Current(committed.map_err(AssetsError::from))
     }
 
+    /// Commit and settle the session, returning the wakers it owes once it
+    /// has decided whether the commit also ends the session's producers.
     fn commit_writer(
         &self,
         occupied: OccupiedEntry<'_, ResourceKey, Arc<PendingResource<S>>>,
         writer: AssetWriter<S>,
         final_len: Option<u64>,
-    ) -> StorageResult<()> {
+    ) -> StorageResult<Vec<Waker>> {
         let session = &self.identity.session;
         match writer.commit(final_len) {
             Ok(reader) => {
@@ -108,11 +113,7 @@ where
                 };
                 drop(old_reader);
                 occupied.remove();
-                session.slot.writer_cancel.cancel();
-                for waker in wakers {
-                    waker.wake();
-                }
-                Ok(())
+                Ok(wakers)
             }
             Err(error) => {
                 let primary = error;
@@ -252,6 +253,9 @@ where
     /// Write through the current epoch and commit complete extents before notifying readers.
     ///
     /// `final_len` is the validated resource extent; `None` leaves completion to the producer.
+    /// A write that completes the extent commits from inside its producer's delivery, so it
+    /// leaves the session's cancellation alone: that producer finishes its own response, and
+    /// any other producer of the session finds its next write stale.
     ///
     /// # Panics
     /// Panics if an active session loses its canonical writer.
@@ -290,7 +294,9 @@ where
                 panic!("BUG: active pending resource lost its writer");
             };
             drop(state);
-            return WriterOutcome::Current(self.commit_writer(occupied, writer, final_len));
+            return WriterOutcome::Current(
+                self.commit_writer(occupied, writer, final_len).map(wake),
+            );
         }
         let wakers = result
             .as_ref()
@@ -298,10 +304,14 @@ where
             .map_or_else(Default::default, |()| state.reader_wakers());
         drop(state);
         drop(occupied);
-        for waker in wakers {
-            waker.wake();
-        }
+        wake(wakers);
         WriterOutcome::Current(result)
+    }
+}
+
+fn wake(wakers: Vec<Waker>) {
+    for waker in wakers {
+        waker.wake();
     }
 }
 

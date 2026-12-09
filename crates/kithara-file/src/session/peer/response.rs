@@ -77,7 +77,7 @@ impl<S> FileInner<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Seed size and media hints from a validated response.
+    /// Seed size, range support and media hints from a validated response.
     /// Ranges use `Content-Range`; an ignored initial range uses full-body length.
     pub(super) fn capture_content_metadata(
         &self,
@@ -105,6 +105,9 @@ where
             if previous_total != Some(total_bytes) {
                 self.publish_total_bytes_resolved(total_bytes, TotalBytesSource::ContentLength);
             }
+        }
+        if serves_byte_ranges(headers) {
+            self.source.coord.note_accepts_ranges();
         }
         let info = headers.get("content-type").and_then(MediaInfo::parse_mime);
         if let Some(i) = info {
@@ -255,6 +258,17 @@ pub(super) fn response_contract(
         invalid: false,
         total: content_length.and_then(|length| resume_from.checked_add(length)),
     }
+}
+
+/// Whether a validated response shows the origin serves byte ranges: it
+/// answered with a `Content-Range`, or it lists `bytes` in `Accept-Ranges`.
+fn serves_byte_ranges(headers: &Headers) -> bool {
+    headers.get("content-range").is_some()
+        || headers.get("accept-ranges").is_some_and(|value| {
+            value
+                .split(',')
+                .any(|unit| unit.trim().eq_ignore_ascii_case("bytes"))
+        })
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {

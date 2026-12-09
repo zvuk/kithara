@@ -366,8 +366,13 @@ where
 /// the resource is, a cursor past the end would anchor a fetch on bytes that do
 /// not exist — and the request that would have reported the real length is the
 /// one being replaced. A cursor outside a known extent has nothing to fetch
-/// either. Both leave the head fetch to establish the resource.
+/// either. Both leave the head fetch to establish the resource. An origin that
+/// has not shown it serves byte ranges cannot answer a range request either, so
+/// its cursor waits for the sequential body.
 fn steering_cursor(coord: &FileCoord) -> Option<u64> {
+    if !coord.accepts_ranges() {
+        return None;
+    }
     let total = coord.total_bytes()?;
     let cursor = coord.position();
     (cursor < total).then_some(cursor)
@@ -675,8 +680,9 @@ mod tests {
             });
             inner.set_worker_wake(wake.clone());
             inner.arm_reader_waker();
+            let fetch_cancel = writer.writer_cancel().child();
             let fetch = FetchWriter {
-                cancel: inner.source.cancel.child(),
+                cancel: fetch_cancel.clone(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
                 invalid_response: Arc::new(AtomicBool::new(false)),
@@ -684,6 +690,10 @@ mod tests {
             };
             fetch.write(b"done").expect("complete body");
             assert!(!wake.active.load(Ordering::Acquire));
+            assert!(
+                !fetch_cancel.is_cancelled(),
+                "the fetch that wrote the last bytes must complete, not be cancelled"
+            );
             assert!(matches!(
                 inner.asset.reader.status(),
                 ResourceStatus::Committed { final_len: Some(4) }
@@ -985,6 +995,28 @@ mod tests {
             assert!(matches!(reader.status(), ResourceStatus::Active));
             let joined = make_inner(reader, lease, coord, EventBus::new(16));
             assert_eq!(joined.known_len(), Some(12));
+        }
+
+        #[kithara::test]
+        #[case::listed_bytes(&[("accept-ranges", "bytes")], true)]
+        #[case::listed_among_units(&[("accept-ranges", "none, Bytes ")], true)]
+        #[case::answered_range(&[("content-range", "bytes 0-11/12")], true)]
+        #[case::refused(&[("accept-ranges", "none")], false)]
+        #[case::unannounced(&[], false)]
+        fn a_response_records_whether_its_origin_serves_ranges(
+            #[case] extra: &[(&str, &str)],
+            #[case] accepts: bool,
+        ) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let mut headers = Headers::default();
+            headers.insert("content-length", "12");
+            for (name, value) in extra {
+                headers.insert(*name, *value);
+            }
+
+            assert!(inner.capture_content_metadata(&headers, 0, Some(12), &writer.epoch()));
+
+            assert_eq!(inner.source.coord.accepts_ranges(), accepts);
         }
 
         #[kithara::test]
@@ -1577,12 +1609,18 @@ mod tests {
     mod seek {
         use super::*;
 
+        /// An origin that has answered with its length and shown it serves byte ranges.
+        fn serve_ranges(coord: &FileCoord) {
+            coord.set_total_bytes(Some(4096));
+            coord.note_accepts_ranges();
+        }
+
         #[kithara::test]
         fn prefix_backfill_preserves_cached_playback_coverage() {
             use kithara_stream::Source;
 
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             inner
                 .source
                 .coord
@@ -1612,7 +1650,7 @@ mod tests {
             use kithara_stream::Source;
 
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             inner
                 .source
                 .coord
@@ -1677,7 +1715,7 @@ mod tests {
             use kithara_stream::Source;
 
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             inner
                 .source
                 .coord
@@ -1743,7 +1781,7 @@ mod tests {
         #[case::past_bounded_span(0, 3072)]
         fn an_uncached_seek_outside_the_fetch_cancels_it(#[case] start: u64, #[case] target: u64) {
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             let peer = FilePeer::new(&inner, Some(writer));
             let cancel = inner.source.cancel.child();
             *peer.inflight.lock() = Some(Inflight {
@@ -1763,7 +1801,7 @@ mod tests {
             use kithara_stream::Source;
 
             let (_store, _key, inner, _writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             inner.source.coord.set_read_pos(3072);
             let lease = inner.resource_lease.as_ref().expect("lease");
             lease.request_until(4096);
@@ -1788,7 +1826,7 @@ mod tests {
             use kithara_stream::{ReadOutcome, Source, WaitOutcome};
 
             let (_store, _key, inner, writer) = fresh_session(Some(0));
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             assert!(matches!(
                 writer.epoch().write_at(1000, b"abc", None),
                 WriterOutcome::Current(Ok(()))
@@ -1833,7 +1871,7 @@ mod tests {
         #[kithara::test]
         fn a_forward_seek_fetches_from_the_new_cursor() {
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             assert!(matches!(
                 writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
@@ -1856,7 +1894,7 @@ mod tests {
         #[kithara::test]
         fn a_cursor_with_no_gap_ahead_backfills_the_skipped_span() {
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             assert!(matches!(
                 writer.epoch().write_at(3072, &[0u8; 1024], None),
                 WriterOutcome::Current(Ok(()))
@@ -1880,7 +1918,7 @@ mod tests {
         #[kithara::test]
         fn a_seek_past_the_download_cursor_cancels_the_running_fetch() {
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             let peer = FilePeer::new(&inner, Some(writer));
             let mut cx = Context::from_waker(Waker::noop());
 
@@ -1898,13 +1936,58 @@ mod tests {
             assert!(running.is_cancelled());
         }
 
+        /// An origin that has not shown it serves byte ranges could only answer a
+        /// range request with its whole body, which a resumed fetch refuses. A seek
+        /// past the download cursor waits for the sequential body instead.
+        #[kithara::test]
+        fn a_seek_without_range_support_keeps_the_sequential_fetch() {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            let peer = FilePeer::new(&inner, Some(writer));
+            let mut cx = Context::from_waker(Waker::noop());
+
+            let Poll::Ready(Some(fetches)) = Peer::poll_next(&peer, &mut cx, 1) else {
+                panic!("a resource missing every byte must start a fetch");
+            };
+            let running = fetches[0]
+                .cancel()
+                .expect("a peer fetch carries its own cancel")
+                .clone();
+
+            inner.source.coord.set_position(3072);
+
+            assert!(matches!(Peer::poll_next(&peer, &mut cx, 1), Poll::Pending));
+            assert!(!running.is_cancelled());
+        }
+
+        #[kithara::test]
+        fn a_cursor_without_range_support_fetches_from_the_first_gap() {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            inner.source.coord.set_total_bytes(Some(4096));
+            assert!(matches!(
+                writer.epoch().write_at(0, &[0u8; 512], None),
+                WriterOutcome::Current(Ok(()))
+            ));
+
+            inner.source.coord.set_position(3072);
+
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("session lease");
+
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("a resource missing bytes must fetch");
+            };
+
+            assert_eq!(plan.start, 512);
+        }
+
         /// The peer parks on its own waker while a fetch is in flight, so the
         /// completion that clears the in-flight slot is the only thing left that can
         /// bring it back to plan the replacement fetch.
         #[kithara::test]
         fn a_settled_fetch_wakes_the_parked_peer() {
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             let peer = FilePeer::new(&inner, Some(writer));
             let wake = Arc::new(CountingWake::default());
             let waker = Waker::from(Arc::clone(&wake));
@@ -1934,7 +2017,7 @@ mod tests {
         #[kithara::test]
         fn a_reader_consuming_landed_bytes_does_not_cancel_the_fetch() {
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             let epoch = writer.epoch();
             let peer = FilePeer::new(&inner, Some(writer));
             let mut cx = Context::from_waker(Waker::noop());
@@ -1983,7 +2066,7 @@ mod tests {
         #[kithara::test]
         fn a_plan_bounded_by_demand_does_not_commit_a_partial_resource() {
             let (store, key, inner, writer) = fresh_session(Some(512));
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             assert!(matches!(
                 writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
@@ -2008,7 +2091,7 @@ mod tests {
         #[kithara::test]
         fn a_backfill_fetch_survives_a_cursor_ahead_of_it() {
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             assert!(matches!(
                 writer.epoch().write_at(3072, &[0u8; 1024], None),
                 WriterOutcome::Current(Ok(()))
@@ -2061,7 +2144,7 @@ mod tests {
         #[kithara::test]
         fn a_cursor_past_the_known_extent_does_not_steer() {
             let (_store, _key, inner, writer) = fresh_session(None);
-            inner.source.coord.set_total_bytes(Some(4096));
+            serve_ranges(&inner.source.coord);
             assert!(matches!(
                 writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))

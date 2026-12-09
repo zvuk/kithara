@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use kithara_platform::sync::{Arc, Mutex, Notify};
 use kithara_stream::{
@@ -24,6 +24,9 @@ pub(crate) struct FileCoord {
     read_pos: Arc<AtomicU64>,
     activity_writer: Mutex<Option<ActivityWriter>>,
     total_bytes: Arc<AtomicU64>,
+    /// Whether the origin has shown it serves byte ranges; until it has, a
+    /// seek waits for the sequential body instead of asking for a range.
+    accepts_ranges: AtomicBool,
     cached_publish: AtomicU8,
     reader_advanced: Notify,
 }
@@ -48,6 +51,7 @@ impl FileCoord {
             read_pos: Arc::new(AtomicU64::new(0)),
             reader_advanced: Notify::default(),
             total_bytes: Arc::new(AtomicU64::new(Self::NO_TOTAL_BYTES)),
+            accepts_ranges: AtomicBool::new(false),
             cached_publish: AtomicU8::new(0),
         }
     }
@@ -151,6 +155,15 @@ impl FileCoord {
     pub(crate) fn set_total_bytes(&self, total: Option<u64>) {
         self.total_bytes
             .store(total.unwrap_or(Self::NO_TOTAL_BYTES), Ordering::Release);
+    }
+
+    pub(crate) fn note_accepts_ranges(&self) {
+        self.accepts_ranges.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub(crate) fn accepts_ranges(&self) -> bool {
+        self.accepts_ranges.load(Ordering::Acquire)
     }
 
     #[must_use]
