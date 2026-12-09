@@ -380,7 +380,11 @@ rtsan-hls FILTER="phase_continuity": (_rtsan "-p kithara-hls-tests --test hls_st
 
 # Explicitly scoped RTSan admission for the native outer audio callback boundary
 # and enabled raw USDT emitter (no permit masking). Unsupported platforms or
-# disabled emitters fail explicitly rather than falling back to tracing.
+# disabled emitters fail explicitly rather than falling back to tracing. After the
+# RTSan positive and negative controls, each positive case runs again under
+# `dtrace` against the same RTSan binary, and its event log must hold exactly the
+# expected complete begin/end intervals: a registered but disabled emitter, or a
+# host where `dtrace` cannot attach, records nothing and fails.
 rtsan-callback-tail:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -396,8 +400,9 @@ rtsan-callback-tail:
         export RTSAN_ENABLE=1
     fi
     command -v llvm-symbolizer >/dev/null 2>&1 || command -v atos >/dev/null 2>&1 || { echo "missing symbolizer" >&2; exit 1; }
-    build_json="$(mktemp)"; neg_log="$(mktemp)"
-    trap 'rm -f "$build_json" "$neg_log"' EXIT
+    work="$(mktemp -d)"
+    build_json="$work/build.json"; neg_log="$work/negative.log"
+    trap 'rm -rf "$work"' EXIT
     RUSTFLAGS="$flags" RUSTDOCFLAGS="$flags" cargo ${toolchain:+"$toolchain"} test --no-run --message-format=json -p kithara-host --lib --features kithara-host/usdt --target "$target" >"$build_json"
     binary="$(python3 -c 'import json, sys; print(next((m["executable"] for line in open(sys.argv[1]) if line.startswith("{") for m in [json.loads(line)] if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "kithara_host" and m.get("profile", {}).get("test") and m.get("executable")), ""))' "$build_json")"
     [ -n "$binary" ] && [ -f "$binary" ] && otool -l "$binary" | grep -q "sectname __dof_kithara" || { echo "missing __dof_kithara DOF section" >&2; exit 1; }
@@ -411,3 +416,13 @@ rtsan-callback-tail:
     just test _rtsan "-p kithara-host --lib" "kithara-host/usdt" "--run-ignored=only deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan" >"$neg_log" 2>&1
     neg_rc=$?; set -e; cat "$neg_log"
     [ "$neg_rc" -ne 0 ] && grep -q "ERROR: RealtimeSanitizer" "$neg_log" || { echo "negative RTSan control did not abort" >&2; exit 1; }
+    command -v dtrace >/dev/null 2>&1 || { echo "rtsan-callback-tail: dtrace is required to admit the enabled emitter" >&2; exit 1; }
+    script="$(just _xtask perf callback-tail script)"
+    cases="f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit:3 converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit:1 enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls:1"
+    for entry in $cases; do
+        name="${entry%%:*}"; intervals="${entry##*:}"
+        events="$work/$name.events"; run_log="$work/$name.log"; diag_log="$work/$name.dtrace.log"
+        dtrace -q -o "$events" -n "$script" -c "$binary --exact session::native_engine::cpal::tests::$name --nocapture" >"$run_log" 2>"$diag_log" || { cat "$run_log" "$diag_log" >&2; echo "dtrace could not attach: enabled emitter unavailable for $name" >&2; exit 1; }
+        grep -q "test result: ok. 1 passed" "$run_log" || { cat "$run_log" "$diag_log" >&2; echo "enabled run of $name did not pass under RTSan" >&2; exit 1; }
+        just _xtask perf callback-tail verify-events --log "$events" --diagnostics "$diag_log" --intervals "$intervals"
+    done

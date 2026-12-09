@@ -20,7 +20,7 @@ mod callback_tail_verdict_controls {
         callback_tail::{
             collector::{
                 CallbackTailCollector, dtrace_script, evaluate_verdict, parse_dtrace_drops,
-                parse_dtrace_line, run_control_batch, run_verdict_controls,
+                parse_dtrace_line, run_control_batch, run_verdict_controls, verify_event_log,
             },
             model::{
                 CallbackTailReport, CollectionLoss, CollectionMethod as M, CollectionProvenance,
@@ -421,5 +421,37 @@ mod callback_tail_verdict_controls {
             assert!(persist_report(&sym_out, &attempt, &r).is_err());
             assert_eq!(fs::read_to_string(&victim).expect("victim read"), "keep");
         }
+    }
+
+    fn log_line(ts: u64, op: u64, args: [u64; 5]) -> String {
+        let [a1, a2, a3, a4, a5] = args;
+        format!(
+            "{} {ts} {op} {a1} {a2} {a3} {a4} {a5}\n",
+            consts::DTRACE_PREFIX
+        )
+    }
+
+    #[test]
+    fn enabled_record_log_requires_exact_complete_intervals() {
+        let (b, e) = (
+            consts::OP_OUTPUT_CALLBACK_BEGIN,
+            consts::OP_OUTPUT_CALLBACK_END,
+        );
+        let (sub, g) = (1_u64 << consts::CALLBACK_END_SUBCHUNKS_SHIFT, geom(2, 1));
+        let mut complete = String::new();
+        for seq in 1..=3_u64 {
+            let ts = seq * 1_000_000;
+            complete += &log_line(ts, b, [7, seq, 512, 48_000, g]);
+            complete += &log_line(ts + 100_000, e, [7, seq, 512, sub, 0]);
+        }
+        assert!(verify_event_log(&complete, "", 3).is_ok());
+        assert!(verify_event_log(&complete, "", 4).is_err());
+        assert!(verify_event_log("", "", 3).is_err());
+        let missing_end = complete.lines().take(5).collect::<Vec<_>>().join("\n");
+        assert!(verify_event_log(&missing_end, "", 3).is_err());
+        assert!(verify_event_log("KTH_CB 1 2", "", 1).is_err());
+        let drops = "dtrace: 4 drops on CPU 0\n";
+        assert_eq!(parse_dtrace_drops(drops), 4);
+        assert!(verify_event_log(&complete, drops, 3).is_err());
     }
 }
