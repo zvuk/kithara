@@ -25,8 +25,13 @@ use tempfile::TempDir;
 use super::core::{AtomicChunked, OpenIntent, make_tmp_path};
 use crate::{
     AvailabilityObserver, MmapDriver, MmapOptions, OpenMode, Resource, ResourceRead,
-    ResourceStatus, StorageError, StorageResult, consts,
+    ResourceStatus, StorageError, StorageResult,
 };
+
+mod consts {
+    /// What a dead owner left in the tmp a successor reclaims.
+    pub(super) const DEAD_OWNERS_BYTES: &[u8] = b"stale-from-previous-process";
+}
 
 fn open_chunked(dir: &TempDir, name: &str) -> (AtomicChunked<MmapDriver>, PathBuf, PathBuf) {
     let canonical = dir.path().join(name);

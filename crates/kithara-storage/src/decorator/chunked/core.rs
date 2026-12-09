@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-#[cfg(target_arch = "wasm32")]
-use std::fs::TryLockError;
 use std::{
     fs::{self, File, OpenOptions},
     ops::Range,
@@ -9,17 +7,42 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-#[cfg(not(target_arch = "wasm32"))]
-use fs4::{FileExt, TryLockError};
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, RwLock},
 };
+use lock::{TryLockError, try_lock};
 
 use crate::{
     ResourceRead, ResourceReader, ResourceStatus, ResourceWriter, StorageError, StorageResult,
     WaitOutcome, backend::traits::DriverIo,
 };
+
+/// The exclusive, non-blocking lock a tmp claim is made of. On native `fs4`
+/// supplies `flock` for every target and maps `EWOULDBLOCK`/`EAGAIN` to
+/// `WouldBlock`, which the claim protocol reads as "a live writer holds it".
+#[cfg(not(target_arch = "wasm32"))]
+mod lock {
+    use std::fs::File;
+
+    use fs4::FileExt;
+    pub(super) use fs4::TryLockError;
+
+    pub(super) fn try_lock(file: &File) -> Result<(), TryLockError> {
+        FileExt::try_lock(file)
+    }
+}
+
+/// The exclusive, non-blocking lock a tmp claim is made of.
+#[cfg(target_arch = "wasm32")]
+mod lock {
+    use std::fs::File;
+    pub(super) use std::fs::TryLockError;
+
+    pub(super) fn try_lock(file: &File) -> Result<(), TryLockError> {
+        file.try_lock()
+    }
+}
 
 /// Build the temp-file companion path for atomic chunked commits:
 /// `segments/0001.bin` → `segments/0001.bin.tmp`. Sibling in the
@@ -37,10 +60,6 @@ pub(super) fn make_tmp_path(canonical: &Path) -> Option<PathBuf> {
 /// including when the owning process dies. That is what separates a live
 /// sibling writer from an orphan a `kill -9` left behind; the file's mere
 /// existence cannot.
-///
-/// `fs4` supplies the lock: its `flock` reaches every non-wasm target, and
-/// its `EWOULDBLOCK`/`EAGAIN` mapping is the `WouldBlock` the claim protocol
-/// reads as "a live writer holds it".
 struct TmpClaim {
     file: File,
     path: PathBuf,
@@ -57,7 +76,7 @@ impl TmpClaim {
             .create(true)
             .truncate(false)
             .open(&path)?;
-        match Self::try_claim(&file) {
+        match try_lock(&file) {
             Ok(()) => {
                 file.set_len(0)?;
                 Ok(Self { file, path })
@@ -65,18 +84,6 @@ impl TmpClaim {
             Err(TryLockError::WouldBlock) => Err(StorageError::TmpClaimed(path)),
             Err(TryLockError::Error(e)) => Err(StorageError::Io(e)),
         }
-    }
-
-    /// The exclusive, non-blocking `flock` the claim is made of.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn try_claim(file: &File) -> Result<(), TryLockError> {
-        FileExt::try_lock(file)
-    }
-
-    /// The exclusive, non-blocking `flock` the claim is made of.
-    #[cfg(target_arch = "wasm32")]
-    fn try_claim(file: &File) -> Result<(), TryLockError> {
-        file.try_lock()
     }
 }
 

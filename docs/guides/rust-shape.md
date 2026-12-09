@@ -105,6 +105,37 @@ let session = Session::new(SessionConfig {
 - Prefer `mod.rs` plus focused sibling files over one oversized source file.
 - `lib.rs` and `mod.rs` contain only module declarations and re-exports.
 
+## Platform Gates And Modules
+
+- Gate platform code once, at a module boundary. Do not scatter
+  `#[cfg(target_arch = ...)]`, `target_os`, `target_vendor`, `target_family`,
+  `unix`, or `windows` over individual `use` imports, `const`s, functions,
+  `struct`/`impl` items, or repeated sibling `mod` declarations.
+- Put a cohesive, non-trivial platform unit in a submodule per target
+  (`native.rs` / `wasm.rs`, or `platform/{native,wasm,apple,android}.rs`). The
+  parent declares each submodule under one gate and re-exports one uniform
+  surface, so callers import a single name with no `cfg`. Follow
+  `crates/kithara-host/src/host/platform/mod.rs`.
+- Do not fragment the tree: never create `native.rs` / `wasm.rs` / OS files
+  for one or two small functions or helpers of about 25 lines or fewer. Group
+  small platform helpers of a crate or subsystem into one crate-level
+  `platform` module, or keep a single isolated helper inline, in an inline
+  `mod platform { ... }` gated once per target. Extract target files only for
+  cohesive platform units or for repeated gates in a `mod.rs` / `lib.rs`.
+- Group every test of a file or module into one `mod tests` behind a
+  single-line gate: `#[cfg(test)] mod tests;`, or
+  `#[cfg(all(test, not(target_arch = "wasm32")))] mod tests;` when the whole
+  module is platform-only. The test-code exclusion reads `all(test, ...)` as
+  test-only, so the fused form is the idiomatic one.
+- Never stack `#[cfg(test)]` and a platform `#[cfg(...)]` as two attributes on
+  one item; fuse them into one `#[cfg(all(test, ...))]`.
+- Inside a mixed `mod tests`, put native-only tests, constants, and helpers in
+  one inner `#[cfg(not(target_arch = "wasm32"))] mod native`, with no
+  redundant `#[cfg(test)]` on it or its items.
+- A `cfg` variant, field, or match arm of a type whose shape differs per
+  platform stays with that type; extract it only when the gated items form one
+  cohesive platform unit.
+
 ## Visibility And API Surface
 
 - New items are `pub(crate)` unless they are part of a documented public

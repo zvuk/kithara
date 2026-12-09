@@ -28,6 +28,13 @@ issues.
   boundary without owning that contract.
 - Platform-specific `cfg`, direct time, sleep, thread wait, random source, direct
   `tokio`, flash toggle, or cancel root appears outside its owning seam.
+- Platform `#[cfg(...)]` gates are scattered over single `use` imports,
+  constants, functions, `impl` items, repeated sibling `mod` lines, or a
+  `mod.rs` item list instead of one gate per platform submodule, or tests are
+  gated with stacked `#[cfg(test)]` plus `#[cfg(...)]` attributes (see
+  `docs/guides/rust-shape.md`).
+- A patch creates `native.rs` / `wasm.rs` / OS files for one or two small
+  helpers instead of one crate-level `platform` module or an inline seam.
 - Surface, protocol, platform, or test-convenience behavior leaks into a shared
   crate or facade.
 - Canonical media types, protocol-specific shapes, or error enums are duplicated
