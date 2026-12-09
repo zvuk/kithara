@@ -300,6 +300,7 @@ impl ApproachSteps {
         })
     }
 
+    #[inline(always)]
     fn next_q(&mut self) -> Option<u128> {
         self.frame = self.frame.checked_add(1)?;
         let elapsed = self.elapsed_base.checked_add(self.frame)?;
