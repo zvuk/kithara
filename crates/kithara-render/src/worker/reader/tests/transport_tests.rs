@@ -9,12 +9,6 @@ use crate::{
     worker::PcmPacket,
 };
 
-/// Liveness budget of a parked reader: the wait these tests observe ends only
-/// at this deadline, so it is their whole wall cost.
-#[cfg(not(target_arch = "wasm32"))]
-const PARK_BUDGET: kithara_platform::time::Duration =
-    kithara_platform::time::Duration::from_millis(250);
-
 fn pop_blocking(reader: &mut PcmReceiver) -> Option<PcmPacket> {
     wait_for_packet(reader);
     reader.pop()
@@ -117,60 +111,70 @@ async fn playback_publication_is_deferred_even_for_an_offline_receiver(#[case] b
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
-#[case::receiver(false)]
-#[case::fixture(true)]
-#[should_panic(expected = "wait_for_packet")]
-fn blocking_recv_without_preload_panics_when_no_chunk_arrives(#[case] fixture_wait: bool) {
-    let _budget = kithara_test_utils::hang::override_timeout(PARK_BUDGET);
-    let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("fixture runtime");
-    let fixture = runtime.block_on(PcmFixture::new(4, true));
-    let receiver = fixture.receiver.as_ref().expect("blocking receiver");
-    if fixture_wait {
-        crate::mock::wait_for_packet(receiver);
-    } else {
-        wait_for_packet(receiver);
-    }
-}
+mod native_park {
+    use super::*;
 
-#[kithara::test(native)]
-#[case::receiver(false)]
-#[case::fixture(true)]
-fn ready_packet_is_checked_after_a_timed_park(#[case] fixture_wait: bool) {
-    let _budget = kithara_test_utils::hang::override_timeout(PARK_BUDGET);
-    let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("fixture runtime");
-    let wake = kithara_worker::Wake::default();
-    let mut fixture = runtime.block_on(PcmFixture::with_wake(4, true, wake.clone()));
-    let baseline = kithara_worker::mock::wake_state(&wake).0;
-    let mut producer = fixture.producer.take().expect("producer");
-    let packet = PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0])));
-    // Keep the producer alive without notifying, so only the park deadline wakes the reader.
-    let publish = kithara_platform::thread::spawn(move || {
-        super::progress_tests::wait_for_demand(&wake, baseline);
-        producer.push(packet).expect("packet fits");
-        producer
-    });
-    let receiver = fixture.receiver.as_ref().expect("receiver");
-    if fixture_wait {
-        crate::mock::wait_for_packet(receiver);
-    } else {
-        wait_for_packet(receiver);
+    /// Liveness budget of a parked reader: the wait these tests observe ends only
+    /// at this deadline, so it is their whole wall cost.
+    const PARK_BUDGET: kithara_platform::time::Duration =
+        kithara_platform::time::Duration::from_millis(250);
+
+    #[kithara::test]
+    #[case::receiver(false)]
+    #[case::fixture(true)]
+    #[should_panic(expected = "wait_for_packet")]
+    fn blocking_recv_without_preload_panics_when_no_chunk_arrives(#[case] fixture_wait: bool) {
+        let _budget = kithara_test_utils::hang::override_timeout(PARK_BUDGET);
+        let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("fixture runtime");
+        let fixture = runtime.block_on(PcmFixture::new(4, true));
+        let receiver = fixture.receiver.as_ref().expect("blocking receiver");
+        if fixture_wait {
+            crate::mock::wait_for_packet(receiver);
+        } else {
+            wait_for_packet(receiver);
+        }
     }
-    fixture.producer = Some(
-        publish
-            .join()
-            .expect("publisher completes without notifying"),
-    );
-    let Some(PcmPacket::Chunk(packet)) = fixture.receiver.as_mut().expect("receiver").pop() else {
-        panic!("the timed park must retain the published packet");
-    };
-    assert_eq!(packet.samples.as_ref(), &[1.0]);
+
+    #[kithara::test(native)]
+    #[case::receiver(false)]
+    #[case::fixture(true)]
+    fn ready_packet_is_checked_after_a_timed_park(#[case] fixture_wait: bool) {
+        let _budget = kithara_test_utils::hang::override_timeout(PARK_BUDGET);
+        let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("fixture runtime");
+        let wake = kithara_worker::Wake::default();
+        let mut fixture = runtime.block_on(PcmFixture::with_wake(4, true, wake.clone()));
+        let baseline = kithara_worker::mock::wake_state(&wake).0;
+        let mut producer = fixture.producer.take().expect("producer");
+        let packet = PcmPacket::Chunk(Box::new(chunk(SegmentId::FIRST, &[1.0])));
+        // Keep the producer alive without notifying, so only the park deadline wakes the reader.
+        let publish = kithara_platform::thread::spawn(move || {
+            super::super::progress_tests::wait_for_demand(&wake, baseline);
+            producer.push(packet).expect("packet fits");
+            producer
+        });
+        let receiver = fixture.receiver.as_ref().expect("receiver");
+        if fixture_wait {
+            crate::mock::wait_for_packet(receiver);
+        } else {
+            wait_for_packet(receiver);
+        }
+        fixture.producer = Some(
+            publish
+                .join()
+                .expect("publisher completes without notifying"),
+        );
+        let Some(PcmPacket::Chunk(packet)) = fixture.receiver.as_mut().expect("receiver").pop()
+        else {
+            panic!("the timed park must retain the published packet");
+        };
+        assert_eq!(packet.samples.as_ref(), &[1.0]);
+    }
 }
 
 #[kithara::test(native, tokio)]
