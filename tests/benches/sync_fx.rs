@@ -25,8 +25,8 @@ use kithara::{
         },
     },
     play::{
-        DeckFxChange, DeckMixerConfig, FxMix, PlayWorker, PlayWorkerConfig, Position, ResourcePrep,
-        TrackSettings, TrackStatus as PlaybackStatus, WarpControls,
+        DeckFxChange, DeckMixerConfig, PlayWorker, PlayWorkerConfig, Position, ResourcePrep,
+        RouteKnob, TrackSettings, TrackStatus as PlaybackStatus, WarpControls,
     },
     queue::{Queue, QueueConfig, TrackSource, TrackStatus},
     warp::{Pitch, WarpConfig},
@@ -232,13 +232,10 @@ impl Prepared {
                 control
                     .fx(
                         When::Next,
-                        vec![
-                            DeckFxChange::Power { unit: 0, on: true },
-                            DeckFxChange::Mix {
-                                unit: 0,
-                                value: FxMix::MAX,
-                            },
-                        ],
+                        vec![DeckFxChange::Route {
+                            unit: 0,
+                            value: RouteKnob::MAX,
+                        }],
                     )
                     .expect("active FX");
                 control.play();
@@ -283,7 +280,7 @@ impl Prepared {
             );
             deck.observe(|observation| {
                 let mixer = observation.mixer.as_ref().expect("mixer observation");
-                assert!(mixer.fx[0].mix.value().is_some_and(|mix| mix > 0.0));
+                assert!(mixer.fx[0].route.value().is_some_and(|route| route > 0.0));
                 assert!(mixer.eq.gain(0).is_some_and(|gain| f32::from(gain) > 1.0));
                 assert_eq!(mixer.metrics.underruns(), 0);
                 assert_eq!(mixer.metrics.decode_errors(), 0);
