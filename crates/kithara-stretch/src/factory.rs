@@ -33,8 +33,9 @@ where
 {
     dispatch_backend!(
         config.backend(),
-        backends::SignalsmithElastic::capabilities_for(config),
-        backends::BungeeElastic::prepare_from_config(config).map(|engine| engine.capabilities()),
+        crate::native::SignalsmithElastic::capabilities_for(config),
+        crate::native::BungeeElastic::prepare_from_config(config)
+            .map(|engine| engine.capabilities()),
         backends::VarispeedElastic::capabilities_for(config),
         Ok(backends::IdentityElastic::capabilities_for(config)),
     )
@@ -51,9 +52,9 @@ where
 {
     dispatch_backend!(
         config.backend(),
-        backends::SignalsmithElastic::prepare(config)
+        crate::native::SignalsmithElastic::prepare(config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
-        backends::BungeeElastic::prepare(config)
+        crate::native::BungeeElastic::prepare(config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
         backends::VarispeedElastic::prepare(config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),

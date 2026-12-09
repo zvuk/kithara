@@ -17,6 +17,8 @@ mod factory;
 pub use factory::{backend_capabilities, build_engine, build_varispeed_engine};
 
 mod backends;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
 
 mod elastic;
 pub use elastic::{

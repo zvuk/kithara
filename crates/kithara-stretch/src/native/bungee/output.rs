@@ -158,9 +158,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{
-        ElasticConfig, backends::bungee::buffer::planar_buffer, consts, test_pools::pools,
-    };
+    use crate::{ElasticConfig, consts, native::bungee::buffer::planar_buffer, test_pools::pools};
 
     fn cursor(begin: f64, end: f64, frames: usize) -> OutputCursor {
         OutputCursor::new(NativeOutput {
