@@ -804,7 +804,7 @@ mod tests {
             .gapless
             .map(|d| d.at(NonZeroU32::new(44_100).unwrap()).unwrap());
         let expected_frames: u64 = packets.iter().map(|p| u64::from(p.duration)).sum();
-        assert_eq!(init.timescale, 44_100);
+        assert_eq!(init.timescale.get(), 44_100);
         let mut output = region.get::<f32>();
         let mut previous = None;
         for pass in 0..2 {

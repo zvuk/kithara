@@ -25,13 +25,14 @@ use symphonia_core::{
         FormatId, Track,
         well_known::{FORMAT_ID_ADTS, FORMAT_ID_MP3, FORMAT_ID_OGG},
     },
-    units::{Duration as SymphoniaDuration, Time, Timestamp},
+    units::{Duration as SymphoniaDuration, Time, TimeBase, Timestamp},
 };
 
 use crate::{DecodeError, DecodeResult, demuxer::TrackInfo};
 
 pub(super) fn build_track_info(
     track: &Track,
+    time_base: TimeBase,
     codec_params: &AudioCodecParameters,
     format: FormatId,
 ) -> DecodeResult<TrackInfo> {
@@ -67,13 +68,7 @@ pub(super) fn build_track_info(
         extra_data,
         channels,
         sample_rate,
-        packet_tick: track
-            .time_base
-            .and_then(|base| base.calc_duration(SymphoniaDuration::new(1)))
-            .and_then(time_to_duration)
-            .ok_or(DecodeError::InvalidData {
-                detail: "audio track has no representable packet tick",
-            })?,
+        packet_tick: Duration::from_secs(u64::from(time_base.numer.get())) / time_base.denom.get(),
         gapless: (codec == AudioCodec::Opus)
             .then(|| {
                 Some(crate::gapless::DeclaredGapless {

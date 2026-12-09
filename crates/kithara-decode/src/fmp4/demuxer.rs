@@ -198,7 +198,7 @@ where
         }
         let init = parse_init(&init_state.buffer, &pools)?;
         let duration = compute_duration(&segments, PrepareWait::Wait);
-        let track_info = build_track_info(&init, duration)?;
+        let track_info = build_track_info(&init, duration);
         let next_segment_index = segments
             .segment_after_byte(segments.init_segment_range().end)
             .map_or(0, |first| first.segment_index);
@@ -481,21 +481,17 @@ fn compute_preroll_byte(
     Some(prev.byte_range.start)
 }
 
-fn build_track_info(init: &Fmp4InitInfo, duration: Option<Duration>) -> DecodeResult<TrackInfo> {
+fn build_track_info(init: &Fmp4InitInfo, duration: Option<Duration>) -> TrackInfo {
     let extra_data = init.config.as_ref().to_vec();
-    Ok(TrackInfo {
+    TrackInfo {
         extra_data,
         codec: init.codec,
-        packet_tick: Duration::from_secs(1).checked_div(init.timescale).ok_or(
-            DecodeError::InvalidData {
-                detail: "fMP4 track has a zero timescale",
-            },
-        )?,
+        packet_tick: Duration::from_secs(1) / init.timescale.get(),
         duration: duration.map(crate::DecoderDuration::MediaEnd),
         gapless: init.gapless,
         channels: init.channels,
         sample_rate: init.sample_rate,
-    })
+    }
 }
 
 fn compute_duration(segments: &Arc<dyn ByteMap>, wait: PrepareWait) -> Option<Duration> {
@@ -523,37 +519,4 @@ fn frame_at_or_before(frames: &[Fmp4Frame], skip: Duration, init: &Fmp4InitInfo)
         .partition_point(started_by_skip)
         .saturating_sub(1)
         .min(frames.len().saturating_sub(1))
-}
-
-#[cfg(test)]
-mod tests {
-    use kithara_stream::AudioCodec;
-
-    use super::*;
-    use crate::fmp4::parsing::CodecConfig;
-
-    #[kithara::test]
-    #[case::milliseconds(1_000)]
-    #[case::mpeg_clock(90_000)]
-    #[case::invalid_clock(0)]
-    fn track_packet_tick_uses_the_container_timescale(#[case] timescale: u32) {
-        let init = Fmp4InitInfo {
-            timescale,
-            codec: AudioCodec::AacLc,
-            config: CodecConfig::Aac(Vec::new()),
-            gapless: None,
-            channels: 2,
-            sample_rate: 44_100,
-            track_id: 1,
-        };
-        let track = build_track_info(&init, None);
-        if timescale == 0 {
-            assert!(matches!(track, Err(DecodeError::InvalidData { .. })));
-        } else {
-            assert_eq!(
-                track.expect("track clock").packet_tick,
-                Duration::from_secs(1) / timescale
-            );
-        }
-    }
 }

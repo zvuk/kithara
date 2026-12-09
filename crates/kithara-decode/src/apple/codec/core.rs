@@ -902,10 +902,10 @@ mod aac_lc_decode_tests {
         for frame in frames {
             let pts = input_origin
                 + Duration::from_nanos(
-                    frame.decode_time * 1_000_000_000 / u64::from(init.timescale),
+                    frame.decode_time * 1_000_000_000 / u64::from(init.timescale.get()),
                 );
             let duration = Duration::from_nanos(
-                u64::from(frame.duration) * 1_000_000_000 / u64::from(init.timescale),
+                u64::from(frame.duration) * 1_000_000_000 / u64::from(init.timescale.get()),
             );
             let mut buf = pools.get::<f32>();
             let decoded = codec

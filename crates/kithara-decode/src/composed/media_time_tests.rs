@@ -469,7 +469,7 @@ fn tick_rounded_frames(
         gapless: None,
         channels: 2,
         sample_rate: rate,
-        timescale,
+        timescale: std::num::NonZeroU32::new(timescale).expect("container timescale"),
         track_id: 1,
     };
     let time_at = |ticks: u64| match clock {

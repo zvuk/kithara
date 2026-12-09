@@ -119,7 +119,10 @@ pub(crate) trait Demuxer: Send {
 pub(crate) struct TrackInfo {
     /// Audio codec carried by this track.
     pub(crate) codec: AudioCodec,
-    /// One packet-clock tick; zero for exact frame-counted timestamps.
+    /// Resolution of packet timestamps: one tick of the clock they are
+    /// reported in, floored to whole nanoseconds. Zero when timestamps are
+    /// derived from exact frame counts. Leads within one tick are treated
+    /// as rounding, not as timeline gaps.
     pub(crate) packet_tick: Duration,
     /// Total track duration if available.
     pub(crate) duration: Option<crate::DecoderDuration>,

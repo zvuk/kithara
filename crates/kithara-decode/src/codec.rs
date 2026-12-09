@@ -50,7 +50,7 @@ pub(crate) const fn seek_warmup_access_units(codec: AudioCodec) -> u32 {
 }
 
 /// Declared packets take precedence over declared frames, then codec warm-up units.
-pub(crate) fn seek_preroll_frames(codec: AudioCodec, priming: &CodecPriming) -> u64 {
+fn seek_preroll_frames(codec: AudioCodec, priming: &CodecPriming) -> u64 {
     let au = u64::from(access_unit_frames(codec));
     if priming.packets > 0 {
         u64::from(priming.packets).saturating_mul(au)

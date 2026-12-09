@@ -225,6 +225,7 @@ impl AppleAudioFileDemuxer {
             extra_data,
             channels,
             sample_rate,
+            // Packet times are converted from exact frame indices.
             packet_tick: Duration::ZERO,
             duration: duration.map(crate::DecoderDuration::RawLength),
             gapless: None,

@@ -830,10 +830,10 @@ impl SymphoniaDemuxer {
         };
         let native_params = native_params.clone();
         let format = format_reader.format_info().format;
-        let track_info = build_track_info(&track, &native_params, format)?;
         let time_base = track.time_base.ok_or(DecodeError::InvalidData {
             detail: "audio track has no time base",
         })?;
+        let track_info = build_track_info(&track, time_base, &native_params, format)?;
         let timestamp_origin = timestamp_origin(&track, format);
         let media_origin = Timestamp::ZERO
             .duration_from(timestamp_origin)
