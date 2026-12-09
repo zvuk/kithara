@@ -634,3 +634,103 @@ fn a_decision_notification_wakes_an_executor_with_no_new_batch() {
     assert!(run_block(&mut inbox, 64, 1).is_empty());
     assert_eq!(inbox.poll_drain(&mut cx), Poll::Pending);
 }
+
+#[derive(Debug)]
+enum Independent {}
+
+impl Protocol for Independent {
+    type Applied = ();
+    type Clock = Frame;
+    type Command = u32;
+    type Refusal = &'static str;
+    type Target = Slot;
+
+    fn frames_since(at: Frame, start: Frame) -> Option<u64> {
+        at.0.checked_sub(start.0)
+    }
+
+    fn conflicts(
+        _proposal: (Seq, When<Frame>, &Batch<Self>),
+        _retained: (Seq, When<Frame>, &Batch<Self>),
+    ) -> bool {
+        false
+    }
+}
+
+#[kithara::test]
+#[case::dependent(0, 128, true, true)]
+#[case::same_frame(0, 64, true, true)]
+#[case::failed_predecessor(0, 128, true, false)]
+#[case::unpublished_predecessor(0, 128, false, false)]
+#[case::later_predecessor(0, 32, true, false)]
+#[case::late_predecessor(96, 128, true, false)]
+fn preparation_projects_only_published_predecessors_and_execution_rechecks_the_basis(
+    #[case] start: u64,
+    #[case] at: u64,
+    #[case] publish_first: bool,
+    #[case] apply_first: bool,
+) {
+    let (mut sender, mut inbox) =
+        channel::<Independent>(ChannelConfig::builder().targets(2).build());
+    let batch = |basis| Batch {
+        basis,
+        commands: vec![1],
+    };
+    let (mut first, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let a = sender
+        .propose(
+            Frame(64),
+            batch(vec![(Slot(0), None), (Slot(1), None)]),
+            votes.pop().expect("first vote"),
+        )
+        .expect("first proposal");
+    inbox.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(first.state(), PublicationState::Ready);
+    if publish_first {
+        first.publish().expect("first publication");
+    }
+    let (mut second, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let b = sender
+        .propose(
+            Frame(at),
+            batch(vec![(Slot(0), Some(a)), (Slot(1), Some(a))]),
+            votes.pop().expect("second vote"),
+        )
+        .expect("dependent proposal");
+    inbox.prepare_timed(Frame(start), |_| Ok(()));
+    if !publish_first || at < 64 || start > 64 {
+        assert_eq!(second.state(), PublicationState::Aborted);
+        assert!(sender.receipts().any(|receipt| receipt.seq() == b
+            && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))));
+        return;
+    }
+    assert_eq!(second.state(), PublicationState::Ready);
+    second.publish().expect("dependent publication");
+    let due = inbox.next_due(Frame(64), 1).expect("first due");
+    assert_eq!(due.seq(), a);
+    if apply_first {
+        due.apply(());
+    } else {
+        due.refuse("source failed");
+    }
+    let due = inbox.next_due(Frame(at), 1);
+    if apply_first {
+        let due = due.expect("dependent due");
+        assert_eq!(due.seq(), b);
+        due.apply(());
+        let outcomes: Vec<_> = sender
+            .receipts()
+            .map(|receipt| {
+                (
+                    receipt.seq(),
+                    matches!(receipt.outcome(), Outcome::Applied { .. }),
+                )
+            })
+            .collect();
+        assert_eq!(outcomes, [(a, true), (b, true)]);
+    } else {
+        assert!(due.is_none());
+        assert!(sender.receipts().any(|receipt| receipt.seq() == b
+            && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))));
+    }
+}

@@ -6,7 +6,7 @@ use std::{
 
 use kithara_audio::{AudioSource, TrackFailureKind};
 use kithara_bufpool::HasPool;
-use kithara_command::{Inbox, Protocol, Seq, Target};
+use kithara_command::{Batch, Inbox, Protocol, Seq, Target, When};
 use kithara_dsp::param::SmootherConfig;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, SegmentId, SourceSpan};
@@ -77,6 +77,30 @@ impl Protocol for LaneProtocol {
     type Command = LaneCommand;
     type Refusal = TrackFailureKind;
     type Target = LaneTarget;
+
+    /// Work that runs before the proposal conflicts unless the proposal's
+    /// basis accounts for it; work that runs after it conflicts when it shifts
+    /// a target the proposal shifts without accounting for the proposal, since
+    /// the proposal applying first would make it stale.
+    fn conflicts(
+        (seq, when, batch): (Seq, When<LaneFrame>, &Batch<Self>),
+        (other_seq, other_when, other): (Seq, When<LaneFrame>, &Batch<Self>),
+    ) -> bool {
+        if (other_when, other_seq) > (when, seq) {
+            return other.basis.iter().any(|&(target, expected)| {
+                batch.basis.iter().any(|&(named, _)| named == target)
+                    && expected.is_none_or(|expected| expected < seq)
+            });
+        }
+        if other.basis.is_empty() {
+            return other_seq > seq;
+        }
+        !other.basis.iter().all(|&(target, _)| {
+            batch.basis.iter().any(|&(named, expected)| {
+                named == target && expected.is_some_and(|expected| expected >= other_seq)
+            })
+        })
+    }
 
     fn frames_since(at: LaneFrame, start: LaneFrame) -> Option<u64> {
         match at.segment.cmp(&start.segment) {
@@ -966,6 +990,72 @@ mod tests {
                 start
             ),
             Some(u64::MAX)
+        );
+    }
+
+    #[kithara::test]
+    fn a_proposal_conflicts_only_with_unaccounted_or_later_shared_speed_work() {
+        let (mut sender, _inbox) = channel::<LaneProtocol>(ChannelConfig::builder().build());
+        let mut next = || {
+            sender
+                .send(
+                    When::Next,
+                    Batch {
+                        basis: Vec::new(),
+                        commands: Vec::new(),
+                    },
+                )
+                .expect("a batch number")
+        };
+        let (older, proposal, newer) = (next(), next(), next());
+        let at = |frame| {
+            When::At(LaneFrame {
+                segment: SegmentId::FIRST,
+                frame,
+            })
+        };
+        let speed = |expected| Batch {
+            basis: vec![(LaneTarget::Speed, expected)],
+            commands: vec![LaneCommand::SetSpeed(SpeedCurve::Constant(2.0))],
+        };
+        let untargeted = Batch {
+            basis: Vec::new(),
+            commands: Vec::new(),
+        };
+        let candidate = speed(Some(older));
+        let conflicts = |other_seq, other_when, other: &Batch<LaneProtocol>| {
+            LaneProtocol::conflicts(
+                (proposal, at(64), &candidate),
+                (other_seq, other_when, other),
+            )
+        };
+        assert!(
+            !conflicts(older, at(32), &speed(None)),
+            "the basis names the earlier batch"
+        );
+        assert!(
+            conflicts(newer, at(32), &speed(Some(older))),
+            "an earlier batch sent later"
+        );
+        assert!(
+            !conflicts(older, at(64), &speed(None)),
+            "the accounted batch at the same frame"
+        );
+        assert!(
+            conflicts(older, at(128), &speed(None)),
+            "a later batch on the same target"
+        );
+        assert!(
+            !conflicts(older, at(128), &untargeted),
+            "later work on no shared target"
+        );
+        assert!(
+            conflicts(newer, at(32), &untargeted),
+            "earlier untargeted work sent later"
+        );
+        assert!(
+            !conflicts(newer, at(128), &speed(Some(proposal))),
+            "a later batch computed on the proposal"
         );
     }
 }

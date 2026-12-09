@@ -1,9 +1,11 @@
 use super::{ledger::Ledger, schedule::Schedule, sender::Sent};
-use crate::{ChannelConfig, Protocol, Seq, When};
+use crate::{ChannelConfig, Protocol, PublicationState, Seq, When};
 
 pub(super) struct Docket<P: Protocol> {
     pub(super) schedule: Schedule<P>,
     pub(super) ledger: Ledger,
+    // Scratch projection, copied from the applied ledger before each admission check.
+    preparation: Ledger,
     pub(super) parked: Vec<Sent<P>>,
     pub(super) committed: Vec<(P::Clock, Sent<P>)>,
     pub(super) arrived: Vec<Sent<P>>,
@@ -15,10 +17,31 @@ impl<P: Protocol> Docket<P> {
         Self {
             schedule: Schedule::new(capacity),
             ledger: Ledger::new(config.targets),
+            preparation: Ledger::new(config.targets),
             parked: Vec::with_capacity(capacity),
             committed: Vec::with_capacity(capacity),
             arrived: Vec::with_capacity(capacity),
         }
+    }
+
+    pub(super) fn preparation_is_current(
+        &mut self,
+        basis: &[(P::Target, Option<Seq>)],
+        key: (When<P::Clock>, Seq),
+        start: P::Clock,
+    ) -> bool {
+        self.preparation.copy_from(&self.ledger);
+        for earlier in self.schedule.before(key).filter(|sent| {
+            sent.publication
+                .as_ref()
+                .is_none_or(|participant| participant.state() == PublicationState::Published)
+                && !matches!(sent.when, When::At(at) if P::frames_since(at, start).is_none())
+        }) {
+            if self.preparation.is_current(&earlier.batch.basis) {
+                self.preparation.record(&earlier.batch.basis, earlier.seq);
+            }
+        }
+        self.preparation.is_current(basis)
     }
 
     pub(super) fn insert(&mut self, sent: Sent<P>) {

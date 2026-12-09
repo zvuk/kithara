@@ -62,18 +62,23 @@ impl Protocol for HostProtocol {
     type Refusal = TransportProcessError;
     type Target = Infallible;
 
+    /// A tempo sent before the proposal is on its planned trajectory, and one
+    /// sent after it on the same frame runs after it; only a later tempo that
+    /// steps before the proposal's frame invalidates it.
     fn conflicts(
-        proposal: &kithara_command::Batch<Self>,
-        retained: &kithara_command::Batch<Self>,
+        (seq, when, proposal): (Seq, When<SessionFrame>, &kithara_command::Batch<Self>),
+        (other_seq, other_when, retained): (Seq, When<SessionFrame>, &kithara_command::Batch<Self>),
     ) -> bool {
-        [proposal, retained].into_iter().all(|batch| {
-            batch.commands.iter().any(|part| {
-                matches!(
-                    HostSettingsChange::from(*part),
-                    HostSettingsChange::Tempo(_)
-                )
+        other_seq > seq
+            && other_when < when
+            && [proposal, retained].into_iter().all(|batch| {
+                batch.commands.iter().any(|part| {
+                    matches!(
+                        HostSettingsChange::from(*part),
+                        HostSettingsChange::Tempo(_)
+                    )
+                })
             })
-        })
     }
 
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {
@@ -305,14 +310,9 @@ pub(crate) fn place_moved<T, S>(state: &mut SessionState<T, S>, moved: Vec<Moved
                     .push(accepted.settled(Err(Rejection::Unanswered)));
                 continue;
             };
-            if let Some(displaced) = state
+            state
                 .tempo_admission
-                .replay(accepted.caller(), value, epoch)
-            {
-                state
-                    .tempo_admission
-                    .retire(displaced, Rejection::Stale, &mut state.channel);
-            }
+                .replay(accepted.caller(), value, epoch);
             continue;
         }
         let outcome = if accepted.superseded() || newer {

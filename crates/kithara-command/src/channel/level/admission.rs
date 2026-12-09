@@ -10,17 +10,24 @@ impl<P: Protocol> LevelInbox<'_, P> {
         F: FnMut(crate::Timed<'_, P>) -> Result<(), P::Refusal>,
     {
         let mut changed = self.reject_aborted_proposals();
-        while let Some(mut sent) = self.docket.schedule.take_proposal() {
+        let mut after = None;
+        while let Some(mut sent) = self.docket.schedule.take_proposal_after(after) {
+            after = Some((sent.when, sent.seq));
             let conflict = self
                 .docket
                 .schedule
                 .iter()
                 .chain(&self.docket.arrived)
                 .chain(&self.docket.parked)
-                .any(|other| P::conflicts(&sent.batch, &other.batch))
+                .any(|other| {
+                    P::conflicts(
+                        (sent.seq, sent.when, &sent.batch),
+                        (other.seq, other.when, &other.batch),
+                    )
+                })
                 || !self.docket.committed.is_empty();
             let Some(participant) = sent.publication.as_mut() else {
-                unreachable!("take_proposal returns a participant");
+                unreachable!("take_proposal_after returns a participant");
             };
             if participant.state() == PublicationState::Aborted || (conflict && participant.abort())
             {
@@ -35,7 +42,7 @@ impl<P: Protocol> LevelInbox<'_, P> {
             }
             if conflict {
                 changed = true;
-                while let Some(other) = self.take_conflicting(&sent.batch) {
+                while let Some(other) = self.take_conflicting((sent.seq, sent.when, &sent.batch)) {
                     self.reborrow().reject(other, Rejection::Aborted);
                 }
             }
@@ -46,7 +53,11 @@ impl<P: Protocol> LevelInbox<'_, P> {
                 };
                 let rejection = if P::frames_since(at, start).is_none() {
                     Some(Rejection::Late)
-                } else if !self.docket.ledger.is_current(&sent.batch.basis) {
+                } else if !self.docket.preparation_is_current(
+                    &sent.batch.basis,
+                    (sent.when, sent.seq),
+                    start,
+                ) {
                     Some(Rejection::Stale)
                 } else {
                     validate(crate::Timed {
@@ -64,16 +75,17 @@ impl<P: Protocol> LevelInbox<'_, P> {
                 participant.prepare();
             }
             self.docket.schedule.insert(sent);
-            break;
         }
         changed
     }
 
     fn take_conflicting(
         &mut self,
-        candidate: &crate::Batch<P>,
+        candidate: (crate::Seq, When<P::Clock>, &crate::Batch<P>),
     ) -> Option<super::super::sender::Sent<P>> {
-        let matches = |other: &super::super::sender::Sent<P>| P::conflicts(candidate, &other.batch);
+        let matches = |other: &super::super::sender::Sent<P>| {
+            P::conflicts(candidate, (other.seq, other.when, &other.batch))
+        };
         self.docket.schedule.take_if(matches).or_else(|| {
             [&mut self.docket.arrived, &mut self.docket.parked]
                 .into_iter()

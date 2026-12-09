@@ -6,7 +6,7 @@ use kithara_play::{
     DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PlayWorkerConfig, TempoBounds,
     TempoProposal, TrackReceipt,
 };
-use kithara_render::{LaneCommand, LaneFrame, LaneProtocol, rt::DeckMixerConfig};
+use kithara_render::{LaneCommand, LaneFrame, LaneProtocol, LaneTarget, rt::DeckMixerConfig};
 use kithara_signal::{SegmentId, SessionFrame};
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::{
@@ -47,11 +47,12 @@ impl HostedDeck<TestPools> for Member {
             frame: u64::try_from(i64::from(proposal.at))
                 .map_err(|e| PlayError::Internal(e.to_string()))?,
         };
+        let basis = self.lane.basis(LaneTarget::Speed, When::At(at));
         self.lane
             .propose(
                 at,
                 Batch {
-                    basis: Vec::new(),
+                    basis: vec![(LaneTarget::Speed, basis)],
                     commands: vec![LaneCommand::SetSpeed(SpeedCurve::Constant(2.0))],
                 },
                 participant,
@@ -92,7 +93,7 @@ impl HostedDeck<TestPools> for Member {
 }
 
 fn member() -> (Member, Inbox<LaneProtocol>) {
-    let (lane, inbox) = channel(ChannelConfig::builder().build());
+    let (lane, inbox) = channel(ChannelConfig::builder().targets(1).build());
     (
         Member {
             lane,
@@ -370,7 +371,10 @@ fn a_moved_asap_tempo_yields_to_a_newer_queued_intent() {
     let old = tempo(&mut state, 180.0, When::Next).expect("root");
     ready(&mut lanes);
     state.owner.pass();
-    let new = tempo(&mut state, 179.0, When::Next).expect("newer intent");
+    state.owner.each_deck(&mut |_, member, _, _| {
+        member.ready = false;
+    });
+    let new = tempo(&mut state, 179.0, When::Next).expect("queued newer intent");
     for lane in &mut lanes {
         assert!(lane.refuse_proposals(kithara_audio::TrackFailureKind::Render));
     }
@@ -392,6 +396,10 @@ fn a_moved_asap_tempo_yields_to_a_newer_queued_intent() {
             |answer| matches!(answer, crate::HostSettled::Settings { seq, .. } if *seq == new)
         )
     );
+    state.owner.each_deck(&mut |_, member, _, _| {
+        member.ready = true;
+    });
+    state.owner.pass();
     let at = ready(&mut lanes);
     state.owner.pass();
     through(&mut state, 128, at.frame + 128);
@@ -412,7 +420,7 @@ fn an_unaffected_tempo_waits_for_the_outstanding_shared_publication() {
     });
     let next = tempo(&mut state, 179.0, When::Next).expect("queued intent");
     assert!(state.owner.session.timeline.has_shared_pending());
-    assert!(state.owner.session.tempo_admission.pending.is_some());
+    assert!(state.owner.session.tempo_admission.is_pending());
     let mut answers = state.owner.pass();
     through(&mut state, 128, 16_512);
     answers.extend(state.owner.pass());
@@ -421,7 +429,7 @@ fn an_unaffected_tempo_waits_for_the_outstanding_shared_publication() {
 }
 
 #[kithara::test]
-fn a_moved_asap_tempo_stays_ahead_of_a_newer_exact_intent() {
+fn a_moved_asap_tempo_keeps_its_place_before_a_newer_exact_intent() {
     let (mut state, mut lanes) = pair();
     let old = tempo(&mut state, 180.0, When::Next).expect("root");
     ready(&mut lanes);
@@ -434,23 +442,33 @@ fn a_moved_asap_tempo_stays_ahead_of_a_newer_exact_intent() {
         !admission.supersedes(old),
         "a later exact change cannot decide now"
     );
-    let value = Tempo::new(180.0).expect("tempo");
-    assert!(admission.replay(old, value, epoch).is_none());
+    admission.replay(old, Tempo::new(180.0).expect("tempo"), epoch);
+    let callers: Vec<_> = admission
+        .requests
+        .iter()
+        .map(|request| request.caller)
+        .collect();
     assert_eq!(
-        admission.pending.as_ref().map(|request| request.caller),
-        Some(old)
+        callers,
+        [old, exact],
+        "the moved change keeps its caller's place"
     );
-    assert_eq!(
-        admission.deferred.as_ref().map(|request| request.caller),
-        Some(exact)
+    assert!(
+        admission.requests[1].prepared.is_some(),
+        "the newer exact intent stays in flight"
     );
-    assert!(admission.is_pending());
-    assert!(matches!(
-        state
-            .owner
-            .request_tempo(Tempo::new(170.0).expect("tempo"), When::Next),
-        Err(PlayError::Full(_))
-    ));
+    let newer = tempo(&mut state, 170.0, When::Next).expect("newer earliest intent");
+    let answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Refused(PlayError::Superseded)), .. } if *seq == old)));
+    let callers: Vec<_> = state
+        .owner
+        .session
+        .tempo_admission
+        .requests
+        .iter()
+        .map(|request| request.caller)
+        .collect();
+    assert_eq!(callers, [exact, newer], "the exact intent is independent");
 }
 
 #[kithara::test]
@@ -462,7 +480,7 @@ fn an_unprepared_exact_tempo_is_refused_on_a_new_session_axis() {
     let target = SessionFrame::new(16_384);
     let exact = tempo(&mut state, 180.0, When::At(target)).expect("exact");
     let mut answers = state.owner.pass();
-    assert!(state.owner.session.tempo_admission.pending.is_some());
+    assert!(state.owner.session.tempo_admission.is_pending());
     state
         .owner
         .apply(crate::HostCommand::Restart)
@@ -526,17 +544,19 @@ fn a_root_applied_after_the_last_poll_settles_as_accepted() {
 }
 
 #[kithara::test]
-fn a_newer_tempo_after_the_last_vote_keeps_the_published_change() {
+fn a_newer_tempo_after_the_last_vote_replaces_the_published_change_at_its_frame() {
     let (mut state, mut lanes) = pair();
     let old = tempo(&mut state, 180.0, When::Next).expect("root");
     let at = ready(&mut lanes);
     let new = tempo(&mut state, 179.0, When::Next).expect("newer intent");
+    vote(&mut lanes, false);
+    apply(&mut lanes, at);
     apply(&mut lanes, at);
     through(&mut state, 128, at.frame + 128);
     let answers = state.owner.pass();
-    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Ok(_), .. } if *seq == old)));
-    assert!(!answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(_), .. } if *seq == old || *seq == new)));
-    assert_eq!(applied_tempo(&state), 180.0);
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Refused(PlayError::Superseded)), .. } if *seq == old)));
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Ok(frame), .. } if *seq == new && *frame == SessionFrame::new(i64::try_from(at.frame).expect("frame")))));
+    assert_eq!(applied_tempo(&state), 179.0);
 }
 
 #[kithara::test]
@@ -593,9 +613,113 @@ fn a_source_failure_after_acceptance_keeps_the_applied_tempo() {
                     refused += 1;
                 }
                 Outcome::Applied { .. } => applied += 1,
-                Outcome::Rejected(_) => {}
+                other @ Outcome::Rejected(_) => panic!("unexpected lane receipt: {other:?}"),
             }
         }
     });
     assert_eq!((refused, applied), (1, 1));
+}
+
+fn lane_at(frame: u64) -> LaneFrame {
+    LaneFrame {
+        segment: SegmentId::FIRST,
+        frame,
+    }
+}
+
+fn vote(lanes: &mut [Inbox<LaneProtocol>; 2], refuse: bool) {
+    lanes[0].prepare_timed(lane_at(0), |_| Ok(()));
+    lanes[1].prepare_timed(lane_at(0), |_| {
+        if refuse {
+            Err(kithara_audio::TrackFailureKind::Render)
+        } else {
+            Ok(())
+        }
+    });
+}
+
+fn settled_ok(answers: &[crate::HostSettled], seq: kithara_command::Seq, at: SessionFrame) -> bool {
+    answers.iter().any(|answer| {
+        matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. }
+            if *actual == seq && *frame == at)
+    })
+}
+
+#[kithara::test]
+fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
+    let (mut state, mut lanes) = pair();
+    let (first_at, second_at) = (SessionFrame::new(16_384), SessionFrame::new(32_768));
+    let first = tempo(&mut state, 180.0, When::At(first_at)).expect("first root");
+    ready(&mut lanes);
+    state.owner.pass();
+    state.owner.each_deck(&mut |_, member, _, _| {
+        assert!(
+            member
+                .lane
+                .basis(LaneTarget::Speed, When::At(lane_at(32_768)))
+                .is_some()
+        );
+    });
+    let second = tempo(&mut state, 150.0, When::At(second_at)).expect("second root");
+    vote(&mut lanes, false);
+    state.owner.pass();
+    assert_eq!(accepted_target(&state, first_at), 3.0);
+    assert_eq!(
+        accepted_target(&state, second_at),
+        2.5,
+        "an independent later tempo is admitted while the earlier one is in flight"
+    );
+    apply(&mut lanes, lane_at(16_384));
+    apply(&mut lanes, lane_at(32_768));
+    through(&mut state, 128, 32_896);
+    let answers = state.owner.pass();
+    assert!(settled_ok(&answers, first, first_at));
+    assert!(settled_ok(&answers, second, second_at));
+    assert_eq!(applied_tempo(&state), 150.0);
+}
+
+#[kithara::test]
+fn a_refused_replacement_leaves_the_accepted_tempo_live() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let old = tempo(&mut state, 180.0, When::At(target)).expect("accepted root");
+    let at = ready(&mut lanes);
+    state.owner.pass();
+    let new = tempo(&mut state, 150.0, When::At(target)).expect("replacement root");
+    vote(&mut lanes, true);
+    let mut answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Aborted), .. } if *seq == new)));
+    assert_eq!(
+        accepted_target(&state, target),
+        3.0,
+        "a refused replacement does not withdraw the accepted tempo"
+    );
+    apply(&mut lanes, at);
+    through(&mut state, 128, 16_512);
+    answers.extend(state.owner.pass());
+    assert!(settled_ok(&answers, old, target));
+    assert_eq!(applied_tempo(&state), 180.0);
+}
+
+#[kithara::test]
+fn an_accepted_replacement_supersedes_the_old_tempo_at_its_frame() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let old = tempo(&mut state, 180.0, When::At(target)).expect("accepted root");
+    let at = ready(&mut lanes);
+    state.owner.pass();
+    state.owner.each_deck(&mut |_, member, _, _| {
+        assert!(member.lane.basis(LaneTarget::Speed, When::At(at)).is_some());
+    });
+    let new = tempo(&mut state, 150.0, When::At(target)).expect("replacement root");
+    vote(&mut lanes, false);
+    state.owner.pass();
+    assert_eq!(accepted_target(&state, target), 2.5);
+    apply(&mut lanes, at);
+    apply(&mut lanes, at);
+    through(&mut state, 128, 16_512);
+    let answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Refused(PlayError::Superseded)), .. } if *seq == old)));
+    assert!(settled_ok(&answers, new, target));
+    assert_eq!(applied_tempo(&state), 150.0);
 }

@@ -151,13 +151,14 @@ fn accept_published<T, S>(
 /// Accepts the pending shared tempo whose root answers `seq` once its votes
 /// published it, before that receipt settles against the accepted map.
 pub(crate) fn adopt_published<T, S>(session: &mut SessionState<T, S>, seq: Seq) {
-    let Some(mut request) = session.tempo_admission.pending.take_if(|request| {
+    let Some(index) = session.tempo_admission.requests.iter().position(|request| {
         request.prepared.as_ref().is_some_and(|prepared| {
             prepared.seq == seq && prepared.decision.state() == PublicationState::Published
         })
     }) else {
         return;
     };
+    let mut request = session.tempo_admission.requests.remove(index);
     if let Some(prepared) = request.prepared.take() {
         accept_published(session, &request, &prepared);
     }
