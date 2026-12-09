@@ -12,9 +12,11 @@ use kithara_devtools_context::common::project::{ProjectConfig, TestCommandConfig
 use serde_json::{Value, json};
 
 use super::{
+    NextestAction,
     draft::DraftScope,
+    inventory::{TestId, matched_cases},
     package_build::admit,
-    package_build_tests::inventory,
+    package_build_tests::workspace,
     request::TestRequest,
     resolve::ResolvedLane,
     unit_graph::{UnitGraph, pinned_cargo},
@@ -74,6 +76,28 @@ fn native_artifacts(lane: &ResolvedLane, root: &Path) -> Result<(Vec<u8>, Durati
         String::from_utf8_lossy(&output.stderr)
     );
     Ok((output.stdout, started.elapsed()))
+}
+
+/// The cases the lane's Draft selection lists, each with its ignored flag.
+fn selected(
+    lane: &ResolvedLane,
+    scope: &DraftScope,
+    root: &Path,
+) -> Result<BTreeMap<TestId, bool>> {
+    let args = ["--message-format=json", "--run-ignored=all"].map(str::to_owned);
+    let output = lane
+        .clone()
+        .filtered(scope.filterset())?
+        .command(NextestAction::List, &args)?
+        .current_dir(root)
+        .output()
+        .context("list the Draft selection")?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    matched_cases(&String::from_utf8(output.stdout)?)
 }
 
 /// Admits the lane's Draft package build, returning what it logged.
@@ -140,20 +164,14 @@ fn qualify(
     graph
         .verify_artifacts(&artifacts)
         .context("full nightly graph differs from native artifacts")?;
-    let filterset = scope.filterset();
-    let before = inventory(&full.clone().filtered(filterset.clone())?, root);
-    let after = inventory(&candidate.clone().filtered(filterset)?, root);
+    let before = selected(&full, scope, root)?;
+    let after = selected(&candidate, scope, root)?;
     ensure!(
         before == after,
         "selected test identities or ignored flags changed"
     );
     ensure!(!after.is_empty(), "the admitted selection lists no tests");
-    let cases = after.values().map(BTreeMap::len).sum::<usize>();
-    let ignored = after
-        .values()
-        .flat_map(BTreeMap::values)
-        .filter(|ignored| **ignored)
-        .count();
+    let ignored = after.values().filter(|ignored| **ignored).count();
     for suffix in ["full", "draft"] {
         let _ = fs::remove_dir_all(work.join(format!("{name}-{suffix}")));
     }
@@ -163,8 +181,7 @@ fn qualify(
         "packages": candidate.cargo.packages,
         "features": candidate.features,
         "profile": candidate.cargo.profile,
-        "binaries": after.len(),
-        "cases": cases,
+        "cases": after.len(),
         "ignored": ignored,
         "full_graph_seconds": seconds(graph_time),
         "full_build_seconds": seconds(full_build),
@@ -221,4 +238,40 @@ fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
     )
     .unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn an_admitted_lane_compares_only_its_draft_selection() {
+    let (temporary, mut ctx) =
+        workspace("#[test]\nfn optional_contract_is_outside_the_draft() {}\n");
+    let root = temporary.path();
+    fs::write(
+        root.join("required/src/lib.rs"),
+        "#[test]\nfn required_contract_executes() {}\n#[test]\n#[ignore]\nfn ignored_contract_stays_ignored() {}\n#[test]\nfn lane_filter_excludes_this_case() {}\n",
+    )
+    .unwrap();
+    let lane = ctx.config.test.lanes.get_mut("workspace").unwrap();
+    let TestRunner::Nextest(nextest) = &mut lane.runner else {
+        panic!("the fixture lane runs Nextest");
+    };
+    nextest.filter = Some("not test(=lane_filter_excludes_this_case)".to_owned());
+    let test = &ctx.config.test;
+    let request = TestRequest::parse(&["--draft".to_owned()]).unwrap();
+    let scope = DraftScope::load(test, root, None).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let pins = pins(&super::repository_tests::root());
+    let receipt = qualify(
+        test,
+        "workspace",
+        &scope,
+        &request,
+        root,
+        work.path(),
+        &pins,
+    )
+    .unwrap();
+    assert_eq!(receipt["status"], "admitted", "{receipt}");
+    assert_eq!(receipt["packages"], json!(["required"]));
+    assert_eq!(receipt["cases"], 2);
+    assert_eq!(receipt["ignored"], 1);
 }

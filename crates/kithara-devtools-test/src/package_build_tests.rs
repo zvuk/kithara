@@ -13,7 +13,7 @@ use super::{
     unit_graph::UnitGraph,
 };
 
-fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
+pub(super) fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
     fs::create_dir(root.join(".config")).unwrap();
@@ -124,10 +124,7 @@ fn a_package_only_draft_runs_its_test_without_compiling_an_optional_broken_packa
     assert!(!cases[0].failed);
 }
 
-pub(super) fn inventory(
-    lane: &ResolvedLane,
-    root: &Path,
-) -> BTreeMap<String, BTreeMap<String, bool>> {
+fn inventory(lane: &ResolvedLane, root: &Path) -> BTreeMap<String, BTreeMap<String, bool>> {
     let args = [
         "--message-format=json",
         "--ignore-default-filter",
