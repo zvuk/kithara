@@ -3062,11 +3062,15 @@ mod tests {
     use kithara_command::When;
     use kithara_test_utils::kithara;
 
-    use super::{super::consumed, CLEANUP_BUDGET_SECS, SpeedProjection, stable_capture_at};
+    use super::{
+        super::consumed, CLEANUP_BUDGET, CLEANUP_BUDGET_SECS, SpeedProjection, stable_capture_at,
+    };
 
-    const STALLED_JOIN_PROBE_BUDGET: super::Duration = super::Duration::from_secs(1);
+    /// Native join budget the stalled probe must exhaust; the probe's wall
+    /// cost is this deadline.
+    const STALLED_JOIN_PROBE_BUDGET: super::Duration = super::Duration::from_millis(500);
     const STALLED_JOIN_ESCAPE_BUDGET: super::Duration =
-        super::Duration::from_secs(CLEANUP_BUDGET_SECS - STALLED_JOIN_PROBE_BUDGET.as_secs());
+        CLEANUP_BUDGET.saturating_sub(STALLED_JOIN_PROBE_BUDGET);
 
     #[kithara::test(
         native,

@@ -138,7 +138,7 @@ mod native_park {
         }
     }
 
-    #[kithara::test(native)]
+    #[kithara::test]
     #[case::receiver(false)]
     #[case::fixture(true)]
     fn ready_packet_is_checked_after_a_timed_park(#[case] fixture_wait: bool) {
