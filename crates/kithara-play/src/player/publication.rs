@@ -18,6 +18,7 @@ pub(super) struct SpeedCandidate {
 }
 impl Drop for SpeedCandidate {
     fn drop(&mut self) {
+        tracing::debug!(seq = ?self.seq, state = ?self.decision.state(), "speed vote released");
         self.decision.abort();
     }
 }

@@ -101,10 +101,7 @@ fn a_second_member_refusal_preserves_the_root_and_first_lane() {
         frame: 0,
     };
     ai.prepare_timed(start, |_| Ok(()));
-    assert!(
-        ai.has_proposals(),
-        "first lane must hold its prepared proposal"
-    );
+    assert!(ai.has_proposals(), "first lane holds its proposal");
     bi.prepare_timed(start, |_| Err(kithara_audio::TrackFailureKind::Render));
     let answers = state.owner.pass();
     assert_eq!(
@@ -119,11 +116,7 @@ fn a_second_member_refusal_preserves_the_root_and_first_lane() {
     assert!(bi.next_due(target, 1).is_none());
     assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Err(Rejection::Aborted), .. } if *actual == seq)));
     state.owner.each_deck(&mut |_, member, _, _| {
-        let receipt = member
-            .lane
-            .receipts()
-            .next()
-            .expect("native custody returned");
+        let receipt = member.lane.receipts().next().expect("custody returned");
         assert!(matches!(receipt.outcome(), Outcome::Rejected(_)));
         assert!(member.lane.receipts().next().is_none());
     });
@@ -158,8 +151,7 @@ fn applied_tempo(state: &TestState<Member>) -> f64 {
     state.settings.config().tempo().beats_per_minute()
 }
 fn accepted_target(state: &TestState<Member>, at: SessionFrame) -> f64 {
-    let timeline = &state.timeline;
-    let anchor = timeline.trajectory().anchor_at(at);
+    let anchor = state.timeline.trajectory().anchor_at(at);
     anchor.target_beats_per_second()
 }
 fn tempo(
@@ -260,13 +252,8 @@ fn unaccepted_earliest_tempo_coalesces_without_projecting_or_staging_lanes() {
     state.owner.pass();
     let at = ready(&mut lanes);
     state.owner.pass();
-    assert_eq!(
-        accepted_target(
-            &state,
-            SessionFrame::new(i64::try_from(at.frame).expect("at"))
-        ),
-        3.0
-    );
+    let at = SessionFrame::new(i64::try_from(at.frame).expect("at"));
+    assert_eq!(accepted_target(&state, at), 3.0);
 }
 #[kithara::test]
 #[case::exact(true)]

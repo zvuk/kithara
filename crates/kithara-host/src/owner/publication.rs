@@ -96,6 +96,7 @@ where
         if self.tempo_bounds().map(|bounds| bounds.participants) != Some(prepared.participants)
             || prepared.decision.publish().is_err()
         {
+            tracing::debug!(state = ?prepared.decision.state(), "tempo not published");
             self.retire_tempo(request, Rejection::Aborted);
             return;
         }

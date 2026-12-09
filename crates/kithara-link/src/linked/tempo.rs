@@ -20,6 +20,7 @@ pub(super) struct PendingTempo {
 }
 impl Drop for PendingTempo {
     fn drop(&mut self) {
+        tracing::debug!(seq = ?self.seq, state = ?self.decision.state(), "tempo vote released");
         self.decision.abort();
     }
 }

@@ -48,6 +48,7 @@ impl TempoAdmission {
             return false;
         };
         request.prepared = None;
+        tracing::debug!(seq = ?receipt.seq(), outcome = ?receipt.outcome(), "tempo root receipt");
         let restarted = matches!(
             receipt.outcome(),
             Outcome::Rejected(Rejection::Refused(
@@ -309,6 +310,7 @@ where
         }
         request.prepared = Some(
             self.prepare_tempo(request, bounds, at, epoch)
+                .inspect_err(|error| tracing::debug!(%error, "tempo preparation failed"))
                 .map_err(|_| Rejection::Aborted)?,
         );
         Ok(())
