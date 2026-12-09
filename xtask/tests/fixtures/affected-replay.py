@@ -42,9 +42,6 @@ for name in ("GIT_DIR", "GIT_WORK_TREE", "KITHARA_PIPELINE_KIND", "KITHARA_AFFEC
     env.pop(name, None)
 with binary.open("rb") as file:
     binary_sha256 = hashlib.file_digest(file, "sha256").hexdigest()
-# A cached generation belongs to the planner checkout and refuses to run from
-# another worktree, so each replay worktree runs a detached copy.
-binary = Path(shutil.copy2(binary, Path(mkdtemp(prefix="affected-planner-")) / "xtask"))
 
 
 def git(*command, cwd=repository):
