@@ -237,7 +237,12 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::consts;
+
+    mod consts {
+        use std::time::Duration;
+
+        pub(super) const WALL: Duration = Duration::from_millis(50);
+    }
 
     #[kithara::test(native)]
     fn classify_splits_cpu_spin_blocked_and_unclassified() {

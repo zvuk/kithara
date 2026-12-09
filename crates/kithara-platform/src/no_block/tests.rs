@@ -24,7 +24,16 @@ use super::{
     report::nextest_prefix,
     *,
 };
-use crate::consts;
+
+mod consts {
+    pub(super) const BLANKET_TEST_BUDGET_MS: u64 = 10;
+    pub(super) const BLANKET_TEST_SPIN_MS: u64 = 50;
+    pub(super) const CENSUS_LOG_BUDGET_MS: u64 = 10_000;
+    pub(super) const CENSUS_LOG_SLEEP_MS: u64 = 1;
+    pub(super) const FIRST_LOG_FILE_ID: usize = 0;
+    pub(super) const WORK_TEST_BUDGET_MS: u64 = 10;
+    pub(super) const WORK_TEST_SPIN_CPU_MS: u64 = 50;
+}
 
 static LOG_FILE_ID: AtomicUsize = AtomicUsize::new(consts::FIRST_LOG_FILE_ID);
 

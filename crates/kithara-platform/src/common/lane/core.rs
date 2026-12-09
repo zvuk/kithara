@@ -1,5 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::num::NonZeroUsize;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -9,10 +7,8 @@ use std::{
     task::{Context, Poll},
 };
 
-#[cfg(target_arch = "wasm32")]
-use crate::tokio::task::spawn_sync;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::tokio::{runtime::Handle, task::spawn_on};
+use platform::Executor;
+
 use crate::{
     sync::{Arc, Mutex},
     tokio::sync::oneshot,
@@ -32,9 +28,8 @@ pub enum LaneError {
 
 #[derive(Default)]
 struct Queue {
+    executor: Executor,
     jobs: VecDeque<Box<dyn FnOnce() + Send>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    runtime: Option<Handle>,
     serving: bool,
 }
 
@@ -45,16 +40,6 @@ struct Queue {
 pub struct SerialLane(Arc<Mutex<Queue>>);
 
 impl SerialLane {
-    /// Bind native submissions to their owning runtime before the first job.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[must_use]
-    pub fn new(runtime: Handle) -> Self {
-        Self(Arc::new(Mutex::new(Queue {
-            runtime: Some(runtime),
-            ..Queue::default()
-        })))
-    }
-
     /// Queue `job` behind the lane's earlier jobs.
     pub fn spawn<F, R>(&self, job: F) -> LaneTask<R>
     where
@@ -67,29 +52,12 @@ impl SerialLane {
             drop(tx.send(outcome));
         });
         let mut queue = self.0.lock();
-        #[cfg(not(target_arch = "wasm32"))]
-        let runtime = queue.runtime.get_or_insert_with(Handle::current).clone();
+        let spawner = queue.executor.claim();
         queue.jobs.push_back(job);
         let start = !mem::replace(&mut queue.serving, true);
         drop(queue);
         if start {
-            let pending = PendingDrain(Some(Arc::clone(&self.0)));
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                blocking::set_max_blocking_threads(NonZeroUsize::MIN);
-                let context = runtime.clone();
-                let work = crate::thread::wrap_pool_task(move || {
-                    let _entered = context.enter();
-                    pending.run();
-                });
-                drop(spawn_on(&runtime, async move {
-                    let work = blocking::unblock(work);
-                    tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_submitted");
-                    work.await;
-                }));
-            }
-            #[cfg(target_arch = "wasm32")]
-            drop(spawn_sync(move || pending.run()));
+            spawner.spawn(PendingDrain(Some(Arc::clone(&self.0))));
         }
         LaneTask(rx)
     }
@@ -116,6 +84,88 @@ impl Drop for PendingDrain {
                 mem::take(&mut queue.jobs)
             };
             drop(jobs);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod platform {
+    use std::num::NonZeroUsize;
+
+    use super::{PendingDrain, Queue, SerialLane};
+    use crate::{
+        sync::{Arc, Mutex},
+        tokio::{runtime::Handle, task::spawn_on},
+    };
+
+    /// The Tokio runtime a lane drains on: the one bound at construction, else the
+    /// one current at the first submission.
+    #[derive(Default)]
+    pub(super) struct Executor(Option<Handle>);
+
+    impl Executor {
+        pub(super) fn bound(runtime: Handle) -> Self {
+            Self(Some(runtime))
+        }
+
+        /// Pin the lane's runtime and return what starts a drain on it.
+        pub(super) fn claim(&mut self) -> Spawner {
+            Spawner(self.0.get_or_insert_with(Handle::current).clone())
+        }
+    }
+
+    impl SerialLane {
+        /// Bind native submissions to their owning runtime before the first job.
+        #[must_use]
+        pub fn new(runtime: Handle) -> Self {
+            Self(Arc::new(Mutex::new(Queue {
+                executor: Executor::bound(runtime),
+                ..Queue::default()
+            })))
+        }
+    }
+
+    /// Starts a drain on the blocking pool, inside its owner's Tokio context.
+    pub(super) struct Spawner(Handle);
+
+    impl Spawner {
+        pub(super) fn spawn(self, pending: PendingDrain) {
+            let Self(runtime) = self;
+            blocking::set_max_blocking_threads(NonZeroUsize::MIN);
+            let context = runtime.clone();
+            let work = crate::thread::wrap_pool_task(move || {
+                let _entered = context.enter();
+                pending.run();
+            });
+            drop(spawn_on(&runtime, async move {
+                let work = blocking::unblock(work);
+                tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_submitted");
+                work.await;
+            }));
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use super::PendingDrain;
+    use crate::tokio::task::spawn_sync;
+
+    /// A wasm lane binds no runtime: every drain runs as a blocking pool task.
+    #[derive(Default)]
+    pub(super) struct Executor;
+
+    impl Executor {
+        pub(super) fn claim(&mut self) -> Spawner {
+            Spawner
+        }
+    }
+
+    pub(super) struct Spawner;
+
+    impl Spawner {
+        pub(super) fn spawn(self, pending: PendingDrain) {
+            drop(spawn_sync(move || pending.run()));
         }
     }
 }

@@ -42,7 +42,11 @@ pub fn set_current_class(class: ThreadClass) -> io::Result<()> {
 mod os {
     use std::io;
 
-    use crate::consts::AUDIO_FEED_NICE;
+    pub(super) mod consts {
+        /// The nice value of an audio-feed thread: Android's `THREAD_PRIORITY_AUDIO`,
+        /// the priority its media players feed audio at.
+        pub(crate) const AUDIO_FEED_NICE: libc::c_int = -16;
+    }
 
     pub(super) fn audio_feed() -> io::Result<()> {
         // SAFETY: `gettid` has no preconditions and cannot fail.
@@ -50,7 +54,11 @@ mod os {
         // SAFETY: on Linux a nice value belongs to one thread, so naming the
         // calling thread's id changes that thread alone.
         let status = unsafe {
-            libc::setpriority(libc::PRIO_PROCESS, thread.cast_unsigned(), AUDIO_FEED_NICE)
+            libc::setpriority(
+                libc::PRIO_PROCESS,
+                thread.cast_unsigned(),
+                consts::AUDIO_FEED_NICE,
+            )
         };
         if status == 0 {
             Ok(())
@@ -149,7 +157,7 @@ mod tests {
         let (answer, nice) = on_fresh_thread(ThreadClass::AudioFeed, nice);
 
         match answer {
-            Ok(()) => assert_eq!(nice, crate::consts::AUDIO_FEED_NICE),
+            Ok(()) => assert_eq!(nice, super::os::consts::AUDIO_FEED_NICE),
             Err(kind) => {
                 assert_eq!(kind, io::ErrorKind::PermissionDenied);
                 assert_eq!(nice, 0, "a refused thread keeps the class it had");

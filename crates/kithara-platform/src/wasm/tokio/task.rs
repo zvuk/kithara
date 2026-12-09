@@ -157,7 +157,13 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{Handle, spawn, spawn_blocking, spawn_blocking_on, spawn_on};
-    use crate::{consts, time::sleep};
+    use crate::time::sleep;
+
+    mod consts {
+        use core::time::Duration;
+
+        pub(super) const TICK: Duration = Duration::from_millis(10);
+    }
 
     #[kithara::test(wasm)]
     async fn blocking_tasks_from_workers_complete_nested_work_and_keep_abort_inert() {
