@@ -25,13 +25,13 @@ impl From<BackendError> for NetError {
     }
 }
 
-#[cfg(all(feature = "client-wreq", not(target_arch = "wasm32")))]
+#[cfg(wreq_backend)]
 fn error_url(error: &BackendError) -> Option<Url> {
     let uri = error.uri()?.to_string();
     Url::parse(&uri).ok()
 }
 
-#[cfg(any(not(feature = "client-wreq"), target_arch = "wasm32"))]
+#[cfg(not(wreq_backend))]
 fn error_url(error: &BackendError) -> Option<Url> {
     error.url().cloned()
 }

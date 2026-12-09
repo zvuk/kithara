@@ -5,7 +5,7 @@ use http::{Request, Response};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::CancelToken;
 
-use super::{Client, build_client};
+use super::{Client, RequestPolicy, build_client};
 use crate::{
     HttpBody, HttpTransport, NetError, NetOptions, metrics::ConnectionMetrics,
     transport::external_body,
@@ -17,8 +17,7 @@ mod kithara {
 
 pub(crate) struct Transport {
     client: Client,
-    #[cfg(not(target_arch = "wasm32"))]
-    accept_encoding: String,
+    policy: RequestPolicy,
 }
 
 impl Transport {
@@ -34,35 +33,18 @@ impl Transport {
         Self {
             client: build_client(options, metrics)
                 .expect("BUG: HTTP client builder with our defaults cannot fail"),
-            #[cfg(not(target_arch = "wasm32"))]
-            accept_encoding: crate::types::accept_encoding_value(options.compression),
+            policy: RequestPolicy::new(options),
         }
     }
 
     #[kithara::flash(io)]
     async fn send(&self, request: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
-        let (parts, body) = request.into_parts();
-        #[cfg(target_arch = "wasm32")]
-        let mut parts = parts;
-        #[cfg(target_arch = "wasm32")]
-        if parts.method == http::Method::HEAD {
-            parts.method = http::Method::GET;
-            parts
-                .headers
-                .insert("range", http::HeaderValue::from_static("bytes=0-0"));
-        }
+        let (mut parts, body) = request.into_parts();
+        self.policy.apply(&mut parts);
         let has_body = parts.method == http::Method::POST || !body.is_empty();
         let mut request = self.client.request(parts.method, parts.uri.to_string());
         for (name, value) in &parts.headers {
-            #[cfg(target_arch = "wasm32")]
-            if name == "accept-encoding" {
-                continue;
-            }
             request = request.header(name, value);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if !parts.headers.contains_key("accept-encoding") {
-            request = request.header("Accept-Encoding", &self.accept_encoding);
         }
         if has_body {
             request = request.body(body);

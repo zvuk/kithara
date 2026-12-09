@@ -84,8 +84,7 @@ impl<N> RetryNet<N> {
     }
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     mod kithara {
         pub(crate) use kithara_test_macros::test;

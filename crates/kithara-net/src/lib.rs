@@ -5,6 +5,7 @@ mod client;
 mod error;
 mod metrics;
 mod observe;
+mod platform;
 mod range_response;
 mod resumable;
 mod retry;
@@ -14,9 +15,8 @@ mod traits;
 mod transport;
 mod types;
 
-#[cfg(any(test, feature = "mock"))]
+#[cfg(all(any(test, feature = "mock"), not(target_arch = "wasm32")))]
 pub mod mock {
-    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::traits::NetMock;
 }
 
