@@ -11,6 +11,9 @@ Use before finalizing a PR, handoff, or non-trivial change.
 - Treat test expectation changes as suspicious until the contract change is
   explicit.
 - Do not weaken, skip, or delete existing tests or safety nets silently.
+- Reject platform `#[cfg(...)]` gates scattered per import, constant, function,
+  or test, stacked `#[cfg(test)]` plus platform `#[cfg(...)]` attributes, and
+  per-target files created for one or two small helpers.
 
 ## Tests
 

@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![cfg(not(target_arch = "wasm32"))]
 
 #[cfg(feature = "flash")]
 use std::sync::{atomic::AtomicBool, mpsc};
@@ -25,13 +24,20 @@ use tempfile::TempDir;
 use super::core::{AtomicChunked, OpenIntent, make_tmp_path};
 use crate::{
     AvailabilityObserver, MmapDriver, MmapOptions, OpenMode, Resource, ResourceRead,
-    ResourceStatus, StorageError, StorageResult, consts,
+    ResourceStatus, StorageError, StorageResult,
 };
+
+mod consts {
+    /// What a dead owner left in the tmp a successor reclaims.
+    pub(super) const DEAD_OWNERS_BYTES: &[u8] = b"stale-from-previous-process";
+}
 
 fn open_chunked(dir: &TempDir, name: &str) -> (AtomicChunked<MmapDriver>, PathBuf, PathBuf) {
     let canonical = dir.path().join(name);
-    let res = open_chunked_result(dir, name).unwrap();
-    let tmp = make_tmp_path(&canonical).unwrap();
+    let res =
+        open_chunked_result(dir, name).expect("deferred open of a fresh chunked file must succeed");
+    let tmp =
+        make_tmp_path(&canonical).expect("canonical path must have a parent and a UTF-8 name");
     (res, canonical, tmp)
 }
 
@@ -326,11 +332,20 @@ struct CommitReadback {
 
 impl AvailabilityObserver for CommitReadback {
     fn on_commit(&self, _final_len: u64) {
-        let resource = self.resource.lock().upgrade().unwrap();
+        let resource = self
+            .resource
+            .lock()
+            .upgrade()
+            .expect("commit observer must hold a live resource");
         assert_eq!(resource.status(), ResourceStatus::Active);
         assert_eq!(resource.len(), None);
         let mut bytes = [0u8; 7];
-        assert_eq!(resource.read_at(0, &mut bytes).unwrap(), bytes.len());
+        assert_eq!(
+            resource
+                .read_at(0, &mut bytes)
+                .expect("read_at on an active resource must succeed"),
+            bytes.len()
+        );
         assert_eq!(&bytes, b"payload");
         self.calls.fetch_add(1, Ordering::Relaxed);
     }

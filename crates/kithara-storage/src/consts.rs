@@ -6,8 +6,3 @@ use kithara_platform::time::Duration;
 /// `Failed`) before the deadlock-watchdog fires. Only a wait that never
 /// returns after the fetch resolved is a real deadlock.
 pub(crate) const WAIT_HANG_TIMEOUT: Duration = Duration::from_secs(180);
-
-/// What a dead owner left in the tmp a successor reclaims.
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const DEAD_OWNERS_BYTES: &[u8] = b"stale-from-previous-process";

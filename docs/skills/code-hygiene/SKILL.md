@@ -42,6 +42,7 @@ Do not audit unchanged legacy files across the whole workspace or alter lint bas
 1. **ASCII & English only**: Replace non-ASCII arrows, dashes, curly quotes, box-drawing diagrams, and non-English text in code/comments/doc/string literals with ASCII English.
 1. **ASCII-art removal**: Replace box diagrams in `///` / `//!` with crisp prose and signatures.
 1. **Minimum visibility (`unreachable_pub`)**: Prefer `pub(crate)` unless exported across crates or required by traits/FFI; add `#[non_exhaustive]` on cross-crate public types.
+1. **Platform gates**: Flag platform `#[cfg(...)]` (`target_arch`, `target_os`, `target_vendor`, `target_family`, `unix`, `windows`) repeated on individual `use`, `const`, `fn`, `impl`, sibling `mod` lines, or tests, and stacked `#[cfg(test)]` plus `#[cfg(...)]` attributes. Gate one `mod tests` with a single line (`#[cfg(all(test, ...))]` when platform-only) and put native-only tests in one inner `mod native`. Group small helpers in one crate-level or inline `platform` module; do not add per-target files for one or two small helpers (`docs/guides/rust-shape.md`).
 1. **Layer boundaries & naming**: Keep platform/surface specifics and shared media types in their canonical owning crates per `AGENTS.md`; avoid links to wiki/docs inside Rust source comments; avoid cryptic abbreviations.
 
 ### 3. Run scoped checks and separate fixes
