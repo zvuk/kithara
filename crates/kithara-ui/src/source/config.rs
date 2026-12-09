@@ -76,7 +76,8 @@ pub struct UiConfig {
     pub draw_buffers: DrawBuffers,
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod document_tests {
     use kithara_test_utils::kithara;
     use kithara_ui_draw::{DrawPoolLimits, DrawPoolLimitsPatch};
