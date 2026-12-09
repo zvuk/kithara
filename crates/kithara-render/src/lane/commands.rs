@@ -69,7 +69,17 @@ impl Lane {
                 .map_err(|_| TrackFailureKind::Render)
         });
         if changed && !self.inbox.has_proposals() {
-            tracing::debug!(?cursor, "lane rejected a proposal at preparation");
+            let next = self
+                .inbox
+                .next_timed()
+                .map(|timed| (timed.at(), timed.published(), timed.commands()));
+            let due = self.inbox.frames_until_due(cursor);
+            tracing::debug!(
+                ?cursor,
+                ?next,
+                ?due,
+                "lane rejected a proposal at preparation"
+            );
         }
         changed
     }
