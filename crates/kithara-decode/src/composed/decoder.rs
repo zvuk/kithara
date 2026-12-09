@@ -608,15 +608,3 @@ where
         info
     }
 }
-
-#[cfg(test)]
-impl DecoderRuntime<crate::test_pools::TestPools> {
-    /// Test-only runtime with a crate-local typed pool region.
-    pub(crate) fn for_test() -> Self {
-        Self {
-            pools: crate::test_pools::pools(),
-            byte_len_handle: None,
-            hooks: None,
-        }
-    }
-}

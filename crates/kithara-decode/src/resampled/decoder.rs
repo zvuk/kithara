@@ -769,6 +769,7 @@ fn round_scaled_frames_lossy(count: u64, source_rate: u32, target_rate: u32) -> 
 }
 
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod origin_tests {
     #[cfg(feature = "resample-rubato")]
     use kithara_resampler::rubato::RubatoBackend;
@@ -1110,7 +1111,8 @@ mod origin_tests {
     ) {
         let pools = pools();
         let expected = [0.25, 0.25, -0.5, -0.5, 0.25, 0.25, -0.5, -0.5];
-        let source = crate::composed::origin_tests::head_gap_fixture(vec![0.25, -0.5], zero_packet);
+        let source =
+            crate::composed::tests::origin_tests::head_gap_fixture(vec![0.25, -0.5], zero_packet);
         let config = DecoderResamplerConfig::builder()
             .target_sample_rate(NonZeroU32::new(2_000).expect("target rate"))
             .backend(RepeatBackend)

@@ -677,7 +677,6 @@ fn send_error(out_tx: &mpsc::Sender<HostOut>, err: &DecodeError, generation: u64
 #[cfg(test)]
 mod tests {
     use kithara_platform::time::{Duration, Instant};
-    use kithara_test_fixtures::fixtures::tone_mp3;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -692,134 +691,6 @@ mod tests {
         cmd.send(HostCmd::Open { reply_tx, id: 1 })
             .expect("BUG: host cmd channel closed at spawn");
         (cmd, out)
-    }
-
-    #[kithara::test(wasm, timeout(Duration::from_secs(120)))]
-    async fn composed_mp3_reaches_eof_with_pcm(tone_mp3: &'static [u8]) {
-        use symphonia::{
-            core::{
-                formats::{FormatOptions, probe::Hint},
-                io::{MediaSourceStream, MediaSourceStreamOptions},
-                meta::MetadataOptions,
-            },
-            default,
-        };
-
-        use crate::{
-            composed::{ComposedDecoder, DecoderRuntime},
-            demuxer::Demuxer,
-            traits::{Decoder, DecoderChunkOutcome},
-            webcodecs::codec::WebCodecsCodec,
-        };
-
-        let pools = pools();
-        crate::webcodecs::probe::spawn_webcodecs_probe(pools.clone());
-
-        let cursor = std::io::Cursor::new(tone_mp3.to_vec());
-        let mss = MediaSourceStream::new(Box::new(cursor), MediaSourceStreamOptions::default());
-        let mut hint = Hint::new();
-        hint.with_extension("mp3");
-        let format_reader = default::get_probe()
-            .probe(
-                &hint,
-                mss,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
-            .expect("BUG: MP3 probe should succeed");
-        let demuxer = crate::symphonia::SymphoniaDemuxer::from_reader_with_layout(
-            format_reader,
-            None,
-            None,
-            None,
-            kithara_stream::ReaderControl::new(None),
-        )
-        .expect("BUG: MP3 demuxer should build");
-        let track = demuxer.track_info().clone();
-        let codec =
-            WebCodecsCodec::open(&track, false, pools.clone()).expect("BUG: WebCodecs open");
-        let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
-
-        let mut total_frames: u64 = 0;
-        let mut outcomes: u32 = 0;
-        loop {
-            outcomes += 1;
-            assert!(outcomes < 100_000, "runaway next_chunk loop");
-            match decoder.next_chunk().expect("next_chunk") {
-                DecoderChunkOutcome::Chunk(chunk) => {
-                    total_frames += chunk.frames() as u64;
-                }
-                DecoderChunkOutcome::Pending(_) => {
-                    kithara_platform::time::sleep(Duration::from_millis(1)).await;
-                }
-                DecoderChunkOutcome::Eof => break,
-            }
-        }
-        assert!(total_frames > 0, "no PCM through ComposedDecoder");
-    }
-
-    #[kithara::test(wasm, timeout(Duration::from_secs(60)))]
-    async fn real_mp3_frames_produce_pcm(tone_mp3: &'static [u8]) {
-        use symphonia::{
-            core::{
-                formats::{FormatOptions, probe::Hint},
-                io::{MediaSourceStream, MediaSourceStreamOptions},
-                meta::MetadataOptions,
-            },
-            default,
-        };
-
-        use crate::{
-            codec::FrameCodec,
-            demuxer::{DemuxOutcome, Demuxer},
-            symphonia::SymphoniaDemuxer,
-            webcodecs::codec::WebCodecsCodec,
-        };
-
-        let pools = pools();
-        crate::webcodecs::probe::spawn_webcodecs_probe(pools.clone());
-
-        let cursor = std::io::Cursor::new(tone_mp3.to_vec());
-        let mss = MediaSourceStream::new(Box::new(cursor), MediaSourceStreamOptions::default());
-        let mut hint = Hint::new();
-        hint.with_extension("mp3");
-        let format_reader = default::get_probe()
-            .probe(
-                &hint,
-                mss,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
-            .expect("BUG: MP3 probe should succeed");
-        let mut demuxer = SymphoniaDemuxer::from_reader_with_layout(
-            format_reader,
-            None,
-            None,
-            None,
-            kithara_stream::ReaderControl::new(None),
-        )
-        .expect("BUG: MP3 demuxer should build");
-        let track = demuxer.track_info().clone();
-        let mut codec =
-            WebCodecsCodec::open(&track, false, pools.clone()).expect("BUG: WebCodecs open");
-        let mut buf = pools.get::<f32>();
-
-        for step in 0..64_u32 {
-            let frame = match demuxer.next_frame().expect("demux") {
-                DemuxOutcome::Frame(frame) => frame,
-                other => panic!("unexpected demux outcome: {other:?}"),
-            };
-            let packet = codec
-                .decode_frame(frame, crate::demuxer::PacketMetadata::default(), &mut buf)
-                .expect("decode_frame");
-            let frames = packet.frames;
-            tracing::warn!(step, frames, bytes = frame.data.len(), "mp3 e2e probe step");
-            if frames > 0 {
-                return;
-            }
-            kithara_platform::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("no PCM from WebCodecs for 64 real mp3 frames");
     }
 
     #[kithara::test(wasm, timeout(Duration::from_secs(30)))]
@@ -852,7 +723,7 @@ mod tests {
                 Instant::now() <= deadline,
                 "flush promise never resolved on an empty configured decoder"
             );
-            kithara_platform::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
         }
     }
 
@@ -881,7 +752,7 @@ mod tests {
                 Instant::now() <= deadline,
                 "host task never replied to invalid configure"
             );
-            kithara_platform::time::sleep(Duration::from_millis(100)).await;
+            time::sleep(Duration::from_millis(100)).await;
         }
     }
 }

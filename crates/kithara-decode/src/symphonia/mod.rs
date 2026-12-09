@@ -13,6 +13,7 @@ pub(crate) mod layout;
 mod open;
 mod packets;
 #[cfg(all(test, feature = "symphonia"))]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests;
 pub(crate) mod track;
 

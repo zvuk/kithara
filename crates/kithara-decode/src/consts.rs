@@ -10,18 +10,6 @@ pub(crate) const NATIVE_PARSER_MAX_PREPARED_PACKETS: usize = 4;
 #[cfg(symphonia_demuxer)]
 pub(crate) const NATIVE_PARSER_ENCODED_BYTE_TARGET: usize = 64 * 1024;
 
-#[cfg(test)]
-pub(crate) const OUTPUT_SAMPLE_RATE: u32 = 48_000;
-
-#[cfg(test)]
-pub(crate) const PACKET_COUNT: u64 = 6;
-
-#[cfg(test)]
-pub(crate) const PACKET_FRAMES: u32 = 1024;
-
-#[cfg(test)]
-pub(crate) const SAMPLE_RATE: u32 = 44_100;
-
 pub(crate) const SAMPLE_TABLE_PATH: [[u8; 4]; 6] =
     [*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd"];
 
@@ -73,18 +61,6 @@ pub(crate) const FREEFORM_MAX_BYTES: usize = 64 * 1024;
 pub(crate) const ITUNES_MEAN: &str = "com.apple.iTunes";
 pub(crate) const ITUNSMPB_NAME: &str = "iTunSMPB";
 
-#[cfg(all(test, feature = "symphonia"))]
-pub(crate) const INTERRUPTED_MESSAGE: &str = "synthetic MPEG frame interruption";
-
-#[cfg(all(test, feature = "symphonia"))]
-pub(crate) const MPEG_FRAME_LEN: usize = 417;
-
-#[cfg(all(test, feature = "symphonia"))]
-pub(crate) const MPEG_FRAME_DUR: i64 = 1152;
-
-#[cfg(all(test, feature = "symphonia"))]
-pub(crate) const MAX_SEEK_RETRIES: usize = 32;
-
 #[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
 #[cfg(test)]
 pub(crate) const ALT_RATE: u32 = 48_000;
@@ -132,3 +108,26 @@ pub(crate) const OUTPUT_LENGTH_TOLERANCE_FRAMES: u64 = 1;
 #[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
 #[cfg(test)]
 pub(crate) const RESAMPLED_TEST_PACKETS: usize = 16;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native_test::*;
+
+/// Constants of the test modules that read native-only fixtures.
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod native_test {
+    pub(crate) const OUTPUT_SAMPLE_RATE: u32 = 48_000;
+    pub(crate) const PACKET_COUNT: u64 = 6;
+    pub(crate) const PACKET_FRAMES: u32 = 1024;
+    pub(crate) const SAMPLE_RATE: u32 = 44_100;
+
+    #[cfg(feature = "symphonia")]
+    pub(crate) const INTERRUPTED_MESSAGE: &str = "synthetic MPEG frame interruption";
+    #[cfg(feature = "symphonia")]
+    pub(crate) const MPEG_FRAME_LEN: usize = 417;
+    #[cfg(feature = "symphonia")]
+    pub(crate) const MPEG_FRAME_DUR: i64 = 1152;
+    #[cfg(feature = "symphonia")]
+    pub(crate) const MAX_SEEK_RETRIES: usize = 32;
+}

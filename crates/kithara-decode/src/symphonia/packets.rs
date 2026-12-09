@@ -895,11 +895,9 @@ mod tests {
         collections::VecDeque,
         future::Future,
         pin::pin,
-        sync::atomic::AtomicUsize,
         task::{Context, Poll, Waker},
     };
 
-    use kithara_platform::sync::CondvarGate;
     use kithara_test_utils::kithara;
     use symphonia_core::{
         audio::Channels,
@@ -907,9 +905,6 @@ mod tests {
             CODEC_ID_MP3, CODEC_ID_PCM_ALAW, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_MULAW,
             CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24LE,
         },
-        formats::{FormatInfo, MediaInfo, Track, well_known::FORMAT_ID_MP3},
-        io::{MediaSourceStream, MediaSourceStreamOptions},
-        meta::{Metadata, MetadataLog},
     };
 
     use super::*;
@@ -965,109 +960,6 @@ mod tests {
             panic!("expected Read request");
         };
         (generation, credits, retained_bytes)
-    }
-
-    fn wait_gate(gate: &CondvarGate<bool>) {
-        let mut guard = gate.lock();
-        while !*guard {
-            guard = gate.wait(guard);
-        }
-        drop(guard);
-    }
-
-    struct ScriptedFormatReader {
-        format: FormatInfo,
-        media: MediaInfo,
-        metadata: MetadataLog,
-        tracks: Vec<Track>,
-        items: VecDeque<Result<Option<Packet>>>,
-        read_calls: Arc<AtomicUsize>,
-        byte_pos: Arc<AtomicU64>,
-        gate_after: Option<usize>,
-        gate: Option<Arc<CondvarGate<bool>>>,
-        gate_entered: Option<Arc<CondvarGate<bool>>>,
-    }
-
-    impl ScriptedFormatReader {
-        fn new(items: Vec<Result<Option<Packet>>>) -> Self {
-            Self {
-                format: FormatInfo {
-                    format: FORMAT_ID_MP3,
-                    short_name: "mp3",
-                    long_name: "MPEG Audio Layer 3",
-                },
-                media: MediaInfo::default(),
-                metadata: MetadataLog::default(),
-                tracks: Vec::new(),
-                items: items.into(),
-                read_calls: Arc::new(AtomicUsize::new(0)),
-                byte_pos: Arc::new(AtomicU64::new(0)),
-                gate_after: None,
-                gate: None,
-                gate_entered: None,
-            }
-        }
-    }
-
-    impl FormatReader for ScriptedFormatReader {
-        fn format_info(&self) -> &FormatInfo {
-            &self.format
-        }
-
-        fn media_info(&self) -> &MediaInfo {
-            &self.media
-        }
-
-        fn metadata(&mut self) -> Metadata<'_> {
-            self.metadata.metadata()
-        }
-
-        fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
-            let target = match to {
-                SeekTo::Timestamp { ts, .. } => ts,
-                SeekTo::Time { .. } => Timestamp::ZERO,
-            };
-            Ok(SeekedTo {
-                track_id: 0,
-                required_ts: target,
-                actual_ts: target,
-            })
-        }
-
-        fn tracks(&self) -> &[Track] {
-            &self.tracks
-        }
-
-        fn next_packet(&mut self) -> Result<Option<Packet>> {
-            let index = self.read_calls.fetch_add(1, Ordering::AcqRel);
-            if let (Some(limit), Some(gate)) = (self.gate_after, &self.gate)
-                && index >= limit
-            {
-                if let Some(entered) = &self.gate_entered {
-                    *entered.lock() = true;
-                    entered.notify_all();
-                }
-                wait_gate(gate);
-            }
-            let next = self.items.pop_front().unwrap_or(Ok(None));
-            if let Ok(Some(packet)) = &next {
-                self.byte_pos.fetch_add(
-                    u64::try_from(packet.data.len()).unwrap_or(0),
-                    Ordering::Release,
-                );
-            }
-            next
-        }
-
-        fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
-        where
-            Self: 's,
-        {
-            MediaSourceStream::new(
-                Box::new(io::Cursor::new(Vec::<u8>::new())),
-                MediaSourceStreamOptions::default(),
-            )
-        }
     }
 
     #[kithara::test]
@@ -1284,196 +1176,6 @@ mod tests {
         assert!(completed.send(Reply::Retired).is_ok());
         assert_eq!(packets.release_input(), InputState::Retired);
         assert_eq!(packets.input_state(), InputState::Retired);
-    }
-
-    #[kithara::test(native)]
-    #[kithara::hang_watchdog]
-    fn window_amortizes_requests_and_publishes_first_packet_immediately() {
-        let gate = Arc::new(CondvarGate::new(false));
-        let entered = Arc::new(CondvarGate::new(false));
-        let items = (0..6_i64)
-            .map(|i| {
-                Ok(Some(make_packet(
-                    i * 10,
-                    10,
-                    vec![u8::try_from(i).expect("byte"); 32],
-                )))
-            })
-            .collect();
-        let mut reader = ScriptedFormatReader::new(items);
-        let read_calls = Arc::clone(&reader.read_calls);
-        let byte_pos = Arc::clone(&reader.byte_pos);
-        reader.gate_after = Some(1);
-        reader.gate = Some(Arc::clone(&gate));
-        reader.gate_entered = Some(Arc::clone(&entered));
-
-        let params = AudioCodecParameters::new();
-        let layout = PacketLayout {
-            track_id: 0,
-            params: &params,
-            wav_block_align: None,
-            byte_pos_handle: Some(byte_pos),
-        };
-        let mut packets =
-            Packets::new(Box::new(reader), layout, ReaderControl::new(None)).expect("packets");
-
-        let first = packets
-            .read(PrepareWait::Wait)
-            .expect("first packet must arrive while packet 2 is gated")
-            .expect("first packet");
-        assert_eq!(first.pts, Timestamp::ZERO);
-        assert_eq!(packets.data(), &[0; 32]);
-        assert_eq!(packets.byte_pos(), Some(32));
-        assert!(used_credits(&packets) <= NATIVE_PARSER_MAX_PREPARED_PACKETS);
-
-        wait_gate(&entered);
-        assert_eq!(packets.input_state(), InputState::Busy);
-        *gate.lock() = true;
-        gate.notify_all();
-
-        for i in 1..6_i64 {
-            hang_tick!();
-            let info = packets
-                .read(PrepareWait::Wait)
-                .expect("packet")
-                .expect("present");
-            assert_eq!(info.pts, Timestamp::new(i * 10));
-            assert_eq!(packets.data(), &[u8::try_from(i).expect("byte"); 32]);
-            assert_eq!(
-                packets.byte_pos(),
-                Some(u64::try_from((i + 1) * 32).expect("byte pos"))
-            );
-            assert!(used_credits(&packets) <= NATIVE_PARSER_MAX_PREPARED_PACKETS);
-        }
-        assert!(packets.read(PrepareWait::Wait).expect("EOF").is_none());
-        assert_eq!(read_calls.load(Ordering::Acquire), 7);
-
-        let control2 = ReaderControl::new(None);
-        let (mut ch_packets, requested, completed) = test_packets(&control2);
-        let mut request_count = 0usize;
-        for index in 0..13_i64 {
-            hang_tick!();
-            match ch_packets.read(PrepareWait::Poll) {
-                Err(error)
-                    if super::super::error::pending_reason(&error)
-                        == Some(PendingReason::NotReady(NotReadyCause::OperationPending)) =>
-                {
-                    let (generation, credits, _) = next_read_gen(&requested);
-                    request_count += 1;
-                    for offset in 0..credits {
-                        let pts = index + i64::try_from(offset).expect("offset");
-                        send_read(
-                            &completed,
-                            generation,
-                            Ok(Some(make_packet(pts, 1, vec![1; 16]))),
-                            None,
-                        );
-                    }
-                    let info = ch_packets
-                        .read(PrepareWait::Poll)
-                        .expect("batched")
-                        .expect("info");
-                    assert_eq!(info.pts, Timestamp::new(index));
-                }
-                Ok(Some(info)) => assert_eq!(info.pts, Timestamp::new(index)),
-                other => panic!("unexpected outcome at {index}: {other:?}"),
-            }
-        }
-        assert!(matches!(requested.try_recv(), Ok(Request::Read { .. })));
-        request_count += 1;
-        assert_eq!(
-            request_count, 5,
-            "13 packets amortize to 1+3+3+3+refill requests"
-        );
-    }
-
-    #[kithara::test(native)]
-    #[kithara::hang_watchdog]
-    fn encoded_byte_target_admits_one_crossing_and_halts_over_target_read_ahead() {
-        let params = AudioCodecParameters::new();
-
-        // Case A: single oversized packet > 64 KiB crosses target, halts read-ahead until dropped.
-        let large_items = vec![
-            Ok(Some(make_packet(0, 10, vec![0xaa; 100 * 1024]))),
-            Ok(Some(make_packet(10, 10, vec![0xbb; 100 * 1024]))),
-        ];
-        let large_reader = ScriptedFormatReader::new(large_items);
-        let read_calls = Arc::clone(&large_reader.read_calls);
-        let layout = PacketLayout {
-            track_id: 0,
-            params: &params,
-            wav_block_align: None,
-            byte_pos_handle: None,
-        };
-        let mut packets =
-            Packets::new(Box::new(large_reader), layout, ReaderControl::new(None)).expect("large");
-
-        let pkt0 = packets
-            .read(PrepareWait::Wait)
-            .expect("oversized pkt0")
-            .expect("pkt0");
-        assert_eq!(pkt0.pts, Timestamp::ZERO);
-        assert_eq!(packets.data().len(), 100 * 1024);
-        assert_eq!(retained_bytes(&packets), 100 * 1024);
-        while packets.input_state() == InputState::Busy {
-            hang_tick!();
-            drain_replies(&mut packets, true).expect("drain large stop");
-            thread::yield_runnable();
-        }
-        assert_eq!(packets.input_state(), InputState::Idle);
-        assert_eq!(used_credits(&packets), 1);
-        assert_eq!(
-            read_calls.load(Ordering::Acquire),
-            1,
-            "oversized admitted crossing must halt further read-ahead until consumed"
-        );
-
-        let pkt1 = packets
-            .read(PrepareWait::Wait)
-            .expect("oversized pkt1")
-            .expect("pkt1");
-        assert_eq!(pkt1.pts, Timestamp::new(10));
-        assert_eq!(packets.data().len(), 100 * 1024);
-        assert!(packets.read(PrepareWait::Wait).expect("EOF").is_none());
-        assert_eq!(read_calls.load(Ordering::Acquire), 3);
-
-        // Case B: variable packets (20K + 20K + 30K = 70K > 64K) halt after crossing until < 64K.
-        let var_items = vec![
-            Ok(Some(make_packet(0, 1, vec![1; 20 * 1024]))),
-            Ok(Some(make_packet(1, 1, vec![2; 20 * 1024]))),
-            Ok(Some(make_packet(2, 1, vec![3; 30 * 1024]))),
-            Ok(Some(make_packet(3, 1, vec![4; 10 * 1024]))),
-        ];
-        let var_reader = ScriptedFormatReader::new(var_items);
-        let var_calls = Arc::clone(&var_reader.read_calls);
-        let var_layout = PacketLayout {
-            track_id: 0,
-            params: &params,
-            wav_block_align: None,
-            byte_pos_handle: None,
-        };
-        let mut var_packets =
-            Packets::new(Box::new(var_reader), var_layout, ReaderControl::new(None)).expect("var");
-
-        assert!(var_packets.read(PrepareWait::Wait).expect("v0").is_some());
-        while var_packets.input_state() == InputState::Busy {
-            hang_tick!();
-            drain_replies(&mut var_packets, true).expect("drain var stop");
-            thread::yield_runnable();
-        }
-        assert_eq!(var_calls.load(Ordering::Acquire), 3);
-        assert_eq!(retained_bytes(&var_packets), 70 * 1024);
-        assert!(var_packets.read(PrepareWait::Wait).expect("v1").is_some());
-        assert_eq!(retained_bytes(&var_packets), 50 * 1024);
-        assert_eq!(var_calls.load(Ordering::Acquire), 3);
-        assert!(var_packets.read(PrepareWait::Wait).expect("v2").is_some());
-        assert!(var_packets.read(PrepareWait::Wait).expect("v3").is_some());
-        assert!(
-            var_packets
-                .read(PrepareWait::Wait)
-                .expect("v_eof")
-                .is_none()
-        );
     }
 
     #[kithara::test]
@@ -1966,6 +1668,316 @@ mod tests {
                 .expect("MPEG track uses its packet clock")
                 .is_none()
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native {
+        use std::sync::atomic::AtomicUsize;
+
+        use kithara_platform::sync::CondvarGate;
+        use symphonia_core::{
+            formats::{FormatInfo, MediaInfo, Track, well_known::FORMAT_ID_MP3},
+            io::{MediaSourceStream, MediaSourceStreamOptions},
+            meta::{Metadata, MetadataLog},
+        };
+
+        use super::*;
+        use crate::symphonia::error;
+
+        fn wait_gate(gate: &CondvarGate<bool>) {
+            let mut guard = gate.lock();
+            while !*guard {
+                guard = gate.wait(guard);
+            }
+            drop(guard);
+        }
+
+        struct ScriptedFormatReader {
+            format: FormatInfo,
+            media: MediaInfo,
+            metadata: MetadataLog,
+            tracks: Vec<Track>,
+            items: VecDeque<Result<Option<Packet>>>,
+            read_calls: Arc<AtomicUsize>,
+            byte_pos: Arc<AtomicU64>,
+            gate_after: Option<usize>,
+            gate: Option<Arc<CondvarGate<bool>>>,
+            gate_entered: Option<Arc<CondvarGate<bool>>>,
+        }
+
+        impl ScriptedFormatReader {
+            fn new(items: Vec<Result<Option<Packet>>>) -> Self {
+                Self {
+                    format: FormatInfo {
+                        format: FORMAT_ID_MP3,
+                        short_name: "mp3",
+                        long_name: "MPEG Audio Layer 3",
+                    },
+                    media: MediaInfo::default(),
+                    metadata: MetadataLog::default(),
+                    tracks: Vec::new(),
+                    items: items.into(),
+                    read_calls: Arc::new(AtomicUsize::new(0)),
+                    byte_pos: Arc::new(AtomicU64::new(0)),
+                    gate_after: None,
+                    gate: None,
+                    gate_entered: None,
+                }
+            }
+        }
+
+        impl FormatReader for ScriptedFormatReader {
+            fn format_info(&self) -> &FormatInfo {
+                &self.format
+            }
+
+            fn media_info(&self) -> &MediaInfo {
+                &self.media
+            }
+
+            fn metadata(&mut self) -> Metadata<'_> {
+                self.metadata.metadata()
+            }
+
+            fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
+                let target = match to {
+                    SeekTo::Timestamp { ts, .. } => ts,
+                    SeekTo::Time { .. } => Timestamp::ZERO,
+                };
+                Ok(SeekedTo {
+                    track_id: 0,
+                    required_ts: target,
+                    actual_ts: target,
+                })
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &self.tracks
+            }
+
+            fn next_packet(&mut self) -> Result<Option<Packet>> {
+                let index = self.read_calls.fetch_add(1, Ordering::AcqRel);
+                if let (Some(limit), Some(gate)) = (self.gate_after, &self.gate)
+                    && index >= limit
+                {
+                    if let Some(entered) = &self.gate_entered {
+                        *entered.lock() = true;
+                        entered.notify_all();
+                    }
+                    wait_gate(gate);
+                }
+                let next = self.items.pop_front().unwrap_or(Ok(None));
+                if let Ok(Some(packet)) = &next {
+                    self.byte_pos.fetch_add(
+                        u64::try_from(packet.data.len()).unwrap_or(0),
+                        Ordering::Release,
+                    );
+                }
+                next
+            }
+
+            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+            where
+                Self: 's,
+            {
+                MediaSourceStream::new(
+                    Box::new(io::Cursor::new(Vec::<u8>::new())),
+                    MediaSourceStreamOptions::default(),
+                )
+            }
+        }
+
+        #[kithara::test(native)]
+        #[kithara::hang_watchdog]
+        fn window_amortizes_requests_and_publishes_first_packet_immediately() {
+            let gate = Arc::new(CondvarGate::new(false));
+            let entered = Arc::new(CondvarGate::new(false));
+            let items = (0..6_i64)
+                .map(|i| {
+                    Ok(Some(make_packet(
+                        i * 10,
+                        10,
+                        vec![u8::try_from(i).expect("byte"); 32],
+                    )))
+                })
+                .collect();
+            let mut reader = ScriptedFormatReader::new(items);
+            let read_calls = Arc::clone(&reader.read_calls);
+            let byte_pos = Arc::clone(&reader.byte_pos);
+            reader.gate_after = Some(1);
+            reader.gate = Some(Arc::clone(&gate));
+            reader.gate_entered = Some(Arc::clone(&entered));
+
+            let params = AudioCodecParameters::new();
+            let layout = PacketLayout {
+                track_id: 0,
+                params: &params,
+                wav_block_align: None,
+                byte_pos_handle: Some(byte_pos),
+            };
+            let mut packets =
+                Packets::new(Box::new(reader), layout, ReaderControl::new(None)).expect("packets");
+
+            let first = packets
+                .read(PrepareWait::Wait)
+                .expect("first packet must arrive while packet 2 is gated")
+                .expect("first packet");
+            assert_eq!(first.pts, Timestamp::ZERO);
+            assert_eq!(packets.data(), &[0; 32]);
+            assert_eq!(packets.byte_pos(), Some(32));
+            assert!(used_credits(&packets) <= NATIVE_PARSER_MAX_PREPARED_PACKETS);
+
+            wait_gate(&entered);
+            assert_eq!(packets.input_state(), InputState::Busy);
+            *gate.lock() = true;
+            gate.notify_all();
+
+            for i in 1..6_i64 {
+                hang_tick!();
+                let info = packets
+                    .read(PrepareWait::Wait)
+                    .expect("packet")
+                    .expect("present");
+                assert_eq!(info.pts, Timestamp::new(i * 10));
+                assert_eq!(packets.data(), &[u8::try_from(i).expect("byte"); 32]);
+                assert_eq!(
+                    packets.byte_pos(),
+                    Some(u64::try_from((i + 1) * 32).expect("byte pos"))
+                );
+                assert!(used_credits(&packets) <= NATIVE_PARSER_MAX_PREPARED_PACKETS);
+            }
+            assert!(packets.read(PrepareWait::Wait).expect("EOF").is_none());
+            assert_eq!(read_calls.load(Ordering::Acquire), 7);
+
+            let control2 = ReaderControl::new(None);
+            let (mut ch_packets, requested, completed) = test_packets(&control2);
+            let mut request_count = 0usize;
+            for index in 0..13_i64 {
+                hang_tick!();
+                match ch_packets.read(PrepareWait::Poll) {
+                    Err(error)
+                        if error::pending_reason(&error)
+                            == Some(PendingReason::NotReady(NotReadyCause::OperationPending)) =>
+                    {
+                        let (generation, credits, _) = next_read_gen(&requested);
+                        request_count += 1;
+                        for offset in 0..credits {
+                            let pts = index + i64::try_from(offset).expect("offset");
+                            send_read(
+                                &completed,
+                                generation,
+                                Ok(Some(make_packet(pts, 1, vec![1; 16]))),
+                                None,
+                            );
+                        }
+                        let info = ch_packets
+                            .read(PrepareWait::Poll)
+                            .expect("batched")
+                            .expect("info");
+                        assert_eq!(info.pts, Timestamp::new(index));
+                    }
+                    Ok(Some(info)) => assert_eq!(info.pts, Timestamp::new(index)),
+                    other => panic!("unexpected outcome at {index}: {other:?}"),
+                }
+            }
+            assert!(matches!(requested.try_recv(), Ok(Request::Read { .. })));
+            request_count += 1;
+            assert_eq!(
+                request_count, 5,
+                "13 packets amortize to 1+3+3+3+refill requests"
+            );
+        }
+
+        #[kithara::test(native)]
+        #[kithara::hang_watchdog]
+        fn encoded_byte_target_admits_one_crossing_and_halts_over_target_read_ahead() {
+            let params = AudioCodecParameters::new();
+
+            // Case A: single oversized packet > 64 KiB crosses target, halts read-ahead until dropped.
+            let large_items = vec![
+                Ok(Some(make_packet(0, 10, vec![0xaa; 100 * 1024]))),
+                Ok(Some(make_packet(10, 10, vec![0xbb; 100 * 1024]))),
+            ];
+            let large_reader = ScriptedFormatReader::new(large_items);
+            let read_calls = Arc::clone(&large_reader.read_calls);
+            let layout = PacketLayout {
+                track_id: 0,
+                params: &params,
+                wav_block_align: None,
+                byte_pos_handle: None,
+            };
+            let mut packets =
+                Packets::new(Box::new(large_reader), layout, ReaderControl::new(None))
+                    .expect("large");
+
+            let pkt0 = packets
+                .read(PrepareWait::Wait)
+                .expect("oversized pkt0")
+                .expect("pkt0");
+            assert_eq!(pkt0.pts, Timestamp::ZERO);
+            assert_eq!(packets.data().len(), 100 * 1024);
+            assert_eq!(retained_bytes(&packets), 100 * 1024);
+            while packets.input_state() == InputState::Busy {
+                hang_tick!();
+                drain_replies(&mut packets, true).expect("drain large stop");
+                thread::yield_runnable();
+            }
+            assert_eq!(packets.input_state(), InputState::Idle);
+            assert_eq!(used_credits(&packets), 1);
+            assert_eq!(
+                read_calls.load(Ordering::Acquire),
+                1,
+                "oversized admitted crossing must halt further read-ahead until consumed"
+            );
+
+            let pkt1 = packets
+                .read(PrepareWait::Wait)
+                .expect("oversized pkt1")
+                .expect("pkt1");
+            assert_eq!(pkt1.pts, Timestamp::new(10));
+            assert_eq!(packets.data().len(), 100 * 1024);
+            assert!(packets.read(PrepareWait::Wait).expect("EOF").is_none());
+            assert_eq!(read_calls.load(Ordering::Acquire), 3);
+
+            // Case B: variable packets (20K + 20K + 30K = 70K > 64K) halt after crossing until < 64K.
+            let var_items = vec![
+                Ok(Some(make_packet(0, 1, vec![1; 20 * 1024]))),
+                Ok(Some(make_packet(1, 1, vec![2; 20 * 1024]))),
+                Ok(Some(make_packet(2, 1, vec![3; 30 * 1024]))),
+                Ok(Some(make_packet(3, 1, vec![4; 10 * 1024]))),
+            ];
+            let var_reader = ScriptedFormatReader::new(var_items);
+            let var_calls = Arc::clone(&var_reader.read_calls);
+            let var_layout = PacketLayout {
+                track_id: 0,
+                params: &params,
+                wav_block_align: None,
+                byte_pos_handle: None,
+            };
+            let mut var_packets =
+                Packets::new(Box::new(var_reader), var_layout, ReaderControl::new(None))
+                    .expect("var");
+
+            assert!(var_packets.read(PrepareWait::Wait).expect("v0").is_some());
+            while var_packets.input_state() == InputState::Busy {
+                hang_tick!();
+                drain_replies(&mut var_packets, true).expect("drain var stop");
+                thread::yield_runnable();
+            }
+            assert_eq!(var_calls.load(Ordering::Acquire), 3);
+            assert_eq!(retained_bytes(&var_packets), 70 * 1024);
+            assert!(var_packets.read(PrepareWait::Wait).expect("v1").is_some());
+            assert_eq!(retained_bytes(&var_packets), 50 * 1024);
+            assert_eq!(var_calls.load(Ordering::Acquire), 3);
+            assert!(var_packets.read(PrepareWait::Wait).expect("v2").is_some());
+            assert!(var_packets.read(PrepareWait::Wait).expect("v3").is_some());
+            assert!(
+                var_packets
+                    .read(PrepareWait::Wait)
+                    .expect("v_eof")
+                    .is_none()
+            );
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
