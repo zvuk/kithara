@@ -210,6 +210,7 @@ fn combine_dyadic(linear: Dyadic, correction: Dyadic, sign: TransientSign) -> Op
 
 /// Combines linear dyadic advance `linear.num / 2^linear.bits` with signed
 /// finite `transient` and rounds ties-upward to Q32 units.
+#[inline(always)]
 pub(super) fn advance_q32(linear: Dyadic, transient: f64) -> Option<u128> {
     if transient == 0.0 {
         return nearest_q32_dyadic(linear.num, linear.bits);
@@ -235,6 +236,7 @@ pub(super) fn advance_q32(linear: Dyadic, transient: f64) -> Option<u128> {
 
 /// Converts `num / denom.den` (`den = odd * 2^shift`) to the exact `f64` bit
 /// pattern of the reduced coprime quotient `(num / g).to_f64() / (den / g).to_f64()`.
+#[inline(always)]
 pub(super) fn exact_ratio_f64(num: u128, denom: PreparedDenominator) -> Option<f64> {
     const EXACT_INT_LIMIT: u128 = 1u128 << f64::MANTISSA_DIGITS;
     if num == 0 {
