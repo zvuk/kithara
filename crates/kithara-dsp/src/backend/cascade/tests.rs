@@ -4,8 +4,6 @@ use fearless_simd::{Level, dispatch};
 use kithara_test_fixtures::portable::{harmonics, sawtooth};
 use kithara_test_utils::kithara;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-use super::super::accelerate;
 use super::core::{self, Cascade};
 use crate::{
     backend::route::table,
@@ -107,8 +105,8 @@ fn cascade_planes_equal_individual_filters_bit_for_bit() {
 #[kithara::test(platform = apple)]
 fn accelerate_cascade_planes_equal_individual_filters_bit_for_bit() {
     check_planes!(
-        accelerate::Cascade,
-        |filter: &mut accelerate::Cascade, planes: &mut [Vec<f32>], range| {
+        crate::backend::accelerate::Cascade,
+        |filter: &mut crate::backend::accelerate::Cascade, planes: &mut [Vec<f32>], range| {
             filter.process(planes, range).expect("matching planes");
         }
     );
