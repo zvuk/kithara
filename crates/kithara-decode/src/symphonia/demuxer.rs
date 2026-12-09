@@ -535,7 +535,7 @@ mod tests {
             None,
             None,
             None,
-            kithara_stream::ReaderControl::new(None),
+            ReaderControl::new(None),
         )
         .expect("WAV demuxer must build")
     }
@@ -544,7 +544,7 @@ mod tests {
     fn physical_eof_precedes_a_truncated_wav_declared_extent(tone_wav: &'static [u8]) {
         let mut demuxer = wav_demuxer(tone_wav);
         let declared = demuxer.duration().expect("declared WAV extent");
-        let mut end = kithara_platform::time::Duration::ZERO;
+        let mut end = Duration::ZERO;
         loop {
             match demuxer.next_frame().expect("physical WAV packet") {
                 DemuxOutcome::Frame(frame) => end = frame.pts + frame.duration,
@@ -555,7 +555,7 @@ mod tests {
         let crate::DecoderDuration::RawLength(declared) = declared else {
             panic!("WAV raw extent");
         };
-        assert!(end > kithara_platform::time::Duration::ZERO && end < declared);
+        assert!(end > Duration::ZERO && end < declared);
         assert!(matches!(
             demuxer.next_frame().expect("settled physical EOF"),
             DemuxOutcome::Eof
@@ -592,7 +592,7 @@ mod tests {
                 byte_map: None,
                 container: Some(kithara_stream::ContainerFormat::Mp4),
                 hint: Some("m4a".to_string()),
-                control: kithara_stream::ReaderControl::new(None),
+                control: ReaderControl::new(None),
             },
         )
         .expect("AAC M4A demuxer");

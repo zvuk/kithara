@@ -133,7 +133,7 @@ fn build(
     trim_silence: &[f32],
     demuxer: StubDemuxer,
     log: Arc<Mutex<CallLog>>,
-) -> ComposedDecoder<StubDemuxer, ConstFrameCodec, crate::test_pools::TestPools> {
+) -> ComposedDecoder<StubDemuxer, ConstFrameCodec, TestPools> {
     let codec = ConstFrameCodec::new(
         trim_silence.to_vec(),
         AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),

@@ -18,7 +18,7 @@ use crate::symphonia::{SymphoniaCodec, SymphoniaConfig, SymphoniaDemuxer};
 #[cfg(feature = "symphonia")]
 pub(super) fn build_mp3_decoder(
     tone_mp3: &[u8],
-) -> ComposedDecoder<SymphoniaDemuxer, SymphoniaCodec, crate::test_pools::TestPools> {
+) -> ComposedDecoder<SymphoniaDemuxer, SymphoniaCodec, TestPools> {
     let cursor = Cursor::new(tone_mp3.to_vec());
     let mss = MediaSourceStream::new(Box::new(cursor), MediaSourceStreamOptions::default());
     let mut hint = Hint::new();

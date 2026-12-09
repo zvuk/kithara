@@ -1682,6 +1682,7 @@ mod tests {
         };
 
         use super::*;
+        use crate::symphonia::error;
 
         fn wait_gate(gate: &CondvarGate<bool>) {
             let mut guard = gate.lock();
@@ -1855,7 +1856,7 @@ mod tests {
                 hang_tick!();
                 match ch_packets.read(PrepareWait::Poll) {
                     Err(error)
-                        if super::super::error::pending_reason(&error)
+                        if error::pending_reason(&error)
                             == Some(PendingReason::NotReady(NotReadyCause::OperationPending)) =>
                     {
                         let (generation, credits, _) = next_read_gen(&requested);
