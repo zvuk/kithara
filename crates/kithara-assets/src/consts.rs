@@ -2,10 +2,6 @@ use std::num::NonZeroUsize;
 
 use kithara_platform::time::Duration;
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const LAYER_ROOT: &str = "test_asset";
-
 /// Default [`ProcessedWriter`] transform pass size. One pass over a 64 `KiB`
 /// window keeps the pooled input and output buffers page-sized while still
 /// committing most resources in a handful of passes.
@@ -39,5 +35,6 @@ pub(crate) const HASH_PREFIX_BYTES: usize = 16;
 pub(crate) const DEFAULT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(5).unwrap();
 pub(crate) const DEFAULT_SEGMENT_RESERVATION: u64 = 1024 * 1024;
 
+/// Asset root the unit tests file their resources under.
 #[cfg(test)]
-pub(crate) const BUILDER_ROOT: &str = "test_asset";
+pub(crate) const TEST_ASSET_ROOT: &str = "test_asset";

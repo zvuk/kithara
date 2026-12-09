@@ -1,7 +1,5 @@
 use kithara_platform::sync::Arc;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::backend::DiskAssetStore;
 use crate::{
     backend::MemAssetStore,
     decorator::{
@@ -20,9 +18,6 @@ pub(crate) type OnInvalidatedFn = Arc<dyn Fn(&ResourceKey) + Send + Sync>;
 /// [`crate::ProcessCtx`], so the chain is not generic over context.
 pub(crate) type StoreChain<A, S> =
     LeaseAssets<CachedAssets<ProcessingAssets<EvictAssets<A, S>, S>, Arc<AssetStoreConfig<S>>>>;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type DiskStore<S> = StoreChain<DiskAssetStore, S>;
 
 /// Pending (writer) handle returned by the `Pending` arm of
 /// [`super::AssetStore::acquire_resource`]. Owns the streaming write + decrypt-on-commit

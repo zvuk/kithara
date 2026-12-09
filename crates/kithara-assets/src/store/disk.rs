@@ -6,12 +6,15 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_events::EventBus;
 use kithara_platform::{CancelScope, CancelToken, sync::Arc};
 
-use super::{AssetStore, builder::AssetStoreConfig, handle::StoreBackendInner};
+use super::{AssetStore, builder::AssetStoreConfig, chain::StoreChain, handle::StoreBackendInner};
 use crate::{
     backend::{AssetDeleter, DiskAssetDeleter, DiskAssetStore, indexed_path},
     decorator::{EvictDeps, EvictionEvents},
     index::{AvailabilityIndex, FlushHub, FlushPolicy, LruIndex, PinsIndex},
 };
+
+/// Fully decorated chain over the disk base store.
+pub(super) type DiskStore<S> = StoreChain<DiskAssetStore, S>;
 
 /// Everything [`AssetStore::open`] resolved before it picked the disk
 /// branch. Mirrors [`crate::backend::MemStoreSetup`] on the memory side: one bundle so the

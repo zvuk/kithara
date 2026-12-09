@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::env;
 use std::{num::NonZeroUsize, path::PathBuf};
 
 use dashmap::DashMap;
@@ -12,8 +10,6 @@ use kithara_events::EventBus;
 use kithara_platform::{CancelScope, CancelToken, sync::Arc, time::Duration};
 use serde::{Deserialize, Deserializer};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::disk::{DiskStoreSetup, fresh_temp_root, open_disk_backend};
 use super::{
     OnInvalidatedFn,
     chain::StoreChain,
@@ -44,16 +40,7 @@ pub enum StorageBackend {
 impl Default for StorageBackend {
     /// Disk under the platform temp dir; memory on wasm (no filesystem).
     fn default() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Self::Disk {
-                root: env::temp_dir().join("kithara"),
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Self::Memory
-        }
+        platform::default_backend()
     }
 }
 
@@ -211,50 +198,38 @@ where
     #[must_use]
     pub fn open(config: AssetStoreConfig<S>) -> Self {
         let config = Arc::new(config);
-        let backend = config.backend.clone();
-        let cancel = config.cancel.clone();
-        let event_bus = config.event_bus.clone();
-        let layouts = config.layouts.clone();
-
         let availability = AvailabilityIndex::new();
-        let pending_resources = PendingResourceIndex::new(CancelScope::new(cancel.clone()).token());
+        let pending_resources =
+            PendingResourceIndex::new(CancelScope::new(config.cancel.clone()).token());
         let transactions = ResourceTransactionIndex::default();
         let eviction = EvictionRouter::default();
-        let layouts = layouts.unwrap_or_default();
+        let layouts = config.layouts.clone().unwrap_or_default();
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let disk_root = match backend.unwrap_or_else(|| StorageBackend::Disk {
-            root: fresh_temp_root(),
-        }) {
-            StorageBackend::Memory => None,
-            StorageBackend::Disk { root } => Some(root),
+        let backend = match platform::selected_disk_backend(&config, &availability) {
+            Some(disk) => disk,
+            None => Self::open_memory_backend(&config, &availability, &eviction),
         };
 
-        #[cfg(target_arch = "wasm32")]
-        let _ = backend;
+        Self::new_handle(AssetStoreInner {
+            config,
+            availability,
+            pending_resources,
+            transactions,
+            eviction,
+            layouts,
+            backend,
+        })
+    }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(root_dir) = disk_root {
-            return Self::new_handle(AssetStoreInner {
-                config: Arc::clone(&config),
-                pending_resources,
-                transactions,
-                eviction,
-                layouts,
-                backend: open_disk_backend(DiskStoreSetup {
-                    config: Arc::clone(&config),
-                    root_dir,
-                    cancel,
-                    flush_hub: config.flush_hub.clone(),
-                    pools: config.pools.clone(),
-                    event_bus,
-                    availability: availability.clone(),
-                }),
-                availability,
-            });
-        }
-
-        let cancel = CancelScope::new(cancel).token();
+    /// Assemble the memory decorator chain. Memory bytes vanish on LRU
+    /// displacement, so the chain reports each invalidated key to the
+    /// availability index and the eviction router.
+    fn open_memory_backend(
+        config: &Arc<AssetStoreConfig<S>>,
+        availability: &AvailabilityIndex,
+        eviction: &EvictionRouter,
+    ) -> StoreBackendInner<S> {
+        let cancel = CancelScope::new(config.cancel.clone()).token();
         let pins = crate::index::PinsIndex::ephemeral();
         let lru = crate::index::LruIndex::ephemeral();
         let active_resources = Arc::new(DashMap::new());
@@ -267,7 +242,7 @@ where
         let mem = Arc::new(MemAssetStore::with_availability_and_deleter(
             MemStoreSetup {
                 active_resources,
-                config: Arc::clone(&config),
+                config: Arc::clone(config),
                 cancel: cancel.clone(),
                 availability: availability.clone(),
                 deleter: Arc::clone(&deleter),
@@ -284,24 +259,86 @@ where
             EvictDeps {
                 lru,
                 deleter,
-                config: Arc::clone(&config),
+                config: Arc::clone(config),
                 cancel,
-                events: EvictionEvents::new(event_bus),
+                events: EvictionEvents::new(config.event_bus.clone()),
                 pins,
             },
             Some(on_invalidated),
             true,
         );
 
-        Self::new_handle(AssetStoreInner {
-            config,
-            availability,
-            pending_resources,
-            transactions,
-            eviction,
-            layouts,
-            backend: StoreBackendInner::Memory { store },
-        })
+        StoreBackendInner::Memory { store }
+    }
+}
+
+/// Natively a store lives on disk unless its configuration selects memory.
+#[cfg(not(target_arch = "wasm32"))]
+mod platform {
+    use std::env;
+
+    use kithara_bufpool::HasPool;
+    use kithara_platform::sync::Arc;
+
+    use super::{AssetStoreConfig, AvailabilityIndex, StorageBackend, StoreBackendInner};
+    use crate::store::disk::{DiskStoreSetup, fresh_temp_root, open_disk_backend};
+
+    pub(super) fn default_backend() -> StorageBackend {
+        StorageBackend::Disk {
+            root: env::temp_dir().join("kithara"),
+        }
+    }
+
+    /// The disk backend the configuration selects, or `None` for memory. An
+    /// unset selection resolves to a fresh temp disk root.
+    pub(super) fn selected_disk_backend<S>(
+        config: &Arc<AssetStoreConfig<S>>,
+        availability: &AvailabilityIndex,
+    ) -> Option<StoreBackendInner<S>>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let selected = config
+            .backend
+            .clone()
+            .unwrap_or_else(|| StorageBackend::Disk {
+                root: fresh_temp_root(),
+            });
+        match selected {
+            StorageBackend::Memory => None,
+            StorageBackend::Disk { root } => Some(open_disk_backend(DiskStoreSetup {
+                config: Arc::clone(config),
+                root_dir: root,
+                cancel: config.cancel.clone(),
+                flush_hub: config.flush_hub.clone(),
+                pools: config.pools.clone(),
+                event_bus: config.event_bus.clone(),
+                availability: availability.clone(),
+            })),
+        }
+    }
+}
+
+/// Wasm has no filesystem: every store lives in memory.
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use kithara_bufpool::HasPool;
+    use kithara_platform::sync::Arc;
+
+    use super::{AssetStoreConfig, AvailabilityIndex, StorageBackend, StoreBackendInner};
+
+    pub(super) fn default_backend() -> StorageBackend {
+        StorageBackend::Memory
+    }
+
+    pub(super) fn selected_disk_backend<S>(
+        _: &Arc<AssetStoreConfig<S>>,
+        _: &AvailabilityIndex,
+    ) -> Option<StoreBackendInner<S>>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        None
     }
 }
 
@@ -388,7 +425,7 @@ mod tests {
             .backend(StorageBackend::Memory)
             .event_bus(bus)
             .build();
-        let key = ResourceKey::relative(consts::BUILDER_ROOT, "seg.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg.m4s");
 
         write_commit(store.acquire_resource(&key, None).unwrap(), b"data");
 
@@ -399,43 +436,8 @@ mod tests {
                 asset_root,
                 rel_path,
                 final_len: Some(4),
-            } if asset_root == consts::BUILDER_ROOT && rel_path == "seg.m4s"
+            } if asset_root == consts::TEST_ASSET_ROOT && rel_path == "seg.m4s"
         )));
-    }
-
-    /// A failed fetch must not cost the resource its future. The network
-    /// going away for a moment is the ordinary case: the same segment is
-    /// asked for again once it is back, and that request has to open a fresh
-    /// download rather than trip over the wreckage of the last one.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Duration::from_secs(5)))]
-    fn reacquire_after_failure_opens_a_fresh_download() {
-        let dir = tempdir().unwrap();
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Disk {
-                root: dir.path().into(),
-            })
-            .build();
-        let key = ResourceKey::relative(consts::BUILDER_ROOT, "seg.m4s");
-
-        let AcquisitionResult::Pending(writer) = store.acquire_resource(&key, None).unwrap() else {
-            panic!("expected a Pending writer");
-        };
-        // The reader the player parks on outlives the download, which is what
-        // routes the retry through the cached in-flight entry rather than a
-        // clean first acquisition.
-        let parked = writer.reader();
-        writer.write_at(0, b"half").unwrap();
-        writer.fail("network away".to_string());
-
-        let reacquired = store
-            .acquire_resource(&key, None)
-            .expect("a failed segment must be fetchable again");
-        assert!(
-            matches!(reacquired, AcquisitionResult::Pending(_)),
-            "the retry must get a writer, not the failed resource"
-        );
-        drop(parked);
     }
 
     #[kithara::test(timeout(Duration::from_secs(5)))]
@@ -446,7 +448,7 @@ mod tests {
             .backend(StorageBackend::Memory)
             .event_bus(bus)
             .build();
-        let key = ResourceKey::relative(consts::BUILDER_ROOT, "seg.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg.m4s");
         let writer = pending(store.acquire_resource(&key, None).unwrap());
 
         writer.fail("fixture failure".to_string());
@@ -458,37 +460,7 @@ mod tests {
                 asset_root,
                 rel_path,
                 reason,
-            } if asset_root == consts::BUILDER_ROOT && rel_path == "seg.m4s" && reason == "fixture failure"
-        )));
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Duration::from_secs(5)))]
-    fn quota_eviction_publishes_asset_evicted() {
-        let dir = tempdir().unwrap();
-        let bus = EventBus::new(8);
-        let mut events = bus.subscribe();
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Disk {
-                root: dir.path().into(),
-            })
-            .max_assets(1)
-            .event_bus(bus)
-            .build();
-
-        let key_a = ResourceKey::relative("asset-a", "seg0.m4s");
-        let key_b = ResourceKey::relative("asset-b", "seg0.m4s");
-        write_commit(store.acquire_resource(&key_a, None).unwrap(), b"a");
-        let _ = collect_events(&mut events);
-        write_commit(store.acquire_resource(&key_b, None).unwrap(), b"b");
-
-        let events = collect_events(&mut events);
-        assert!(events.iter().any(|event| matches!(
-            event,
-            AssetEvent::Evicted {
-                asset_root,
-                reason: EvictReason::QuotaAssets,
-            } if asset_root == "asset-a"
+            } if asset_root == consts::TEST_ASSET_ROOT && rel_path == "seg.m4s" && reason == "fixture failure"
         )));
     }
 
@@ -566,7 +538,7 @@ mod tests {
             })
             .build();
 
-        let key = ResourceKey::relative(consts::BUILDER_ROOT, "test.bin");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "test.bin");
         let writer = pending(store.acquire_resource(&key, None).unwrap());
         writer.write_at(0, b"hello").unwrap();
 
@@ -603,7 +575,7 @@ mod tests {
             .backend(StorageBackend::Memory)
             .build();
 
-        let key = ResourceKey::relative(consts::BUILDER_ROOT, "seg.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg.m4s");
         write_commit(store.acquire_resource(&key, None).unwrap(), b"data");
 
         let reader = store.open_resource(&key, None).unwrap();
@@ -615,7 +587,7 @@ mod tests {
     #[kithara::test(native, timeout(Duration::from_secs(5)))]
     fn disk_backend_persists_across_store_reopen() {
         let dir = tempdir().unwrap();
-        let key = ResourceKey::relative(consts::BUILDER_ROOT, "seg.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg.m4s");
 
         {
             let store = AssetStore::builder(crate::test_pools::pools())
@@ -643,7 +615,7 @@ mod tests {
     #[kithara::test(native, flash(false), timeout(Duration::from_secs(5)))]
     fn final_checkpoint_includes_a_writer_that_outlives_the_store() {
         let dir = tempdir().unwrap();
-        let key = ResourceKey::relative(consts::BUILDER_ROOT, "seg.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg.m4s");
         let hub = FlushHub::new(
             CancelScope::new(None).token(),
             FlushPolicy {
@@ -688,18 +660,6 @@ mod tests {
         assert!(!caps.contains(Capabilities::LEASE));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Duration::from_secs(5)))]
-    fn disk_defaults_all_capabilities() {
-        let dir = tempdir().unwrap();
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Disk {
-                root: dir.path().into(),
-            })
-            .build();
-        assert_eq!(store.capabilities(), Capabilities::all());
-    }
-
     #[kithara::test(timeout(Duration::from_secs(5)))]
     fn memory_retains_data_within_cache_capacity() {
         let backend = AssetStore::builder(crate::test_pools::pools())
@@ -708,7 +668,7 @@ mod tests {
             .build();
 
         let keys: Vec<ResourceKey> = (0..4)
-            .map(|i| ResourceKey::relative(consts::BUILDER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
 
         for key in &keys {
@@ -731,7 +691,7 @@ mod tests {
             .build();
 
         let keys: Vec<ResourceKey> = (0..4)
-            .map(|i| ResourceKey::relative(consts::BUILDER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
 
         for key in &keys {
@@ -752,7 +712,7 @@ mod tests {
             .backend(StorageBackend::Memory)
             .build();
         let keys: Vec<ResourceKey> = (0..3)
-            .map(|i| ResourceKey::relative(consts::BUILDER_ROOT, format!("track_{i}.mp3")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("track_{i}.mp3")))
             .collect();
 
         for key in &keys {
@@ -774,261 +734,333 @@ mod tests {
             .max_bytes(4)
             .backend(StorageBackend::Memory)
             .build();
-        let key = ResourceKey::relative(consts::BUILDER_ROOT, "oversized.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "oversized.mp3");
 
         write_commit(backend.acquire_resource(&key, None).unwrap(), b"12345678");
 
         assert!(backend.open_resource(&key, None).is_err());
     }
 
-    /// Pins the `local_queue_playlist_behavior_*` HLS+AES128 hang: a single-resource
-    /// disk deletion via `LeaseResource::drop` must invalidate `AvailabilityIndex`
-    /// synchronously. Otherwise `contains_range` keeps claiming a committed range
-    /// whose file is gone, and the HLS reader spins on `wait_range=Ready` / `read_at=Retry`
-    /// until the hang detector fires.
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Duration::from_secs(5)))]
-    fn red_test_lease_resource_drop_strands_availability_index() {
-        let dir = tempdir().unwrap();
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Disk {
-                root: dir.path().into(),
-            })
-            .build();
-        let seg_root = "seg_root";
+    mod native {
+        use super::*;
 
-        let target = ResourceKey::relative(seg_root, "v0_15.m4s");
-
-        write_commit(store.acquire_resource(&target, None).unwrap(), b"data");
-        assert!(store.contains_range(&target, 0..4));
-        let path = dir.path().join(seg_root).join("v0_15.m4s");
-        assert!(path.exists(), "file must exist after commit");
-
-        {
-            let AcquisitionResult::Ready(reader) = store.acquire_resource(&target, None).unwrap()
-            else {
-                panic!("committed resource must acquire as Ready");
-            };
-            let _writer2 = reader.reactivate().expect("BUG: reactivate committed");
-            // dropped without commit → LeaseWriter cleanup removes the file
-        }
-
-        assert!(
-            !path.exists(),
-            "LeaseResource::drop must have removed the file via inner.remove_resource — \
-             this confirms the bypass path before the divergence assertion"
-        );
-        assert!(
-            !store.contains_range(&target, 0..4),
-            "contains_range must NOT claim the range is ready after \
-             LeaseResource::drop deletes the on-disk file. \
-             AvailabilityIndex is the canonical reflection of disk \
-             state; the deletion path went through \
-             `inner.remove_resource` (LeaseAssets → DiskStore) and \
-             skipped `store::AssetStore::remove_resource`, the only \
-             place that calls `availability.remove`. Consequence in \
-             production: HLS reader spins on wait_range=Ready / \
-             read_at=Retry until hang_detector fires"
-        );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Duration::from_secs(5)))]
-    fn red_test_hydrated_index_strands_a_pruned_cache() {
-        let dir = tempdir().unwrap();
-        let seg_root = "seg_root";
-        let target = ResourceKey::relative(seg_root, "v0_15.m4s");
-        let path = dir.path().join(seg_root).join("v0_15.m4s");
-        let open_store = || {
-            AssetStore::builder(crate::test_pools::pools())
+        /// A failed fetch must not cost the resource its future. The network
+        /// going away for a moment is the ordinary case: the same segment is
+        /// asked for again once it is back, and that request has to open a fresh
+        /// download rather than trip over the wreckage of the last one.
+        #[kithara::test(timeout(Duration::from_secs(5)))]
+        fn reacquire_after_failure_opens_a_fresh_download() {
+            let dir = tempdir().unwrap();
+            let store = AssetStore::builder(crate::test_pools::pools())
                 .backend(StorageBackend::Disk {
                     root: dir.path().into(),
                 })
-                .build()
-        };
+                .build();
+            let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg.m4s");
 
-        {
-            let store = open_store();
+            let AcquisitionResult::Pending(writer) = store.acquire_resource(&key, None).unwrap()
+            else {
+                panic!("expected a Pending writer");
+            };
+            // The reader the player parks on outlives the download, which is what
+            // routes the retry through the cached in-flight entry rather than a
+            // clean first acquisition.
+            let parked = writer.reader();
+            writer.write_at(0, b"half").unwrap();
+            writer.fail("network away".to_string());
+
+            let reacquired = store
+                .acquire_resource(&key, None)
+                .expect("a failed segment must be fetchable again");
+            assert!(
+                matches!(reacquired, AcquisitionResult::Pending(_)),
+                "the retry must get a writer, not the failed resource"
+            );
+            drop(parked);
+        }
+
+        #[kithara::test(timeout(Duration::from_secs(5)))]
+        fn quota_eviction_publishes_asset_evicted() {
+            let dir = tempdir().unwrap();
+            let bus = EventBus::new(8);
+            let mut events = bus.subscribe();
+            let store = AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .max_assets(1)
+                .event_bus(bus)
+                .build();
+
+            let key_a = ResourceKey::relative("asset-a", "seg0.m4s");
+            let key_b = ResourceKey::relative("asset-b", "seg0.m4s");
+            write_commit(store.acquire_resource(&key_a, None).unwrap(), b"a");
+            let _ = collect_events(&mut events);
+            write_commit(store.acquire_resource(&key_b, None).unwrap(), b"b");
+
+            let events = collect_events(&mut events);
+            assert!(events.iter().any(|event| matches!(
+                event,
+                AssetEvent::Evicted {
+                    asset_root,
+                    reason: EvictReason::QuotaAssets,
+                } if asset_root == "asset-a"
+            )));
+        }
+
+        #[kithara::test(timeout(Duration::from_secs(5)))]
+        fn disk_defaults_all_capabilities() {
+            let dir = tempdir().unwrap();
+            let store = AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .build();
+            assert_eq!(store.capabilities(), Capabilities::all());
+        }
+
+        /// Pins the `local_queue_playlist_behavior_*` HLS+AES128 hang: a single-resource
+        /// disk deletion via `LeaseResource::drop` must invalidate `AvailabilityIndex`
+        /// synchronously. Otherwise `contains_range` keeps claiming a committed range
+        /// whose file is gone, and the HLS reader spins on `wait_range=Ready` / `read_at=Retry`
+        /// until the hang detector fires.
+        #[kithara::test(timeout(Duration::from_secs(5)))]
+        fn red_test_lease_resource_drop_strands_availability_index() {
+            let dir = tempdir().unwrap();
+            let store = AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .build();
+            let seg_root = "seg_root";
+
+            let target = ResourceKey::relative(seg_root, "v0_15.m4s");
+
             write_commit(store.acquire_resource(&target, None).unwrap(), b"data");
             assert!(store.contains_range(&target, 0..4));
-            store.checkpoint().expect("persist the availability index");
-        }
+            let path = dir.path().join(seg_root).join("v0_15.m4s");
+            assert!(path.exists(), "file must exist after commit");
 
-        assert!(
-            open_store().contains_range(&target, 0..4),
-            "a committed range must still be claimed after a restart"
-        );
-
-        fs::remove_file(&path).expect("prune the cached bytes");
-
-        assert!(
-            !open_store().contains_range(&target, 0..4),
-            "contains_range must NOT claim a range whose file is gone. \
-             The availability index is the canonical reflection of disk \
-             state, and hydration reads it back without asking whether the \
-             bytes are still there. Consequence in production: the HLS \
-             reader spins on wait_range=Ready / read_at=Retry, no fetch is \
-             ever dispatched for the slot, and the deck never loads"
-        );
-    }
-
-    /// Pins the second bypass behind the same HLS+AES128 hang: deleting a whole
-    /// `asset_root` directory (`delete_asset` and the two LRU-eviction paths) must
-    /// also clear the per-resource `AvailabilityIndex` entries. Otherwise stale
-    /// `contains_range`/`final_len` answers strand a deleted resource and the reader
-    /// spins on `wait_range=Ready` / `read_at=Retry` until the hang detector fires.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Duration::from_secs(5)))]
-    fn red_test_delete_asset_strands_availability_index() {
-        let dir = tempdir().unwrap();
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Disk {
-                root: dir.path().into(),
-            })
-            .build();
-        let seg_root = "seg_root";
-
-        let key_a = ResourceKey::relative(seg_root, "v0_15.m4s");
-        let key_b = ResourceKey::relative(seg_root, "v0_16.m4s");
-
-        for (key, payload) in [(&key_a, &b"aaaa"[..]), (&key_b, &b"bbbbb"[..])] {
-            write_commit(store.acquire_resource(key, None).unwrap(), payload);
-        }
-        assert!(store.contains_range(&key_a, 0..4));
-        assert!(store.contains_range(&key_b, 0..5));
-
-        let path_a = dir.path().join(seg_root).join("v0_15.m4s");
-        let path_b = dir.path().join(seg_root).join("v0_16.m4s");
-        assert!(path_a.exists());
-        assert!(path_b.exists());
-
-        store.delete_asset(seg_root).unwrap();
-
-        assert!(!path_a.exists(), "delete_asset must remove file A");
-        assert!(!path_b.exists(), "delete_asset must remove file B");
-
-        assert!(
-            !store.contains_range(&key_a, 0..4),
-            "contains_range(key_a) must NOT claim the range is ready \
-             after delete_asset. AvailabilityIndex still holds \
-             final_len/ranges for v0_15.m4s under `seg_root` because \
-             `delete_asset_dir` removes the directory without touching \
-             the per-resource availability map. Consequence in \
-             production: HLS reader spins on wait_range=Ready / \
-             read_at=Retry until hang_detector fires (the parallel \
-             `local_queue_playlist_behavior_symphonia` symptom)"
-        );
-        assert!(
-            !store.contains_range(&key_b, 0..5),
-            "contains_range(key_b) must NOT claim the range is ready \
-             after delete_asset. Same divergence as key_a — directory \
-             gone, per-resource entries stranded in AvailabilityIndex"
-        );
-        assert_eq!(
-            store.final_len(&key_a),
-            None,
-            "final_len(key_a) must be None after delete_asset — \
-             AvailabilityIndex must reflect that no bytes exist"
-        );
-        assert_eq!(
-            store.final_len(&key_b),
-            None,
-            "final_len(key_b) must be None after delete_asset"
-        );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
-    fn a_document_sets_the_cache_capacity_and_leaves_the_rest() {
-        let settings: AssetStoreConfigPatch =
-            serde_yaml_ng::from_str("cache_capacity: 32\n").expect("the document types");
-
-        assert_eq!(
-            settings.cache_capacity,
-            Some(NonZeroUsize::new(32).expect("nonzero"))
-        );
-        assert_eq!(settings.max_bytes, None, "a silent knob stays unset");
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
-    fn a_document_reads_the_processing_gate_poll_interval_as_humantime() {
-        let settings: AssetStoreConfigPatch =
-            serde_yaml_ng::from_str("processing_gate_poll_interval: 250ms\n")
-                .expect("the document types");
-
-        assert_eq!(
-            settings.processing_gate_poll_interval,
-            Some(Duration::from_millis(250))
-        );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
-    fn a_document_types_a_memory_backend() {
-        let settings: AssetStoreConfigPatch =
-            serde_yaml_ng::from_str("backend:\n  kind: memory\n").expect("the document types");
-
-        assert_eq!(settings.backend, Some(StorageBackend::Memory));
-    }
-
-    /// Pins ruling 108: `StorageBackend::Memory` is a unit variant, so
-    /// `deny_unknown_fields` only bites if the mirror type actually spells it
-    /// `Memory {}` rather than deriving on `StorageBackend` directly.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
-    fn a_memory_backend_with_a_stray_root_is_refused_and_names_it() {
-        let error = serde_yaml_ng::from_str::<StorageBackend>("kind: memory\nroot: /tmp/x\n")
-            .expect_err("a memory backend has no root to accept");
-
-        assert!(error.to_string().contains("root"), "{error}");
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native)]
-    fn a_disk_backend_types_its_root() {
-        let backend: StorageBackend =
-            serde_yaml_ng::from_str("kind: disk\nroot: /tmp/x\n").expect("a valid disk backend");
-
-        assert_eq!(
-            backend,
-            StorageBackend::Disk {
-                root: PathBuf::from("/tmp/x")
+            {
+                let AcquisitionResult::Ready(reader) =
+                    store.acquire_resource(&target, None).unwrap()
+                else {
+                    panic!("committed resource must acquire as Ready");
+                };
+                let _writer2 = reader.reactivate().expect("BUG: reactivate committed");
+                // dropped without commit → LeaseWriter cleanup removes the file
             }
-        );
-    }
 
-    /// The plumbing end to end: a document's `cache_capacity` reaches the
-    /// builder through `maybe_cache_capacity` and the store enforces it, not
-    /// just the settings struct that reports it.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Duration::from_secs(5)))]
-    fn a_store_built_from_the_documents_settings_enforces_the_capacity_it_named() {
-        let settings: AssetStoreConfigPatch =
-            serde_yaml_ng::from_str("cache_capacity: 1\n").expect("the document types");
-
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Memory)
-            .maybe_cache_capacity(settings.cache_capacity)
-            .build();
-
-        let keys: Vec<ResourceKey> = (0..2)
-            .map(|i| ResourceKey::relative(consts::BUILDER_ROOT, format!("seg_{i}.m4s")))
-            .collect();
-        for key in &keys {
-            write_commit(store.acquire_resource(key, None).unwrap(), b"data");
+            assert!(
+                !path.exists(),
+                "LeaseResource::drop must have removed the file via inner.remove_resource — \
+                 this confirms the bypass path before the divergence assertion"
+            );
+            assert!(
+                !store.contains_range(&target, 0..4),
+                "contains_range must NOT claim the range is ready after \
+                 LeaseResource::drop deletes the on-disk file. \
+                 AvailabilityIndex is the canonical reflection of disk \
+                 state; the deletion path went through \
+                 `inner.remove_resource` (LeaseAssets → DiskStore) and \
+                 skipped `store::AssetStore::remove_resource`, the only \
+                 place that calls `availability.remove`. Consequence in \
+                 production: HLS reader spins on wait_range=Ready / \
+                 read_at=Retry until hang_detector fires"
+            );
         }
 
-        assert!(
-            store.open_resource(&keys[0], None).is_err(),
-            "the document's cache_capacity of 1 must evict the first \
-             resource once a second one lands"
-        );
-        assert!(
-            store.open_resource(&keys[1], None).is_ok(),
-            "the resource that fits the capacity must still open -- without \
-             this the eviction assertion above would also pass if opening \
-             failed for some unrelated reason"
-        );
+        #[kithara::test(timeout(Duration::from_secs(5)))]
+        fn red_test_hydrated_index_strands_a_pruned_cache() {
+            let dir = tempdir().unwrap();
+            let seg_root = "seg_root";
+            let target = ResourceKey::relative(seg_root, "v0_15.m4s");
+            let path = dir.path().join(seg_root).join("v0_15.m4s");
+            let open_store = || {
+                AssetStore::builder(crate::test_pools::pools())
+                    .backend(StorageBackend::Disk {
+                        root: dir.path().into(),
+                    })
+                    .build()
+            };
+
+            {
+                let store = open_store();
+                write_commit(store.acquire_resource(&target, None).unwrap(), b"data");
+                assert!(store.contains_range(&target, 0..4));
+                store.checkpoint().expect("persist the availability index");
+            }
+
+            assert!(
+                open_store().contains_range(&target, 0..4),
+                "a committed range must still be claimed after a restart"
+            );
+
+            fs::remove_file(&path).expect("prune the cached bytes");
+
+            assert!(
+                !open_store().contains_range(&target, 0..4),
+                "contains_range must NOT claim a range whose file is gone. \
+                 The availability index is the canonical reflection of disk \
+                 state, and hydration reads it back without asking whether the \
+                 bytes are still there. Consequence in production: the HLS \
+                 reader spins on wait_range=Ready / read_at=Retry, no fetch is \
+                 ever dispatched for the slot, and the deck never loads"
+            );
+        }
+
+        /// Pins the second bypass behind the same HLS+AES128 hang: deleting a whole
+        /// `asset_root` directory (`delete_asset` and the two LRU-eviction paths) must
+        /// also clear the per-resource `AvailabilityIndex` entries. Otherwise stale
+        /// `contains_range`/`final_len` answers strand a deleted resource and the reader
+        /// spins on `wait_range=Ready` / `read_at=Retry` until the hang detector fires.
+        #[kithara::test(timeout(Duration::from_secs(5)))]
+        fn red_test_delete_asset_strands_availability_index() {
+            let dir = tempdir().unwrap();
+            let store = AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .build();
+            let seg_root = "seg_root";
+
+            let key_a = ResourceKey::relative(seg_root, "v0_15.m4s");
+            let key_b = ResourceKey::relative(seg_root, "v0_16.m4s");
+
+            for (key, payload) in [(&key_a, &b"aaaa"[..]), (&key_b, &b"bbbbb"[..])] {
+                write_commit(store.acquire_resource(key, None).unwrap(), payload);
+            }
+            assert!(store.contains_range(&key_a, 0..4));
+            assert!(store.contains_range(&key_b, 0..5));
+
+            let path_a = dir.path().join(seg_root).join("v0_15.m4s");
+            let path_b = dir.path().join(seg_root).join("v0_16.m4s");
+            assert!(path_a.exists());
+            assert!(path_b.exists());
+
+            store.delete_asset(seg_root).unwrap();
+
+            assert!(!path_a.exists(), "delete_asset must remove file A");
+            assert!(!path_b.exists(), "delete_asset must remove file B");
+
+            assert!(
+                !store.contains_range(&key_a, 0..4),
+                "contains_range(key_a) must NOT claim the range is ready \
+                 after delete_asset. AvailabilityIndex still holds \
+                 final_len/ranges for v0_15.m4s under `seg_root` because \
+                 `delete_asset_dir` removes the directory without touching \
+                 the per-resource availability map. Consequence in \
+                 production: HLS reader spins on wait_range=Ready / \
+                 read_at=Retry until hang_detector fires (the parallel \
+                 `local_queue_playlist_behavior_symphonia` symptom)"
+            );
+            assert!(
+                !store.contains_range(&key_b, 0..5),
+                "contains_range(key_b) must NOT claim the range is ready \
+                 after delete_asset. Same divergence as key_a — directory \
+                 gone, per-resource entries stranded in AvailabilityIndex"
+            );
+            assert_eq!(
+                store.final_len(&key_a),
+                None,
+                "final_len(key_a) must be None after delete_asset — \
+                 AvailabilityIndex must reflect that no bytes exist"
+            );
+            assert_eq!(
+                store.final_len(&key_b),
+                None,
+                "final_len(key_b) must be None after delete_asset"
+            );
+        }
+
+        #[kithara::test(native)]
+        fn a_document_sets_the_cache_capacity_and_leaves_the_rest() {
+            let settings: AssetStoreConfigPatch =
+                serde_yaml_ng::from_str("cache_capacity: 32\n").expect("the document types");
+
+            assert_eq!(
+                settings.cache_capacity,
+                Some(NonZeroUsize::new(32).expect("nonzero"))
+            );
+            assert_eq!(settings.max_bytes, None, "a silent knob stays unset");
+        }
+
+        #[kithara::test(native)]
+        fn a_document_reads_the_processing_gate_poll_interval_as_humantime() {
+            let settings: AssetStoreConfigPatch =
+                serde_yaml_ng::from_str("processing_gate_poll_interval: 250ms\n")
+                    .expect("the document types");
+
+            assert_eq!(
+                settings.processing_gate_poll_interval,
+                Some(Duration::from_millis(250))
+            );
+        }
+
+        #[kithara::test(native)]
+        fn a_document_types_a_memory_backend() {
+            let settings: AssetStoreConfigPatch =
+                serde_yaml_ng::from_str("backend:\n  kind: memory\n").expect("the document types");
+
+            assert_eq!(settings.backend, Some(StorageBackend::Memory));
+        }
+
+        /// Pins ruling 108: `StorageBackend::Memory` is a unit variant, so
+        /// `deny_unknown_fields` only bites if the mirror type actually spells it
+        /// `Memory {}` rather than deriving on `StorageBackend` directly.
+        #[kithara::test(native)]
+        fn a_memory_backend_with_a_stray_root_is_refused_and_names_it() {
+            let error = serde_yaml_ng::from_str::<StorageBackend>("kind: memory\nroot: /tmp/x\n")
+                .expect_err("a memory backend has no root to accept");
+
+            assert!(error.to_string().contains("root"), "{error}");
+        }
+
+        #[kithara::test(native)]
+        fn a_disk_backend_types_its_root() {
+            let backend: StorageBackend = serde_yaml_ng::from_str("kind: disk\nroot: /tmp/x\n")
+                .expect("a valid disk backend");
+
+            assert_eq!(
+                backend,
+                StorageBackend::Disk {
+                    root: PathBuf::from("/tmp/x")
+                }
+            );
+        }
+
+        /// The plumbing end to end: a document's `cache_capacity` reaches the
+        /// builder through `maybe_cache_capacity` and the store enforces it, not
+        /// just the settings struct that reports it.
+        #[kithara::test(timeout(Duration::from_secs(5)))]
+        fn a_store_built_from_the_documents_settings_enforces_the_capacity_it_named() {
+            let settings: AssetStoreConfigPatch =
+                serde_yaml_ng::from_str("cache_capacity: 1\n").expect("the document types");
+
+            let store = AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Memory)
+                .maybe_cache_capacity(settings.cache_capacity)
+                .build();
+
+            let keys: Vec<ResourceKey> = (0..2)
+                .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
+                .collect();
+            for key in &keys {
+                write_commit(store.acquire_resource(key, None).unwrap(), b"data");
+            }
+
+            assert!(
+                store.open_resource(&keys[0], None).is_err(),
+                "the document's cache_capacity of 1 must evict the first \
+                 resource once a second one lands"
+            );
+            assert!(
+                store.open_resource(&keys[1], None).is_ok(),
+                "the resource that fits the capacity must still open -- without \
+                 this the eviction assertion above would also pass if opening \
+                 failed for some unrelated reason"
+            );
+        }
     }
 }

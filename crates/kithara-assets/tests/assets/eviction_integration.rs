@@ -13,9 +13,10 @@ use kithara_test_utils::{
     kithara, temp_dir,
 };
 
-use super::support::{LiteralLayout, asset_dir_exists, literal_layouts, pending, resource, source};
+use super::support::{
+    LiteralLayout, literal_layouts, pending, platform::asset_dir_exists, resource, source,
+};
 
-#[cfg(not(target_arch = "wasm32"))]
 fn asset_scope_with_root(
     temp_dir: &kithara_test_utils::TestTempDir,
     asset_root: &str,

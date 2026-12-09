@@ -1,13 +1,7 @@
-use std::collections::HashSet;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-
 pub(super) use kithara_assets::mock::xor_processor;
 use kithara_assets::{
-    AcquisitionResult, AssetLayout, AssetLayoutRegistry, AssetResource, AssetResourceState,
-    AssetScope, AssetSource, AssetStore, Assets, AssetsResult, ReadSide, ResourceKey,
-    StorageBackend, WriteSide,
-    index::{PinDurability, PinsIndex as InnerPinsIndex},
+    AcquisitionResult, AssetLayout, AssetLayoutRegistry, AssetResource, AssetScope, AssetSource,
+    AssetStore, ReadSide, WriteSide,
 };
 use kithara_platform::sync::Arc;
 use kithara_test_utils::{
@@ -68,27 +62,12 @@ pub(super) fn pending<W: WriteSide>(acquisition: AcquisitionResult<W, W::Reader>
 }
 
 pub(super) fn asset_scope(temp_dir: &TestTempDir, asset_root: &str) -> AssetScope<TestPools> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let backend = StorageBackend::Disk {
-        root: temp_dir.path().into(),
-    };
-    #[cfg(target_arch = "wasm32")]
-    let backend = {
-        let _ = temp_dir;
-        StorageBackend::Memory
-    };
-
     AssetStore::builder(pools())
-        .backend(backend)
+        .backend(platform::test_backend(temp_dir))
         .layouts(literal_layouts())
         .build()
         .scope::<LiteralLayout>(&source(asset_root))
         .expect("scope")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn asset_dir_exists(root: &Path, asset_root: &str) -> bool {
-    root.join(asset_root).exists()
 }
 
 /// Reads up to `len` bytes from `reader` at `offset`.
@@ -100,46 +79,79 @@ pub(super) fn read_bytes<R: ReadSide>(reader: &R, offset: u64, len: usize) -> Ve
     buf[..read].to_vec()
 }
 
-/// `true` when `key` resolves to a committed resource.
+/// Native tests keep their bytes on disk under the test's temp dir.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn has_committed_resource(store: &AssetStore<TestPools>, key: &ResourceKey) -> bool {
-    matches!(
-        store.resource_state(key),
-        Ok(AssetResourceState::Committed { .. })
-    )
-}
+pub(super) mod platform {
+    use std::{collections::HashSet, fs, path::Path};
 
-/// Disk-backed pins index at `<root_dir>/_index/pins.bin` of `assets`, with
-/// whole-set `load` / `store`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) struct PinsIndex {
-    inner: InnerPinsIndex,
-}
+    use kithara_assets::{
+        AssetResourceState, AssetStore, Assets, AssetsResult, ResourceKey, StorageBackend,
+        index::{PinDurability, PinsIndex as InnerPinsIndex},
+    };
+    use kithara_test_utils::{
+        TestTempDir,
+        bufpool::{TestPools, pools},
+    };
 
-#[cfg(not(target_arch = "wasm32"))]
-impl PinsIndex {
-    pub(super) fn open<A: Assets>(assets: &A) -> Self {
-        let path = assets.root_dir().join("_index").join("pins.bin");
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("create the pins index directory");
-        }
-        Self {
-            inner: InnerPinsIndex::with_persist_at(path, pools().get::<u8>()),
+    pub(crate) fn test_backend(temp_dir: &TestTempDir) -> StorageBackend {
+        StorageBackend::Disk {
+            root: temp_dir.path().into(),
         }
     }
 
-    pub(super) fn load(&self) -> HashSet<String> {
-        self.inner.snapshot()
+    pub(crate) fn asset_dir_exists(root: &Path, asset_root: &str) -> bool {
+        root.join(asset_root).exists()
     }
 
-    pub(super) fn store(&self, pins: &HashSet<String>) -> AssetsResult<()> {
-        let current = self.inner.snapshot();
-        for outdated in current.difference(pins) {
-            self.inner.remove(outdated, PinDurability::Durable)?;
+    /// `true` when `key` resolves to a committed resource.
+    pub(crate) fn has_committed_resource(store: &AssetStore<TestPools>, key: &ResourceKey) -> bool {
+        matches!(
+            store.resource_state(key),
+            Ok(AssetResourceState::Committed { .. })
+        )
+    }
+
+    /// Disk-backed pins index at `<root_dir>/_index/pins.bin` of `assets`, with
+    /// whole-set `load` / `store`.
+    pub(crate) struct PinsIndex {
+        inner: InnerPinsIndex,
+    }
+
+    impl PinsIndex {
+        pub(crate) fn open<A: Assets>(assets: &A) -> Self {
+            let path = assets.root_dir().join("_index").join("pins.bin");
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("create the pins index directory");
+            }
+            Self {
+                inner: InnerPinsIndex::with_persist_at(path, pools().get::<u8>()),
+            }
         }
-        for added in pins.difference(&current) {
-            self.inner.add(added, PinDurability::Durable)?;
+
+        pub(crate) fn load(&self) -> HashSet<String> {
+            self.inner.snapshot()
         }
-        self.inner.flush()
+
+        pub(crate) fn store(&self, pins: &HashSet<String>) -> AssetsResult<()> {
+            let current = self.inner.snapshot();
+            for outdated in current.difference(pins) {
+                self.inner.remove(outdated, PinDurability::Durable)?;
+            }
+            for added in pins.difference(&current) {
+                self.inner.add(added, PinDurability::Durable)?;
+            }
+            self.inner.flush()
+        }
+    }
+}
+
+/// Wasm has no filesystem: tests keep their bytes in memory.
+#[cfg(target_arch = "wasm32")]
+pub(super) mod platform {
+    use kithara_assets::StorageBackend;
+    use kithara_test_utils::TestTempDir;
+
+    pub(crate) fn test_backend(_: &TestTempDir) -> StorageBackend {
+        StorageBackend::Memory
     }
 }

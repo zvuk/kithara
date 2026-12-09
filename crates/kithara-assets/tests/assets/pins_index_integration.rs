@@ -1,4 +1,3 @@
-#![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
 use std::{
@@ -11,7 +10,7 @@ use kithara_assets::DiskAssetStore;
 use kithara_platform::{CancelToken, time::Duration};
 use kithara_test_utils::{kithara, temp_dir};
 
-use super::support::PinsIndex;
+use super::support::platform::PinsIndex;
 
 fn pins_path(root: &Path) -> PathBuf {
     root.join("_index").join("pins.bin")

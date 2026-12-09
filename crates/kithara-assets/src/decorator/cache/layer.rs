@@ -579,8 +579,7 @@ where
     }
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::{fs, path::Path};
 
@@ -749,11 +748,11 @@ mod tests {
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
         let cached = CachedAssets::with_policy(disk, policy.clone(), None, false);
         for i in 0..3 {
-            let key = ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s"));
+            let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s"));
             commit_writer(cached.acquire_resource(&key, None).unwrap(), b"data");
         }
         *policy.capacity.lock() = NonZeroUsize::new(1).unwrap();
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "seg_3.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg_3.m4s");
         commit_writer(cached.acquire_resource(&key, None).unwrap(), b"data");
         assert_eq!(cached.cache.lock().len(), 1);
     }
@@ -765,7 +764,7 @@ mod tests {
         let cached = make_cached(dir.path(), cap);
 
         let keys: Vec<ResourceKey> = (0..4)
-            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
 
         for key in &keys {
@@ -802,7 +801,7 @@ mod tests {
         let cached = CachedAssets::new(disk, NonZeroUsize::new(2).unwrap(), Some(cb), false);
 
         let keys: Vec<ResourceKey> = (0..3)
-            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
         for key in &keys {
             commit_writer(cached.acquire_resource(key, None).unwrap(), b"data");
@@ -836,7 +835,7 @@ mod tests {
         let cached = CachedAssets::new(mem, NonZeroUsize::new(2).unwrap(), Some(cb), true);
 
         let keys: Vec<ResourceKey> = (0..3)
-            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
         for key in &keys {
             commit_writer(cached.acquire_resource(key, None).unwrap(), b"data");
@@ -862,7 +861,7 @@ mod tests {
         let (mut invalidations, cb) = record_invalidations();
         let cached = CachedAssets::new(mem, NonZeroUsize::new(3).unwrap(), Some(cb), true);
         let keys: Vec<ResourceKey> = (0..5)
-            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
         let mut readers = Vec::new();
         for key in &keys[..3] {
@@ -900,7 +899,7 @@ mod tests {
             true,
             Some(3),
         );
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "retained.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "retained.mp3");
         let writer = pending(cached.acquire_resource(&key, None).unwrap()).retain();
         writer.write_at(0, b"data").unwrap();
 
@@ -921,7 +920,7 @@ mod tests {
         let cached = make_cached(dir.path(), cap);
 
         let keys: Vec<ResourceKey> = (0..5)
-            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
 
         let first = pending(cached.acquire_resource(&keys[0], None).unwrap()).retain();
@@ -949,7 +948,7 @@ mod tests {
         let cached = make_cached(dir.path(), cap);
 
         let keys: Vec<ResourceKey> = (0..5)
-            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
 
         let first = pending(cached.acquire_resource(&keys[0], None).unwrap()).retain();
@@ -977,7 +976,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(5).unwrap();
         let cached = make_cached(dir.path(), cap);
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
 
         let writer = pending(cached.acquire_resource(&key, None).unwrap());
         let AcquisitionResult::Joined(joined) = cached.acquire_resource(&key, None).unwrap() else {
@@ -1021,7 +1020,7 @@ mod tests {
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "doc.bin");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "doc.bin");
         let woken = Arc::new(AcquireOnWake {
             cached: make_cached(dir.path(), NonZeroUsize::new(5).unwrap()),
             key: key.clone(),
@@ -1061,7 +1060,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(5).unwrap();
         let cached = make_cached(dir.path(), cap);
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
 
         commit_writer(cached.acquire_resource(&key, None).unwrap(), b"hello");
 
@@ -1077,12 +1076,12 @@ mod tests {
         let cap = NonZeroUsize::new(5).unwrap();
         let cached = make_cached(dir.path(), cap);
 
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "delete_me.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "delete_me.mp3");
         let _res = pending(cached.acquire_resource(&key, None).unwrap());
 
         assert!(!cached.cache.lock().is_empty());
 
-        cached.delete_asset(consts::LAYER_ROOT).unwrap();
+        cached.delete_asset(consts::TEST_ASSET_ROOT).unwrap();
 
         assert_eq!(cached.cache.lock().len(), 0);
     }
@@ -1093,7 +1092,7 @@ mod tests {
         let cap = NonZeroUsize::new(5).unwrap();
         let cached = make_cached(dir.path(), cap);
 
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "remove_me.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "remove_me.mp3");
         commit_writer(cached.acquire_resource(&key, None).unwrap(), b"data");
 
         assert!(matches!(
@@ -1112,7 +1111,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(3).unwrap();
         let cached = make_cached(dir.path(), cap);
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "committed.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "committed.m4s");
 
         commit_writer(cached.acquire_resource(&key, None).unwrap(), b"hello");
 
@@ -1157,16 +1156,16 @@ mod tests {
         let cap = NonZeroUsize::new(2).unwrap();
         let cached = make_cached(dir.path(), cap);
 
-        let key_a = ResourceKey::relative(consts::LAYER_ROOT, "a.m4s");
+        let key_a = ResourceKey::relative(consts::TEST_ASSET_ROOT, "a.m4s");
         commit_writer(cached.acquire_resource(&key_a, None).unwrap(), b"aaaa");
 
-        let key_b = ResourceKey::relative(consts::LAYER_ROOT, "b.m4s");
+        let key_b = ResourceKey::relative(consts::TEST_ASSET_ROOT, "b.m4s");
         commit_writer(cached.acquire_resource(&key_b, None).unwrap(), b"bbbb");
 
-        let key_c = ResourceKey::relative(consts::LAYER_ROOT, "c.m4s");
+        let key_c = ResourceKey::relative(consts::TEST_ASSET_ROOT, "c.m4s");
         commit_writer(cached.acquire_resource(&key_c, None).unwrap(), b"cccc");
 
-        let a_path = dir.path().join(consts::LAYER_ROOT).join("a.m4s");
+        let a_path = dir.path().join(consts::TEST_ASSET_ROOT).join("a.m4s");
         assert!(a_path.exists(), "committed data must remain on disk");
         assert_eq!(fs::read(&a_path).unwrap(), b"aaaa");
     }
@@ -1196,7 +1195,7 @@ mod tests {
         let cap = NonZeroUsize::new(5).unwrap();
         let cached = Arc::new(make_cached(dir.path(), cap));
 
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "concurrent.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "concurrent.m4s");
         let key2 = key.clone();
         let cached2 = Arc::clone(&cached);
 
@@ -1255,8 +1254,8 @@ mod tests {
         ));
         let (cached, log) = observing_cached(mem, NonZeroUsize::new(1).unwrap(), None);
 
-        let key0 = ResourceKey::relative(consts::LAYER_ROOT, "seg_0.m4s");
-        let key1 = ResourceKey::relative(consts::LAYER_ROOT, "seg_1.m4s");
+        let key0 = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg_0.m4s");
+        let key1 = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg_1.m4s");
         commit_writer(cached.acquire_resource(&key0, None).unwrap(), b"data");
         commit_writer(cached.acquire_resource(&key1, None).unwrap(), b"data");
 
@@ -1279,7 +1278,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
         let keys: Vec<ResourceKey> = (0..3)
-            .map(|i| ResourceKey::relative(consts::LAYER_ROOT, format!("seg_{i}.m4s")))
+            .map(|i| ResourceKey::relative(consts::TEST_ASSET_ROOT, format!("seg_{i}.m4s")))
             .collect();
 
         // Seed committed files on disk, then wrap the store in a 2-slot,
@@ -1330,10 +1329,10 @@ mod tests {
         let policy = MockCachePolicy::new(NonZeroUsize::new(3).unwrap(), Some(u64::MAX));
         let cached = CachedAssets::with_policy(mem, policy.clone(), Some(cb), true);
 
-        let seeded = ResourceKey::relative(consts::LAYER_ROOT, "seeded.m4s");
+        let seeded = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seeded.m4s");
         commit_writer(cached.acquire_resource(&seeded, None).unwrap(), b"data");
 
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
 
         // Arm byte enforcement below the retained 4 bytes before joining so an
         // accidental completion or enforcement on the join path trims and invalidates.
@@ -1394,7 +1393,7 @@ mod tests {
 
         // Seed a committed entry so an accidental cache insertion (or its
         // enforcement) must displace or trim it and fire an invalidation.
-        let seeded = ResourceKey::relative(consts::LAYER_ROOT, "seeded.m4s");
+        let seeded = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seeded.m4s");
         commit_writer(cached.acquire_resource(&seeded, None).unwrap(), b"data");
 
         // Arm byte enforcement below the retained 4 bytes.
@@ -1430,10 +1429,10 @@ mod tests {
         let policy = MockCachePolicy::new(NonZeroUsize::new(3).unwrap(), Some(u64::MAX));
         let cached = CachedAssets::with_policy(Arc::clone(&disk), policy.clone(), Some(cb), true);
 
-        let seeded = ResourceKey::relative(consts::LAYER_ROOT, "seeded.m4s");
+        let seeded = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seeded.m4s");
         commit_writer(cached.acquire_resource(&seeded, None).unwrap(), b"data");
 
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "dead.m4s");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "dead.m4s");
 
         // A failed writer leaves a dead cache entry.
         let writer = pending(cached.acquire_resource(&key, None).unwrap());

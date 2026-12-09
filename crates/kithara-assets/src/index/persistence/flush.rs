@@ -13,7 +13,7 @@ use kithara_platform::{
     time::Duration,
 };
 
-use super::{cell::PublicationState, worker::WorkerSlot};
+use super::{WorkerSlot, cell::PublicationState};
 use crate::error::AssetsResult;
 
 /// Source that can serialise its in-memory state to disk on demand.
@@ -277,8 +277,7 @@ pub(crate) fn flush_sync<S: Flushable>(source: &Arc<S>) -> AssetsResult<()> {
     flush_sync_locked(source)
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 

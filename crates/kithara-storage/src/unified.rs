@@ -11,8 +11,6 @@ use crate::{
     AtomicChunked, MemDriver, MemResource, StorageResult,
     resource::{ResourceStatus, WaitOutcome},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{MmapDriver, MmapResource, ResourceRead};
 
 /// Cloneable disk/memory resource, uniformly wrapped in [`AtomicChunked`].
 /// Fresh segment writes use tmp-and-rename atomic commits; committed reopens and memory
@@ -21,24 +19,33 @@ use crate::{MmapDriver, MmapResource, ResourceRead};
 pub enum StorageResource {
     /// File-backed mmap resource (atomic or passthrough decorator).
     #[cfg(not(target_arch = "wasm32"))]
-    Mmap(Arc<AtomicChunked<MmapDriver>>),
+    Mmap(Arc<AtomicChunked<crate::MmapDriver>>),
     /// In-memory resource (always passthrough — memory has no
     /// torn-write hazard).
     Mem(Arc<AtomicChunked<MemDriver>>),
 }
 
+/// Conversions into the file-backed variant, which exists only off wasm.
 #[cfg(not(target_arch = "wasm32"))]
-impl From<MmapResource> for StorageResource {
-    fn from(r: MmapResource) -> Self {
-        let path = r.path().map_or_else(Default::default, Path::to_path_buf);
-        Self::Mmap(Arc::new(AtomicChunked::passthrough(r, path)))
-    }
-}
+mod native {
+    use std::path::Path;
 
-#[cfg(not(target_arch = "wasm32"))]
-impl From<AtomicChunked<MmapDriver>> for StorageResource {
-    fn from(r: AtomicChunked<MmapDriver>) -> Self {
-        Self::Mmap(Arc::new(r))
+    use kithara_platform::sync::Arc;
+
+    use super::StorageResource;
+    use crate::{AtomicChunked, MmapDriver, MmapResource, ResourceRead};
+
+    impl From<MmapResource> for StorageResource {
+        fn from(r: MmapResource) -> Self {
+            let path = r.path().map_or_else(Default::default, Path::to_path_buf);
+            Self::Mmap(Arc::new(AtomicChunked::passthrough(r, path)))
+        }
+    }
+
+    impl From<AtomicChunked<MmapDriver>> for StorageResource {
+        fn from(r: AtomicChunked<MmapDriver>) -> Self {
+            Self::Mmap(Arc::new(r))
+        }
     }
 }
 
@@ -161,34 +168,10 @@ mod tests {
     use kithara_platform::CancelToken;
 
     use super::*;
-    #[cfg(not(target_arch = "wasm32"))]
-    use crate::{MmapOptions, OpenMode, Resource};
 
     fn mem_resource() -> MemResource {
         let pools = crate::test_pools::pools();
         MemResource::new(CancelToken::never(), crate::test_pools::byte_buffer(&pools))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Long))]
-    fn mmap_variant_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.bin");
-        let mmap: MmapResource = Resource::open(
-            CancelToken::never(),
-            MmapOptions::for_path(path).mode(OpenMode::Auto).build(),
-        )
-        .unwrap();
-
-        let res = StorageResource::from(mmap);
-        res.write_at(0, b"hello mmap").unwrap();
-        res.commit(Some(10)).unwrap();
-
-        let mut buf = [0u8; 10];
-        let n = res.read_at(0, &mut buf).unwrap();
-        assert_eq!(n, 10);
-        assert_eq!(&buf, b"hello mmap");
-        assert!(res.path().is_some());
     }
 
     #[kithara::test(timeout(Long))]
@@ -221,20 +204,6 @@ mod tests {
         let n = res.read_at(0, &mut buf).unwrap();
         assert_eq!(n, 9);
         assert_eq!(&buf, b"hello mem");
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(timeout(Long))]
-    fn from_mmap_resource() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("conv.bin");
-        let mmap: MmapResource = Resource::open(
-            CancelToken::never(),
-            MmapOptions::for_path(path).mode(OpenMode::Auto).build(),
-        )
-        .unwrap();
-        let res: StorageResource = mmap.into();
-        assert!(matches!(res, StorageResource::Mmap(_)));
     }
 
     #[kithara::test(timeout(Long))]
@@ -303,5 +272,47 @@ mod tests {
         res.write_at(0, b"data").unwrap();
         res.commit(Some(4)).unwrap();
         assert!(matches!(res.status(), ResourceStatus::Committed { .. }));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native {
+        use kithara_platform::CancelToken;
+
+        use super::kithara;
+        use crate::{MmapOptions, MmapResource, OpenMode, Resource, StorageResource};
+
+        #[kithara::test(timeout(Long))]
+        fn mmap_variant_roundtrip() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("test.bin");
+            let mmap: MmapResource = Resource::open(
+                CancelToken::never(),
+                MmapOptions::for_path(path).mode(OpenMode::Auto).build(),
+            )
+            .unwrap();
+
+            let res = StorageResource::from(mmap);
+            res.write_at(0, b"hello mmap").unwrap();
+            res.commit(Some(10)).unwrap();
+
+            let mut buf = [0u8; 10];
+            let n = res.read_at(0, &mut buf).unwrap();
+            assert_eq!(n, 10);
+            assert_eq!(&buf, b"hello mmap");
+            assert!(res.path().is_some());
+        }
+
+        #[kithara::test(timeout(Long))]
+        fn from_mmap_resource() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("conv.bin");
+            let mmap: MmapResource = Resource::open(
+                CancelToken::never(),
+                MmapOptions::for_path(path).mode(OpenMode::Auto).build(),
+            )
+            .unwrap();
+            let res: StorageResource = mmap.into();
+            assert!(matches!(res, StorageResource::Mmap(_)));
+        }
     }
 }

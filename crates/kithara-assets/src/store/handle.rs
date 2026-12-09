@@ -7,11 +7,7 @@ use kithara_platform::{sync::Arc, tokio::sync::mpsc};
 use kithara_storage::StorageError;
 use rangemap::RangeSet;
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::DiskStore;
 use super::{AssetReader, MemStore, ResourceAcquisition};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::backend::DiskAssetStore;
 #[cfg(test)]
 use crate::decorator::Capabilities;
 use crate::{
@@ -70,8 +66,8 @@ where
 {
     #[cfg(not(target_arch = "wasm32"))]
     Disk {
-        store: DiskStore<S>,
-        base: Option<Arc<DiskAssetStore>>,
+        store: super::disk::DiskStore<S>,
+        base: Option<Arc<crate::backend::DiskAssetStore>>,
     },
     Memory {
         store: MemStore<S>,

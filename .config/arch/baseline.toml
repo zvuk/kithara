@@ -5,12 +5,9 @@ schema_version = 1
 "crates/kithara-hls/src/stream/hls.rs::Hls::create" = 1
 
 [cfg_density]
-"crates/kithara-assets/src/store/builder.rs" = 1
-"crates/kithara-assets/src/store/handle.rs" = 1
 "crates/kithara-decode/src/factory/inner.rs" = 1
 "crates/kithara-encode/src/factory.rs" = 1
 "crates/kithara-ffi/src/core/item.rs" = 1
-"crates/kithara-storage/src/unified.rs" = 1
 
 [field_passthrough]
 
