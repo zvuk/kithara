@@ -255,6 +255,8 @@ impl SessionAnchor {
         self.retarget(frame, beats_per_second, crate::consts::SMOOTH_SECONDS)
     }
 
+    /// Rounds to the nearest frame; a sample-clock midpoint tie within beat
+    /// arithmetic noise selects the preceding frame.
     fn round_ramped_frame(
         self,
         beats: f64,
@@ -274,7 +276,6 @@ impl SessionAnchor {
             .to_i64()
             .ok_or(CoordinateError::NonFinite)?;
         let nearest = frames.to_f64().ok_or(CoordinateError::NonFinite)?;
-        // Sample-clock midpoint ties select the preceding frame.
         let noise = Self::MIDPOINT_NOISE_FRAMES * tempo / rate;
         if frames > 0 && beats <= self.advanced_beats((nearest - 0.5) / rate)? + noise {
             frames -= 1;

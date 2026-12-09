@@ -1,6 +1,6 @@
 mod base;
 mod contract;
-mod publication;
+pub(crate) mod publication;
 pub(crate) mod tempo;
 
 pub use base::HostCore;

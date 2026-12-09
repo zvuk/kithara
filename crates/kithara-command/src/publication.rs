@@ -161,6 +161,18 @@ impl Publication {
         }
     }
 
+    /// Withdraws an unpublished decision. A publication that already won stays.
+    ///
+    /// # Errors
+    /// Returns [`PublicationState::Published`] when publication won the CAS.
+    pub fn withdraw(&mut self) -> Result<(), PublicationState> {
+        if self.0.abort() {
+            Ok(())
+        } else {
+            Err(self.state())
+        }
+    }
+
     /// The successful CAS is acceptance. An expired/refused proposal can never
     /// become published, even if its owner resumes after every worker deadline.
     ///

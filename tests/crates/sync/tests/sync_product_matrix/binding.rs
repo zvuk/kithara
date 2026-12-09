@@ -102,6 +102,8 @@ pub(super) fn check(
     })
 }
 
+/// Local source/Host speed at `at`; slope changes count only inside the
+/// supplied source domain.
 fn binding_speed(
     source: &BeatGridSnapshot,
     host: &BeatGridSnapshot,
@@ -118,7 +120,6 @@ fn binding_speed(
     let (_, end) = source_regions(source)?
         .pop()
         .ok_or_else(|| "source binding has no bounded interval".to_owned())?;
-    // Classify slope changes only inside the supplied source domain.
     let through = to.min(grid_beat_at(source, end)?);
     if ordinary_span_is_local(source, from, through, rate, false)? {
         return Ok((grid_tempo(host, MapPosition::Session(at))?

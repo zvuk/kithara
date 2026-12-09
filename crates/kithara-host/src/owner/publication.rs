@@ -1,7 +1,7 @@
 use std::{num::NonZeroUsize, task::Context};
 
 use kithara_bufpool::HasPool;
-use kithara_command::{Publication, PublicationState, Rejection, When};
+use kithara_command::{Publication, PublicationState, Rejection, Seq, When};
 use kithara_play::{HostedDeck, PlayError, TempoBounds, TempoProposal};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
@@ -11,7 +11,10 @@ use super::{
 };
 use crate::{
     HostSettingsChange,
-    session::decks::{DeckMsg, DeckWake},
+    session::{
+        decks::{DeckMsg, DeckWake},
+        state::SessionState,
+    },
 };
 
 impl<S, D> HostCore<S, D>
@@ -65,7 +68,6 @@ where
         if error.is_some() || !participants.is_empty() {
             return Err(error.unwrap_or(PlayError::NotReady));
         }
-        // A refusing deck leaves the reservation for synchronous cancellation.
         let reserved = request.reserved.take().ok_or(PlayError::NotReady)?;
         let seq = self
             .session
@@ -109,21 +111,49 @@ where
             self.retire_tempo(request, Rejection::Aborted);
             return;
         }
-        let change = HostSettingsChange::Tempo(request.value);
-        self.session
-            .settings
-            .track(prepared.seq, When::At(prepared.at), change);
-        self.session.timeline.accept(
-            Some(request.caller),
-            prepared.seq,
-            change,
-            request.when == When::Next,
-            Some(request.epoch),
-            &prepared.placement,
-        );
-        self.each_deck(&mut |_, deck, out, pass| {
-            deck.accept_tempo(pass.planned_tempo);
-            deck.tick(pass, out);
-        });
+        accept_published(&mut self.session, request, prepared);
+        self.adopt_tempo();
+    }
+
+    /// Gives every deck the accepted map after a published shared tempo.
+    pub(super) fn adopt_tempo(&mut self) {
+        if std::mem::take(&mut self.session.tempo_admission.adopted) {
+            self.each_deck(&mut |_, deck, out, pass| {
+                deck.accept_tempo(pass.planned_tempo);
+                deck.tick(pass, out);
+            });
+        }
+    }
+}
+
+/// Records a published shared tempo in the settings and the accepted map.
+fn accept_published<T, S>(session: &mut SessionState<T, S>, request: Request, prepared: Prepared) {
+    let change = HostSettingsChange::Tempo(request.value);
+    session
+        .settings
+        .track(prepared.seq, When::At(prepared.at), change);
+    session.timeline.accept(
+        Some(request.caller),
+        prepared.seq,
+        change,
+        request.when == When::Next,
+        Some(request.epoch),
+        &prepared.placement,
+    );
+    session.tempo_admission.adopted = true;
+}
+
+/// Accepts the pending shared tempo whose root answers `seq` once its votes
+/// published it, before that receipt settles against the accepted map.
+pub(crate) fn adopt_published<T, S>(session: &mut SessionState<T, S>, seq: Seq) {
+    let Some(mut request) = session.tempo_admission.pending.take_if(|request| {
+        request.prepared.as_ref().is_some_and(|prepared| {
+            prepared.seq == seq && prepared.decision.state() == PublicationState::Published
+        })
+    }) else {
+        return;
+    };
+    if let Some(prepared) = request.prepared.take() {
+        accept_published(session, request, prepared);
     }
 }

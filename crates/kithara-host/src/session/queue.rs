@@ -213,6 +213,7 @@ pub(crate) fn settle_receipt<T, S>(
     receipt: &Receipt<HostProtocol>,
     moved: &mut Vec<Moved>,
 ) {
+    crate::owner::publication::adopt_published(state, receipt.seq());
     if state.tempo_admission.receipt(receipt) {
         return;
     }

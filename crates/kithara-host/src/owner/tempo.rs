@@ -40,6 +40,8 @@ pub(crate) struct TempoAdmission {
     pub(super) deferred: Option<Request>,
     pub(super) pending: Option<Request>,
     pub(super) answers: Vec<HostSettled>,
+    /// A published shared tempo the decks have not been given yet.
+    pub(super) adopted: bool,
 }
 
 impl TempoAdmission {
@@ -241,10 +243,19 @@ where
             .retire(request, reason, &mut self.session.channel);
     }
 
+    /// Withdraws the pending tempo, or accepts it when its votes already
+    /// published it.
     pub(super) fn cancel_tempo(&mut self, reason: Rejection<PlayError>) {
-        if let Some(request) = self.session.tempo_admission.pending.take() {
-            self.retire_tempo(request, reason);
+        let Some(mut request) = self.session.tempo_admission.pending.take() else {
+            return;
+        };
+        if let Some(mut prepared) = request.prepared.take()
+            && prepared.decision.withdraw().is_err()
+        {
+            self.accept_tempo(request, prepared);
+            return;
         }
+        self.retire_tempo(request, reason);
     }
 
     pub(super) fn close_tempo_member(&mut self, id: crate::DeckId) -> Result<(), PlayError> {
@@ -263,6 +274,7 @@ where
     /// Runs before receipts are routed: a unanimous decision executes without
     /// an owner turn, so the owner accepts it before its root receipt.
     pub(super) fn poll_tempo(&mut self) {
+        self.adopt_tempo();
         let admission = &mut self.session.tempo_admission;
         let Some(mut request) = admission
             .pending

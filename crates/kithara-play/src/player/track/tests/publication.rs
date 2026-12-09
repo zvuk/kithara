@@ -6,6 +6,7 @@ use std::{
 };
 
 use kithara_audio::TrackFailureKind;
+use kithara_command::{Publication, PublicationState};
 use kithara_render::LaneApplied;
 use kithara_signal::ExponentialApproach;
 #[cfg(not(target_arch = "wasm32"))]
@@ -667,10 +668,7 @@ fn preparation_during_send_wakes_the_owner_before_its_first_poll() {
         panic!("candidate is owned by Play")
     };
     assert_eq!(candidate.seq, seq);
-    assert_eq!(
-        candidate.decision.state(),
-        kithara_command::PublicationState::Ready
-    );
+    assert_eq!(candidate.decision.state(), PublicationState::Ready);
     assert_eq!(track.projected().speed(), 1.0);
     assert!(
         wakes.0.load(Ordering::SeqCst) > 0,
@@ -836,7 +834,6 @@ fn terminal_deck_events_cancel_preparation_before_another_owner_tick(#[case] end
 fn a_queued_or_active_fade_out_refuses_speed_admission_and_never_strands_faded_controls(
     #[case] active_envelope: bool,
 ) {
-    use kithara_command::{Publication, PublicationState};
     let (mut track, mut inbox) = sounding();
     let mut rig = rig();
     let credits = track.lane.available();

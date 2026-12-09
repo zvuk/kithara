@@ -495,3 +495,67 @@ fn a_unanimous_decision_executes_without_an_owner_turn() {
     assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. } if *actual == seq && *frame == target)));
     assert_eq!(applied_tempo(&state), 180.0);
 }
+
+fn apply(lanes: &mut [Inbox<LaneProtocol>; 2], at: LaneFrame) {
+    for lane in lanes.iter_mut() {
+        lane.next_due(at, 1)
+            .expect("published shared frame")
+            .apply(kithara_render::LaneApplied {
+                source_basis: None,
+                engine_latency: kithara_signal::FrameCount::new(0),
+                ready: None,
+            });
+    }
+}
+
+#[kithara::test]
+fn a_root_applied_after_the_last_poll_settles_as_accepted() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let seq = tempo(&mut state, 180.0, When::At(target)).expect("root");
+    let at = ready(&mut lanes);
+    apply(&mut lanes, at);
+    let frames = 16_384;
+    state
+        .owner
+        .render_offline(128, frames, &mut vec![0.0; frames * 2])
+        .expect("render");
+    crate::session::queue::settle_root_receipts(&mut state.owner.session);
+    assert!(state.owner.session.settled.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. } if *actual == seq && *frame == target)));
+    assert_eq!(applied_tempo(&state), 180.0);
+}
+
+#[kithara::test]
+fn a_newer_tempo_after_the_last_vote_keeps_the_published_change() {
+    let (mut state, mut lanes) = pair();
+    let old = tempo(&mut state, 180.0, When::Next).expect("root");
+    let at = ready(&mut lanes);
+    let new = tempo(&mut state, 179.0, When::Next).expect("newer intent");
+    apply(&mut lanes, at);
+    through(&mut state, 128, at.frame + 128);
+    let answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Ok(_), .. } if *seq == old)));
+    assert!(!answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(_), .. } if *seq == old || *seq == new)));
+    assert_eq!(applied_tempo(&state), 180.0);
+}
+
+#[kithara::test]
+fn closing_a_member_after_the_last_vote_keeps_the_published_change() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let seq = tempo(&mut state, 180.0, When::At(target)).expect("root");
+    let at = ready(&mut lanes);
+    let mut id = None;
+    state.owner.each_deck(&mut |deck, _, _, _| {
+        id.get_or_insert(deck);
+    });
+    state
+        .owner
+        .apply(crate::HostCommand::Close(id.expect("member")))
+        .expect("close");
+    apply(&mut lanes, at);
+    through(&mut state, 128, 16_512);
+    let answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. } if *actual == seq && *frame == target)));
+    assert_eq!(applied_tempo(&state), 180.0);
+}
