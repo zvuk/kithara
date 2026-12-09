@@ -8,10 +8,12 @@ mod frontend;
 mod library;
 mod message;
 mod overlay;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod quality_tests;
 mod reads;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod reload_tests;
 #[cfg(feature = "masonry")]
 pub(crate) mod retained;
@@ -24,7 +26,8 @@ mod theme;
 mod ui;
 mod update;
 mod view;
-#[cfg(all(test, feature = "zvuk", not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(all(feature = "zvuk", not(target_arch = "wasm32")))]
 mod zvuk_tests;
 
 #[cfg(not(target_arch = "wasm32"))]

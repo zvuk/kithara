@@ -1,16 +1,11 @@
-//! The library plugins this build can mount and their registration.
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::Path};
 
 use kithara::platform::CancelToken;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_app_library::Cause;
 use kithara_app_library::{Context, Environment, Factory, KeyAccess, RegisterError, Registration};
 use serde_yaml_ng::Value;
 
 pub use self::consts::FACTORIES;
+use super::settings_root;
 use crate::document::Config;
 
 mod consts {
@@ -32,24 +27,7 @@ pub fn mount(
     environment: &Environment,
     shutdown: &CancelToken,
 ) -> Result<Vec<Registration>, RegisterError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let settings_root: Option<PathBuf> = {
-        let Some(factory) = FACTORIES.iter().find(|factory| {
-            document
-                .sources()
-                .get(factory.id)
-                .is_some_and(|section| !section.is_null())
-        }) else {
-            return Ok(Vec::new());
-        };
-        Some(
-            dirs_next::config_dir()
-                .ok_or_else(|| RegisterError::new(factory.id, Cause::SettingsUnavailable))?
-                .join("kithara"),
-        )
-    };
-    #[cfg(target_arch = "wasm32")]
-    let settings_root: Option<PathBuf> = None;
+    let settings_root = settings_root(document).transpose()?;
     configured(
         FACTORIES,
         document.sources(),

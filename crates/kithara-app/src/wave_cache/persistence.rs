@@ -27,7 +27,7 @@ use kithara::{
 use kithara_config::Config;
 use kithara_test_utils::kithara as probe;
 
-use super::AnalysisTarget;
+use super::{AnalysisTarget, abort_task};
 use crate::pools::{AppPools, AppStore, Pools};
 
 /// Complete configuration for the app-owned analysis persistence actor.
@@ -167,7 +167,7 @@ impl PersistenceTask {
         let Some(actor) = self.actor.take() else {
             return;
         };
-        abort_join(&actor);
+        abort_task(&actor);
     }
 }
 
@@ -428,25 +428,9 @@ impl<T> AbortOnDrop<T> {
 
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
-        abort_handle(&self.handle);
+        abort_task(&self.handle);
     }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-fn abort_handle<T>(handle: &JoinHandle<T>) {
-    handle.abort();
-}
-
-#[cfg(target_arch = "wasm32")]
-fn abort_handle<T>(_handle: &JoinHandle<T>) {}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn abort_join<T>(handle: &JoinHandle<T>) {
-    handle.abort();
-}
-
-#[cfg(target_arch = "wasm32")]
-fn abort_join<T>(_handle: &JoinHandle<T>) {}
 
 /// Analysis persistence startup, queue, storage, or archive failure.
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]

@@ -1,9 +1,5 @@
-#[cfg(target_arch = "wasm32")]
-use std::io::ErrorKind;
 use std::{path::Path, rc::Rc};
 
-#[cfg(not(target_arch = "wasm32"))]
-use kithara::ui::source::FileResolver;
 use kithara::ui::{
     builtin,
     error::UiDocError,
@@ -73,7 +69,7 @@ impl Package {
         limits: &Limits,
     ) -> Result<Rc<Self>, UiDocError> {
         match root {
-            Some(root) => Self::read_folder(root, pages, limits),
+            Some(root) => folder::read(root, pages, limits),
             None => Self::read(embedded(), pages, limits),
         }
     }
@@ -106,38 +102,63 @@ impl Package {
         }))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn read_folder(
+    pub(in crate::gui) fn resolver(&self) -> &dyn SourceResolver {
+        self.resolver.as_ref()
+    }
+}
+
+/// Reads a package folder on disk over the embedded documents; a folder that
+/// does not exist reads as the embedded package alone.
+#[cfg(not(target_arch = "wasm32"))]
+mod folder {
+    use std::{path::Path, rc::Rc};
+
+    use kithara::ui::{
+        error::UiDocError,
+        ids::SourceUri,
+        source::{FileResolver, Limits, OverlayResolver},
+    };
+
+    use super::{Package, embedded};
+    use crate::gui::library::SourceAdditions;
+
+    pub(super) fn read(
         root: &Path,
         pages: SourceAdditions,
         limits: &Limits,
-    ) -> Result<Rc<Self>, UiDocError> {
+    ) -> Result<Rc<Package>, UiDocError> {
         if !root.exists() {
-            return Self::read(embedded(), pages, limits);
+            return Package::read(embedded(), pages, limits);
         }
         let files = FileResolver::new(root).map_err(|error| UiDocError::Unreadable {
             origin: SourceUri(root.display().to_string()),
             rel: String::new(),
             source: error,
         })?;
-        Self::read(OverlayResolver::new(files, embedded()), pages, limits)
+        Package::read(OverlayResolver::new(files, embedded()), pages, limits)
     }
+}
 
-    #[cfg(target_arch = "wasm32")]
-    fn read_folder(
+/// The browser build has no folder to read a package from.
+#[cfg(target_arch = "wasm32")]
+mod folder {
+    use std::{io::ErrorKind, path::Path, rc::Rc};
+
+    use kithara::ui::{error::UiDocError, ids::SourceUri, source::Limits};
+
+    use super::Package;
+    use crate::gui::library::SourceAdditions;
+
+    pub(super) fn read(
         root: &Path,
         _pages: SourceAdditions,
         _limits: &Limits,
-    ) -> Result<Rc<Self>, UiDocError> {
+    ) -> Result<Rc<Package>, UiDocError> {
         Err(UiDocError::Unreadable {
             origin: SourceUri(root.display().to_string()),
             rel: String::new(),
             source: ErrorKind::Unsupported.into(),
         })
-    }
-
-    pub(in crate::gui) fn resolver(&self) -> &dyn SourceResolver {
-        self.resolver.as_ref()
     }
 }
 
