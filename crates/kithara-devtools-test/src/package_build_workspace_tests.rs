@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::Path,
     process::Command,
@@ -147,10 +148,10 @@ fn qualify(
         "selected test identities or ignored flags changed"
     );
     ensure!(!after.is_empty(), "the admitted selection lists no tests");
-    let cases = after.values().map(|tests| tests.len()).sum::<usize>();
+    let cases = after.values().map(BTreeMap::len).sum::<usize>();
     let ignored = after
         .values()
-        .flat_map(|tests| tests.values())
+        .flat_map(BTreeMap::values)
         .filter(|ignored| **ignored)
         .count();
     for suffix in ["full", "draft"] {
