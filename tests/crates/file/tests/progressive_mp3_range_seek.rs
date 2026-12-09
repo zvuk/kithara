@@ -128,6 +128,7 @@ async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response 
             .expect("chunked range response")
     } else {
         response
+            .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, TOTAL.to_string())
             .body(body)
             .expect("stalled head response")

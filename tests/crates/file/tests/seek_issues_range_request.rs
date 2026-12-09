@@ -66,8 +66,9 @@ fn range_bounds(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
     Some((start.parse().ok()?, end))
 }
 
-/// The head request stalls after a short prefix and never completes, so the
-/// only way to serve a forward seek is a second, ranged request. A ranged
+/// The head request advertises byte ranges, then stalls after a short prefix and
+/// never completes, so the only way to serve a forward seek is a second, ranged
+/// request. A ranged
 /// request is served exactly as bounded: the backfill of the skipped span asks
 /// for a closed range, and the client rejects a `206` that overshoots it.
 async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response {
@@ -79,6 +80,7 @@ async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response 
         );
         return Response::builder()
             .status(StatusCode::OK)
+            .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, TOTAL.to_string())
             .header(header::CONTENT_TYPE, "audio/mpeg")
             .body(body)
