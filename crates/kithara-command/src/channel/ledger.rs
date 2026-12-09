@@ -12,6 +12,10 @@ impl Ledger {
         }
     }
 
+    pub(super) fn copy_from(&mut self, applied: &Self) {
+        self.last.copy_from_slice(&applied.last);
+    }
+
     /// Whether every target of `basis` was last shifted by the batch it names.
     pub(super) fn is_current<T: Target>(&self, basis: &[(T, Option<Seq>)]) -> bool {
         basis

@@ -6,7 +6,7 @@ use kithara_play::{
     DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PlayWorkerConfig, TempoBounds,
     TempoProposal, TrackReceipt,
 };
-use kithara_render::{LaneCommand, LaneFrame, LaneProtocol, rt::DeckMixerConfig};
+use kithara_render::{LaneCommand, LaneFrame, LaneProtocol, LaneTarget, rt::DeckMixerConfig};
 use kithara_signal::{SegmentId, SessionFrame};
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::{
@@ -47,11 +47,12 @@ impl HostedDeck<TestPools> for Member {
             frame: u64::try_from(i64::from(proposal.at))
                 .map_err(|e| PlayError::Internal(e.to_string()))?,
         };
+        let basis = self.lane.basis(LaneTarget::Speed, When::At(at));
         self.lane
             .propose(
                 at,
                 Batch {
-                    basis: Vec::new(),
+                    basis: vec![(LaneTarget::Speed, basis)],
                     commands: vec![LaneCommand::SetSpeed(SpeedCurve::Constant(2.0))],
                 },
                 participant,
@@ -92,7 +93,7 @@ impl HostedDeck<TestPools> for Member {
 }
 
 fn member() -> (Member, Inbox<LaneProtocol>) {
-    let (lane, inbox) = channel(ChannelConfig::builder().build());
+    let (lane, inbox) = channel(ChannelConfig::builder().targets(1).build());
     (
         Member {
             lane,
@@ -651,6 +652,14 @@ fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
     let first = tempo(&mut state, 180.0, When::At(first_at)).expect("first root");
     ready(&mut lanes);
     state.owner.pass();
+    state.owner.each_deck(&mut |_, member, _, _| {
+        assert!(
+            member
+                .lane
+                .basis(LaneTarget::Speed, When::At(lane_at(32_768)))
+                .is_some()
+        );
+    });
     let second = tempo(&mut state, 150.0, When::At(second_at)).expect("second root");
     vote(&mut lanes, false);
     state.owner.pass();
@@ -699,6 +708,9 @@ fn an_accepted_replacement_supersedes_the_old_tempo_at_its_frame() {
     let old = tempo(&mut state, 180.0, When::At(target)).expect("accepted root");
     let at = ready(&mut lanes);
     state.owner.pass();
+    state.owner.each_deck(&mut |_, member, _, _| {
+        assert!(member.lane.basis(LaneTarget::Speed, When::At(at)).is_some());
+    });
     let new = tempo(&mut state, 150.0, When::At(target)).expect("replacement root");
     vote(&mut lanes, false);
     state.owner.pass();

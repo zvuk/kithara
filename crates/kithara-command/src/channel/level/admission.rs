@@ -53,7 +53,11 @@ impl<P: Protocol> LevelInbox<'_, P> {
                 };
                 let rejection = if P::frames_since(at, start).is_none() {
                     Some(Rejection::Late)
-                } else if !self.docket.ledger.is_current(&sent.batch.basis) {
+                } else if !self.docket.preparation_is_current(
+                    &sent.batch.basis,
+                    (sent.when, sent.seq),
+                    start,
+                ) {
                     Some(Rejection::Stale)
                 } else {
                     validate(crate::Timed {

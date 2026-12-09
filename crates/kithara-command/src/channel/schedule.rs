@@ -39,6 +39,13 @@ impl<P: Protocol> Schedule<P> {
         self.items.insert(index, sent);
     }
 
+    pub(super) fn before(&self, key: (When<P::Clock>, Seq)) -> impl Iterator<Item = &Sent<P>> {
+        self.items
+            .iter()
+            .rev()
+            .take_while(move |sent| sent.key() < key)
+    }
+
     /// Takes the earliest batch waiting for a moment of the clock.
     pub(super) fn take_timed(&mut self) -> Option<Sent<P>> {
         let timed = self
