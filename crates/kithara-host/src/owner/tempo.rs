@@ -118,7 +118,9 @@ impl TempoAdmission {
         {
             channel.cancel_root(reserved);
         }
-        request.prepared = None;
+        if let Some(prepared) = request.prepared.take() {
+            tracing::debug!(seq = ?prepared.seq, ?reason, "prepared tempo retired");
+        }
         self.answer(&request, Err(reason));
     }
 
@@ -305,6 +307,7 @@ where
                     }
                 };
             }
+            tracing::debug!(seq = ?prepared.seq, ?epoch, "prepared tempo left its session axis");
             drop(prepared);
             if request.when != When::Next {
                 return Err(Rejection::Stale);
