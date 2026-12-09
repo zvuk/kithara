@@ -1,5 +1,5 @@
 use super::{ledger::Ledger, sender::Sent};
-use crate::protocol::{Protocol, When};
+use crate::protocol::{Protocol, Seq, When};
 
 /// Batches waiting for their moment, the next one to run last.
 ///
@@ -52,6 +52,18 @@ impl<P: Protocol> Schedule<P> {
             .items
             .iter()
             .rposition(|sent| sent.publication.is_some())?;
+        Some(self.items.remove(index))
+    }
+
+    /// Takes the earliest proposal that runs after `after`, so one pass can
+    /// visit every proposal in time order.
+    pub(super) fn take_proposal_after(
+        &mut self,
+        after: Option<(When<P::Clock>, Seq)>,
+    ) -> Option<Sent<P>> {
+        let index = self.items.iter().rposition(|sent| {
+            sent.publication.is_some() && after.is_none_or(|after| sent.key() > after)
+        })?;
         Some(self.items.remove(index))
     }
 

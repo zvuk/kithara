@@ -10,7 +10,9 @@ impl<P: Protocol> LevelInbox<'_, P> {
         F: FnMut(crate::Timed<'_, P>) -> Result<(), P::Refusal>,
     {
         let mut changed = self.reject_aborted_proposals();
-        while let Some(mut sent) = self.docket.schedule.take_proposal() {
+        let mut after = None;
+        while let Some(mut sent) = self.docket.schedule.take_proposal_after(after) {
+            after = Some((sent.when, sent.seq));
             let conflict = self
                 .docket
                 .schedule
@@ -25,7 +27,7 @@ impl<P: Protocol> LevelInbox<'_, P> {
                 })
                 || !self.docket.committed.is_empty();
             let Some(participant) = sent.publication.as_mut() else {
-                unreachable!("take_proposal returns a participant");
+                unreachable!("take_proposal_after returns a participant");
             };
             if participant.state() == PublicationState::Aborted || (conflict && participant.abort())
             {
@@ -69,7 +71,6 @@ impl<P: Protocol> LevelInbox<'_, P> {
                 participant.prepare();
             }
             self.docket.schedule.insert(sent);
-            break;
         }
         changed
     }

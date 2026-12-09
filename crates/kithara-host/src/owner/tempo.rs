@@ -36,10 +36,9 @@ pub(crate) struct Request {
 
 #[derive(Default)]
 pub(crate) struct TempoAdmission {
-    /// A newer intent waiting behind a moved earlier change it must follow.
-    pub(super) deferred: Option<Request>,
-    pub(super) pending: Option<Request>,
     pub(super) answers: Vec<HostSettled>,
+    /// Unaccepted intents in caller order; each is placed independently.
+    pub(super) requests: Vec<Request>,
     /// A published shared tempo the decks have not been given yet.
     pub(super) adopted: bool,
 }
@@ -53,13 +52,31 @@ impl TempoAdmission {
         });
     }
 
+    fn insert(&mut self, request: Request) {
+        let index = self
+            .requests
+            .partition_point(|other| other.caller < request.caller);
+        self.requests.insert(index, request);
+    }
+
     /// Whether any admitted intent still waits for its decision.
     pub(crate) const fn is_pending(&self) -> bool {
-        self.pending.is_some() || self.deferred.is_some()
+        !self.requests.is_empty()
+    }
+
+    /// Whether an admitted proposal steps after `at`: a shared step at `at`
+    /// would make its children stale before they apply.
+    fn prepared_after(&self, at: SessionFrame) -> bool {
+        self.requests.iter().any(|request| {
+            request
+                .prepared
+                .as_ref()
+                .is_some_and(|prepared| prepared.at > at)
+        })
     }
 
     pub(crate) fn receipt(&mut self, receipt: &Receipt<HostProtocol>) -> bool {
-        let Some(mut request) = self.pending.take_if(|request| {
+        let Some(index) = self.requests.iter().position(|request| {
             request
                 .prepared
                 .as_ref()
@@ -67,6 +84,7 @@ impl TempoAdmission {
         }) else {
             return false;
         };
+        let mut request = self.requests.remove(index);
         request.prepared = None;
         tracing::debug!(seq = ?receipt.seq(), outcome = ?receipt.outcome(), "tempo root receipt");
         let restarted = matches!(
@@ -76,34 +94,23 @@ impl TempoAdmission {
             ))
         );
         if restarted && request.when == When::Next {
-            self.pending = Some(request);
+            self.insert(request);
         } else {
             self.answer(&request, Err(Rejection::Aborted));
         }
         true
     }
 
-    pub(crate) fn replay(
-        &mut self,
-        caller: Seq,
-        value: Tempo,
-        epoch: SessionEpoch,
-    ) -> Option<Request> {
-        let moved = Request {
+    /// Admits a moved earliest change again in its caller's place.
+    pub(crate) fn replay(&mut self, caller: Seq, value: Tempo, epoch: SessionEpoch) {
+        self.insert(Request {
             caller,
             value,
             when: When::Next,
             epoch,
             reserved: None,
             prepared: None,
-        };
-        match self.pending.replace(moved) {
-            Some(newer) if newer.caller > caller && newer.prepared.is_none() => {
-                self.deferred = Some(newer);
-                None
-            }
-            displaced => displaced,
-        }
+        });
     }
 
     pub(crate) fn retire(
@@ -127,9 +134,17 @@ impl TempoAdmission {
 
     /// Whether a queued earliest intent newer than `caller` decides the tempo now.
     pub(crate) fn supersedes(&self, caller: Seq) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|newer| newer.caller > caller && newer.when == When::Next)
+        self.requests
+            .iter()
+            .any(|newer| newer.caller > caller && newer.when == When::Next)
+    }
+
+    fn take(&mut self, caller: Seq) -> Option<Request> {
+        let index = self
+            .requests
+            .iter()
+            .position(|request| request.caller == caller)?;
+        Some(self.requests.remove(index))
     }
 }
 
@@ -166,31 +181,22 @@ where
             return self.exec_unaffected_tempo(value, when);
         }
         let bounds = self.tempo_bounds();
-        let admission = &self.session.tempo_admission;
-        if admission.deferred.is_some()
-            || admission
-                .pending
-                .as_ref()
-                .is_some_and(|old| old.when != When::Next || when != When::Next)
-        {
-            return Err(PlayError::Full("tempo admission"));
-        }
         let frame = match when {
             When::At(at) => Some(at),
             _ => bounds.map(|bounds| bounds.earliest),
         };
         if frame.is_some_and(|frame| self.session.timeline.has_tempo(value, frame)) {
-            self.cancel_tempo(Rejection::Refused(PlayError::Superseded));
+            self.supersede_tempo(when);
             return Ok(None);
         }
         if !shared && bounds.is_some_and(|bounds| bounds.participants == 0 && bounds.ready) {
-            self.cancel_tempo(Rejection::Refused(PlayError::Superseded));
+            self.supersede_tempo(when);
             return self.exec_unaffected_tempo(value, when);
         }
         let epoch = self.tempo_epoch().ok_or(PlayError::Untimed)?;
         let (caller, reserved) = self.reserve_tempo(value, epoch)?;
-        self.cancel_tempo(Rejection::Refused(PlayError::Superseded));
-        self.session.tempo_admission.pending = Some(Request {
+        self.supersede_tempo(when);
+        self.session.tempo_admission.insert(Request {
             caller,
             value,
             when,
@@ -243,12 +249,9 @@ where
             .retire(request, reason, &mut self.session.channel);
     }
 
-    /// Withdraws the pending tempo, or accepts it when its votes already
+    /// Withdraws an unaccepted intent, or accepts it when its votes already
     /// published it.
-    pub(super) fn cancel_tempo(&mut self, reason: Rejection<PlayError>) {
-        let Some(mut request) = self.session.tempo_admission.pending.take() else {
-            return;
-        };
+    fn cancel_request(&mut self, mut request: Request, reason: Rejection<PlayError>) {
         if let Some(mut prepared) = request.prepared.take()
             && prepared.decision.withdraw().is_err()
         {
@@ -256,6 +259,27 @@ where
             return;
         }
         self.retire_tempo(request, reason);
+    }
+
+    /// Withdraws every unaccepted intent once an affected member left.
+    pub(super) fn cancel_tempo(&mut self) {
+        for request in std::mem::take(&mut self.session.tempo_admission.requests) {
+            self.cancel_request(request, Rejection::Aborted);
+        }
+    }
+
+    /// Withdraws the unaccepted intents a new intent at `when` decides: older
+    /// earliest intents, or an older intent on the same exact frame.
+    fn supersede_tempo(&mut self, when: When<SessionFrame>) {
+        let superseded: Vec<Request> = self
+            .session
+            .tempo_admission
+            .requests
+            .extract_if(.., |request| request.when == when)
+            .collect();
+        for request in superseded {
+            self.cancel_request(request, Rejection::Refused(PlayError::Superseded));
+        }
     }
 
     pub(super) fn close_tempo_member(&mut self, id: crate::DeckId) -> Result<(), PlayError> {
@@ -266,7 +290,7 @@ where
             result = deck.close(out);
         })?;
         if affected && (result.is_ok() || matches!(&result, Err(PlayError::SessionGone { .. }))) {
-            self.cancel_tempo(Rejection::Aborted);
+            self.cancel_tempo();
         }
         result
     }
@@ -275,18 +299,22 @@ where
     /// an owner turn, so the owner accepts it before its root receipt.
     pub(super) fn poll_tempo(&mut self) {
         self.adopt_tempo();
-        let admission = &mut self.session.tempo_admission;
-        let Some(mut request) = admission
-            .pending
-            .take()
-            .or_else(|| admission.deferred.take())
-        else {
-            return;
-        };
-        match self.advance_tempo(&mut request) {
-            Ok(Some(prepared)) => self.accept_tempo(request, prepared),
-            Ok(None) => self.session.tempo_admission.pending = Some(request),
-            Err(reason) => self.retire_tempo(request, reason),
+        let callers: Vec<Seq> = self
+            .session
+            .tempo_admission
+            .requests
+            .iter()
+            .map(|request| request.caller)
+            .collect();
+        for caller in callers {
+            let Some(mut request) = self.session.tempo_admission.take(caller) else {
+                continue;
+            };
+            match self.advance_tempo(&mut request) {
+                Ok(Some(prepared)) => self.accept_tempo(request, prepared),
+                Ok(None) => self.session.tempo_admission.insert(request),
+                Err(reason) => self.retire_tempo(request, reason),
+            }
         }
     }
 
@@ -356,7 +384,10 @@ where
         if self.session.timeline.has_tempo(request.value, at) {
             return Err(Rejection::Refused(PlayError::Superseded));
         }
-        if !bounds.ready || self.session.timeline.has_shared_after(at) {
+        if !bounds.ready
+            || self.session.timeline.has_shared_after(at)
+            || self.session.tempo_admission.prepared_after(at)
+        {
             return Ok(());
         }
         if request.epoch != epoch {

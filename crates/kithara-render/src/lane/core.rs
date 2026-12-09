@@ -78,18 +78,19 @@ impl Protocol for LaneProtocol {
     type Refusal = TrackFailureKind;
     type Target = LaneTarget;
 
-    /// Earlier retained work conflicts unless the proposal's basis already
-    /// accounts for it; later work conflicts when it shifts a target the
-    /// proposal shifts, since the proposal applying first would make it stale.
+    /// Work that runs before the proposal conflicts unless the proposal's
+    /// basis accounts for it; work that runs after it conflicts when it shifts
+    /// a target the proposal shifts without accounting for the proposal, since
+    /// the proposal applying first would make it stale.
     fn conflicts(
         (seq, when, batch): (Seq, When<LaneFrame>, &Batch<Self>),
         (other_seq, other_when, other): (Seq, When<LaneFrame>, &Batch<Self>),
     ) -> bool {
-        if other_when > when {
-            return other
-                .basis
-                .iter()
-                .any(|&(target, _)| batch.basis.iter().any(|&(named, _)| named == target));
+        if (other_when, other_seq) > (when, seq) {
+            return other.basis.iter().any(|&(target, expected)| {
+                batch.basis.iter().any(|&(named, _)| named == target)
+                    && expected.is_none_or(|expected| expected < seq)
+            });
         }
         if other.basis.is_empty() {
             return other_seq > seq;
@@ -1051,6 +1052,10 @@ mod tests {
         assert!(
             conflicts(newer, at(32), &untargeted),
             "earlier untargeted work sent later"
+        );
+        assert!(
+            !conflicts(newer, at(128), &speed(Some(proposal))),
+            "a later batch computed on the proposal"
         );
     }
 }
