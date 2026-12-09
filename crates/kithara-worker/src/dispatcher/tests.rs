@@ -1,8 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::{
-    future::{Future, poll_fn},
-    task::Poll,
-};
 use std::{
     mem,
     num::{NonZeroU32, NonZeroUsize},
@@ -16,12 +11,6 @@ use kithara_platform::{
         mpsc,
     },
     time::Duration,
-};
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::{
-    sync::{ThreadGate, WaitGate},
-    time::{self, Instant},
-    tokio::{join, task},
 };
 use kithara_test_utils::kithara;
 
@@ -396,17 +385,29 @@ fn terminal_tick_flushes_deferred_work_before_slot_removal() {
     assert!(flushed.load(Ordering::Acquire));
 }
 
-#[kithara::test]
-fn fairness_streak_yields_at_the_configured_interval_and_resets_on_waits() {
-    #[cfg(not(target_arch = "wasm32"))]
-    let trace = kithara_test_utils::test::usdt::scope();
-    let wake = Wake::default();
+/// Yields every third progress pass on an audio-feed thread and never parks.
+fn fairness_budgets() -> DispatcherConfig {
     let mut configured = budgets();
     configured.thread_class = kithara_platform::thread::ThreadClass::AudioFeed;
     configured.fairness_yield_interval = NonZeroU32::new(3).expect("nonzero");
     configured.backpressure_poll_interval = Duration::ZERO;
     configured.idle_timeout = Duration::ZERO;
     configured.wait_timeout = Duration::ZERO;
+    configured
+}
+
+/// Every pass outcome that is not progress.
+const NON_PROGRESS: [PassOutcome; 4] = [
+    PassOutcome::Waiting,
+    PassOutcome::UpstreamPending,
+    PassOutcome::Backpressured,
+    PassOutcome::Idle,
+];
+
+#[kithara::test]
+fn fairness_streak_yields_at_the_configured_interval_and_resets_on_waits() {
+    let wake = Wake::default();
+    let configured = fairness_budgets();
     let mut streak = 0;
 
     park_after_outcome(
@@ -422,8 +423,6 @@ fn fairness_streak_yields_at_the_configured_interval_and_resets_on_waits() {
         &mut streak,
     );
     assert_eq!(streak, 2);
-    #[cfg(not(target_arch = "wasm32"))]
-    assert!(trace.events_of("fairness_yield").is_empty());
     park_after_outcome(
         &wake,
         &configured,
@@ -431,79 +430,12 @@ fn fairness_streak_yields_at_the_configured_interval_and_resets_on_waits() {
         &mut streak,
     );
     assert_eq!(streak, 0);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let firings = trace.events_of("fairness_yield");
-        assert_eq!(firings.len(), 1);
-        assert_eq!(firings[0].field("interval"), Some(3));
-        assert_eq!(firings[0].field("audio_feed"), Some(1));
-    }
 
-    for outcome in [
-        PassOutcome::Waiting,
-        PassOutcome::UpstreamPending,
-        PassOutcome::Backpressured,
-        PassOutcome::Idle,
-    ] {
+    for outcome in NON_PROGRESS {
         streak = 2;
         park_after_outcome(&wake, &configured, pass_report(outcome), &mut streak);
         assert_eq!(streak, 0, "{outcome:?} must reset the progress streak");
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    assert_eq!(trace.events_of("fairness_yield").len(), 1);
-}
-
-#[kithara::test(native, flash(true), timeout(Duration::from_secs(10)))]
-async fn progress_fairness_keeps_runnable_work_ahead_of_a_waiting_reader() {
-    let reader_budget = Duration::from_secs(3);
-    let mut distant_timer = std::pin::pin!(time::sleep(Duration::from_secs(30)));
-    let initial = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
-    assert!(initial.is_pending(), "the distant timer must be armed");
-
-    let gate = Arc::new(ThreadGate::default());
-    let since = gate.current();
-    let reader_gate = Arc::clone(&gate);
-    let started = Instant::now();
-    let reader = task::spawn_blocking(move || reader_gate.wait_timeout(since, reader_budget));
-    let producer = task::spawn_blocking(move || {
-        let mut configured = budgets();
-        configured.fairness_yield_interval = NonZeroU32::MIN;
-        let mut streak = 0;
-
-        park_after_outcome(
-            &Wake::default(),
-            &configured,
-            pass_report(PassOutcome::Progress),
-            &mut streak,
-        );
-        gate.signal();
-    });
-
-    let (reader, producer) = join!(reader, producer);
-    let elapsed = started.elapsed();
-    let remaining = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
-
-    producer.expect("the runnable producer must complete");
-    assert!(
-        reader.expect("the waiting reader must complete"),
-        "the producer must signal the reader before its backstop"
-    );
-    if kithara_platform::flash::ambient_snapshot() {
-        assert_eq!(
-            elapsed,
-            Duration::ZERO,
-            "a fairness opportunity must preserve runnable work credit"
-        );
-    } else {
-        assert!(
-            elapsed < reader_budget,
-            "the producer must finish within the reader's wait budget"
-        );
-    }
-    assert!(
-        remaining.is_pending(),
-        "runnable progress must not consume the distant timer"
-    );
 }
 
 #[kithara::test]
@@ -750,13 +682,119 @@ fn non_zero_budget_types_are_accepted_by_the_dispatcher_builder() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::rc::Rc;
+    use std::{
+        future::{Future, poll_fn},
+        rc::Rc,
+        task::Poll,
+    };
 
-    use kithara_platform::{thread, time::Instant};
+    use kithara_platform::{
+        sync::{ThreadGate, WaitGate},
+        thread,
+        time::{self, Instant},
+        tokio::{join, task},
+    };
     use kithara_test_utils::hang::default_timeout;
 
     use super::*;
-    use crate::consts;
+
+    mod consts {
+        use kithara_platform::time::Duration;
+
+        /// Long enough to tell a park apart from a return, short enough to pay for.
+        pub(super) const PARK_BUDGET: Duration = Duration::from_millis(50);
+    }
+
+    #[kithara::test(native)]
+    fn fairness_yield_probe_fires_once_per_interval() {
+        let trace = kithara_test_utils::test::usdt::scope();
+        let wake = Wake::default();
+        let configured = fairness_budgets();
+        let mut streak = 0;
+
+        park_after_outcome(
+            &wake,
+            &configured,
+            pass_report(PassOutcome::Progress),
+            &mut streak,
+        );
+        park_after_outcome(
+            &wake,
+            &configured,
+            pass_report(PassOutcome::Progress),
+            &mut streak,
+        );
+        assert!(trace.events_of("fairness_yield").is_empty());
+        park_after_outcome(
+            &wake,
+            &configured,
+            pass_report(PassOutcome::Progress),
+            &mut streak,
+        );
+        let firings = trace.events_of("fairness_yield");
+        assert_eq!(firings.len(), 1);
+        assert_eq!(firings[0].field("interval"), Some(3));
+        assert_eq!(firings[0].field("audio_feed"), Some(1));
+
+        for outcome in NON_PROGRESS {
+            streak = 2;
+            park_after_outcome(&wake, &configured, pass_report(outcome), &mut streak);
+        }
+        assert_eq!(trace.events_of("fairness_yield").len(), 1);
+    }
+
+    #[kithara::test(native, flash(true), timeout(Duration::from_secs(10)))]
+    async fn progress_fairness_keeps_runnable_work_ahead_of_a_waiting_reader() {
+        let reader_budget = Duration::from_secs(3);
+        let mut distant_timer = std::pin::pin!(time::sleep(Duration::from_secs(30)));
+        let initial = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
+        assert!(initial.is_pending(), "the distant timer must be armed");
+
+        let gate = Arc::new(ThreadGate::default());
+        let since = gate.current();
+        let reader_gate = Arc::clone(&gate);
+        let started = Instant::now();
+        let reader = task::spawn_blocking(move || reader_gate.wait_timeout(since, reader_budget));
+        let producer = task::spawn_blocking(move || {
+            let mut configured = budgets();
+            configured.fairness_yield_interval = NonZeroU32::MIN;
+            let mut streak = 0;
+
+            park_after_outcome(
+                &Wake::default(),
+                &configured,
+                pass_report(PassOutcome::Progress),
+                &mut streak,
+            );
+            gate.signal();
+        });
+
+        let (reader, producer) = join!(reader, producer);
+        let elapsed = started.elapsed();
+        let remaining = poll_fn(|cx| Poll::Ready(distant_timer.as_mut().poll(cx))).await;
+
+        producer.expect("the runnable producer must complete");
+        assert!(
+            reader.expect("the waiting reader must complete"),
+            "the producer must signal the reader before its backstop"
+        );
+        if kithara_platform::flash::ambient_snapshot() {
+            assert_eq!(
+                elapsed,
+                Duration::ZERO,
+                "a fairness opportunity must preserve runnable work credit"
+            );
+        } else {
+            assert!(
+                elapsed < reader_budget,
+                "the producer must finish within the reader's wait budget"
+            );
+        }
+        assert!(
+            remaining.is_pending(),
+            "runnable progress must not consume the distant timer"
+        );
+    }
 
     fn backpressured_report(recheck: Duration) -> PassReport {
         let mut report = pass_report(PassOutcome::Backpressured);

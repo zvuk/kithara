@@ -1,6 +1,8 @@
 use kithara_platform::{CancelScope, sync::Arc, tokio::runtime::Handle};
 
-use crate::{Dispatcher, DispatcherConfig, WorkerConfig, compute::ComputeRuntime};
+use crate::{
+    Dispatcher, DispatcherConfig, WorkerConfig, compute::ComputeRuntime, threads::Threads,
+};
 
 /// Cloneable owner of shared worker runtime resources.
 ///
@@ -19,18 +21,12 @@ impl Worker {
     /// Create a worker from one complete configuration.
     #[must_use]
     pub fn new(config: WorkerConfig) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        let threads = Arc::new(crate::threads::Threads::default());
+        let threads = Arc::new(Threads::default());
         Self {
             inner: Arc::new(WorkerInner {
                 runtime: config.runtime.clone(),
                 scope: CancelScope::new(config.cancel.clone()),
-                compute: Arc::new(ComputeRuntime::new(
-                    config,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    Arc::clone(&threads),
-                )),
-                #[cfg(not(target_arch = "wasm32"))]
+                compute: Arc::new(ComputeRuntime::new(config, Arc::clone(&threads))),
                 threads,
             }),
         }
@@ -44,7 +40,6 @@ impl Worker {
             self.inner.scope.token().child(),
             Arc::clone(&self.inner.compute),
             self.inner.runtime.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
             &self.inner.threads,
         )
     }
@@ -75,23 +70,18 @@ struct WorkerInner {
     compute: Arc<ComputeRuntime>,
     scope: CancelScope,
     runtime: Option<Handle>,
-    #[cfg(not(target_arch = "wasm32"))]
-    threads: Arc<crate::threads::Threads>,
+    threads: Arc<Threads>,
 }
 
 impl WorkerInner {
     fn shutdown(&self) {
         self.stop();
-        #[cfg(not(target_arch = "wasm32"))]
         self.threads.join();
     }
 
     fn stop(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.threads.close();
-            self.compute.stop();
-        }
+        self.threads.close();
+        self.compute.stop();
         self.scope.cancel();
     }
 }
@@ -99,17 +89,7 @@ impl WorkerInner {
 impl Drop for WorkerInner {
     fn drop(&mut self) {
         self.stop();
-        #[cfg(not(target_arch = "wasm32"))]
-        match Handle::try_current().ok().or_else(|| self.runtime.clone()) {
-            Some(runtime) => {
-                let threads = Arc::clone(&self.threads);
-                drop(kithara_platform::tokio::task::spawn_blocking_on(
-                    &runtime,
-                    move || threads.join(),
-                ));
-            }
-            None => self.threads.join(),
-        }
+        self.threads.join_or_hand_off(self.runtime.as_ref());
     }
 }
 
@@ -156,7 +136,7 @@ mod tests {
             NonZeroUsize::MIN,
             "owned-compute-test",
         )));
-        assert!(!worker.inner.compute.pool().owned_is_initialized());
+        assert!(!worker.inner.compute.owned_is_initialized());
         let dispatcher =
             worker.dispatcher(DispatcherConfig::builder().name("owned-pool-test").build());
         let pending = dispatcher
@@ -172,7 +152,7 @@ mod tests {
             })
             .expect("first compute job must build the owned pool");
 
-        assert!(worker.inner.compute.pool().owned_is_initialized());
+        assert!(worker.inner.compute.owned_is_initialized());
         assert_eq!(
             received
                 .recv_timeout(Instant::now() + Duration::from_secs(2))
@@ -183,11 +163,11 @@ mod tests {
             )
         );
         assert!(received.try_recv().is_err());
-        let threads = match &*worker.inner.compute.pool().owned.lock() {
-            crate::compute::PoolState::Running(built) => Some(built.current_num_threads()),
-            _ => None,
-        };
-        assert_eq!(threads, Some(1), "pool build must succeed");
+        assert_eq!(
+            worker.inner.compute.owned_threads(),
+            Some(1),
+            "pool build must succeed"
+        );
     }
 
     #[kithara::test(native, flash(false))]
@@ -342,7 +322,7 @@ mod tests {
             .expect_err("cancelled task must reject compute");
         assert_eq!(rejected.reason(), ComputeSubmitError::Cancelled);
         assert_eq!(rejected.recover_payload(), "cancelled-payload");
-        assert!(!worker.inner.compute.pool().owned_is_initialized());
+        assert!(!worker.inner.compute.owned_is_initialized());
     }
 
     #[kithara::test(native, flash(false))]

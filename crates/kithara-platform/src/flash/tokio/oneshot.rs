@@ -214,7 +214,11 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{RecvError, channel};
-    use crate::{consts, flash, tokio::task::spawn};
+    use crate::{flash, tokio::task::spawn};
+
+    mod consts {
+        pub(super) const ROUNDS: usize = 256;
+    }
 
     /// The exact download-stack handoff: a spawned task does (here, trivial)
     /// work then `send`s the result on a oneshot; an awaiter parks on the

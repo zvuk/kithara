@@ -1,9 +1,11 @@
 //! Public-surface tests for the blocking `sync::mpsc` channel and the
 //! `thread` primitives. Moved from the W1 facade files (`src/sync/mpsc.rs`,
 //! `src/thread.rs`) when the facades died in 1.11b — they exercise the public
-//! surface, so they live against it.
+//! surface, so they live against it. Every primitive here needs joinable
+//! threads, which wasm has none of.
 
-#[cfg(not(target_arch = "wasm32"))]
+#![cfg(not(target_arch = "wasm32"))]
+
 mod mutex_bounds {
     use std::rc::Rc;
 
@@ -40,7 +42,6 @@ mod mutex_bounds {
     };
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod clock {
     use kithara_platform::{
         thread,
@@ -63,7 +64,6 @@ mod clock {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod mpsc {
     use std::time::Duration;
 
@@ -106,30 +106,24 @@ mod thread {
 
     #[kithara::test]
     fn native_thread_detectors_are_consistent() {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            assert!(is_main_thread());
-            assert!(!is_worker_thread());
-            assert_main_thread("native-main");
-            assert_not_main_thread("native-main");
-        }
+        assert!(is_main_thread());
+        assert!(!is_worker_thread());
+        assert_main_thread("native-main");
+        assert_not_main_thread("native-main");
     }
 
     /// This timing assertion measures real wall time, including under flash.
     #[kithara::test(flash(false))]
     fn park_timeout_returns_after_unpark() {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let parked = current();
-            let start = Instant::now();
-            let join = spawn(move || {
-                sleep(Duration::from_millis(5));
-                parked.unpark();
-            });
-            park_timeout(Duration::from_secs(1));
-            join.join()
-                .expect("BUG: wake-helper thread joined cleanly without panicking");
-            assert!(start.elapsed() < Duration::from_millis(250));
-        }
+        let parked = current();
+        let start = Instant::now();
+        let join = spawn(move || {
+            sleep(Duration::from_millis(5));
+            parked.unpark();
+        });
+        park_timeout(Duration::from_secs(1));
+        join.join()
+            .expect("BUG: wake-helper thread joined cleanly without panicking");
+        assert!(start.elapsed() < Duration::from_millis(250));
     }
 }

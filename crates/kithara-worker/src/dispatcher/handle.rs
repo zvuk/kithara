@@ -1,5 +1,3 @@
-#[cfg(target_arch = "wasm32")]
-use kithara_platform::thread::spawn_named;
 use kithara_platform::{
     CancelGroup, CancelToken,
     sync::{Arc, Mutex, Weak, atomic::AtomicU64, mpsc},
@@ -13,11 +11,9 @@ use super::{
     pending::PendingTask,
     state::{Capacity, Reservation},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::ShutdownError;
 use crate::{
     DispatcherConfig, Task, TaskConfig, TaskContext, TaskControl, TaskId, Wake,
-    compute::ComputeRuntime,
+    compute::ComputeRuntime, threads::Threads,
 };
 
 /// Task admission or dispatcher lifecycle failure.
@@ -61,29 +57,12 @@ impl Dispatcher {
         self.reserve(config)?.start(factory)
     }
 
-    /// Cancel this dispatcher and wait for native thread and TLS teardown.
-    ///
-    /// Call from a non-realtime thread. Concurrent callers wait for the same exit;
-    /// a panic remains an error on every later call. Other dispatchers are unaffected.
-    ///
-    /// # Errors
-    /// Returns [`ShutdownError::CurrentThread`] on the scheduler itself, or
-    /// [`ShutdownError::Panicked`] if the scheduler panicked or an earlier join unwound.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn shutdown_and_join(&self) -> Result<(), ShutdownError> {
-        self.inner.shutdown();
-        self.inner
-            .thread
-            .as_ref()
-            .map_or(Ok(()), |thread| thread.join())
-    }
-
     pub(crate) fn start(
         config: DispatcherConfig,
         cancel: CancelToken,
         compute: Arc<ComputeRuntime>,
         runtime: Option<Handle>,
-        #[cfg(not(target_arch = "wasm32"))] threads: &crate::threads::Threads,
+        threads: &Threads,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let wake = Wake::default();
@@ -119,10 +98,10 @@ impl Dispatcher {
                 observer,
             );
         };
-        #[cfg(target_arch = "wasm32")]
-        drop(spawn_named(name, run));
         #[cfg(not(target_arch = "wasm32"))]
         let thread = threads.spawn(name, run);
+        #[cfg(target_arch = "wasm32")]
+        threads.spawn(name, run);
 
         let inner = Arc::new(DispatcherInner {
             config,
@@ -155,6 +134,24 @@ impl Dispatcher {
     #[must_use]
     pub fn wake_handle(&self) -> Wake {
         self.inner.wake.clone()
+    }
+
+    /// Cancel this dispatcher and wait for native thread and TLS teardown.
+    ///
+    /// Call from a non-realtime thread. Concurrent callers wait for the same exit;
+    /// a panic remains an error on every later call. Other dispatchers are unaffected.
+    ///
+    /// # Errors
+    /// Returns [`ShutdownError::CurrentThread`](crate::ShutdownError::CurrentThread) on the
+    /// scheduler itself, or [`ShutdownError::Panicked`](crate::ShutdownError::Panicked) if the
+    /// scheduler panicked or an earlier join unwound.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shutdown_and_join(&self) -> Result<(), crate::ShutdownError> {
+        self.inner.shutdown();
+        self.inner
+            .thread
+            .as_ref()
+            .map_or(Ok(()), |thread| thread.join())
     }
 
     delegate::delegate! {

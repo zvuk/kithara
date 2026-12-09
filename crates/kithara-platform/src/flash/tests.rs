@@ -21,10 +21,13 @@ use super::{
     time::{FlashTimeout, TimeoutError},
     yield_now,
 };
-use crate::{
-    consts,
-    sync::{Arc, CondvarGate, Notify, ThreadGate, WaitGate},
-};
+use crate::sync::{Arc, CondvarGate, Notify, ThreadGate, WaitGate};
+
+mod consts {
+    pub(super) const NANOS_PER_SEC: u64 = 1_000_000_000;
+    #[cfg(feature = "no-block")]
+    pub(super) const NO_BLOCK_ENGINE_WAIT_MS: u64 = 30;
+}
 
 /// Serialize the cases that drive the process-global `FLASH` engine (the
 /// primitive/TLS-path tests). The pure-scheduler tests run on LOCAL

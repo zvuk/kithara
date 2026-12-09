@@ -1,11 +1,8 @@
 use core::{fmt, marker::PhantomData, sync::atomic::Ordering};
 
-#[cfg(not(all(feature = "loom", not(target_arch = "wasm32"))))]
-use portable_atomic::{AtomicBool, AtomicU32, AtomicU64};
+use backend::{AtomicBool, AtomicU32, AtomicU64};
 
 use super::order::{ReadOrder, Relaxed, WriteOrder};
-#[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
-use crate::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 mod sealed {
     pub trait Sealed {}
@@ -114,87 +111,96 @@ impl<T: AtomicPrimitive, R: ReadOrder, W: WriteOrder> AtomicValue<T, R, W> {
     }
 }
 
+/// Portable atomics back every value outside a Loom model.
 #[cfg(not(all(feature = "loom", not(target_arch = "wasm32"))))]
-impl<R: ReadOrder, W: WriteOrder> AtomicValue<bool, R, W> {
-    /// Creates a boolean atomic value.
-    #[must_use]
-    pub const fn new(value: bool) -> Self {
-        Self {
-            atomic: AtomicBool::new(value),
-            _orders: PhantomData,
+mod backend {
+    use core::marker::PhantomData;
+
+    pub(super) use portable_atomic::{AtomicBool, AtomicU32, AtomicU64};
+
+    use super::{AtomicValue, ReadOrder, WriteOrder};
+
+    impl<R: ReadOrder, W: WriteOrder> AtomicValue<bool, R, W> {
+        /// Creates a boolean atomic value.
+        #[must_use]
+        pub const fn new(value: bool) -> Self {
+            Self {
+                atomic: AtomicBool::new(value),
+                _orders: PhantomData,
+            }
+        }
+    }
+
+    impl<R: ReadOrder, W: WriteOrder> AtomicValue<f32, R, W> {
+        /// Creates a floating-point atomic value.
+        #[must_use]
+        pub const fn new(value: f32) -> Self {
+            Self {
+                atomic: AtomicU32::new(value.to_bits()),
+                _orders: PhantomData,
+            }
+        }
+    }
+
+    impl<R: ReadOrder, W: WriteOrder> AtomicValue<f64, R, W> {
+        /// Creates a floating-point atomic value.
+        #[must_use]
+        pub const fn new(value: f64) -> Self {
+            Self {
+                atomic: AtomicU64::new(value.to_bits()),
+                _orders: PhantomData,
+            }
+        }
+    }
+
+    impl<R: ReadOrder, W: WriteOrder> AtomicValue<u32, R, W> {
+        /// Creates an unsigned atomic value.
+        #[must_use]
+        pub const fn new(value: u32) -> Self {
+            Self {
+                atomic: AtomicU32::new(value),
+                _orders: PhantomData,
+            }
         }
     }
 }
 
+/// Loom atomics back every value inside a Loom model.
 #[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
-impl<R: ReadOrder, W: WriteOrder> AtomicValue<bool, R, W> {
-    /// Creates a boolean atomic value inside a Loom model.
-    #[must_use]
-    pub fn new(value: bool) -> Self {
-        Self::construct(value)
-    }
-}
+mod backend {
+    use super::{AtomicValue, ReadOrder, WriteOrder};
+    pub(super) use crate::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
-#[cfg(not(all(feature = "loom", not(target_arch = "wasm32"))))]
-impl<R: ReadOrder, W: WriteOrder> AtomicValue<f32, R, W> {
-    /// Creates a floating-point atomic value.
-    #[must_use]
-    pub const fn new(value: f32) -> Self {
-        Self {
-            atomic: AtomicU32::new(value.to_bits()),
-            _orders: PhantomData,
+    impl<R: ReadOrder, W: WriteOrder> AtomicValue<bool, R, W> {
+        /// Creates a boolean atomic value inside a Loom model.
+        #[must_use]
+        pub fn new(value: bool) -> Self {
+            Self::construct(value)
         }
     }
-}
 
-#[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
-impl<R: ReadOrder, W: WriteOrder> AtomicValue<f32, R, W> {
-    /// Creates a floating-point atomic value inside a Loom model.
-    #[must_use]
-    pub fn new(value: f32) -> Self {
-        Self::construct(value)
-    }
-}
-
-#[cfg(not(all(feature = "loom", not(target_arch = "wasm32"))))]
-impl<R: ReadOrder, W: WriteOrder> AtomicValue<f64, R, W> {
-    /// Creates a floating-point atomic value.
-    #[must_use]
-    pub const fn new(value: f64) -> Self {
-        Self {
-            atomic: AtomicU64::new(value.to_bits()),
-            _orders: PhantomData,
+    impl<R: ReadOrder, W: WriteOrder> AtomicValue<f32, R, W> {
+        /// Creates a floating-point atomic value inside a Loom model.
+        #[must_use]
+        pub fn new(value: f32) -> Self {
+            Self::construct(value)
         }
     }
-}
 
-#[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
-impl<R: ReadOrder, W: WriteOrder> AtomicValue<f64, R, W> {
-    /// Creates a floating-point atomic value inside a Loom model.
-    #[must_use]
-    pub fn new(value: f64) -> Self {
-        Self::construct(value)
-    }
-}
-
-#[cfg(not(all(feature = "loom", not(target_arch = "wasm32"))))]
-impl<R: ReadOrder, W: WriteOrder> AtomicValue<u32, R, W> {
-    /// Creates an unsigned atomic value.
-    #[must_use]
-    pub const fn new(value: u32) -> Self {
-        Self {
-            atomic: AtomicU32::new(value),
-            _orders: PhantomData,
+    impl<R: ReadOrder, W: WriteOrder> AtomicValue<f64, R, W> {
+        /// Creates a floating-point atomic value inside a Loom model.
+        #[must_use]
+        pub fn new(value: f64) -> Self {
+            Self::construct(value)
         }
     }
-}
 
-#[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
-impl<R: ReadOrder, W: WriteOrder> AtomicValue<u32, R, W> {
-    /// Creates an unsigned atomic value inside a Loom model.
-    #[must_use]
-    pub fn new(value: u32) -> Self {
-        Self::construct(value)
+    impl<R: ReadOrder, W: WriteOrder> AtomicValue<u32, R, W> {
+        /// Creates an unsigned atomic value inside a Loom model.
+        #[must_use]
+        pub fn new(value: u32) -> Self {
+            Self::construct(value)
+        }
     }
 }
 
@@ -228,10 +234,10 @@ pub type RelaxedAtomicF32 = AtomicValue<f32, Relaxed, Relaxed>;
 mod tests {
     use kithara_test_utils::kithara;
 
-    #[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
+    #[cfg(feature = "loom")]
     use super::super::{Acquire, Release};
     use super::*;
-    #[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
+    #[cfg(feature = "loom")]
     use crate::{sync::Arc, thread};
 
     #[cfg(not(feature = "loom"))]
@@ -266,7 +272,7 @@ mod tests {
         assert!(!snapshot.load());
     }
 
-    #[cfg(all(feature = "loom", not(target_arch = "wasm32")))]
+    #[cfg(feature = "loom")]
     #[kithara::test(native, loom)]
     fn loom_models_bool_publication_and_scalar_values() {
         let value = Arc::new(RelaxedAtomicF32::new(0.0));

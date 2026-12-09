@@ -157,11 +157,6 @@ mod tests {
 
     use super::{Node, Slot};
     use crate::sync::Arc;
-    #[cfg(not(target_arch = "wasm32"))]
-    use crate::{
-        sync::atomic::{AtomicUsize, Ordering},
-        thread,
-    };
 
     fn noop_sync() -> Slot {
         Slot::Sync(Arc::new(|| {}))
@@ -206,35 +201,49 @@ mod tests {
         );
     }
 
-    #[kithara::test(loom)]
-    fn child_creation_racing_cancel_keeps_child_cancelled() {
-        let root = Node::root();
-        let cancelling = Arc::clone(&root);
-        let cancel = thread::spawn(move || cancelling.cancel());
-        let child = Node::child(&root);
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native {
+        use kithara_test_utils::kithara;
 
-        assert!(cancel.join().is_ok());
-        assert!(root.is_cancelled());
-        assert!(child.is_cancelled());
-    }
+        use super::{Node, Slot, noop_sync};
+        use crate::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            thread,
+        };
 
-    #[kithara::test(loom)]
-    fn registration_racing_cancel_fires_once_outside_lock() {
-        let root = Node::root();
-        let fired = Arc::new(AtomicUsize::new(0));
-        let registering = Arc::clone(&root);
-        let observed = Arc::clone(&root);
-        let count = Arc::clone(&fired);
-        let register = thread::spawn(move || {
-            registering.register(Slot::Sync(Arc::new(move || {
-                assert!(observed.is_cancelled());
-                assert!(observed.register(noop_sync()).is_none());
-                count.fetch_add(1, Ordering::SeqCst);
-            })))
-        });
-        root.cancel();
+        #[kithara::test(loom)]
+        fn child_creation_racing_cancel_keeps_child_cancelled() {
+            let root = Node::root();
+            let cancelling = Arc::clone(&root);
+            let cancel = thread::spawn(move || cancelling.cancel());
+            let child = Node::child(&root);
 
-        assert!(register.join().is_ok());
-        assert_eq!(fired.load(Ordering::SeqCst), 1);
+            assert!(cancel.join().is_ok());
+            assert!(root.is_cancelled());
+            assert!(child.is_cancelled());
+        }
+
+        #[kithara::test(loom)]
+        fn registration_racing_cancel_fires_once_outside_lock() {
+            let root = Node::root();
+            let fired = Arc::new(AtomicUsize::new(0));
+            let registering = Arc::clone(&root);
+            let observed = Arc::clone(&root);
+            let count = Arc::clone(&fired);
+            let register = thread::spawn(move || {
+                registering.register(Slot::Sync(Arc::new(move || {
+                    assert!(observed.is_cancelled());
+                    assert!(observed.register(noop_sync()).is_none());
+                    count.fetch_add(1, Ordering::SeqCst);
+                })))
+            });
+            root.cancel();
+
+            assert!(register.join().is_ok());
+            assert_eq!(fired.load(Ordering::SeqCst), 1);
+        }
     }
 }

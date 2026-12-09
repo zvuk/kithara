@@ -2,8 +2,6 @@ use std::num::NonZeroUsize;
 
 use kithara_config::Config;
 use kithara_derive::Patch;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::sync::Arc;
 use kithara_platform::{CancelToken, tokio::runtime::Handle};
 use serde::Deserialize;
 
@@ -51,7 +49,7 @@ impl WorkerConfig {
     /// Share an existing Rayon pool without creating another pool.
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
-    pub fn with_pool(mut self, pool: Arc<rayon::ThreadPool>) -> Self {
+    pub fn with_pool(mut self, pool: kithara_platform::sync::Arc<rayon::ThreadPool>) -> Self {
         self.pool = PoolConfig::Shared(pool);
         self
     }
@@ -68,7 +66,7 @@ pub(crate) enum PoolConfig {
     Disabled,
     OwnedLazy(OwnedPoolConfig),
     #[cfg(not(target_arch = "wasm32"))]
-    Shared(Arc<rayon::ThreadPool>),
+    Shared(kithara_platform::sync::Arc<rayon::ThreadPool>),
 }
 
 impl From<ComputePool> for PoolConfig {
