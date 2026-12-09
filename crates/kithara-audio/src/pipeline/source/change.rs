@@ -1,14 +1,13 @@
 use std::io::SeekFrom;
 
 use kithara_decode::{DecodeError, DecodeResult, DecoderSeekOutcome, InputState};
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::thread::{self, ThreadClass};
-#[cfg(target_arch = "wasm32")]
-use kithara_platform::tokio::task::spawn_blocking_on;
-use kithara_platform::{sync::mpsc, tokio::runtime::Handle};
+use kithara_platform::sync::mpsc;
 use kithara_stream::{PendingReason, ReaderControl, SourcePhase, StreamType};
 
-use super::core::{OwnerPhase, StreamAudioSource};
+use super::{
+    core::{OwnerPhase, StreamAudioSource},
+    spawn_rebuild,
+};
 use crate::{
     AudioEvent, DecoderChangeCause, SeekOutcome,
     pipeline::{
@@ -428,18 +427,4 @@ impl<T: StreamType> StreamAudioSource<T> {
         });
         Ok(())
     }
-}
-
-fn spawn_rebuild(runtime: &Handle, job: impl FnOnce() + Send + 'static) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let runtime = runtime.clone();
-        drop(thread::spawn_named("kithara-audio-rebuild", move || {
-            drop(thread::set_current_class(ThreadClass::AudioFeed));
-            let _guard = runtime.enter();
-            job();
-        }));
-    }
-    #[cfg(target_arch = "wasm32")]
-    drop(spawn_blocking_on(runtime, job));
 }

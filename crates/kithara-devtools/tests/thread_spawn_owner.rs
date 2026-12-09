@@ -222,7 +222,7 @@ fn mechanism_owners_and_initial_legacy_sites_have_exact_file_scope() {
         ("crates/kithara-analyze/src/main.rs", false),
         ("crates/kithara-ffi/src/native/runtime.rs", false),
         ("crates/kithara-decode/src/symphonia/packets.rs", false),
-        ("crates/kithara-audio/src/pipeline/source/change.rs", false),
+        ("crates/kithara-audio/src/pipeline/source/native.rs", false),
         ("crates/kithara-app/src/engine/thread.rs", false),
         ("crates/kithara-broadcast/src/server.rs", false),
         (

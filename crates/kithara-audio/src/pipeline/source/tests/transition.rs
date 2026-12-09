@@ -1,8 +1,6 @@
 use kithara_abr::{AbrMode, AbrReason, AbrState, VariantIndex};
 use kithara_decode::{DecodeError, DecoderFactory as DecoderBuilder, GaplessInfo, GaplessMode};
 use kithara_events::{DeferredBus, EventBus, EventReceiver, TryRecvError};
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::tokio::sync::mpsc as async_mpsc;
 use kithara_platform::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, timeout},
@@ -1716,10 +1714,7 @@ async fn stale_incoming_completion_retires_generation_in_shell(route_pcm: RouteP
             .begin_incoming(transition, OutgoingFrontier::Awaiting),
     );
     let (sender, receiver) = mpsc::channel();
-    #[cfg(not(target_arch = "wasm32"))]
-    let (requests, _requested) = async_mpsc::channel(1);
-    #[cfg(target_arch = "wasm32")]
-    let (requests, _requested) = mpsc::channel();
+    let (requests, _requested) = crate::pipeline::incoming::preparation_channel();
     assert!(fixture.source.decode.begin_incoming_build(
         transition,
         crate::pipeline::decode::transition_promotion::preparation::IncomingPreparationOwner {

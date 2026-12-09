@@ -557,14 +557,18 @@ fn planar_read_crosses_chunks_but_preserves_mapping_boundaries() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[kithara::test(hang_timeout_secs(1))]
-fn preload_returns_when_the_producer_has_delivered_nothing() {
-    let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
-    let mut audio = fixture(spec, Vec::new());
-    audio
-        .preload()
-        .expect("preload primes whatever the producer delivered");
-    assert!(audio.is_preloaded());
+mod native {
+    use super::*;
+
+    #[kithara::test(hang_timeout_secs(1))]
+    fn preload_returns_when_the_producer_has_delivered_nothing() {
+        let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
+        let mut audio = fixture(spec, Vec::new());
+        audio
+            .preload()
+            .expect("preload primes whatever the producer delivered");
+        assert!(audio.is_preloaded());
+    }
 }
 
 #[kithara::test]

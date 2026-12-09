@@ -687,7 +687,8 @@ impl<S: 'static> AudioSource for Audio<S> {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use kithara_platform::tokio::task::yield_runnable;
     use kithara_test_utils::kithara;

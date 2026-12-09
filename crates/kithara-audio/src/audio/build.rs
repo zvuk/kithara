@@ -26,6 +26,7 @@ use super::{
         DecoderChangedEventData, decoder_changed_event, decoder_gapless_event,
         decoder_resampler_event, playback_resampler_event,
     },
+    probe,
 };
 use crate::{
     AudioConfig, AudioDecoderConfig, AudioSession, DecodeError, DecoderChangeCause, FrameDomain,
@@ -302,27 +303,7 @@ where
     probe(stream).await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-async fn probe<T>(stream: Stream<T>) -> Result<Stream<T>, DecodeError>
-where
-    T: StreamType,
-{
-    spawn_blocking(move || probe_blocking(stream))
-        .await
-        .map_err(|error| DecodeError::Io {
-            source: IoError::other(format!("probe task panicked: {error}")),
-        })?
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn probe<T>(stream: Stream<T>) -> Result<Stream<T>, DecodeError>
-where
-    T: StreamType,
-{
-    probe_blocking(stream)
-}
-
-fn probe_blocking<T>(mut stream: Stream<T>) -> Result<Stream<T>, DecodeError>
+pub(super) fn probe_blocking<T>(mut stream: Stream<T>) -> Result<Stream<T>, DecodeError>
 where
     T: StreamType,
 {
@@ -375,7 +356,8 @@ const fn merge_user_and_stream_media_info(
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use kithara_assets::{AssetStore, StorageBackend};
     use kithara_file::{File, FileConfig, FileSrc};

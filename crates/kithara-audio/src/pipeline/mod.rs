@@ -3,6 +3,7 @@ pub(crate) mod config;
 pub(crate) mod decode;
 pub(crate) mod fetch;
 pub(crate) mod gapless;
+pub(crate) mod incoming;
 pub(crate) mod rebuild;
 pub(crate) mod seek;
 pub(crate) mod source;

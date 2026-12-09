@@ -39,7 +39,7 @@ ignores:
   # decode-native-parser-thread-owner
   - crates/kithara-decode/src/symphonia/packets.rs
   # audio-rebuild-thread-owner
-  - crates/kithara-audio/src/pipeline/source/change.rs
+  - crates/kithara-audio/src/pipeline/source/native.rs
   # app-engine-thread-owner
   - crates/kithara-app/src/engine/thread.rs
   # broadcast-origin-runtime-owner

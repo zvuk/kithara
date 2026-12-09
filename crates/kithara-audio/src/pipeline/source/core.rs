@@ -1,15 +1,11 @@
 use std::num::NonZeroU32;
 
-#[cfg(target_arch = "wasm32")]
-use kithara_decode::PrepareWait;
 use kithara_decode::{DecodeError, DecoderSeekOutcome, PcmOrigin};
 use kithara_events::DeferredBus;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::tokio::{sync::mpsc as async_mpsc, task::spawn_on};
 use kithara_platform::{
     sync::{Arc, mpsc},
     time::Duration,
-    tokio::{runtime::Handle, task::spawn_blocking_on},
+    tokio::runtime::Handle,
 };
 use kithara_signal::AudioChunk;
 use kithara_stream::{
@@ -33,6 +29,7 @@ use crate::{
                 IncomingPreparationOwner, IncomingPreparationRequest,
             },
         },
+        incoming::{preparation_channel, spawn_preparation},
         rebuild::RecreateState,
         seek::ResumeTarget,
         stream::shared::SharedStream,
@@ -510,7 +507,6 @@ impl<T: StreamType> StreamAudioSource<T> {
     ) {
         let (plan, reader) = reader.split();
         reader.control().set_worker_wake(self.wake.clone());
-        #[cfg(not(target_arch = "wasm32"))]
         let input_control = reader.control();
         let landing = Some(ResumeTarget::Position(plan.landing_time()));
         let info = Some(plan.media_info().clone());
@@ -528,10 +524,7 @@ impl<T: StreamType> StreamAudioSource<T> {
             return;
         };
         let (completed, completion) = mpsc::channel();
-        #[cfg(not(target_arch = "wasm32"))]
-        let (requests, mut requested) = async_mpsc::channel::<IncomingPreparationRequest>(1);
-        #[cfg(target_arch = "wasm32")]
-        let (requests, requested) = mpsc::channel::<IncomingPreparationRequest>();
+        let (requests, requested) = preparation_channel();
         let preparation = IncomingPreparationOwner {
             requests,
             completion,
@@ -543,66 +536,19 @@ impl<T: StreamType> StreamAudioSource<T> {
         let factory = self.factory.clone();
         let host_rate = self.host_rate;
         let gapless_mode = self.decode.gapless_mode();
-        let wake = self.wake.clone();
         let build = move || {
             factory
                 .build_generation(reader, info, 0, landing, host_rate, gapless_mode)
                 .map(|(generation, _)| IncomingPreparationRequest { generation, target })
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let runtime = self.runtime.clone();
-            drop(spawn_on(&self.runtime, async move {
-                if IncomingPreparationRequest::is_abandoned(&mut requested) {
-                    return;
-                }
-                let mut request = match spawn_blocking_on(&runtime, build).await {
-                    Ok(result) => result,
-                    Err(error) => Err(DecodeError::backend(error)),
-                };
-                loop {
-                    let result = match request {
-                        Ok(request) => {
-                            let Some(result) = request
-                                .prepare_on(&runtime, &input_control, &mut requested)
-                                .await
-                            else {
-                                return;
-                            };
-                            result
-                        }
-                        Err(error) => Err(error),
-                    };
-                    if completed.send(result).is_err() {
-                        return;
-                    }
-                    wake.wake();
-                    let Some(next) = requested.recv().await else {
-                        return;
-                    };
-                    request = Ok(next);
-                }
-            }));
-        }
-        #[cfg(target_arch = "wasm32")]
-        drop(spawn_blocking_on(&self.runtime, move || {
-            if completed
-                .send(build().map(|request| request.prepare(PrepareWait::Wait)))
-                .is_err()
-            {
-                return;
-            }
-            wake.wake();
-            while let Ok(request) = requested.recv() {
-                if completed
-                    .send(Ok(request.prepare(PrepareWait::Wait)))
-                    .is_err()
-                {
-                    return;
-                }
-                wake.wake();
-            }
-        }));
+        spawn_preparation(
+            &self.runtime,
+            &input_control,
+            build,
+            requested,
+            completed,
+            self.wake.clone(),
+        );
     }
 
     pub(super) fn install_replacement(
