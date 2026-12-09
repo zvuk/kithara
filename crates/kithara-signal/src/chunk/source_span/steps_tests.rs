@@ -954,6 +954,15 @@ fn approach_edge_parity(
     }),
     6
 )]
+#[case::elapsed_overflow_across_transient_blocks(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(1.0, 1.25, 24.0).expect("curve"),
+        elapsed: u64::MAX - 10,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine::identity().expect("id"),
+    }),
+    20
+)]
 #[case::linear_num_overflow(
     Mapping::Approach(Approach {
         curve: ExponentialApproach::new(2.0_f64.powi(100), 2.0_f64.powi(100), 0.0).expect("curve"),

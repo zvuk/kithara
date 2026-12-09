@@ -72,6 +72,8 @@ pub(super) struct Dyadic {
 pub(super) struct PreparedDenominator {
     pub(super) scale: f64,
     pub(super) den: u128,
+    /// `2^shift - 1`, selecting the remainder below the power-of-two factor.
+    pub(super) low_mask: u128,
     pub(super) odd: u128,
     pub(super) shift: u32,
 }
@@ -89,6 +91,7 @@ impl PreparedDenominator {
         Some(Self {
             scale,
             den,
+            low_mask: (1u128 << shift) - 1,
             odd,
             shift,
         })
@@ -239,11 +242,11 @@ pub(super) fn advance_q32(linear: Dyadic, transient: f64) -> Option<u128> {
 #[inline(always)]
 pub(super) fn exact_ratio_f64(num: u128, denom: PreparedDenominator) -> Option<f64> {
     const EXACT_INT_LIMIT: u128 = 1u128 << f64::MANTISSA_DIGITS;
-    if num == 0 {
-        return Some(0.0);
-    }
     if denom.odd == 1 {
         return Some(u128_to_f64(num)? * denom.scale);
+    }
+    if num == 0 {
+        return Some(0.0);
     }
     if denom.odd < EXACT_INT_LIMIT && (num >> num.trailing_zeros()) < EXACT_INT_LIMIT {
         return Some(u128_to_f64(num)? / denom.scale);

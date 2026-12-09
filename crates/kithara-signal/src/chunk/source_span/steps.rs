@@ -25,7 +25,10 @@ pub struct SourceStep {
 
 /// The source coordinate of each output frame of a span, in output order.
 #[derive(Clone, Copy, Debug)]
-pub struct SourceSteps(State);
+pub struct SourceSteps {
+    state: State,
+    transients: Transients,
+}
 
 #[derive(Clone, Copy, Debug)]
 enum State {
@@ -51,6 +54,14 @@ struct RationalSteps {
     whole: u128,
 }
 
+/// Transient advances an approach cursor evaluated ahead of its frames, the
+/// next one at `advances[next]`.
+#[derive(Clone, Copy, Debug)]
+struct Transients {
+    advances: [Option<f64>; consts::TRANSIENT_BLOCK],
+    next: usize,
+}
+
 /// Prepared exponential-approach cursor stepping `(whole, rest)` over a fixed
 /// common denominator `D = lcm(pos(0).denominator, S.denominator)`.
 #[derive(Clone, Copy, Debug)]
@@ -74,19 +85,30 @@ struct ApproachSteps {
 
 impl SourceSteps {
     pub(super) fn new(mapping: Mapping) -> Option<Self> {
-        Some(Self(match mapping {
+        let mut transients = Transients {
+            advances: [None; consts::TRANSIENT_BLOCK],
+            next: consts::TRANSIENT_BLOCK,
+        };
+        let state = match mapping {
             Mapping::Rational(rational) => State::Rational(RationalSteps::new(rational)?),
-            Mapping::Approach(mapping) => State::Approach(ApproachSteps::new(mapping)?),
-        }))
+            Mapping::Approach(mapping) => {
+                let steps = ApproachSteps::new(mapping)?;
+                if steps.has_transient {
+                    steps.fill_transients(&mut transients, 1);
+                }
+                State::Approach(steps)
+            }
+        };
+        Some(Self { state, transients })
     }
 
     /// The next output frame's coordinate, or `None` when it is not
     /// representable.
     #[inline(always)]
     pub fn next_step(&mut self) -> Option<SourceStep> {
-        match &mut self.0 {
+        match &mut self.state {
             State::Rational(steps) => steps.next_step(),
-            State::Approach(steps) => steps.next_step(),
+            State::Approach(steps) => steps.next_step(&mut self.transients),
         }
     }
 }
@@ -115,12 +137,11 @@ fn headroom_add(rest: u128, add: u128, denominator: u128) -> (u128, u128) {
 }
 
 fn div_rem_shifted_odd(adv_num: u128, denom: PreparedDenominator) -> (u128, u128) {
-    let low_mask = (1u128 << denom.shift) - 1;
     if denom.odd == 1 {
-        return (adv_num >> denom.shift, adv_num & low_mask);
+        return (adv_num >> denom.shift, adv_num & denom.low_mask);
     }
     let shifted = adv_num >> denom.shift;
-    let low = adv_num & low_mask;
+    let low = adv_num & denom.low_mask;
     if let (Ok(shifted_u64), Ok(den_odd_u64)) = (u64::try_from(shifted), u64::try_from(denom.odd)) {
         let whole = u128::from(shifted_u64 / den_odd_u64);
         let rem = (u128::from(shifted_u64 % den_odd_u64) << denom.shift) | low;
@@ -300,16 +321,42 @@ impl ApproachSteps {
         })
     }
 
+    /// Evaluates the transient advances of output frames
+    /// `start..start + TRANSIENT_BLOCK`.
+    #[inline(never)]
+    fn fill_transients(&self, transients: &mut Transients, start: u64) {
+        let mut advances = [None; consts::TRANSIENT_BLOCK];
+        for (offset, advance) in (0_u64..).zip(&mut advances) {
+            *advance = start
+                .checked_add(offset)
+                .and_then(|frame| self.elapsed_base.checked_add(frame))
+                .and_then(|elapsed| self.curve.transient_advance(elapsed.to_f64()?));
+        }
+        *transients = Transients { advances, next: 0 };
+    }
+
     #[inline(always)]
-    fn next_q(&mut self) -> Option<u128> {
+    fn next_transient(&self, transients: &mut Transients) -> Option<f64> {
+        if !self.has_transient {
+            return Some(0.0);
+        }
+        if transients.next >= consts::TRANSIENT_BLOCK {
+            self.fill_transients(transients, self.frame);
+        }
+        let advance = transients.advances[transients.next];
+        transients.next += 1;
+        advance
+    }
+
+    #[inline(always)]
+    fn next_q(&mut self, transients: &mut Transients) -> Option<u128> {
         self.frame = self.frame.checked_add(1)?;
-        let elapsed = self.elapsed_base.checked_add(self.frame)?;
+        // Consumed before any failure so the block stays aligned with `frame`.
+        let transient = self.next_transient(transients);
+        // The frame's elapsed time stays representable, as in `ratio_at`.
+        self.elapsed_base.checked_add(self.frame)?;
         self.linear_num = self.linear_num.checked_add(self.t_num)?;
-        let transient = if self.has_transient {
-            self.curve.transient_advance(elapsed.to_f64()?)?
-        } else {
-            0.0
-        };
+        let transient = transient?;
         let q32 = advance_q32(
             Dyadic {
                 num: self.linear_num,
@@ -322,8 +369,8 @@ impl ApproachSteps {
 
     // Keep the kernel in the signal crate's speed-optimized codegen unit.
     #[inline(never)]
-    fn next_step(&mut self) -> Option<SourceStep> {
-        let next_q = self.next_q()?;
+    fn next_step(&mut self, transients: &mut Transients) -> Option<SourceStep> {
+        let next_q = self.next_q(transients)?;
         let delta_q = next_q.checked_sub(self.current_q)?;
         let adv_num = if self.step_num == 1 {
             delta_q
