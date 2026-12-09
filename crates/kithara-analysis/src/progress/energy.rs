@@ -6,7 +6,10 @@ use kithara_signal::FrameCoverage;
 
 use crate::{
     BlobError, EnergyMap,
-    blob::{Reader, energy::read_layout},
+    blob::{
+        Reader,
+        energy::{read_bands, read_layout},
+    },
 };
 #[cfg(feature = "analysis-energy")]
 use crate::{RangeSet, TrackAnalysis};
@@ -23,10 +26,7 @@ pub(crate) struct EnergyResume {
 impl EnergyResume {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
         let layout = read_layout(reader)?;
-        let bands = usize::from(reader.read_u8()?);
-        if !matches!(bands, 4 | 5) {
-            return Err(BlobError::Corrupt);
-        }
+        let bands = read_bands(reader)?;
         let body = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let step = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let count = reader.read_count(52)?;

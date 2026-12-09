@@ -55,28 +55,44 @@ impl EnergyMap {
     pub(crate) fn read_section(bytes: &[u8], rate: NonZeroU32) -> Result<Self, BlobError> {
         let mut reader = Reader::new(bytes);
         let layout = read_layout(&mut reader)?;
-        let bands = usize::from(reader.read_u8()?);
-        if !matches!(bands, 4 | 5) {
-            return Err(BlobError::Corrupt);
-        }
+        let bands = read_bands(&mut reader)?;
         let step = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let db = reader.read_f32()?..reader.read_f32()?;
         let count = usize::try_from(reader.read_u32()?).map_err(|_| BlobError::Corrupt)?;
         if count > reader.remaining() / (bands + 1) {
             return Err(BlobError::Corrupt);
         }
-        let mut values = vec![[0; Self::CHANNELS]; count];
-        for channel in 0..=bands {
-            let mut previous = 0_u8;
-            for value in &mut values {
-                previous = previous.wrapping_add(reader.read_u8()?);
-                value[channel] = previous;
-            }
-        }
+        let values = read_values(&mut reader, bands, count)?;
         let coverage = read_ranges(&mut reader)?.into_iter().collect();
         reader.finish()?;
         Self::new(rate, layout, bands, step, db, values, coverage)
     }
+}
+
+/// Decode the band count of a layout: four or five.
+pub(crate) fn read_bands(reader: &mut Reader<'_>) -> Result<usize, BlobError> {
+    match usize::from(reader.read_u8()?) {
+        bands @ (4 | 5) => Ok(bands),
+        _ => Err(BlobError::Corrupt),
+    }
+}
+
+/// Decode `count` bins of the channels a `bands`-band layout measures, each
+/// channel delta-coded; unmeasured slots stay zero.
+fn read_values(
+    reader: &mut Reader<'_>,
+    bands: usize,
+    count: usize,
+) -> Result<Vec<[u8; EnergyMap::CHANNELS]>, BlobError> {
+    let mut values = vec![[0; EnergyMap::CHANNELS]; count];
+    for channel in 0..=bands {
+        let mut previous = 0_u8;
+        for value in &mut values {
+            previous = previous.wrapping_add(reader.read_u8()?);
+            value[channel] = previous;
+        }
+    }
+    Ok(values)
 }
 
 /// Encode an optional source layout as absent, positioned speakers or an unspecified count.
