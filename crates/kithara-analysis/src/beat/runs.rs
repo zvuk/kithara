@@ -602,7 +602,11 @@ mod tests {
         assert!(set.push(&[0.5; 32], 32, Opens::Run));
 
         let mono = &set.inner.runs[0].mono;
-        assert_eq!(mono.as_ptr(), allocation, "a contiguous run keeps its buffer");
+        assert_eq!(
+            mono.as_ptr(),
+            allocation,
+            "a contiguous run keeps its buffer"
+        );
         assert_eq!(&mono[..32], &[0.25; 32]);
         assert_eq!(&mono[32..], &[0.5; 32]);
     }
