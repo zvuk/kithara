@@ -226,7 +226,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod document_tests {
     use kithara_assets::{AssetStore, StorageBackend};
     use kithara_test_utils::kithara;

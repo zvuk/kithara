@@ -319,7 +319,10 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::test_pools::{TestPools, pools};
+    use crate::{
+        test_downloader,
+        test_pools::{TestPools, pools},
+    };
 
     fn url(value: &str) -> Url {
         Url::parse(value).expect("valid test URL")
@@ -404,19 +407,8 @@ mod tests {
         cancel: CancelToken,
         bus: EventBus,
     ) -> FileConfig<TestPools> {
-        let pools = pools();
         FileConfig::for_src(FileSrc::Remote(url))
-            .downloader(Downloader::new({
-                let config =
-                    kithara_download::DownloaderConfig::for_client(kithara_net::HttpClient::new(
-                        kithara_net::NetOptions::default(),
-                        pools,
-                        CancelToken::never(),
-                    ));
-                #[cfg(not(target_arch = "wasm32"))]
-                let config = config.runtime(tokio::runtime::Handle::current());
-                config.build()
-            }))
+            .downloader(test_downloader::downloader(CancelToken::never()))
             .store(store)
             .cancel(cancel)
             .events(bus)

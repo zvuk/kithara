@@ -8,6 +8,8 @@ mod error;
 mod event;
 mod session;
 mod stream;
+#[cfg(test)]
+mod test_downloader;
 pub use config::{FileConfig, FileConfigPatch, FileSrc};
 pub use event::{FileError, FileEvent, FileReaderEvent, TotalBytesSource};
 #[cfg(test)]
