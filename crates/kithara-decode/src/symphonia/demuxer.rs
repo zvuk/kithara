@@ -830,10 +830,10 @@ impl SymphoniaDemuxer {
         };
         let native_params = native_params.clone();
         let format = format_reader.format_info().format;
-        let track_info = build_track_info(&track, &native_params, format)?;
         let time_base = track.time_base.ok_or(DecodeError::InvalidData {
             detail: "audio track has no time base",
         })?;
+        let track_info = build_track_info(&track, time_base, &native_params, format)?;
         let timestamp_origin = timestamp_origin(&track, format);
         let media_origin = Timestamp::ZERO
             .duration_from(timestamp_origin)
@@ -1298,7 +1298,7 @@ mod tests {
     }
 
     #[kithara::test]
-    fn aac_seek_without_declared_priming_backs_off_by_warmup_access_units() {
+    fn seek_preroll_aac_without_declared_priming_backs_off_by_warmup_access_units() {
         use kithara_platform::time::Duration;
         use kithara_stream::AudioCodec;
         use kithara_test_fixtures::assets::signal_profile_m4a_aac_44100_2ch;

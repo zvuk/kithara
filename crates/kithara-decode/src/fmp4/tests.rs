@@ -1005,7 +1005,7 @@ fn seek_into_a_segment_the_playlist_places_early_keeps_the_target(
     let first_frame = frames.first().expect("selected segment has media");
     assert!(
         u128::from(first_frame.decode_time) * 1_000_000_000
-            > target.as_nanos() * u128::from(init.timescale),
+            > target.as_nanos() * u128::from(init.timescale.get()),
         "the playlist-selected segment must start after the requested target"
     );
     let (mut decoder, reads, record) = make_decoder(blob, segmented);
@@ -1076,10 +1076,11 @@ fn aac_codec_and_frames(aac_init: &[u8], aac_segment: &[u8]) -> AacFrameHarness 
     let track = TrackInfo {
         extra_data,
         codec: init.codec,
-        sample_rate: init.sample_rate,
-        channels: init.channels,
+        packet_tick: Duration::ZERO,
         duration: None,
         gapless: init.gapless,
+        channels: init.channels,
+        sample_rate: init.sample_rate,
     };
     let codec = SymphoniaCodec::open_with_config(&track, &SymphoniaConfig::default())
         .expect("BUG: open AAC codec");
@@ -1512,4 +1513,81 @@ fn live_fmp4_lagging_cursor_fails_after_retirement(aac_three: (Vec<u8>, FakeSegm
             .expect("demuxer");
     *layout.publication.lock() = (2..3, true);
     assert_matches!(demuxer.next_frame(), Err(DecodeError::InvalidData { .. }));
+}
+
+#[kithara::test]
+#[case::default(CodecPriming::default(), 4_096)]
+#[case::frames(CodecPriming { frames: 1_105, ..CodecPriming::default() }, 1_105)]
+#[case::packets(CodecPriming { packets: 2, frames: 1_105, byte_margin: 0 }, 2_048)]
+fn seek_preroll_reaches_before_target_across_segment_boundaries(
+    aac_five: (Vec<u8>, FakeSegmented),
+    #[case] priming: CodecPriming,
+    #[case] frames: u32,
+) {
+    let (blob, segmented) = aac_five;
+    let source: BoxedSource = Box::new(Cursor::new(blob));
+    let layout: Arc<dyn ByteMap> = Arc::new(segmented);
+    let mut demuxer = Fmp4SegmentDemuxer::open(source, layout, pools(), None).expect("demuxer");
+    let backoff =
+        Duration::from_secs_f64(f64::from(frames) / f64::from(demuxer.track_info().sample_rate));
+    for target in [
+        Duration::ZERO,
+        Duration::from_millis(6_001),
+        Duration::from_secs(16),
+    ] {
+        let DemuxSeekOutcome::Landed { landed_at, .. } = demuxer
+            .seek_with_wait(target, priming, PrepareWait::Wait)
+            .expect("seek")
+        else {
+            panic!("resident seek must land");
+        };
+        assert!(
+            landed_at <= target.saturating_sub(backoff),
+            "pre-roll {priming:?}: landed at {landed_at:?}, target {target:?}, backoff {backoff:?}",
+        );
+        if target == Duration::ZERO {
+            assert_eq!(landed_at, Duration::ZERO);
+        }
+    }
+}
+
+/// Rewrite the `mdhd` media timescale of the init segment at the start of `blob`.
+fn set_media_timescale(blob: &mut [u8], timescale: u32) {
+    let mdhd = blob
+        .windows(4)
+        .position(|window| window == b"mdhd")
+        .expect("init segment has an mdhd box");
+    let dates = if blob[mdhd + 4] == 1 { 16 } else { 8 };
+    let at = mdhd + 8 + dates;
+    blob[at..at + 4].copy_from_slice(&timescale.to_be_bytes());
+}
+
+#[kithara::test]
+#[case::milliseconds(1_000)]
+#[case::mpeg_clock(90_000)]
+fn packet_tick_is_one_media_timescale_tick(
+    aac_five: (Vec<u8>, FakeSegmented),
+    #[case] timescale: u32,
+) {
+    let (mut blob, segmented) = aac_five;
+    set_media_timescale(&mut blob, timescale);
+    let source: BoxedSource = Box::new(Cursor::new(blob));
+    let layout: Arc<dyn ByteMap> = Arc::new(segmented);
+    let demuxer = Fmp4SegmentDemuxer::open(source, layout, pools(), None).expect("demuxer");
+    assert_eq!(
+        demuxer.track_info().packet_tick,
+        Duration::from_secs(1) / timescale
+    );
+}
+
+#[kithara::test]
+fn zero_media_timescale_is_invalid_data(aac_five: (Vec<u8>, FakeSegmented)) {
+    let (mut blob, segmented) = aac_five;
+    set_media_timescale(&mut blob, 0);
+    let source: BoxedSource = Box::new(Cursor::new(blob));
+    let layout: Arc<dyn ByteMap> = Arc::new(segmented);
+    assert_matches!(
+        Fmp4SegmentDemuxer::open(source, layout, pools(), None).err(),
+        Some(DecodeError::InvalidData { .. })
+    );
 }

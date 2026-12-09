@@ -49,27 +49,32 @@ pub(crate) const fn seek_warmup_access_units(codec: AudioCodec) -> u32 {
     }
 }
 
-/// Seek warm-up duration derived from codec priming or default access-unit count.
-pub(crate) fn seek_preroll(
-    codec: AudioCodec,
-    sample_rate: u32,
-    priming: &CodecPriming,
-) -> Option<Duration> {
+/// Declared packets take precedence over declared frames, then codec warm-up units.
+fn seek_preroll_frames(codec: AudioCodec, priming: &CodecPriming) -> u64 {
     let au = u64::from(access_unit_frames(codec));
-    let frames = if priming.packets > 0 {
+    if priming.packets > 0 {
         u64::from(priming.packets).saturating_mul(au)
     } else if priming.frames > 0 {
         priming.frames
     } else {
         u64::from(seek_warmup_access_units(codec)).saturating_mul(au)
-    };
+    }
+}
+
+/// Convert the shared seek pre-roll to the demuxer's time coordinate.
+pub(crate) fn seek_preroll(
+    codec: AudioCodec,
+    sample_rate: u32,
+    priming: &CodecPriming,
+) -> Option<Duration> {
+    let frames = seek_preroll_frames(codec, priming);
     if frames == 0 {
         return None;
     }
-    let frames = u32::try_from(frames).unwrap_or(u32::MAX);
-    Some(Duration::from_secs_f64(
-        f64::from(frames) / f64::from(sample_rate.max(1)),
-    ))
+    let rate = NonZeroU32::new(sample_rate)?.get();
+    let whole = frames / u64::from(rate);
+    let part = frames % u64::from(rate);
+    Some(Duration::from_secs(whole) + Duration::from_secs(part) / rate)
 }
 
 #[cfg(any(
@@ -229,6 +234,53 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    #[case::aac(AudioCodec::AacLc, 4_096, 2_048)]
+    #[case::he_aac(AudioCodec::AacHe, 4_096, 2_048)]
+    #[case::he_aac_v2(AudioCodec::AacHeV2, 4_096, 2_048)]
+    #[case::mp3(AudioCodec::Mp3, 2_304, 2_304)]
+    #[case::flac(AudioCodec::Flac, 0, 0)]
+    fn seek_preroll_uses_declared_packets_then_frames_then_codec_warmup(
+        #[case] codec: AudioCodec,
+        #[case] warmup: u64,
+        #[case] packets: u64,
+    ) {
+        for (priming, expected) in [
+            (CodecPriming::default(), warmup),
+            (
+                CodecPriming {
+                    frames: 1_105,
+                    ..CodecPriming::default()
+                },
+                1_105,
+            ),
+            (
+                CodecPriming {
+                    packets: 2,
+                    frames: 1_105,
+                    byte_margin: 0,
+                },
+                packets,
+            ),
+        ] {
+            assert_eq!(seek_preroll_frames(codec, &priming), expected);
+        }
+    }
+
+    #[kithara::test]
+    fn seek_preroll_keeps_large_declared_frame_counts() {
+        let frames = u64::from(u32::MAX) + 1;
+        let priming = CodecPriming {
+            frames,
+            ..CodecPriming::default()
+        };
+        assert_eq!(seek_preroll_frames(AudioCodec::Flac, &priming), frames);
+        assert_eq!(
+            seek_preroll(AudioCodec::Flac, 1_024, &priming),
+            Some(Duration::from_secs(4_194_304)),
+        );
+    }
 
     #[kithara::test(native)]
     fn codec_priming_default_is_all_zero() {

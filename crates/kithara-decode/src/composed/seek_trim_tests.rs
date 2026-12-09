@@ -221,10 +221,11 @@ pub(super) fn track_with_rate(sample_rate: u32) -> TrackInfo {
     TrackInfo {
         sample_rate,
         codec: AudioCodec::AacLc,
-        channels: 2,
-        extra_data: Vec::new(),
+        packet_tick: Duration::ZERO,
         duration: None,
         gapless: None,
+        extra_data: Vec::new(),
+        channels: 2,
     }
 }
 

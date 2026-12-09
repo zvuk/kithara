@@ -150,6 +150,7 @@ fn check_pcm(
 fn channel_layout_native_same_count_transition_and_permutation() {
     let asbd = build_pcm_output_format(48_000, 2, None);
     let track = TrackInfo {
+        packet_tick: Duration::ZERO,
         codec: AudioCodec::Pcm,
         channels: 2,
         sample_rate: 48_000,

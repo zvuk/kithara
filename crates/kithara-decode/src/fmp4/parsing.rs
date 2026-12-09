@@ -1,4 +1,7 @@
-use std::io::{self, Cursor, Error};
+use std::{
+    io::{self, Cursor, Error},
+    num::NonZeroU32,
+};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::time::Duration;
@@ -42,7 +45,8 @@ pub(crate) struct Fmp4InitInfo {
     pub(crate) gapless: Option<crate::gapless::DeclaredGapless>,
     pub(crate) channels: u16,
     pub(crate) sample_rate: u32,
-    pub(crate) timescale: u32,
+    /// Media clock rate of packet times, in ticks per second.
+    pub(crate) timescale: NonZeroU32,
     pub(crate) track_id: u32,
 }
 
@@ -78,7 +82,10 @@ where
             detail: "no audio trak in init segment",
         })?;
 
-    let timescale = track_box.mdia.mdhd.timescale;
+    let timescale =
+        NonZeroU32::new(track_box.mdia.mdhd.timescale).ok_or(DecodeError::InvalidData {
+            detail: "fMP4 audio track has a zero media timescale",
+        })?;
     let track_id = track_box.tkhd.track_id;
 
     let (codec, sample_rate, channels, config) = match &track_box.mdia.minf.stbl.stsd.contents {
@@ -134,13 +141,10 @@ impl Fmp4InitInfo {
     /// every variant of a source places a sample at the same time. A track
     /// without a sample rate keeps the tick time.
     pub(crate) fn time_at(&self, ticks: u64) -> Duration {
-        let timescale = u128::from(self.timescale);
-        if timescale == 0 {
-            return Duration::ZERO;
-        }
+        let timescale = u128::from(self.timescale.get());
         let ticks = u128::from(ticks);
         let (units, per_second) = match self.sample_rate {
-            0 => (ticks, self.timescale),
+            0 => (ticks, self.timescale.get()),
             rate => (
                 (ticks * u128::from(rate) * 2 + timescale) / (timescale * 2),
                 rate,
@@ -229,7 +233,6 @@ mod tests {
         let bytes = aac_init;
         let init = parse_init(&bytes, &pools()).expect("BUG: parse init");
         assert_eq!(init.codec, AudioCodec::AacLc);
-        assert!(init.timescale > 0, "timescale={}", init.timescale);
         assert!(init.sample_rate >= 8_000 && init.sample_rate <= 96_000);
         assert!(init.channels >= 1 && init.channels <= 8);
         let asc = init.config.as_ref();
@@ -311,7 +314,7 @@ mod tests {
         let frames = parse_segment_frames(&init, &seg_bytes).expect("BUG: parse seg");
         let total_ticks: u64 = frames.iter().map(|f| u64::from(f.duration)).sum();
         let total_seconds =
-            Duration::from_nanos(total_ticks * 1_000_000_000 / u64::from(init.timescale))
+            Duration::from_nanos(total_ticks * 1_000_000_000 / u64::from(init.timescale.get()))
                 .as_secs_f64();
         assert!(
             total_seconds > 5.0 && total_seconds < 7.0,

@@ -84,9 +84,22 @@ where
         let live_spec = self.codec.spec();
         self.spec = live_spec;
 
+        let elapsed = |frame: u64, anchor: u64| {
+            live_spec
+                .duration_for(frame)
+                .unwrap_or(Duration::MAX)
+                .saturating_sub(live_spec.duration_for(anchor).unwrap_or(Duration::MAX))
+        };
         let timestamp_frame = live_spec.frame_at(timestamp).unwrap_or(u64::MAX);
         let (anchor, anchor_frame) = match self.timeline {
-            Some(anchor) if timestamp_frame <= self.frame_offset => anchor,
+            Some((anchor, anchor_frame))
+                if timestamp_frame <= self.frame_offset
+                    || timestamp.saturating_sub(
+                        anchor.saturating_add(elapsed(self.frame_offset, anchor_frame)),
+                    ) <= self.demuxer.track_info().packet_tick =>
+            {
+                (anchor, anchor_frame)
+            }
             Some(_) => {
                 self.timeline_gap_frames = self
                     .timeline_gap_frames
@@ -102,15 +115,7 @@ where
         self.timeline = Some((anchor, anchor_frame));
         let frame_offset = self.frame_offset;
         self.frame_offset = self.frame_offset.saturating_add(u64::from(frames));
-        let elapsed = live_spec
-            .duration_for(frame_offset)
-            .unwrap_or(Duration::MAX)
-            .saturating_sub(
-                live_spec
-                    .duration_for(anchor_frame)
-                    .unwrap_or(Duration::MAX),
-            );
-        let timestamp = anchor.saturating_add(elapsed);
+        let timestamp = anchor.saturating_add(elapsed(frame_offset, anchor_frame));
 
         let chunk_secs = f64::from(frames) / f64::from(live_spec.sample_rate.get());
         let frame_duration = Duration::from_secs_f64(chunk_secs);

@@ -469,7 +469,7 @@ fn tick_rounded_frames(
         gapless: None,
         channels: 2,
         sample_rate: rate,
-        timescale,
+        timescale: std::num::NonZeroU32::new(timescale).expect("container timescale"),
         track_id: 1,
     };
     let time_at = |ticks: u64| match clock {
@@ -498,8 +498,10 @@ fn tick_rounded_chunks(
 ) -> Vec<kithara_signal::AudioChunkInfo> {
     const PACKETS: u64 = 256;
     let spec = test_spec(rate);
+    let mut track = track_with_rate(rate);
+    track.packet_tick = Duration::from_secs(1) / timescale;
     let demuxer = BoundaryFrameDemuxer {
-        track: track_with_rate(rate),
+        track,
         frames: tick_rounded_frames(rate, timescale, u64::from(packet_frames), PACKETS, clock),
         held: zero_packet.to_vec(),
         idx: 0,
@@ -517,6 +519,11 @@ fn tick_rounded_chunks(
     while let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("decoded PCM") {
         chunks.push(chunk.meta);
     }
+    assert_eq!(
+        decoder.timeline_gap_frames(),
+        0,
+        "tick rounding is not a gap"
+    );
     chunks
 }
 
@@ -546,6 +553,8 @@ struct Switch {
 }
 
 #[kithara::test]
+#[case::aac_44k_in_1k(44_100, 1_000, 1_024, None, None, Clock::Tick)]
+#[case::flac_96k_in_90k(96_000, 90_000, 4_096, None, None, Clock::Tick)]
 #[case::aac_44k_in_90k(44_100, 90_000, 1_024, None, None, Clock::Tick)]
 #[case::aac_44k_in_90k_after_seek(
     44_100,
@@ -641,4 +650,60 @@ fn tick_rounded_packet_times_keep_chunks_on_one_source_timeline(
         source.timestamp,
         source.frame_offset,
     );
+}
+
+#[kithara::test]
+#[case::behind(10_000_000, 0, 0)]
+#[case::within_tick(10_000_000, 9_000_000, 0)]
+#[case::one_tick(10_000_000, 10_000_000, 0)]
+#[case::over_one_tick(10_000_000, 10_000_001, 10)]
+#[case::fine_clock(1, 1_000_000, 1)]
+#[case::exact_clock(0, 1_000_000, 1)]
+#[case::subframe_lead(0, 1, 0)]
+fn packet_clock_tick_bounds_timeline_gaps(
+    zero_packet: &'static [u8],
+    #[case] tick_nanos: u64,
+    #[case] lead_nanos: u64,
+    #[case] gap_frames: u64,
+) {
+    let spec = test_spec(1_000);
+    let mut track = track_with_rate(1_000);
+    track.packet_tick = Duration::from_nanos(tick_nanos);
+    let origin = Duration::from_secs(2);
+    let expected = origin + Duration::from_millis(1);
+    let packet_time = expected + Duration::from_nanos(lead_nanos);
+    let demuxer = BoundaryFrameDemuxer {
+        track,
+        frames: vec![
+            BoundaryFrame {
+                pts: origin,
+                duration: Duration::from_millis(1),
+            },
+            BoundaryFrame {
+                pts: packet_time,
+                duration: Duration::from_millis(1),
+            },
+        ],
+        held: zero_packet.to_vec(),
+        idx: 0,
+    };
+    let codec = CountingCodec::new(vec![0.25], spec, 1);
+    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    let DecoderChunkOutcome::Chunk(first) = decoder.next_chunk().expect("first PCM") else {
+        panic!("first chunk");
+    };
+    let DecoderChunkOutcome::Chunk(next) = decoder.next_chunk().expect("second PCM") else {
+        panic!("second chunk");
+    };
+    assert_eq!(decoder.timeline_gap_frames(), gap_frames);
+    if gap_frames == 0 {
+        assert_consecutive_chunks_join(&[first.meta, next.meta]);
+        assert_eq!(next.meta.timestamp, expected);
+    } else {
+        assert_eq!(next.meta.timestamp, packet_time);
+        assert_eq!(
+            next.meta.frame_offset,
+            first.meta.frame_range().end + gap_frames
+        );
+    }
 }

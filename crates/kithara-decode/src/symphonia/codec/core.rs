@@ -536,6 +536,7 @@ const fn map_codec(codec: AudioCodec) -> DecodeResult<(AudioCodecId, Option<Code
 
 #[cfg(test)]
 mod tests {
+    use kithara_platform::time::Duration;
     use kithara_signal::{ChannelLayout, Speakers};
     use kithara_stream::AudioCodec;
     use kithara_test_utils::kithara;
@@ -554,6 +555,7 @@ mod tests {
 
     fn mp3_track() -> TrackInfo {
         TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: AudioCodec::Mp3,
             sample_rate: 44_100,
             channels: 2,
@@ -565,6 +567,7 @@ mod tests {
 
     fn zero_rate_track() -> TrackInfo {
         TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: AudioCodec::Mp3,
             sample_rate: 0,
             channels: 2,
@@ -639,6 +642,7 @@ mod tests {
     #[kithara::test]
     fn declared_trim_is_scaled_from_the_media_rate_to_the_output_rate() {
         let track = TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: AudioCodec::AacHe,
             sample_rate: 24_000,
             channels: 2,
@@ -691,6 +695,7 @@ mod tests {
         )
         .expect("core-clock edit");
         let track = TrackInfo {
+            packet_tick: Duration::ZERO,
             codec: AudioCodec::AacLc,
             sample_rate: 22_050,
             channels: 2,

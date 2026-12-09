@@ -747,6 +747,7 @@ mod priming_table_tests {
 
 #[cfg(test)]
 mod output_rate_tests {
+    use kithara_platform::time::Duration;
     use kithara_stream::AudioCodec;
     use kithara_test_fixtures::unit_fixtures::aac_init;
     use kithara_test_utils::kithara;
@@ -765,10 +766,11 @@ mod output_rate_tests {
         TrackInfo {
             extra_data,
             codec: AudioCodec::AacLc,
-            sample_rate: init.sample_rate,
-            channels: init.channels,
+            packet_tick: Duration::ZERO,
             duration: None,
             gapless: init.gapless,
+            channels: init.channels,
+            sample_rate: init.sample_rate,
         }
     }
 
@@ -871,10 +873,11 @@ mod aac_lc_decode_tests {
         TrackInfo {
             extra_data,
             codec: init.codec,
-            sample_rate: init.sample_rate,
-            channels: init.channels,
+            packet_tick: Duration::ZERO,
             duration: None,
             gapless: init.gapless,
+            channels: init.channels,
+            sample_rate: init.sample_rate,
         }
     }
 
@@ -899,10 +902,10 @@ mod aac_lc_decode_tests {
         for frame in frames {
             let pts = input_origin
                 + Duration::from_nanos(
-                    frame.decode_time * 1_000_000_000 / u64::from(init.timescale),
+                    frame.decode_time * 1_000_000_000 / u64::from(init.timescale.get()),
                 );
             let duration = Duration::from_nanos(
-                u64::from(frame.duration) * 1_000_000_000 / u64::from(init.timescale),
+                u64::from(frame.duration) * 1_000_000_000 / u64::from(init.timescale.get()),
             );
             let mut buf = pools.get::<f32>();
             let decoded = codec

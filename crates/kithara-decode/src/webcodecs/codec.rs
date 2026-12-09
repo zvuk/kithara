@@ -473,3 +473,7 @@ fn flac_description(streaminfo: &[u8]) -> DecodeResult<Arc<[u8]>> {
 fn channel_disconnected(channel: &'static str) -> DecodeError {
     DecodeError::backend(WebCodecsError::ChannelDisconnected { channel })
 }
+
+#[cfg(test)]
+#[path = "codec_tests.rs"]
+mod tests;

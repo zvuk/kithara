@@ -467,14 +467,15 @@ mod apple_factory_tests {
     fn aac_track(sample_rate: u32, gapless: Option<GaplessInfo>) -> TrackInfo {
         TrackInfo {
             sample_rate,
+            codec: AudioCodec::AacLc,
+            packet_tick: Duration::ZERO,
+            duration: None,
             gapless: gapless.map(|info| crate::gapless::DeclaredGapless {
                 info,
                 rate: NonZeroU32::new(sample_rate).expect("test declaration clock"),
             }),
-            codec: AudioCodec::AacLc,
-            channels: 2,
             extra_data: Vec::new(),
-            duration: None,
+            channels: 2,
         }
     }
 
