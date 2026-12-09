@@ -239,10 +239,8 @@ impl RationalSteps {
         let frame = u64::try_from(self.whole).ok()?;
         let advance = self.advance;
         let (next_rest, carry) = headroom_add(self.rest, self.step_rest, self.denominator);
-        let next_whole = self
-            .whole
-            .checked_add(self.step_whole)?
-            .checked_add(carry)?;
+        // The validated frame and carry sum fits in 65 bits.
+        let next_whole = (u128::from(frame) + carry).checked_add(self.step_whole)?;
         self.whole = next_whole;
         self.rest = next_rest;
         if self.change != 0 {
@@ -321,7 +319,8 @@ impl ApproachSteps {
         Some(q32 >> (consts::Q32_SHIFT - self.q_shift))
     }
 
-    #[inline(always)]
+    // Keep the kernel in the signal crate's speed-optimized codegen unit.
+    #[inline(never)]
     fn next_step(&mut self) -> Option<SourceStep> {
         let next_q = self.next_q()?;
         let delta_q = next_q.checked_sub(self.current_q)?;

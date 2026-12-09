@@ -580,6 +580,7 @@ impl Rng {
 #[case::step_change_i128_max(Mapping::Rational(Rational { numerator: 9, denominator: nz128(13), step: 5, step_change: i128::MAX }), 4)]
 #[case::whole_u64_max_then_r1_fail(Mapping::Rational(Rational { numerator: u128::from(u64::MAX), denominator: NonZeroU128::MIN, step: 1, step_change: 0 }), 4)]
 #[case::whole_u128_max_r2_fail(Mapping::Rational(Rational { numerator: u128::MAX, denominator: NonZeroU128::MIN, step: 1, step_change: 0 }), 3)]
+#[case::wide_step_r2_failure(Mapping::Rational(Rational { numerator: 1, denominator: NonZeroU128::MIN, step: u128::MAX, step_change: 0 }), 3)]
 #[case::carry_r3_fail(Mapping::Rational(Rational { numerator: u128::MAX, denominator: nz128(2), step: 1, step_change: 0 }), 4)]
 #[case::declining_r4_fail_post_state(Mapping::Rational(Rational { numerator: 0, denominator: NonZeroU128::MIN, step: 1, step_change: -2 }), 4)]
 #[case::standing_zero_step(Mapping::Rational(Rational { numerator: 5, denominator: nz128(3), step: 0, step_change: 0 }), 8)]
