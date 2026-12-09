@@ -205,18 +205,16 @@ where
         let eviction = EvictionRouter::default();
         let layouts = config.layouts.clone().unwrap_or_default();
 
-        let backend = match platform::selected_disk_backend(&config, &availability) {
-            Some(disk) => disk,
-            None => Self::open_memory_backend(&config, &availability, &eviction),
-        };
+        let backend = platform::selected_disk_backend(&config, &availability)
+            .unwrap_or_else(|| Self::open_memory_backend(&config, &availability, &eviction));
 
         Self::new_handle(AssetStoreInner {
             config,
+            layouts,
             availability,
+            eviction,
             pending_resources,
             transactions,
-            eviction,
-            layouts,
             backend,
         })
     }
