@@ -20,6 +20,9 @@ pub(crate) const VERSION: u32 = 1;
 #[cfg(any(feature = "analysis-energy", feature = "analysis-loudness"))]
 pub(crate) const ACTIVE_THRESHOLD_DBFS: f32 = -48.0;
 
+/// Broadband plus the most bands an energy layout measures.
+pub(crate) const ENERGY_CHANNELS: usize = 6;
+
 /// Hard ceiling checked before allocating any inflated analysis body.
 pub(crate) const MAX_DECODED_ANALYSIS_BYTES: usize = 16 * 1024 * 1024;
 

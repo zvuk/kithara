@@ -523,3 +523,74 @@ fn energy_keeps_the_active_bounds_of_a_loudness_pass() {
         Some("active:rms48:segment:v1")
     );
 }
+
+/// Magnitude squared of `b / a` at angular frequency `w`, with `a[0] == 1`.
+#[cfg(feature = "analysis-energy")]
+fn biquad_power(b: [f64; 3], a: [f64; 3], w: f64) -> f64 {
+    let section = |c: [f64; 3]| {
+        (c[0] + c[1] * w.cos() + c[2] * (2.0 * w).cos()).powi(2)
+            + (c[1] * w.sin() + c[2] * (2.0 * w).sin()).powi(2)
+    };
+    section(b) / section(a)
+}
+
+/// The BS.1770-4 K-weighting power gain at `hz` for 48 kHz, from the
+/// standard's published shelving and high-pass coefficients.
+#[cfg(feature = "analysis-energy")]
+fn k_weighting_power(hz: f64) -> f64 {
+    let w = 2.0 * std::f64::consts::PI * hz / f64::from(RATE);
+    biquad_power(
+        [1.53512485958697, -2.69169618940638, 1.19839281085285],
+        [1.0, -1.69065929318241, 0.73248077421585],
+        w,
+    ) * biquad_power(
+        [1.0, -2.0, 1.0],
+        [1.0, -1.99004745483398, 0.99007225036621],
+        w,
+    )
+}
+
+#[cfg(feature = "analysis-energy")]
+#[kithara::test]
+fn equal_raw_rms_differs_in_weighted_loudness_but_not_in_raw_energy() {
+    let pools = pools();
+    let both = builder(&pools).with_energy();
+    let frames = seconds(4);
+    let peak = 8_192_i16;
+    let measure = |hz: f64| {
+        let wave = Wave::Sine { hz, peak };
+        let pcm: Vec<f32> = (0..frames)
+            .map(|frame| f32::from(wave.sample(frame, RATE)) / 32_768.0)
+            .collect();
+        let mut pass = both
+            .build(rate(), "balance".into(), 0, AnalysisDemand::ALL)
+            .expect("pass");
+        push(&mut pass, &pools, ChannelLayout::MONO, &pcm, 0..frames);
+        pass.snapshot(None, false, frames.to_u64())
+            .expect("snapshot")
+    };
+    let [low, high] = [100.0, 8_000.0].map(|hz| (hz, measure(hz)));
+    let raw = |analysis: &TrackAnalysis| {
+        analysis
+            .energy()
+            .expect("raw energy")
+            .mean_db_in_range(0.0..4.0)
+            .expect("measured tone")[0]
+    };
+    assert!(
+        (raw(&low.1) - raw(&high.1)).abs() < 0.3,
+        "equal raw RMS reads equal in raw energy"
+    );
+    let mean_square = (f64::from(peak) / 32_768.0).powi(2) / 2.0;
+    for (hz, analysis) in [&low, &high] {
+        let expected = -0.691 + 10.0 * (mean_square * k_weighting_power(*hz)).log10();
+        assert_near(
+            summary(analysis).integrated_lufs(),
+            expected,
+            0.1,
+            "K-weighted loudness",
+        );
+    }
+    let difference = summary(&high.1).integrated_lufs() - summary(&low.1).integrated_lufs();
+    assert!(difference > 3.0, "the weighted difference is {difference}");
+}

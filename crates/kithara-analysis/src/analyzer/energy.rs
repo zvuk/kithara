@@ -14,10 +14,11 @@ use crate::{
 /// Native-window measurements from the waveform owner's single LR4 pass.
 /// The first admitted range fixes the pass's source layout.
 pub(crate) struct EnergyAnalyzer {
-    windows: BTreeMap<u64, (u32, [f64; 5])>,
+    windows: BTreeMap<u64, (u32, [f64; EnergyMap::CHANNELS])>,
     body: NonZeroU32,
     rate: NonZeroU32,
     step: NonZeroU32,
+    bands: usize,
     layout: Option<ChannelLayout>,
 }
 
@@ -26,12 +27,17 @@ impl EnergyAnalyzer {
         rate: NonZeroU32,
         body: NonZeroU32,
         windows: NonZeroU32,
+        bands: usize,
     ) -> Result<Self, BlobError> {
+        if !matches!(bands, 4 | 5) {
+            return Err(BlobError::Corrupt);
+        }
         let step = body.checked_mul(windows).ok_or(BlobError::TooLarge)?;
         Ok(Self {
             rate,
             body,
             step,
+            bands,
             layout: None,
             windows: BTreeMap::new(),
         })
@@ -78,7 +84,7 @@ impl EnergyAnalyzer {
     }
 
     pub(crate) fn restore(&mut self, resume: EnergyResume) -> Result<(), BlobError> {
-        if resume.body != self.body || resume.step != self.step {
+        if resume.body != self.body || resume.step != self.step || resume.bands != self.bands {
             return Err(BlobError::Corrupt);
         }
         self.layout = resume.layout;
@@ -98,15 +104,15 @@ impl EnergyAnalyzer {
         });
         let step = u64::from(self.step.get());
         let count = usize::try_from(end.div_ceil(step)).map_err(|_| BlobError::TooLarge)?;
-        if count > consts::MAX_DECODED_ANALYSIS_BYTES / 5 {
+        if count > consts::MAX_DECODED_ANALYSIS_BYTES / EnergyMap::CHANNELS {
             return Err(BlobError::TooLarge);
         }
-        let mut values = vec![[0; 5]; count];
+        let mut values = vec![[0; EnergyMap::CHANNELS]; count];
         let mut coverage = RangeSet::new();
         for (index, value) in values.iter_mut().enumerate() {
             let start = u64::try_from(index).map_err(|_| BlobError::TooLarge)? * step;
             let stop = (start + step).min(end);
-            let mut sum = [0.0; 5];
+            let mut sum = [0.0; EnergyMap::CHANNELS];
             let mut measured = 0_u64;
             for (&at, (frames, mean)) in self.windows.range(start..stop) {
                 let to = (at + u64::from(*frames)).min(stop);
@@ -120,7 +126,7 @@ impl EnergyAnalyzer {
             if measured == 0 {
                 continue;
             }
-            for (target, sum) in value.iter_mut().zip(sum) {
+            for (target, sum) in value.iter_mut().zip(sum).take(self.bands + 1) {
                 let power = sum / measured.to_f64().ok_or(BlobError::Corrupt)?;
                 let db = (10.0 * power.max(1e-12).log10()).clamp(-72.0, 0.0);
                 *target = (255.0 * (db + 72.0) / 72.0)
@@ -132,6 +138,7 @@ impl EnergyAnalyzer {
         EnergyMap::new(
             self.rate,
             self.layout,
+            self.bands,
             self.step,
             -72.0..0.0,
             values,
@@ -143,13 +150,14 @@ impl EnergyAnalyzer {
         let mut bytes = Vec::new();
         let mut writer = Writer::new(&mut bytes);
         write_layout(&mut writer, self.layout);
+        writer.write_u8(u8::try_from(self.bands).unwrap_or(u8::MAX));
         writer.write_u32(self.body.get());
         writer.write_u32(self.step.get());
         writer.write_len(self.windows.len());
         for (at, (frames, mean)) in &self.windows {
             writer.write_u64(*at);
             writer.write_u32(*frames);
-            for value in mean {
+            for value in &mean[..=self.bands] {
                 writer.write_f64(*value);
             }
         }

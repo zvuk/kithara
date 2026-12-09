@@ -19,21 +19,17 @@ pub(crate) struct Slot {
     energy: Option<EnergyAnalyzer>,
 }
 
-impl<S> TryFrom<(NonZeroU32, NonZeroU32, &PoolRegion<S>)> for Slot
+impl<S> TryFrom<(NonZeroU32, NonZeroU32, AnalysisParams, &PoolRegion<S>)> for Slot
 where
     S: HasPool<f32>,
 {
     type Error = AnalyzerError;
 
     fn try_from(
-        (fold, rate, pools): (NonZeroU32, NonZeroU32, &PoolRegion<S>),
+        (fold, rate, params, pools): (NonZeroU32, NonZeroU32, AnalysisParams, &PoolRegion<S>),
     ) -> Result<Self, Self::Error> {
         Ok(Self {
-            analyzer: Some(WaveformAnalyzer::new(
-                rate.get(),
-                AnalysisParams::default(),
-                pools,
-            )?),
+            analyzer: Some(WaveformAnalyzer::new(rate.get(), params, pools)?),
             fold: Some(fold),
             #[cfg(feature = "analysis-energy")]
             energy: None,
@@ -80,8 +76,18 @@ mod layout {
     pub(crate) const fn latch_layout(_slot: &mut Slot, _layout: ChannelLayout) {}
 }
 
-pub(crate) fn cache_tag(fold: Option<NonZeroU32>) -> Option<String> {
-    fold.map(|fold| format!("wave:fold{fold}:v4"))
+pub(crate) fn cache_tag(fold: Option<NonZeroU32>, params: AnalysisParams) -> Option<String> {
+    fold.map(|fold| {
+        if params == AnalysisParams::default() {
+            format!("wave:fold{fold}:v4")
+        } else {
+            format!(
+                "wave:fold{fold}:v4:e{}:g{:?}",
+                params.layout_tag(),
+                params.band_gain()
+            )
+        }
+    })
 }
 
 pub(crate) fn push<S>(
@@ -153,6 +159,7 @@ impl Slot {
         mut self,
         rate: NonZeroU32,
         windows: Option<NonZeroU32>,
+        params: AnalysisParams,
         pools: &PoolRegion<S>,
     ) -> Result<Self, PassError>
     where
@@ -160,18 +167,19 @@ impl Slot {
     {
         if let Some(windows) = windows {
             if self.analyzer.is_none() {
-                self.analyzer = Some(WaveformAnalyzer::power_only(
-                    rate.get(),
-                    AnalysisParams::default(),
-                    pools,
-                )?);
+                self.analyzer = Some(WaveformAnalyzer::power_only(rate.get(), params, pools)?);
             }
             if let Some(analyzer) = &self.analyzer {
                 let body = u32::try_from(analyzer.body_frames())
                     .ok()
                     .and_then(NonZeroU32::new)
                     .ok_or(BlobError::Corrupt)?;
-                self.energy = Some(EnergyAnalyzer::new(rate, body, windows)?);
+                self.energy = Some(EnergyAnalyzer::new(
+                    rate,
+                    body,
+                    windows,
+                    params.layout().bands(),
+                )?);
             }
         }
         Ok(self)
