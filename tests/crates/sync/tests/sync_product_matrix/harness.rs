@@ -3168,14 +3168,12 @@ mod tests {
         let exit_still_held = matches!(escape_witness.try_recv(), Err(mpsc::TryRecvError::Empty));
         let _ = release.send(());
         let _ = stop.send(());
-        let completion_deadline = pin!(super::wait_until_wall(
-            WallInstant::now() + super::CLEANUP_BUDGET
-        ));
+        let completion_deadline = pin!(super::wait_until_wall(WallInstant::now() + CLEANUP_BUDGET));
         match select(completion, completion_deadline).await {
             Either::Left((completed, _)) => completed.expect("native join reports completion"),
             Either::Right(_) => panic!("released native join completes in wall time"),
         }
-        super::join_playback_worker(super::CLEANUP_BUDGET, move || escape.join().map_err(|_| ()))
+        super::join_playback_worker(CLEANUP_BUDGET, move || escape.join().map_err(|_| ()))
             .await
             .expect("the native escape thread is joined");
         assert_eq!(
