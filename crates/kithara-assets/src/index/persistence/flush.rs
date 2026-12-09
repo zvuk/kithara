@@ -357,7 +357,9 @@ mod tests {
         fn flush(&self) -> AssetsResult<()> {
             self.flushes.fetch_add(1, Ordering::AcqRel);
             if let Some(flushed) = &self.flushed {
-                flushed.send(()).unwrap();
+                flushed
+                    .send(())
+                    .expect("invariant: flush completion receiver remains alive");
             }
             Ok(())
         }
@@ -375,7 +377,8 @@ mod tests {
     fn fast_policy() -> FlushPolicy {
         FlushPolicy {
             debounce: Duration::from_millis(10),
-            force_every_n_ops: NonZeroUsize::new(8).unwrap(),
+            force_every_n_ops: NonZeroUsize::new(8)
+                .expect("invariant: test flush operation limit is non-zero"),
         }
     }
 

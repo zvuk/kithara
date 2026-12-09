@@ -316,7 +316,11 @@ mod tests {
     fn make_pins_disk(dir: &Path) -> PinsIndex {
         let pools = crate::test_pools::pools();
         let path = dir.join("_index").join("pins.bin");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            path.parent()
+                .expect("invariant: pins index path has a parent directory"),
+        )
+        .expect("invariant: test pins index directory can be created");
         PinsIndex::with_persist_at(path, crate::test_pools::byte_buffer(&pools))
     }
 
@@ -344,12 +348,21 @@ mod tests {
 
     /// Write `payload` under `key` and commit it, leaving no live handle.
     fn commit_resource(lease: &LeaseAssets<DiskAssetStore>, key: &ResourceKey, payload: &[u8]) {
-        let AcquisitionResult::Pending(writer) = lease.acquire_resource(key, None).unwrap() else {
+        let AcquisitionResult::Pending(writer) = lease
+            .acquire_resource(key, None)
+            .expect("invariant: fresh test key can acquire a resource")
+        else {
             panic!("a fresh key must acquire a writer");
         };
-        writer.write_at(0, payload).unwrap();
-        let len = u64::try_from(payload.len()).unwrap();
-        drop(writer.commit(Some(len)).unwrap());
+        writer
+            .write_at(0, payload)
+            .expect("invariant: pending test writer accepts payload bytes");
+        let len = u64::try_from(payload.len()).expect("invariant: test payload length fits in u64");
+        drop(
+            writer
+                .commit(Some(len))
+                .expect("invariant: pending test writer commits its complete payload"),
+        );
     }
 
     #[kithara::test(timeout(Duration::from_secs(5)))]

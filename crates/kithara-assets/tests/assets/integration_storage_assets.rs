@@ -9,7 +9,7 @@ use kithara_assets::{
 use kithara_platform::{thread, time::Duration};
 use kithara_test_utils::{bufpool::pools, kithara, temp_dir};
 
-use super::support::{asset_scope, pending, read_bytes, resource};
+use super::support::{LiteralLayout, asset_scope, pending, read_bytes, resource, source};
 
 fn read_pins_file(root: &Path) -> Option<Vec<String>> {
     let path = root.join("_index").join("pins.bin");

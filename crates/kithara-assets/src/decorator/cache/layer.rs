@@ -599,8 +599,10 @@ mod tests {
         let AcquisitionResult::Pending(w) = acq else {
             panic!("expected a Pending writer");
         };
-        w.write_at(0, data).unwrap();
-        w.commit(Some(data.len() as u64)).unwrap();
+        w.write_at(0, data)
+            .expect("invariant: pending test writer accepts payload bytes");
+        w.commit(Some(data.len() as u64))
+            .expect("invariant: pending test writer commits its complete payload");
     }
 
     /// Extract the Pending writer or panic.
@@ -996,7 +998,11 @@ mod tests {
 
     impl std::task::Wake for AcquireOnWake {
         fn wake(self: Arc<Self>) {
-            let seen = match self.cached.acquire_resource(&self.key, None).unwrap() {
+            let seen = match self
+                .cached
+                .acquire_resource(&self.key, None)
+                .expect("invariant: wake callback can acquire the test resource")
+            {
                 AcquisitionResult::Pending(_) => "a fresh writer",
                 AcquisitionResult::Ready(_) => "the stored resource",
                 AcquisitionResult::Joined(_) => "the generation that ended",
