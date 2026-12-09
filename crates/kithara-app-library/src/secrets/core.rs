@@ -10,10 +10,13 @@ mod consts {
     pub(super) const APPLICATION: &str = "kithara";
 }
 
+/// The opened secret store, or why there is none.
+pub(super) type Opened = Result<Arc<CredentialStore>, SecretError>;
+
 /// Credentials a plugin keeps across runs.
 #[derive(Clone)]
 pub struct Secrets {
-    store: Result<Arc<CredentialStore>, SecretError>,
+    store: Opened,
 }
 
 impl Secrets {
@@ -69,44 +72,8 @@ impl Secrets {
     /// [`SecretError::Unsupported`].
     #[must_use]
     pub fn native(overlay: Option<&Path>) -> Self {
-        #[cfg(any(feature = "keystore", target_arch = "wasm32"))]
-        {
-            let _ = overlay;
-            #[cfg(all(feature = "keystore", target_os = "macos"))]
-            {
-                Self::new(apple_native_keyring_store::keychain::Store::new())
-            }
-            #[cfg(all(feature = "keystore", target_os = "windows"))]
-            {
-                Self::new(windows_native_keyring_store::Store::new())
-            }
-            #[cfg(all(
-                feature = "keystore",
-                unix,
-                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-            ))]
-            {
-                Self::new(dbus_secret_service_keyring_store::Store::new())
-            }
-            #[cfg(not(all(
-                feature = "keystore",
-                any(target_os = "macos", target_os = "windows", unix),
-                not(any(target_os = "ios", target_os = "android"))
-            )))]
-            {
-                Self {
-                    store: Err(SecretError::Unsupported),
-                }
-            }
-        }
-        #[cfg(not(any(feature = "keystore", target_arch = "wasm32")))]
-        {
-            overlay.map_or(
-                Self {
-                    store: Err(SecretError::Unsupported),
-                },
-                |path| Self::new(Ok(super::file::Store::new(path))),
-            )
+        Self {
+            store: super::store(overlay),
         }
     }
 

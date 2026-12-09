@@ -14,7 +14,7 @@ use kithara_platform::sync::Arc;
 use serde_yaml_ng::{Mapping, Value};
 use tempfile::NamedTempFile;
 
-use super::Secrets;
+use super::{Opened, SecretError, Secrets};
 
 type Values = BTreeMap<String, String>;
 
@@ -145,6 +145,12 @@ impl CredentialApi for Secret {
     }
 }
 
+/// The [`Store`] in the overlay at `overlay`; a build without one has no store.
+pub(super) fn store(overlay: Option<&Path>) -> Opened {
+    let path = overlay.ok_or(SecretError::Unsupported)?;
+    Ok(Store::new(path))
+}
+
 fn platform(error: io::Error) -> Error {
     if error.kind() == ErrorKind::PermissionDenied {
         Error::NoStorageAccess(error.into())
@@ -161,7 +167,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::SecretError;
 
     fn secrets(path: &Path) -> Secrets {
         Secrets::new(Ok(Store::new(path)))
