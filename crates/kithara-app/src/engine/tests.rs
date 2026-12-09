@@ -48,7 +48,6 @@ mod consts {
     /// Beats in one bar of the fixture tracks' own grid.
     pub(super) const TRACK_BEATS_PER_BAR: u16 = 4;
     pub(super) const BEAT: Duration = Duration::from_millis(500);
-    pub(super) const BLOCK_FRAMES: u64 = 1_024;
     pub(super) const CHANGE_BEATS: usize = 4;
     pub(super) const CHANNELS: u16 = 2;
     pub(super) const CROSSFADE: Duration = Duration::from_secs(1);
@@ -197,7 +196,7 @@ pub(super) fn capture(rig: &mut Rig, length: Duration) -> Rendered {
     let end = start + frames(rig, length);
     let mut sink = Capture::default();
     while rig.rendered_frames < end {
-        let block = consts::BLOCK_FRAMES.min(end - rig.rendered_frames);
+        let block = u64::from(Rig::DEVICE_BLOCK_FRAMES.get()).min(end - rig.rendered_frames);
         mock::render_into(rig, block, &mut sink);
         rig.engine.tick();
         rig.engine.publish();
@@ -838,7 +837,7 @@ fn assert_revision_keeps_playback(rig: &mut Rig) {
     assert!(speed > 0.0, "the revision starts on a playing track");
     let rate = f64::from(mock::host(rig).sample_rate().get());
     let epsilon = f64::from(LinkConfig::default().epsilon());
-    let observation = AsPrimitive::<f64>::as_(consts::BLOCK_FRAMES) / rate;
+    let observation = f64::from(Rig::DEVICE_BLOCK_FRAMES.get()) / rate;
     let pulses = consts::REVISION_ANSWER.as_nanos() / consts::PULSE.as_nanos();
     for _ in 0..pulses {
         let _ = capture(rig, consts::PULSE);
