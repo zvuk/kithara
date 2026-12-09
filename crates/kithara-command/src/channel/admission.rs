@@ -119,6 +119,50 @@ fn timed_proposals_share_one_publish_or_expiry_decision(#[case] publish_first: b
 }
 
 #[kithara::test]
+#[case::last_vote_publishes(true)]
+#[case::expiry_wins_first(false)]
+fn a_standing_acceptance_publishes_on_the_last_vote(#[case] vote_first: bool) {
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [first, second] = participants.try_into().expect("two unique votes");
+    let (mut a, mut ai) = pair(1, 0);
+    let (mut b, mut bi) = pair(1, 0);
+    let sa = a
+        .propose(Frame(64), batch(7, &[]), first)
+        .expect("first proposal");
+    let sb = b
+        .propose(Frame(64), batch(8, &[]), second)
+        .expect("second proposal");
+    owner.publish_when_ready().expect("accepted in advance");
+    ai.prepare_timed(Frame(0), |_| Ok(()));
+    assert_eq!(owner.state(), PublicationState::Preparing);
+    if vote_first {
+        bi.prepare_timed(Frame(0), |_| Ok(()));
+        assert_eq!(owner.state(), PublicationState::Published);
+        assert_eq!(run_block(&mut ai, 64, 64), [(0, 7)]);
+        assert_eq!(run_block(&mut bi, 64, 64), [(0, 8)]);
+        assert!(
+            matches!(outcomes(&mut a).as_slice(), [(seq, Outcome::Applied { .. })] if *seq == sa)
+        );
+        assert!(
+            matches!(outcomes(&mut b).as_slice(), [(seq, Outcome::Applied { .. })] if *seq == sb)
+        );
+    } else {
+        assert!(run_block(&mut ai, 64, 64).is_empty());
+        assert_eq!(owner.state(), PublicationState::Aborted);
+        bi.prepare_timed(Frame(0), |_| Ok(()));
+        assert!(run_block(&mut bi, 64, 64).is_empty());
+        assert_eq!(
+            outcomes(&mut a),
+            [(sa, Outcome::Rejected(Rejection::Aborted))]
+        );
+        assert_eq!(
+            outcomes(&mut b),
+            [(sb, Outcome::Rejected(Rejection::Aborted))]
+        );
+    }
+}
+
+#[kithara::test]
 fn a_refusal_aborts_the_other_prepared_lane_without_touching_its_basis() {
     let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
     let [first, second] = participants.try_into().expect("two unique votes");

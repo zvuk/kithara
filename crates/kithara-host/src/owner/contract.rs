@@ -39,7 +39,8 @@ pub trait HostOwner<S>:
     /// Ready(Err) carries the original startup refusal.
     fn poll_output(&mut self) -> Poll<Result<(), PlayError>>;
 
-    /// Runs a command and returns the batch it sent, if any.
+    /// Returns a root request identity; shared tempo is accepted only at publication.
+    /// Settings reports root application; later source faults remain local playback failures.
     ///
     /// # Errors
     /// Propagates registration and deck-close refusals; returns

@@ -45,13 +45,13 @@ where
 /// The base owner of a session, its deck records and its single load dispatcher.
 pub struct HostCore<S: 'static, D: ?Sized + HostedDeck<S> = dyn HostedDeck<S>> {
     pub(crate) session: SessionState<DeviceBackend, S>,
-    decks: Decks<S, D>,
+    pub(super) decks: Decks<S, D>,
     dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
     dispatcher_inbox: Option<kithara_command::Inbox<DispatcherProtocol<ResourceLoad>>>,
     dispatcher_task: Option<(TaskHandle, PlayWorker<S>)>,
     retired_dispatches: Vec<Seq>,
     retired_lanes: Vec<kithara_render::LaneId>,
-    inbox: kithara_platform::sync::Arc<dyn DeckInbox>,
+    pub(super) inbox: kithara_platform::sync::Arc<dyn DeckInbox>,
 }
 
 impl<S, D: ?Sized + HostedDeck<S>> HostCore<S, D>
@@ -75,8 +75,9 @@ where
         }
     }
 
-    fn register_deck(&mut self, id: DeckId, deck: Box<D>) -> Result<(), PlayError> {
+    fn register_deck(&mut self, id: DeckId, mut deck: Box<D>) -> Result<(), PlayError> {
         tracing::debug!(?id, "host received deck registration");
+        deck.accept_tempo(self.session.timeline.trajectory());
         if self.decks.0.iter().any(|(held, _)| *held == id) {
             return Err(SessionError::DeckAttached(id).into());
         }
@@ -182,10 +183,7 @@ where
         if self.decks.0[index].1.releasing {
             return Ok(());
         }
-        let mut result = Ok(());
-        self.with_deck(id, &mut |deck, out, _pass| {
-            result = deck.close(out);
-        })?;
+        let result = self.close_tempo_member(id);
         if let Err(error @ PlayError::SessionGone { .. }) = result {
             let (_, mut record) = self.decks.0.remove(index);
             if let Some(channel) = &mut self.session.channel
@@ -251,8 +249,18 @@ where
     delegate::delegate! {
         to self.session {
             fn exec_sample_rate(&mut self, value: NonZeroU32, at: Self::At, cx: &mut ()) -> Self::Output;
-            fn exec_tempo(&mut self, value: crate::api::Tempo, at: Self::At, cx: &mut ()) -> Self::Output;
-            fn exec_live(&mut self, change: HostSettingsChange, at: Self::At, cx: &mut ()) -> Self::Output;
+        }
+    }
+
+    fn exec_tempo(&mut self, value: crate::api::Tempo, at: Self::At, _cx: &mut ()) -> Self::Output {
+        self.request_tempo(value, at)
+    }
+
+    fn exec_live(&mut self, change: HostSettingsChange, at: Self::At, cx: &mut ()) -> Self::Output {
+        if let HostSettingsChange::Tempo(value) = change {
+            self.request_tempo(value, at)
+        } else {
+            self.session.exec_live(change, at, cx)
         }
     }
 }
@@ -527,6 +535,7 @@ where
             }
         }
         self.retire_stopped_scopes();
+        self.poll_tempo();
         self.route_receipts(timed);
         self.poll_events();
     }
@@ -537,15 +546,24 @@ where
         }
         self.session.publish_staged();
         self.retire_stopped_scopes();
+        self.poll_tempo();
         self.route_receipts(self.clock());
+        self.poll_tempo();
+        self.session
+            .settled
+            .append(&mut self.session.tempo_admission.answers);
         self.session.publish_staged();
+        let root_pending =
+            self.session.tempo_admission.is_pending() || self.session.timeline.has_shared_pending();
         if self.session.stream.is_none()
             && self.decks.0.is_empty()
+            && !root_pending
             && let Err(error) = graph::drop_idle_context(&mut self.session)
         {
             tracing::warn!(%error, "empty stopped host context could not retire");
         }
-        let deck_demand = !self.retired_dispatches.is_empty()
+        let deck_demand = root_pending
+            || !self.retired_dispatches.is_empty()
             || !self.retired_lanes.is_empty()
             || self
                 .decks

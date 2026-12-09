@@ -1,3 +1,4 @@
+mod admission;
 mod deferred;
 mod due;
 mod inbox;

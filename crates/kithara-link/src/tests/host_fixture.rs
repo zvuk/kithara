@@ -38,6 +38,7 @@ use crate::{
 pub(super) struct Observation {
     pub snapshot: LinkedSnapshot<TrackSnapshot>,
     pub trajectories: Vec<(SessionFrame, TempoTrajectory)>,
+    planned: TempoTrajectory,
     commands: Vec<TrackCommand>,
 }
 
@@ -50,14 +51,7 @@ impl Probe {
     }
 
     pub(super) fn trajectory(&self) -> TempoTrajectory {
-        self.read(|observation| {
-            observation
-                .trajectories
-                .last()
-                .expect("Host delivered trajectory")
-                .1
-                .clone()
-        })
+        self.read(|observation| observation.planned.clone())
     }
 
     pub(super) fn clear(&self) {
@@ -82,12 +76,20 @@ impl ObservedDeck {
 }
 
 impl HostedDeck<TestPools> for ObservedDeck {
+    fn accept_tempo(&mut self, trajectory: &TempoTrajectory) {
+        self.probe
+            .read(|observation| observation.planned.clone_from(trajectory));
+        HostedDeck::accept_tempo(&mut self.inner, trajectory);
+    }
+
     fn wants_output(&self) -> bool {
         HostedDeck::wants_output(&self.inner)
     }
 
     delegate::delegate! {
         to self.inner {
+            fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds;
+            fn prepare_tempo(&mut self, proposal: &mut kithara_play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;
             fn mixer_config(&self) -> DeckMixerConfig;
             fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>>;
@@ -133,6 +135,7 @@ impl LinkedDeck<TestPools> for ObservedDeck {
         out: &mut Outbox<'_>,
     ) {
         self.probe.read(|observation| {
+            observation.planned.clone_from(trajectory);
             observation
                 .trajectories
                 .extend(frames.iter().map(|at| (*at, trajectory.clone())));
@@ -163,8 +166,10 @@ impl LinkedDeck<TestPools> for ObservedDeck {
     }
 
     fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
-        self.probe
-            .read(|observation| observation.trajectories.push((at, trajectory.clone())));
+        self.probe.read(|observation| {
+            observation.planned.clone_from(trajectory);
+            observation.trajectories.push((at, trajectory.clone()));
+        });
         LinkedPlayer::realign(&mut self.inner, trajectory, at, out);
         self.publish();
     }
@@ -285,7 +290,42 @@ impl HostSettingsExec<()> for ScriptedHost {
     }
 
     fn exec_tempo(&mut self, value: Tempo, at: Self::At, _cx: &mut ()) -> Self::Output {
-        self.control.edit(|script| {
+        let at = if let Some(clock) = self.clock() {
+            let mut bound = clock.now + clock.delivery;
+            let mut refused = None;
+            self.each_deck(&mut |_, member, out, pass| {
+                if let LinkedHostDeck::Linked(member) = member {
+                    bound = bound.max(
+                        pass.admission_frame()
+                            + member.lead(pass.delivery).unwrap_or(pass.delivery),
+                    );
+                    if member.synced() && member.lane_room() == 0 {
+                        refused = Some(PlayError::Full("lane"));
+                    }
+                    if out.deck_available() < member.scope_parts() {
+                        refused = Some(PlayError::Full("deck"));
+                    }
+                }
+            });
+            if let Some(error) = refused {
+                return Err(error);
+            }
+            if self.host_room() == 0 {
+                return Err(PlayError::Full("host"));
+            }
+            match at {
+                When::Next => When::At(bound),
+                When::At(frame) if frame >= bound => at,
+                When::At(_) => return Err(PlayError::Late),
+                When::Deferred => return Err(PlayError::Untimed),
+            }
+        } else {
+            if at != When::Next {
+                return Err(PlayError::Untimed);
+            }
+            at
+        };
+        let seq = self.control.edit(|script| {
             if let Some(error) = script.reject.take() {
                 return Err(error);
             }
@@ -302,8 +342,20 @@ impl HostSettingsExec<()> for ScriptedHost {
             }
             let seq = self.sequence.next();
             script.sent.push((seq, value, at));
-            Ok(Some(seq))
-        })
+            Ok(seq)
+        })?;
+        if let When::At(frame) = at {
+            self.each_deck(&mut |_, member, out, pass| {
+                if let LinkedHostDeck::Linked(member) = member
+                    && member.synced()
+                {
+                    let mut frames = vec![frame];
+                    frames.extend(pass.planned_tempo.changes_after(frame));
+                    member.retime(pass.planned_tempo, &frames, out);
+                }
+            });
+        }
+        Ok(Some(seq))
     }
 }
 
@@ -404,6 +456,8 @@ impl HostOwner<TestPools> for ScriptedHost {
     }
 
     fn pass(&mut self) -> Vec<HostSettled> {
+        let planned = self.control.edit(|script| script.planned.clone());
+        self.each_deck(&mut |_, member, _, _| HostedDeck::accept_tempo(member, &planned));
         self.control
             .edit(|script| std::mem::take(&mut script.answers))
     }
@@ -439,6 +493,7 @@ pub(super) fn host() -> (Host, HostControl) {
 pub(super) fn register(host: &mut Host, deck: Deck, control: &Control) -> (DeckId, Probe) {
     let probe = Probe(Arc::new(Mutex::new(Observation {
         snapshot: deck.snapshot(),
+        planned: trajectory(120.0, 4),
         trajectories: Vec::new(),
         commands: Vec::new(),
     })));
@@ -493,10 +548,8 @@ pub(super) fn next_tempo(host: &mut Host, bpm: f64) -> Result<Option<Seq>, PlayE
 }
 
 pub(super) fn finish(host: &mut Host) -> Vec<HostSettled> {
-    assert!(
-        host.pass().is_empty(),
-        "tempo verdict is held until the owner pass"
-    );
+    let mut answers = host.pass();
     host.begin_pass();
-    host.pass()
+    answers.extend(host.pass());
+    answers
 }

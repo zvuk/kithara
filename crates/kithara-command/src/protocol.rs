@@ -72,6 +72,15 @@ pub trait Protocol {
 
     /// Frames from `start` to `at`, or `None` when `at` comes before `start`.
     fn frames_since(at: Self::Clock, start: Self::Clock) -> Option<u64>;
+
+    /// Whether retained work invalidates a prepared proposal at this level.
+    #[must_use]
+    fn conflicts(_proposal: &Batch<Self>, _retained: &Batch<Self>) -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
 }
 
 /// Commands applied together, and the basis they were computed from.

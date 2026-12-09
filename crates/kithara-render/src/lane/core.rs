@@ -301,6 +301,9 @@ impl Lane {
     }
 
     pub(crate) fn abort_proposals(&mut self) {
+        if self.inbox.has_proposals() {
+            tracing::debug!("lane aborts unpublished proposals");
+        }
         self.inbox.abort_proposals();
     }
 
@@ -378,6 +381,9 @@ impl Lane {
         let frontier = u64::try_from(warp.prepared_output_frontier()?.get())
             .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
         let expired = self.inbox.expire_proposals(self.state.cursor, frontier);
+        if expired {
+            tracing::debug!(frontier, cursor = ?self.state.cursor, "lane proposal expired");
+        }
         let ahead = self
             .anticipate_speed(warp)
             .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;

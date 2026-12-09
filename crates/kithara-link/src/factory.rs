@@ -47,6 +47,10 @@ impl<F> LinkedFactory<F> {
 impl<F: TrackFactory> TrackFactory for LinkedFactory<F> {
     type Track = Linked<F::Track>;
 
+    fn observe_tempo(&mut self, trajectory: &TempoTrajectory) {
+        self.host.clone_from(trajectory);
+    }
+
     fn track(&self, config: PlayerConfig) -> Result<Self::Track, PlayError> {
         let mut track = Linked::new(
             LinkedConfig::builder()

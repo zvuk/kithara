@@ -65,6 +65,8 @@ pub struct SessionAnchor {
 impl SessionAnchor {
     const INVERSION_EPSILON: f64 = 1e-15;
     const INVERSION_STEPS: usize = 64;
+    /// Beat arithmetic noise, in frames, that still lands on a midpoint tie.
+    const MIDPOINT_NOISE_FRAMES: f64 = 1e-6;
 
     /// Pins `beat` to `frame` at `beats_per_second`.
     ///
@@ -253,6 +255,8 @@ impl SessionAnchor {
         self.retarget(frame, beats_per_second, crate::consts::SMOOTH_SECONDS)
     }
 
+    /// Rounds to the nearest frame; a sample-clock midpoint tie within beat
+    /// arithmetic noise selects the preceding frame.
     fn round_ramped_frame(
         self,
         beats: f64,
@@ -267,10 +271,19 @@ impl SessionAnchor {
         if !error_frames.is_finite() || error_frames > 0.5 {
             return Err(CoordinateError::NonFinite);
         }
-        (elapsed * rate)
+        let mut frames = (elapsed * rate)
             .round()
             .to_i64()
-            .and_then(|frames| i64::from(self.frame).checked_add(frames))
+            .ok_or(CoordinateError::NonFinite)?;
+        let nearest = frames.to_f64().ok_or(CoordinateError::NonFinite)?;
+        let noise = Self::MIDPOINT_NOISE_FRAMES * tempo / rate;
+        if frames > 0 && beats <= self.advanced_beats((nearest - 0.5) / rate)? + noise {
+            frames -= 1;
+        } else if beats > self.advanced_beats((nearest + 0.5) / rate)? + noise {
+            frames = frames.checked_add(1).ok_or(CoordinateError::NonFinite)?;
+        }
+        i64::from(self.frame)
+            .checked_add(frames)
             .map(SessionFrame::new)
             .ok_or(CoordinateError::NonFinite)
     }
@@ -330,6 +343,28 @@ mod tests {
             rate(),
         )
         .expect("invariant: the fixture tempo is a positive rate")
+    }
+
+    #[kithara::test]
+    fn a_settled_retarget_keeps_one_frame_steps_near_a_half_frame() {
+        let anchor = SessionAnchor::new(
+            SessionFrame::new(0),
+            beat(0.0),
+            100.0 / 60.0,
+            NonZeroU32::new(48_000).expect("rate"),
+        )
+        .expect("anchor")
+        .retarget_tempo(SessionFrame::new(1_159_167), 2.0)
+        .expect("retarget");
+        let first = anchor.frame_at(beat(60.0)).expect("entry");
+        for offset in [0, 1, 1537, 2047, 2561, 8191, 24_000] {
+            let expected = SessionFrame::new(i64::from(first) + i64::from(offset));
+            for noise in [-1e-12, 0.0, 1e-12] {
+                let at = beat(60.0 + f64::from(offset) / 24_000.0 + noise);
+                let frame = anchor.frame_at(at).expect("position");
+                assert_eq!(frame, expected, "offset {offset}, noise {noise}");
+            }
+        }
     }
 
     #[kithara::test]

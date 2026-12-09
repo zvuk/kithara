@@ -281,6 +281,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) settings: Live<HostSettings, HostProtocol>,
     /// The tempo map the Host accepted and the accepted changes in flight.
     pub(crate) timeline: SessionTimeline,
+    pub(crate) tempo_admission: crate::owner::tempo::TempoAdmission,
     pub(crate) start_stream_fn: StartStreamFn<T>,
     /// Set when the output device is acquired once and cannot be rebuilt, so
     /// an idle session must keep it rather than release it.
@@ -331,6 +332,7 @@ impl<T, S> SessionState<T, S> {
         generation.commit_revision(BeatGridRevision::first());
         let state = Self {
             timeline: SessionTimeline::new(settings.config().trajectory()),
+            tempo_admission: crate::owner::tempo::TempoAdmission::default(),
             settings,
             channel_config,
             requested_max_block_frames: buffers.max_block_frames,

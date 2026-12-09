@@ -157,6 +157,9 @@ impl DeckControl for PreparedQueue {
 impl HostedDeck<FfiPools> for PreparedQueue {
     delegate::delegate! {
         to self.queue {
+            fn accept_tempo(&mut self, trajectory: &TempoTrajectory);
+            fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara::play::TempoBounds;
+            fn prepare_tempo(&mut self, proposal: &mut kithara::play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<FfiPools>>;
             fn resource_prep(&self) -> Option<&ResourcePrep<FfiPools>>;

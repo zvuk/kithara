@@ -195,6 +195,35 @@ fn a_publication_admitted_before_drop_recovers_both_levels() {
 #[derive(Debug, PartialEq, Eq)]
 enum Test {}
 
+#[kithara::test]
+fn root_reservations_return_capacity_without_executor_custody() {
+    let (mut sender, mut inbox) = scoped_channel::<Test, Test>(ScopedConfig::builder().build());
+    let room = sender.available();
+    let batch = || Batch {
+        basis: Vec::new(),
+        commands: vec![7],
+    };
+    let (identity, first) = sender.reserve_root(batch()).expect("reserved root");
+    assert_eq!(sender.available(), room - 1);
+    sender.publish().expect("publication");
+    inbox.drain();
+    assert!(inbox.root().next_due(0, 64).is_none());
+    sender.cancel_root(first);
+    assert_eq!(sender.available(), room);
+    let (new, second) = sender.reserve_root(batch()).expect("reused capacity");
+    assert_ne!(new, identity);
+    drop(inbox);
+    assert!(sender.is_closed());
+    let (decision, mut votes) = crate::Publication::new(std::num::NonZeroUsize::MIN);
+    assert!(matches!(
+        sender.propose_root(second, 20, votes.pop().expect("root vote")),
+        Err(crate::SendError::Closed(_))
+    ));
+    assert_eq!(sender.available(), room);
+    assert_eq!(decision.state(), crate::PublicationState::Aborted);
+    assert!(sender.root_receipt().is_none());
+}
+
 impl Protocol for Test {
     type Applied = ();
     type Clock = u64;

@@ -18,10 +18,7 @@ use super::{
 use crate::{
     api::{SessionTransportSnapshot, Tempo, TransportRevision},
     host::{HostSettings, HostSettingsChange},
-    session::{
-        activity::OutputActivity,
-        queue::{HostPart, HostProtocol},
-    },
+    session::{activity::OutputActivity, queue::HostProtocol},
 };
 
 #[derive(Debug)]
@@ -316,8 +313,13 @@ impl TransportState {
             .root();
         let start = SessionFrame::new(info.clock_samples.0);
         while let Some(due) = root.next_due(start, info.frames) {
-            let staged = Self::stage(&due, current.settings, current.anchor, continuity).and_then(
-                |staged| {
+            let valid = due
+                .commands()
+                .iter()
+                .try_for_each(|command| command.validate_epoch(session_grid.epoch()));
+            let staged = valid
+                .and_then(|()| Self::stage(&due, current.settings, current.anchor, continuity))
+                .and_then(|staged| {
                     if !staged.retargeted {
                         return Ok((staged, *revision, None));
                     }
@@ -325,8 +327,7 @@ impl TransportState {
                         .checked_next()
                         .ok_or(TransportProcessError::RevisionExhausted)?;
                     Ok((staged, next, Some(session_grid.next_revision()?)))
-                },
-            );
+                });
             match staged {
                 Ok((staged, next, grid)) => {
                     let offset = due.offset();
@@ -418,6 +419,12 @@ impl TransportState {
         self.current.offset = 0;
         let anchor = self.anchor_block(info);
         let continuity = anchor.and_then(|_| self.validate_frame(info));
+        super::inbox::prepare_root(
+            self.inbox.as_mut(),
+            SessionFrame::new(info.clock_samples.0),
+            self.session_grid.epoch(),
+            continuity,
+        );
         self.apply_due(info, continuity)?;
         continuity?;
         let anchor = self
@@ -506,7 +513,7 @@ impl TransportState {
             retargeted: false,
         };
         for command in due.commands() {
-            let HostPart::Settings(change) = *command;
+            let change = HostSettingsChange::from(*command);
             match change {
                 HostSettingsChange::Tempo(tempo) => {
                     continuity?;

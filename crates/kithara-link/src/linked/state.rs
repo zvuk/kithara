@@ -181,6 +181,7 @@ pub struct Linked<P> {
     /// the grid's end or when no plan is sent.
     pub(super) plan_end: Option<SessionFrame>,
     pub(super) speeds: Vec<(Seq, SpeedOperation)>,
+    pub(super) tempo: Option<super::tempo::PendingTempo>,
     pub(super) start: Option<Seq>,
     pub(super) continuation: Option<SourceContinuation>,
     pub(super) start_caller: Option<Seq>,
@@ -311,6 +312,7 @@ impl<P> Linked<P> {
             alignment: None,
             plan_end: None,
             speeds: Vec::new(),
+            tempo: None,
             start: None,
             continuation: None,
             start_caller: None,

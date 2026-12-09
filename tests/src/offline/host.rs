@@ -83,6 +83,9 @@ where
 
     delegate::delegate! {
         to self.inner {
+            fn accept_tempo(&mut self, trajectory: &kithara::play::TempoTrajectory);
+            fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara::play::TempoBounds;
+            fn prepare_tempo(&mut self, proposal: &mut kithara::play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;

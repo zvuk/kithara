@@ -6,7 +6,7 @@ use std::{convert::Infallible, num::NonZeroU32};
 use kithara_command::{LiveError, Outcome, Protocol, Receipt, Rejection, SendError, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_play::PlayError;
-use kithara_signal::SessionFrame;
+use kithara_signal::{SessionEpoch, SessionFrame};
 use tracing::{error, warn};
 
 use super::{
@@ -27,6 +27,28 @@ use crate::{
 pub(crate) enum HostPart {
     /// A change of one Host setting.
     Settings(HostSettingsChange),
+    TempoProposal {
+        value: Tempo,
+        epoch: SessionEpoch,
+    },
+}
+
+impl From<HostPart> for HostSettingsChange {
+    fn from(part: HostPart) -> Self {
+        match part {
+            HostPart::Settings(change) => change,
+            HostPart::TempoProposal { value, .. } => Self::Tempo(value),
+        }
+    }
+}
+
+impl HostPart {
+    pub(crate) fn validate_epoch(self, actual: SessionEpoch) -> Result<(), TransportProcessError> {
+        if matches!(self, Self::TempoProposal { epoch, .. } if epoch != actual) {
+            return Err(TransportProcessError::SessionAxisRestarted);
+        }
+        Ok(())
+    }
 }
 
 /// What the session owner and the session transport say to each other.
@@ -39,6 +61,20 @@ impl Protocol for HostProtocol {
     type Command = HostPart;
     type Refusal = TransportProcessError;
     type Target = Infallible;
+
+    fn conflicts(
+        proposal: &kithara_command::Batch<Self>,
+        retained: &kithara_command::Batch<Self>,
+    ) -> bool {
+        [proposal, retained].into_iter().all(|batch| {
+            batch.commands.iter().any(|part| {
+                matches!(
+                    HostSettingsChange::from(*part),
+                    HostSettingsChange::Tempo(_)
+                )
+            })
+        })
+    }
 
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {
         at.frames_since(start)
@@ -177,6 +213,10 @@ pub(crate) fn settle_receipt<T, S>(
     receipt: &Receipt<HostProtocol>,
     moved: &mut Vec<Moved>,
 ) {
+    crate::owner::publication::adopt_published(state, receipt.seq());
+    if state.tempo_admission.receipt(receipt) {
+        return;
+    }
     let before = *state.settings.config();
     let Some(settled) = state.settings.settle(receipt) else {
         return;
@@ -249,7 +289,33 @@ pub(crate) fn place_moved<T, S>(state: &mut SessionState<T, S>, moved: Vec<Moved
         when,
     } in moved
     {
-        let outcome = if accepted.superseded() {
+        let newer = accepted.shared && state.tempo_admission.supersedes(accepted.caller());
+        if accepted.shared
+            && !accepted.superseded()
+            && !newer
+            && let HostSettingsChange::Tempo(value) = change
+        {
+            let Some(epoch) = state
+                .transport_observation
+                .as_mut()
+                .map(|view| view.read().session_grid().epoch())
+            else {
+                state
+                    .settled
+                    .push(accepted.settled(Err(Rejection::Unanswered)));
+                continue;
+            };
+            if let Some(displaced) = state
+                .tempo_admission
+                .replay(accepted.caller(), value, epoch)
+            {
+                state
+                    .tempo_admission
+                    .retire(displaced, Rejection::Stale, &mut state.channel);
+            }
+            continue;
+        }
+        let outcome = if accepted.superseded() || newer {
             Err(Rejection::Refused(PlayError::Superseded))
         } else {
             match state.place(Some(accepted.caller()), change, When::Next) {

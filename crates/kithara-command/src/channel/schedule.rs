@@ -55,6 +55,11 @@ impl<P: Protocol> Schedule<P> {
         Some(self.items.remove(index))
     }
 
+    pub(super) fn take_if(&mut self, mut take: impl FnMut(&Sent<P>) -> bool) -> Option<Sent<P>> {
+        let index = self.items.iter().rposition(&mut take)?;
+        Some(self.items.remove(index))
+    }
+
     pub(super) fn take_proposal_if(
         &mut self,
         mut take: impl FnMut(&Sent<P>) -> bool,

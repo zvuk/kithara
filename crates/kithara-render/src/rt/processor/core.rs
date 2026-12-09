@@ -386,6 +386,7 @@ fn slot_snapshot(
         source: track.source_info(),
         frontier: track.decoded_frontier().max(position),
         gain: track.gain(),
+        fade_end: track.fade_end(at),
     }
 }
 

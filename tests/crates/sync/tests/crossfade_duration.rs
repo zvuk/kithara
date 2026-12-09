@@ -119,6 +119,9 @@ impl HostedDeck<TestPools> for CapturedQueue {
 
     delegate::delegate! {
         to self.inner {
+            fn accept_tempo(&mut self, trajectory: &kithara::play::TempoTrajectory);
+            fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara::play::TempoBounds;
+            fn prepare_tempo(&mut self, proposal: &mut kithara::play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;

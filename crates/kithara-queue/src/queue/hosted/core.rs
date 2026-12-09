@@ -420,6 +420,32 @@ where
     F: TrackFactory + Send + 'static,
     F::Track: Send + 'static,
 {
+    fn accept_tempo(&mut self, trajectory: &kithara_sync::TempoTrajectory) {
+        self.factory_mut().observe_tempo(trajectory);
+        for track in self.tracks_mut() {
+            track.accept_tempo(trajectory);
+        }
+    }
+
+    fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds {
+        let mut bounds = kithara_play::TempoBounds::empty_at(pass.earliest());
+        for track in self.tracks_active() {
+            bounds.include(track.tempo_bounds(pass));
+        }
+        bounds
+    }
+
+    fn prepare_tempo(
+        &mut self,
+        proposal: &mut kithara_play::TempoProposal<'_>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        for track in self.tracks_mut() {
+            track.prepare_tempo(proposal, out)?;
+        }
+        Ok(())
+    }
+
     fn wants_output(&self) -> bool {
         self.target.is_some()
             || self.pending_handover.is_some()

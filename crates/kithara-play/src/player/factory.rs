@@ -13,6 +13,25 @@ use crate::PlayError;
 
 /// A player of one track: what a queue drives and builds the next track from.
 pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> {
+    /// Receives the Host trajectory after a tempo publication decision.
+    fn accept_tempo(&mut self, _trajectory: &kithara_sync::TempoTrajectory) {}
+
+    /// Bounds of this track's votes in a shared tempo change; none by default.
+    fn tempo_bounds(&self, pass: super::DeckPass<'_>) -> super::TempoBounds {
+        super::TempoBounds::empty_at(pass.earliest())
+    }
+
+    /// Submits the track's candidate without changing its accepted programme.
+    /// # Errors
+    /// Returns why the track could not retain its proposal.
+    fn prepare_tempo(
+        &mut self,
+        _proposal: &mut super::TempoProposal<'_>,
+        _out: &mut super::Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        Ok(())
+    }
+
     /// Whether playback or source preparation needs output progress.
     fn wants_output(&self) -> bool;
 
@@ -145,6 +164,9 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
 
 /// How a queue builds the track that plays one item.
 pub trait TrackFactory {
+    /// Observes only the Host's accepted trajectory for subsequently built tracks.
+    fn observe_tempo(&mut self, _trajectory: &kithara_sync::TempoTrajectory) {}
+
     type Track: Track;
 
     /// # Errors

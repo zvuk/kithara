@@ -35,11 +35,11 @@ pub use config::ChannelConfig;
 pub use live::{Live, LiveError, SettledChange};
 pub use mailbox::{Answer, Mailbox, Post, PostError, Postbox, Refused, Ticket, mailbox};
 pub use protocol::{Batch, Protocol, Seq, Target, When};
-pub use publication::{Participant, Publication, PublicationState};
+pub use publication::{Participant, Publication, PublicationGuard, PublicationState};
 pub use receipt::{Outcome, Receipt, Rejection};
 pub use scoped::{
-    Closed, OpenError, ScopeId, ScopeSender, ScopedConfig, ScopedInbox, ScopedReceipt,
-    ScopedSender, StaleScope, scoped_channel,
+    Closed, OpenError, RootReservation, ScopeId, ScopeSender, ScopedConfig, ScopedInbox,
+    ScopedReceipt, ScopedSender, StaleScope, scoped_channel,
 };
 
 #[cfg(doctest)]

@@ -6,6 +6,7 @@ use std::{
 };
 
 use kithara_audio::TrackFailureKind;
+use kithara_command::{Publication, PublicationState};
 use kithara_render::LaneApplied;
 use kithara_signal::ExponentialApproach;
 #[cfg(not(target_arch = "wasm32"))]
@@ -667,10 +668,7 @@ fn preparation_during_send_wakes_the_owner_before_its_first_poll() {
         panic!("candidate is owned by Play")
     };
     assert_eq!(candidate.seq, seq);
-    assert_eq!(
-        candidate.decision.state(),
-        kithara_command::PublicationState::Ready
-    );
+    assert_eq!(candidate.decision.state(), PublicationState::Ready);
     assert_eq!(track.projected().speed(), 1.0);
     assert!(
         wakes.0.load(Ordering::SeqCst) > 0,
@@ -854,16 +852,22 @@ fn a_queued_or_active_fade_out_refuses_speed_admission_and_never_strands_faded_c
         assert!(track.playback_commands.is_empty());
         assert!(matches!(track.status, TrackStatus::Playing { .. }));
     }
-    let result = in_pass(&mut rig, frame(0), |out| {
-        track.apply(
-            TrackCommand::AdmitSpeed {
-                speed: SpeedCurve::Constant(2.0),
-                at: frame(TARGET),
-            },
-            out,
-        )
-    });
-    assert!(matches!(result, Err(PlayError::NotReady)));
+    let (mut owner, mut participants) = Publication::new(std::num::NonZeroUsize::MIN);
+    for command in [
+        TrackCommand::AdmitSpeed {
+            speed: SpeedCurve::Constant(2.0),
+            at: frame(TARGET),
+        },
+        TrackCommand::ProposeSpeed {
+            speed: SpeedCurve::Constant(2.0),
+            at: frame(TARGET),
+            participant: participants.pop().expect("vote"),
+        },
+    ] {
+        let result = in_pass(&mut rig, frame(0), |out| track.apply(command, out));
+        assert!(matches!(result, Err(PlayError::NotReady)));
+    }
+    assert_eq!(owner.publish(), Err(PublicationState::Aborted));
     assert!(track.lane_commands.admission.is_none());
     assert!(!track.speed_unanswered());
     assert!(!inbox.has_proposals());
@@ -1076,6 +1080,70 @@ fn a_fade_receipt_after_faded_does_not_rearm_fade_exclusion() {
             engine_latency: FrameCount::new(0),
             ready: None,
         });
+    tick(&mut track, &mut rig);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+    );
+}
+
+fn propose_shared(track: &mut Track, rig: &mut Rig) -> (Publication, Seq) {
+    let (owner, mut participants) = Publication::new(std::num::NonZeroUsize::MIN);
+    let seq = command_at_zero(
+        track,
+        rig,
+        TrackCommand::ProposeSpeed {
+            speed: SpeedCurve::Constant(2.0),
+            at: frame(TARGET),
+            participant: participants.pop().expect("vote"),
+        },
+    )
+    .expect("one shared candidate");
+    (owner, seq)
+}
+
+fn apply_target(track: &Track, inbox: &mut Inbox<LaneProtocol>) {
+    let at = LaneFrame {
+        segment: track.segment.id,
+        frame: u64::try_from(TARGET).expect("positive target"),
+    };
+    inbox
+        .next_due(at, 1)
+        .expect("published shared frame")
+        .apply(LaneApplied {
+            source_basis: None,
+            engine_latency: FrameCount::new(0),
+            ready: None,
+        });
+}
+
+#[kithara::test]
+fn a_shared_speed_published_before_its_receipt_settles_as_applied() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let (mut owner, seq) = propose_shared(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    owner.publish().expect("published by its votes");
+    apply_target(&track, &mut inbox);
+    let receipt = track.lane.receipt().expect("applied receipt");
+    track.settle_lane_receipt(&receipt, true);
+    assert!(
+        matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+    );
+    assert!(!track.speed_unanswered());
+    assert_eq!(track.projected().speed(), 2.0);
+}
+
+#[kithara::test]
+fn cancelling_a_published_shared_speed_accepts_it() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let (mut owner, seq) = propose_shared(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    owner.publish().expect("published by its votes");
+    track.cancel_speed();
+    assert!(track.speed_unanswered());
+    assert_eq!(track.projected().speed(), 2.0);
+    apply_target(&track, &mut inbox);
     tick(&mut track, &mut rig);
     assert!(
         matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)

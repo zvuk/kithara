@@ -1,6 +1,6 @@
 use std::{
     num::NonZeroUsize,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::{Context, Poll},
 };
 
@@ -18,10 +18,39 @@ pub enum PublicationState {
 }
 
 /// Publishes worker-side proposals or loses to their expiry/refusal.
-/// Preparation and expiry must run on non-realtime executors.
+/// Worker prep stays off realtime; silent root votes use preallocated storage and no waker.
 /// Dropping the owner aborts an unpublished decision.
 #[derive(Debug)]
 pub struct Publication(Arc<Decision>);
+
+/// A member's view of the shared decision; dropping a view does not decide it.
+#[derive(Clone, Debug)]
+pub struct PublicationGuard(Arc<Decision>);
+
+impl PublicationGuard {
+    /// The shared decision as this member sees it now.
+    #[must_use]
+    pub fn state(&self) -> PublicationState {
+        Decision::state(self.0.remaining.load(Ordering::SeqCst))
+    }
+
+    /// Aborts preparation if publication has not won.
+    pub fn abort(&self) {
+        self.0.abort();
+    }
+
+    /// Withdraws the decision unless publication already won.
+    ///
+    /// # Errors
+    /// Returns [`PublicationState::Published`] when publication won the CAS.
+    pub fn withdraw(&self) -> Result<(), PublicationState> {
+        if self.0.abort() {
+            Ok(())
+        } else {
+            Err(self.state())
+        }
+    }
+}
 
 /// Unique custody of one proposal's vote. Send it through [`crate::Sender::propose`].
 /// Dropping an unsent participant aborts the whole unpublished decision.
@@ -32,6 +61,7 @@ pub struct Participant {
     decision: Arc<Decision>,
     #[field(get = is_prepared, vis = "pub(crate)")]
     prepared: bool,
+    notify: bool,
 }
 
 /// Command owns this signal: a single CAS orders publication against expiry.
@@ -39,6 +69,9 @@ pub struct Participant {
 /// and publishes the final decision without waiting on an executor thread.
 #[derive(Debug)]
 pub(crate) struct Decision {
+    /// The owner's standing acceptance: the last vote publishes at once,
+    /// unless expiry already won the CAS.
+    authorized: AtomicBool,
     remaining: AtomicUsize,
     ready: AtomicWaker,
 }
@@ -61,6 +94,10 @@ impl Decision {
     }
 
     fn abort(&self) -> bool {
+        self.abort_notifying(true)
+    }
+
+    fn abort_notifying(&self, notify: bool) -> bool {
         let mut current = self.remaining.load(Ordering::SeqCst);
         while current < Self::ABORTED {
             match self.remaining.compare_exchange(
@@ -70,7 +107,9 @@ impl Decision {
                 Ordering::SeqCst,
             ) {
                 Ok(_) => {
-                    self.ready.wake();
+                    if notify {
+                        self.ready.wake();
+                    }
                     return true;
                 }
                 Err(actual) => current = actual,
@@ -92,6 +131,7 @@ impl Publication {
             "participant count exceeds decision capacity"
         );
         let decision = Arc::new(Decision {
+            authorized: AtomicBool::new(false),
             remaining: AtomicUsize::new(count.get()),
             ready: AtomicWaker::new(),
         });
@@ -99,6 +139,7 @@ impl Publication {
             .map(|_| Participant {
                 decision: Arc::clone(&decision),
                 prepared: false,
+                notify: true,
             })
             .collect();
         (Self(decision), participants)
@@ -116,6 +157,31 @@ impl Publication {
         match self.state() {
             PublicationState::Preparing => Poll::Pending,
             state => Poll::Ready(state),
+        }
+    }
+
+    /// Accepts in advance: the last vote publishes without another owner turn.
+    /// Expiry or refusal that wins the CAS first still aborts the decision.
+    ///
+    /// # Errors
+    /// Returns the current state when expiry or refusal already won.
+    pub fn publish_when_ready(&mut self) -> Result<(), PublicationState> {
+        self.0.authorized.store(true, Ordering::SeqCst);
+        match self.publish() {
+            Ok(()) | Err(PublicationState::Preparing | PublicationState::Published) => Ok(()),
+            Err(state) => Err(state),
+        }
+    }
+
+    /// Withdraws an unpublished decision. A publication that already won stays.
+    ///
+    /// # Errors
+    /// Returns [`PublicationState::Published`] when publication won the CAS.
+    pub fn withdraw(&mut self) -> Result<(), PublicationState> {
+        if self.0.abort() {
+            Ok(())
+        } else {
+            Err(self.state())
         }
     }
 
@@ -140,6 +206,19 @@ impl Drop for Publication {
 }
 
 impl Participant {
+    /// A callback safety vote observed by the existing owner pump; it invokes no waker.
+    #[must_use]
+    pub fn without_notifications(mut self) -> Self {
+        self.notify = false;
+        self
+    }
+
+    /// Observes and can cancel this proposal without duplicating its vote.
+    #[must_use]
+    pub fn guard(&self) -> PublicationGuard {
+        PublicationGuard(Arc::clone(&self.decision))
+    }
+
     pub(crate) fn state(&self) -> PublicationState {
         Decision::state(self.decision.remaining.load(Ordering::SeqCst))
     }
@@ -158,7 +237,15 @@ impl Participant {
                 Ordering::SeqCst,
             ) {
                 Ok(previous) => {
-                    if previous == 1 {
+                    if previous == 1 && self.decision.authorized.load(Ordering::SeqCst) {
+                        let _ = self.decision.remaining.compare_exchange(
+                            0,
+                            Decision::PUBLISHED,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        );
+                    }
+                    if previous == 1 && self.notify {
                         self.decision.ready.wake();
                     }
                     return;
@@ -169,7 +256,7 @@ impl Participant {
     }
 
     pub(crate) fn abort(&self) -> bool {
-        self.decision.abort()
+        self.decision.abort_notifying(self.notify)
     }
 }
 

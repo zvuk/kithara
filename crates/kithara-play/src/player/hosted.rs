@@ -22,6 +22,25 @@ pub trait DeckControl {
 /// and the dispatcher for each pass, and hands it every receipt and event of
 /// its slots.
 pub trait HostedDeck<S>: Send + 'static {
+    /// Receives the complete Host trajectory after its publication decision.
+    fn accept_tempo(&mut self, _trajectory: &TempoTrajectory) {}
+
+    /// Bounds of this deck's affected tempo participants; ordinary decks have none.
+    fn tempo_bounds(&self, pass: DeckPass<'_>) -> super::TempoBounds {
+        super::TempoBounds::empty_at(pass.earliest())
+    }
+
+    /// Submits proposals without changing accepted track programmes.
+    /// # Errors
+    /// Returns the admission refusal from an affected track.
+    fn prepare_tempo(
+        &mut self,
+        _proposal: &mut super::TempoProposal<'_>,
+        _out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        Ok(())
+    }
+
     /// Whether pending deck work needs the output clock to advance.
     fn wants_output(&self) -> bool;
 

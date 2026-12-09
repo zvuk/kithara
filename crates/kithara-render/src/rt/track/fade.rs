@@ -335,6 +335,19 @@ impl TrackFade {
         self.frames.saturating_sub(self.frame)
     }
 
+    pub(super) fn end(&self, at: SessionFrame) -> Option<crate::FadeEnd> {
+        if !self.is_fading_out() {
+            return None;
+        }
+        if let Some((_, end)) = self.envelope.beats() {
+            return Some(crate::FadeEnd::Beat(end));
+        }
+        let remaining = i64::try_from(self.remaining()).ok()?;
+        i64::from(at)
+            .checked_add(remaining)
+            .map(|end| crate::FadeEnd::Frame(SessionFrame::new(end)))
+    }
+
     pub(super) fn stop(&mut self) {
         self.direction = Direction::Out;
         self.frame = 1;

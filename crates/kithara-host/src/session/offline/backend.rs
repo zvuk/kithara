@@ -46,6 +46,19 @@ pub(crate) struct OfflineStream {
 }
 
 impl OfflineStream {
+    pub(crate) fn confirm_root(
+        &mut self,
+        start: SessionFrame,
+        epoch: kithara_signal::SessionEpoch,
+    ) -> Result<(), kithara_play::PlayError> {
+        if let Some(inbox) = &mut self.inbox {
+            inbox
+                .confirm_root(start, epoch)
+                .map_err(|e| kithara_play::PlayError::Internal(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn render(
         &mut self,
         position: u64,
