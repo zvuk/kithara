@@ -361,6 +361,13 @@ where
         Ok(None)
     }
 
+    /// Whether an older shared step, accepted or still in admission, lies
+    /// after `at`: a shared step at `at` would make its children stale.
+    fn shared_after(&self, at: SessionFrame) -> bool {
+        self.session.timeline.has_shared_after(at)
+            || self.session.tempo_admission.prepared_after(at)
+    }
+
     fn place_tempo(
         &mut self,
         request: &mut Request,
@@ -384,10 +391,7 @@ where
         if self.session.timeline.has_tempo(request.value, at) {
             return Err(Rejection::Refused(PlayError::Superseded));
         }
-        if !bounds.ready
-            || self.session.timeline.has_shared_after(at)
-            || self.session.tempo_admission.prepared_after(at)
-        {
+        if !bounds.ready || self.shared_after(at) {
             return Ok(());
         }
         if request.epoch != epoch {
