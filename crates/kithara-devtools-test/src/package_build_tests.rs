@@ -43,7 +43,7 @@ pub(super) fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
     .unwrap();
     fs::write(
         root.join(".config/nextest.toml"),
-        "[profile.default]\nretries = 0\n[profile.default.junit]\npath = 'junit.xml'\n",
+        "[profile.default]\nretries = 0\n[profile.default.junit]\npath = 'junit.xml'\n[profile.fast]\n",
     )
     .unwrap();
     let mut ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).unwrap();

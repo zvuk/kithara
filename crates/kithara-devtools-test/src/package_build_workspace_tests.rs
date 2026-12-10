@@ -114,6 +114,11 @@ fn artifact_work(output: &[u8]) -> Result<(usize, u64)> {
 /// that ran.
 const MEASURED_PROFILE: &str = "fast";
 
+/// The receipt field that reports a Draft execution, and the value it carries
+/// when that execution did not run to the end in both builds.
+const EXECUTION_FIELD: &str = "execution";
+const EXECUTION_INCOMPLETE: &str = "incomplete";
+
 /// What two Draft executions mean for the qualification.
 #[derive(Debug, Eq, PartialEq)]
 enum ExecutionVerdict {
@@ -223,6 +228,19 @@ struct Qualification<'a> {
     root: &'a Path,
     work: &'a Path,
     pins: &'a Pins,
+}
+
+/// Records one lane's receipt: an execution that did not run to the end in
+/// both builds keeps its measured costs and still fails the qualification, and
+/// the next admitted configuration then carries the controlled pair.
+fn record(name: &str, receipt: &Value, failures: &mut Vec<String>, measured_execution: &mut bool) {
+    if receipt[EXECUTION_FIELD] == EXECUTION_INCOMPLETE {
+        failures.push(format!(
+            "{name}: the Draft selection did not run to the end in both builds"
+        ));
+    } else {
+        *measured_execution |= receipt["status"] == "admitted";
+    }
 }
 
 /// Qualifies one lane, and takes its build directories away afterwards
@@ -365,7 +383,7 @@ fn qualify_lane(
         // Two runs that both failed say nothing about the builds, so an
         // execution only counts when both ran the selection to the end.
         if execution_verdict(full_passed, narrowed_passed) != ExecutionVerdict::Complete {
-            receipt["execution"] = json!("incomplete");
+            receipt[EXECUTION_FIELD] = json!(EXECUTION_INCOMPLETE);
         }
     }
     Ok(receipt)
@@ -398,16 +416,7 @@ fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
         let receipt = qualify(&qualification, name, !measured_execution);
         match receipt {
             Ok(receipt) => {
-                // A receipt whose Draft execution failed keeps its measured
-                // costs and still fails the qualification; the next admitted
-                // configuration then carries the controlled pair.
-                if receipt["execution"] == "disagreed" {
-                    failures.push(format!(
-                        "{name}: the Draft selection disagreed between the twins"
-                    ));
-                } else {
-                    measured_execution |= receipt["status"] == "admitted";
-                }
+                record(name, &receipt, &mut failures, &mut measured_execution);
                 eprintln!("{receipt}");
                 receipts.push(receipt);
             }
@@ -472,7 +481,9 @@ fn an_admitted_lane_compares_only_its_draft_selection() {
     assert!(receipt["narrowed_build_seconds"].is_number(), "{receipt}");
     assert!(receipt["full_run_seconds"].is_number(), "{receipt}");
     assert!(receipt["narrowed_run_seconds"].is_number(), "{receipt}");
-    assert_ne!(receipt["execution"], json!("incomplete"), "{receipt}");
+    assert_eq!(receipt["full_run_passed"], json!(true), "{receipt}");
+    assert_eq!(receipt["narrowed_run_passed"], json!(true), "{receipt}");
+    assert_ne!(receipt[EXECUTION_FIELD], EXECUTION_INCOMPLETE, "{receipt}");
 }
 
 /// A Draft execution only counts when both builds ran the selection to the
@@ -501,4 +512,40 @@ fn an_execution_counts_only_when_both_builds_ran_the_selection() {
             narrowed: false
         }
     );
+}
+
+/// A receipt whose Draft execution did not run to the end in both builds still
+/// fails the qualification, keeps its measured costs, and leaves the controlled
+/// pair to the next admitted configuration.
+#[test]
+fn an_incomplete_execution_fails_the_qualification_and_keeps_its_receipt() {
+    for (full, narrowed) in [(true, false), (false, true), (false, false)] {
+        let mut receipt = json!({"lane": "workspace", "status": "admitted"});
+        if execution_verdict(full, narrowed) != ExecutionVerdict::Complete {
+            receipt[EXECUTION_FIELD] = json!(EXECUTION_INCOMPLETE);
+        }
+        let mut failures = Vec::new();
+        let mut measured_execution = false;
+        record(
+            "workspace",
+            &receipt,
+            &mut failures,
+            &mut measured_execution,
+        );
+        assert_eq!(failures.len(), 1, "{full} {narrowed}");
+        assert!(!measured_execution, "{full} {narrowed}");
+        assert_eq!(receipt["status"], "admitted", "{full} {narrowed}");
+    }
+
+    let complete = json!({"lane": "workspace", "status": "admitted"});
+    let mut failures = Vec::new();
+    let mut measured_execution = false;
+    record(
+        "workspace",
+        &complete,
+        &mut failures,
+        &mut measured_execution,
+    );
+    assert!(failures.is_empty());
+    assert!(measured_execution);
 }
