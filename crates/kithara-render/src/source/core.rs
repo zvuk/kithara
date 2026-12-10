@@ -124,9 +124,11 @@ where
     /// then shows the renderer the speed law the next timed batch brings.
     /// Returns whether a command reset the decoded source.
     ///
+    /// `rendering` says whether the source produces after this service.
+    ///
     /// # Errors
     /// Returns the source's seek classification or a render failure.
-    pub fn service_commands(&mut self) -> Result<bool, TrackFailureKind> {
+    pub fn service_commands(&mut self, rendering: bool) -> Result<bool, TrackFailureKind> {
         self.warp.prepare(self.spec);
         if self.quantum_failed || self.terminal_failure.is_some() {
             self.lane
@@ -137,9 +139,13 @@ where
             && self.terminal_failure.is_none()
             && !self.quantum_failed
             && self.warp.accepts_input();
-        let changed =
-            self.lane
-                .execute_due(&mut self.source, &mut self.warp, self.spec, accepting)?;
+        let changed = self.lane.execute_due(
+            &mut self.source,
+            &mut self.warp,
+            self.spec,
+            accepting,
+            rendering,
+        )?;
         let ahead = self.lane.anticipate_speed(&mut self.warp)?;
         if changed == LaneChange::Source {
             self.discard_staged_input();
@@ -914,7 +920,8 @@ where
         if let Some(failure) = self.terminal_failure {
             return TrackStep::Failed(failure);
         }
-        match self.service_commands() {
+        // A step produces after its commands, so a due proposal is decided here.
+        match self.service_commands(true) {
             Ok(true) => return TrackStep::StateChanged,
             Ok(false) => {}
             Err(error) => return self.fail(error),
@@ -1179,12 +1186,12 @@ mod tests {
             )
             .expect("proposal");
         if kind == 3 {
-            source.service_commands().expect("initial admission");
+            source.service_commands(true).expect("initial admission");
             assert_eq!(owner.state(), kithara_command::PublicationState::Ready);
             source.quantum_failed = true;
         }
         source
-            .service_commands()
+            .service_commands(true)
             .expect("refuse without an execution failure");
         assert_eq!(
             owner.state(),

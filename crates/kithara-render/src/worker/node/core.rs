@@ -74,7 +74,9 @@ where
             self.source.reject_preparation(failure);
             return Ok(());
         }
-        if self.source.service_commands()?
+        // A pending packet is admitted before anything renders, so a lane that
+        // still holds one produces nothing in this service.
+        if self.source.service_commands(self.pending.is_none())?
             && self.priority != ServiceClass::Idle
             && let Some(activity) = &mut self.activity
         {

@@ -134,7 +134,7 @@ impl LaneFixture {
             )
             .expect("segment command fits the channel");
         self.lane
-            .execute_due(&mut self.source, &mut self.renderer, self.spec, true)
+            .execute_due(&mut self.source, &mut self.renderer, self.spec, true, true)
             .expect("synchronous segment preparation");
         self.entry = entering(self.spec, seq, from);
         seq
@@ -238,6 +238,7 @@ fn an_earlier_alignment_rejects_old_future_speed_and_keeps_fresh_controls() {
                 &mut fixture.renderer,
                 fixture.spec,
                 true,
+                true,
             )
             .expect("native lane executes the reached frame");
     };
@@ -307,6 +308,7 @@ fn a_terminal_seek_error_refuses_the_segment_command_it_executes() {
         &mut fixture.source,
         &mut fixture.renderer,
         fixture.spec,
+        true,
         true,
     );
 
@@ -409,7 +411,7 @@ fn a_speed_change_during_preparation_admits_only_its_q32_entry() {
         .expect("speed command fits the channel");
     fixture
         .lane
-        .execute_due(&mut fixture.source, &mut fixture.renderer, spec, true)
+        .execute_due(&mut fixture.source, &mut fixture.renderer, spec, true, true)
         .expect("speed replaces the pending entry law");
     let q32_span = SourceSpan::try_from((
         9_312_232_849_866_389,
@@ -469,6 +471,7 @@ fn a_speed_change_during_preparation_admits_only_its_q32_entry() {
             &mut before_source.renderer,
             spec,
             true,
+            true,
         )
         .expect("speed precedes the first source chunk");
     before_source
@@ -527,6 +530,7 @@ fn a_prepared_segment_receipt_keeps_its_actual_apply_point(#[case] when: When<La
             &mut fixture.renderer,
             fixture.spec,
             true,
+            true,
         )
         .expect("segment applies before its preload");
     assert_eq!(fixture.lane.cursor(), LaneFrame { segment, frame: 0 });
@@ -581,6 +585,7 @@ fn a_prepared_segment_receipt_keeps_its_actual_apply_point(#[case] when: When<La
             &mut fixture.renderer,
             fixture.spec,
             true,
+            true,
         )
         .expect("repeat waits for EOF");
     let before = fixture.lane.cursor();
@@ -604,6 +609,7 @@ fn a_prepared_segment_receipt_keeps_its_actual_apply_point(#[case] when: When<La
             &mut fixture.source,
             &mut fixture.renderer,
             fixture.spec,
+            true,
             true,
         )
         .expect("unchanged segment restored");
@@ -653,6 +659,7 @@ fn a_prepared_segment_receipt_keeps_its_actual_apply_point(#[case] when: When<La
             &mut waiting.renderer,
             waiting.spec,
             true,
+            true,
         )
         .expect("repeat waits for unresolved original");
     let cancelled = send(&mut waiting, When::Next, current, restore_target);
@@ -662,6 +669,7 @@ fn a_prepared_segment_receipt_keeps_its_actual_apply_point(#[case] when: When<La
             &mut waiting.source,
             &mut waiting.renderer,
             waiting.spec,
+            true,
             true,
         )
         .expect("cancel queued repeat");
@@ -755,6 +763,7 @@ fn a_prepared_segment_receipt_keeps_its_actual_apply_point(#[case] when: When<La
                 &mut repeated.renderer,
                 repeated.spec,
                 true,
+                true,
             )
             .expect("deferred repeat executes after terminal admission");
         assert_eq!(repeated.lane.cursor().segment, repeat);
@@ -765,6 +774,7 @@ fn a_prepared_segment_receipt_keeps_its_actual_apply_point(#[case] when: When<La
             &mut repeated.source,
             &mut repeated.renderer,
             repeated.spec,
+            true,
             true,
         );
         if let Some(actual) = actual {
@@ -827,6 +837,7 @@ fn a_prepared_segment_receipt_keeps_its_actual_apply_point(#[case] when: When<La
                     &mut repeated.source,
                     &mut repeated.renderer,
                     repeated.spec,
+                    true,
                     true,
                 )
                 .expect("refused commands cannot run again");
@@ -1371,6 +1382,7 @@ fn changed_source_basis_invalidates_proposals_without_reversing_acceptance(#[cas
             &mut fixture.source,
             &mut fixture.renderer,
             fixture.spec,
+            true,
             true,
         )
         .expect("prepare");
