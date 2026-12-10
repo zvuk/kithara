@@ -1,4 +1,4 @@
-use std::num::NonZeroU128;
+use std::num::{NonZeroU64, NonZeroU128};
 
 use num_traits::ToPrimitive;
 
@@ -67,7 +67,7 @@ impl SourceSteps {
             Mapping::Approach(mapping) => {
                 let steps = ApproachSteps::new(mapping)?;
                 if steps.has_transient {
-                    transients.fill(steps.curve, steps.elapsed_base, 1);
+                    transients.fill(steps.curve, steps.elapsed_base, NonZeroU64::MIN);
                 }
                 State::Approach(steps)
             }
@@ -249,7 +249,7 @@ impl ApproachSteps {
         self.frame = self.frame.checked_add(1)?;
         // Consumed before any failure so the block stays aligned with `frame`.
         let transient = if self.has_transient {
-            transients.take(self.curve, self.elapsed_base, self.frame)
+            transients.take(self.curve, self.elapsed_base, NonZeroU64::new(self.frame)?)
         } else {
             Some(0.0)
         };
@@ -305,7 +305,7 @@ impl ApproachSteps {
             )
         };
         let rest = if Q32_LATTICE {
-            u128::from(u32::try_from(self.rest).ok()?)
+            self.rest & step_den.low_mask
         } else {
             self.rest
         };

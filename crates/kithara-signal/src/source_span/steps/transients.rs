@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 use num_traits::ToPrimitive;
 
 use super::super::quantize::IntegerCorrection;
@@ -25,19 +27,18 @@ impl Default for Transients {
 impl Transients {
     /// Refills only the representable elapsed-time prefix; the rest stays absent.
     #[inline(never)]
-    pub(super) fn fill(&mut self, curve: ExponentialApproach, elapsed_base: u64, start: u64) {
+    pub(super) fn fill(
+        &mut self,
+        curve: ExponentialApproach,
+        elapsed_base: u64,
+        start: NonZeroU64,
+    ) {
         let mut advances = [None; consts::TRANSIENT_BLOCK];
-        if let Some(first) = elapsed_base.checked_add(start) {
-            let count = (u64::MAX - first)
-                .to_usize()
-                .unwrap_or(usize::MAX)
-                .saturating_add(1)
-                .min(consts::TRANSIENT_BLOCK);
-            for (offset, advance) in (0_u64..).zip(&mut advances).take(count) {
-                *advance = (first + offset)
-                    .to_f64()
-                    .and_then(|elapsed| curve.transient_advance(elapsed));
-            }
+        let first = start.checked_add(elapsed_base);
+        for (offset, advance) in (0_u64..).zip(&mut advances) {
+            *advance = first
+                .and_then(|first| first.checked_add(offset))
+                .and_then(|elapsed| curve.transient_advance(elapsed.get().to_f64()?));
         }
         self.advances = advances;
         self.next = 0;
@@ -48,7 +49,7 @@ impl Transients {
         &mut self,
         curve: ExponentialApproach,
         elapsed_base: u64,
-        frame: u64,
+        frame: NonZeroU64,
     ) -> Option<f64> {
         if self.next >= consts::TRANSIENT_BLOCK {
             self.fill(curve, elapsed_base, frame);
