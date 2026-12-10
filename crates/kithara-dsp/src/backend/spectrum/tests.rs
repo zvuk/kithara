@@ -3,8 +3,6 @@ use kithara_test_utils::{bufpool::pools, kithara};
 use num_traits::ToPrimitive;
 
 use super::{Dft, Work, kernels};
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-use crate::backend::accelerate;
 use crate::{
     backend::route::table,
     spectrum::{FftLen, SpectrumError, hann, oracle},
@@ -42,16 +40,6 @@ fn portable_forward(len: FftLen, signal: &[f32]) -> Result<[Vec<f32>; 2], Spectr
     Ok([re, im])
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn accelerate_forward(len: FftLen, signal: &[f32]) -> Result<[Vec<f32>; 2], SpectrumError> {
-    let dft = accelerate::Dft::try_from(len)?;
-    let mut work: accelerate::Work = dft.work(&pools()).expect("the work fits the region");
-    work.input_mut().copy_from_slice(signal);
-    let (mut re, mut im) = (vec![UNWRITTEN; len.bins()], vec![UNWRITTEN; len.bins()]);
-    dft.forward(&mut work, [&mut re, &mut im])?;
-    Ok([re, im])
-}
-
 /// One backend's DFT and the window gain that undoes its scaling.
 struct Transform {
     name: &'static str,
@@ -67,18 +55,38 @@ fn transforms() -> Vec<Transform> {
     }])
 }
 
+/// The Accelerate rows of the transform matrix; the backend exists only on Apple.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn accelerate_transforms() -> Vec<Transform> {
-    Vec::from([Transform {
-        name: "accelerate",
-        forward: accelerate_forward,
-        scale: accelerate::Dft::WINDOW_SCALE,
-    }])
+mod apple {
+    use kithara_test_utils::bufpool::pools;
+
+    use super::{Transform, UNWRITTEN};
+    use crate::{
+        backend::accelerate,
+        spectrum::{FftLen, SpectrumError},
+    };
+
+    fn forward(len: FftLen, signal: &[f32]) -> Result<[Vec<f32>; 2], SpectrumError> {
+        let dft = accelerate::Dft::try_from(len)?;
+        let mut work: accelerate::Work = dft.work(&pools()).expect("the work fits the region");
+        work.input_mut().copy_from_slice(signal);
+        let (mut re, mut im) = (vec![UNWRITTEN; len.bins()], vec![UNWRITTEN; len.bins()]);
+        dft.forward(&mut work, [&mut re, &mut im])?;
+        Ok([re, im])
+    }
+
+    pub(super) fn transforms() -> Vec<Transform> {
+        Vec::from([Transform {
+            name: "accelerate",
+            forward,
+            scale: accelerate::Dft::WINDOW_SCALE,
+        }])
+    }
 }
 
 #[kithara::test]
 #[case::portable(transforms)]
-#[case::accelerate(platform = apple, accelerate_transforms)]
+#[case::accelerate(platform = apple, apple::transforms)]
 fn every_backend_dft_times_its_window_scale_tracks_a_direct_dft(
     #[case] rows: fn() -> Vec<Transform>,
 ) {

@@ -11,8 +11,6 @@ use kithara_test_fixtures::{
 use kithara_test_utils::kithara;
 use num_traits::{AsPrimitive, ToPrimitive};
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-use super::accelerate;
 use super::{
     cascade,
     curve::{self, fade},
@@ -316,16 +314,6 @@ fn pairs() -> Vec<Pairs> {
     ])
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn accelerate_pairs() -> Vec<Pairs> {
-    Vec::from([Pairs {
-        name: "accelerate",
-        deinterleave_pair: accelerate::deinterleave_pair,
-        downmix_pair: accelerate::downmix_pair,
-        interleave_pair: accelerate::interleave_pair,
-    }])
-}
-
 fn signal(len: usize, prepared: &[f32]) -> Vec<f32> {
     let mut samples = Vec::with_capacity(len);
     samples.extend_from_slice(
@@ -351,7 +339,7 @@ fn stride(value: usize) -> NonZeroUsize {
 
 #[kithara::test]
 #[case::portable(pairs)]
-#[case::accelerate(platform = apple, accelerate_pairs)]
+#[case::accelerate(platform = apple, apple::pairs)]
 fn interleave_pair_matches_the_oracle(#[case] rows: fn() -> Vec<Pairs>) {
     for layout in rows() {
         let name = layout.name;
@@ -377,7 +365,7 @@ fn interleave_pair_matches_the_oracle(#[case] rows: fn() -> Vec<Pairs>) {
 
 #[kithara::test]
 #[case::portable(pairs)]
-#[case::accelerate(platform = apple, accelerate_pairs)]
+#[case::accelerate(platform = apple, apple::pairs)]
 fn deinterleave_pair_matches_the_oracle(#[case] rows: fn() -> Vec<Pairs>) {
     for layout in rows() {
         let name = layout.name;
@@ -420,7 +408,7 @@ fn deinterleave_pair_matches_the_oracle(#[case] rows: fn() -> Vec<Pairs>) {
 /// before `downmix`; a `NaN` payload is the backend's to choose.
 #[kithara::test]
 #[case::portable(pairs)]
-#[case::accelerate(platform = apple, accelerate_pairs)]
+#[case::accelerate(platform = apple, apple::pairs)]
 fn downmix_pair_matches_the_scalar_mean(#[case] rows: fn() -> Vec<Pairs>) {
     for layout in rows() {
         let name = layout.name;
@@ -522,7 +510,7 @@ fn sanitize_matches_the_oracle_at_every_level() {
 
 #[kithara::test]
 #[case::portable(pairs)]
-#[case::accelerate(platform = apple, accelerate_pairs)]
+#[case::accelerate(platform = apple, apple::pairs)]
 fn a_short_side_bounds_every_pair_kernel(#[case] rows: fn() -> Vec<Pairs>) {
     for layout in rows() {
         let name = layout.name;
@@ -799,17 +787,34 @@ fn cascade_runs() -> Vec<(&'static str, RunCascade)> {
     ])
 }
 
+/// The Accelerate rows of each backend matrix; the backend exists only on Apple.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn accelerate_cascade_runs() -> Vec<(&'static str, RunCascade)> {
-    Vec::from([(
-        "accelerate",
-        handover_run!(accelerate::Cascade) as RunCascade,
-    )])
+mod apple {
+    use std::num::NonZeroUsize;
+
+    use super::{Pairs, RunCascade};
+    use crate::backend::accelerate;
+
+    pub(super) fn pairs() -> Vec<Pairs> {
+        Vec::from([Pairs {
+            name: "accelerate",
+            deinterleave_pair: accelerate::deinterleave_pair,
+            downmix_pair: accelerate::downmix_pair,
+            interleave_pair: accelerate::interleave_pair,
+        }])
+    }
+
+    pub(super) fn cascade_runs() -> Vec<(&'static str, RunCascade)> {
+        Vec::from([(
+            "accelerate",
+            handover_run!(accelerate::Cascade) as RunCascade,
+        )])
+    }
 }
 
 #[kithara::test]
 #[case::portable(cascade_runs)]
-#[case::accelerate(platform = apple, accelerate_cascade_runs)]
+#[case::accelerate(platform = apple, apple::cascade_runs)]
 fn every_cascade_backend_tracks_the_f64_oracle_across_a_retune(
     #[case] rows: fn() -> Vec<(&'static str, RunCascade)>,
 ) {
