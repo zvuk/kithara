@@ -80,6 +80,7 @@ mod tests {
                     }
                 }
                 DecoderChunkOutcome::Pending(_) => panic!("resident PCM must be ready"),
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
             }
         }

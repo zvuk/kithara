@@ -18,7 +18,7 @@ use kithara_resampler::{
     ResamplerProcess, ResamplerSettings,
 };
 use kithara_signal::{AudioChunk, AudioSpec};
-use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo, PendingReason};
+use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
 use kithara_test_fixtures::unit_fixtures::{
     poisoned_float_wav, resampled_markers, resampled_wav_eight, resampled_wav_four,
     resampled_wav_seek, trim_silence,
@@ -409,7 +409,7 @@ fn standalone_decoder_adapter_flushes_backend_delay_at_eof(
     assert!(!decoder.has_prepared_result());
     assert!(matches!(
         decoder.next_chunk_prepared().expect("bounded delayed step"),
-        DecoderChunkOutcome::Pending(PendingReason::Retry)
+        DecoderChunkOutcome::Advanced
     ));
     let output: AudioChunk = decoder
         .next_chunk()

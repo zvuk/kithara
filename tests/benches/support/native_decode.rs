@@ -226,6 +226,7 @@ pub(crate) fn execute(work: Workload, path: &Path, capture: Option<&Path>) -> Re
                     u32::from(chunk.spec().channels()),
                     start,
                 )?,
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
                 DecoderChunkOutcome::Pending(reason) => {
                     bail!("local native input unexpectedly pending: {reason:?}")

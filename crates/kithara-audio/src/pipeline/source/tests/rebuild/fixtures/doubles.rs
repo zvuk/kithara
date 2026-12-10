@@ -22,6 +22,7 @@ pub(in crate::pipeline::source) struct TestDecoder {
     pub(in crate::pipeline::source) pending_reason: kithara_stream::PendingReason,
     pub(in crate::pipeline::source) input_state: Arc<Mutex<kithara_decode::InputState>>,
     pub(in crate::pipeline::source) chunk_pending: Option<kithara_stream::PendingReason>,
+    pub(in crate::pipeline::source) advance_once: bool,
     pending_seek: bool,
     pub(in crate::pipeline::source) seek_calls: Arc<AtomicU64>,
     pub(in crate::pipeline::source) seek_preparations: Arc<AtomicU64>,
@@ -45,6 +46,7 @@ impl TestDecoder {
             ),
             input_state: Arc::new(Mutex::new(kithara_decode::InputState::Idle)),
             chunk_pending: None,
+            advance_once: false,
             pending_seek: false,
             seek_calls: Arc::new(AtomicU64::new(0)),
             seek_preparations: Arc::new(AtomicU64::new(0)),
@@ -67,6 +69,9 @@ impl Decoder for TestDecoder {
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+        if std::mem::take(&mut self.advance_once) {
+            return Ok(DecoderChunkOutcome::Advanced);
+        }
         if self.prepare_at_byte.is_some() {
             assert!(self.preparations.load(Ordering::Relaxed) > 0);
         }

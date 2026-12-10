@@ -257,7 +257,8 @@ mod library {
                         pcm_bytes.extend_from_slice(&scaled.to_le_bytes());
                     }
                 }
-                DecoderChunkOutcome::Pending(PendingReason::Retry) => continue,
+                DecoderChunkOutcome::Advanced
+                | DecoderChunkOutcome::Pending(PendingReason::Retry) => continue,
                 DecoderChunkOutcome::Pending(reason) => {
                     return Err(format!("in-memory decoder pending: {reason:?}"));
                 }

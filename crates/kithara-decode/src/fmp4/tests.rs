@@ -247,6 +247,7 @@ fn prepared_frames_do_not_read_container_bytes(
                 match outcome {
                     DecoderChunkOutcome::Chunk(_) => chunks += 1,
                     DecoderChunkOutcome::Pending(_) => {}
+                    DecoderChunkOutcome::Advanced => continue,
                     DecoderChunkOutcome::Eof => break,
                 }
             }
@@ -406,7 +407,7 @@ fn assert_pending_preparation_recovers_after_shrink(
                 assert_eq!(chunk.spec(), decoder.spec());
                 return;
             }
-            DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
             other => panic!("buffered current segment must yield PCM: {other:?}"),
         }
     }
@@ -498,7 +499,8 @@ fn complete_flac_pcm_survives_live_segment_shrink(flac_three: (Vec<u8>, FakeSegm
                     pcm.extend(chunk.samples.iter().map(|sample| sample.to_bits()));
                     metadata.push(chunk.meta);
                 }
-                DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
+                DecoderChunkOutcome::Advanced
+                | DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
                 DecoderChunkOutcome::Pending(reason) => panic!("unexpected pending: {reason:?}"),
                 DecoderChunkOutcome::Eof => {
                     assert!(!pcm.is_empty(), "complete source must produce PCM");
@@ -641,7 +643,7 @@ fn next_chunk_yields_pcm_from_init_plus_segment_zero(aac_one: (Vec<u8>, FakeSegm
                 got_chunk = Some(chunk);
                 break;
             }
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }
@@ -659,7 +661,7 @@ fn pull_one_chunk(
     for _ in 0..16 {
         match decoder.next_chunk().ok()? {
             DecoderChunkOutcome::Chunk(chunk) => return Some(*chunk),
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
             DecoderChunkOutcome::Eof => return None,
         }
     }
@@ -862,7 +864,7 @@ fn seek_backs_up_one_segment_for_aac_preroll(aac_five: (Vec<u8>, FakeSegmented))
     for _ in 0..16 {
         match decoder.next_chunk().expect("BUG: decode after seek") {
             DecoderChunkOutcome::Chunk(_) | DecoderChunkOutcome::Eof => break,
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
         }
     }
     record.store(false, Ordering::Release);
@@ -1034,7 +1036,7 @@ fn seek_into_a_segment_the_playlist_places_early_keeps_the_target(
     let first = (0..64)
         .find_map(|_| match decoder.next_chunk().expect("decode after seek") {
             DecoderChunkOutcome::Chunk(chunk) => Some(chunk.meta),
-            DecoderChunkOutcome::Pending(_) => None,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => None,
             DecoderChunkOutcome::Eof => panic!("seek into seg-1/seg-2 must not report EOF"),
         })
         .expect("no PCM after seek");

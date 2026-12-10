@@ -67,6 +67,7 @@ fn mp3_in_wave_matches_elementary_audio_and_seeks_in_file_coordinates(#[case] ta
             match decoder.next_chunk().expect("decode PCM") {
                 DecoderChunkOutcome::Chunk(chunk) => pcm.extend_from_slice(&chunk.samples),
                 DecoderChunkOutcome::Pending(_) => panic!("complete fixture must not stall"),
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => return pcm,
             }
         }
@@ -235,6 +236,7 @@ fn decode(mut decoder: Box<dyn Decoder>, seek: Option<Duration>) -> Decoded {
             DecoderChunkOutcome::Pending(reason) => {
                 panic!("blocking decoder must await its input: {reason:?}");
             }
+            DecoderChunkOutcome::Advanced => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }

@@ -289,7 +289,7 @@ fn past_eof_latches_prepared_reads_and_an_in_range_seek_releases_it(
 }
 
 #[kithara::test]
-fn zero_frame_codec_yields_pending_before_demux_eof(
+fn zero_frame_codec_reports_progress_before_demux_eof(
     trim_silence: Vec<f32>,
     zero_packet: &'static [u8],
 ) {
@@ -309,10 +309,7 @@ fn zero_frame_codec_yields_pending_before_demux_eof(
 
     let outcome = decoder.next_chunk().expect("zero-frame decode");
 
-    assert!(matches!(
-        outcome,
-        DecoderChunkOutcome::Pending(PendingReason::NotReady(NotReadyCause::SourcePending))
-    ));
+    assert!(matches!(outcome, DecoderChunkOutcome::Advanced));
     assert_eq!(decoder.demuxer.next.len(), 1);
 }
 

@@ -283,7 +283,11 @@ impl ActiveDecode {
             Err(error) => {
                 debug!(error_class = ?error.classify(), %error, chunks, samples, pos = stream_position, "decoder returned error");
             }
-            Ok(DecoderChunkOutcome::Chunk(_) | DecoderChunkOutcome::Pending(_)) => {}
+            Ok(
+                DecoderChunkOutcome::Chunk(_)
+                | DecoderChunkOutcome::Advanced
+                | DecoderChunkOutcome::Pending(_),
+            ) => {}
         }
         outcome
     }

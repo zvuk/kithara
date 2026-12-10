@@ -433,6 +433,7 @@ mod tests {
                     DecoderChunkOutcome::Pending(reason) => {
                         panic!("resident WAV pending: {reason:?}")
                     }
+                    DecoderChunkOutcome::Advanced => continue,
                     DecoderChunkOutcome::Eof => break,
                 }
             }

@@ -208,6 +208,7 @@ async fn original_and_sought_markers_expose_the_raw_media_basis(
                     watchdog.reset_from(file!(), line!());
                 }
                 DecoderChunkOutcome::Pending(_) => thread::yield_now(),
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => panic!("the three-second diagnostic window is not EOF"),
             }
         }

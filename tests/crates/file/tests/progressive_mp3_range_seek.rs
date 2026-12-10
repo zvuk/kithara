@@ -203,6 +203,7 @@ async fn progressive_mp3_seeks_jump_resume_pcm_and_preserve_backfill_coverage(
                 DecoderChunkOutcome::Pending(reason) => {
                     panic!("blocking seek left pending PCM: {reason:?}")
                 }
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => panic!("seek inside podcast reached EOF"),
             };
             assert!(chunk.frames() > 0);

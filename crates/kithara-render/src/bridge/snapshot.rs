@@ -34,9 +34,19 @@ pub struct DeckSnapshot {
 
 impl Clone for DeckSnapshot {
     fn clone(&self) -> Self {
-        let mut snapshot = Self::default();
-        snapshot.clone_from(self);
-        snapshot
+        Self {
+            slots: self.slots.clone(),
+            at: self.at,
+            sample_rate: self.sample_rate,
+            blocks: self.blocks,
+            metrics: self.metrics,
+            eq: self.eq.clone(),
+            filter: self.filter,
+            epoch: self.epoch,
+            channels: self.channels,
+            fx: self.fx.clone(),
+            output_meter: self.output_meter,
+        }
     }
 
     fn clone_from(&mut self, source: &Self) {
@@ -91,9 +101,10 @@ pub struct FxSnapshot {
 
 impl Clone for FxSnapshot {
     fn clone(&self) -> Self {
-        let mut snapshot = Self::default();
-        snapshot.clone_from(self);
-        snapshot
+        Self {
+            route: self.route,
+            params: self.params.clone(),
+        }
     }
 
     fn clone_from(&mut self, source: &Self) {
@@ -204,9 +215,11 @@ pub struct EqSnapshot {
 
 impl Clone for EqSnapshot {
     fn clone(&self) -> Self {
-        let mut snapshot = Self::default();
-        snapshot.clone_from(self);
-        snapshot
+        Self {
+            active: self.active,
+            bands: self.bands.clone(),
+            layout: self.layout,
+        }
     }
 
     fn clone_from(&mut self, source: &Self) {

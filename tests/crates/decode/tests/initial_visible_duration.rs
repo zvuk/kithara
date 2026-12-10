@@ -284,6 +284,7 @@ async fn assert_complete_aac_presentation(asset: SignalAsset, bytes: &[u8], url:
                     native.extend_from_slice(&chunk.samples);
                     watchdog.reset_from(file!(), line!());
                 }
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
                 other @ DecoderChunkOutcome::Pending(_) => {
                     panic!("in-memory AAC cannot wait for source data: {other:?}")
@@ -605,7 +606,7 @@ fn raw_duration_matches_the_emitted_pcm_extent(#[case] asset: SignalAsset) {
             DecoderChunkOutcome::Chunk(chunk) => {
                 frames += u64::try_from(chunk.frames()).expect("frame count");
             }
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }

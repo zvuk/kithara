@@ -54,7 +54,7 @@ fn stress_seeks_preserve_timeline_integrity(stress_wav: &'static [u8]) {
         for j in 0..CHUNKS_PER_BURST {
             let chunk = match decoder.next_chunk() {
                 Ok(kithara::decode::DecoderChunkOutcome::Chunk(c)) => c,
-                Ok(kithara::decode::DecoderChunkOutcome::Pending(_)) => continue,
+                Ok(kithara::decode::DecoderChunkOutcome::Advanced | kithara::decode::DecoderChunkOutcome::Pending(_)) => continue,
                 Ok(kithara::decode::DecoderChunkOutcome::Eof) => break,
                 Err(e) => panic!("next_chunk failed at seek #{i}, burst #{j}: {e}"),
             };

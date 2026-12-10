@@ -207,7 +207,7 @@ fn decode_visible_frames(mut decoder: Box<dyn Decoder>) -> DecodeResult<DecodedF
                     frames = frames.saturating_add(chunk.frames());
                 }
             }
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }

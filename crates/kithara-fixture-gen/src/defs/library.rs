@@ -609,7 +609,8 @@ mod tests {
                 DecoderChunkOutcome::Chunk(chunk) => {
                     frames += chunk.samples.len() / usize::from(spec.channels());
                 }
-                DecoderChunkOutcome::Pending(PendingReason::Retry) => continue,
+                DecoderChunkOutcome::Advanced
+                | DecoderChunkOutcome::Pending(PendingReason::Retry) => continue,
                 DecoderChunkOutcome::Pending(reason) => panic!("unexpected pending: {reason:?}"),
                 DecoderChunkOutcome::Eof => break,
             }

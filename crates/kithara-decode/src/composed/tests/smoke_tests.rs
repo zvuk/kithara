@@ -33,7 +33,7 @@ fn mp3_universal_decoder_emits_non_empty_chunks(tone_mp3: &'static [u8]) {
                 got_chunk = true;
                 break;
             }
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
             DecoderChunkOutcome::Eof => panic!("MP3 fixture must not EOF in 16 packets"),
         }
     }

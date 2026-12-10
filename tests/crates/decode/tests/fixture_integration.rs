@@ -175,6 +175,7 @@ async fn test_signal_server_encoded_formats_are_decodable(
         loop {
             let chunk = match decoder.next_chunk().unwrap() {
                 DecoderChunkOutcome::Chunk(chunk) => chunk,
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
                 DecoderChunkOutcome::Pending(reason) => {
                     panic!("in-memory fixture must not stall: {reason:?}")

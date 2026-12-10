@@ -825,6 +825,7 @@ mod wav {
         loop {
             let chunk = match decoder.next_chunk().expect("physical WAV PCM") {
                 DecoderChunkOutcome::Chunk(chunk) => chunk,
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
                 DecoderChunkOutcome::Pending(reason) => {
                     panic!("complete WAV source is pending: {reason:?}")

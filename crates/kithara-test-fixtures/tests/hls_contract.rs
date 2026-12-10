@@ -477,6 +477,7 @@ mod tones_decode {
                     samples.extend_from_slice((*chunk).as_ref());
                 }
                 DecoderChunkOutcome::Pending(_) => panic!("unexpected Pending for `{label}`"),
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
             }
         }

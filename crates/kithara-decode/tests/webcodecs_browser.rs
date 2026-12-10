@@ -129,6 +129,7 @@ async fn seek_generation() {
             match decoder.next_chunk().expect("decode MP3 warmup chunk") {
                 DecoderChunkOutcome::Chunk(chunk) => warmup_chunks += usize::from(chunk.frames() > 0),
                 DecoderChunkOutcome::Pending(_) => {}
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => panic!("MP3 reached EOF during seek warmup"),
             }
         }
@@ -165,6 +166,7 @@ async fn seek_generation() {
                     }
                 }
                 DecoderChunkOutcome::Pending(_) => {}
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
             }
         }
@@ -229,6 +231,7 @@ async fn seek_trim_no_preroll_leak() {
                         }
                     }
                     DecoderChunkOutcome::Pending(_) => {}
+                    DecoderChunkOutcome::Advanced => continue,
                     DecoderChunkOutcome::Eof => break,
                 }
             }
@@ -380,6 +383,7 @@ async fn implicit_sbr_trim_follows_configured_output_across_seek() {
                             frames += chunk.frames();
                         }
                         DecoderChunkOutcome::Pending(_) => {}
+                        DecoderChunkOutcome::Advanced => continue,
                         DecoderChunkOutcome::Eof => {
                             eof = true;
                             break;
@@ -580,6 +584,7 @@ fn decode_he_aac(bytes: &[u8], codec: AudioCodec, fixture: &str) -> DecodeSummar
                 non_empty_chunks += 1;
             }
             DecoderChunkOutcome::Pending(_) => {}
+            DecoderChunkOutcome::Advanced => continue,
             DecoderChunkOutcome::Eof => {
                 eof = true;
                 break;
@@ -632,6 +637,7 @@ fn decode_to_eof(
                     == SignalDirection::Ascending;
             }
             DecoderChunkOutcome::Pending(_) => {}
+            DecoderChunkOutcome::Advanced => continue,
             DecoderChunkOutcome::Eof => {
                 eof = true;
                 break;

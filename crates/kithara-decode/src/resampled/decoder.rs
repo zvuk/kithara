@@ -11,7 +11,6 @@ use kithara_signal::{
     AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, InterleavedView, PlanarBuffer,
     rescale_frame_round,
 };
-use kithara_stream::PendingReason;
 use kithara_test_utils::kithara;
 use smallvec::SmallVec;
 
@@ -279,12 +278,14 @@ where
                     return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
                 }
                 self.append_chunk(&chunk)?;
-                Ok(self.drain_ready()?.map_or(
-                    DecoderChunkOutcome::Pending(PendingReason::Retry),
-                    |output| DecoderChunkOutcome::Chunk(Box::new(output)),
-                ))
+                Ok(self
+                    .drain_ready()?
+                    .map_or(DecoderChunkOutcome::Advanced, |output| {
+                        DecoderChunkOutcome::Chunk(Box::new(output))
+                    }))
             }
             DecoderChunkOutcome::Pending(reason) => Ok(DecoderChunkOutcome::Pending(reason)),
+            DecoderChunkOutcome::Advanced => Ok(DecoderChunkOutcome::Advanced),
             DecoderChunkOutcome::Eof => {
                 if !self.eof_flushed {
                     self.eof_flushed = true;
@@ -577,9 +578,12 @@ where
     }
 
     fn has_prepared_result(&self) -> bool {
-        self.prepared
-            .as_ref()
-            .is_some_and(|result| !matches!(result, Ok(DecoderChunkOutcome::Pending(_))))
+        self.prepared.as_ref().is_some_and(|result| {
+            !matches!(
+                result,
+                Ok(DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_))
+            )
+        })
     }
 
     fn prepare_next_chunk(&mut self) {
@@ -774,7 +778,7 @@ mod origin_tests {
     #[cfg(feature = "resample-rubato")]
     use kithara_resampler::rubato::RubatoBackend;
     use kithara_resampler::{ResamplerBuildError, ResamplerCapabilities, ResamplerError};
-    use kithara_stream::PrerollHint;
+    use kithara_stream::{PendingReason, PrerollHint};
     use kithara_test_fixtures::mock_fixtures::zero_packet;
 
     use super::*;
@@ -1057,7 +1061,8 @@ mod origin_tests {
             hang_tick!();
             match decoder.next_chunk().expect("resampled PCM") {
                 DecoderChunkOutcome::Chunk(chunk) => return chunk,
-                DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
+                DecoderChunkOutcome::Advanced
+                | DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
                 other => panic!("expected the first resampled PCM, got {other:?}"),
             }
         }
@@ -1074,6 +1079,7 @@ mod origin_tests {
                     hang_reset!();
                 }
                 DecoderChunkOutcome::Pending(_) => {}
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => return end,
             }
         }
@@ -1354,6 +1360,7 @@ mod origin_tests {
                     endpoint = chunk.meta.end_timestamp;
                     hang_reset!();
                 }
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
                 DecoderChunkOutcome::Pending(reason) => {
                     panic!("bounded fixture cannot pend: {reason:?}")
@@ -1593,7 +1600,8 @@ mod tests {
     use kithara_platform::sync::Arc;
     use kithara_resampler::{ResamplerOptions, ResamplerQuality, rubato::RubatoBackend};
     use kithara_stream::{
-        BoxedEventSink, PrerollHint, ReaderChunkSignal, ReaderEventSink, ReaderSeekSignal,
+        BoxedEventSink, PendingReason, PrerollHint, ReaderChunkSignal, ReaderEventSink,
+        ReaderSeekSignal,
     };
 
     use super::*;
@@ -1672,12 +1680,10 @@ mod tests {
             }
             self.calls.lock().expect("calls").reads += 1;
             let result = self.outcomes.pop_front().expect("bounded source script");
-            if let Ok(outcome) = &result {
-                self.hooks.on_chunk(match outcome {
-                    DecoderChunkOutcome::Chunk(_) => ReaderChunkSignal::Chunk,
-                    DecoderChunkOutcome::Pending(reason) => ReaderChunkSignal::Pending(*reason),
-                    DecoderChunkOutcome::Eof => ReaderChunkSignal::Eof,
-                });
+            if let Ok(outcome) = &result
+                && let Some(signal) = outcome.reader_signal()
+            {
+                self.hooks.on_chunk(signal);
             }
             result
         }
@@ -1809,7 +1815,7 @@ mod tests {
         assert!(!decoder.has_prepared_result());
         assert!(matches!(
             consume_prepared(&mut decoder).expect("provisional result"),
-            DecoderChunkOutcome::Pending(PendingReason::Retry)
+            DecoderChunkOutcome::Advanced
         ));
         assert_eq!(calls.lock().expect("calls").reads, 1);
         decoder.prepare_next_chunk();
@@ -2052,7 +2058,8 @@ mod tests {
                     assert_eq!(output.spec(), decoder.spec());
                     pcm.extend_from_slice(&output.samples);
                 }
-                DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
+                DecoderChunkOutcome::Advanced
+                | DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
                 DecoderChunkOutcome::Eof => return pcm,
                 other @ DecoderChunkOutcome::Pending(_) => {
                     panic!("unexpected scripted outcome: {other:?}");

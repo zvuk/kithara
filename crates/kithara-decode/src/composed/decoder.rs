@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
-use kithara_stream::{NotReadyCause, PendingReason, ReaderChunkSignal, ReaderSeekSignal};
+use kithara_stream::{PendingReason, ReaderSeekSignal};
 use kithara_test_utils::kithara;
 
 use super::{ComposedDecoder, DecoderRuntime, HeadStrip, PcmOriginState, Prefill, state::SeekTrim};
@@ -16,6 +16,26 @@ use crate::{
     error::{DecodeError, DecodeResult},
     traits::{Decoder, DecoderChunkOutcome, DecoderSeekOutcome},
 };
+
+fn pending_after_progress(
+    reason: PendingReason,
+    advanced: bool,
+    metadata: crate::demuxer::PacketMetadata,
+    decoded_end: u64,
+) -> DecoderChunkOutcome {
+    match (advanced, reason) {
+        (true, PendingReason::Retry) => DecoderChunkOutcome::Advanced,
+        (_, reason) => {
+            kithara::probe_event!(
+                decoder_input_pending,
+                input_segment = metadata.segment_index,
+                decoded_end = decoded_end,
+                waiting_for_input = matches!(reason, PendingReason::NotReady(_))
+            );
+            DecoderChunkOutcome::Pending(reason)
+        }
+    }
+}
 
 impl HeadStrip {
     /// Stops once a packet comes back whole: from there on the decoder is
@@ -148,10 +168,8 @@ where
     }
 
     fn emit_chunk_signal(&mut self, outcome: &DecoderChunkOutcome) {
-        let signal = match outcome {
-            DecoderChunkOutcome::Chunk(_) => ReaderChunkSignal::Chunk,
-            DecoderChunkOutcome::Pending(reason) => ReaderChunkSignal::Pending(*reason),
-            DecoderChunkOutcome::Eof => ReaderChunkSignal::Eof,
+        let Some(signal) = outcome.reader_signal() else {
+            return;
         };
         if let Some(hooks) = self.hooks.as_mut() {
             hooks.on_chunk(signal);
@@ -181,6 +199,7 @@ where
     /// in sample space.
     #[kithara::hang_watchdog]
     fn next_chunk_inner(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+        let mut advanced = false;
         loop {
             hang_tick!();
             let mut at_eof = false;
@@ -196,13 +215,12 @@ where
                 Some(match outcome {
                     DemuxOutcome::Frame(frame) => frame,
                     DemuxOutcome::Pending(reason) => {
-                        kithara::probe_event!(
-                            decoder_input_pending,
-                            input_segment = packet.segment_index,
-                            decoded_end = self.frame_offset,
-                            waiting_for_input = matches!(reason, PendingReason::NotReady(_))
-                        );
-                        return Ok(DecoderChunkOutcome::Pending(reason));
+                        return Ok(pending_after_progress(
+                            reason,
+                            advanced,
+                            packet,
+                            self.frame_offset,
+                        ));
                     }
                     DemuxOutcome::Eof => {
                         if !needs_eof_drain {
@@ -238,6 +256,7 @@ where
                 }
             };
             let mut frames = decoded.frames;
+            advanced = true;
             if at_eof && frames == 0 {
                 self.output = Some(Ok(buf));
                 return Ok(DecoderChunkOutcome::Eof);
@@ -272,18 +291,14 @@ where
             if self.trim_seek_chunk(&mut buf, &mut frames, &mut chunk_pts, frame_end)? {
                 self.output = Some(Ok(buf));
                 if zero_frame_budget_reached {
-                    return Ok(DecoderChunkOutcome::Pending(PendingReason::NotReady(
-                        NotReadyCause::SourcePending,
-                    )));
+                    return Ok(DecoderChunkOutcome::Advanced);
                 }
                 continue;
             }
             if frames == 0 {
                 self.output = Some(Ok(buf));
                 if zero_frame_budget_reached {
-                    return Ok(DecoderChunkOutcome::Pending(PendingReason::NotReady(
-                        NotReadyCause::SourcePending,
-                    )));
+                    return Ok(DecoderChunkOutcome::Advanced);
                 }
                 continue;
             }
@@ -405,6 +420,8 @@ where
         loop {
             self.prepare_next_chunk();
             match self.next_chunk_prepared()? {
+                DecoderChunkOutcome::Advanced
+                    if self.zero_frame_count < consts::ZERO_FRAME_BUDGET => {}
                 DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
                 outcome => return Ok(outcome),
             }
@@ -428,14 +445,20 @@ where
                 unreachable!();
             };
             let outcome = result?;
-            if matches!(outcome, DecoderChunkOutcome::Pending(_)) {
+            if matches!(
+                outcome,
+                DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_)
+            ) {
                 self.prefill = Prefill::Needed;
             }
             self.emit_chunk_signal(&outcome);
             return Ok(outcome);
         }
         let outcome = self.decode_prepared()?;
-        if matches!(outcome, DecoderChunkOutcome::Pending(_)) {
+        if matches!(
+            outcome,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_)
+        ) {
             self.prefill = Prefill::Needed;
         }
         self.emit_chunk_signal(&outcome);

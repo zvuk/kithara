@@ -90,7 +90,7 @@ fn channel_layout_src_flushes_each_same_count_format_before_next_pcm() {
                 );
                 observed.push(chunk.spec().layout);
             }
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }

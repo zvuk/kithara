@@ -123,6 +123,7 @@ fn drain_trace(decoder: &mut dyn Decoder, wait: PrepareWait) -> DecodeResult<Dec
                 sample_bits.extend(chunk.samples.iter().map(|sample| sample.to_bits()));
                 hang_reset!();
             }
+            DecoderChunkOutcome::Advanced => continue,
             DecoderChunkOutcome::Eof => break,
             DecoderChunkOutcome::Pending(reason) => {
                 panic!("resident fixture must not surface non-retry pending: {reason:?}");
@@ -252,6 +253,7 @@ fn partial_stream_error_preserves_prior_pcm_before_terminal_error(#[case] wait: 
                 actual_bits.extend(chunk.samples.iter().map(|sample| sample.to_bits()));
                 hang_reset!();
             }
+            Ok(DecoderChunkOutcome::Advanced) => continue,
             Ok(DecoderChunkOutcome::Eof) => {
                 panic!("incomplete WAV block must surface terminal error, not Eof");
             }

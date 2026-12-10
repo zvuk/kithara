@@ -64,6 +64,7 @@ fn decode_visible(bytes: Vec<u8>) -> Vec<f32> {
                 }
             }
             DecoderChunkOutcome::Pending(_) => panic!("complete MP3 input must not be pending"),
+            DecoderChunkOutcome::Advanced => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }
