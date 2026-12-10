@@ -412,13 +412,14 @@ where
         if matches!(entered, Ok(Some(_))) {
             return entered;
         }
-        // Nothing entered: the successor and the armed transition wait where
-        // they did unless the transition released them.
-        if self.target.take().is_some() {
-            self.target = standing;
-            if let Some(active) = self.active.get_mut(index) {
-                active.role = held;
-            }
+        // Nothing entered: the armed transition waits as it did, even when the
+        // attempt cancelled the target it took, and the successor keeps its
+        // place unless the transition released it.
+        self.target = standing;
+        if let Some(active) = self.active.get_mut(index)
+            && active.role == Role::Incoming
+        {
+            active.role = held;
         }
         entered
     }

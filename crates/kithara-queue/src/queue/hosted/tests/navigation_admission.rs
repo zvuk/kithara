@@ -854,8 +854,11 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
             position: Position::ZERO,
         })
         .expect("the third item is queued");
-    // The successor's source is still opening, so it holds no entry on the
-    // frame the request names and the exact entry cannot take one.
+    let seq = load_seq(&custody.queue, third);
+    let (loaded, _packets) =
+        synthetic_request(&custody.queue, &mut custody.deck, seq, fixture_chunk());
+    answer_open(&mut custody.queue, &mut custody.deck, seq, loaded);
+    finish(&mut custody.queue, &mut custody.deck);
     custody
         .apply(QueueCommand::Remove(second))
         .expect("the parked successor is next");
@@ -868,6 +871,10 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
             "the successor waits off the deck"
         );
     });
+    // The sounding track holds a published child, so the exact entry over the
+    // parked successor is refused before it takes a seat.
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
 
     let frame = SessionFrame::new(4_096);
     assert!(
@@ -896,6 +903,7 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
         assert!(queue.incoming_index(third).is_none(), "and is not seated");
     });
 
+    custody.release();
     custody
         .apply(QueueCommand::Next {
             transition: Transition::None,
@@ -916,8 +924,8 @@ async fn an_exact_entry_refuses_a_successor_that_cannot_enter(
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
     let second = custody.second;
-    let (mut owner, _child) = custody.propose();
-    custody.publish(&mut owner);
+    // No published child stands in the way here: the ended successor is the
+    // only reason the exact entry cannot proceed.
     custody
         .apply(QueueCommand::SetActionAtItemEnd(ActionAtItemEnd::None))
         .expect("the queue holds the ended successor");
@@ -952,6 +960,227 @@ async fn an_exact_entry_refuses_a_successor_that_cannot_enter(
         assert!(queue.pending_handover.is_none());
         assert_eq!(queue.tracks.status(second), before.as_ref());
         assert!(queue.incoming_index(second).is_none());
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_exact_entry_refuses_over_a_waiting_standing_transition(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+    let third = TrackId::allocate();
+    let third_source = fixture_uri(custody.directory.path(), "third.wav");
+    custody
+        .apply(QueueCommand::Append {
+            id: third,
+            source: third_source.into(),
+            position: Position::ZERO,
+        })
+        .expect("the third item is queued");
+    // The sounding track holds a published child, so the pressed Next is
+    // accepted and waits: it stands as the transition an exact entry meets.
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::Next,
+            }),
+            Ok(None)
+        ),
+        "the untimed request waits for the outstanding publication"
+    );
+    custody.preload_id(third);
+    custody.pass(|queue, _| {
+        let target = queue.target.expect("the standing transition stays armed");
+        assert_eq!((target.to, target.auto), (second, false));
+        assert!(queue.pending_handover.is_none());
+    });
+
+    let frame = SessionFrame::new(4_096);
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry is refused over the standing transition"
+    );
+    custody.pass(|queue, _| {
+        let target = queue.target.expect("the standing transition stays armed");
+        assert_eq!((target.to, target.auto), (second, false));
+        assert_ne!(target.bound, Some(TargetBound::At(frame)));
+        assert!(queue.pending_handover.is_none());
+        let standing = queue
+            .active
+            .position(|active| active.item == second)
+            .expect("the standing successor stays on the deck");
+        assert_eq!(
+            queue.active.get(standing).expect("successor").role,
+            Role::Incoming,
+            "the standing transition keeps its successor as it promoted it"
+        );
+        let asked = queue
+            .active
+            .position(|active| active.item == third)
+            .expect("the successor of the request stays on the deck");
+        assert_eq!(
+            queue.active.get(asked).expect("successor").role,
+            Role::Preloaded,
+            "and the refused entry seated nothing"
+        );
+    });
+
+    custody.release();
+    let entered = custody
+        .apply(QueueCommand::Next {
+            transition: Transition::None,
+            at: When::At(frame),
+        })
+        .expect("the exact entry follows the receipt")
+        .expect("the native handover");
+    custody.pass(move |queue, _| {
+        assert_eq!(
+            queue.target.map(|target| (target.to, target.bound)),
+            Some((third, Some(TargetBound::At(frame)))),
+            "the admitted entry keeps its requested frame"
+        );
+        assert_eq!(
+            queue.pending_handover.map(|pending| pending.seq),
+            Some(entered)
+        );
+        assert!(
+            queue.incoming_index(second).is_none(),
+            "the standing transition is retired"
+        );
+        assert_eq!(
+            queue.tracks.status(second),
+            Some(&TrackStatus::Cancelled),
+            "and its item leaves the deck with it"
+        );
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_exact_entry_is_refused_over_a_chained_automatic_it_would_withdraw(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+
+    // The automatic end-of-track transition chains onto the successor and
+    // enters at once, so its handover stands in flight.
+    let output = mock::output(None).get();
+    custody
+        .pass(|queue, out| {
+            queue.next_target(
+                Transition::None,
+                AdvanceReason::NaturalEof,
+                When::Next,
+                true,
+                Some(&output),
+                out,
+            )
+        })
+        .expect("the automatic transition is admitted");
+    custody.pass(|queue, _| {
+        let target = queue.target.expect("the automatic transition stays armed");
+        assert!(
+            target.auto && target.chained,
+            "the automatic chained onto the successor"
+        );
+        assert_eq!(
+            queue.pending_handover.map(|pending| pending.item),
+            Some(second)
+        );
+    });
+
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
+
+    let frame = SessionFrame::new(4_096);
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry is refused over the chained automatic"
+    );
+    custody.pass(|queue, _| {
+        let target = queue.target.expect("the chained automatic stays armed");
+        assert!(
+            target.auto && target.chained,
+            "the refusal withdrew nothing"
+        );
+        assert_ne!(target.bound, Some(TargetBound::At(frame)));
+        assert_eq!(
+            queue.pending_handover.map(|pending| pending.item),
+            Some(second),
+            "and the handover it submitted stands"
+        );
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn a_refused_pause_or_seek_keeps_a_staged_source_change(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    let first = custody.first;
+    custody
+        .apply(QueueCommand::ReplaceSource {
+            id: first,
+            source: fixture_uri(custody.directory.path(), "replacement.wav").into(),
+        })
+        .expect("the source change is staged");
+    custody.pass(|queue, _| {
+        assert!(queue.tracks.is_changing_source(first));
+        assert_eq!(queue.target.map(|target| target.to), Some(first));
+    });
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
+
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Pause { at: When::Next }),
+            Err(PlayError::NotReady)
+        ),
+        "the sounding track refuses the stop"
+    );
+    custody.pass(|queue, _| {
+        assert!(
+            queue.tracks.is_changing_source(first),
+            "the refused stop keeps the staged change"
+        );
+        assert_eq!(queue.target.map(|target| target.to), Some(first));
+    });
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Seek {
+                to: Position::from_millis(10),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "the sounding track refuses the seek"
+    );
+    custody.pass(|queue, _| {
+        assert!(
+            queue.tracks.is_changing_source(first),
+            "the refused seek keeps the staged change"
+        );
+        assert_eq!(queue.target.map(|target| target.to), Some(first));
     });
     custody.finish().await;
 }

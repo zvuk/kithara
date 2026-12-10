@@ -54,6 +54,13 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         false
     }
 
+    /// Whether a published tempo child still awaits its lane receipt, so a
+    /// conflicting command would be refused. Reads the admission seam without
+    /// sending anything.
+    fn holds_tempo_custody(&self) -> bool {
+        false
+    }
+
     /// The settings a newly built track inherits, including accepted changes still in flight.
     fn projected(&self) -> TrackSettings;
 

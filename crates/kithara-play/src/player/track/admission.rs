@@ -29,8 +29,16 @@ use super::{
 use crate::{Bound, PlayError, Player};
 
 impl Track for PlayerImpl {
-    fn wants_output(&self) -> bool {
-        Self::wants_output(self)
+    delegate::delegate! {
+        to self {
+            fn wants_output(&self) -> bool;
+            /// Whether a published tempo child still awaits its lane receipt,
+            /// so a conflicting command would be refused.
+            #[call(speed_unanswered)]
+            fn holds_tempo_custody(&self) -> bool;
+            #[call(projected_settings)]
+            fn projected(&self) -> TrackSettings;
+        }
     }
 
     fn admit(
@@ -45,10 +53,6 @@ impl Track for PlayerImpl {
             return Err(PlayError::Lane(failure));
         }
         self.configuring(change, at, out).map(|(_, cost)| cost)
-    }
-
-    fn projected(&self) -> TrackSettings {
-        self.projected_settings()
     }
 
     fn prepared_speed(&self) -> Option<&SpeedCurve> {

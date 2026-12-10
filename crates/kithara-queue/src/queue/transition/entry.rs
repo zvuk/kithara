@@ -2,13 +2,13 @@ use kithara_bufpool::HasPool;
 use kithara_command::{Seq, When};
 use kithara_events::TrackId;
 use kithara_play::{
-    Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, TrackCommand, TrackFactory,
+    Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Track, TrackFactory,
 };
 
 use super::{
     super::{
         Queue,
-        slots::{LoadState, Parked, Role},
+        slots::{LoadState, Role},
         types::{Target, TargetBound},
     },
     request::{TransitionRequest, idle_preload},
@@ -38,7 +38,12 @@ where
             ..
         } = request;
         let standing = self.target;
-        let withdrawn = self.pending_handover.is_some();
+        let withdrawn = self
+            .pending_handover
+            .is_some_and(|pending| pending.item == id);
+        if matches!(at, When::At(_)) {
+            self.refuse_exact_under_custody(id)?;
+        }
         if self.target.is_some_and(|target| target.auto) {
             self.withdraw_transition(out)?;
         }
@@ -96,7 +101,8 @@ where
     /// Admits an exact entry before its request replaces anything: its refusal
     /// leaves the armed transition, the idle preloads and the records as they
     /// stood. A successor that already holds the deck enters where it stands;
-    /// one off the deck is seated for the attempt and returns to it refused.
+    /// one off the deck is seated for the attempt and keeps its seat and its
+    /// media when the entry is refused.
     pub(super) fn enter_exact(
         &mut self,
         target: Target,
@@ -105,10 +111,45 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         let standing = self.target;
+        self.refuse_exact_under_custody(target.to)?;
+        if let Some(replaced) = standing.filter(|replaced| self.seat_in_flight(*replaced)) {
+            return Err(QueueError::NotReady(replaced.to));
+        }
         if self.holds_on_deck(target.to) {
             return self.enter_held_exact(target, standing, auto, out);
         }
         self.enter_seated_exact(target, standing, auto, output, out)
+    }
+
+    /// Refuses an exact entry while the sounding track or the successor still
+    /// holds a published tempo child its lane has not answered: the conflicting
+    /// command such an entry needs would be refused, so nothing is seated,
+    /// armed or retired for it.
+    fn refuse_exact_under_custody(&self, id: TrackId) -> Result<(), PlayError> {
+        let sounding = self
+            .active
+            .iter()
+            .find(|active| active.role == Role::Current)
+            .map(|active| &active.track);
+        let successor = self
+            .active
+            .iter()
+            .find(|active| active.item == id)
+            .map(|active| &active.track)
+            .or_else(|| {
+                self.active
+                    .parked_iter()
+                    .find(|parked| parked.item == id)
+                    .map(|parked| &parked.track)
+            });
+        if sounding
+            .into_iter()
+            .chain(successor)
+            .any(Track::holds_tempo_custody)
+        {
+            return Err(PlayError::NotReady);
+        }
+        Ok(())
     }
 
     /// Whether `id` already holds the deck as a transition target.
@@ -118,6 +159,12 @@ where
                 active.item == id && matches!(active.role, Role::Preloaded | Role::Incoming)
             })
             .is_some()
+    }
+
+    /// Whether the queue still holds a track for `id`, on the deck or off it.
+    fn holds_a_track(&self, id: TrackId) -> bool {
+        self.active.iter().any(|active| active.item == id)
+            || self.active.parked_iter().any(|parked| parked.item == id)
     }
 
     /// Admits an exact entry a successor already on the deck can take, then
@@ -140,7 +187,7 @@ where
     }
 
     /// Admits an exact entry a successor off the deck can take only once it is
-    /// seated; a refusal returns it to the parked entries.
+    /// seated; a refusal keeps its seat and its media.
     fn enter_seated_exact(
         &mut self,
         target: Target,
@@ -155,7 +202,9 @@ where
             Ok(load) => load,
             Err(error) => {
                 self.target = standing;
-                if !self.tracks.restore_source(id) {
+                // A successor that still holds a track keeps its record: the
+                // refusal was its seat's, not its source's.
+                if !self.holds_a_track(id) && !self.tracks.restore_source(id) {
                     self.tracks.fail(id, &error);
                 }
                 return Err(error);
@@ -167,14 +216,25 @@ where
                 Ok(sent.or(load))
             }
             Err(error) => {
-                // The refused successor returns off the deck, as a refused seat
-                // does; the armed transition and the records stand as they did.
+                // The refused successor keeps its seat and its media, and the
+                // armed transition stands as it did.
                 self.target = standing;
-                if let Some(index) = self.incoming_index(id) {
-                    self.return_seated_refusal(index, out);
-                }
+                self.hold_refused_seat(id, standing);
                 Err(error.into())
             }
+        }
+    }
+
+    /// The successor a refused exact entry seated keeps its seat and its media:
+    /// it waits as an idle preload unless the armed transition still names it.
+    fn hold_refused_seat(&mut self, id: TrackId, standing: Option<Target>) {
+        if standing.is_some_and(|target| target.to == id) {
+            return;
+        }
+        if let Some(index) = self.incoming_index(id)
+            && let Some(active) = self.active.get_mut(index)
+        {
+            active.role = Role::Preloaded;
         }
     }
 
@@ -190,23 +250,11 @@ where
         if let Some(replaced) = standing {
             self.retire_replaced(replaced, out)?;
         }
-        if !auto {
+        if auto {
+            self.reap_released();
+        } else {
             self.release_idle_preloads(id, out)?;
         }
         Ok(())
-    }
-
-    /// Returns the successor a refused exact entry seated to the parked
-    /// entries, as a refused seat does.
-    fn return_seated_refusal(&mut self, index: usize, out: &mut Outbox<'_>) {
-        let mut active = self.active.remove(index);
-        if let Err(release) = active.track.apply(TrackCommand::Release, out) {
-            tracing::warn!(%release, "a refused exact entry waits to release its seat");
-        }
-        self.active.park(Parked {
-            item: active.item,
-            track: active.track,
-            load: active.load,
-        });
     }
 }
