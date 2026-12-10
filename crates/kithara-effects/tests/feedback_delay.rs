@@ -41,14 +41,14 @@ fn settings(time: u32, capacity: usize, feedback: f32, high_pass: f32) -> Settin
     }
 }
 
-fn config(settings: Settings, rate: u32) -> FeedbackDelayConfig {
+fn config(settings: Settings) -> FeedbackDelayConfig {
     FeedbackDelayConfig::builder()
-        .sample_rate(rate_of(rate))
         .capacity(NonZeroUsize::new(settings.capacity).expect("a nonzero capacity"))
         .time(DelayTime::checked(f64::from(settings.time)).expect("a representable delay"))
         .feedback(Feedback::checked(settings.feedback).expect("a feedback below unity"))
         .high_pass(FeedbackHighPass::checked(settings.high_pass).expect("a cutoff in range"))
         .build()
+        .expect("initial delay fits its capacity")
 }
 
 fn delay(settings: Settings) -> FeedbackDelay {
@@ -56,7 +56,8 @@ fn delay(settings: Settings) -> FeedbackDelay {
 }
 
 fn delay_at(settings: Settings, rate: u32) -> FeedbackDelay {
-    FeedbackDelay::new(config(settings, rate), &pools()).expect("the delay fits the test pools")
+    FeedbackDelay::new(rate_of(rate), config(settings), &pools())
+        .expect("the delay fits the test pools")
 }
 
 fn rate_of(rate: u32) -> NonZeroU32 {
@@ -686,20 +687,6 @@ fn feedback_delay_refuses_a_time_beyond_its_capacity() {
     );
     assert!(effect.parameters()[1].contains(f64::from(f32::from(Feedback::MAX))));
     assert!(effect.parameters()[2].contains(f64::from(f32::from(FeedbackHighPass::MAX))));
-    assert!(
-        FeedbackDelay::new(
-            config(
-                Settings {
-                    time: 513,
-                    ..settings
-                },
-                RATE
-            ),
-            &pools()
-        )
-        .is_err(),
-        "a delay prepared past its capacity is refused"
-    );
 }
 
 #[kithara::test]
@@ -935,4 +922,18 @@ fn feedback_delay_refuses_a_time_past_its_domain_even_with_spare_capacity() {
         wet.map(|plane| plane.map(f32::to_bits)),
         [[0.0_f32.to_bits(), 1.0_f32.to_bits()]; 2]
     );
+}
+
+#[kithara::test]
+fn initial_delay_exceeding_capacity_is_refused_before_preparation() {
+    let config = |frames| {
+        FeedbackDelayConfig::builder()
+            .capacity(NonZeroUsize::MIN)
+            .time(DelayTime::checked(frames).expect("fractional delay"))
+            .feedback(Feedback::MIN)
+            .high_pass(FeedbackHighPass::MIN)
+            .build()
+    };
+    assert!(config(1.5).is_err());
+    assert!(config(1.0).is_ok());
 }

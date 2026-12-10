@@ -3,13 +3,13 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_effects::{
-    DeckEffect, FxParamChange, FxParamDescriptor,
-    delay::{DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass},
+    DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot,
+    delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
 };
 use kithara_platform::sync::{Arc, Mutex};
 use num_traits::ToPrimitive;
 
-use crate::test_pools::pools;
+use crate::test_pools::{Pools, TestPools, pools};
 
 /// The left input an effect has heard, in order.
 pub(super) type Heard = Arc<Mutex<Vec<f32>>>;
@@ -23,17 +23,35 @@ pub(super) fn heard() -> Heard {
 
 /// A memoryless effect whose wet signal is its input times `gain`; it keeps
 /// the left input it hears.
+#[derive(Clone)]
 pub(super) struct Scaled {
     gain: f32,
     heard: Heard,
 }
 
+pub(super) fn prepare(slot: &dyn FxSlot<TestPools>) -> Box<dyn DeckEffect> {
+    let rate = NonZeroU32::new(44_100).expect("fixture rate");
+    slot.prepare(rate, rate, &pools())
+        .expect("test processor fits")
+}
+
 impl Scaled {
     pub(super) fn boxed(gain: f32, heard: &Heard) -> Box<dyn DeckEffect> {
-        Box::new(Self {
+        prepare(&Self {
             gain,
-            heard: Arc::clone(heard),
+            heard: heard.clone(),
         })
+    }
+}
+
+impl FxSlot<TestPools> for Scaled {
+    fn prepare(
+        &self,
+        _: NonZeroU32,
+        _: NonZeroU32,
+        _: &Pools,
+    ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
+        Ok(Box::new(self.clone()))
     }
 }
 
@@ -62,17 +80,13 @@ impl DeckEffect for Scaled {
 
 /// A delay of `time` frames at 44.1 kHz feeding `feedback` of each echo back.
 pub(super) fn feedback_delay(time: usize, feedback: f32) -> Box<dyn DeckEffect> {
-    Box::new(
-        FeedbackDelay::new(
-            FeedbackDelayConfig::builder()
-                .sample_rate(NonZeroU32::new(44_100).expect("rate"))
-                .capacity(NonZeroUsize::new(2048).expect("capacity"))
-                .time(DelayTime::checked(time.to_f64().expect("frames")).expect("a delay time"))
-                .feedback(Feedback::checked(feedback).expect("a feedback"))
-                .high_pass(FeedbackHighPass::MIN)
-                .build(),
-            &pools(),
-        )
-        .expect("the delay fits the test pools"),
+    prepare(
+        &FeedbackDelayConfig::builder()
+            .capacity(NonZeroUsize::new(2048).expect("capacity"))
+            .time(DelayTime::checked(time.to_f64().expect("frames")).expect("a delay time"))
+            .feedback(Feedback::checked(feedback).expect("a feedback"))
+            .high_pass(FeedbackHighPass::MIN)
+            .build()
+            .expect("initial delay fits its capacity"),
     )
 }

@@ -5,6 +5,7 @@ use kithara_command::{
     Batch, ChannelConfig, Outcome, Port, Rejection, ScopedReceipt, Sender, Seq, When, channel,
 };
 use kithara_config::ConfigOwner;
+use kithara_effects::DeckEffect;
 use kithara_play::{
     DeckControl, DeckPass, HostedDeck, Outbox, OutputSnapshot, PlayError, ResourceLoad,
     TrackReceipt,
@@ -46,6 +47,7 @@ where
 pub struct HostCore<S: 'static, D: ?Sized + HostedDeck<S> = dyn HostedDeck<S>> {
     pub(crate) session: SessionState<DeviceBackend, S>,
     pub(super) decks: Decks<S, D>,
+    fx_rack: crate::host::FxRack<S>,
     dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
     dispatcher_inbox: Option<kithara_command::Inbox<DispatcherProtocol<ResourceLoad>>>,
     dispatcher_task: Option<(TaskHandle, PlayWorker<S>)>,
@@ -60,11 +62,13 @@ where
 {
     pub(crate) fn new(
         session: SessionState<DeviceBackend, S>,
+        fx_rack: crate::host::FxRack<S>,
         inbox: kithara_platform::sync::Arc<dyn DeckInbox>,
     ) -> Self {
         let (dispatcher, dispatcher_inbox) = channel(ChannelConfig::builder().build());
         Self {
             session,
+            fx_rack,
             decks: Decks::default(),
             dispatcher,
             dispatcher_inbox: Some(dispatcher_inbox),
@@ -81,13 +85,14 @@ where
         if self.decks.0.iter().any(|(held, _)| *held == id) {
             return Err(SessionError::DeckAttached(id).into());
         }
+        let effects = self.prepare_deck_fx()?;
+        let worker = deck.worker().ok_or_else(|| {
+            PlayError::Internal("a hosted deck requires its resource worker".into())
+        })?;
         crate::session::state::ensure_ctx(&mut self.session)?;
         let prep = deck.resource_prep();
         self.validate_deck_buffers(prep)?;
         let bus = prep.map(|prep| prep.bus.clone());
-        let worker = deck.worker().ok_or_else(|| {
-            PlayError::Internal("a hosted deck requires its resource worker".into())
-        })?;
         if let Some(delay) = &mut self.session.delivery_delay {
             *delay = (*delay)
                 .max(crate::consts::SESSION_PUMP_INTERVAL.saturating_add(worker.wake_allowance()));
@@ -104,6 +109,7 @@ where
         let scope = self.open_deck_scope(deck.mixer_config().slots().get())?;
         let (mut record, inputs) = Deck::new(
             deck,
+            effects,
             scope,
             DeckWake::waker(&self.inbox, DeckMsg::Admission(id)),
         );
@@ -151,6 +157,33 @@ where
                 Err(PlayError::Internal(error.to_string()))
             }
         }
+    }
+
+    /// Prepares one processor per rack slot for a deck attaching now, at the
+    /// rate the output runs at, or the configured rate before it starts.
+    fn prepare_deck_fx(&self) -> Result<Vec<Box<dyn DeckEffect>>, PlayError> {
+        let rate = self
+            .session
+            .root_view
+            .output
+            .get()
+            .stream_shape
+            .map_or_else(
+                || self.session.settings.config().sample_rate(),
+                |shape| shape.sample_rate,
+            );
+        let effects = self
+            .fx_rack
+            .iter()
+            .map(|slot| {
+                slot.prepare(
+                    rate,
+                    crate::consts::MAX_SAMPLE_RATE,
+                    &self.session.output.pools,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(effects)
     }
 
     fn validate_deck_buffers(

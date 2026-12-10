@@ -11,7 +11,10 @@ use kithara::{
     warp::{BeatGrid, WarpConfig},
 };
 use kithara_command::{Seq, When};
-use kithara_integration_tests::offline::linked::{LinkCapture, LinkReceiptOrigin, LinkSpeed};
+use kithara_integration_tests::offline::{
+    host::FxSlot,
+    linked::{LinkCapture, LinkReceiptOrigin, LinkSpeed},
+};
 use kithara_render::bridge::{Slot, SlotSnapshot};
 use num_traits::ToPrimitive;
 
@@ -535,8 +538,8 @@ fn segment_custody(
 #[derive(Default)]
 struct DeckSetup {
     track: Option<TrackSettings>,
-    /// One effect list per deck, or none for decks without effects.
-    fx: Vec<Vec<Box<dyn kithara::effects::DeckEffect>>>,
+    /// Ordered session rack for all decks.
+    fx: Vec<FxSlot>,
 }
 
 fn linked_mixer() -> kithara::play::DeckMixerConfig {
@@ -560,7 +563,6 @@ fn linked_queue(
     observation: &Arc<Mutex<LinkObservation>>,
     block_frames: usize,
     track: Option<TrackSettings>,
-    fx: Vec<Box<dyn kithara::effects::DeckEffect>>,
 ) -> kithara_integration_tests::offline::linked::LinkedQueue<TestPools> {
     Queue::new(
         QueueConfig::with_factory(LinkedFactory::new(
@@ -571,7 +573,6 @@ fn linked_queue(
                 .build(),
         ))
         .mixer(linked_mixer())
-        .fx(fx)
         .track(track.unwrap_or_default())
         .should_autoplay(false)
         .prep(
@@ -720,15 +721,14 @@ impl ProductHarness {
         .await
     }
 
-    /// A harness whose decks play with `track` and are built with `fx`: one
-    /// effect list per deck, or none for decks without effects.
+    /// A harness whose decks play with `track` and are built with `fx`: the session rack.
     pub(super) async fn new_with_track(
         case: SyncCase,
         prepared: &PreparedSources,
         start: Start,
         audible: Audible,
         track: TrackSettings,
-        fx: Vec<Vec<Box<dyn kithara::effects::DeckEffect>>>,
+        fx: Vec<FxSlot>,
     ) -> Self {
         Self::build(
             case,
@@ -767,12 +767,6 @@ impl ProductHarness {
         setup: DeckSetup,
     ) -> Self {
         let DeckSetup { track, fx } = setup;
-        assert!(
-            fx.is_empty() || fx.len() == case.decks,
-            "{}: one effect list per deck",
-            case.id
-        );
-        let mut fx = fx.into_iter();
         let provider = prepared.provider();
         let sources: Vec<_> = prepared
             .paths
@@ -805,6 +799,7 @@ impl ProductHarness {
             .build();
         let trajectory = settings.trajectory();
         let session = HostConfig::offline(pools)
+            .fx_rack(fx)
             .max_block_frames(render_block_frames)
             .settings(settings)
             .build();
@@ -850,7 +845,6 @@ impl ProductHarness {
                 &observation,
                 block_frames,
                 track,
-                fx.next().unwrap_or_default(),
             );
             let deck = host
                 .insert_linked(queue, observation)
@@ -1047,7 +1041,6 @@ impl ProductHarness {
             &observation,
             self.block_frames,
             self.track,
-            Vec::new(),
         );
         let deck = self
             .host

@@ -38,13 +38,14 @@ pub(crate) struct Prepared {
 pub(crate) fn prepare(frames: f64) -> Prepared {
     let region = pools();
     let config = FeedbackDelayConfig::builder()
-        .sample_rate(NonZeroU32::new(48_000).expect("rate"))
         .capacity(NonZeroUsize::new(192_000).expect("capacity"))
         .time(DelayTime::checked(frames).expect("delay"))
         .feedback(Feedback::checked(0.5).expect("gain"))
         .high_pass(FeedbackHighPass::checked(1000.0).expect("cutoff"))
-        .build();
-    let delay = FeedbackDelay::new(config, &region).expect("delay fits");
+        .build()
+        .expect("initial delay fits its capacity");
+    let delay = FeedbackDelay::new(NonZeroU32::new(48_000).expect("rate"), config, &region)
+        .expect("delay fits");
     let mut input = [vec![0.0_f32; 256], vec![0.0; 256]];
     input[0][0] = 1.0;
     input[1][0] = -0.5;

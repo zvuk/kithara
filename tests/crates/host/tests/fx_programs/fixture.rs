@@ -105,7 +105,8 @@ pub(super) async fn prepared_with(
 ) -> OfflinePlayer {
     let block = NonZeroU32::new(u32::try_from(callback).expect("callback fits u32"))
         .expect("nonzero callback");
-    let harness = OfflinePlayer::with_sample_rate(
+    let harness = OfflinePlayer::with_fx_rack(
+        vec![fx_slot(effect), fx_slot(effect)],
         OfflinePlayerOptions::builder()
             .block_on_underrun(true)
             .output_block_frames(block)
@@ -114,7 +115,6 @@ pub(super) async fn prepared_with(
                     .render_quantum_frames(NonZeroUsize::new(callback).expect("nonzero quantum"))
                     .build(),
             )
-            .fx(vec![effect(), effect()])
             .build(),
         SAMPLE_RATE,
     )

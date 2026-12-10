@@ -9,14 +9,14 @@ use crate::consts;
 /// storage from the one region the chain holds.
 #[derive_where::derive_where(Debug)]
 pub(crate) struct SessionOutput<S> {
+    pub(crate) pools: PoolRegion<S>,
     limiter: LimiterConfig,
-    pools: PoolRegion<S>,
 }
 
 impl<S> SessionOutput<S> {
     /// The output chain a session starts with, storing into `pools`.
     pub(crate) const fn new(limiter: LimiterConfig, pools: PoolRegion<S>) -> Self {
-        Self { limiter, pools }
+        Self { pools, limiter }
     }
 
     /// The limiter, its lookahead storage for every rate a session serves taken

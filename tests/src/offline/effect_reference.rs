@@ -12,7 +12,11 @@ use kithara::{
 use crate::{
     bufpool_ext::{TestPools, pools},
     mock::PcmDeck,
-    offline::{OfflinePlayer, OfflinePlayerOptions, host::TapProbe, load_source},
+    offline::{
+        OfflinePlayer, OfflinePlayerOptions,
+        host::{FxSlot, TapProbe},
+        load_source,
+    },
     pcm_oracle::Audio,
 };
 
@@ -40,6 +44,38 @@ impl DeckEffect for CapturedEffect {
     }
 }
 
+struct CaptureSlot {
+    slot: FxSlot,
+    capacity: usize,
+    sender: kithara::platform::sync::mpsc::Sender<TapProbe>,
+}
+
+impl kithara::effects::FxSlot<TestPools> for CaptureSlot {
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        pools: &kithara::bufpool::PoolRegion<TestPools>,
+    ) -> Result<Box<dyn DeckEffect>, kithara::effects::FxPrepareError> {
+        let (effect, probe) =
+            capture_effect(self.slot.prepare(rate, max_rate, pools)?, self.capacity);
+        self.sender.send(probe).expect("capture receiver is live");
+        Ok(effect)
+    }
+}
+
+pub fn capture_slot(
+    slot: FxSlot,
+    capacity: usize,
+    sender: kithara::platform::sync::mpsc::Sender<TapProbe>,
+) -> FxSlot {
+    kithara::platform::sync::Arc::new(CaptureSlot {
+        slot,
+        capacity,
+        sender,
+    })
+}
+
 /// Capture the actual pre-effect stereo input in bounded diagnostic storage.
 pub fn capture_effect(
     inner: Box<dyn DeckEffect>,
@@ -54,7 +90,7 @@ pub fn capture_effect(
 pub async fn pre_effect_reference(
     inputs: &[Audio],
     mix: DeckMixSettings,
-    fx: impl Fn() -> Vec<Box<dyn DeckEffect>> + Copy + Send + 'static,
+    fx: &[FxSlot],
     configure: impl Fn(&QueueControl<TestPools>) + Copy + Send + 'static,
 ) -> Audio {
     let first = inputs
@@ -112,10 +148,10 @@ pub async fn pre_effect_reference(
 async fn render_reference(
     input: &Audio,
     mix: DeckMixSettings,
-    fx: impl Fn() -> Vec<Box<dyn DeckEffect>> + Copy + Send + 'static,
+    fx: &[FxSlot],
     configure: impl Fn(&QueueControl<TestPools>) + Copy + Send + 'static,
 ) -> Vec<f32> {
-    let output = render_at_mix(input, mix, fx(), configure).await;
+    let output = render_at_mix(input, mix, fx, configure).await;
     let half = CrossfaderGain::checked(f32::from(mix.crossfader()) * 0.5)
         .expect("half of the declared crossfader gain");
     let quiet_mix = DeckMixSettings::builder()
@@ -125,7 +161,7 @@ async fn render_reference(
         .filter(mix.filter())
         .crossfader(half)
         .build();
-    let quiet = render_at_mix(input, quiet_mix, fx(), configure).await;
+    let quiet = render_at_mix(input, quiet_mix, fx, configure).await;
     assert!(
         unity_output(&output, &quiet),
         "solo recovery requires unity limiter output at the original gain"
@@ -146,7 +182,7 @@ fn unity_output(output: &[f32], half_gain_output: &[f32]) -> bool {
 async fn render_at_mix(
     input: &Audio,
     mix: DeckMixSettings,
-    fx: Vec<Box<dyn DeckEffect>>,
+    fx: &[FxSlot],
     configure: impl Fn(&QueueControl<TestPools>) + Copy + Send + 'static,
 ) -> Vec<f32> {
     let rate = NonZeroU32::new(input.sample_rate).expect("reference rate");
@@ -156,11 +192,11 @@ async fn render_at_mix(
     pcm.extend_from_slice(&input.samples);
     pcm.resize((PREROLL + frames + latency + BLOCK) * 2, 0.0);
     let source = PcmDeck::from_interleaved(AudioSpec::stereo(rate), &pcm);
-    let player = OfflinePlayer::with_sample_rate(
+    let player = OfflinePlayer::with_fx_rack(
+        fx.to_vec(),
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
             .block_on_underrun(true)
-            .fx(fx)
             .mix(mix)
             .output_block_frames(NonZeroU32::new(BLOCK as u32).expect("reference block"))
             .build(),
@@ -205,13 +241,14 @@ mod tests {
 
     fn delay() -> FeedbackDelay {
         FeedbackDelay::new(
+            NonZeroU32::new(48_000).expect("test rate"),
             FeedbackDelayConfig::builder()
-                .sample_rate(NonZeroU32::new(48_000).expect("test rate"))
                 .capacity(NonZeroUsize::new(8).expect("prepared delay history"))
                 .time(DelayTime::checked(1.0).expect("one-frame delay"))
                 .feedback(Feedback::MIN)
                 .high_pass(FeedbackHighPass::MIN)
-                .build(),
+                .build()
+                .expect("initial delay fits its capacity"),
             &pools(),
         )
         .expect("actual delay owner")

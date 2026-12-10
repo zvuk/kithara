@@ -89,7 +89,6 @@ where
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
-            fn take_fx(&mut self) -> Vec<Box<dyn kithara::play::DeckEffect>>;
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: std::task::Waker);
             fn release(&mut self);
@@ -865,6 +864,31 @@ impl RenderSink for ProgressSink<'_> {
         record_render_progress(self.progress, frames);
         Ok(())
     }
+}
+
+pub type FxSlot = Arc<dyn kithara::effects::FxSlot<crate::bufpool_ext::TestPools>>;
+
+struct FixtureEffect<F>(F);
+
+impl<F> kithara::effects::FxSlot<crate::bufpool_ext::TestPools> for FixtureEffect<F>
+where
+    F: Fn() -> Box<dyn kithara::effects::DeckEffect> + Send + Sync,
+{
+    fn prepare(
+        &self,
+        _: NonZeroU32,
+        _: NonZeroU32,
+        _: &PoolRegion<crate::bufpool_ext::TestPools>,
+    ) -> Result<Box<dyn kithara::effects::DeckEffect>, kithara::effects::FxPrepareError> {
+        Ok((self.0)())
+    }
+}
+
+/// A fixture slot using the prepared effect's own initial parameter values.
+pub fn fx_slot(
+    build: impl Fn() -> Box<dyn kithara::effects::DeckEffect> + Send + Sync + 'static,
+) -> FxSlot {
+    Arc::new(FixtureEffect(build))
 }
 
 pub struct TapProbe {

@@ -17,9 +17,9 @@ use kithara::{
         thread,
     },
     play::{
-        BufferGeometryError, DeckControl, DeckEffect, DeckMixerConfig, DeckPass, HostedDeck,
-        Outbox, PlayError, PlayWorker, PlayWorkerConfig, PlayerFactory, ResourcePrep, SessionError,
-        SessionEvent, TrackReceipt,
+        BufferGeometryError, DeckControl, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError,
+        PlayWorker, PlayWorkerConfig, PlayerFactory, ResourcePrep, SessionError, SessionEvent,
+        TrackReceipt,
     },
     queue::{Queue, QueueConfig},
     warp::WarpConfig,
@@ -101,6 +101,45 @@ async fn failed_deck_preparation_releases_host_membership() {
         assert!(host.output_sample_rate().measured.is_some());
         assert_eq!(deck.eq_gain(0), Some(-6.0));
         deck.pause();
+    })
+    .await;
+    host.close().await;
+}
+
+#[kithara::test(tokio)]
+#[case::delay(Arc::new(crate::deck_fx::delay_config(1)))]
+#[case::reverb(Arc::new(kithara::effects::reverb::ReverbConfig::default()))]
+#[case::chorus(Arc::new(kithara::effects::chorus::ChorusConfig::default()))]
+async fn failed_fx_preparation_leaves_the_session_without_a_partial_deck(
+    #[case] slot: kithara_integration_tests::offline::host::FxSlot,
+) {
+    use kithara::effects::FxPrepareError;
+    use kithara_integration_tests::offline::fx_slot;
+
+    let region = kithara_test_utils::bufpool::pools_with_budget(0);
+    let host = OfflineHostHarness::new(
+        HostConfig::offline(region.clone())
+            .fx_rack(vec![
+                fx_slot(|| Box::new(crate::deck_fx::Curve(|sample| sample))),
+                slot,
+            ])
+            .build(),
+    )
+    .await
+    .expect("host starts before preparing deck effects");
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
+    let deck = Queue::new(
+        QueueConfig::builder()
+            .prep(ResourcePrep::builder().worker(worker).build())
+            .build(),
+    );
+    assert!(matches!(
+        host.insert(deck).await,
+        Err(PlayError::Fx(FxPrepareError::Pool(_)))
+    ));
+    host.with(|host| {
+        assert!(host.is_empty());
+        assert!(host.output_sample_rate().measured.is_none());
     })
     .await;
     host.close().await;
@@ -218,7 +257,6 @@ impl<S, P: HostedDeck<S>> HostedDeck<S> for ThreadProbe<P> {
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;
-            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
             fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>);
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);

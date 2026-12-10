@@ -4,9 +4,9 @@ use kithara::{
     effects::{
         DeckEffect,
         delay::{DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass},
-        reverb::{Decay, Reverb, ReverbConfig},
+        reverb::{Decay, ReverbConfig},
     },
-    platform::{time::Duration, tokio},
+    platform::{sync::Arc, time::Duration, tokio},
     play::{CrossfaderGain, DeckFxChange, DeckMixSettings, RouteKnob, TrackSettings, WarpControls},
     queue::QueueControl,
     warp::Pitch,
@@ -21,8 +21,8 @@ use kithara_integration_tests::{
     grid::Start,
     kithara,
     offline::{
-        effect_reference::{capture_effect, pre_effect_reference},
-        host::TapProbe,
+        effect_reference::{capture_slot, pre_effect_reference},
+        host::{FxSlot, TapProbe},
     },
     pcm_oracle::Audio,
     usdt_trace,
@@ -70,20 +70,11 @@ async fn open_effects(rig: &ProductHarness) {
     }
 }
 
-fn effect(reverb: bool) -> Box<dyn DeckEffect> {
-    let rate = NonZeroU32::new(RATE).expect("fixture sample rate");
+fn effect(reverb: bool) -> FxSlot {
     if reverb {
-        Box::new(
-            Reverb::new(
-                rate,
-                rate,
-                ReverbConfig::builder().decay(Decay::MIN).build(),
-                &pools(),
-            )
-            .expect("prepared reverb"),
-        )
+        Arc::new(ReverbConfig::builder().decay(Decay::MIN).build())
     } else {
-        Box::new(delay())
+        Arc::new(delay_config())
     }
 }
 
@@ -99,18 +90,14 @@ fn configure_effect(control: &QueueControl<TestPools>, route: RouteKnob) {
         .expect("FX batch reaches the deck owner");
 }
 
-fn delay() -> FeedbackDelay {
-    FeedbackDelay::new(
-        FeedbackDelayConfig::builder()
-            .sample_rate(NonZeroU32::new(RATE).expect("fixture sample rate"))
-            .capacity(NonZeroUsize::new(256).expect("delay capacity"))
-            .time(DelayTime::checked(48.0).expect("delay frames"))
-            .feedback(Feedback::checked(0.5).expect("feedback gain"))
-            .high_pass(FeedbackHighPass::MIN)
-            .build(),
-        &pools(),
-    )
-    .expect("prepared feedback delay")
+fn delay_config() -> FeedbackDelayConfig {
+    FeedbackDelayConfig::builder()
+        .capacity(NonZeroUsize::new(256).expect("delay capacity"))
+        .time(DelayTime::checked(48.0).expect("delay frames"))
+        .feedback(Feedback::checked(0.5).expect("feedback gain"))
+        .high_pass(FeedbackHighPass::MIN)
+        .build()
+        .expect("initial delay fits its capacity")
 }
 
 fn active(snapshot: &DeckSnapshot, speed: f32, pcm: &[f32]) -> Result<(), &'static str> {
@@ -188,12 +175,8 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
         ..SEQUENTIAL_SYNC
     }
     .gridded();
-    let (fx, inputs): (Vec<_>, Vec<_>) = (0..decks)
-        .map(|_| {
-            let (captured, input) = capture_effect(effect(reverb), CAPTURE_FRAMES * 2);
-            (vec![captured], input)
-        })
-        .unzip();
+    let (input_tx, input_rx) = kithara::platform::sync::mpsc::channel();
+    let fx = vec![capture_slot(effect(reverb), CAPTURE_FRAMES * 2, input_tx)];
     let (primary, stems, references) = primary_capture(
         ProductHarness::new_with_track(
             case,
@@ -206,7 +189,7 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
         .await,
         case,
         key_lock,
-        inputs,
+        input_rx.try_iter().collect(),
     )
     .await;
     assert_eq!(references.len(), if key_lock { decks } else { 0 });
@@ -224,14 +207,11 @@ async fn active_sync_dsp_and_fx_preserve_the_consumed_rhythm(
     .expect("key-lock replay analysis joins");
     let gain = CrossfaderGain::checked(super::control::CONTROL_GAIN).expect("original gain");
     let mix = DeckMixSettings::builder().crossfader(gain).build();
-    let wet = pre_effect_reference(
-        &stems,
-        mix,
-        move || vec![effect(reverb)],
-        |control| configure_effect(control, RouteKnob::MAX),
-    )
+    let wet = pre_effect_reference(&stems, mix, &[effect(reverb)], |control| {
+        configure_effect(control, RouteKnob::MAX);
+    })
     .await;
-    let bypass = pre_effect_reference(&stems, mix, Vec::new, |_| {}).await;
+    let bypass = pre_effect_reference(&stems, mix, &[], |_| {}).await;
     tokio::task::spawn_blocking(move || {
         assert_eq!(primary.len(), wet.samples.len());
         let pcm = &primary[RATE as usize * 2..];
@@ -310,7 +290,13 @@ fn delay_reference(frequency: f64) -> (f64, f64) {
         .collect();
     let mut left = vec![0.0; frames];
     let mut right = vec![0.0; frames];
-    delay().process([&input, &input], [&mut left, &mut right]);
+    FeedbackDelay::new(
+        NonZeroU32::new(RATE).expect("rate"),
+        delay_config(),
+        &pools(),
+    )
+    .expect("delay")
+    .process([&input, &input], [&mut left, &mut right]);
     let skip = usize::try_from(RATE).expect("output rate") * 2;
     let gain = f64::from(super::control::CONTROL_GAIN);
     (
@@ -358,9 +344,7 @@ async fn synced_active_delay_keeps_the_requested_pitch_mode(#[case] key_lock: bo
             Start::Seconds(0.0),
             Audible::Deck(0),
             track_settings(key_lock),
-            (0..case.decks)
-                .map(|_| vec![Box::new(delay()) as Box<dyn DeckEffect>])
-                .collect(),
+            vec![effect(false)],
         )
         .await,
         case,
@@ -369,12 +353,25 @@ async fn synced_active_delay_keeps_the_requested_pitch_mode(#[case] key_lock: bo
     .await;
 }
 
+fn insert_captures(inputs: &mut [TapProbe]) -> impl Iterator<Item = Vec<f32>> {
+    inputs.iter_mut().filter_map(|input| {
+        let pcm = input.drain();
+        assert_eq!(input.drops(), 0, "pre-effect capture must not lose PCM");
+        pcm.iter().any(|&sample| sample != 0.0).then_some(pcm)
+    })
+}
+
 async fn primary_capture(
     mut rig: ProductHarness,
     case: SyncCase,
     key_lock: bool,
     mut inputs: Vec<TapProbe>,
 ) -> (Vec<f32>, Vec<Audio>, Vec<KeylockReference>) {
+    assert_eq!(
+        inputs.len(),
+        case.decks,
+        "the session rack prepares one capture per deck"
+    );
     rig.request_sync(case).await;
     let frames = CAPTURE_FRAMES;
     open_effects(&rig).await;
@@ -393,9 +390,7 @@ async fn primary_capture(
     );
     let mut reports = Vec::new();
     let mut references = Vec::new();
-    for (deck, input) in inputs.iter_mut().enumerate() {
-        let pcm = input.drain();
-        assert_eq!(input.drops(), 0, "pre-effect capture must not lose PCM");
+    for (deck, pcm) in insert_captures(&mut inputs).enumerate() {
         assert_eq!(
             pcm.len(),
             frames * 2,
@@ -518,6 +513,7 @@ async fn primary_capture(
     assert!(rig.failures.is_empty(), "{:?}", rig.failures);
     ProductHarness::close(rig).await;
     assert!(inputs.iter().all(|input| input.drops() == 0));
+    assert_eq!(reports.len(), case.decks, "one active insert per deck");
     (primary, reports, references)
 }
 

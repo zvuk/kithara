@@ -1,5 +1,4 @@
 #![cfg(not(target_arch = "wasm32"))]
-
 use std::num::NonZeroU32;
 
 use kithara::{
@@ -21,7 +20,7 @@ use kithara_command::When;
 use kithara_config::Configure;
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
-    offline::{OfflineHostHarness, asset_source},
+    offline::{OfflineHostHarness, asset_source, fx_slot, host::FxSlot},
 };
 use kithara_test_fixtures::{
     analysis_beat_fixtures::sine_440_long, asset::Asset, assets, signal::peak,
@@ -105,15 +104,13 @@ async fn two_decks_keep_separate_effects() {
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_fx_other_deck_is_unaffected() {
-    let halved = |deck: usize| -> Vec<Box<dyn kithara::play::DeckEffect>> {
-        if deck == 0 {
-            vec![Box::new(crate::deck_fx::Curve(|sample| sample * 0.5))]
-        } else {
-            Vec::new()
-        }
+    let halved = || {
+        vec![fx_slot(|| {
+            Box::new(crate::deck_fx::Curve(|sample| sample * 0.5))
+        })]
     };
     let opened = || crate::deck_fx::wet_units(1);
-    let alone = MixHarness::with_fx(1, halved).await;
+    let alone = MixHarness::with_fx(1, halved()).await;
     alone.fx(0, opened()).await;
     alone
         .play(&[assets::fixed_constant_wav_cd_fifth_1323000()])
@@ -125,7 +122,7 @@ async fn deck_fx_other_deck_is_unaffected() {
         false,
     )
     .await;
-    let both = MixHarness::with_fx(2, halved).await;
+    let both = MixHarness::with_fx(2, halved()).await;
     both.fx(0, opened()).await;
     both.play(&[
         assets::fixed_constant_wav_cd_fifth_1323000(),
@@ -233,14 +230,11 @@ impl MixHarness {
     // Players are built but not started, so a level set before `play` is kept for
     // each player's first slot.
     async fn new(count: usize) -> Self {
-        Self::with_fx(count, |_| Vec::new()).await
+        Self::with_fx(count, Vec::new()).await
     }
 
-    /// `count` decks, deck `n` built with the effects `fx(n)`.
-    async fn with_fx(
-        count: usize,
-        fx: impl Fn(usize) -> Vec<Box<dyn kithara::play::DeckEffect>>,
-    ) -> Self {
+    /// `count` decks, each built from the same FX rack.
+    async fn with_fx(count: usize, fx: Vec<FxSlot>) -> Self {
         let pools = pools();
         let store_dir = TestTempDir::new();
         let store = AssetStore::builder(pools.clone())
@@ -251,16 +245,16 @@ impl MixHarness {
         let sample_rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture sample rate is non-zero");
         let host = OfflineHostHarness::new(
             HostConfig::offline(pools.clone())
+                .fx_rack(fx)
                 .settings(HostSettings::builder().sample_rate(sample_rate).build())
                 .build(),
         )
         .await
         .expect("create product offline Host");
         let mut players = Vec::with_capacity(count);
-        for deck in 0..count {
+        for _ in 0..count {
             let config = QueueConfig::builder()
                 .store(store.clone())
-                .fx(fx(deck))
                 .prep(
                     ResourcePrep::builder()
                         .worker(PlayWorker::new(

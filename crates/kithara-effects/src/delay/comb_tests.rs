@@ -4,7 +4,7 @@ use std::{
 };
 
 use kithara_dsp::{
-    delay::DelayError,
+    delay::{DelayError, DelayLine},
     filter::{FilterError, Response, SvfDesign},
 };
 use kithara_test_utils::{bufpool::pools, kithara};
@@ -38,7 +38,9 @@ fn low_pass() -> Section {
 }
 
 fn comb_at(delay: f64, section: Section, gain: f32) -> Comb {
-    Comb::new(CAPACITY, delay, CROSS, section.design(), gain, &pools()).expect("comb fits")
+    let line = DelayLine::new(crate::consts::STEREO, CAPACITY, &pools()).expect("comb fits");
+    let tap = line.tap(delay).expect("fixture tap fits the line");
+    Comb::new(line, tap, CROSS, section.design(), gain)
 }
 
 fn comb(section: Section, gain: f32) -> Comb {
@@ -442,21 +444,13 @@ fn a_mismatched_plane_set_is_refused_untouched() {
 }
 
 #[kithara::test]
-fn an_invalid_cutoff_or_a_delay_past_the_capacity_is_refused() {
+fn an_invalid_cutoff_is_refused() {
     for cutoff in [f64::NAN, f64::INFINITY, -1.0, 0.0, 24_000.0] {
         assert!(matches!(
             SvfDesign::new(RATE, cutoff, 1.0, Response::HighPass),
             Err(FilterError::Parameters)
         ));
     }
-    assert!(matches!(
-        Comb::new(CAPACITY, 400.5, CROSS, high_pass().design(), GAIN, &pools()),
-        Err(CombError::Delay(DelayError::OutOfRange))
-    ));
-    assert!(matches!(
-        FeedbackComb::<0>::new(CAPACITY, DELAY, CROSS, high_pass().design(), GAIN, &pools()),
-        Err(CombError::Delay(DelayError::Shape))
-    ));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -478,8 +472,9 @@ fn feedback_comb_process_retime_and_retune_never_allocate() {
         Response::LowPass,
     )
     .expect("design");
-    let mut comb =
-        FeedbackComb::<2>::new(PLANE, 300.5, WINDOW, section, 0.5, &pools()).expect("comb fits");
+    let line = DelayLine::new(TWO, PLANE, &pools()).expect("comb fits");
+    let tap = line.tap(300.5).expect("fixture tap fits the line");
+    let mut comb = Comb::new(line, tap, WINDOW, section, 0.5);
     let near = comb.tap(100.0).expect("tap in range");
     let far = comb.tap(700.25).expect("tap in range");
     let input = vec![vec![0.25_f32; FRAMES]; TWO.get()];

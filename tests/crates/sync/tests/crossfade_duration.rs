@@ -14,8 +14,8 @@ use kithara::{
     },
     play::{
         CrossfadeCurve, CrossfadeEnvelope, CrossfadeLength, CrossfadeSettings, CrossfaderGain,
-        DeckControl, DeckEffect, DeckMixSettingsChange, DeckMixerConfig, DeckPass, HostedDeck,
-        Outbox, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, TrackReceipt,
+        DeckControl, DeckMixSettingsChange, DeckMixerConfig, DeckPass, HostedDeck, Outbox,
+        PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, TrackReceipt,
     },
     queue::{Queue, QueueCommand, QueueConfig, QueueControl, QueueSettings, Transition},
     signal::SessionFrame,
@@ -122,7 +122,6 @@ impl HostedDeck<TestPools> for CapturedQueue {
             fn accept_tempo(&mut self, trajectory: &kithara::play::TempoTrajectory);
             fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara::play::TempoBounds;
             fn prepare_tempo(&mut self, proposal: &mut kithara::play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
-            fn take_fx(&mut self) -> Vec<Box<dyn DeckEffect>>;
             fn wants_output(&self) -> bool;
             fn worker(&self) -> Option<&PlayWorker<TestPools>>;
             fn resource_prep(&self) -> Option<&ResourcePrep<TestPools>>;

@@ -140,7 +140,6 @@ impl<S: 'static> HostedDeck<S> for LinkedHostDeck<S> {
         to self.hosted_mut() {
             fn prepare_tempo(&mut self, proposal: &mut kithara_play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn accept_tempo(&mut self, trajectory: &TempoTrajectory);
-            fn take_fx(&mut self) -> Vec<Box<dyn kithara_play::DeckEffect>>;
             fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
             fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>);
             fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);

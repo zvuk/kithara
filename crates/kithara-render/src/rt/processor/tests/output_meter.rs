@@ -200,13 +200,14 @@ fn output_meter_reads_the_effect_tail_after_the_source_ends() {
         .mix(DeckMixSettings::builder().volume(0.5.into()).build())
         .build();
     let delay = FeedbackDelay::new(
+        shape().sample_rate,
         FeedbackDelayConfig::builder()
-            .sample_rate(shape().sample_rate)
             .capacity(NonZeroUsize::new(4096).expect("capacity"))
             .time(DelayTime::checked(2048.0).expect("delay"))
             .feedback(Feedback::MIN)
             .high_pass(FeedbackHighPass::MIN)
-            .build(),
+            .build()
+            .expect("initial delay fits its capacity"),
         &pools(),
     )
     .expect("delay fits the pool");
