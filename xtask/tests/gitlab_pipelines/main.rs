@@ -1980,7 +1980,8 @@ fn native_dependency_audits_retain_the_linux_fleet_and_host_cache() {
             .iter()
             .filter_map(toml::Value::as_str)
             .collect::<Vec<_>>(),
-        ["nightly"]
+        ["nightly", "weekly"],
+        "the coverage producer is the GitHub evidence source for both cadences"
     );
 }
 

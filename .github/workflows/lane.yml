@@ -169,6 +169,15 @@ jobs:
         id: lane
         env:
           GITHUB_FETCH_TOKEN: ${{ github.token }}
+          # Where this lane's declared inputs were extracted, or empty when it
+          # declared none. The value is set whenever a download was declared,
+          # not whenever one succeeded: a consumer whose producer left nothing
+          # must see its missing evidence and fail on it rather than fall back
+          # to building the suite itself. A single downloaded artifact is
+          # extracted straight into this directory (download-artifact), and a
+          # lane outside this workflow - GitLab's, an operator's - has no value
+          # here at all.
+          KITHARA_LANE_DOWNLOAD: ${{ inputs.download != '' && 'artifacts' || '' }}
           # A filterset is shell syntax, so it reaches the script as data.
           NARROW: ${{ inputs.narrow }}
           KITHARA_PR_TESTS: ${{ inputs.pr-tests }}

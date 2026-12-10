@@ -269,6 +269,88 @@ fn the_coverage_bar_is_declared_once_and_enforced_where_it_is_declared() {
     );
 }
 
+// A scheduled run builds the instrumented suite once, in `linux-coverage`, and
+// the consumers read its artifact instead of building again. The coupling has
+// three ends that drift apart silently: the producer's artifact shape, the
+// lanes that wait for it, and the path the recipe reads the evidence from. The
+// download of exactly one artifact lands at the download root (download
+// artifact), which is what makes `$KITHARA_LANE_DOWNLOAD/lcov.info` the file -
+// a second producer would move it, so the consumers name one producer only.
+// The recipe's consumer route guards the evidence and `exec`s the analysis on
+// it: a missing or empty artifact fails the lane, and nothing after `exec`
+// can reach the instrumented build behind it.
+#[test]
+fn the_scheduled_coverage_consumers_read_the_producers_evidence() {
+    let root = workspace_root();
+    let config: toml::Value = toml::from_str(
+        &fs::read_to_string(root.join(".config/xtask.toml")).expect("xtask config is readable"),
+    )
+    .expect("xtask config is valid TOML");
+    let lanes = config["ext"]["ci"]["lanes"]
+        .as_table()
+        .expect("CI lanes are a table");
+
+    let producer = lanes
+        .get("linux-coverage")
+        .expect("the coverage producer is declared");
+    let artifact = producer
+        .get("artifact")
+        .expect("the producer uploads its evidence");
+    assert_eq!(
+        artifact.get("name").and_then(toml::Value::as_str),
+        Some("coverage-evidence"),
+        "the evidence artifact keeps the name the consumers read"
+    );
+    let path = artifact
+        .get("path")
+        .and_then(toml::Value::as_str)
+        .expect("the evidence artifact names its files");
+    for file in ["coverage/lcov.info", "coverage/cobertura.xml"] {
+        assert!(path.contains(file), "the evidence artifact carries {file}");
+    }
+
+    for consumer in ["quality-coverage-risk", "quality-assess"] {
+        let needs: Vec<&str> = lanes[consumer]["needs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("`{consumer}` names its producer"))
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        assert_eq!(
+            needs,
+            ["linux-coverage"],
+            "`{consumer}` reads one producer's artifact"
+        );
+    }
+
+    let recipe = fs::read_to_string(root.join(".config/just/quality.just"))
+        .expect("the quality recipes are readable");
+    for clause in [
+        r#"if [[ -n "${KITHARA_LANE_DOWNLOAD:-}" ]]; then"#,
+        r#"EVIDENCE="$KITHARA_LANE_DOWNLOAD/lcov.info""#,
+        r#"if [[ ! -s "$EVIDENCE" ]]; then"#,
+        r#"exec just quality lab run coverage --lcov "$LCOV" "$@""#,
+    ] {
+        assert!(
+            recipe.contains(clause),
+            "the consumer route keeps its clause: {clause}"
+        );
+    }
+    let guard = recipe
+        .find(r#"if [[ ! -s "$EVIDENCE" ]]; then"#)
+        .expect("the evidence guard is in the recipe");
+    let analysis = recipe
+        .find(r#"exec just quality lab run coverage --lcov "$LCOV" "$@""#)
+        .expect("the analysis is in the recipe");
+    let build = recipe
+        .find("just test coverage")
+        .expect("the standalone build route is in the recipe");
+    assert!(
+        guard < analysis && analysis < build,
+        "the consumer route refuses missing evidence and executes before the build route"
+    );
+}
+
 // The catalog validates pipeline kinds by name, the way it already validates
 // cache groups by name. Two lists that must agree are one edit away from
 // disagreeing silently, so the enum the executor reads and the names the

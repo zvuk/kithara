@@ -109,6 +109,21 @@ linux:tooling:
       allow_failure: true
       interruptible: true
 
+# `linux-coverage` is the coverage producer the GitHub cadences schedule for
+# the week as well as the night. GitLab's own schedule stays as it is: the
+# week gains the manual offer alone, which is what carries the lane for every
+# kind its catalog membership names when this profile runs the whole catalog.
+# The pool switch leads even though the referenced night repeats it, because
+# every pooled job's rules start with the refusal.
+.gitlab-only-nightly-with-weekly-offer:
+  rules:
+    - !reference [.linux-pool, rules]
+    - !reference [.gitlab-only-nightly, rules]
+    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "weekly"
+      when: manual
+      allow_failure: true
+      interruptible: true
+
 .gitlab-only-main-merge-request-nightly:
   rules:
     - !reference [.linux-pool, rules]
@@ -482,8 +497,8 @@ linux:selenium-firefox:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
 linux:coverage:
-  extends: [.linux-lane, .gitlab-only-nightly]
-  timeout: 90 minutes
+  extends: [.linux-lane, .gitlab-only-nightly-with-weekly-offer]
+  timeout: 120 minutes
   script:
     - just ci lane linux-coverage --kind "$KITHARA_PIPELINE_KIND"
   artifacts:
