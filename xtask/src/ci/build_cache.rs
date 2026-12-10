@@ -16,6 +16,7 @@ use tracing::{info, warn};
 
 use super::{
     build_dir::{Claim, claim_beside_alias},
+    capacity::Accounting,
     environment::CacheTrust,
 };
 use crate::consts;
@@ -25,6 +26,11 @@ use crate::consts;
 struct CacheEntry {
     path: PathBuf,
     size_bytes: u64,
+    /// The bytes its files claim, before the holes and shared blocks
+    /// `size_bytes` skips. They answer different questions and neither is
+    /// inferred from the other: what a reclaim frees is what was allocated,
+    /// and a sparse or cloned build can claim far more than it pays.
+    logical_bytes: u64,
     /// When a job last used the entry's lease. A directory no job ever leased
     /// is left from a layout no lane builds in any more, and dates from the
     /// epoch, before every directory a lane has used.
@@ -57,19 +63,35 @@ fn eviction_order(mut entries: Vec<CacheEntry>) -> Vec<CacheEntry> {
 /// at `Aggressive` and jobs were already being refused. A directory an active
 /// job holds cannot be evicted, but the room it occupies is still spent, so it
 /// is charged against the ceiling rather than excused from it.
-pub(crate) fn enforce_budget(target_dirs: &[PathBuf], budget_bytes: u64) -> Result<()> {
+pub(crate) fn enforce_budget(target_dirs: &[PathBuf], budget_bytes: u64) -> Result<Accounting> {
     enforce_budget_preserving(target_dirs, budget_bytes, &[])
 }
 
-/// Reclaim builds while retaining the owner's configured mount directories.
+/// Reclaim builds while retaining the owner's configured mount directories,
+/// and account for what the budget owns as the pass found it.
+///
+/// The accounting is measured before this reclaims anything: it is the state
+/// the budget was judged against, the configured target beside the physical
+/// and logical bytes under it. The bytes a live job holds are charged against
+/// the ceiling and counted as protected rather than reclaimable, so no reader
+/// mistakes active data for room.
 pub(crate) fn enforce_budget_preserving(
     target_dirs: &[PathBuf],
     budget_bytes: u64,
     preserved_roots: &[PathBuf],
-) -> Result<()> {
-    let (candidates, held_bytes) = collect(target_dirs, preserved_roots)?;
-    evict_to_budget(candidates, held_bytes, budget_bytes);
-    Ok(())
+) -> Result<Accounting> {
+    let (candidates, held) = collect(target_dirs, preserved_roots)?;
+    let accounting = Accounting {
+        configured_target_bytes: Some(budget_bytes),
+        physical_bytes: Some(total_bytes(&candidates).saturating_add(total_bytes(&held))),
+        logical_bytes: Some(
+            total_logical_bytes(&candidates).saturating_add(total_logical_bytes(&held)),
+        ),
+        protected_bytes: Some(total_bytes(&held)),
+        reclaimable_bytes: Some(total_bytes(&candidates)),
+    };
+    evict_to_budget(candidates, total_bytes(&held), budget_bytes);
+    Ok(accounting)
 }
 
 /// Evict until at least `bytes_needed` is gone, whatever the ceiling says.
@@ -82,7 +104,8 @@ pub(crate) fn enforce_budget_preserving(
 /// shortfall is the budget: the oldest entries go until it is covered, or until
 /// nothing evictable is left and the caller reports the volume as it is.
 pub(crate) fn reclaim_at_least(target_dirs: &[PathBuf], bytes_needed: u64) -> Result<()> {
-    let (candidates, held_bytes) = collect(target_dirs, &[])?;
+    let (candidates, held) = collect(target_dirs, &[])?;
+    let held_bytes = total_bytes(&held);
     let keep = total_bytes(&candidates).saturating_sub(bytes_needed);
     evict_to_budget(candidates, held_bytes, keep.saturating_add(held_bytes));
     Ok(())
@@ -298,31 +321,41 @@ fn free_bytes(path: &Path) -> Result<u64> {
         .with_context(|| format!("reading available space for {}", path.display()))
 }
 
-fn collect(target_dirs: &[PathBuf], preserved_roots: &[PathBuf]) -> Result<(Vec<CacheEntry>, u64)> {
+fn collect(
+    target_dirs: &[PathBuf],
+    preserved_roots: &[PathBuf],
+) -> Result<(Vec<CacheEntry>, Vec<CacheEntry>)> {
     let mut target_dirs = target_dirs.to_vec();
     target_dirs.sort();
     let mut candidates = Vec::new();
-    let mut held_bytes = 0_u64;
+    let mut held = Vec::new();
     for target_dir in &target_dirs {
         let contents = candidate_entries(target_dir, preserved_roots)?;
-        let held = total_bytes(&contents.held);
-        held_bytes = held_bytes.saturating_add(held);
-        if held > 0 {
+        let held_bytes = total_bytes(&contents.held);
+        if held_bytes > 0 {
             info!(
                 path = %target_dir.display(),
-                held_bytes = held,
+                held_bytes,
                 "keeping the build directories live jobs hold"
             );
         }
         candidates.extend(contents.entries);
+        held.extend(contents.held);
     }
-    Ok((candidates, held_bytes))
+    Ok((candidates, held))
 }
 
 fn total_bytes(entries: &[CacheEntry]) -> u64 {
     entries
         .iter()
         .map(|entry| entry.size_bytes)
+        .fold(0_u64, u64::saturating_add)
+}
+
+fn total_logical_bytes(entries: &[CacheEntry]) -> u64 {
+    entries
+        .iter()
+        .map(|entry| entry.logical_bytes)
         .fold(0_u64, u64::saturating_add)
 }
 
@@ -646,8 +679,10 @@ fn inspect_entry(path: PathBuf) -> Result<(CacheEntry, bool)> {
         || levels(&path, consts::CARGO_LOCK_DEPTH)?
             .iter()
             .any(|dir| lock_is_held(&dir.join(consts::CARGO_LOCK)));
+    let (size_bytes, logical_bytes) = directory_sizes(&path)?;
     let entry = CacheEntry {
-        size_bytes: directory_bytes(&path)?,
+        size_bytes,
+        logical_bytes,
         used,
         path,
     };
@@ -671,27 +706,36 @@ fn is_leftover(path: &Path) -> bool {
     })
 }
 
-fn directory_bytes(path: &Path) -> Result<u64> {
+/// What one path costs, in the two currencies it is listed in: the bytes its
+/// files allocate on the volume, and the bytes they claim without the holes
+/// and shared blocks allocation leaves out. What a reclaim frees is the
+/// allocated sum, capacity is judged on the same number, and a sparse or
+/// cloned tree can claim far more than it pays — so neither sum is ever
+/// inferred from the other.
+fn directory_sizes(path: &Path) -> Result<(u64, u64)> {
     let Some(metadata) = still_there(fs::symlink_metadata(path))
         .with_context(|| format!("reading build cache metadata for {}", path.display()))?
     else {
-        return Ok(0);
+        return Ok((0, 0));
     };
-    let mut bytes = allocated_bytes(&metadata);
+    let mut physical = allocated_bytes(&metadata);
+    let mut logical = metadata.len();
     if !metadata.file_type().is_dir() {
-        return Ok(bytes);
+        return Ok((physical, logical));
     }
     let Some(listing) = still_there(fs::read_dir(path))
         .with_context(|| format!("reading build cache directory {}", path.display()))?
     else {
-        return Ok(bytes);
+        return Ok((physical, logical));
     };
     for entry in listing {
         let entry =
             entry.with_context(|| format!("reading an entry in build cache {}", path.display()))?;
-        bytes = bytes.saturating_add(directory_bytes(&entry.path())?);
+        let (entry_physical, entry_logical) = directory_sizes(&entry.path())?;
+        physical = physical.saturating_add(entry_physical);
+        logical = logical.saturating_add(entry_logical);
     }
-    Ok(bytes)
+    Ok((physical, logical))
 }
 
 #[cfg(unix)]
@@ -1051,6 +1095,7 @@ mod tests {
         CacheEntry {
             path: PathBuf::from(path),
             size_bytes,
+            logical_bytes: size_bytes,
             used: UNIX_EPOCH + Duration::from_secs(age),
         }
     }
@@ -1067,6 +1112,60 @@ mod tests {
         fs::create_dir_all(&profile).unwrap();
         fs::write(profile.join("artifact"), vec![0_u8; bytes]).unwrap();
         dir
+    }
+
+    /// A logical total is not capacity: a sparse file claims bytes no volume
+    /// pays for, and a target written in logical bytes proves nothing about
+    /// the physical room left. The accounting keeps the two views apart so
+    /// neither can be read as the other.
+    #[cfg(unix)]
+    #[test]
+    fn budget_accounting_measures_physical_apart_from_logical() {
+        let root = tempfile::tempdir().unwrap();
+        let build = build_dir(root.path(), "lint-0", 128);
+        File::create(build.join("debug/sparse"))
+            .unwrap()
+            .set_len(8 * 1024 * 1024)
+            .unwrap();
+
+        let accounting = enforce_budget(&[root.path().to_path_buf()], u64::MAX).unwrap();
+
+        let physical = accounting.physical_bytes.unwrap();
+        let logical = accounting.logical_bytes.unwrap();
+        assert!(
+            logical >= 8 * 1024 * 1024,
+            "the sparse file claims its full size: {logical}"
+        );
+        assert!(
+            logical > physical,
+            "the volume pays less than the entries claim: logical {logical}, physical {physical}"
+        );
+    }
+
+    /// Active data stays: what a live job holds is measured, charged against
+    /// the budget and kept out of its reclaimable share, never excused as
+    /// room another job may spend.
+    #[test]
+    fn held_builds_are_protected_and_charged_against_the_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let held = build_dir(root.path(), "lint-0", 256);
+        let idle = build_dir(root.path(), "lint-1", 512);
+        let held_lease = lease::hold(&held).unwrap();
+
+        let accounting = enforce_budget(&[root.path().to_path_buf()], u64::MAX).unwrap();
+
+        let protected = accounting.protected_bytes.unwrap();
+        let reclaimable = accounting.reclaimable_bytes.unwrap();
+        assert!(protected >= 256, "the held build is charged: {protected}");
+        assert!(reclaimable >= 512, "the idle build stays reclaimable");
+        assert_eq!(
+            accounting.physical_bytes.unwrap(),
+            protected.saturating_add(reclaimable),
+            "every measured byte is either protected or reclaimable"
+        );
+        assert!(held.join("debug/artifact").is_file());
+        assert!(idle.join("debug/artifact").is_file());
+        drop(held_lease);
     }
 
     #[test]
@@ -1712,7 +1811,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let oldest = build_dir(root.path(), "a-oldest", 4096);
         let idle = build_dir(root.path(), "b-idle", 4096);
-        let (candidates, held_bytes) = collect(&[root.path().to_path_buf()], &[]).unwrap();
+        let (candidates, held) = collect(&[root.path().to_path_buf()], &[]).unwrap();
+        let held_bytes = total_bytes(&held);
         assert_eq!(held_bytes, 0);
         assert_eq!(candidates.len(), 2);
         assert!(

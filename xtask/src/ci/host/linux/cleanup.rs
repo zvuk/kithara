@@ -146,7 +146,8 @@ fn hold_build_caches(host: &LinuxHost) -> Result<()> {
         &target_dirs(host)?,
         host.build_cache_budget_bytes()?,
         &mounts,
-    )
+    )?;
+    Ok(())
 }
 
 // Automatic GC protects recent imports for six hours above the size limit.

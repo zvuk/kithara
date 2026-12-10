@@ -21,6 +21,7 @@ use crate::ci::process::Recording;
 use crate::{
     ci::{
         build_cache,
+        capacity::{Accounting, StoreAccounting},
         config::CiConfig,
         environment::{CacheTrust, scratch_root},
         kache, log_rotation,
@@ -101,6 +102,14 @@ struct Volume {
     path: PathBuf,
     total: u64,
     available: u64,
+}
+
+/// What one cleanup pass measured of the budgets it owns, to record against
+/// the floor the volume keeps. A configured target is a logical budget; only
+/// these measurements say what the host actually pays.
+struct Measured {
+    budget: Accounting,
+    stores: Vec<StoreAccounting>,
 }
 
 /// One entry of `tart list --format json`. Only liveness is read here; the
@@ -264,12 +273,13 @@ impl<'a> HostStorage<'a> {
         self.prune_retired_caches(7 * Self::DAY)?;
         #[cfg(unix)]
         self.prune_cargo_git(Self::CARGO_LOCK, 7 * Self::DAY)?;
-        let build_roots = self.prune_build_caches()?;
+        let (build_roots, measured) = self.prune_build_caches()?;
 
         // Cargo targets are the largest reproducible caches and already have a
         // bounded owner. Re-read pressure after enforcing that budget so a
         // successful trim does not throw away review compiler artifacts too.
-        let (cache_pressure, _) = self.worst_pressure()?;
+        let (cache_pressure, cache_volume) = self.worst_pressure()?;
+        self.record_capacity(&measured, &cache_volume);
         match cache_pressure {
             Pressure::Soft => {
                 self.prune_host_trees("cache/quarantine", 7 * Self::DAY)?;
@@ -349,16 +359,50 @@ impl<'a> HostStorage<'a> {
         rotation
     }
 
-    fn prune_build_caches(&self) -> Result<Vec<PathBuf>> {
-        if let Err(error) = kache::reclaim_local_stores(self.config, self.process) {
-            warn!(%error, "local compiler stores could not be collected");
-        }
+    fn prune_build_caches(&self) -> Result<(Vec<PathBuf>, Measured)> {
+        let stores = match kache::reclaim_local_stores(self.config, self.process) {
+            Ok(stores) => stores,
+            Err(error) => {
+                warn!(%error, "local compiler stores could not be collected");
+                Vec::new()
+            }
+        };
         let roots = build_cache::budget_roots(
             &self.build_root.join("workspaces/gitlab"),
             &self.host_root.join("cache"),
         )?;
-        build_cache::enforce_budget(&roots, self.config.host.build_cache_budget_bytes()?)?;
-        Ok(roots)
+        let budget =
+            build_cache::enforce_budget(&roots, self.config.host.build_cache_budget_bytes()?)?;
+        Ok((roots, Measured { budget, stores }))
+    }
+
+    /// Record what the configured targets cost against the floor the volume
+    /// has to keep. A target is a logical budget and says nothing about the
+    /// physical room left, so the measured physical and logical bytes stand
+    /// beside it; what active work holds is recorded as protected rather than
+    /// excused, and what no measurement reported is recorded as unknown.
+    fn record_capacity(&self, measured: &Measured, volume: &Volume) {
+        let free_bytes = volume.available;
+        let soft_floor_bytes = self.floor(self.config.host.soft_cleanup_bytes);
+        let floor_shortfall_bytes = self.shortfall_to_the_floor(volume);
+        let record = |name: &str, accounting: &Accounting| {
+            info!(
+                name,
+                configured_target_bytes = ?accounting.configured_target_bytes,
+                physical_bytes = ?accounting.physical_bytes,
+                logical_bytes = ?accounting.logical_bytes,
+                protected_bytes = ?accounting.protected_bytes,
+                reclaimable_bytes = ?accounting.reclaimable_bytes,
+                free_bytes,
+                soft_floor_bytes,
+                floor_shortfall_bytes,
+                "capacity accounted"
+            );
+        };
+        record("build-cache", &measured.budget);
+        for store in &measured.stores {
+            record(&store.scope, &store.accounting);
+        }
     }
 
     pub(super) fn health(&self) -> Result<()> {
