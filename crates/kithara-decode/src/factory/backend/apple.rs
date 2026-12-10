@@ -279,6 +279,7 @@ mod apple_factory_tests {
                     }
                 }
                 DecoderChunkOutcome::Pending(_) => std::thread::yield_now(),
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => return Ok((frames, peak)),
             }
         }
@@ -639,6 +640,7 @@ mod apple_factory_tests {
                     ));
                 }
                 DecoderChunkOutcome::Pending(reason) => panic!("unexpected Pending: {reason:?}"),
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => {
                     trimmed_frames = trimmed_frames
                         .saturating_add(output_frames(trimmer.flush().expect("valid gapless PCM")));
@@ -780,6 +782,7 @@ mod apple_container_identity_tests {
                     frames += u64::from(chunk.meta.frames);
                     assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
                 }
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
                 DecoderChunkOutcome::Pending(reason) => {
                     panic!("complete MP4 is pending: {reason:?}")
@@ -891,6 +894,7 @@ mod apple_output_clock_tests {
                     hang_reset!();
                 }
                 DecoderChunkOutcome::Pending(_) => {}
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
             }
         }

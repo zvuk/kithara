@@ -111,7 +111,7 @@ fn channel_layout_native_flac(#[case] bytes: &[u8], #[case] roles: Speakers) {
                         frames += 1;
                     }
                 }
-                DecoderChunkOutcome::Pending(_) => continue,
+                DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
                 DecoderChunkOutcome::Eof => break,
             }
         }
@@ -150,7 +150,7 @@ fn channel_layout_native_aac_speaker_signals(
                 assert_eq!(chunk.spec().sample_rate.get(), 48_000);
                 samples.extend_from_slice(&chunk.samples);
             }
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }

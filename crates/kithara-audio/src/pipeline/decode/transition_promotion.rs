@@ -495,6 +495,7 @@ pub(crate) mod preparation {
                 ));
             }
             match generation.next_chunk() {
+                Ok(DecoderChunkOutcome::Advanced) => Ok(None),
                 Ok(DecoderChunkOutcome::Chunk(chunk)) => {
                     if Self::stage_chunk(generation, *chunk)? == IncomingPrime::Failed {
                         Ok(Some(IncomingPrime::Failed))

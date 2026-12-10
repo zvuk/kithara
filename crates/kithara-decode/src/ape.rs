@@ -1,7 +1,7 @@
 use kithara_bufpool::{ByteBuffer, HasPool};
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
-use kithara_stream::{AudioCodec, PrerollHint, ReaderChunkSignal, ReaderSeekSignal};
+use kithara_stream::{AudioCodec, PrerollHint, ReaderSeekSignal};
 
 use crate::{
     Decoder, DecoderChunkOutcome, DecoderSeekOutcome,
@@ -149,9 +149,12 @@ where
     }
 
     fn has_prepared_result(&self) -> bool {
-        self.prepared
-            .as_ref()
-            .is_some_and(|result| !matches!(result, Ok(DecoderChunkOutcome::Pending(_))))
+        self.prepared.as_ref().is_some_and(|result| {
+            !matches!(
+                result,
+                Ok(DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_))
+            )
+        })
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -163,12 +166,10 @@ where
         let outcome = self.prepared.take().ok_or(DecodeError::InvalidData {
             detail: "ape: chunk not prepared",
         })??;
-        if let Some(hooks) = self.runtime.hooks.as_mut() {
-            hooks.on_chunk(match &outcome {
-                DecoderChunkOutcome::Chunk(_) => ReaderChunkSignal::Chunk,
-                DecoderChunkOutcome::Pending(reason) => ReaderChunkSignal::Pending(*reason),
-                DecoderChunkOutcome::Eof => ReaderChunkSignal::Eof,
-            });
+        if let Some(hooks) = self.runtime.hooks.as_mut()
+            && let Some(signal) = outcome.reader_signal()
+        {
+            hooks.on_chunk(signal);
         }
         Ok(outcome)
     }

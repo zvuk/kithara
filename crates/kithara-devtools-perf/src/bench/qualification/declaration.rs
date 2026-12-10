@@ -4,7 +4,10 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::{Arm, Declaration};
 use crate::bench::{
-    case::Case, observation::UniqueValue, result::AllocatorPolicy, source::target_parts,
+    case::Case,
+    observation::UniqueValue,
+    result::AllocatorPolicy,
+    source::{ALLOCATOR_FEATURES, target_parts},
 };
 
 const METRICS: [&str; 5] = [
@@ -79,11 +82,20 @@ impl Declaration {
         }
         let system = target_parts(&self.system.target)?;
         let candidate = target_parts(&self.candidate.target)?;
+        let system_features = self.system.features()?;
+        let mut candidate_features = self.candidate.features()?;
+        ensure!(
+            !system_features
+                .iter()
+                .any(|f| ALLOCATOR_FEATURES.contains(f)),
+            "the System arm must not enable mimalloc"
+        );
+        candidate_features.retain(|f| !ALLOCATOR_FEATURES.contains(f));
         ensure!(
             system[0] == candidate[0]
                 && system[1] != candidate[1]
-                && self.system.features()? == self.candidate.features()?,
-            "qualification arms must use one package and identical features in separate bench targets"
+                && system_features == candidate_features,
+            "qualification arms must use one package and identical workload features in separate bench targets"
         );
         ensure!(
             self.system.cases == self.candidate.cases,

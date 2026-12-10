@@ -117,7 +117,7 @@ fn pcm_prefix(mut next: impl FnMut() -> DecoderChunkOutcome) -> Pcm {
     const FRAMES: usize = 4096;
     let mut chunks = (0..consts::ZERO_FRAME_BUDGET).filter_map(|_| match next() {
         DecoderChunkOutcome::Chunk(chunk) => Some(chunk),
-        DecoderChunkOutcome::Pending(PendingReason::Retry) => None,
+        DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(PendingReason::Retry) => None,
         _ => panic!("expected PCM"),
     });
     let first = chunks.next().expect("PCM within the call budget");

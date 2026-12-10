@@ -1311,6 +1311,7 @@ mod tests {
                         frames += u64::from(chunk.meta.frames);
                         hang_reset!();
                     }
+                    DecoderChunkOutcome::Advanced => continue,
                     DecoderChunkOutcome::Eof => break,
                     DecoderChunkOutcome::Pending(reason) => {
                         panic!("complete Ogg PCM is pending: {reason:?}")

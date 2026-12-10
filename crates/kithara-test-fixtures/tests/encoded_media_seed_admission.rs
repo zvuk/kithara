@@ -61,7 +61,7 @@ fn run(seed: &Seed) -> Run {
                     digest.update(sample.to_le_bytes());
                 }
             }
-            Ok(DecoderChunkOutcome::Pending(_)) => {}
+            Ok(DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_)) => {}
             Ok(DecoderChunkOutcome::Eof) => {
                 (eof, done) = (true, true);
                 break;

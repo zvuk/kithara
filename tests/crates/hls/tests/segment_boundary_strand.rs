@@ -232,6 +232,7 @@ async fn wav_hls_read_ahead_strand_at_not_ready_boundary_keeps_saw_continuous(
                         "decode stalled at the withheld boundary past the budget"
                     );
                 }
+                Ok(DecoderChunkOutcome::Advanced) => continue,
                 Ok(DecoderChunkOutcome::Eof) => break,
                 Err(e) => panic!("decode error pulling across the boundary: {e}"),
             }

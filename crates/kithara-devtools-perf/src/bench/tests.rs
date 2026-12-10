@@ -385,6 +385,32 @@ fn bench_metadata_owns_targets_and_required_features() {
 }
 
 #[test]
+fn allocator_candidate_flags_extend_required_features() {
+    let (_temp, ctx, _) = fixture("group/a", "group/a");
+    let manifest = ctx.root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        text.replace("name = \"kernel\"", "name = \"kernel_mimalloc\"\npath = \"benches/kernel.rs\"")
+            .replace("portable = []", "portable = []\nbench-mimalloc = []\nbench-mimalloc-v2 = []\nbench-mimalloc-override = []"),
+    )
+    .unwrap();
+    let ctx = Ctx::load_from_manifest(&manifest).unwrap();
+    let metadata = ctx.metadata().unwrap();
+    let selected = select(metadata, "fixture-bench:kernel_mimalloc:portable,spectrum,bench-mimalloc,bench-mimalloc-v2,bench-mimalloc-override").unwrap();
+    assert_eq!(selected[0].features.len(), 5);
+    for features in ["portable,bench-mimalloc", "portable,spectrum,unknown"] {
+        assert!(
+            select(
+                metadata,
+                &format!("fixture-bench:kernel_mimalloc:{features}")
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn native_manifest_companions_do_not_join_ordinary_bench_selection() {
     let (temp, ctx, _) = fixture("group/a", "group/a");
     let mut log = Log::create(&temp.path().join("source-pin.log")).unwrap();

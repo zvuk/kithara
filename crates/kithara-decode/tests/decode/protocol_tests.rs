@@ -73,7 +73,7 @@ fn drain_all(decoder: &mut dyn Decoder) -> Vec<f32> {
             DecoderChunkOutcome::Chunk(chunk) => {
                 all.extend_from_slice(&chunk.samples);
             }
-            DecoderChunkOutcome::Pending(_) => continue,
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_) => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }

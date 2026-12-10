@@ -441,7 +441,8 @@ fn acquire_head(decoder: &mut dyn Decoder, control: &ReaderControl) -> DecodeRes
                 }
             }
             DecoderChunkOutcome::Eof => return Ok(head),
-            DecoderChunkOutcome::Pending(kithara_stream::PendingReason::Retry) => {}
+            DecoderChunkOutcome::Advanced
+            | DecoderChunkOutcome::Pending(kithara_stream::PendingReason::Retry) => {}
             DecoderChunkOutcome::Pending(_) => {
                 return Err(DecodeError::InvalidData {
                     detail: "inactive head preparation incomplete",

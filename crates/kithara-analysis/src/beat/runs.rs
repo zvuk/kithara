@@ -164,9 +164,15 @@ where
         S: HasPool<f32>,
     {
         let base = absorbed.first().map_or(at, |run| run.start.min(at));
-        let mut out = pools.get::<f32>();
-        let mut cursor = base;
-        let mut stream = None;
+        let mut absorbed = absorbed.into_iter().peekable();
+        let (mut out, mut cursor, mut stream) =
+            match absorbed.next_if(|run| run.start == base && run.start < run.end) {
+                Some(run) => (run.mono, run.end, run.stream),
+                None => (pools.get::<f32>(), base, None),
+            };
+        if stream.is_none() {
+            pad(&mut out, self.detector_frames(cursor.saturating_sub(base)))?;
+        }
 
         for mut run in absorbed {
             if cursor < run.start {
@@ -583,6 +589,29 @@ mod tests {
         )
     }
 
+    #[kithara::test]
+    fn extending_a_run_reuses_its_spare_mono_capacity() {
+        let pools = non_retaining_pools(64 * size_of::<f32>());
+        let mut set = budgeted_with_pools(22_050, usize::MAX, usize::MAX, pools);
+        assert!(set.push(&[0.25; 32], 0, Opens::Run));
+        set.inner.runs[0]
+            .mono
+            .try_reserve(32)
+            .expect("spare mono capacity fits the region");
+        let allocation = set.inner.runs[0].mono.as_ptr();
+
+        assert!(set.push(&[0.5; 32], 32, Opens::Run));
+
+        let mono = &set.inner.runs[0].mono;
+        assert_eq!(
+            mono.as_ptr(),
+            allocation,
+            "a contiguous run keeps its buffer"
+        );
+        assert_eq!(&mono[..32], &[0.25; 32]);
+        assert_eq!(&mono[32..], &[0.5; 32]);
+    }
+
     fn ramp(input: &[f32], frames: usize, from: u64) -> Vec<f32> {
         let start = usize::try_from(from).expect("fixture offset fits usize");
         input[start..start + frames].to_vec()
@@ -831,6 +860,32 @@ mod tests {
         let advance = set.offset_in_run(100_000, 104_000);
         set.release(|base| base + advance);
         set
+    }
+
+    #[kithara::test]
+    fn a_run_read_to_its_end_does_not_seed_its_extension_with_resampler_delay(run_ramp: Vec<f32>) {
+        // A resampled run released to its end keeps a live resampler whose delay
+        // line still holds the released audio. Extending it must read like a run
+        // opened at that end, not shift the new audio by that stale tail.
+        let mut extended = runs(consts::SRC);
+        extended.push(&ramp(&run_ramp, 4410, 0), 0, Opens::Run);
+        let read = extended.offset_in_run(0, 4410);
+        extended.release(move |_| read);
+        assert_eq!(layout(&extended), vec![(4410, 0)], "released to its end");
+
+        extended.push(&ramp(&run_ramp, 4410, 4410), 4410, Opens::Run);
+        extended.flush();
+
+        let mut opened = runs(consts::SRC);
+        opened.push(&ramp(&run_ramp, 4410, 4410), 4410, Opens::Run);
+        opened.flush();
+
+        assert_eq!(layout(&extended), vec![(4410, 2205)]);
+        assert_eq!(
+            mono_of(&extended),
+            mono_of(&opened),
+            "released resampler delay leaked into the extension"
+        );
     }
 
     #[kithara::test]

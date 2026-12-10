@@ -145,7 +145,7 @@ fn drive_chunks(
                     non_silent |= sample.abs() > 0.0;
                 }
             }
-            Ok(DecoderChunkOutcome::Pending(_)) => {}
+            Ok(DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_)) => {}
             Ok(DecoderChunkOutcome::Eof) => {
                 return TargetOutcome::Decoded {
                     sample_rate,

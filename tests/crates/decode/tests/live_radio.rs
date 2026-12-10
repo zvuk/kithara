@@ -107,6 +107,7 @@ fn radio_profile_matches_prepared_pcm(
         match decoder.next_chunk().expect("radio PCM") {
             DecoderChunkOutcome::Chunk(chunk) => pcm.extend_from_slice(&chunk.samples),
             DecoderChunkOutcome::Pending(_) => thread::sleep(Duration::from_millis(1)),
+            DecoderChunkOutcome::Advanced => continue,
             DecoderChunkOutcome::Eof => break,
         }
     }

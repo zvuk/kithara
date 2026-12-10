@@ -136,6 +136,7 @@ impl PcmReader {
                 DecoderChunkOutcome::Pending(reason) => {
                     return Err(format!("in-memory source is pending: {reason:?}"));
                 }
+                DecoderChunkOutcome::Advanced => continue,
                 DecoderChunkOutcome::Eof => break,
             }
         }

@@ -147,6 +147,22 @@ fn a_frozen_declaration_binds_both_arms_to_one_case_contract() {
 }
 
 #[test]
+fn allocator_features_do_not_change_the_workload_contract() {
+    let mut value: Value = serde_json::from_str(&declaration(2, 0)).unwrap();
+    value["system"]["target"] = json!("fixture-bench:sync_fx:bench-sync-fx");
+    value["candidate"]["target"] = json!(
+        "fixture-bench:sync_fx_mimalloc:bench-sync-fx,bench-mimalloc,bench-mimalloc-v2,bench-mimalloc-override"
+    );
+    Declaration::parse(&value.to_string()).unwrap();
+
+    value["system"]["target"] = json!("fixture-bench:sync_fx:bench-sync-fx,bench-mimalloc");
+    assert!(Declaration::parse(&value.to_string()).is_err());
+
+    value["system"]["target"] = json!("fixture-bench:sync_fx:analysis");
+    assert!(Declaration::parse(&value.to_string()).is_err());
+}
+
+#[test]
 fn omitted_manifest_features_are_rejected_before_building() {
     check_omitted_features_child("omitted_manifest_features_child");
 }

@@ -2,7 +2,7 @@ use std::{num::NonZeroU32, sync::atomic::Ordering};
 
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::AudioSpec;
-use kithara_stream::AudioCodec;
+use kithara_stream::{AudioCodec, PendingReason};
 use kithara_test_fixtures::{mock_fixtures::zero_packet, unit_fixtures::trim_silence};
 use kithara_test_utils::kithara;
 
@@ -157,6 +157,100 @@ impl Demuxer for BoundaryFrameDemuxer {
     }
 
     reset_demuxer_seek!(idx = 0);
+}
+
+struct PreparedTrimDemuxer {
+    inner: BoundaryFrameDemuxer,
+    prepared: bool,
+}
+
+impl Demuxer for PreparedTrimDemuxer {
+    fn duration(&self) -> Option<crate::DecoderDuration> {
+        None
+    }
+
+    fn prepare_frame(&mut self) -> DecodeResult<()> {
+        self.prepared = true;
+        Ok(())
+    }
+
+    fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
+        self.prepare_frame()?;
+        self.next_frame_prepared()
+    }
+
+    fn next_frame_prepared(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
+        if std::mem::take(&mut self.prepared) {
+            self.inner.next_frame()
+        } else {
+            Ok(DemuxOutcome::Pending(PendingReason::Retry))
+        }
+    }
+
+    fn input_state(&self) -> crate::InputState {
+        crate::InputState::Busy
+    }
+
+    fn track_info(&self) -> &TrackInfo {
+        self.inner.track_info()
+    }
+
+    fn seek(
+        &mut self,
+        pos: Duration,
+        priming: crate::CodecPriming,
+    ) -> DecodeResult<crate::demuxer::DemuxSeekOutcome> {
+        self.prepared = false;
+        self.inner.seek(pos, priming)
+    }
+}
+
+#[kithara::test]
+fn fully_trimmed_prepared_packet_advances_without_waiting_for_read_ahead(
+    trim_silence: Vec<f32>,
+    zero_packet: &'static [u8],
+) {
+    let rate = 44_100;
+    let spec = test_spec(rate);
+    let duration = test_duration(rate, 441);
+    let mut track = track_with_rate(rate);
+    track.codec = AudioCodec::Pcm;
+    let demuxer = PreparedTrimDemuxer {
+        inner: BoundaryFrameDemuxer {
+            track,
+            frames: vec![
+                BoundaryFrame {
+                    pts: Duration::ZERO,
+                    duration,
+                },
+                BoundaryFrame {
+                    pts: duration,
+                    duration,
+                },
+            ],
+            held: zero_packet.to_vec(),
+            idx: 0,
+        },
+        prepared: false,
+    };
+    let codec = test_stub_codec::ConstFrameCodec::new(trim_silence, spec, 441);
+    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    decoder.seek(duration).expect("seek past the first packet");
+    decoder.prepare_next_chunk_with_wait(crate::PrepareWait::Poll);
+    let outcome = decoder.next_chunk_prepared().expect("trimmed packet");
+    assert!(
+        matches!(outcome, DecoderChunkOutcome::Advanced),
+        "local trim progress must not wait for read-ahead: {outcome:?}"
+    );
+    assert_eq!(decoder.input_state(), crate::InputState::Busy);
+    decoder.prepare_next_chunk_with_wait(crate::PrepareWait::Poll);
+    let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk_prepared().expect("following PCM")
+    else {
+        panic!("the following prepared packet must produce PCM")
+    };
+    assert_eq!(chunk.meta.frame_offset, 441);
+    assert_eq!(chunk.meta.frames, 441);
+    assert_eq!(&chunk.samples[..], &[0.0; 441]);
 }
 
 #[kithara::test]

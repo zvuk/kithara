@@ -54,6 +54,58 @@ struct GatedInput {
 }
 
 #[kithara::test(native, tokio)]
+async fn incoming_local_progress_does_not_wait_for_busy_read_ahead() {
+    let mut fixture = test_source(1).await;
+    let frontier = OutgoingFrontier::Exact { frame: 0, rate: 1 };
+    assert!(
+        fixture
+            .source
+            .decode
+            .begin_incoming(incoming_plan().transition(), frontier)
+            .is_none()
+    );
+    let target = fixture
+        .source
+        .decode
+        .incoming_preparation(frontier)
+        .expect("incoming target");
+    let drops = Arc::new(Mutex::new(Vec::new()));
+    let mut decoder = TestDecoder::new(99, drops.clone());
+    decoder.advance_once = true;
+    *decoder.input_state.lock() = InputState::Busy;
+    let generation = DecoderGeneration::new(
+        Box::new(decoder),
+        None,
+        0,
+        None,
+        None,
+        GaplessMode::Disabled,
+    );
+    let control = ReaderControl::new(None);
+    control.require_blocking();
+    let (_requests, mut requested) = async_mpsc::channel(1);
+    let prepared = timeout(
+        Duration::from_secs(1),
+        IncomingPreparationRequest { generation, target }.prepare_on(
+            &Handle::current(),
+            &control,
+            &mut requested,
+        ),
+    )
+    .await
+    .expect("local progress requires no parser notification")
+    .expect("live preparation")
+    .expect("prepared incoming");
+    assert!(prepared.generation.is_finished());
+    assert_eq!(
+        prepared.outcome.expect("prepared EOF"),
+        IncomingPrime::Pending
+    );
+    drop(prepared.generation);
+    assert_eq!(drops.lock().as_slice(), &[99]);
+}
+
+#[kithara::test(native, tokio)]
 #[case::read_ahead_in_flight(InputState::Busy)]
 #[case::idle(InputState::Idle)]
 async fn incoming_completed_seek_prepares_output_without_another_parser_notification(

@@ -6,8 +6,8 @@ use std::{
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioSpec};
 use kithara_stream::{
-    AudioCodec, NotReadyCause, PendingReason, PrerollHint, StreamPending, StreamReadError,
-    VariantChangeError,
+    AudioCodec, NotReadyCause, PendingReason, PrerollHint, ReaderChunkSignal, StreamPending,
+    StreamReadError, VariantChangeError,
 };
 
 mod kithara {
@@ -81,20 +81,32 @@ pub enum DecoderSeekOutcome {
 
 /// Outcome of an [`Decoder::next_chunk`] call.
 ///
-/// Mirrors [`kithara_stream::ReadOutcome`] / [`InputReadOutcome`] in
-/// shape so every layer of the pipeline carries the same three-way
-/// distinction (`progress | pending | terminal`). `Pending` carries
-/// the typed [`PendingReason`] for transient backpressure or a
-/// cross-variant boundary.
+/// A decoder may advance internal work before PCM is available. `Advanced`
+/// requests another preparation pass; `Pending` retains the typed source or
+/// input condition that must change before preparation can continue.
 #[derive(Debug)]
 pub enum DecoderChunkOutcome {
     /// Decoded PCM chunk.
     Chunk(Box<AudioChunk>),
+    /// Input or buffered codec work advanced without PCM. Prepare the next chunk
+    /// again instead of waiting for an input operation to complete.
+    Advanced,
     /// Decoder is alive but produced no chunk this call. See
     /// [`PendingReason`] for the precise cause.
     Pending(PendingReason),
     /// Natural end of stream — no more chunks will be produced.
     Eof,
+}
+
+impl DecoderChunkOutcome {
+    pub(crate) const fn reader_signal(&self) -> Option<ReaderChunkSignal> {
+        match self {
+            Self::Chunk(_) => Some(ReaderChunkSignal::Chunk),
+            Self::Advanced => None,
+            Self::Pending(reason) => Some(ReaderChunkSignal::Pending(*reason)),
+            Self::Eof => Some(ReaderChunkSignal::Eof),
+        }
+    }
 }
 
 impl TryFrom<DecoderChunkOutcome> for AudioChunk {
@@ -266,6 +278,8 @@ pub trait Decoder: Send + 'static {
     /// Decode the next chunk of PCM data.
     ///
     /// Returns [`DecoderChunkOutcome::Chunk`] with PCM data,
+    /// [`DecoderChunkOutcome::Advanced`] when input or buffered codec work moved
+    /// forward without PCM and decoding should simply be called again,
     /// [`DecoderChunkOutcome::Pending`] with a typed [`PendingReason`]
     /// when the underlying source aborted (seek pending, transient
     /// backpressure), or [`DecoderChunkOutcome::Eof`] at natural end
@@ -287,7 +301,7 @@ pub trait Decoder: Send + 'static {
 
     /// Whether prepared consumption can deliver PCM, EOF, or an error without more input.
     ///
-    /// A provisional Pending outcome is not ready. This observation performs no work and
+    /// Provisional Pending and Advanced outcomes are not ready. This observation performs no work and
     /// leaves the retained result owned by the decoder until consumption or a seek.
     fn has_prepared_result(&self) -> bool {
         false
@@ -296,7 +310,8 @@ pub trait Decoder: Send + 'static {
     /// Prepare input and storage before entering a checked decode quantum.
     ///
     /// Completed PCM, EOF, and errors remain unchanged until the following decode call
-    /// consumes them. Pending is provisional and may be refreshed by later preparation.
+    /// consumes them. Pending and Advanced are provisional and may be refreshed by later
+    /// preparation, which continues the Advanced work without waiting for input.
     fn prepare_next_chunk(&mut self) {}
 
     /// Prepare with an explicit waiting policy for this call.
