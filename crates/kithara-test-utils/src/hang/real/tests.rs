@@ -103,7 +103,7 @@ mod native {
             first_dump: &'a Cell<Option<Duration>>,
         }
 
-        impl super::HangDump for SlowContext<'_> {
+        impl HangDump for SlowContext<'_> {
             fn dump_json(&self) -> String {
                 if self.first_dump.get().is_none() {
                     self.first_dump.set(Some(self.started.elapsed()));
@@ -439,7 +439,7 @@ mod native {
 
         // Per-process subdir (nextest is process-per-test) so concurrent tests
         // and stale runs never share this scratch path.
-        let dir: PathBuf = std::env::temp_dir().join(format!(
+        let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-detector-dump-test-{}",
             std::process::id()
         ));
@@ -489,9 +489,7 @@ mod native {
             ("stress_current", "NEXTEST_STRESS_CURRENT"),
             ("stress_total", "NEXTEST_STRESS_TOTAL"),
         ] {
-            let expected = std::env::var(env_name)
-                .ok()
-                .filter(|value| !value.is_empty());
+            let expected = env::var(env_name).ok().filter(|value| !value.is_empty());
             assert_eq!(
                 parsed["nextest"][field].as_str(),
                 expected.as_deref(),
@@ -504,7 +502,7 @@ mod native {
 
     #[kithara::test]
     fn write_dump_uses_collision_resistant_names() {
-        let dir: PathBuf = std::env::temp_dir().join(format!(
+        let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-detector-collision-test-{}",
             std::process::id()
         ));
@@ -536,7 +534,7 @@ mod native {
             }
         }
 
-        let dir: PathBuf = std::env::temp_dir().join(format!(
+        let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-detector-invalid-json-test-{}",
             std::process::id()
         ));
@@ -625,7 +623,7 @@ mod native {
     #[kithara::test(native, flash(false))]
     fn watchdog_panic_is_not_duplicated_as_a_panic_dump() {
         install_panic_dump();
-        let dir: PathBuf = std::env::temp_dir().join(format!(
+        let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-panic-suppress-test-{}",
             std::process::id()
         ));
