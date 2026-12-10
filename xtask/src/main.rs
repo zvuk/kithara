@@ -81,6 +81,8 @@ enum Command {
     Affected(affected::AffectedArgs),
     /// Run libFuzzer targets under the policy their manifest declares.
     Fuzz(fuzz::FuzzArgs),
+    /// Verify or replay the fuzz custody envelope a CI artifact carried.
+    FuzzCustody(fuzz::CustodyArgs),
     /// Run or validate the declared Miri selection.
     Miri(miri::MiriArgs),
     /// Measure one native child without changing its execution environment.
@@ -167,6 +169,7 @@ fn work() -> anyhow::Result<()> {
         Command::TestUtils => test_utils::run(&ctx),
         Command::Affected(ref args) => affected::run(args, &ctx),
         Command::Fuzz(ref args) => fuzz::run(args, &ctx),
+        Command::FuzzCustody(ref args) => fuzz::run_custody(args, &ctx),
         Command::Miri(ref args) => miri::run(args, &ctx),
         #[cfg(unix)]
         Command::MeasureChild(ref args) => measure_child::run(args),

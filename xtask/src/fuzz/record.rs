@@ -109,6 +109,7 @@ pub(crate) struct CorpusIdentity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct InvocationRecord {
     pub(crate) kind: String,
     pub(crate) record_version: u64,
@@ -164,6 +165,7 @@ impl InvocationRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct OutcomeRecord {
     pub(crate) kind: String,
     pub(crate) invocation_checksum: String,
@@ -172,9 +174,11 @@ pub(crate) struct OutcomeRecord {
     pub(crate) classification: Classification,
     pub(crate) exit_code: Option<i32>,
     pub(crate) notes: Vec<String>,
+    #[serde(default)]
+    pub(crate) findings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ReadRecord {
     #[serde(rename = "record_checksum")]
     pub(crate) checksum: String,

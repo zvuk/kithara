@@ -66,14 +66,14 @@ pub(crate) fn run(
     let binary = target_dir.join(&host).join("release").join(&target.name);
     ensure!(binary.is_file(), "missing binary {}", binary.display());
 
-    let opts = process_options(&target.policy, scope);
+    let artifacts = artifacts_dir(&root, &target.name);
+    let opts = process_options(&target.policy, scope, &artifacts);
     let help = cmd_out(None, &binary, &["-help=1"], true)?;
     admit_options_from_help(&help, &opts)
         .with_context(|| format!("{} lacks bounded options", binary.display()))?;
     let binary_sha256 = record::sha256_file(&binary)?;
 
     let stamp = stamp();
-    let artifacts = artifacts_dir(&root, &target.name);
     let receipts = receipts_dir(&root, &target.name);
     let (mode, corpus, input, replay_input) = match scope {
         Scope::Campaign { .. } => {
@@ -136,6 +136,11 @@ pub(crate) fn run(
         .filter_map(|l| l.trim().strip_prefix(consts::TARGET_NOTE))
         .map(|s| s.trim().to_owned())
         .collect();
+    let findings = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(consts::ARTIFACT_NOTE))
+        .map(|s| s.trim().to_owned())
+        .collect();
     let outcome_path = receipts.join(format!("outcome-{stamp}.json"));
     let outcome = OutcomeRecord {
         kind: consts::OUTCOME_KIND.to_owned(),
@@ -145,6 +150,7 @@ pub(crate) fn run(
         classification,
         exit_code,
         notes,
+        findings,
     };
     record::write_pretty(&outcome_path, &outcome)?;
     Ok(Outcome {
@@ -154,11 +160,11 @@ pub(crate) fn run(
     })
 }
 
-fn artifacts_dir(root: &Path, target: &str) -> PathBuf {
+pub(crate) fn artifacts_dir(root: &Path, target: &str) -> PathBuf {
     root.join(consts::FUZZ_DIR).join("artifacts").join(target)
 }
 
-fn receipts_dir(root: &Path, target: &str) -> PathBuf {
+pub(crate) fn receipts_dir(root: &Path, target: &str) -> PathBuf {
     artifacts_dir(root, target).join(consts::RECEIPTS_DIR)
 }
 
@@ -197,7 +203,7 @@ fn tool_identity(root: &Path) -> Result<ToolIdentity> {
     })
 }
 
-fn rel(root: &Path, path: &Path) -> String {
+pub(crate) fn rel(root: &Path, path: &Path) -> String {
     let normalized = fs::canonicalize(root)
         .ok()
         .zip(fs::canonicalize(path).ok())
@@ -302,7 +308,7 @@ fn prepare_corpus(
     }))
 }
 
-fn process_options(policy: &ResolvedPolicy, scope: &Scope<'_>) -> Vec<String> {
+fn process_options(policy: &ResolvedPolicy, scope: &Scope<'_>, artifacts: &Path) -> Vec<String> {
     let tail = match scope {
         Scope::Campaign { seconds } => format!("-max_total_time={seconds}"),
         Scope::Replay { .. } => "-runs=1".to_owned(),
@@ -313,6 +319,7 @@ fn process_options(policy: &ResolvedPolicy, scope: &Scope<'_>) -> Vec<String> {
         format!("-rss_limit_mb={r}"),
         format!("-max_len={m}"),
         tail,
+        format!("-artifact_prefix={}/", artifacts.display()),
     ]
 }
 
@@ -647,7 +654,7 @@ mod tests {
         let stalled = dir.path().join("stalled");
         fs::write(&stalled, b"kithara-fuzz-stalled-open").expect("write");
         let (out, rec) = replay(&root, &inv, tgt, &stalled);
-        let opts = process_options(&tgt.policy, &Scope::Replay { input: &stalled });
+        let opts = process_options(&tgt.policy, &Scope::Replay { input: &stalled }, &artifacts);
         let (text, ok, tag) =
             execute_writing_probe_on_start(&root, &tgt.name, &stalled, &opts, &out.sealed);
         let to = Classification::Timeout;

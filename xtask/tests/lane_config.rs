@@ -849,3 +849,70 @@ fn apple_test_lane_matches_target_dependencies() {
     );
     assert_eq!(apple["cargo"]["profile"], workspace["cargo"]["profile"]);
 }
+
+/// The deep-fuzz lane keeps its custody envelope through the existing artifact
+/// contract: the catalog declares the directory, GitHub's shared lane uploader
+/// reads that declaration, and the GitLab job mirrors it. Evidence that has to
+/// outlive the worker needs all three to agree.
+#[test]
+fn deep_fuzz_artifact_declaration_matrix() {
+    let config = xtask_config();
+    let lanes = ci_lanes(&config);
+    let artifact = lanes["deep-fuzz"]["artifact"]
+        .as_table()
+        .expect("deep-fuzz declares what it leaves behind");
+    assert_eq!(artifact["name"].as_str(), Some("fuzz-custody"));
+    assert_eq!(artifact["path"].as_str(), Some("tests/fuzz/artifacts"));
+    assert_eq!(
+        artifact["when"].as_str(),
+        Some("always"),
+        "collection runs on the failure path too"
+    );
+
+    for (name, lane) in lanes {
+        if name == "deep-fuzz" {
+            continue;
+        }
+        let other = lane
+            .get("artifact")
+            .and_then(toml::Value::as_table)
+            .and_then(|entry| entry.get("name"))
+            .and_then(toml::Value::as_str);
+        assert_ne!(
+            other,
+            Some("fuzz-custody"),
+            "`{name}` would overwrite the fuzz custody artifact"
+        );
+    }
+
+    let pipeline: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+        &fs::read_to_string(workspace_root().join(".gitlab/ci/linux.yml"))
+            .expect("the Linux pipeline is readable"),
+    )
+    .expect("the Linux pipeline is valid YAML");
+    let artifacts = &pipeline["linux:deep-fuzz"]["artifacts"];
+    assert_eq!(artifacts["when"].as_str(), Some("always"));
+    assert_eq!(artifacts["expire_in"].as_str(), Some("30 days"));
+    let paths: Vec<&str> = artifacts["paths"]
+        .as_sequence()
+        .expect("the job names its artifact paths")
+        .iter()
+        .filter_map(serde_yaml_ng::Value::as_str)
+        .collect();
+    assert!(
+        paths.contains(&"tests/fuzz/artifacts"),
+        "the job retains the directory the catalog declares: {paths:?}"
+    );
+    assert!(
+        paths.contains(&".ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json"),
+        "the job keeps its own cache evidence: {paths:?}"
+    );
+
+    let ignored = fs::read_to_string(workspace_root().join(".gitignore")).expect("gitignore");
+    assert!(
+        ignored
+            .lines()
+            .any(|line| line.trim() == "tests/fuzz/artifacts"),
+        "retained evidence never enters a commit"
+    );
+}
