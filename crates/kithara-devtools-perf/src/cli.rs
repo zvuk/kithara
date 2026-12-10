@@ -126,7 +126,7 @@ struct TraceCli {
 pub fn run(args: &PerfArgs, ctx: &Ctx) -> Result<()> {
     match &args.command {
         PerfCommand::Bench(args) => super::bench::run(args, ctx),
-        PerfCommand::CallbackTail(args) => super::callback_tail::run(args),
+        PerfCommand::CallbackTail(args) => super::callback_tail::run(args, &ctx.root),
         PerfCommand::Matrix(cli) => {
             let run_id = match &cli.run_id {
                 Some(id) => id.clone(),

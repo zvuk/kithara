@@ -10,7 +10,10 @@ pub(crate) fn sample_observation_json() -> serde_json::Value {
 
 mod callback_tail_verdict_controls {
     use std::{
-        fs, thread,
+        ffi::OsString,
+        fs,
+        path::Path,
+        thread,
         time::{Duration, Instant},
     };
 
@@ -30,6 +33,10 @@ mod callback_tail_verdict_controls {
             profile::{
                 CollectorStatus, ProbeReceipt, SupervisedRunner, apply_collector_outcome,
                 parse_probe_executable, persist_report, remaining_budget,
+            },
+            rtsan::{
+                Backend, EnabledRecords, dtrace_command, dtrace_word, executed_pass,
+                parse_lib_test_executable, staged_library_name, verify_enabled_records,
             },
         },
         consts,
@@ -453,5 +460,223 @@ mod callback_tail_verdict_controls {
         let drops = "dtrace: 4 drops on CPU 0\n";
         assert_eq!(parse_dtrace_drops(drops), 4);
         assert!(verify_event_log(&complete, drops, 3).is_err());
+    }
+
+    #[test]
+    fn lib_test_executable_is_read_from_cargo_json() {
+        let artifact = |name: &str, kind: &str, test: bool, exe: Option<&str>| {
+            serde_json::json!({
+                "reason": "compiler-artifact",
+                "package_id": "path+file:///repo/crates/kithara-host#kithara-host@0.1.0",
+                "manifest_path": "/repo/crates/kithara-host/Cargo.toml",
+                "features": ["usdt"],
+                "fresh": true,
+                "filenames": [],
+                "executable": exe,
+                "target": {
+                    "kind": [kind],
+                    "crate_types": [kind],
+                    "name": name,
+                    "src_path": "/repo/crates/kithara-host/src/lib.rs",
+                    "edition": "2024",
+                    "doc": true,
+                    "doctest": true,
+                    "test": test
+                },
+                "profile": {
+                    "opt_level": "0",
+                    "debuginfo": 2,
+                    "debug_assertions": true,
+                    "overflow_checks": true,
+                    "test": test
+                }
+            })
+        };
+        let lib = artifact("kithara_host", "lib", false, None);
+        let other = artifact("kithara_other", "lib", true, Some("/target/debug/other"));
+        let bin = artifact("kithara_host", "bin", true, Some("/target/debug/bin"));
+        let test_bin = artifact(
+            "kithara_host",
+            "lib",
+            true,
+            Some("/target/debug/kithara_host-abc"),
+        );
+        let jsonl = format!("{lib}\n{other}\n{bin}\n{test_bin}\n");
+        assert_eq!(
+            parse_lib_test_executable(jsonl.as_bytes(), "kithara_host")
+                .expect("test executable")
+                .to_string_lossy(),
+            "/target/debug/kithara_host-abc"
+        );
+        assert!(
+            parse_lib_test_executable(
+                format!("{lib}\n{other}\n{bin}\n").as_bytes(),
+                "kithara_host"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_lib_test_executable(
+                format!("{test_bin}\n{test_bin}\n").as_bytes(),
+                "kithara_host"
+            )
+            .is_err()
+        );
+        assert!(parse_lib_test_executable(b"not json\n".as_slice(), "kithara_host").is_err());
+    }
+
+    #[test]
+    fn a_dtrace_command_escapes_its_words_instead_of_quoting_them() {
+        assert_eq!(dtrace_word("/tmp/plain"), "/tmp/plain");
+        assert_eq!(dtrace_word("/tmp/a b/c"), "/tmp/a\\ b/c");
+        assert_eq!(dtrace_word("back\\slash"), "back\\\\slash");
+        assert_eq!(dtrace_word("tab\there"), "tab\\\there");
+        assert_eq!(
+            dtrace_command(
+                Path::new("/tmp/dir with space/kithara_host"),
+                "--exact x --nocapture"
+            ),
+            "/tmp/dir\\ with\\ space/kithara_host --exact x --nocapture"
+        );
+    }
+
+    #[test]
+    fn a_passing_case_is_found_on_either_stream() {
+        let name = "session::native_engine::cpal::tests::case";
+        let line = format!("        PASS [   0.004s] kithara-host::lib {name}");
+        assert!(executed_pass(&line, name));
+        assert!(!executed_pass(
+            &line,
+            "session::native_engine::cpal::tests::other"
+        ));
+        assert!(!executed_pass(
+            "        FAIL [   0.004s] kithara-host::lib",
+            name
+        ));
+    }
+
+    #[test]
+    fn staged_runtime_names_follow_the_host_triple() {
+        assert_eq!(
+            staged_library_name("x86_64-unknown-linux-gnu").expect("x86"),
+            "libclang_rt.rtsan_linux_x86_64.a"
+        );
+        assert_eq!(
+            staged_library_name("aarch64-unknown-linux-gnu").expect("arm"),
+            "libclang_rt.rtsan_linux_aarch64.a"
+        );
+        assert_eq!(
+            staged_library_name("aarch64-apple-darwin").expect("apple"),
+            "libclang_rt.rtsan_osx_dynamic.dylib"
+        );
+        assert!(staged_library_name("x86_64-pc-windows-msvc").is_err());
+    }
+
+    #[test]
+    fn the_standalone_backend_carries_its_staging_into_every_child() {
+        let value = |env: &[(String, OsString)], name: &str| {
+            env.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+        };
+        let standalone = Backend {
+            toolchain: None,
+            flags: "--cfg rtsan --cfg rtsan_standalone".to_owned(),
+            symbolizer: None,
+            standalone: true,
+            lib_path: Some("/staged/libclang_rt.rtsan_osx_dynamic.dylib".to_owned()),
+        };
+        let build = standalone.build_env();
+        let run = standalone.run_env("symbolize=1");
+        for env in [&build, &run] {
+            assert_eq!(
+                value(env, "RUSTFLAGS").as_deref(),
+                Some("--cfg rtsan --cfg rtsan_standalone")
+            );
+            assert_eq!(
+                value(env, "RUSTDOCFLAGS").as_deref(),
+                Some("--cfg rtsan --cfg rtsan_standalone")
+            );
+            assert_eq!(value(env, "RTSAN_ENABLE").as_deref(), Some("1"));
+            assert_eq!(
+                value(env, "RTSAN_LIB_PATH").as_deref(),
+                Some("/staged/libclang_rt.rtsan_osx_dynamic.dylib")
+            );
+        }
+        assert!(value(&build, "RTSAN_OPTIONS").is_none());
+        assert_eq!(value(&run, "RTSAN_OPTIONS").as_deref(), Some("symbolize=1"));
+        assert_eq!(value(&run, "RUST_BACKTRACE").as_deref(), Some("0"));
+
+        let instrumented = Backend {
+            toolchain: Some("+nightly".to_owned()),
+            flags: "-Zsanitizer=realtime --cfg rtsan".to_owned(),
+            symbolizer: None,
+            standalone: false,
+            lib_path: None,
+        };
+        assert!(value(&instrumented.build_env(), "RTSAN_ENABLE").is_none());
+        assert!(value(&instrumented.build_env(), "RTSAN_LIB_PATH").is_none());
+    }
+
+    #[test]
+    fn enabled_records_require_declared_geometry_and_ordering() {
+        let (b, e, err) = (
+            consts::OP_OUTPUT_CALLBACK_BEGIN,
+            consts::OP_OUTPUT_CALLBACK_END,
+            consts::OP_OUTPUT_STREAM_ERROR,
+        );
+        let shift = consts::CALLBACK_END_SUBCHUNKS_SHIFT;
+        let g = geom(2, 3);
+        let expect = EnabledRecords {
+            format_code: 3,
+            begin_frames: &[128, 500],
+            end_subchunks: &[1, 4],
+        };
+        let mut log = String::new();
+        log += &log_line(1_000, b, [7, 1, 128, 48_000, g]);
+        log += &log_line(1_100, e, [7, 1, 128, 1 << shift, 0]);
+        log += &log_line(2_000, b, [7, 2, 500, 48_000, g]);
+        log += &log_line(2_100, e, [7, 2, 500, 4 << shift, 0]);
+        assert!(verify_enabled_records(&log, &expect).is_ok());
+
+        let variant = |format_code, begin_frames, end_subchunks| EnabledRecords {
+            format_code,
+            begin_frames,
+            end_subchunks,
+        };
+        assert!(verify_enabled_records("", &expect).is_err());
+        assert!(verify_enabled_records(&log, &variant(3, &[128], &[1])).is_err());
+        assert!(verify_enabled_records(&log, &variant(3, &[128, 512], &[1, 4])).is_err());
+        assert!(verify_enabled_records(&log, &variant(3, &[128, 500], &[1, 3])).is_err());
+        assert!(verify_enabled_records(&log, &variant(1, &[128, 500], &[1, 4])).is_err());
+
+        // An end record that closes before its begin, an interleaved interval, a
+        // mismatched pair, a pair from another stream, an out-of-order sequence
+        // or a device error must all be rejected.
+        let mut inverted = log_line(2_000, b, [7, 1, 128, 48_000, g]);
+        inverted += &log_line(1_000, e, [7, 1, 128, 1 << shift, 0]);
+        assert!(verify_enabled_records(&inverted, &variant(3, &[128], &[1])).is_err());
+
+        let mut interleaved = log_line(1_000, b, [7, 1, 128, 48_000, g]);
+        interleaved += &log_line(1_500, b, [7, 2, 500, 48_000, g]);
+        interleaved += &log_line(2_000, e, [7, 1, 128, 1 << shift, 0]);
+        interleaved += &log_line(2_500, e, [7, 2, 500, 4 << shift, 0]);
+        assert!(verify_enabled_records(&interleaved, &expect).is_err());
+
+        let mut mismatched = log_line(1_000, b, [7, 1, 128, 48_000, g]);
+        mismatched += &log_line(1_100, e, [7, 2, 128, 1 << shift, 0]);
+        assert!(verify_enabled_records(&mismatched, &variant(3, &[128], &[1])).is_err());
+
+        let mut other_stream = log_line(1_000, b, [9, 1, 128, 48_000, g]);
+        other_stream += &log_line(1_100, e, [7, 1, 128, 1 << shift, 0]);
+        assert!(verify_enabled_records(&other_stream, &variant(3, &[128], &[1])).is_err());
+
+        let mut out_of_order = log_line(1_000, b, [7, 2, 128, 48_000, g]);
+        out_of_order += &log_line(1_100, e, [7, 2, 128, 1 << shift, 0]);
+        assert!(verify_enabled_records(&out_of_order, &variant(3, &[128], &[1])).is_err());
+
+        let mut with_error = log.clone();
+        with_error += &log_line(3_000, err, [7, 3, 0, 0, 0]);
+        assert!(verify_enabled_records(&with_error, &expect).is_err());
     }
 }

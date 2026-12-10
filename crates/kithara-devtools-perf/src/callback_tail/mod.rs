@@ -1,6 +1,7 @@
 mod collector;
 mod model;
 mod profile;
+mod rtsan;
 
 #[cfg(test)]
 mod tests;
