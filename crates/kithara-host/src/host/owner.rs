@@ -284,15 +284,17 @@ where
     /// Creates a Host whose session drives the decorated base owner.
     ///
     /// # Errors
-    /// Returns [`PlayError::InvalidParameter`] for invalid settings and
-    /// [`PlayError::Session`] with [`SessionError::BeatGridIdAllocation`] when
-    /// identities are exhausted. Browser graph or stream startup failures also
-    /// return [`PlayError::Session`]; offline task reservation or startup failures
-    /// return [`PlayError::Internal`].
+    /// Returns [`PlayError::InvalidParameter`] for invalid settings, a
+    /// `max_sample_rate` above 768 kHz, or a starting `sample_rate` above
+    /// `max_sample_rate`. Returns [`PlayError::Session`] with
+    /// [`SessionError::BeatGridIdAllocation`] when identities are exhausted.
+    /// Browser graph or stream startup failures also return [`PlayError::Session`].
+    /// Offline task reservation or startup failures return [`PlayError::Internal`].
     pub fn layered<L>(config: HostConfig<S>, layer: L) -> Result<Self, PlayError>
     where
         L: FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     {
+        config.validate_sample_rates()?;
         let channel_config = config.channel_config();
         match config {
             HostConfig::Realtime {
@@ -301,6 +303,7 @@ where
                 output_block_frames,
                 fx_rack,
                 limiter,
+                max_sample_rate,
                 settings,
                 ..
             } => {
@@ -314,7 +317,7 @@ where
                         output_block_frames,
                     },
                     channel_config,
-                    crate::rt::SessionOutput::new(limiter, fx_rack, pools),
+                    crate::rt::SessionOutput::new(limiter, fx_rack, max_sample_rate, pools),
                     settings,
                     layer,
                 )
@@ -351,10 +354,11 @@ where
     /// Creates a realtime or offline Host with its base owner.
     ///
     /// # Errors
-    /// Returns [`PlayError::InvalidParameter`] for invalid settings,
-    /// [`PlayError::Session`] for exhausted identities or browser startup
-    /// failures, and [`PlayError::Internal`] for offline task reservation or
-    /// startup failures.
+    /// Returns [`PlayError::InvalidParameter`] for invalid settings, a
+    /// `max_sample_rate` above 768 kHz, or a starting `sample_rate` above
+    /// `max_sample_rate`. Returns [`PlayError::Session`] for exhausted identities
+    /// or browser startup failures, and [`PlayError::Internal`] for offline task
+    /// reservation or startup failures.
     pub fn new(config: HostConfig<S>) -> Result<Self, PlayError> {
         Self::layered(config, |core| core)
     }

@@ -43,7 +43,7 @@ mod fixture {
             root,
             root_view,
             SessionBufferConfig::default(),
-            SessionOutput::new(LimiterConfig::default(), Vec::new(), pools()),
+            SessionOutput::new(LimiterConfig::default(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, pools()),
             Live::new(settings).expect("fixture settings"),
             crate::HostConfig::builder(pools())
                 .settings(settings)

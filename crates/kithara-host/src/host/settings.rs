@@ -25,8 +25,9 @@ use crate::{
 )]
 #[non_exhaustive]
 pub struct HostSettings {
-    /// Rate the Host asks the output to run at, 44.1 kHz unless changed and at
-    /// most 768 kHz. A change restarts the output route at the new rate.
+    /// Rate the Host asks the output to run at, 44.1 kHz unless changed,
+    /// bounded by the session maximum. A change restarts the output route at
+    /// the new rate.
     #[config(
         live(owner),
         check = Self::sample_rate_bounds,
@@ -46,15 +47,23 @@ pub struct HostSettings {
 }
 
 impl HostSettings {
-    /// `sample_rate` if the session output runs at it, or the refusal naming
-    /// `sample_rate`.
+    /// The static setting check uses the global sample rate ceiling.
     fn sample_rate_bounds(sample_rate: NonZeroU32) -> Result<NonZeroU32, PlayError> {
-        if sample_rate <= consts::MAX_SAMPLE_RATE {
-            Ok(sample_rate)
+        Self::check_sample_rate(sample_rate, consts::MAX_SAMPLE_RATE_CEILING, "sample_rate")
+    }
+
+    /// Host construction and live changes check the output rate against the session maximum.
+    pub(crate) fn check_sample_rate(
+        rate: NonZeroU32,
+        maximum: NonZeroU32,
+        name: &str,
+    ) -> Result<NonZeroU32, PlayError> {
+        if rate <= maximum {
+            Ok(rate)
         } else {
             Err(PlayError::InvalidParameter {
-                name: "sample_rate".to_owned(),
-                value: sample_rate.get().to_f32().unwrap_or(f32::INFINITY),
+                name: name.to_owned(),
+                value: rate.get().to_f32().unwrap_or(f32::INFINITY),
             })
         }
     }

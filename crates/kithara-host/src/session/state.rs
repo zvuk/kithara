@@ -525,6 +525,7 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
         &mut state.start_stream_fn,
         &mut ctx,
         sample_rate,
+        state.output.max_sample_rate(),
         &mut state.deck_nodes,
         None,
     ) {
@@ -1062,7 +1063,7 @@ mod tests {
     #[kithara::test]
     fn a_rejected_output_chain_leaves_none_of_its_nodes_behind() {
         let mut state = test_state(crate::session::offline::mock::start);
-        state.output = SessionOutput::new(lookahead(), Vec::new(), pools_with_budget(0));
+        state.output = SessionOutput::new(lookahead(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, pools_with_budget(0));
         ensure_stream_ready(&mut *state).expect("the offline stream starts");
         let nodes = |state: &TestState| -> Vec<NodeID> {
             state
@@ -1087,7 +1088,7 @@ mod tests {
         assert!(matches!(again, SessionError::Graph(_)), "{again}");
         assert_eq!(nodes(&state), before);
 
-        state.output = SessionOutput::new(lookahead(), Vec::new(), pools());
+        state.output = SessionOutput::new(lookahead(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, pools());
         ensure_ctx(&mut *state).expect("a region with room installs the chain");
         render_block(&mut state, 0);
     }
@@ -1098,9 +1099,9 @@ mod tests {
     /// highest rate itself is served with the whole chain.
     #[kithara::test]
     fn a_stream_the_device_runs_faster_than_a_session_serves_is_refused() {
-        let highest = crate::consts::MAX_SAMPLE_RATE;
+        let highest = NonZeroU32::new(96_000).expect("configured maximum");
         let running_at = |device_rate: NonZeroU32| {
-            crate::session::tests::graph::state_for(
+            let mut state = crate::session::tests::graph::state_for(
                 NonZeroU32::new(48_000).expect("fixture rate"),
                 move |ctx, _rate, _decks| {
                     let processor = ctx
@@ -1116,10 +1117,12 @@ mod tests {
                         _backend: processor,
                     })
                 },
-            )
+            );
+            state.output = SessionOutput::new(lookahead(), Vec::new(), highest, pools());
+            state
         };
 
-        let mut faster = running_at(highest.saturating_add(1));
+        let mut faster = running_at(NonZeroU32::new(192_000).expect("faster device rate"));
         let error = ensure_ctx(&mut faster).expect_err("a faster stream is refused");
         assert!(matches!(error, SessionError::StreamStart(_)), "{error}");
         assert!(faster.ctx.is_none());
@@ -1143,7 +1146,7 @@ mod tests {
         let mut state = crate::session::tests::graph::state_for(rate, |_ctx, _rate, _decks| {
             Ok(SessionStream::Realtime { _backend: () })
         });
-        state.output = SessionOutput::new(lookahead(), Vec::new(), pools_with_budget(0));
+        state.output = SessionOutput::new(lookahead(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, pools_with_budget(0));
         ensure_ctx(&mut state).expect("a stopped context starts without the output chain");
         assert!(state.session_output_node_id.is_none());
         let deck = DeckMixerConfig::default();
@@ -1181,7 +1184,7 @@ mod tests {
         assert!(state.session_output_node_id.is_none());
         assert_eq!(node_count(&state), stopped);
 
-        state.output = SessionOutput::new(lookahead(), Vec::new(), pools());
+        state.output = SessionOutput::new(lookahead(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, pools());
         ensure_ctx(&mut state).expect("a region with room installs the chain");
         assert!(state.session_output_node_id.is_some());
         assert!(state.session_limiter_node_id.is_some());

@@ -321,13 +321,9 @@ fn a_failed_resume_stays_in_route_recovery_until_a_new_stream_starts() {
 #[kithara::test]
 fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
     let mut state = IdleSession::with_start(IdleSession::start);
-    state.output = SessionOutput::new(
-        LimiterConfig::builder()
+    state.output = SessionOutput::new(LimiterConfig::builder()
             .lookahead_ms(LookaheadMs::try_from(5.0).expect("lookahead"))
-            .build(),
-        Vec::new(),
-        pools(),
-    );
+            .build(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, pools());
     state.add_deck();
     let master = state.session_output_node_id.expect("master node");
     let ctx = state.ctx_mut().expect("context");

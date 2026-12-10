@@ -10,7 +10,7 @@ use {
     kithara_worker::{DispatcherConfig, TaskConfig, WorkerConfig},
 };
 
-use crate::{HostSettings, consts, rt::FxRack};
+use crate::{HostSettings, PlayError, consts, rt::FxRack};
 
 /// Output backend selected for a realtime `Host` session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -52,6 +52,8 @@ pub enum HostConfig<S> {
         fx_rack: FxRack<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
+        /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
+        max_sample_rate: NonZeroU32,
         /// Settings the Host starts with; they change while it runs.
         settings: HostSettings,
     },
@@ -77,6 +79,8 @@ pub enum HostConfig<S> {
         fx_rack: FxRack<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
+        /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
+        max_sample_rate: NonZeroU32,
         /// Settings the Host starts with; they change while it runs.
         settings: HostSettings,
         /// Shared worker configuration for the session scheduler.
@@ -105,6 +109,7 @@ impl<S> HostConfig<S> {
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
         #[builder(default)] fx_rack: FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
+        #[builder(default = consts::DEFAULT_MAX_SAMPLE_RATE)] max_sample_rate: NonZeroU32,
         #[builder(default)] settings: HostSettings,
     ) -> Self {
         Self::Realtime {
@@ -116,6 +121,7 @@ impl<S> HostConfig<S> {
             max_deck_slots,
             fx_rack,
             limiter,
+            max_sample_rate,
             settings,
         }
     }
@@ -163,6 +169,20 @@ impl<S> HostConfig<S> {
         }
     }
 
+    /// Highest output rate the session serves.
+    #[must_use]
+    pub const fn max_sample_rate(&self) -> NonZeroU32 {
+        match *self {
+            Self::Realtime {
+                max_sample_rate, ..
+            } => max_sample_rate,
+            #[cfg(feature = "offline")]
+            Self::Offline {
+                max_sample_rate, ..
+            } => max_sample_rate,
+        }
+    }
+
     /// Settings the Host starts with.
     #[must_use]
     pub const fn settings(&self) -> HostSettings {
@@ -171,5 +191,19 @@ impl<S> HostConfig<S> {
             #[cfg(feature = "offline")]
             Self::Offline { settings, .. } => *settings,
         }
+    }
+
+    pub(crate) fn validate_sample_rates(&self) -> Result<(), PlayError> {
+        let max_sample_rate = HostSettings::check_sample_rate(
+            self.max_sample_rate(),
+            consts::MAX_SAMPLE_RATE_CEILING,
+            "max_sample_rate",
+        )?;
+        HostSettings::check_sample_rate(
+            self.settings().sample_rate(),
+            max_sample_rate,
+            "sample_rate",
+        )?;
+        Ok(())
     }
 }

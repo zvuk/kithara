@@ -56,11 +56,7 @@ impl DeckSession {
             root_view,
             OfflineTaskConfig::builder()
                 .declared_latency(Duration::ZERO)
-                .output(SessionOutput::new(
-                    LimiterConfig::default(),
-                    Vec::new(),
-                    pools(),
-                ))
+                .output(SessionOutput::new(LimiterConfig::default(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, pools()))
                 .settings(
                     Live::new(HostSettings::builder().sample_rate(sample_rate).build())
                         .expect("the fixture settings are valid"),
