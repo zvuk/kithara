@@ -324,30 +324,6 @@ fn accepted_proposal_excludes_later_controls_until_execution() {
     );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
-fn publication_racing_worker_expiry_never_splits_two_inboxes() {
-    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
-    let [first, second] = participants.try_into().expect("two votes");
-    let (mut a, mut ai) = pair(1, 0);
-    let (mut b, mut bi) = pair(1, 0);
-    a.propose(Frame(64), batch(7, &[]), first).expect("first");
-    b.propose(Frame(64), batch(8, &[]), second).expect("second");
-    ai.prepare_timed(Frame(0), |_| Ok(()));
-    bi.prepare_timed(Frame(0), |_| Ok(()));
-    let worker = thread::spawn(move || run_block(&mut ai, 64, 1));
-    let published = owner.publish().is_ok();
-    let first = worker
-        .join()
-        .expect("worker completes independently of the owner");
-    let second = run_block(&mut bi, 64, 1);
-    assert_eq!(first, if published { vec![(0, 7)] } else { Vec::new() });
-    assert_eq!(second, if published { vec![(0, 8)] } else { Vec::new() });
-    assert_eq!(outcomes(&mut a).len(), 1);
-    assert_eq!(outcomes(&mut b).len(), 1);
-    assert_eq!((a.available(), b.available()), (1, 1));
-}
-
 #[kithara::test]
 fn a_stale_proposal_aborts_without_shifting_the_recorded_basis() {
     let (mut owner, mut participants) = Publication::new(NonZeroUsize::MIN);
@@ -506,37 +482,6 @@ fn a_committed_batch_is_not_rejected_by_a_published_proposal() {
     );
     assert_eq!(run_block(&mut inbox, 0, 1), [(0, 3)]);
     assert_eq!(outcomes(&mut sender).len(), 1);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
-#[case::ready(false)]
-#[case::aborted(true)]
-fn readiness_registration_racing_a_vote_keeps_a_wake(#[case] abort: bool) {
-    let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
-    let mut vote = votes.pop().expect("vote");
-    let consumer = thread::spawn(move || {
-        let (wake, wakes) = waker();
-        let result = owner.poll_ready(&mut Context::from_waker(&wake));
-        (owner, result, wakes)
-    });
-    if abort {
-        vote.abort();
-    } else {
-        vote.prepare();
-    }
-    let (owner, result, wakes) = consumer.join().expect("poll completed");
-    let terminal = if abort {
-        PublicationState::Aborted
-    } else {
-        PublicationState::Ready
-    };
-    assert_eq!(owner.state(), terminal);
-    if result.is_pending() {
-        assert!(wakes.count() > 0, "pending registration must be woken");
-    } else {
-        assert_eq!(result, Poll::Ready(terminal));
-    }
 }
 
 #[kithara::test]
@@ -732,5 +677,63 @@ fn preparation_projects_only_published_predecessors_and_execution_rechecks_the_b
         assert!(due.is_none());
         assert!(sender.receipts().any(|receipt| receipt.seq() == b
             && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use super::*;
+
+    #[kithara::test]
+    fn publication_racing_worker_expiry_never_splits_two_inboxes() {
+        let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+        let [first, second] = participants.try_into().expect("two votes");
+        let (mut a, mut ai) = pair(1, 0);
+        let (mut b, mut bi) = pair(1, 0);
+        a.propose(Frame(64), batch(7, &[]), first).expect("first");
+        b.propose(Frame(64), batch(8, &[]), second).expect("second");
+        ai.prepare_timed(Frame(0), |_| Ok(()));
+        bi.prepare_timed(Frame(0), |_| Ok(()));
+        let worker = thread::spawn(move || run_block(&mut ai, 64, 1));
+        let published = owner.publish().is_ok();
+        let first = worker
+            .join()
+            .expect("worker completes independently of the owner");
+        let second = run_block(&mut bi, 64, 1);
+        assert_eq!(first, if published { vec![(0, 7)] } else { Vec::new() });
+        assert_eq!(second, if published { vec![(0, 8)] } else { Vec::new() });
+        assert_eq!(outcomes(&mut a).len(), 1);
+        assert_eq!(outcomes(&mut b).len(), 1);
+        assert_eq!((a.available(), b.available()), (1, 1));
+    }
+
+    #[kithara::test]
+    #[case::ready(false)]
+    #[case::aborted(true)]
+    fn readiness_registration_racing_a_vote_keeps_a_wake(#[case] abort: bool) {
+        let (owner, mut votes) = Publication::new(NonZeroUsize::MIN);
+        let mut vote = votes.pop().expect("vote");
+        let consumer = thread::spawn(move || {
+            let (wake, wakes) = waker();
+            let result = owner.poll_ready(&mut Context::from_waker(&wake));
+            (owner, result, wakes)
+        });
+        if abort {
+            vote.abort();
+        } else {
+            vote.prepare();
+        }
+        let (owner, result, wakes) = consumer.join().expect("poll completed");
+        let terminal = if abort {
+            PublicationState::Aborted
+        } else {
+            PublicationState::Ready
+        };
+        assert_eq!(owner.state(), terminal);
+        if result.is_pending() {
+            assert!(wakes.count() > 0, "pending registration must be woken");
+        } else {
+            assert_eq!(result, Poll::Ready(terminal));
+        }
     }
 }
