@@ -37,6 +37,22 @@ where
         Ok(())
     }
 
+    /// A seat exchanging the current receiver: it waits for its own receipt
+    /// before `target` can be released.
+    pub(in crate::queue) fn seat_in_flight(&self, target: Target) -> bool {
+        target.seated()
+            && self
+                .active_current_index()
+                .and_then(|index| self.active.get(index))
+                .is_some_and(|current| {
+                    current.track.snapshot().as_ref().status != PlayingStatus::Released
+                        && self
+                            .incoming_index(target.to)
+                            .and_then(|index| self.active.get(index))
+                            .is_some_and(|incoming| current.slot == incoming.slot)
+                })
+    }
+
     pub(in crate::queue) fn cancel_target(
         &mut self,
         out: &mut Outbox<'_>,
@@ -44,19 +60,7 @@ where
         let Some(target) = self.target else {
             return Ok(());
         };
-        // A seat exchanging the current receiver waits for its own receipt.
-        if target.seated()
-            && let Some(current) = self
-                .active_current_index()
-                .and_then(|index| self.active.get(index))
-                .filter(|current| {
-                    current.track.snapshot().as_ref().status != PlayingStatus::Released
-                })
-            && let Some(incoming) = self
-                .incoming_index(target.to)
-                .and_then(|index| self.active.get(index))
-            && current.slot == incoming.slot
-        {
+        if self.seat_in_flight(target) {
             return Err(QueueError::NotReady(target.to));
         }
         let consumed = target.auto
@@ -254,7 +258,7 @@ where
         });
         for index in ready {
             if self.finish_load(index)? {
-                self.transition_loaded(out)?;
+                self.enter_armed(out)?;
             } else {
                 self.cancel_target(out).map_err(play_error)?;
             }

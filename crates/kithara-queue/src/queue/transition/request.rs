@@ -219,12 +219,19 @@ where
         }
         let failed = matches!(self.tracks.status(id), Some(TrackStatus::Failed(_)));
         if !auto && !failed && self.can_resume_current(id, reason) {
-            if self.target.is_some_and(|target| !target.auto) {
+            // The sounding track takes its start before the armed transition
+            // is released: a refusal leaves the transition armed.
+            let standing = self.target.filter(|target| !target.auto);
+            if let Some(target) = standing
+                && self.seat_in_flight(target)
+            {
+                return Err(QueueError::NotReady(target.to));
+            }
+            let sent = self.transport(TrackCommand::Play { at }, out)?;
+            if standing.is_some() {
                 self.cancel_target(out)?;
             }
-            return self
-                .transport(TrackCommand::Play { at }, out)
-                .map_err(Into::into);
+            return Ok(sent);
         }
         if !auto && !failed && self.target.is_some_and(|target| target.to == id) {
             return self.retarget_request(request, settings, out);
@@ -303,7 +310,7 @@ where
             .and_then(|index| self.active.get(index))
             .and_then(|active| active.load)
             .map(LoadState::seq);
-        self.transition_loaded(out)
+        self.enter_armed(out)
             .map(|sent| sent.or(load))
             .map_err(Into::into)
     }
@@ -324,18 +331,7 @@ where
             playing,
             ..
         } = request;
-        self.cancel_target(out)?;
-        if !auto {
-            for index in self.active.indices(|active| {
-                active.item != id && active.role == Role::Preloaded && active.load.is_none()
-            }) {
-                let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-                self.release_track(index, out)?;
-                self.tracks.set_status(item, TrackStatus::Consumed);
-            }
-            self.reap_released();
-        }
-        self.target = Some(Target {
+        let target = Target {
             playing,
             to: id,
             bound,
@@ -347,9 +343,28 @@ where
             continued: None,
             repeat: None,
             chained: false,
-        });
+        };
+        // An exact entry a successor already holds is admitted before this
+        // request replaces anything, so its refusal changes nothing.
+        if matches!(bound, Some(TargetBound::At(_)))
+            && self.target.is_none()
+            && !self.active.iter().any(idle_preload(id))
+            && let Some(sent) = self.enter_held(target, out)?
+        {
+            return Ok(Some(sent));
+        }
+        self.cancel_target(out)?;
+        if !auto {
+            for index in self.active.indices(idle_preload(id)) {
+                let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
+                self.release_track(index, out)?;
+                self.tracks.set_status(item, TrackStatus::Consumed);
+            }
+            self.reap_released();
+        }
+        self.target = Some(target);
         match self.load_track(id, Role::Incoming, output, out) {
-            Ok(load) => match self.transition_loaded(out) {
+            Ok(load) => match self.enter_armed(out) {
                 Ok(sent) => Ok(sent.or(load)),
                 Err(error) => {
                     self.cancel_target(out)?;
@@ -364,6 +379,39 @@ where
                 Err(error)
             }
         }
+    }
+
+    /// Admits the entry of a successor that already holds its media on the
+    /// deck. `Ok(None)` leaves the request to the ordinary path; an error
+    /// refused it while the target and the successor stood as they did.
+    fn enter_held(
+        &mut self,
+        target: Target,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let Some(index) = self.active.position(|active| {
+            active.item == target.to && matches!(active.role, Role::Preloaded | Role::Incoming)
+        }) else {
+            return Ok(None);
+        };
+        let held = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.role;
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NoActiveSlot)?
+            .role = Role::Incoming;
+        self.target = Some(target);
+        let entered = self.transition_loaded(out);
+        if entered.as_ref().is_ok_and(|sent| sent.is_some()) {
+            return entered;
+        }
+        // Nothing entered: the successor waits where it did unless the
+        // transition released it.
+        if self.target.take().is_some()
+            && let Some(active) = self.active.get_mut(index)
+        {
+            active.role = held;
+        }
+        entered
     }
 
     pub(super) fn initial_attachment(&self, index: usize) -> Result<bool, PlayError> {
@@ -394,6 +442,19 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    /// Enters the armed target when its participants take the handover. One
+    /// still holding a published speed refuses with `NotReady` until its
+    /// receipt: the target then stays for the owner's next turn.
+    pub(in crate::queue) fn enter_armed(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        match self.transition_loaded(out) {
+            Err(PlayError::NotReady) if self.target.is_some() => Ok(None),
+            entered => entered,
+        }
+    }
+
     pub(in crate::queue) fn transition_loaded(
         &mut self,
         out: &mut Outbox<'_>,
@@ -750,7 +811,7 @@ where
             .is_some_and(|target| self.incoming_index(target.to) == Some(index));
         let applied = matches!(settled, Settled::Applied { .. });
         if applied && self.finish_load(index)? {
-            self.transition_loaded(out)?;
+            self.enter_armed(out)?;
         } else if !applied {
             self.reject_load(index, settled, wanted, out)?;
         } else if wanted {
@@ -835,4 +896,10 @@ where
         });
         Ok(())
     }
+}
+
+/// A track loaded ahead of the current one and waiting outside a transition
+/// to `keep`: not that item, preloaded and opened.
+fn idle_preload<T>(keep: TrackId) -> impl Fn(&Active<T>) -> bool {
+    move |active| active.item != keep && active.role == Role::Preloaded && active.load.is_none()
 }

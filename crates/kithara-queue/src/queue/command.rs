@@ -404,14 +404,16 @@ where
                 .as_mut()
                 .ok_or(PlayError::NotReady)?
                 .set_playing(false);
-            return self.transition_loaded(out).map_err(Into::into);
+            return self.enter_armed(out).map_err(Into::into);
         }
+        // The sounding track takes its stop before the queue drops what it
+        // armed: a refusal leaves everything armed.
+        let sent = self.transport(TrackCommand::Pause { at }, out)?;
         if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
             target.set_playing(false);
         }
         self.cancel_auto(out)?;
-        self.transport(TrackCommand::Pause { at }, out)
-            .map_err(Into::into)
+        Ok(sent)
     }
 
     fn play_at(
@@ -450,10 +452,12 @@ where
             );
         }
         if self.active_current_index().is_some() {
+            // The sounding track takes its start before the armed transition
+            // is told to play: a refusal leaves the transition as it was.
+            let sent = self.transport(TrackCommand::Play { at }, out)?;
             if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
                 target.set_playing(true);
             }
-            let sent = self.transport(TrackCommand::Play { at }, out)?;
             if let Some(id) = self.current {
                 self.tracks.set_status(id, TrackStatus::Consumed);
             }
@@ -463,7 +467,7 @@ where
                 .as_mut()
                 .ok_or(PlayError::NotReady)?
                 .set_playing(true);
-            self.transition_loaded(out).map_err(Into::into)
+            self.enter_armed(out).map_err(Into::into)
         } else {
             self.next_target(
                 Transition::None,
