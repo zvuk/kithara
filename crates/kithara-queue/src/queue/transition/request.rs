@@ -285,79 +285,6 @@ where
             })
     }
 
-    fn retarget_request(
-        &mut self,
-        request: TransitionRequest,
-        settings: CrossfadeSettings,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let TransitionRequest {
-            at,
-            id,
-            transition,
-            reason,
-            playing,
-            ..
-        } = request;
-        let standing = self.target;
-        let withdrawn = self.pending_handover.is_some();
-        if self.target.is_some_and(|target| target.auto) {
-            self.withdraw_transition(out)?;
-        }
-        let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
-        if target.auto {
-            target.auto = false;
-            target.bound = self
-                .clock
-                .map(|(now, delivery)| TargetBound::Flexible(Bound::AtOrAfter(now + delivery)));
-        }
-        if let When::At(frame) = at {
-            target.bound = Some(TargetBound::At(frame));
-        }
-        target.set_playing(playing);
-        target.settings = settings;
-        target.transition = transition;
-        target.reason = reason;
-        let load = self
-            .incoming_index(id)
-            .and_then(|index| self.active.get(index))
-            .and_then(|active| active.load)
-            .map(LoadState::seq);
-        if matches!(at, When::At(_)) && !withdrawn {
-            // An exact entry is admitted before the retarget rewrites or
-            // withdraws the armed transition: its refusal, or an entry that
-            // cannot proceed now, restores the transition as it stood.
-            let refused = match self.enter_armed(out) {
-                Ok(Some(sent)) => return Ok(Some(sent)),
-                Ok(None) => PlayError::NotReady,
-                Err(error) => error,
-            };
-            if self.target.is_some() {
-                self.target = standing;
-            }
-            return Err(refused.into());
-        }
-        self.enter_armed(out)
-            .map(|sent| sent.or(load))
-            .map_err(Into::into)
-    }
-
-    /// Releases the tracks loaded ahead of `keep` and waiting outside a
-    /// transition to it.
-    fn release_idle_preloads(
-        &mut self,
-        keep: TrackId,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        for index in self.active.indices(idle_preload(keep)) {
-            let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-            self.release_track(index, out)?;
-            self.tracks.set_status(item, TrackStatus::Consumed);
-        }
-        self.reap_released();
-        Ok(())
-    }
-
     fn begin_transition(
         &mut self,
         request: TransitionRequest,
@@ -388,22 +315,9 @@ where
             chained: false,
         };
         // An exact entry is admitted before this request replaces anything:
-        // its refusal, or an entry that cannot proceed now, leaves the queue
-        // as it found it. Exact entries are refused, never queued.
+        // its refusal leaves the queue as it found it.
         if matches!(bound, Some(TargetBound::At(_))) {
-            let standing = self.target;
-            let entered = match self.enter_held(target, out) {
-                Ok(Some(sent)) => sent,
-                Ok(None) => return Err(PlayError::NotReady.into()),
-                Err(error) => return Err(error.into()),
-            };
-            if let Some(replaced) = standing {
-                self.retire_replaced(replaced, out)?;
-            }
-            if !auto {
-                self.release_idle_preloads(id, out)?;
-            }
-            return Ok(Some(entered));
+            return self.enter_exact(target, auto, output, out);
         }
         self.cancel_target(out)?;
         if !auto {
@@ -477,7 +391,7 @@ where
     /// deck. `Ok(None)` means it cannot enter here: an untimed request falls
     /// back to the ordinary path, an exact one is refused. An error refused
     /// it while the target and the successor stood as they did.
-    fn enter_held(
+    pub(super) fn enter_held(
         &mut self,
         target: Target,
         out: &mut Outbox<'_>,
@@ -954,6 +868,6 @@ where
 
 /// A track loaded ahead of the current one and waiting outside a transition
 /// to `keep`: not that item, preloaded and opened.
-fn idle_preload<T>(keep: TrackId) -> impl Fn(&Active<T>) -> bool {
+pub(super) fn idle_preload<T>(keep: TrackId) -> impl Fn(&Active<T>) -> bool {
     move |active| active.item != keep && active.role == Role::Preloaded && active.load.is_none()
 }

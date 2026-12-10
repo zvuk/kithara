@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 
 use kithara_command::{Inbox, Publication, PublicationState};
 use kithara_events::TrackId;
-use kithara_play::{Position, Track, TrackCommand};
+use kithara_play::{CrossfadeSettings, Position, Track, TrackCommand};
 use kithara_render::{
     LaneApplied, LaneProtocol,
     bridge::{DeckEvent, Slot, SlotMark},
@@ -17,7 +17,9 @@ use kithara_worker::Worker;
 
 use super::*;
 use crate::{
-    AdvanceReason, Transition,
+    AdvanceReason,
+    CrossfadeLength::Seconds,
+    Transition,
     mock::{
         answer_loaded, answer_open, finish, fixture_chunk, fixture_uri, load_seq,
         pending_selection, requested_load, selected_load_seq, synthetic_loaded, synthetic_request,
@@ -675,12 +677,18 @@ async fn an_exact_entry_refuses_over_an_armed_automatic(#[by_ref] worker_owner: 
     custody.publish(&mut owner);
 
     // The automatic end-of-track transition is armed for the successor and
-    // cannot enter over the published child.
+    // cannot enter over the published child. Its crossfade keeps it from
+    // chaining onto the successor, which never reaches the sounding track.
     let output = mock::output(None).get();
     custody
         .pass(|queue, out| {
             queue.next_target(
-                Transition::None,
+                Transition::CrossfadeWith {
+                    settings: CrossfadeSettings {
+                        duration: Seconds(0.01),
+                        ..CrossfadeSettings::default()
+                    },
+                },
                 AdvanceReason::NaturalEof,
                 When::Next,
                 true,
@@ -721,7 +729,8 @@ async fn an_exact_entry_refuses_over_an_armed_automatic(#[by_ref] worker_owner: 
             .expect("the successor stays on the deck");
         assert_eq!(
             queue.active.get(held).expect("successor").role,
-            Role::Preloaded
+            Role::Incoming,
+            "the armed automatic keeps its successor as it promoted it"
         );
     });
 
@@ -748,11 +757,12 @@ async fn an_exact_entry_refuses_over_an_armed_automatic(#[by_ref] worker_owner: 
 }
 
 #[kithara::test(tokio)]
-async fn an_exact_entry_refuses_before_it_replaces_the_armed_transition(
+async fn an_exact_entry_refuses_before_it_releases_an_idle_preload(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
     let mut custody = Custody::sounding(&worker_owner.0).await;
     custody.preload();
+    let second = custody.second;
     let third = TrackId::allocate();
     let third_source = fixture_uri(custody.directory.path(), "third.wav");
     custody
@@ -763,11 +773,6 @@ async fn an_exact_entry_refuses_before_it_replaces_the_armed_transition(
         })
         .expect("the third item is queued");
     custody.preload_id(third);
-    let (first, second) = (custody.first, custody.second);
-    // A repeated segment arms the automatic transition to the current item.
-    custody
-        .pass(|queue, out| queue.repeat_one(SessionFrame::new(1_024), out))
-        .expect("the repeat arms");
     let (mut owner, _child) = custody.propose();
     custody.publish(&mut owner);
 
@@ -780,12 +785,13 @@ async fn an_exact_entry_refuses_before_it_replaces_the_armed_transition(
             }),
             Err(PlayError::NotReady)
         ),
-        "an exact entry is refused before it replaces the armed transition"
+        "an exact entry is refused before it releases the idle preload"
     );
     custody.pass(|queue, _| {
-        let target = queue.target.expect("the armed transition stays");
-        assert_eq!(target.to, first, "the refusal leaves the armed transition");
-        assert!(target.repeat.is_some(), "and its repeat");
+        assert!(
+            queue.target.is_none(),
+            "the refusal queues no future target"
+        );
         assert!(queue.pending_handover.is_none());
         let held = queue
             .active

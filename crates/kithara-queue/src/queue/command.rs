@@ -707,6 +707,7 @@ where
                 .and_then(|target| self.incoming_index(target.to))
         });
         let Some(index) = index else {
+            self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
         };
@@ -714,15 +715,18 @@ where
         if !matches!(self.held_position, Some(SeekPosition::Pending { .. }))
             && Self::holds_position(&active.track, to)
         {
+            self.yield_staged_source(changing, out)?;
             self.held_position = None;
             return Ok(None);
         }
         if matches!(active.load, Some(LoadState::Opening(_))) {
+            self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
         }
         let item = active.item;
         let sent = active.track.seek(to, out)?;
+        self.yield_staged_source(changing, out)?;
         self.withdraw_auto(out)?;
         self.held_position = sent.map(|sent| SeekPosition::Pending {
             item,
@@ -731,6 +735,21 @@ where
             segment: None,
         });
         Ok(sent.map(SeekBatch::seq))
+    }
+
+    /// A staged source change gives way to a seek that reaches the sounding
+    /// track. A seek that sends nothing yields it at once, since nothing can
+    /// refuse it; one that reaches the track yields it only once the track
+    /// took it, so a refusal leaves the change staged.
+    fn yield_staged_source(
+        &mut self,
+        changing: Option<TrackId>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), QueueError> {
+        if changing.is_some() {
+            self.cancel_target(out)?;
+        }
+        Ok(())
     }
 
     pub(super) fn holds_position(track: &F::Track, to: Position) -> bool {
