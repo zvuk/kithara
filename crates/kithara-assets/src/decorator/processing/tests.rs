@@ -1,6 +1,7 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Barrier;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Barrier,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use kithara_platform::{CancelToken, sync::Arc, thread, time::Duration};
 use kithara_storage::{

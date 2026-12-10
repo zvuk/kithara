@@ -1,12 +1,8 @@
 #![forbid(unsafe_code)]
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
 use super::core::EvictConfig;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::index::schema::{LruEntryFile, LruIndexFile};
 
 /// In-memory state of the LRU index.
 #[derive(Clone, Debug, Default)]
@@ -111,56 +107,62 @@ impl LruState {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl From<&LruState> for LruIndexFile {
-    fn from(state: &LruState) -> Self {
-        let mut entries = BTreeMap::new();
-        for (root, entry) in &state.by_root {
-            entries.insert(
-                root.clone(),
-                LruEntryFile {
-                    last_touch: entry.last_touch,
-                    bytes: entry.bytes,
-                },
-            );
-        }
-        Self {
-            entries,
-            version: 1,
-            clock: state.clock,
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl From<LruIndexFile> for LruState {
-    fn from(file: LruIndexFile) -> Self {
-        let mut by_root = HashMap::new();
-        for (root, entry) in file.entries {
-            by_root.insert(
-                root,
-                LruEntry {
-                    last_touch: entry.last_touch,
-                    bytes: entry.bytes,
-                },
-            );
-        }
-
-        Self {
-            by_root,
-            clock: file.clock,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct LruEntry {
     bytes: Option<u64>,
     last_touch: u64,
 }
 
-#[cfg(test)]
+/// Conversions to and from the persisted record, which exists only off wasm.
 #[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::collections::{BTreeMap, HashMap};
+
+    use super::{LruEntry, LruState};
+    use crate::index::schema::{LruEntryFile, LruIndexFile};
+
+    impl From<&LruState> for LruIndexFile {
+        fn from(state: &LruState) -> Self {
+            let mut entries = BTreeMap::new();
+            for (root, entry) in &state.by_root {
+                entries.insert(
+                    root.clone(),
+                    LruEntryFile {
+                        last_touch: entry.last_touch,
+                        bytes: entry.bytes,
+                    },
+                );
+            }
+            Self {
+                entries,
+                version: 1,
+                clock: state.clock,
+            }
+        }
+    }
+
+    impl From<LruIndexFile> for LruState {
+        fn from(file: LruIndexFile) -> Self {
+            let mut by_root = HashMap::new();
+            for (root, entry) in file.entries {
+                by_root.insert(
+                    root,
+                    LruEntry {
+                        last_touch: entry.last_touch,
+                        bytes: entry.bytes,
+                    },
+                );
+            }
+
+            Self {
+                by_root,
+                clock: file.clock,
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use kithara_platform::time::Duration;
     use kithara_test_utils::kithara;

@@ -8,8 +8,9 @@ use kithara_test_utils::{bufpool::pools, kithara};
 use tempfile::tempdir;
 
 use super::support::{
-    LiteralLayout, PinsIndex, has_committed_resource, literal_layouts, pending, resource, source,
-    xor_processor,
+    LiteralLayout, literal_layouts, pending,
+    platform::{PinsIndex, has_committed_resource},
+    resource, source, xor_processor,
 };
 
 fn load_pins(root_dir: &Path) -> HashSet<String> {

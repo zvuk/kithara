@@ -1,64 +1,13 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::fs;
 use std::ops::Range;
 
 use kithara_platform::{
     CancelToken, thread,
     time::{Duration, Instant},
 };
-#[cfg(target_arch = "wasm32")]
-use kithara_storage::MemResource;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_storage::Resource;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_storage::{MmapOptions, MmapResource};
 use kithara_storage::{ResourceRead, ResourceStatus, StorageError, StorageResource, WaitOutcome};
-#[cfg(target_arch = "wasm32")]
-use kithara_test_utils::bufpool::pools;
 use kithara_test_utils::{TestTempDir, cancel_token, kithara, temp_dir};
 
-#[cfg(target_arch = "wasm32")]
-use crate::support::mem_resource_with_bytes;
-use crate::support::read_bytes;
-
-#[cfg(not(target_arch = "wasm32"))]
-type TestResource = MmapResource;
-#[cfg(target_arch = "wasm32")]
-type TestResource = MemResource;
-
-fn open_test_resource(temp_dir: &TestTempDir, name: &str, cancel: CancelToken) -> TestResource {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        open_mmap_at(temp_dir.path().join(name), None, cancel)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (temp_dir, name);
-        MemResource::new(cancel, pools().get::<u8>())
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn open_test_resource_with_len(
-    temp_dir: &TestTempDir,
-    name: &str,
-    len: u64,
-    cancel: CancelToken,
-) -> TestResource {
-    open_mmap_at(temp_dir.path().join(name), Some(len), cancel)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn open_mmap_at(
-    path: std::path::PathBuf,
-    initial_len: Option<u64>,
-    cancel: CancelToken,
-) -> MmapResource {
-    let opts = MmapOptions::for_path(path)
-        .maybe_initial_len(initial_len)
-        .build();
-    Resource::open(cancel, opts).expect("open should succeed")
-}
+use crate::support::{open_test_resource, platform, read_bytes};
 
 fn assert_wait_times_out<T>(handle: &thread::JoinHandle<T>, timeout: Duration) {
     let deadline = Instant::now() + timeout;
@@ -75,7 +24,7 @@ fn streaming_resource_path_method(temp_dir: TestTempDir, cancel_token: CancelTok
     #[cfg(not(target_arch = "wasm32"))]
     {
         let file_path = temp_dir.path().join("streaming.dat");
-        let streaming = open_mmap_at(file_path.clone(), None, cancel_token);
+        let streaming = platform::open_mmap_at(file_path.clone(), None, cancel_token);
 
         assert_eq!(streaming.path(), Some(file_path.as_path()));
 
@@ -87,14 +36,13 @@ fn streaming_resource_path_method(temp_dir: TestTempDir, cancel_token: CancelTok
 
     #[cfg(target_arch = "wasm32")]
     {
-        let streaming = MemResource::new(cancel_token, pools().get::<u8>());
+        let streaming = open_test_resource(&temp_dir, "streaming.dat", cancel_token);
         assert_eq!(streaming.path(), None);
 
         streaming
             .write_at(0, b"test")
             .expect("write should succeed");
         assert_eq!(streaming.path(), None);
-        let _ = temp_dir;
     }
 }
 
@@ -112,12 +60,12 @@ fn streaming_resource_open_existing_is_committed(temp_dir: TestTempDir, cancel_t
         let file_path = temp_dir.path().join("stream.dat");
 
         {
-            let resource = open_mmap_at(file_path.clone(), None, cancel_token.clone());
+            let resource = platform::open_mmap_at(file_path.clone(), None, cancel_token.clone());
             resource.write_at(0, b"existing data").unwrap();
             resource.commit(Some(13)).unwrap();
         }
 
-        let resource = open_mmap_at(file_path, None, cancel_token);
+        let resource = platform::open_mmap_at(file_path, None, cancel_token);
 
         assert_eq!(resource.next_gap(0, 13), None);
 
@@ -131,7 +79,7 @@ fn streaming_resource_open_existing_is_committed(temp_dir: TestTempDir, cancel_t
 
     #[cfg(target_arch = "wasm32")]
     {
-        let resource = mem_resource_with_bytes(b"existing data", cancel_token);
+        let resource = platform::mem_resource_with_bytes(b"existing data", cancel_token);
         let data = read_bytes(&resource, 0, 13);
         assert_eq!(
             resource.status(),
@@ -276,7 +224,7 @@ fn streaming_resource_reopen_round_trip(
     {
         let file_path = _temp_dir.path().join(file_name);
         {
-            let resource = open_mmap_at(file_path.clone(), None, cancel_token.clone());
+            let resource = platform::open_mmap_at(file_path.clone(), None, cancel_token.clone());
             resource.write_at(0, payload).unwrap();
             let resource = resource.commit(Some(payload.len() as u64)).unwrap();
             resource.wait_range(0..payload.len() as u64).unwrap();
@@ -287,8 +235,8 @@ fn streaming_resource_reopen_round_trip(
             }
         }
 
-        let file_len = fs::metadata(&file_path).unwrap().len();
-        let resource = open_mmap_at(file_path, None, CancelToken::never());
+        let file_len = std::fs::metadata(&file_path).unwrap().len();
+        let resource = platform::open_mmap_at(file_path, None, CancelToken::never());
 
         if wait_after_reopen {
             let outcome = resource.wait_range(0..file_len).unwrap();
@@ -306,7 +254,7 @@ fn streaming_resource_reopen_round_trip(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = file_name;
-        let resource = mem_resource_with_bytes(payload, cancel_token);
+        let resource = platform::mem_resource_with_bytes(payload, cancel_token);
         if wait_after_reopen {
             let outcome = resource.wait_range(0..payload.len() as u64).unwrap();
             assert_eq!(outcome, WaitOutcome::Ready);
@@ -600,7 +548,11 @@ fn streaming_resource_initial_len_hint() {
     let cancel_token = CancelToken::never();
 
     #[cfg(not(target_arch = "wasm32"))]
-    let resource = open_test_resource_with_len(&temp_dir, "initial_hint.dat", 100, cancel_token);
+    let resource = platform::open_mmap_at(
+        temp_dir.path().join("initial_hint.dat"),
+        Some(100),
+        cancel_token,
+    );
 
     #[cfg(target_arch = "wasm32")]
     let resource = {

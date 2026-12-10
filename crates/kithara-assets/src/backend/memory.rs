@@ -151,14 +151,6 @@ where
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn open_absolute_resource(&self, key: &ResourceKey) -> AssetsResult<Option<BaseReader>> {
-        let Some(path) = key.as_absolute_path() else {
-            return Ok(None);
-        };
-        Ok(Some(BaseReader::open_read_only_file(path, &self.cancel)?))
-    }
-
     fn scoped_observer(&self, key: &ResourceKey) -> Arc<dyn AvailabilityObserver> {
         ScopedAvailabilityObserver::new(key.clone(), self.availability.clone())
     }
@@ -231,13 +223,9 @@ where
         identity: Option<&RequestIdentity>,
         _ctx: Option<Self::Context>,
     ) -> AssetsResult<AcquisitionResult<BaseWriter, BaseReader>> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(reader) = self.open_absolute_resource(key)? {
-            return Ok(AcquisitionResult::Ready(reader));
-        }
-
-        if key.is_absolute() {
-            return Err(AssetsError::InvalidKey);
+        if let Some(path) = key.as_absolute_path() {
+            return platform::open_absolute_resource(path, &self.cancel)
+                .map(AcquisitionResult::Ready);
         }
 
         if key.rel_path().is_some_and(str::is_empty) {
@@ -288,13 +276,8 @@ where
         identity: Option<&RequestIdentity>,
         _ctx: Option<Self::Context>,
     ) -> AssetsResult<BaseReader> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(reader) = self.open_absolute_resource(key)? {
-            return Ok(reader);
-        }
-
-        if key.is_absolute() {
-            return Err(AssetsError::InvalidKey);
+        if let Some(path) = key.as_absolute_path() {
+            return platform::open_absolute_resource(path, &self.cancel);
         }
 
         if key.rel_path().is_some_and(str::is_empty) {
@@ -312,21 +295,8 @@ where
     }
 
     fn resource_state(&self, key: &ResourceKey) -> AssetsResult<AssetResourceState> {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = key.as_absolute_path() {
-            return match std::fs::metadata(path) {
-                Ok(metadata) => Ok(AssetResourceState::Committed {
-                    final_len: Some(metadata.len()),
-                }),
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    Ok(AssetResourceState::Missing)
-                }
-                Err(error) => Err(error.into()),
-            };
-        }
-
-        if key.is_absolute() {
-            return Err(AssetsError::InvalidKey);
+            return platform::absolute_resource_state(path);
         }
 
         if key.rel_path().is_some_and(str::is_empty) {
@@ -345,6 +315,55 @@ where
             fn delete_asset(&self, asset_root: &str) -> AssetsResult<()>;
             fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()>;
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod platform {
+    use std::{fs, io::ErrorKind, path::Path};
+
+    use kithara_platform::CancelToken;
+
+    use crate::{
+        error::AssetsResult,
+        resource::{AssetResourceState, BaseReader},
+    };
+
+    pub(super) fn open_absolute_resource(
+        path: &Path,
+        cancel: &CancelToken,
+    ) -> AssetsResult<BaseReader> {
+        Ok(BaseReader::open_read_only_file(path, cancel)?)
+    }
+
+    pub(super) fn absolute_resource_state(path: &Path) -> AssetsResult<AssetResourceState> {
+        match fs::metadata(path) {
+            Ok(metadata) => Ok(AssetResourceState::Committed {
+                final_len: Some(metadata.len()),
+            }),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(AssetResourceState::Missing),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use std::path::Path;
+
+    use kithara_platform::CancelToken;
+
+    use crate::{
+        error::{AssetsError, AssetsResult},
+        resource::{AssetResourceState, BaseReader},
+    };
+
+    pub(super) fn open_absolute_resource(_: &Path, _: &CancelToken) -> AssetsResult<BaseReader> {
+        Err(AssetsError::InvalidKey)
+    }
+
+    pub(super) fn absolute_resource_state(_: &Path) -> AssetsResult<AssetResourceState> {
+        Err(AssetsError::InvalidKey)
     }
 }
 
@@ -414,38 +433,50 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test]
-    fn direct_store_cannot_remove_absolute_resource() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("local_audio.mp3");
-        std::fs::write(&file_path, b"fake audio data").unwrap();
-        let store = make_mem_store();
-        let key = ResourceKey::absolute(&file_path).expect("absolute test path");
+    mod native {
+        use kithara_test_utils::kithara;
 
-        assert!(matches!(
-            store.remove_resource(&key),
-            Err(AssetsError::InvalidKey)
-        ));
-        assert_eq!(std::fs::read(file_path).unwrap(), b"fake audio data");
+        use super::{Assets, AssetsError, ResourceKey, make_mem_store};
+
+        #[kithara::test]
+        fn direct_store_cannot_remove_absolute_resource() {
+            let dir = tempfile::tempdir().unwrap();
+            let file_path = dir.path().join("local_audio.mp3");
+            std::fs::write(&file_path, b"fake audio data").unwrap();
+            let store = make_mem_store();
+            let key = ResourceKey::absolute(&file_path).expect("absolute test path");
+
+            assert!(matches!(
+                store.remove_resource(&key),
+                Err(AssetsError::InvalidKey)
+            ));
+            assert_eq!(std::fs::read(file_path).unwrap(), b"fake audio data");
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
-    #[kithara::test]
-    fn absolute_resources_are_rejected_without_a_filesystem() {
-        let store = make_mem_store();
-        let key = ResourceKey::absolute("/local_audio.mp3").expect("absolute test path");
+    mod wasm {
+        use kithara_test_utils::kithara;
 
-        assert!(matches!(
-            store.acquire_resource(&key, None),
-            Err(AssetsError::InvalidKey)
-        ));
-        assert!(matches!(
-            store.open_resource(&key, None),
-            Err(AssetsError::InvalidKey)
-        ));
-        assert!(matches!(
-            store.resource_state(&key),
-            Err(AssetsError::InvalidKey)
-        ));
+        use super::{Assets, AssetsError, ResourceKey, make_mem_store};
+
+        #[kithara::test]
+        fn absolute_resources_are_rejected_without_a_filesystem() {
+            let store = make_mem_store();
+            let key = ResourceKey::absolute("/local_audio.mp3").expect("absolute test path");
+
+            assert!(matches!(
+                store.acquire_resource(&key, None),
+                Err(AssetsError::InvalidKey)
+            ));
+            assert!(matches!(
+                store.open_resource(&key, None),
+                Err(AssetsError::InvalidKey)
+            ));
+            assert!(matches!(
+                store.resource_state(&key),
+                Err(AssetsError::InvalidKey)
+            ));
+        }
     }
 }

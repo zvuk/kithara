@@ -303,8 +303,7 @@ where
     }
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::{collections::HashSet, fs};
 
@@ -317,7 +316,11 @@ mod tests {
     fn make_pins_disk(dir: &Path) -> PinsIndex {
         let pools = crate::test_pools::pools();
         let path = dir.join("_index").join("pins.bin");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            path.parent()
+                .expect("invariant: pins index path has a parent directory"),
+        )
+        .expect("invariant: test pins index directory can be created");
         PinsIndex::with_persist_at(path, crate::test_pools::byte_buffer(&pools))
     }
 
@@ -345,19 +348,28 @@ mod tests {
 
     /// Write `payload` under `key` and commit it, leaving no live handle.
     fn commit_resource(lease: &LeaseAssets<DiskAssetStore>, key: &ResourceKey, payload: &[u8]) {
-        let AcquisitionResult::Pending(writer) = lease.acquire_resource(key, None).unwrap() else {
+        let AcquisitionResult::Pending(writer) = lease
+            .acquire_resource(key, None)
+            .expect("invariant: fresh test key can acquire a resource")
+        else {
             panic!("a fresh key must acquire a writer");
         };
-        writer.write_at(0, payload).unwrap();
-        let len = u64::try_from(payload.len()).unwrap();
-        drop(writer.commit(Some(len)).unwrap());
+        writer
+            .write_at(0, payload)
+            .expect("invariant: pending test writer accepts payload bytes");
+        let len = u64::try_from(payload.len()).expect("invariant: test payload length fits in u64");
+        drop(
+            writer
+                .commit(Some(len))
+                .expect("invariant: pending test writer commits its complete payload"),
+        );
     }
 
     #[kithara::test(timeout(Duration::from_secs(5)))]
     fn reading_a_committed_resource_does_not_write_the_pins_index() {
         let dir = tempfile::tempdir().unwrap();
         let lease = make_lease(dir.path());
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
         commit_resource(&lease, &key, b"data");
 
         let path = dir.path().join("_index").join("pins.bin");
@@ -379,13 +391,13 @@ mod tests {
     fn reader_lease_still_guards_the_asset_against_eviction() {
         let dir = tempfile::tempdir().unwrap();
         let lease = make_lease(dir.path());
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
         commit_resource(&lease, &key, b"data");
 
         let _reader = lease.open_resource(&key, None).unwrap();
 
         assert!(
-            lease.pins.snapshot().contains(consts::LAYER_ROOT),
+            lease.pins.snapshot().contains(consts::TEST_ASSET_ROOT),
             "a live reader must keep its asset root pinned in memory"
         );
     }
@@ -394,13 +406,13 @@ mod tests {
     fn pin_persists_immediately() {
         let dir = tempfile::tempdir().unwrap();
         let lease = make_lease(dir.path());
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
 
         let _res = lease.acquire_resource(&key, None).unwrap();
 
         let on_disk = load_persisted_pins(dir.path());
         assert!(
-            on_disk.contains(consts::LAYER_ROOT),
+            on_disk.contains(consts::TEST_ASSET_ROOT),
             "pin should be persisted immediately"
         );
     }
@@ -408,12 +420,12 @@ mod tests {
     #[kithara::test(timeout(Duration::from_secs(5)))]
     fn drop_guard_eagerly_persists_unpin() {
         let dir = tempfile::tempdir().unwrap();
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
 
         let lease = make_lease(dir.path());
         let res = lease.acquire_resource(&key, None).unwrap();
 
-        assert!(load_persisted_pins(dir.path()).contains(consts::LAYER_ROOT));
+        assert!(load_persisted_pins(dir.path()).contains(consts::TEST_ASSET_ROOT));
 
         drop(res);
 
@@ -428,7 +440,7 @@ mod tests {
     #[kithara::test(timeout(Duration::from_secs(5)))]
     fn clone_pin_persists_immediately() {
         let dir = tempfile::tempdir().unwrap();
-        let key = ResourceKey::relative(consts::LAYER_ROOT, "audio.mp3");
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
 
         let lease = make_lease(dir.path());
         let lease_clone = lease.clone();
@@ -436,14 +448,14 @@ mod tests {
         let _res = lease_clone.acquire_resource(&key, None).unwrap();
 
         assert!(
-            load_persisted_pins(dir.path()).contains(consts::LAYER_ROOT),
+            load_persisted_pins(dir.path()).contains(consts::TEST_ASSET_ROOT),
             "pin via clone should be persisted immediately"
         );
 
         drop(lease_clone);
 
         assert!(
-            load_persisted_pins(dir.path()).contains(consts::LAYER_ROOT),
+            load_persisted_pins(dir.path()).contains(consts::TEST_ASSET_ROOT),
             "pin should remain while resource handle is alive"
         );
     }

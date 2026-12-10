@@ -4,18 +4,11 @@ mod kithara {
     pub(crate) use kithara_test_macros::test;
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Barrier;
-
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Weak},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::{thread, time::Duration};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::StorageError;
 use crate::{
     Driver, DriverIo, ResourceRead,
     backend::memory::driver::{MemDriver, MemOptions, MemResource},
@@ -183,25 +176,6 @@ fn test_wait_range_ready() {
     assert_eq!(outcome, WaitOutcome::Ready);
 }
 
-#[kithara::test(native)]
-fn test_wait_range_blocks_then_ready() {
-    let res = create_resource();
-    let reader = res.reader();
-
-    // Return the writer from the thread so it outlives the read: dropping an
-    // uncommitted writer now marks the resource failed (anti-hang), which would
-    // otherwise race the availability notify.
-    let handle = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        res.write_at(0, b"delayed data").unwrap();
-        res
-    });
-
-    let outcome = reader.wait_range(0..12).unwrap();
-    assert_eq!(outcome, WaitOutcome::Ready);
-    let _writer = handle.join().unwrap();
-}
-
 #[kithara::test(timeout(Quick))]
 fn test_wait_range_eof() {
     let res = create_resource();
@@ -211,75 +185,6 @@ fn test_wait_range_eof() {
 
     let outcome = res.wait_range(5..10).unwrap();
     assert_eq!(outcome, WaitOutcome::Eof);
-}
-
-#[kithara::test(native)]
-fn test_fail_wakes_waiters() {
-    let res = create_resource();
-    let reader = res.reader();
-
-    let handle = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        res.fail("test error".to_string());
-    });
-
-    let result = reader.wait_range(0..100);
-    assert!(result.is_err());
-    handle.join().unwrap();
-}
-
-#[kithara::test(native)]
-fn test_cancel_wakes_waiters() {
-    let pools = pools();
-    let cancel = CancelToken::never();
-    let res = MemResource::new(cancel.clone(), byte_buffer(&pools));
-
-    let handle = thread::spawn({
-        let cancel = cancel;
-        move || {
-            thread::sleep(Duration::from_millis(50));
-            cancel.cancel();
-        }
-    });
-
-    let result = res.wait_range(0..100);
-    assert!(matches!(result, Err(StorageError::Cancelled)));
-    handle.join().unwrap();
-}
-
-#[kithara::test(native)]
-fn external_cancel_wakes_waiter_without_cancelling_resource() {
-    let pools = pools();
-    let resource_cancel = CancelToken::never();
-    let writer = MemResource::new(resource_cancel.clone(), byte_buffer(&pools));
-    let reader = writer.reader();
-    let wait_cancel = CancelToken::never();
-    let entering_wait = Arc::new(Barrier::new(2));
-
-    let handle = thread::spawn({
-        let entering_wait = Arc::clone(&entering_wait);
-        let wait_cancel = wait_cancel.clone();
-        move || {
-            entering_wait.wait();
-            reader.wait_range_with_cancel(0..4, &wait_cancel)
-        }
-    });
-
-    entering_wait.wait();
-    wait_cancel.cancel();
-
-    assert!(matches!(
-        handle.join().expect("waiter thread must not panic"),
-        Err(StorageError::Cancelled)
-    ));
-    assert!(!resource_cancel.is_cancelled());
-    assert_eq!(writer.status(), ResourceStatus::Active);
-
-    writer.write_at(0, b"done").unwrap();
-    let committed = writer.commit(Some(4)).unwrap();
-    let mut bytes = [0; 4];
-    assert_eq!(committed.read_at(0, &mut bytes).unwrap(), 4);
-    assert_eq!(&bytes, b"done");
 }
 
 #[kithara::test(timeout(Quick))]
@@ -470,4 +375,102 @@ fn test_backward_write_does_not_lose_data() {
     let n = res.read_at(200, &mut buf).unwrap();
     assert_eq!(n, 10);
     assert_eq!(&buf, &[0xbb; 10]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::sync::Barrier;
+
+    use kithara_platform::{thread, time::Duration};
+
+    use super::*;
+    use crate::StorageError;
+
+    #[kithara::test(native)]
+    fn test_wait_range_blocks_then_ready() {
+        let res = create_resource();
+        let reader = res.reader();
+
+        // Return the writer from the thread so it outlives the read: dropping an
+        // uncommitted writer now marks the resource failed (anti-hang), which would
+        // otherwise race the availability notify.
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            res.write_at(0, b"delayed data").unwrap();
+            res
+        });
+
+        let outcome = reader.wait_range(0..12).unwrap();
+        assert_eq!(outcome, WaitOutcome::Ready);
+        let _writer = handle.join().unwrap();
+    }
+
+    #[kithara::test(native)]
+    fn test_fail_wakes_waiters() {
+        let res = create_resource();
+        let reader = res.reader();
+
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            res.fail("test error".to_string());
+        });
+
+        let result = reader.wait_range(0..100);
+        assert!(result.is_err());
+        handle.join().unwrap();
+    }
+
+    #[kithara::test(native)]
+    fn test_cancel_wakes_waiters() {
+        let pools = pools();
+        let cancel = CancelToken::never();
+        let res = MemResource::new(cancel.clone(), byte_buffer(&pools));
+
+        let handle = thread::spawn({
+            let cancel = cancel;
+            move || {
+                thread::sleep(Duration::from_millis(50));
+                cancel.cancel();
+            }
+        });
+
+        let result = res.wait_range(0..100);
+        assert!(matches!(result, Err(StorageError::Cancelled)));
+        handle.join().unwrap();
+    }
+
+    #[kithara::test(native)]
+    fn external_cancel_wakes_waiter_without_cancelling_resource() {
+        let pools = pools();
+        let resource_cancel = CancelToken::never();
+        let writer = MemResource::new(resource_cancel.clone(), byte_buffer(&pools));
+        let reader = writer.reader();
+        let wait_cancel = CancelToken::never();
+        let entering_wait = Arc::new(Barrier::new(2));
+
+        let handle = thread::spawn({
+            let entering_wait = Arc::clone(&entering_wait);
+            let wait_cancel = wait_cancel.clone();
+            move || {
+                entering_wait.wait();
+                reader.wait_range_with_cancel(0..4, &wait_cancel)
+            }
+        });
+
+        entering_wait.wait();
+        wait_cancel.cancel();
+
+        assert!(matches!(
+            handle.join().expect("waiter thread must not panic"),
+            Err(StorageError::Cancelled)
+        ));
+        assert!(!resource_cancel.is_cancelled());
+        assert_eq!(writer.status(), ResourceStatus::Active);
+
+        writer.write_at(0, b"done").unwrap();
+        let committed = writer.commit(Some(4)).unwrap();
+        let mut bytes = [0; 4];
+        assert_eq!(committed.read_at(0, &mut bytes).unwrap(), 4);
+        assert_eq!(&bytes, b"done");
+    }
 }

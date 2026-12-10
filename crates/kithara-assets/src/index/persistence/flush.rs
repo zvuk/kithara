@@ -13,7 +13,7 @@ use kithara_platform::{
     time::Duration,
 };
 
-use super::{cell::PublicationState, worker::WorkerSlot};
+use super::{WorkerSlot, cell::PublicationState};
 use crate::error::AssetsResult;
 
 /// Source that can serialise its in-memory state to disk on demand.
@@ -277,8 +277,7 @@ pub(crate) fn flush_sync<S: Flushable>(source: &Arc<S>) -> AssetsResult<()> {
     flush_sync_locked(source)
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
@@ -358,7 +357,9 @@ mod tests {
         fn flush(&self) -> AssetsResult<()> {
             self.flushes.fetch_add(1, Ordering::AcqRel);
             if let Some(flushed) = &self.flushed {
-                flushed.send(()).unwrap();
+                flushed
+                    .send(())
+                    .expect("invariant: flush completion receiver remains alive");
             }
             Ok(())
         }
@@ -376,7 +377,8 @@ mod tests {
     fn fast_policy() -> FlushPolicy {
         FlushPolicy {
             debounce: Duration::from_millis(10),
-            force_every_n_ops: NonZeroUsize::new(8).unwrap(),
+            force_every_n_ops: NonZeroUsize::new(8)
+                .expect("invariant: test flush operation limit is non-zero"),
         }
     }
 

@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::fs;
 use std::{
     io::{Error as IoError, ErrorKind},
     ops::Range,
@@ -9,8 +7,6 @@ use std::{
 };
 
 use kithara_platform::CancelToken;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_storage::{MmapOptions, MmapResource, OpenMode, Resource};
 use kithara_storage::{ResourceStatus, StorageResource, StorageResult, WaitOutcome};
 
 use super::{RawWriteHandle, ReadSide, WriteSide};
@@ -50,21 +46,6 @@ impl BaseReader {
             inner,
             read_only: false,
         }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn open_read_only_file(path: &Path, cancel: &CancelToken) -> StorageResult<Self> {
-        fs::metadata(path)?;
-        let mmap: MmapResource = Resource::open(
-            cancel.clone(),
-            MmapOptions::for_path(path.to_path_buf())
-                .mode(OpenMode::ReadOnly)
-                .build(),
-        )?;
-        Ok(Self {
-            inner: StorageResource::from(mmap),
-            read_only: true,
-        })
     }
 }
 
@@ -123,6 +104,38 @@ impl ReadSide for BaseReader {
                 range: Range<u64>,
                 cancel: &CancelToken,
             ) -> StorageResult<WaitOutcome>;
+        }
+    }
+}
+
+/// Read-only access to a file in place, which exists only off wasm.
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::{fs, path::Path};
+
+    use kithara_platform::CancelToken;
+    use kithara_storage::{
+        MmapOptions, MmapResource, OpenMode, Resource, StorageResource, StorageResult,
+    };
+
+    use super::BaseReader;
+
+    impl BaseReader {
+        pub(crate) fn open_read_only_file(
+            path: &Path,
+            cancel: &CancelToken,
+        ) -> StorageResult<Self> {
+            fs::metadata(path)?;
+            let mmap: MmapResource = Resource::open(
+                cancel.clone(),
+                MmapOptions::for_path(path.to_path_buf())
+                    .mode(OpenMode::ReadOnly)
+                    .build(),
+            )?;
+            Ok(Self {
+                inner: StorageResource::from(mmap),
+                read_only: true,
+            })
         }
     }
 }

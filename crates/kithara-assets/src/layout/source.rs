@@ -1,14 +1,11 @@
 #![forbid(unsafe_code)]
 
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use url::Url;
 
+pub(crate) use self::platform::local_root;
 use crate::consts;
 
 /// Logical asset whose resources share one cache lifecycle and root.
@@ -82,16 +79,37 @@ pub(crate) fn remote_root(url: &Url, discriminator: Option<&str>) -> String {
     )
 }
 
-pub(crate) fn local_root(path: &Path) -> String {
-    #[cfg(unix)]
-    {
+fn canonical_remote(url: &Url) -> String {
+    let mut canonical = url.clone();
+    canonical.set_query(None);
+    canonical.set_fragment(None);
+    canonical.to_string()
+}
+
+/// Off Windows a path hashes as its encoded bytes: raw bytes on unix, UTF-8 on wasm.
+#[cfg(not(windows))]
+mod platform {
+    use std::path::Path;
+
+    use super::LayoutHasher;
+    use crate::consts;
+
+    pub(crate) fn local_root(path: &Path) -> String {
         let mut hasher = LayoutHasher::new(consts::LOCAL_UNIX_DOMAIN);
-        hasher.update_field(path.as_os_str().as_bytes());
+        hasher.update_field(path.as_os_str().as_encoded_bytes());
         hasher.finish()
     }
+}
 
-    #[cfg(windows)]
-    {
+/// Windows hashes a path as its UTF-16 units, little-endian, under a domain of its own.
+#[cfg(windows)]
+mod platform {
+    use std::{os::windows::ffi::OsStrExt, path::Path};
+
+    use super::LayoutHasher;
+    use crate::consts;
+
+    pub(crate) fn local_root(path: &Path) -> String {
         let byte_len = path.as_os_str().encode_wide().count().saturating_mul(2);
         let mut hasher = LayoutHasher::new(consts::LOCAL_WINDOWS_DOMAIN);
         hasher.update_len(byte_len);
@@ -100,19 +118,4 @@ pub(crate) fn local_root(path: &Path) -> String {
         }
         hasher.finish()
     }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        let path = path.to_string_lossy();
-        let mut hasher = LayoutHasher::new(consts::LOCAL_UNIX_DOMAIN);
-        hasher.update_field(path.as_bytes());
-        hasher.finish()
-    }
-}
-
-fn canonical_remote(url: &Url) -> String {
-    let mut canonical = url.clone();
-    canonical.set_query(None);
-    canonical.set_fragment(None);
-    canonical.to_string()
 }
