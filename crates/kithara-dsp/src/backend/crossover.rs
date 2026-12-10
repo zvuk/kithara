@@ -827,21 +827,16 @@ mod tests {
     /// Drives one scripted block through the scalar, native-SIMD and fallback
     /// chains plus a one-frame-at-a-time reference, asserting bit-exact output
     /// and carried-state parity and the state cycle the shortcut probe observes.
-    fn settled_block<const N: usize>(
-        gain: f64,
-        response: Response,
-        script: &[(usize, [Option<f32>; 2], [Option<usize>; 2])],
-    ) {
+    fn settled_block<const N: usize>(gain: f64, response: Response, script: &[Block]) {
         let mut scalar = chain::<N>(gain);
         let mut native = chain::<N>(gain);
         let mut fallback = chain::<N>(gain);
         let mut reference = chain::<N>(gain);
-        for &(frames, values, cycles) in script {
-            let input: [Vec<f32>; 2] =
-                std::array::from_fn(|channel| lane(frames, values[channel], channel));
+        for &(frames, [left_value, right_value], cycles) in script {
+            let input: [Vec<f32>; 2] = [lane(frames, left_value, 0), lane(frames, right_value, 1)];
             assert_eq!(
                 constant_input(&[&input[0], &input[1]]),
-                values.iter().all(Option::is_some),
+                [left_value, right_value].iter().all(Option::is_some),
                 "constant classification frames{frames}"
             );
             let mut actual = input.clone();
@@ -878,19 +873,25 @@ mod tests {
             }
             let after_one = after_one.expect("first reference frame");
             let after_two = after_two.expect("second reference frame");
-            for (channel, cycle) in cycles.iter().enumerate() {
+            for (channel, (((cycle, entry), after_one), after_two)) in cycles
+                .iter()
+                .zip(&entry)
+                .zip(&after_one)
+                .zip(&after_two)
+                .enumerate()
+            {
                 match cycle {
                     Some(1) => assert_eq!(
-                        after_one[channel], entry[channel],
+                        after_one, entry,
                         "settled period 1 frames{frames} channel{channel}"
                     ),
                     Some(_) => {
                         assert_ne!(
-                            after_one[channel], entry[channel],
+                            after_one, entry,
                             "two-sample cycle first step frames{frames} channel{channel}"
                         );
                         assert_eq!(
-                            after_two[channel], entry[channel],
+                            after_two, entry,
                             "settled period 2 frames{frames} channel{channel}"
                         );
                     }
