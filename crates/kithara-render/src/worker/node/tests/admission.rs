@@ -218,17 +218,21 @@ async fn worker_expiry_and_publication_keep_both_pcm_laws_together(#[case] order
 }
 
 fn assert_geometry(meta: AudioChunkInfo, revision: u64, accepted: bool) {
+    assert_geometry_at(meta, revision, accepted, AT);
+}
+
+fn assert_geometry_at(meta: AudioChunkInfo, revision: u64, accepted: bool, at: u64) {
     let span = meta.source_span.expect("real Warp output geometry");
     assert_eq!(meta.segment, SegmentId::FIRST);
-    let changed = accepted && meta.lane_frame >= AT;
+    let changed = accepted && meta.lane_frame >= at;
     assert_eq!(meta.render_revision, if changed { revision } else { 0 });
     if accepted {
-        assert!(meta.lane_frame >= AT || meta.lane_frame + u64::from(meta.frames) <= AT);
+        assert!(meta.lane_frame >= at || meta.lane_frame + u64::from(meta.frames) <= at);
     }
     for offset in 0..=u64::from(meta.frames) {
         let frame = meta.lane_frame + offset;
-        let source = if accepted && frame >= AT {
-            AT + (frame - AT) * 2
+        let source = if accepted && frame >= at {
+            at + (frame - at) * 2
         } else {
             frame
         };
@@ -377,6 +381,190 @@ async fn a_second_worker_refusal_keeps_the_first_law_and_all_held_pcm(#[case] ov
         ) == !overtake
     );
     let _ = capture(&mut node, &mut receiver, target.frame + 512);
+}
+
+/// Leaves the node with its ring full and one packet rendered that it cannot
+/// queue yet, and returns the frame that packet ends on.
+fn render_past_ring(node: &mut Node) -> u64 {
+    assert_eq!(node.tick(), TickResult::Progress);
+    for _ in 0..32 {
+        if node.pending.is_some() {
+            break;
+        }
+        assert!(matches!(
+            node.tick(),
+            TickResult::Progress | TickResult::Backpressured
+        ));
+    }
+    assert!(node.pending.is_some(), "the node produced beyond its ring");
+    node.source.cursor().frame
+}
+
+/// A lane whose ring is full has one packet rendered that it cannot queue
+/// yet, so its cursor stands on the frame an ASAP proposal takes and the
+/// proposal is due when the lane first reads it. Until that packet is
+/// admitted the lane renders nothing. Expiring the proposal in the service
+/// that voted decided the shared change before a peer on the same worker
+/// got its first turn. The lane keeps the proposal and decides it in the
+/// first service that renders.
+#[kithara::test(tokio)]
+#[case::peer_votes(true)]
+#[case::owner_delayed(false)]
+async fn a_full_lane_keeps_a_due_proposal_until_it_renders(#[case] publish: bool) {
+    let (mut owner, participants) = Publication::new(NonZeroUsize::new(2).expect("two lanes"));
+    let [first, second] = participants.try_into().expect("two unique votes");
+    let (mut node, mut receiver, mut lane) = prepared_node(source(), 1, 1).await;
+    let target = at(render_past_ring(&mut node));
+    let through = target.frame + 1024;
+    let seq = lane.propose(target, speed(2.0), first).expect("first vote");
+    node.synchronize()
+        .expect("a full lane votes where the proposal is due");
+    assert_eq!(node.source.cursor(), target);
+    assert_eq!(
+        owner.state(),
+        PublicationState::Preparing,
+        "a lane that cannot render keeps the proposal it is due on"
+    );
+    node.synchronize().expect("the lane still cannot render");
+    assert_eq!(owner.state(), PublicationState::Preparing);
+    assert!(
+        lane.receipts().next().is_none(),
+        "nothing expired while the packet waits for room"
+    );
+
+    let (mut peer, mut peer_rx, mut peer_lane) = prepared_node(source(), 1, 1).await;
+    let mut peer_output = capture(&mut peer, &mut peer_rx, 128);
+    let peer_seq = peer_lane
+        .propose(target, speed(2.0), second)
+        .expect("second vote");
+    peer.synchronize().expect("the peer votes with lead");
+    assert_eq!(owner.state(), PublicationState::Ready);
+    if publish {
+        owner.publish().expect("both lanes protected the boundary");
+    }
+
+    // The peer processes the publication before the first lane does.
+    while let Some(packet) = peer_rx.pop() {
+        let PcmPacket::Chunk(chunk) = packet else {
+            panic!("source remains healthy");
+        };
+        peer_output.push(*chunk);
+    }
+    let _ = peer.poll_commands(&mut Context::from_waker(Waker::noop()));
+    peer.recycle();
+
+    // The reader takes the queued packet: the pending one is admitted, and
+    // the lane still renders nothing.
+    let mut output = Vec::new();
+    while let Some(packet) = receiver.pop() {
+        let PcmPacket::Chunk(chunk) = packet else {
+            panic!("source remains healthy");
+        };
+        output.push(*chunk);
+    }
+    let _ = node.poll_commands(&mut Context::from_waker(Waker::noop()));
+    node.recycle();
+    assert_eq!(
+        node.tick(),
+        TickResult::Progress,
+        "admitting the pending packet renders nothing"
+    );
+    let applied = publish.then(|| {
+        lane.receipts()
+            .next()
+            .expect("a published decision applies on its frame")
+    });
+    if !publish {
+        assert_eq!(owner.state(), PublicationState::Ready);
+        assert!(
+            lane.receipts().next().is_none(),
+            "an owner that is still delayed keeps the proposal"
+        );
+    }
+
+    // Room for the next packet too: the lane renders now and decides its
+    // proposal itself.
+    while let Some(packet) = receiver.pop() {
+        let PcmPacket::Chunk(chunk) = packet else {
+            panic!("source remains healthy");
+        };
+        output.push(*chunk);
+    }
+    let _ = node.poll_commands(&mut Context::from_waker(Waker::noop()));
+    node.recycle();
+    assert_eq!(
+        node.tick(),
+        TickResult::Progress,
+        "the first service that renders decides the proposal"
+    );
+    assert_eq!(
+        owner.state(),
+        if publish {
+            PublicationState::Published
+        } else {
+            PublicationState::Aborted
+        }
+    );
+    output.extend(capture(&mut node, &mut receiver, through));
+    peer_output.extend(capture(&mut peer, &mut peer_rx, through));
+
+    let (mut control, mut control_rx, _control_lane) = prepared_node(source(), 1, 1).await;
+    let control = capture(&mut control, &mut control_rx, through);
+    let (mut reference, mut reference_rx, mut reference_lane) = prepared_node(source(), 1, 1).await;
+    if publish {
+        reference_lane
+            .send(When::At(target), speed(2.0))
+            .expect("ordinary accepted control");
+    }
+    let reference = capture(&mut reference, &mut reference_rx, through);
+    for (output, revision) in [(&output, seq), (&peer_output, peer_seq)] {
+        assert_eq!(
+            samples(output, target.frame),
+            samples(&control, target.frame)
+        );
+        if publish {
+            assert_eq!(
+                samples(output, through),
+                samples(&reference, through),
+                "a kept proposal applies like a timed speed change"
+            );
+        } else {
+            assert_eq!(
+                samples(output, through),
+                samples(&control, through),
+                "an expired proposal leaves the law alone"
+            );
+        }
+        let mut end = 0;
+        for chunk in output {
+            assert_eq!(chunk.meta.lane_frame, end, "continuous PCM coverage");
+            end += u64::from(chunk.meta.frames);
+            assert_geometry_at(chunk.meta, revision.get(), publish, target.frame);
+        }
+        assert!(end >= through);
+        assert!(
+            end > target.frame,
+            "the capture covers the frame the proposal applies on"
+        );
+    }
+    let first = applied
+        .or_else(|| lane.receipts().next())
+        .expect("one terminal receipt");
+    assert_eq!(first.seq(), seq);
+    let peer_receipt = peer_lane.receipts().next().expect("one terminal receipt");
+    assert_eq!(peer_receipt.seq(), peer_seq);
+    for receipt in [first, peer_receipt] {
+        if publish {
+            assert!(matches!(receipt.outcome(), Outcome::Applied { at, .. } if *at == target));
+        } else {
+            assert!(matches!(
+                receipt.outcome(),
+                Outcome::Rejected(Rejection::Aborted)
+            ));
+        }
+    }
+    assert!(lane.receipts().next().is_none());
+    assert!(peer_lane.receipts().next().is_none());
 }
 
 #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
