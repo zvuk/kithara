@@ -3,14 +3,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use futures::task::AtomicWaker;
 use kithara_abr::{Abr, AbrController, AbrPeerId};
 use kithara_events::EventBus;
-#[cfg(target_arch = "wasm32")]
-use kithara_platform::thread::{keep_worker_alive, spawn};
 use kithara_platform::{
     CancelScope, CancelToken, SerialLane,
     sync::{Arc, Mutex},
     time::Duration,
     tokio,
-    tokio::{sync::mpsc, task},
+    tokio::sync::mpsc,
 };
 use kithara_test_utils::kithara;
 
@@ -19,6 +17,65 @@ use super::{
     registry::{FetchProgress, Registry},
 };
 use crate::RequestId;
+
+/// How the downloader reaches its runtime: the lane fetch completions settle
+/// on, and the task the download loop runs as.
+#[cfg(not(target_arch = "wasm32"))]
+mod platform {
+    use kithara_platform::{
+        SerialLane,
+        sync::Arc,
+        tokio::{sync::mpsc, task},
+    };
+
+    use super::{Downloader, DownloaderInner, RegisteredPeerEntry};
+    use crate::config::DownloaderConfig;
+
+    /// The lane fetch completions settle on, bound to the configured runtime.
+    pub(super) fn lane(config: &DownloaderConfig) -> SerialLane {
+        SerialLane::new(config.runtime.clone())
+    }
+
+    pub(super) fn spawn_run(
+        inner: Arc<DownloaderInner>,
+        rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>,
+    ) {
+        let handle = inner.config.runtime.clone();
+        task::spawn_on(&handle, Downloader::run(inner, rx));
+    }
+}
+
+/// How the downloader reaches its runtime: an unbound lane, and the loop on
+/// a dedicated Web Worker.
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use kithara_platform::{
+        SerialLane,
+        sync::Arc,
+        thread::{keep_worker_alive, spawn},
+        tokio::{sync::mpsc, task},
+    };
+
+    use super::{Downloader, DownloaderInner, RegisteredPeerEntry};
+    use crate::config::DownloaderConfig;
+
+    pub(super) fn lane(_config: &DownloaderConfig) -> SerialLane {
+        SerialLane::default()
+    }
+
+    /// Runs the download loop on a dedicated Web Worker: the decoder blocks the engine worker in
+    /// `wait_range` via `Atomics.wait`, so a `spawn_local` loop on that same worker would never be
+    /// polled and its fetches would never complete the bytes the blocking read waits for.
+    pub(super) fn spawn_run(
+        inner: Arc<DownloaderInner>,
+        rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>,
+    ) {
+        spawn(move || {
+            keep_worker_alive();
+            drop(task::spawn(Downloader::run(inner, rx)));
+        });
+    }
+}
 
 /// Unified downloader — sole HTTP client owner and fetch orchestrator.
 ///
@@ -125,10 +182,7 @@ impl Downloader {
         let mut abr_settings = std::mem::take(&mut config.abr_settings);
         abr_settings.cancel = Some(cancel.clone());
         let abr = AbrController::new(abr_settings);
-        #[cfg(not(target_arch = "wasm32"))]
-        let lane = SerialLane::new(config.runtime.clone());
-        #[cfg(target_arch = "wasm32")]
-        let lane = SerialLane::default();
+        let lane = platform::lane(&config);
         Self {
             _owner: Arc::new(LoopOwner {
                 cancel: cancel.clone(),
@@ -153,7 +207,7 @@ impl Downloader {
         let Some(rx) = self.inner.register_rx.lock().take() else {
             return;
         };
-        Self::spawn_run(Arc::clone(&self.inner), rx);
+        platform::spawn_run(Arc::clone(&self.inner), rx);
     }
 
     pub(super) fn next_request_id(&self) -> RequestId {
@@ -227,28 +281,12 @@ impl Downloader {
         }
         registry.shutdown().await;
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn spawn_run(inner: Arc<DownloaderInner>, rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>) {
-        let handle = inner.config.runtime.clone();
-        task::spawn_on(&handle, Self::run(inner, rx));
-    }
-
-    /// Runs the download loop on a dedicated Web Worker: the decoder blocks the engine worker in
-    /// `wait_range` via `Atomics.wait`, so a `spawn_local` loop on that same worker would never be
-    /// polled and its fetches would never complete the bytes the blocking read waits for.
-    #[cfg(target_arch = "wasm32")]
-    fn spawn_run(inner: Arc<DownloaderInner>, rx: mpsc::UnboundedReceiver<RegisteredPeerEntry>) {
-        spawn(move || {
-            keep_worker_alive();
-            drop(task::spawn(Self::run(inner, rx)));
-        });
-    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use kithara_net::{HttpClient, NetOptions};
+    use kithara_platform::tokio::task;
     use kithara_test_utils::{bufpool::pools, cancel_token, kithara};
 
     use super::*;

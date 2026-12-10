@@ -2,8 +2,6 @@ use kithara_abr::{AbrSettings, AbrSettingsPatch};
 use kithara_config::Config;
 use kithara_derive::Patch;
 use kithara_net::HttpClient;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::tokio::runtime::Handle;
 use kithara_platform::{CancelToken, time::Duration};
 
 /// Configuration for [`Downloader`](super::Downloader).
@@ -47,7 +45,7 @@ pub struct DownloaderConfig {
     /// Tokio runtime on which the download loop runs.
     #[cfg(not(target_arch = "wasm32"))]
     #[config(skip = "runtime resource retained by the downloader", patch(skip))]
-    pub(crate) runtime: Handle,
+    pub(crate) runtime: kithara_platform::tokio::runtime::Handle,
     /// Maximum number of concurrent in-flight fetch commands.
     #[config(builder(default = 5))]
     pub(crate) max_concurrent: usize,
