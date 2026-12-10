@@ -327,39 +327,40 @@ mod tests {
         assert!(format!("{config:?}").contains("ResamplerConfig"));
         assert!(config.validate().is_ok());
     }
-}
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod document_tests {
-    use kithara_test_utils::kithara;
+    /// Documents are parsed with `serde_yaml_ng`, a native-only dev-dependency.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native {
+        use kithara_test_utils::kithara;
 
-    use crate::{ResamplerOptions, ResamplerQuality};
+        use crate::{ResamplerOptions, ResamplerQuality};
 
-    #[kithara::test(native)]
-    fn a_quality_document_key_types_to_the_named_variant() {
-        let quality: ResamplerQuality =
-            serde_yaml_ng::from_str("high\n").expect("the document types");
+        #[kithara::test(native)]
+        fn a_quality_document_key_types_to_the_named_variant() {
+            let quality: ResamplerQuality =
+                serde_yaml_ng::from_str("high\n").expect("the document types");
 
-        assert_eq!(quality, ResamplerQuality::High);
-    }
+            assert_eq!(quality, ResamplerQuality::High);
+        }
 
-    #[kithara::test(native)]
-    fn a_partial_options_document_leaves_the_rest_at_default() {
-        let options: ResamplerOptions =
-            serde_yaml_ng::from_str("chunk_size: 1024\n").expect("the document types");
+        #[kithara::test(native)]
+        fn a_partial_options_document_leaves_the_rest_at_default() {
+            let options: ResamplerOptions =
+                serde_yaml_ng::from_str("chunk_size: 1024\n").expect("the document types");
 
-        assert_eq!(options.chunk_size, 1_024);
-        assert!(
-            (options.max_ratio_adjustment - 8.0).abs() < f64::EPSILON,
-            "an unnamed parameter keeps its default"
-        );
-    }
+            assert_eq!(options.chunk_size, 1_024);
+            assert!(
+                (options.max_ratio_adjustment - 8.0).abs() < f64::EPSILON,
+                "an unnamed parameter keeps its default"
+            );
+        }
 
-    #[kithara::test(native)]
-    fn an_unknown_options_field_is_rejected_and_named() {
-        let error = serde_yaml_ng::from_str::<ResamplerOptions>("resample_ratio: 2.0\n")
-            .expect_err("a typo must not be silently ignored");
+        #[kithara::test(native)]
+        fn an_unknown_options_field_is_rejected_and_named() {
+            let error = serde_yaml_ng::from_str::<ResamplerOptions>("resample_ratio: 2.0\n")
+                .expect_err("a typo must not be silently ignored");
 
-        assert!(error.to_string().contains("resample_ratio"), "{error}");
+            assert!(error.to_string().contains("resample_ratio"), "{error}");
+        }
     }
 }
