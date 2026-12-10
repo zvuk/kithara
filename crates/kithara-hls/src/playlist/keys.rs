@@ -626,13 +626,12 @@ mod tests {
         AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, StorageBackend,
         WriteSide,
     };
-    use kithara_download::{Downloader, DownloaderConfig, Peer};
+    use kithara_download::Peer;
     use kithara_drm::{
         DrmError, KeyProcessor, KeyProcessorRegistry, KeyRequest, KeyRequestFactory,
         KeyRequestResolver, PreparedKeyRequest,
     };
     use kithara_events::EventBus;
-    use kithara_net::{HttpClient, NetOptions};
     use kithara_platform::{
         CancelToken,
         sync::{Arc, Notify},
@@ -871,16 +870,7 @@ mod tests {
         registry: Option<KeyProcessorRegistry>,
         store: &TestAssetStore,
     ) -> TestKeyStore {
-        let downloader = Downloader::new({
-            let config = DownloaderConfig::for_client(HttpClient::new(
-                NetOptions::default(),
-                crate::test_pools::pools(),
-                network_cancel,
-            ));
-            #[cfg(not(target_arch = "wasm32"))]
-            let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
-            config.build()
-        });
+        let downloader = crate::test_downloader::downloader(network_cancel);
         let handle = downloader.register(
             Arc::new(MockPeer {
                 cancel: CancelToken::never(),

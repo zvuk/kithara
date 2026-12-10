@@ -179,7 +179,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     use std::{
         future::{Future, poll_fn},
-        task::{Context, Poll, Wake, Waker},
+        task::{Context, Poll, Waker},
     };
 
     use kithara_abr::{Abr, AbrController, AbrMock, AbrMode, AbrSettings, AbrState, VariantIndex};
@@ -201,8 +201,6 @@ mod tests {
     };
     use kithara_stream::{ActivityWriter, AudioCodec, ContainerFormat, PlayheadState};
     use kithara_test_utils::kithara;
-    #[cfg(not(target_arch = "wasm32"))]
-    use kithara_test_utils::test::usdt;
     use unimock::{MockFn, Unimock, matching};
 
     use super::*;
@@ -221,28 +219,34 @@ mod tests {
     type TestHlsVariant = HlsVariant<crate::test_pools::TestPools>;
     type TestPlanCtx = PlanCtx<crate::test_pools::TestPools>;
 
+    /// The peer wake of a fixture, held open so a test can observe it.
     #[cfg(not(target_arch = "wasm32"))]
-    struct RetainedPeerWake {
-        reader_advanced: Arc<DeferredWake>,
-        reader_gate: Arc<ThreadGate>,
-        measuring: AtomicBool,
-        forwarded: AtomicUsize,
-    }
+    mod native {
+        use std::task::Wake;
 
-    #[cfg(not(target_arch = "wasm32"))]
-    impl Wake for RetainedPeerWake {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
+        use super::*;
+
+        pub(super) struct RetainedPeerWake {
+            pub(super) reader_advanced: Arc<DeferredWake>,
+            pub(super) reader_gate: Arc<ThreadGate>,
+            pub(super) measuring: AtomicBool,
+            pub(super) forwarded: AtomicUsize,
         }
 
-        fn wake_by_ref(self: &Arc<Self>) {
-            if !self.measuring.load(Ordering::Acquire) {
-                return;
+        impl Wake for RetainedPeerWake {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
             }
-            match self.forwarded.fetch_add(1, Ordering::SeqCst) {
-                0 => self.reader_advanced.notify_now(),
-                1 => self.reader_gate.signal(),
-                _ => {}
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                if !self.measuring.load(Ordering::Acquire) {
+                    return;
+                }
+                match self.forwarded.fetch_add(1, Ordering::SeqCst) {
+                    0 => self.reader_advanced.notify_now(),
+                    1 => self.reader_gate.signal(),
+                    _ => {}
+                }
             }
         }
     }
@@ -341,19 +345,9 @@ mod tests {
                 ),
                 config: Arc::new(
                     HlsConfig::for_url("https://example.com/master.m3u8".parse().expect("url"))
-                        .downloader(kithara_download::Downloader::new({
-                            let config = kithara_download::DownloaderConfig::for_client(
-                                kithara_net::HttpClient::new(
-                                    kithara_net::NetOptions::default(),
-                                    crate::test_pools::pools(),
-                                    kithara_platform::CancelToken::never(),
-                                ),
-                            );
-                            #[cfg(not(target_arch = "wasm32"))]
-                            let config =
-                                config.runtime(kithara_platform::tokio::runtime::Handle::current());
-                            config.build()
-                        }))
+                        .downloader(crate::test_downloader::downloader(
+                            kithara_platform::CancelToken::never(),
+                        ))
                         .store((*store).clone())
                         .pools(crate::test_pools::pools())
                         .download_batch_size(8)
@@ -413,10 +407,9 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(tokio, native, timeout(Duration::from_secs(10)))]
     async fn teardown_releases_an_uncollected_acquisition_outside_tokio() {
-        let trace = usdt::scope();
+        let trace = kithara_test_utils::test::usdt::scope();
         let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
         let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("bound peer"));
         let (_eviction_tx, eviction_rx) = kithara_platform::tokio::sync::mpsc::unbounded_channel();
@@ -563,7 +556,7 @@ mod tests {
             .join()
             .expect("peer activation must not require a thread-local executor");
 
-        let observer = Arc::new(RetainedPeerWake {
+        let observer = Arc::new(native::RetainedPeerWake {
             reader_advanced: Arc::clone(&fixture.wake),
             reader_gate: Arc::new(ThreadGate::default()),
             measuring: AtomicBool::new(false),
@@ -604,7 +597,7 @@ mod tests {
         peer.activate(Arc::clone(&fixture.source.coord), eviction_rx, None);
 
         let gate = Arc::new(ThreadGate::default());
-        let forwarded = Arc::new(RetainedPeerWake {
+        let forwarded = Arc::new(native::RetainedPeerWake {
             reader_advanced: Arc::clone(&fixture.wake),
             reader_gate: Arc::clone(&gate),
             measuring: AtomicBool::new(false),

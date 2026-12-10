@@ -409,17 +409,7 @@ mod tests {
     ) -> HlsConfig<crate::test_pools::TestPools> {
         let url = Url::parse("https://example.com/master.m3u8").expect("valid test URL");
         HlsConfig::for_url(url)
-            .downloader(kithara_download::Downloader::new({
-                let config =
-                    kithara_download::DownloaderConfig::for_client(kithara_net::HttpClient::new(
-                        kithara_net::NetOptions::default(),
-                        crate::test_pools::pools(),
-                        CancelToken::never(),
-                    ));
-                #[cfg(not(target_arch = "wasm32"))]
-                let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
-                config.build()
-            }))
+            .downloader(crate::test_downloader::downloader(CancelToken::never()))
             .store(store)
             .pools(crate::test_pools::pools())
             .build()
@@ -503,22 +493,27 @@ mod tests {
         assert_live_memory_store_preserves_max_bytes(store);
     }
 
+    /// A disk store needs a native temporary directory.
     #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(tokio)]
-    async fn live_memory_store_preserves_and_enforces_max_bytes_from_disk() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let capacity = NonZeroUsize::new(128).expect("test capacity must be non-zero");
-        let store = AssetStore::builder(crate::test_pools::pools())
-            .backend(StorageBackend::Disk {
-                root: dir.path().into(),
-            })
-            .cache_capacity(capacity)
-            .max_bytes(8)
-            .mem_resource_capacity(16)
-            .processing_chunk_size(4096)
-            .processing_gate_poll_interval(Duration::from_millis(25))
-            .build();
-        assert_live_memory_store_preserves_max_bytes(store);
+    mod native {
+        use super::*;
+
+        #[kithara::test(tokio)]
+        async fn live_memory_store_preserves_and_enforces_max_bytes_from_disk() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let capacity = NonZeroUsize::new(128).expect("test capacity must be non-zero");
+            let store = AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .cache_capacity(capacity)
+                .max_bytes(8)
+                .mem_resource_capacity(16)
+                .processing_chunk_size(4096)
+                .processing_gate_poll_interval(Duration::from_millis(25))
+                .build();
+            assert_live_memory_store_preserves_max_bytes(store);
+        }
     }
 
     #[kithara::test(tokio)]
