@@ -69,45 +69,7 @@ impl Secrets {
     /// [`SecretError::Unsupported`].
     #[must_use]
     pub fn native(overlay: Option<&Path>) -> Self {
-        #[cfg(any(feature = "keystore", target_arch = "wasm32"))]
-        {
-            let _ = overlay;
-            #[cfg(all(feature = "keystore", target_os = "macos"))]
-            {
-                Self::new(apple_native_keyring_store::keychain::Store::new())
-            }
-            #[cfg(all(feature = "keystore", target_os = "windows"))]
-            {
-                Self::new(windows_native_keyring_store::Store::new())
-            }
-            #[cfg(all(
-                feature = "keystore",
-                unix,
-                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-            ))]
-            {
-                Self::new(dbus_secret_service_keyring_store::Store::new())
-            }
-            #[cfg(not(all(
-                feature = "keystore",
-                any(target_os = "macos", target_os = "windows", unix),
-                not(any(target_os = "ios", target_os = "android"))
-            )))]
-            {
-                Self {
-                    store: Err(SecretError::Unsupported),
-                }
-            }
-        }
-        #[cfg(not(any(feature = "keystore", target_arch = "wasm32")))]
-        {
-            overlay.map_or(
-                Self {
-                    store: Err(SecretError::Unsupported),
-                },
-                |path| Self::new(Ok(super::file::Store::new(path))),
-            )
-        }
+        platform::open(overlay)
     }
 
     /// Stores `value` under `key`, replacing a previous value.
@@ -116,6 +78,56 @@ impl Secrets {
     /// Returns [`SecretError`] when the store refuses the write.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
         Ok(self.entry(key)?.set_password(value)?)
+    }
+}
+
+/// The host's own credential store, opened once per build.
+mod platform {
+    use std::path::Path;
+
+    use super::{SecretError, Secrets};
+
+    #[cfg(all(feature = "keystore", target_os = "macos"))]
+    pub(super) fn open(_: Option<&Path>) -> Secrets {
+        Secrets::new(apple_native_keyring_store::keychain::Store::new())
+    }
+
+    #[cfg(all(feature = "keystore", target_os = "windows"))]
+    pub(super) fn open(_: Option<&Path>) -> Secrets {
+        Secrets::new(windows_native_keyring_store::Store::new())
+    }
+
+    #[cfg(all(
+        feature = "keystore",
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    pub(super) fn open(_: Option<&Path>) -> Secrets {
+        Secrets::new(dbus_secret_service_keyring_store::Store::new())
+    }
+
+    #[cfg(not(any(feature = "keystore", target_arch = "wasm32")))]
+    pub(super) fn open(overlay: Option<&Path>) -> Secrets {
+        overlay.map_or(
+            Secrets {
+                store: Err(SecretError::Unsupported),
+            },
+            |path| Secrets::new(Ok(crate::secrets::file::Store::new(path))),
+        )
+    }
+
+    #[cfg(all(
+        any(feature = "keystore", target_arch = "wasm32"),
+        not(all(
+            feature = "keystore",
+            any(target_os = "macos", target_os = "windows", unix),
+            not(any(target_os = "ios", target_os = "android"))
+        ))
+    ))]
+    pub(super) fn open(_: Option<&Path>) -> Secrets {
+        Secrets {
+            store: Err(SecretError::Unsupported),
+        }
     }
 }
 
