@@ -865,7 +865,6 @@ mod plan_tests;
 mod tests {
 
     use super::*;
-    use crate::ci::CiPins;
 
     #[test]
     fn every_configuration_graph_preserves_its_typed_build_and_environment() -> Result<()> {
@@ -879,8 +878,7 @@ mod tests {
                     .retain(|capability| !capability.starts_with("arch:"));
             }
         }
-        let pins = CiPins::load(&root.join(&ext.ci.pins))?;
-        let planned = toml::Value::try_from(&pins)?;
+        let planned = planned_pins(&root.join(&ext.ci.pins))?;
         let project = ProjectConfig::load(&root)?;
         let cargo = Path::new("graph-cargo");
         let mut checked = BTreeSet::new();
@@ -956,8 +954,7 @@ mod tests {
         let root = crate::testing::workspace::root();
         let mut ext = KitharaExt::load(&root).unwrap();
         ext.ci.lanes.get_mut("linux-harness").unwrap().os.clear();
-        let pins = CiPins::load(&root.join(&ext.ci.pins)).unwrap();
-        let planned = toml::Value::try_from(&pins).unwrap();
+        let planned = planned_pins(&root.join(&ext.ci.pins)).unwrap();
         let project = ProjectConfig::load(&root).unwrap();
         let mut edited = project.clone();
         edited.test.lanes.get_mut("harness").unwrap().cargo.profile = Some("dev".to_owned());
@@ -1066,8 +1063,7 @@ mod tests {
 
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root)?;
-        let pins = CiPins::load(&root.join(&ext.ci.pins))?;
-        let planned = toml::Value::try_from(&pins)?;
+        let planned = planned_pins(&root.join(&ext.ci.pins))?;
         let project = ProjectConfig::load(&root)?;
         let mut checked = 0;
         for kind in PipelineKind::value_variants() {
@@ -1154,8 +1150,7 @@ mod tests {
     fn native_configurations_match_stable_artifacts() -> Result<()> {
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root)?;
-        let pins = CiPins::load(&root.join(&ext.ci.pins))?;
-        let planned = toml::Value::try_from(&pins)?;
+        let planned = planned_pins(&root.join(&ext.ci.pins))?;
         let project = ProjectConfig::load(&root)?;
         let started = std::time::Instant::now();
         let directory = root.join(".ci-artifacts/affected");
@@ -1181,7 +1176,10 @@ mod tests {
                 }
                 let name = format!("{} / {}", kind.name(), entry.name);
                 let compare = || -> Result<()> {
-                    let nightly = pinned_cargo(&pins.nightly_toolchain, &query.lane().env)?;
+                    let nightly = pinned_cargo(
+                        required_pin(&planned, "nightly_toolchain")?,
+                        &query.lane().env,
+                    )?;
                     let graph = query.graph(&root, &nightly, &[])?;
                     let pin = query
                         .lane()
@@ -1237,9 +1235,21 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
         let mut tools = BTreeMap::new();
         for (role, pin, program) in [
-            ("graph_cargo", pins.nightly_toolchain.as_str(), "cargo"),
-            ("native_cargo", pins.stable_toolchain.as_str(), "cargo"),
-            ("native_rustc", pins.stable_toolchain.as_str(), "rustc"),
+            (
+                "graph_cargo",
+                required_pin(&planned, "nightly_toolchain")?,
+                "cargo",
+            ),
+            (
+                "native_cargo",
+                required_pin(&planned, "stable_toolchain")?,
+                "cargo",
+            ),
+            (
+                "native_rustc",
+                required_pin(&planned, "stable_toolchain")?,
+                "rustc",
+            ),
         ] {
             let path = checked(
                 Command::new("rustup").args(["which", "--toolchain", pin, program]),
@@ -1265,8 +1275,8 @@ mod tests {
             serde_json::to_vec_pretty(&serde_json::json!({
                 "head": revisions::required_git(&root, &["rev-parse", "HEAD"])?.trim(),
                 "os": OS, "arch": ARCH,
-                "stable_toolchain": pins.stable_toolchain,
-                "nightly_toolchain": pins.nightly_toolchain,
+                "stable_toolchain": required_pin(&planned, "stable_toolchain")?,
+                "nightly_toolchain": required_pin(&planned, "nightly_toolchain")?,
                 "identity": identity,
             "tools": tools,
                 "seconds": started.elapsed().as_secs_f64(),

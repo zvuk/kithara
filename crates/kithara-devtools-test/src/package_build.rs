@@ -26,13 +26,66 @@ pub(super) fn admit(
         return Ok(lane);
     };
     if !lane.cargo.workspace && packages == lane.cargo.packages.iter().cloned().collect() {
-        info!(
-            lane = lane.lane,
-            "Draft retains the full Cargo build: the lane's roots already are the draft scope"
-        );
-        return Ok(lane);
+        return Ok(retained(
+            lane,
+            "the lane's roots already are the draft scope",
+        ));
     }
-    let output = native_cargo(&lane)?
+    let metadata = workspace_metadata(&lane, root)?;
+    if !declares_features(&lane, &packages, &metadata) {
+        return Ok(retained(lane, "feature not declared by selected packages"));
+    }
+    let original = original_roots(&lane, &metadata);
+    if packages == original {
+        return Ok(retained(
+            lane,
+            "the lane's roots already are the draft scope",
+        ));
+    }
+    let Some(cargo) = graph_cargo(&lane)? else {
+        return Ok(lane);
+    };
+    let full = UnitGraph::load(&lane, root, &cargo)?;
+    let ids = package_ids(&metadata, &packages);
+    if !full.has_selected_roots(&ids) {
+        return Ok(retained(lane, "no matching active roots"));
+    }
+    let Some((candidate, compared, dropped)) =
+        narrowed_candidate(&lane, packages, &original, &metadata, &full, &ids)
+    else {
+        return Ok(retained(
+            lane,
+            "every root outside the draft scope is compiled by its selection",
+        ));
+    };
+    let narrowed = UnitGraph::load(&candidate, root, &cargo)?;
+    if !narrowed.has_selected_roots(&ids)
+        || narrowed.all_roots()? != full.selected_roots(&compared)?
+    {
+        return Ok(retained(lane, "selected unit graph differs"));
+    }
+    compile(&candidate, &narrowed, root)?;
+    info!(
+        lane = lane.lane,
+        packages = ?candidate.cargo.packages,
+        dropped = ?dropped,
+        "Draft package build admitted"
+    );
+    Ok(candidate)
+}
+
+/// The lane unchanged, with the reason its build stays whole.
+fn retained(lane: ResolvedLane, reason: &str) -> ResolvedLane {
+    info!(
+        lane = lane.lane,
+        reason, "Draft retains the full Cargo build"
+    );
+    lane
+}
+
+/// The workspace packages a Draft build narrows from.
+fn workspace_metadata(lane: &ResolvedLane, root: &Path) -> Result<Metadata> {
+    let output = native_cargo(lane)?
         .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
         .current_dir(root)
         .output()
@@ -44,84 +97,76 @@ pub(super) fn admit(
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ));
     }
-    let metadata: Metadata = serde_json::from_slice(&output.stdout)?;
-    if lane.features.iter().any(|feature| {
-        !metadata.workspace_packages().into_iter().any(|package| {
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// Whether every feature the lane asks for is one the narrowed roots declare,
+/// which Cargo refuses to build without.
+fn declares_features(
+    lane: &ResolvedLane,
+    packages: &BTreeSet<String>,
+    metadata: &Metadata,
+) -> bool {
+    lane.features.iter().all(|feature| {
+        metadata.workspace_packages().into_iter().any(|package| {
             packages.contains(package.name.as_str()) && package.features.contains_key(feature)
         })
-    }) {
-        info!(
-            lane = lane.lane,
-            "Draft retains the full Cargo build: feature not declared by selected packages"
-        );
-        return Ok(lane);
+    })
+}
+
+/// The roots the lane builds: its workspace minus what it excludes, or the
+/// packages it names.
+fn original_roots(lane: &ResolvedLane, metadata: &Metadata) -> BTreeSet<String> {
+    if !lane.cargo.workspace {
+        return lane.cargo.packages.iter().cloned().collect();
     }
-    let members: BTreeSet<_> = metadata
+    let excluded: BTreeSet<String> = lane.cargo.exclude.iter().cloned().collect();
+    metadata
         .workspace_packages()
         .into_iter()
         .map(|package| package.name.to_string())
-        .collect();
-    let original: BTreeSet<_> = if lane.cargo.workspace {
-        members
-            .difference(&lane.cargo.exclude.iter().cloned().collect())
-            .cloned()
-            .collect()
-    } else {
-        lane.cargo.packages.iter().cloned().collect()
-    };
-    if packages == original {
-        info!(
-            lane = lane.lane,
-            "Draft retains the full Cargo build: the lane's roots already are the draft scope"
-        );
-        return Ok(lane);
-    }
-    let Some(cargo) = graph_cargo(&lane)? else {
-        return Ok(lane);
-    };
-    let full = UnitGraph::load(&lane, root, &cargo)?;
-    let ids: BTreeSet<String> = metadata
+        .filter(|name| !excluded.contains(name))
+        .collect()
+}
+
+/// The package identities Cargo's unit graph names the selected packages by.
+fn package_ids(metadata: &Metadata, packages: &BTreeSet<String>) -> BTreeSet<String> {
+    metadata
         .workspace_packages()
         .into_iter()
         .filter(|package| packages.contains(package.name.as_str()))
         .map(|package| package.id.to_string())
-        .collect();
-    if !full.has_selected_roots(&ids) {
-        info!(
-            lane = lane.lane,
-            "Draft retains the full Cargo build: no matching active roots"
-        );
-        return Ok(lane);
-    }
-    // A root the draft scope leaves can still be a package the selected tests
-    // compile. Cargo derives `CARGO_PRIMARY_PACKAGE` from the roots, so such a
-    // package keeps its root rather than losing the environment main gave it;
-    // only a root the selection never compiles is dropped.
-    let removed: BTreeMap<String, String> = metadata
+        .collect()
+}
+
+/// The candidate a narrowed build runs, the identities its roots are compared
+/// by, and the roots it leaves out.
+///
+/// A root the draft scope leaves can still be a package the selected tests
+/// compile. Cargo derives `CARGO_PRIMARY_PACKAGE` from the roots, so such a
+/// package keeps its root rather than losing the environment main gave it;
+/// only a root the selection never compiles is dropped. `None` when the scope
+/// leaves no such root, so nothing would be narrowed.
+fn narrowed_candidate(
+    lane: &ResolvedLane,
+    packages: BTreeSet<String>,
+    original: &BTreeSet<String>,
+    metadata: &Metadata,
+    full: &UnitGraph,
+    ids: &BTreeSet<String>,
+) -> Option<(ResolvedLane, BTreeSet<String>, Vec<String>)> {
+    let closure = full.closure_packages(ids);
+    let (kept, dropped): (BTreeMap<String, String>, BTreeMap<String, String>) = metadata
         .workspace_packages()
         .into_iter()
         .filter(|package| {
             original.contains(package.name.as_str()) && !packages.contains(package.name.as_str())
         })
         .map(|package| (package.id.to_string(), package.name.to_string()))
-        .collect();
-    let closure = full.closure_packages(&ids);
-    let (kept, dropped): (BTreeMap<String, String>, BTreeMap<String, String>) = removed
-        .into_iter()
         .partition(|(id, _)| closure.contains(id));
     if dropped.is_empty() {
-        info!(
-            lane = lane.lane,
-            "Draft retains the full Cargo build: every root outside the draft scope is compiled by its selection"
-        );
-        return Ok(lane);
+        return None;
     }
-    let expected = full.selected_roots(
-        &ids.iter()
-            .cloned()
-            .chain(kept.keys().cloned())
-            .collect::<BTreeSet<_>>(),
-    )?;
     let mut candidate = lane.clone();
     candidate.cargo.workspace = false;
     candidate.cargo.exclude.clear();
@@ -131,22 +176,8 @@ pub(super) fn admit(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let narrowed = UnitGraph::load(&candidate, root, &cargo)?;
-    if !narrowed.has_selected_roots(&ids) || narrowed.all_roots()? != expected {
-        info!(
-            lane = lane.lane,
-            "Draft retains the full Cargo build: selected unit graph differs"
-        );
-        return Ok(lane);
-    }
-    compile(&candidate, &narrowed, root)?;
-    info!(
-        lane = lane.lane,
-        packages = ?candidate.cargo.packages,
-        dropped = ?dropped.values().collect::<Vec<_>>(),
-        "Draft package build admitted"
-    );
-    Ok(candidate)
+    let compared = ids.iter().cloned().chain(kept.keys().cloned()).collect();
+    Some((candidate, compared, dropped.values().cloned().collect()))
 }
 
 fn eligible_packages(

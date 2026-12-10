@@ -422,7 +422,7 @@ mod tests {
     /// nobody changed.
     #[test]
     fn the_image_carries_the_tools_the_coverage_profile_demands() {
-        let lab: toml::Value = toml::from_str(
+        let lab: Value = toml::from_str(
             &fs::read_to_string(workspace_root().join(".config/quality-lab.toml")).unwrap(),
         )
         .unwrap();
@@ -484,7 +484,7 @@ mod tests {
             .find_map(|formula| formula.strip_prefix("ffmpeg@"))
             .expect("the pins install a versioned ffmpeg formula");
 
-        let manifest: toml::Value =
+        let manifest: Value =
             toml::from_str(&fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap())
                 .unwrap();
         let declared = manifest["workspace"]["dependencies"]["ffmpeg-next"]

@@ -121,12 +121,32 @@ pub(super) fn current() -> Result<Option<Generation>> {
         return Ok(None);
     }
     let root = root()?;
+    if !owns(&root, generation)? {
+        return Ok(None);
+    }
     let loaded = load(&root, generation)?;
     ensure!(
         loaded.binary == executable,
         "self-cache executable does not match its generation"
     );
     Ok(Some(loaded))
+}
+
+/// Whether the worktree at `root` owns the self-cache generation `generation`.
+///
+/// A worktree `git worktree add` created has a Git directory of its own and no
+/// self-cache inside it, and an executable can be a generation of another
+/// worktree's cache. Neither owns a lease here, so the command runs without one
+/// rather than refusing to start: only the worktree that built a generation
+/// may hold it.
+fn owns(root: &Path, generation: &Path) -> Result<bool> {
+    let cache = cache_dir(root)?;
+    if !cache.is_dir() {
+        return Ok(false);
+    }
+    let cache = fs::canonicalize(&cache)
+        .with_context(|| format!("resolve self-cache directory {}", cache.display()))?;
+    Ok(generation.parent() == Some(cache.as_path()))
 }
 
 pub(super) fn load(root: &Path, path: &Path) -> Result<Generation> {
@@ -266,7 +286,8 @@ mod tests {
 
     use anyhow::Result;
 
-    use super::{git_dir, read_line};
+    use super::{git_dir, owns, read_line};
+    use crate::consts;
 
     #[test]
     fn linked_worktree_git_dir_is_resolved_without_git() -> Result<()> {
@@ -278,6 +299,52 @@ mod tests {
         fs::write(root.join(".git"), "gitdir: ../git/worktrees/repo\n")?;
 
         assert_eq!(git_dir(&root)?, fs::canonicalize(git)?);
+        Ok(())
+    }
+
+    /// A corpus worktree the replay adds has no self-cache of its own, so the
+    /// generation the head repository built is not its to lease.
+    #[test]
+    fn a_worktree_without_its_own_self_cache_owns_no_generation() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().join("repo");
+        let git = fixture.path().join("git/worktrees/repo");
+        let generation = fixture.path().join("elsewhere/generation-1");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&git)?;
+        fs::create_dir_all(&generation)?;
+        fs::write(root.join(".git"), "gitdir: ../git/worktrees/repo\n")?;
+
+        assert!(!owns(&root, &fs::canonicalize(generation)?)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_generation_of_another_worktree_is_not_owned() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().join("repo");
+        let git = fixture.path().join("git/worktrees/repo");
+        let generation = fixture.path().join("elsewhere/generation-1");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(git.join(consts::CACHE_DIRECTORY))?;
+        fs::create_dir_all(&generation)?;
+        fs::write(root.join(".git"), "gitdir: ../git/worktrees/repo\n")?;
+
+        assert!(!owns(&root, &fs::canonicalize(generation)?)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_generation_inside_the_worktrees_own_cache_is_owned() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().join("repo");
+        let git = fixture.path().join("git/worktrees/repo");
+        let generation = git.join(consts::CACHE_DIRECTORY).join("generation-1");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&generation)?;
+        fs::write(root.join(".git"), "gitdir: ../git/worktrees/repo\n")?;
+
+        assert!(owns(&root, &fs::canonicalize(generation)?)?);
         Ok(())
     }
 

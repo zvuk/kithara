@@ -183,31 +183,27 @@ fn admission(
     Ok((candidate, log, started.elapsed()))
 }
 
+/// Everything one lane's qualification is measured against.
+struct Qualification<'a> {
+    test: &'a TestCommandConfig,
+    scope: &'a DraftScope,
+    request: &'a TestRequest,
+    root: &'a Path,
+    work: &'a Path,
+    pins: &'a Pins,
+}
+
 /// Qualifies one lane, and takes its build directories away afterwards
 /// whatever the lane's own verdict was: one lane's build must not fill the
 /// qualification host's temporary directory for the next one.
 fn qualify(
-    test: &TestCommandConfig,
+    qualification: &Qualification<'_>,
     name: &str,
-    scope: &DraftScope,
-    request: &TestRequest,
-    root: &Path,
-    work: &Path,
-    pins: &Pins,
     measure_execution: bool,
 ) -> Result<Value> {
-    let receipt = qualify_lane(
-        test,
-        name,
-        scope,
-        request,
-        root,
-        work,
-        pins,
-        measure_execution,
-    );
+    let receipt = qualify_lane(qualification, name, measure_execution);
     for suffix in ["draft", "warm", "narrowed", "full"] {
-        let _ = fs::remove_dir_all(work.join(format!("{name}-{suffix}")));
+        let _ = fs::remove_dir_all(qualification.work.join(format!("{name}-{suffix}")));
     }
     receipt
 }
@@ -217,15 +213,18 @@ fn qualify(
 /// the admission's own build is taken away as soon as it has been proved, so
 /// the host never holds two cold builds of a lane at once.
 fn qualify_lane(
-    test: &TestCommandConfig,
+    qualification: &Qualification<'_>,
     name: &str,
-    scope: &DraftScope,
-    request: &TestRequest,
-    root: &Path,
-    work: &Path,
-    pins: &Pins,
     measure_execution: bool,
 ) -> Result<Value> {
+    let Qualification {
+        test,
+        scope,
+        request,
+        root,
+        work,
+        pins,
+    } = *qualification;
     let mut full = super::command::requested_lane(test, name, request)?;
     if !matches!(full.runner, TestRunner::Nextest(_)) {
         return Ok(json!({"lane": name, "status": "native Cargo runner keeps the full build"}));
@@ -355,17 +354,16 @@ fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
     // cost is measured beside its retained-full twin; every admitted
     // configuration reports its graph and build cost.
     let mut measured_execution = false;
+    let qualification = Qualification {
+        test: &project.test,
+        scope: &scope,
+        request: &request,
+        root: &root,
+        work: work.path(),
+        pins: &pins,
+    };
     for name in project.test.lanes.keys() {
-        let receipt = qualify(
-            &project.test,
-            name,
-            &scope,
-            &request,
-            &root,
-            work.path(),
-            &pins,
-            !measured_execution,
-        );
+        let receipt = qualify(&qualification, name, !measured_execution);
         match receipt {
             Ok(receipt) => {
                 // A receipt whose Draft execution failed keeps its measured
@@ -426,17 +424,15 @@ fn an_admitted_lane_compares_only_its_draft_selection() {
     let scope = DraftScope::load(test, root, None).unwrap();
     let work = tempfile::tempdir().unwrap();
     let pins = pins(&super::repository_tests::root());
-    let receipt = qualify(
+    let qualification = Qualification {
         test,
-        "workspace",
-        &scope,
-        &request,
+        scope: &scope,
+        request: &request,
         root,
-        work.path(),
-        &pins,
-        true,
-    )
-    .unwrap();
+        work: work.path(),
+        pins: &pins,
+    };
+    let receipt = qualify(&qualification, "workspace", true).unwrap();
     assert_eq!(receipt["status"], "admitted", "{receipt}");
     assert_eq!(receipt["packages"], json!(["required"]));
     assert_eq!(receipt["cases"], 2);
