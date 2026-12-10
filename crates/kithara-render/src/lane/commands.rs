@@ -46,6 +46,16 @@ impl Lane {
                 .is_none_or(|frames| frames > 0)
     }
 
+    /// Whether the lane stands on a due proposal that came in before its
+    /// decision was published, and the lane does not render past it.
+    fn stops_on_unpublished(&self, rendering: bool) -> bool {
+        !rendering
+            && self
+                .inbox
+                .next_timed()
+                .is_some_and(|timed| !timed.published() && timed.at() == self.state.cursor)
+    }
+
     fn prepare_proposal<S: HasPool<f32>>(
         &mut self,
         warp: &WarpRenderer<S>,
@@ -87,12 +97,18 @@ impl Lane {
     /// Executes the batches due at the cursor. A control keeps the renderer on
     /// `spec`, the format the stage renders; only a new source entry takes the
     /// decoder's format.
+    ///
+    /// `rendering` says whether the lane produces after this service. A
+    /// proposal that came due before its decision was published is expired
+    /// only then: a lane that cannot produce has not crossed the frame, and
+    /// keeps no refill waiting.
     pub(crate) fn execute_due<T, S>(
         &mut self,
         source: &mut T,
         warp: &mut WarpRenderer<S>,
         spec: AudioSpec,
         accepting: bool,
+        rendering: bool,
     ) -> Result<LaneChange, TrackFailureKind>
     where
         T: AudioSource<Chunk = AudioChunk>,
@@ -108,6 +124,9 @@ impl Lane {
         let declick_frames = self.declick_frames(spec.sample_rate).get();
         loop {
             let deferred = self.deferred_ready();
+            if self.stops_on_unpublished(rendering) {
+                break;
+            }
             let Some(due) = next_due(&mut self.inbox, &mut self.state, deferred)? else {
                 break;
             };
