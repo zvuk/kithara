@@ -26,12 +26,26 @@ pub(in crate::session::native_engine) struct AcquiredOutput {
 }
 
 impl AcquiredOutput {
-    pub(in crate::session::native_engine) fn new(request: &CpalConfig) -> Result<Self, String> {
+    pub(in crate::session::native_engine) fn new(
+        request: &CpalConfig,
+        max_sample_rate: NonZeroU32,
+    ) -> Result<Self, String> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
             .ok_or("no default output device")?;
-        let selected = select_format(&device, request.output.desired_sample_rate)?;
+        let default = device
+            .default_output_config()
+            .map_err(|error| error.to_string())?;
+        let supported = device
+            .supported_output_configs()
+            .map_err(|error| error.to_string())?;
+        let selected = select_format(
+            default,
+            supported,
+            request.output.desired_sample_rate,
+            max_sample_rate.get(),
+        )?;
         let mut config = selected.config();
         #[cfg(not(target_os = "ios"))]
         if let Some(frames) = request.output.desired_block_frames
@@ -72,10 +86,15 @@ impl AcquiredOutput {
 pub(super) fn start_device(
     ctx: &mut SessionGraph,
     sample_rate: u32,
+    max_sample_rate: NonZeroU32,
     output_block_frames: Option<NonZeroU32>,
 ) -> Result<NativeStream, String> {
     debug!(sample_rate, "starting cpal stream");
-    let device = AcquiredOutput::new(&cpal_config(sample_rate, output_block_frames))?.open()?;
+    let device = AcquiredOutput::new(
+        &cpal_config(sample_rate, output_block_frames),
+        max_sample_rate,
+    )?
+    .open()?;
     device.reserve_processor()?;
     ctx.cycle_detected().map_err(|error| error.to_string())?;
     if ctx.is_active() {
@@ -87,27 +106,91 @@ pub(super) fn start_device(
     device.start(processor)
 }
 
+/// With the default channels and sample format, prefers the requested rate,
+/// then the default config if it fits the maximum, then the closest supported
+/// rate within that maximum.
 fn select_format(
-    device: &cpal::Device,
+    default: cpal::SupportedStreamConfig,
+    configs: impl IntoIterator<Item = cpal::SupportedStreamConfigRange>,
     requested: Option<u32>,
+    maximum: u32,
 ) -> Result<cpal::SupportedStreamConfig, String> {
-    let default = device
-        .default_output_config()
-        .map_err(|error| error.to_string())?;
-    let mut selected = default;
-    if let Some(rate) = requested {
-        for candidate in device
-            .supported_output_configs()
-            .map_err(|error| error.to_string())?
-        {
-            if candidate.channels() == default.channels()
-                && candidate.sample_format() == default.sample_format()
-                && let Some(candidate) = candidate.try_with_sample_rate(rate)
-            {
-                selected = candidate;
-                break;
-            }
+    let default_rate = default.sample_rate();
+    let requested = requested.unwrap_or(default_rate);
+    let closest = configs
+        .into_iter()
+        .filter(|config| {
+            config.channels() == default.channels()
+                && config.sample_format() == default.sample_format()
+        })
+        .filter_map(|config| {
+            let upper = config.max_sample_rate().min(maximum);
+            let rate = requested.max(config.min_sample_rate()).min(upper);
+            config.try_with_sample_rate(rate)
+        })
+        .min_by_key(|config| requested.abs_diff(config.sample_rate()));
+
+    match closest {
+        Some(config) if config.sample_rate() == requested => Ok(config),
+        _ if default_rate <= maximum => Ok(default),
+        other => other.ok_or_else(|| {
+            format!(
+                "no output config at or below {maximum} Hz with the default channels and format"
+            )
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    #[case::requested(95_000, 48_000, &[(48_000, 96_000)], Some(95_000))]
+    #[case::default(95_000, 48_000, &[(48_000, 88_200)], Some(48_000))]
+    #[case::bounded(95_000, 96_001, &[(44_100, 44_100), (96_000, 192_000)], Some(96_000))]
+    #[case::above_maximum(95_000, 96_001, &[], None)]
+    fn native_output_format_fits_the_session_maximum(
+        #[case] requested: u32,
+        #[case] default: u32,
+        #[case] supported: &[(u32, u32)],
+        #[case] expected: Option<u32>,
+    ) {
+        let config = |channels, format, min, max| {
+            cpal::SupportedStreamConfigRange::new(
+                channels,
+                min,
+                max,
+                cpal::SupportedBufferSize::Unknown,
+                format,
+            )
+        };
+        let default = config(2, cpal::SampleFormat::F32, default, default).with_max_sample_rate();
+        let configs = [
+            config(1, cpal::SampleFormat::F32, requested, requested),
+            config(2, cpal::SampleFormat::I16, requested, requested),
+            config(2, cpal::SampleFormat::F32, 96_001, 96_001),
+        ]
+        .into_iter()
+        .chain(
+            supported
+                .iter()
+                .map(|&(min, max)| config(2, cpal::SampleFormat::F32, min, max)),
+        );
+        let result = select_format(default, configs, Some(requested), 96_000);
+
+        if let Some(expected) = expected {
+            let selected = result.expect("a compatible output format is available");
+            assert_eq!(selected.sample_rate(), expected);
+            assert_eq!(selected.channels(), default.channels());
+            assert_eq!(selected.sample_format(), default.sample_format());
+        } else {
+            assert!(
+                result.is_err(),
+                "selected an out-of-bounds format: {result:?}"
+            );
         }
     }
-    Ok(selected)
 }
