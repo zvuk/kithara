@@ -14,9 +14,10 @@ use kithara_devtools::{
 };
 use kithara_test_args::discovery::test_targets_for_platform;
 use serde::{Deserialize, Serialize};
+use toml::Value;
 
 use crate::{
-    ci::{CiPins, PipelineKind, declared_arg, declared_vars, process::Process},
+    ci::{PipelineKind, declared_arg, declared_vars, process::Process, required_pin},
     config::{CiLaneConfig, CiProjectConfig},
     consts,
 };
@@ -80,12 +81,13 @@ pub(super) fn configurations(
     root: &Path,
     project: &ProjectConfig,
     ci: &CiProjectConfig,
-    pins: &CiPins,
+    pins: &Value,
     kind: Option<PipelineKind>,
     resolve_graphs: bool,
 ) -> Result<BTreeMap<String, Entry>> {
     let mut entries = BTreeMap::new();
-    let process = Process::new(root, BTreeMap::new()).with_toolchain(&pins.stable_toolchain);
+    let process =
+        Process::new(root, BTreeMap::new()).with_toolchain(required_pin(pins, "stable_toolchain")?);
     for (name, lane) in &ci.lanes {
         let schedules = |candidate: &PipelineKind| {
             !lane.kinds_refused.contains_key(candidate.name())

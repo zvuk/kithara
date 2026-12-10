@@ -28,7 +28,7 @@ use super::{
     revisions::{self, BaseSource, Comparison},
 };
 use crate::{
-    ci::{CiPins, PipelineKind},
+    ci::{PipelineKind, planned_pins, required_pin},
     config::{CiProjectConfig, KitharaExt},
     consts,
 };
@@ -95,7 +95,7 @@ impl Planned {
 
 struct PlanContext<'a> {
     root: &'a Path,
-    pins: &'a CiPins,
+    pins: &'a toml::Value,
     base: &'a str,
     requested: &'a str,
     kind: PipelineKind,
@@ -119,7 +119,7 @@ fn catalog_entries(
     root: &Path,
     project: &ProjectConfig,
     ci: &CiProjectConfig,
-    pins: &CiPins,
+    pins: &toml::Value,
     spec: CatalogSpec<'_>,
 ) -> Result<BTreeMap<String, Entry>> {
     if spec.requested == "stress" {
@@ -151,7 +151,7 @@ pub(crate) fn run(args: &AffectedArgs, ctx: &Ctx) -> Result<()> {
     };
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
-    let pins = CiPins::load(&root.join(&ext.ci.pins))?;
+    let pins = planned_pins(&root.join(&ext.ci.pins))?;
     if args.render {
         let catalog = catalog_entries(
             root,
@@ -339,7 +339,7 @@ fn plan_changes(
     let changed_just = paths
         .iter()
         .any(|path| path == "justfile" || path.starts_with(".config/just/"));
-    let toolchain = &context.pins.nightly_toolchain;
+    let toolchain = required_pin(context.pins, "nightly_toolchain")?;
     let cargo = pinned_cargo(toolchain, &BTreeMap::new())?;
     let mut workspace = graphs::workspace(context.root, &cargo, toolchain)?;
     let runner = graphs::runner(context.root, &cargo, toolchain)?;
@@ -709,7 +709,7 @@ fn logical_command(entry: &Entry, root: &Path) -> Result<Invocation> {
 
 fn load_base_catalog(
     base_root: &Path,
-    pins: &CiPins,
+    pins: &toml::Value,
     requested: &str,
     kind: PipelineKind,
 ) -> Result<BTreeMap<String, Entry>> {
@@ -865,6 +865,7 @@ mod plan_tests;
 mod tests {
 
     use super::*;
+    use crate::ci::CiPins;
 
     #[test]
     fn every_configuration_graph_preserves_its_typed_build_and_environment() -> Result<()> {
@@ -879,12 +880,13 @@ mod tests {
             }
         }
         let pins = CiPins::load(&root.join(&ext.ci.pins))?;
+        let planned = toml::Value::try_from(&pins)?;
         let project = ProjectConfig::load(&root)?;
         let cargo = Path::new("graph-cargo");
         let mut checked = BTreeSet::new();
         for kind in PipelineKind::value_variants() {
             for entry in
-                configurations(&root, &project, &ext.ci, &pins, Some(*kind), true)?.into_values()
+                configurations(&root, &project, &ext.ci, &planned, Some(*kind), true)?.into_values()
             {
                 let Some(query) = entry.test else { continue };
                 let graph = Invocation::from_command(&query.graph_command(&root, cargo, &[]));
@@ -955,6 +957,7 @@ mod tests {
         let mut ext = KitharaExt::load(&root).unwrap();
         ext.ci.lanes.get_mut("linux-harness").unwrap().os.clear();
         let pins = CiPins::load(&root.join(&ext.ci.pins)).unwrap();
+        let planned = toml::Value::try_from(&pins).unwrap();
         let project = ProjectConfig::load(&root).unwrap();
         let mut edited = project.clone();
         edited.test.lanes.get_mut("harness").unwrap().cargo.profile = Some("dev".to_owned());
@@ -963,7 +966,7 @@ mod tests {
                 &root,
                 project,
                 &ext.ci,
-                &pins,
+                &planned,
                 Some(PipelineKind::Main),
                 true,
             )
@@ -1064,10 +1067,11 @@ mod tests {
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root)?;
         let pins = CiPins::load(&root.join(&ext.ci.pins))?;
+        let planned = toml::Value::try_from(&pins)?;
         let project = ProjectConfig::load(&root)?;
         let mut checked = 0;
         for kind in PipelineKind::value_variants() {
-            let catalog = configurations(&root, &project, &ext.ci, &pins, Some(*kind), true)?;
+            let catalog = configurations(&root, &project, &ext.ci, &planned, Some(*kind), true)?;
             for (id, entry) in catalog {
                 let Some(test) = entry.test else { continue };
                 if !matches!(test.lane().runner, TestRunner::Nextest(_)) {
@@ -1151,6 +1155,7 @@ mod tests {
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root)?;
         let pins = CiPins::load(&root.join(&ext.ci.pins))?;
+        let planned = toml::Value::try_from(&pins)?;
         let project = ProjectConfig::load(&root)?;
         let started = std::time::Instant::now();
         let directory = root.join(".ci-artifacts/affected");
@@ -1159,7 +1164,7 @@ mod tests {
         let mut seen = Vec::new();
         let mut failures = Vec::new();
         'configurations: for kind in PipelineKind::value_variants() {
-            let catalog = configurations(&root, &project, &ext.ci, &pins, Some(*kind), true)?;
+            let catalog = configurations(&root, &project, &ext.ci, &planned, Some(*kind), true)?;
             let mut entries = catalog.into_values().collect::<Vec<_>>();
             entries.sort_by_key(|entry| {
                 entry

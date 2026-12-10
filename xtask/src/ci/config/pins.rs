@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 use anyhow::{Context, Result, bail};
 use kithara_devtools::common::tools::ToolsConfig;
 use serde::{Deserialize, Serialize};
+use toml::Value;
 
 /// Reviewed build contract: everything a CI job installs, pulls, or pins.
 /// Machine-specific paths and accounts live in [`super::CiHost`].
@@ -369,6 +370,26 @@ impl CiPins {
 
 fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The pins of a revision a planner reads without building it.
+///
+/// The reviewed struct stays the contract of every job that builds: a planner
+/// needs the toolchains it plans with and whatever a lane names as
+/// `{pin.KEY}`, so a revision that predates a pin this build reviews still
+/// plans instead of failing before it reads the first configuration.
+pub(crate) fn planned_pins(path: &Path) -> Result<Value> {
+    let text =
+        fs::read_to_string(path).with_context(|| format!("reading CI pins {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("parsing CI pins {}", path.display()))
+}
+
+/// A pin a plan cannot be rendered without.
+pub(crate) fn required_pin<'a>(pins: &'a Value, key: &str) -> Result<&'a str> {
+    pins.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .with_context(|| format!("{key} is not a pin in .config/ci-pins.toml"))
 }
 
 #[cfg(test)]
