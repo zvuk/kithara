@@ -45,11 +45,13 @@ impl HeldLane {
         self.0.prepare_timed(lane_at(0), |_| Ok(()))
     }
 
-    /// Applies the published child on its frame, answering the track's lane.
+    /// Applies the next batch the lane holds at its frame, answering the
+    /// track's lane: a published child, or the batch a command left for the
+    /// next block.
     fn apply(&mut self, at: i64) {
         self.0
             .next_due(lane_at(at), 1)
-            .expect("the published shared child")
+            .expect("the batch the lane holds")
             .apply(LaneApplied {
                 source_basis: None,
                 engine_latency: FrameCount::new(0),
@@ -380,6 +382,14 @@ async fn navigation_cancels_an_unpublished_tempo_child(
         PublicationState::Aborted,
         "the conflicting command returned the operation its vote"
     );
+    // A Seek posts its own segment batch on the sounding track's lane, and
+    // that batch holds a credit until the lane takes it.
+    let posted = usize::from(matches!(conflict, Conflict::Seek));
+    assert_eq!(
+        custody.lane_room(custody.first),
+        reserved - posted,
+        "the withdrawn proposal holds its credit until the lane answers it"
+    );
     assert!(
         custody.lane.judge(),
         "the lane answers its withdrawn proposal"
@@ -387,9 +397,18 @@ async fn navigation_cancels_an_unpublished_tempo_child(
     custody.tick(custody.first);
     assert_eq!(
         custody.lane_room(custody.first),
-        reserved + 1,
+        reserved + 1 - posted,
         "the vote's credit returns to the lane"
     );
+    if let Conflict::Seek = conflict {
+        custody.lane.apply(0);
+        custody.tick(custody.first);
+        assert_eq!(
+            custody.lane_room(custody.first),
+            room,
+            "the Seek's own batch returns its credit once the lane takes it"
+        );
+    }
     if let Conflict::Next = conflict {
         custody.pass(|queue, _| {
             assert_eq!(

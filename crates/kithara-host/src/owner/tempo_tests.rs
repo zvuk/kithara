@@ -724,6 +724,16 @@ fn an_accepted_replacement_supersedes_the_old_tempo_at_its_frame() {
     assert_eq!(applied_tempo(&state), 150.0);
 }
 
+/// The credits each lane still offers: one less for every batch it has not
+/// answered.
+fn lane_credits(state: &mut TestState<Member>) -> Vec<usize> {
+    let mut offered = Vec::new();
+    state
+        .owner
+        .each_deck(&mut |_, member, _, _| offered.push(member.lane.available()));
+    offered
+}
+
 #[kithara::test]
 fn an_earlier_replacement_waits_for_the_independent_later_tempo() {
     let (mut state, mut lanes) = pair();
@@ -737,18 +747,24 @@ fn an_earlier_replacement_waits_for_the_independent_later_tempo() {
     assert_eq!(accepted_target(&state, first_at), 3.0);
     assert_eq!(accepted_target(&state, second_at), 2.5);
 
+    let capacity = ChannelConfig::builder().build().values().capacity.get();
+    let children = vec![capacity - 2; lanes.len()];
+    assert_eq!(
+        lane_credits(&mut state),
+        children,
+        "each lane holds its two published children and nothing else"
+    );
     let replacement = tempo(&mut state, 170.0, When::At(first_at)).expect("replacement root");
     state.owner.pass();
     assert!(
         state.owner.session.tempo_admission.is_pending(),
         "the replacement waits behind the later shared step"
     );
-    for lane in &mut lanes {
-        assert!(
-            !lane.has_proposals(),
-            "nothing was proposed over either child"
-        );
-    }
+    assert_eq!(
+        lane_credits(&mut state),
+        children,
+        "nothing was proposed over either child"
+    );
     assert_eq!(
         accepted_target(&state, first_at),
         3.0,
