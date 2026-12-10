@@ -345,11 +345,11 @@ mod tests {
         let ready = serde_json::json!({"remote":"s3://scope/kache", "daemon_connected":true, "daemon_remote_readonly":false});
         assert!(require_remote(&ready.to_string()).is_ok());
         for (field, value) in [
-            ("remote", serde_json::Value::Null),
+            ("remote", Value::Null),
             ("remote", serde_json::json!("filesystem://local")),
             ("daemon_connected", serde_json::json!(false)),
             ("daemon_remote_readonly", serde_json::json!(true)),
-            ("daemon_remote_readonly", serde_json::Value::Null),
+            ("daemon_remote_readonly", Value::Null),
         ] {
             let mut invalid = ready.clone();
             invalid[field] = value;

@@ -681,10 +681,10 @@ fn inspect_entry(path: PathBuf) -> Result<(CacheEntry, bool)> {
             .any(|dir| lock_is_held(&dir.join(consts::CARGO_LOCK)));
     let (size_bytes, logical_bytes) = directory_sizes(&path)?;
     let entry = CacheEntry {
+        path,
         size_bytes,
         logical_bytes,
         used,
-        path,
     };
     Ok((entry, held))
 }
