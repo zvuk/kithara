@@ -6,7 +6,6 @@ schema_version = 1
 
 [cfg_density]
 "crates/kithara-decode/src/factory/inner.rs" = 1
-"crates/kithara-encode/src/factory.rs" = 1
 "crates/kithara-ffi/src/core/item.rs" = 1
 
 [field_passthrough]

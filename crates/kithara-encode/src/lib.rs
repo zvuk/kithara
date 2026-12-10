@@ -49,7 +49,6 @@ pub use types::{
     BytesEncodeRequest, BytesEncodeTarget, EncodedAccessUnit, EncodedBytes, EncodedTrack,
     PackagedEncodeRequest, PcmSource,
 };
-mod consts;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
