@@ -63,6 +63,22 @@ where
         if self.seat_in_flight(target) {
             return Err(QueueError::NotReady(target.to));
         }
+        let repeat = target.repeat.is_some();
+        self.retire_replaced(target, out)?;
+        self.target = None;
+        if !repeat {
+            self.reap_released();
+        }
+        Ok(())
+    }
+
+    /// Releases what `target` holds and records the items the queue no longer
+    /// carries, leaving the armed target alone.
+    pub(in crate::queue) fn retire_replaced(
+        &mut self,
+        target: Target,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
         let consumed = target.auto
             && self
                 .incoming_index(target.to)
@@ -71,7 +87,6 @@ where
                 && self.tracks.status(target.to) == Some(&TrackStatus::Loaded);
         if target.repeat.is_some() {
             self.cancel_repeat(out)?;
-            self.target = None;
             return Ok(());
         }
         let incoming = self.incoming_index(target.to);
@@ -87,8 +102,6 @@ where
             }
         }
         self.cancel_target_record(target, incoming.is_some(), consumed);
-        self.target = None;
-        self.reap_released();
         Ok(())
     }
 

@@ -801,12 +801,12 @@ fn a_refused_replacement_leaves_a_published_predecessor_accepted() {
         3.0,
         "a vote-published predecessor is accepted, not revoked, by a replacement"
     );
-    for lane in &mut lanes {
-        assert!(
-            lane.has_proposals(),
-            "only the replacement is still a proposal"
-        );
-    }
+    let capacity = ChannelConfig::builder().build().values().capacity.get();
+    assert_eq!(
+        lane_credits(&mut state),
+        vec![capacity - 2; lanes.len()],
+        "each lane holds the published child and the replacement's proposal"
+    );
 
     vote(&mut lanes, true);
     let answers = state.owner.pass();

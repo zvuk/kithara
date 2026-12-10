@@ -5,10 +5,11 @@
 use std::num::NonZeroUsize;
 
 use kithara_command::{Inbox, Publication, PublicationState};
+use kithara_events::TrackId;
 use kithara_play::{Position, Track, TrackCommand};
 use kithara_render::{
     LaneApplied, LaneProtocol,
-    bridge::{Slot, SlotMark},
+    bridge::{DeckEvent, Slot, SlotMark},
 };
 use kithara_signal::{FrameCount, SegmentId, SessionFrame};
 use kithara_sync::SpeedCurve;
@@ -16,7 +17,7 @@ use kithara_worker::Worker;
 
 use super::*;
 use crate::{
-    Transition,
+    AdvanceReason, Transition,
     mock::{
         answer_loaded, answer_open, finish, fixture_chunk, fixture_uri, load_seq,
         pending_selection, requested_load, selected_load_seq, synthetic_loaded, synthetic_request,
@@ -182,14 +183,7 @@ impl Custody {
     /// current track.
     fn preload(&mut self) {
         let second = self.second;
-        let output = mock::output(None).get();
-        self.pass(|queue, out| queue.load_track(second, Role::Preloaded, Some(&output), out))
-            .expect("the successor loads ahead");
-        let seq = load_seq(&self.queue, second);
-        let (loaded, _packets) =
-            synthetic_request(&self.queue, &mut self.deck, seq, fixture_chunk());
-        answer_open(&mut self.queue, &mut self.deck, seq, loaded);
-        finish(&mut self.queue, &mut self.deck);
+        self.preload_id(second);
         self.pass(|queue, _| {
             let held = queue
                 .active
@@ -202,6 +196,18 @@ impl Custody {
                 "the successor waits with its media and no open load"
             );
         });
+    }
+
+    /// Loads `id` until it holds its media on the deck.
+    fn preload_id(&mut self, id: TrackId) {
+        let output = mock::output(None).get();
+        self.pass(|queue, out| queue.load_track(id, Role::Preloaded, Some(&output), out))
+            .expect("the track loads ahead");
+        let seq = load_seq(&self.queue, id);
+        let (loaded, _packets) =
+            synthetic_request(&self.queue, &mut self.deck, seq, fixture_chunk());
+        answer_open(&mut self.queue, &mut self.deck, seq, loaded);
+        finish(&mut self.queue, &mut self.deck);
     }
 
     /// Proposes the Host's shared tempo child on the sounding track, as its
@@ -657,5 +663,292 @@ async fn an_unready_timed_next_is_refused_and_keeps_its_successor(
         })
         .expect("the untimed Next contract is unchanged");
     assert_eq!(custody.queue.target.map(|target| target.to), Some(second));
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_exact_entry_refuses_over_an_armed_automatic(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
+
+    // The automatic end-of-track transition is armed for the successor and
+    // cannot enter over the published child.
+    let output = mock::output(None).get();
+    custody
+        .pass(|queue, out| {
+            queue.next_target(
+                Transition::None,
+                AdvanceReason::NaturalEof,
+                When::Next,
+                true,
+                Some(&output),
+                out,
+            )
+        })
+        .expect("the automatic transition is admitted");
+    custody.pass(|queue, _| {
+        assert!(
+            queue
+                .target
+                .is_some_and(|target| target.auto && target.to == second),
+            "the automatic transition is armed for the successor"
+        );
+        assert!(queue.pending_handover.is_none());
+    });
+
+    let frame = SessionFrame::new(4_096);
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry is refused over the armed automatic"
+    );
+    custody.pass(|queue, _| {
+        let target = queue.target.expect("the automatic transition stays armed");
+        assert!(target.auto, "the refusal restores the target as it stood");
+        assert_ne!(target.bound, Some(TargetBound::At(frame)));
+        assert!(queue.pending_handover.is_none());
+        let held = queue
+            .active
+            .position(|active| active.item == second)
+            .expect("the successor stays on the deck");
+        assert_eq!(
+            queue.active.get(held).expect("successor").role,
+            Role::Preloaded
+        );
+    });
+
+    custody.release();
+    let entered = custody
+        .apply(QueueCommand::Next {
+            transition: Transition::None,
+            at: When::At(frame),
+        })
+        .expect("the exact entry follows the receipt")
+        .expect("the native handover");
+    custody.pass(move |queue, _| {
+        assert_eq!(
+            queue.target.map(|target| (target.bound, target.auto)),
+            Some((Some(TargetBound::At(frame)), false)),
+            "the admitted entry keeps its requested frame"
+        );
+        assert_eq!(
+            queue.pending_handover.map(|pending| pending.seq),
+            Some(entered)
+        );
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_exact_entry_refuses_before_it_replaces_the_armed_transition(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let third = TrackId::allocate();
+    let third_source = fixture_uri(custody.directory.path(), "third.wav");
+    custody
+        .apply(QueueCommand::Append {
+            id: third,
+            source: third_source.into(),
+            position: Position::ZERO,
+        })
+        .expect("the third item is queued");
+    custody.preload_id(third);
+    let (first, second) = (custody.first, custody.second);
+    // A repeated segment arms the automatic transition to the current item.
+    custody
+        .pass(|queue, out| queue.repeat_one(SessionFrame::new(1_024), out))
+        .expect("the repeat arms");
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
+
+    let frame = SessionFrame::new(4_096);
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry is refused before it replaces the armed transition"
+    );
+    custody.pass(|queue, _| {
+        let target = queue.target.expect("the armed transition stays");
+        assert_eq!(target.to, first, "the refusal leaves the armed transition");
+        assert!(target.repeat.is_some(), "and its repeat");
+        assert!(queue.pending_handover.is_none());
+        let held = queue
+            .active
+            .position(|active| active.item == second)
+            .expect("the successor stays on the deck");
+        assert_eq!(
+            queue.active.get(held).expect("successor").role,
+            Role::Preloaded,
+            "the successor waits where and as it did"
+        );
+        let idle = queue
+            .active
+            .position(|active| active.item == third)
+            .expect("the idle preload stays on the deck");
+        assert_eq!(
+            (
+                queue.active.get(idle).expect("idle preload").role,
+                queue.tracks.status(third),
+            ),
+            (Role::Preloaded, Some(&TrackStatus::Loaded)),
+            "and so does the idle preload"
+        );
+    });
+
+    custody.release();
+    let entered = custody
+        .apply(QueueCommand::Next {
+            transition: Transition::None,
+            at: When::At(frame),
+        })
+        .expect("the exact entry follows the receipt")
+        .expect("the native handover");
+    custody.pass(move |queue, _| {
+        assert_eq!(
+            queue.target.map(|target| (target.to, target.bound)),
+            Some((second, Some(TargetBound::At(frame)))),
+            "the admitted entry keeps its requested frame"
+        );
+        assert_eq!(
+            queue.pending_handover.map(|pending| pending.seq),
+            Some(entered)
+        );
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+    let third = TrackId::allocate();
+    let third_source = fixture_uri(custody.directory.path(), "third.wav");
+    custody
+        .apply(QueueCommand::Append {
+            id: third,
+            source: third_source.into(),
+            position: Position::ZERO,
+        })
+        .expect("the third item is queued");
+    let seq = load_seq(&custody.queue, third);
+    let (loaded, _packets) =
+        synthetic_request(&custody.queue, &mut custody.deck, seq, fixture_chunk());
+    answer_open(&mut custody.queue, &mut custody.deck, seq, loaded);
+    finish(&mut custody.queue, &mut custody.deck);
+    custody
+        .apply(QueueCommand::Remove(second))
+        .expect("the parked successor is next");
+    custody.pass(|queue, _| {
+        assert!(
+            queue
+                .active
+                .parked_iter()
+                .any(|parked| parked.item == third),
+            "the successor waits off the deck"
+        );
+    });
+
+    let frame = SessionFrame::new(4_096);
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry is refused before the parked successor can take its frame"
+    );
+    custody.pass(|queue, _| {
+        assert!(
+            queue.target.is_none(),
+            "the refusal queues no future target"
+        );
+        assert!(queue.pending_handover.is_none());
+        assert!(
+            queue
+                .active
+                .parked_iter()
+                .any(|parked| parked.item == third),
+            "the successor waits off the deck as it did"
+        );
+        assert!(queue.incoming_index(third).is_none(), "and is not seated");
+    });
+
+    custody
+        .apply(QueueCommand::Next {
+            transition: Transition::None,
+            at: When::Next,
+        })
+        .expect("the untimed entry seats the parked successor");
+    custody.pass(|queue, _| {
+        assert_eq!(queue.target.map(|target| target.to), Some(third));
+        assert!(queue.incoming_index(third).is_some());
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_exact_entry_refuses_a_successor_that_cannot_enter(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
+    custody
+        .apply(QueueCommand::SetActionAtItemEnd(ActionAtItemEnd::None))
+        .expect("the queue holds the ended successor");
+    let slot = custody.slot(second);
+    custody
+        .deck
+        .mixer
+        .report(DeckEvent::Ended {
+            slot,
+            at: SessionFrame::new(1_024),
+        })
+        .expect("the deck reports the successor's end");
+    tick_fixture(&mut custody.queue, &mut custody.deck);
+    let before = custody.queue.tracks.status(second).cloned();
+
+    let frame = SessionFrame::new(4_096);
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry is refused while the successor cannot enter"
+    );
+    custody.pass(|queue, _| {
+        assert!(
+            queue.target.is_none(),
+            "the refusal queues no future target"
+        );
+        assert!(queue.pending_handover.is_none());
+        assert_eq!(queue.tracks.status(second), before.as_ref());
+        assert!(queue.incoming_index(second).is_none());
+    });
     custody.finish().await;
 }

@@ -391,14 +391,12 @@ where
             target.set_playing(false);
             return Ok(None);
         }
-        if self.target.is_some_and(|target| {
+        let changing = self.target.is_some_and(|target| {
             target.playing
                 && self.current == Some(target.to)
                 && self.tracks.is_changing_source(target.to)
-        }) {
-            self.cancel_target(out)?;
-        }
-        if self.active_current_index().is_none() && self.target.is_some() {
+        });
+        if !changing && self.active_current_index().is_none() && self.target.is_some() {
             self.withdraw_transition(out)?;
             self.target
                 .as_mut()
@@ -409,6 +407,9 @@ where
         // The sounding track takes its stop before the queue drops what it
         // armed: a refusal leaves everything armed.
         let sent = self.transport(TrackCommand::Pause { at }, out)?;
+        if changing {
+            self.cancel_target(out)?;
+        }
         if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
             target.set_playing(false);
         }
@@ -687,14 +688,19 @@ where
         to: Position,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if let Some(id) = self
+        let changing = self
             .current
-            .filter(|id| self.tracks.is_changing_source(*id))
-        {
+            .filter(|id| self.tracks.is_changing_source(*id));
+        if let Some(id) = changing {
             if self.pending_handover.is_some() {
                 return Err(QueueError::NotReady(id));
             }
-            self.cancel_target(out)?;
+            if self
+                .target
+                .is_some_and(|target| self.seat_in_flight(target))
+            {
+                return Err(QueueError::NotReady(id));
+            }
         }
         let index = self.active_current_index().or_else(|| {
             self.target

@@ -219,11 +219,9 @@ where
         }
 
         let failed = matches!(self.tracks.status(id), Some(TrackStatus::Failed(_)));
-        // Resume the sounding track if the command is to the current track
         if !auto && !failed && self.can_resume_current(id, reason) {
             return self.resume_current(at, out);
         }
-        // Retarget if the target matches the request
         if !auto && !failed && self.target.is_some_and(|target| target.to == id) {
             return self.retarget_request(request, settings, out);
         }
@@ -231,9 +229,10 @@ where
         self.begin_transition(request, settings, bound, output, out)
     }
 
-    /// Resumes the current track, typically called for Play commands to the
-    /// sounding item. The transition may be refused if another transition
-    /// holds the deck; in that case the request fails with `NotReady`.
+    /// Resumes the sounding track when navigation targets the current item
+    /// (`Select`, `Previous`, `Next`), not the `Play`/`Pause` transport path.
+    /// The request fails with `NotReady` while another transition holds the
+    /// deck.
     fn resume_current(
         &mut self,
         at: When<SessionFrame>,
@@ -300,6 +299,8 @@ where
             playing,
             ..
         } = request;
+        let standing = self.target;
+        let withdrawn = self.pending_handover.is_some();
         if self.target.is_some_and(|target| target.auto) {
             self.withdraw_transition(out)?;
         }
@@ -322,9 +323,39 @@ where
             .and_then(|index| self.active.get(index))
             .and_then(|active| active.load)
             .map(LoadState::seq);
+        if matches!(at, When::At(_)) && !withdrawn {
+            // An exact entry is admitted before the retarget rewrites or
+            // withdraws the armed transition: its refusal, or an entry that
+            // cannot proceed now, restores the transition as it stood.
+            let refused = match self.enter_armed(out) {
+                Ok(Some(sent)) => return Ok(Some(sent)),
+                Ok(None) => PlayError::NotReady,
+                Err(error) => error,
+            };
+            if self.target.is_some() {
+                self.target = standing;
+            }
+            return Err(refused.into());
+        }
         self.enter_armed(out)
             .map(|sent| sent.or(load))
             .map_err(Into::into)
+    }
+
+    /// Releases the tracks loaded ahead of `keep` and waiting outside a
+    /// transition to it.
+    fn release_idle_preloads(
+        &mut self,
+        keep: TrackId,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        for index in self.active.indices(idle_preload(keep)) {
+            let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
+            self.release_track(index, out)?;
+            self.tracks.set_status(item, TrackStatus::Consumed);
+        }
+        self.reap_released();
+        Ok(())
     }
 
     fn begin_transition(
@@ -356,23 +387,27 @@ where
             repeat: None,
             chained: false,
         };
-        // An exact entry a successor already holds is admitted before this
-        // request replaces anything, so its refusal changes nothing.
-        if matches!(bound, Some(TargetBound::At(_)))
-            && self.target.is_none()
-            && !self.active.iter().any(idle_preload(id))
-            && let Some(sent) = self.enter_held(target, out)?
-        {
-            return Ok(Some(sent));
+        // An exact entry is admitted before this request replaces anything:
+        // its refusal, or an entry that cannot proceed now, leaves the queue
+        // as it found it. Exact entries are refused, never queued.
+        if matches!(bound, Some(TargetBound::At(_))) {
+            let standing = self.target;
+            let entered = match self.enter_held(target, out) {
+                Ok(Some(sent)) => sent,
+                Ok(None) => return Err(PlayError::NotReady.into()),
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(replaced) = standing {
+                self.retire_replaced(replaced, out)?;
+            }
+            if !auto {
+                self.release_idle_preloads(id, out)?;
+            }
+            return Ok(Some(entered));
         }
         self.cancel_target(out)?;
         if !auto {
-            for index in self.active.indices(idle_preload(id)) {
-                let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-                self.release_track(index, out)?;
-                self.tracks.set_status(item, TrackStatus::Consumed);
-            }
-            self.reap_released();
+            self.release_idle_preloads(id, out)?;
         }
         self.target = Some(target);
         match self.load_track(id, Role::Incoming, output, out) {
@@ -423,20 +458,25 @@ where
 {
     /// Enters the armed target when its participants take the handover. One
     /// still holding a published speed refuses with `NotReady` until its
-    /// receipt: the target then stays for the owner's next turn.
+    /// receipt: an untimed target then waits for the owner's next turn, and
+    /// an exact entry is refused instead of waiting.
     pub(in crate::queue) fn enter_armed(
         &mut self,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
+        let exact = self
+            .target
+            .is_some_and(|target| matches!(target.bound, Some(TargetBound::At(_))));
         match self.transition_loaded(out) {
-            Err(PlayError::NotReady) if self.target.is_some() => Ok(None),
+            Err(PlayError::NotReady) if self.target.is_some() && !exact => Ok(None),
             entered => entered,
         }
     }
 
     /// Admits the entry of a successor that already holds its media on the
-    /// deck. `Ok(None)` leaves the request to the ordinary path; an error
-    /// refused it while the target and the successor stood as they did.
+    /// deck. `Ok(None)` means it cannot enter here: an untimed request falls
+    /// back to the ordinary path, an exact one is refused. An error refused
+    /// it while the target and the successor stood as they did.
     fn enter_held(
         &mut self,
         target: Target,
@@ -452,17 +492,19 @@ where
             .get_mut(index)
             .ok_or(PlayError::NoActiveSlot)?
             .role = Role::Incoming;
+        let standing = self.target;
         self.target = Some(target);
         let entered = self.transition_loaded(out);
         if matches!(entered, Ok(Some(_))) {
             return entered;
         }
-        // Nothing entered: the successor waits where it did unless the
-        // transition released it.
-        if self.target.take().is_some()
-            && let Some(active) = self.active.get_mut(index)
-        {
-            active.role = held;
+        // Nothing entered: the successor and the armed transition wait where
+        // they did unless the transition released them.
+        if self.target.take().is_some() {
+            self.target = standing;
+            if let Some(active) = self.active.get_mut(index) {
+                active.role = held;
+            }
         }
         entered
     }
