@@ -6865,6 +6865,7 @@ dependencies = [
  "kithara-workspace-hack",
  "num-traits",
  "ordered-float 5.5.0",
+ "proptest",
  "rangemap",
  "serde",
 ]

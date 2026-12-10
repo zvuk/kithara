@@ -40,6 +40,9 @@ pub(crate) const FRAME_COUNT: u64 = 48_000;
 pub(crate) const NATIVE_PACKET_FRAMES: usize = 480;
 #[cfg(feature = "render")]
 pub(crate) const NATIVE_CONTROL_PACKET_FRAMES: usize = 64;
+
+#[cfg(feature = "render")]
+pub(crate) const SOURCE_STEP_BLOCK_FRAMES: usize = 128;
 /// Largest stretch the engines render directly. Past it the Signalsmith
 /// backend randomises phases (its `maxCleanStretch`): tones lose 16-35 dB of
 /// purity and clicks smear, so slower speeds go through the pitch projection.

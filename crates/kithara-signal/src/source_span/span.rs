@@ -922,7 +922,14 @@ mod tests {
                 .iter()
                 .map(|&time| distance(probe, time))
                 .collect::<Vec<_>>();
-            let distance_at = |frame: u64| distances[usize::try_from(frame).expect("frame")];
+            let mut nearest = (0..distances.len()).collect::<Vec<_>>();
+            nearest.sort_by(|&first, &second| distances[first].compare(distances[second]));
+            let mut ranks = vec![0; distances.len()];
+            // Stable sorting preserves the first boundary when exact distances tie.
+            for (rank, frame) in nearest.into_iter().enumerate() {
+                ranks[frame] = rank;
+            }
+            let rank_at = |frame: u64| ranks[usize::try_from(frame).expect("frame")];
             for from in 0..frames {
                 let reach = at(from + 1)
                     .sub(at(from))
@@ -932,7 +939,7 @@ mod tests {
                 let before = probe.add(reach).expect("reach").compare(at(from)) == Ordering::Less;
                 let expected = (!before).then(|| {
                     (from..=frames)
-                        .min_by(|&first, &second| distance_at(first).compare(distance_at(second)))
+                        .min_by_key(|&frame| rank_at(frame))
                         .expect("nonempty range")
                 });
                 assert_eq!(

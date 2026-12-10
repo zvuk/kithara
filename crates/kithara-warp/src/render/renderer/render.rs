@@ -2,7 +2,8 @@ use kithara_bufpool::HasPool;
 use kithara_signal::SourceSpan;
 use kithara_stretch::ElasticError;
 
-use super::core::WarpRenderer;
+use super::{core::WarpRenderer, residency::SourceResidency};
+use crate::consts;
 
 impl<S> WarpRenderer<S>
 where
@@ -27,21 +28,50 @@ where
             .map_err(|_| ElasticError::PoolCapacity)?;
         scratch.truncate(samples);
         let resident = self.residency.as_ref().ok_or(ElasticError::PoolCapacity)?;
-        let mut steps = span
-            .source_steps()
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        for output in scratch.chunks_exact_mut(channels) {
-            let step = steps.next_step().ok_or(ElasticError::SampleCountOverflow)?;
+        render_varispeed(span, channels, resident, self.terminal_source_end, scratch)
+    }
+}
+
+#[inline(never)]
+fn render_varispeed(
+    span: SourceSpan,
+    channels: usize,
+    resident: &SourceResidency,
+    terminal_source_end: Option<u64>,
+    scratch: &mut [f32],
+) -> Result<(), ElasticError> {
+    let mut steps = span
+        .source_steps()
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    if scratch.is_empty() {
+        return Ok(());
+    }
+    let first = steps.next_step().ok_or(ElasticError::SampleCountOverflow)?;
+    let mut coordinates = [first; consts::SOURCE_STEP_BLOCK_FRAMES];
+    for (index, block) in scratch
+        .chunks_mut(consts::SOURCE_STEP_BLOCK_FRAMES * channels)
+        .enumerate()
+    {
+        let count = block.len() / channels;
+        let start = usize::from(index == 0);
+        let written = start + steps.fill(&mut coordinates[start..count]);
+        for (output, step) in block
+            .chunks_exact_mut(channels)
+            .zip(&coordinates[..written])
+        {
             let source =
                 i64::try_from(step.frame).map_err(|_| ElasticError::SampleCountOverflow)?;
             super::super::source_sample::source_frame(
                 resident,
                 (source, step.fraction),
                 step.advance,
-                self.terminal_source_end,
+                terminal_source_end,
                 output,
             )?;
         }
-        Ok(())
+        if written != count {
+            return Err(ElasticError::SampleCountOverflow);
+        }
     }
+    Ok(())
 }
