@@ -2691,63 +2691,54 @@
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / branch
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / platforms
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / quarantine
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / main
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / nightly
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / weekly
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-coverage / release
   <require os> linux
   <require tools> cargo just sccache kache
   just test coverage
-    CARGO_BUILD_JOBS=2
     COVERAGE_OUTPUT_DIR=coverage
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-doc / bench

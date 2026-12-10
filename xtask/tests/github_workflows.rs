@@ -4167,7 +4167,7 @@ fn external_git_fetches_use_scoped_checkout_token() {
 fn the_fan_out_names_each_branch_without_reading_the_matrix() {
     let workflow = github_workflow("run.yml");
     let jobs = workflow_jobs(&workflow);
-    for job in ["run", "dependent"] {
+    for job in ["run", "dependent", "dependent-final"] {
         let name = mapping_field(workflow_job(jobs, job), "name")
             .as_str()
             .unwrap_or_else(|| panic!("`{job}` is named"));
@@ -4269,7 +4269,8 @@ fn the_role_runner_reads_its_matrix_from_the_catalog() {
         BTreeSet::from([
             "select".to_owned(),
             "run".to_owned(),
-            "dependent".to_owned()
+            "dependent".to_owned(),
+            "dependent-final".to_owned()
         ])
     );
     let select = workflow_job(jobs, "select");
@@ -4289,7 +4290,7 @@ fn the_role_runner_reads_its_matrix_from_the_catalog() {
     let outputs = mapping_field(select, "outputs")
         .as_mapping()
         .expect("the selector publishes its matrices");
-    for field in ["matrix", "dependent"] {
+    for field in ["matrix", "dependent", "dependent_final"] {
         let expected =
             format!("${{{{ toJSON(fromJSON(steps.render.outputs.selection).{field}) }}}}");
         assert_eq!(
@@ -4364,7 +4365,7 @@ fn the_role_runner_reads_its_matrix_from_the_catalog() {
         text.contains("uses: ./.github/workflows/lane.yml"),
         "the fan-out runs through the executor"
     );
-    for job in ["run", "dependent"] {
+    for job in ["run", "dependent", "dependent-final"] {
         let with = mapping_field(workflow_job(jobs, job), "with")
             .as_mapping()
             .expect("the lane call passes inputs");
@@ -4388,20 +4389,32 @@ fn the_role_runner_reads_its_matrix_from_the_catalog() {
         BTreeSet::from(["select".to_owned(), "run".to_owned()]),
         "a dependent lane runs after the matrix it reads"
     );
-    let dependent = workflow_job(jobs, "dependent");
-    let with = mapping_field(dependent, "with")
-        .as_mapping()
-        .expect("the dependent lane call passes inputs");
-    for (name, value) in [
-        ("artifact-name", "${{ matrix.artifact.name || '' }}"),
-        ("artifact-path", "${{ matrix.artifact.path || '' }}"),
-        ("artifact-when", "${{ matrix.artifact.when || 'always' }}"),
-    ] {
-        assert_eq!(
-            mapping_field(with, name).as_str(),
-            Some(value),
-            "the dependent lane loses `{name}`"
-        );
+    assert_eq!(
+        job_needs(workflow_job(jobs, "dependent-final")),
+        BTreeSet::from([
+            "select".to_owned(),
+            "run".to_owned(),
+            "dependent".to_owned()
+        ]),
+        "a lane that reads a dependent lane runs after that turn, not beside it"
+    );
+    for job in ["dependent", "dependent-final"] {
+        let dependent = workflow_job(jobs, job);
+        let with = mapping_field(dependent, "with")
+            .as_mapping()
+            .expect("the dependent lane call passes inputs");
+        for (name, value) in [
+            ("artifact-name", "${{ matrix.artifact.name || '' }}"),
+            ("artifact-path", "${{ matrix.artifact.path || '' }}"),
+            ("artifact-when", "${{ matrix.artifact.when || 'always' }}"),
+            ("download", "${{ join(matrix.download, '|') }}"),
+        ] {
+            assert_eq!(
+                mapping_field(with, name).as_str(),
+                Some(value),
+                "the {job} lane loses `{name}`"
+            );
+        }
     }
 }
 

@@ -5556,15 +5556,23 @@ kinds_gitlab = []
 kinds_github = ["nightly"]
 timeout_minutes = 180
 
-# Instrumented test binaries are large and the workspace has twenty of them, so
-# Cargo reaches the link step with several `ld` processes at once. In a
-# five-gigabyte VM the kernel picks one and kills it, leaving no trace but
-# `ld terminated with signal 9`; the lane runs nightly and can afford the
-# wall-clock two units at a time costs.
+# The one instrumented coverage build of a scheduled run. `just test coverage`
+# runs the suite and writes the Cobertura and LCOV reports, and the artifact
+# named here is the evidence the scheduled consumers read instead of building
+# the suite again: `quality-coverage-risk` runs the risk analysis on this LCOV,
+# and the weekly deep assessment's coverage stage takes the same evidence.
+# Keeping the producer in the quality role is what makes those reads lanes'
+# artifact dependencies rather than a promise that two role fan-outs line up.
 #
 # The bar the report is failed under is not set here: it lives in the coverage
 # recipe, and a second copy is one edit away from gating a local run and CI at
 # different bars.
+#
+# This lane used to cap Cargo at two build jobs, because a five-gigabyte VM
+# killed one of several concurrent `ld` processes. The runner containers are
+# twenty gigabyte, and `quality-coverage-risk` linked the same instrumented
+# binaries with no cap on the same pool - the cap bought nothing but seven
+# minutes of wall clock, so it left with its stale rationale.
 [ext.ci.lanes.linux-coverage]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5572,16 +5580,17 @@ label = "Linux"
 os = "linux"
 tools = ["cargo", "cargo-nextest", "just", "sccache", "kache"]
 program = "just"
+artifact = { name = "coverage-evidence", path = "coverage/lcov.info\ncoverage/cobertura.xml" }
 steps = [
   { args = [
     "test",
     "coverage",
-  ], label = "Linux coverage", env = { CARGO_BUILD_JOBS = "2", COVERAGE_OUTPUT_DIR = "coverage" } },
+  ], label = "Linux coverage", env = { COVERAGE_OUTPUT_DIR = "coverage" } },
 ]
-role = "deep"
+role = "quality"
 kinds_gitlab = []
-kinds_github = ["nightly"]
-timeout_minutes = 90
+kinds_github = ["nightly", "weekly"]
+timeout_minutes = 120
 
 # This lane records the dependency source layer the lanes of its scope
 # restore: on the default branch it publishes into its own scope's bucket.
@@ -5765,6 +5774,10 @@ timeout_minutes = 60
 # `concurrency: group: heavy-linux-...` is declared once, workflow-wide, and
 # the six jobs inside it run concurrently - only this lane, the longest of the
 # six, carries the `heavy-linux` queue.
+#
+# The deep profile's `coverage-risk` stage reads the run's coverage evidence
+# the way `quality-coverage-risk` does, so this lane waits for the producer
+# even on the nights whose assessment has no coverage stage at all.
 [ext.ci.lanes.quality-assess]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5789,6 +5802,7 @@ steps = [
 role = "quality"
 kinds_gitlab = []
 kinds_github = ["nightly", "weekly"]
+needs = ["linux-coverage"]
 timeout_minutes = 360
 
 [ext.ci.lanes.quality-similarity]
@@ -5829,6 +5843,12 @@ kinds_gitlab = []
 kinds_github = ["nightly", "weekly"]
 timeout_minutes = 120
 
+# The consumer of the run's coverage evidence. `just quality coverage-risk`
+# runs the risk analysis on the producer's LCOV when the fan-out hands it one
+# (`KITHARA_LANE_DOWNLOAD`), and fails on evidence that is missing or empty
+# instead of building the suite a second time. Without that input - a direct
+# request, every GitLab job - the same recipe builds and reports, which is the
+# route the standalone entry point keeps.
 [ext.ci.lanes.quality-coverage-risk]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5846,6 +5866,7 @@ steps = [
 role = "quality"
 kinds_gitlab = []
 kinds_github = ["nightly", "weekly"]
+needs = ["linux-coverage"]
 timeout_minutes = 240
 
 # `just ci health` fetches the `main` baseline itself before semver compares
@@ -7526,6 +7547,7 @@ timeout_minutes = 5
 ".github/workflows/lane.yml::run" = ["ci-execute"]
 ".github/workflows/report.yml::report" = ["ci-report"]
 ".github/workflows/run.yml::dependent" = ["catalog:all"]
+".github/workflows/run.yml::dependent-final" = ["catalog:all"]
 ".github/workflows/run.yml::run" = ["catalog:all"]
 ".github/workflows/run.yml::select" = ["ci-select"]
 ".github/workflows/stress.yml::authorize" = ["ci-authorize"]

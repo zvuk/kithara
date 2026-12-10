@@ -182,6 +182,14 @@ coverage:
       --cobertura \
       --output-path "$COBERTURA" \
       --ignore-filename-regex "$IGNORE_REGEX" || report_rc=$?
+    # The first report merges every raw profile into one `.profdata`; the
+    # reports after it would each merge them again, because `cargo llvm-cov
+    # report` re-runs `llvm-profdata merge` whenever any `*.profraw` is left
+    # (cargo-llvm-cov 0.8.7 reuses the merged profile only once the raw files
+    # are gone). Dropping the raw files after the merge - the one operation
+    # `clean --profraw-only` exists for - leaves the merge standing for the
+    # reports below while the suite's counters stay in it.
+    cargo llvm-cov clean --profraw-only
     cargo llvm-cov report \
       --profile test-release \
       --lcov \

@@ -31,11 +31,31 @@ lab *ARGS:
     just _xtask quality lab "$@"
 
 # Run cargo-crap against the LCOV report.
+#
+# Two routes, one recipe. Without evidence this builds the instrumented suite
+# and reports on what it produced - a direct request, and every GitLab job.
+# A scheduled consumer is handed the producer's current-run artifact instead
+# (`KITHARA_LANE_DOWNLOAD`), and this then runs the risk analysis on that LCOV
+# alone: evidence that is missing or empty fails the lane, and no route from
+# here starts a second instrumented build.
 [positional-arguments]
 coverage-risk *ARGS:
     #!/usr/bin/env bash
     set -uo pipefail
-    LCOV="${COVERAGE_OUTPUT_DIR:-./coverage}/lcov.info"
+    OUTPUT_DIR="${COVERAGE_OUTPUT_DIR:-./coverage}"
+    LCOV="$OUTPUT_DIR/lcov.info"
+    if [[ -n "${KITHARA_LANE_DOWNLOAD:-}" ]]; then
+      EVIDENCE="$KITHARA_LANE_DOWNLOAD/lcov.info"
+      if [[ ! -s "$EVIDENCE" ]]; then
+        echo "coverage-risk: scheduled coverage evidence is missing or empty: $EVIDENCE" >&2
+        exit 1
+      fi
+      # The assessment's coverage stage wants the evidence at the run's own
+      # coverage path, so the received LCOV is placed there before analysis.
+      mkdir -p "$OUTPUT_DIR"
+      cp "$EVIDENCE" "$LCOV"
+      exec just quality lab run coverage --lcov "$LCOV" "$@"
+    fi
     coverage_rc=0
     just test coverage || coverage_rc=$?
     risk_rc=0

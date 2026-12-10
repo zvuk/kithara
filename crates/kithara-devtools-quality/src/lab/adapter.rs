@@ -250,6 +250,12 @@ fn canonical_file(path: &Path, label: &str) -> Result<PathBuf> {
     if !path.is_file() {
         bail!("{label} is not a file: {}", path.display());
     }
+    let size = fs::metadata(&path)
+        .with_context(|| format!("read {label}: {}", path.display()))?
+        .len();
+    if size == 0 {
+        bail!("{label} is empty: {}", path.display());
+    }
     Ok(path)
 }
 
@@ -284,6 +290,31 @@ mod tests {
         .expect("missing LCOV must fail");
 
         assert!(error.to_string().contains("requires --lcov"));
+    }
+
+    // A scheduled consumer's evidence can arrive as an empty file when a
+    // producer died mid-report. That is evidence failure, not a coverage
+    // profile of nothing.
+    #[test]
+    fn cargo_crap_rejects_an_empty_lcov() {
+        let temp = tempdir().expect("tempdir");
+        let lcov = temp.path().join("lcov.info");
+        fs::write(&lcov, "").expect("empty LCOV");
+        let error = build(
+            Tool::CargoCrap,
+            temp.path(),
+            &AdapterOptions {
+                lcov: Some(lcov.as_path()),
+                baseline: None,
+            },
+        )
+        .err()
+        .expect("empty LCOV must fail");
+
+        assert!(
+            error.to_string().contains("is empty"),
+            "the error must name the emptiness: {error}"
+        );
     }
 
     #[test]

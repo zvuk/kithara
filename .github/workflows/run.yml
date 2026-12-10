@@ -104,6 +104,7 @@ jobs:
     outputs:
       matrix: ${{ toJSON(fromJSON(steps.render.outputs.selection).matrix) }}
       dependent: ${{ toJSON(fromJSON(steps.render.outputs.selection).dependent) }}
+      dependent_final: ${{ toJSON(fromJSON(steps.render.outputs.selection).dependent_final) }}
 
     steps:
       - name: Checkout code
@@ -215,6 +216,43 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.select.outputs.dependent) }}
+    uses: ./.github/workflows/lane.yml
+    with:
+      lane: ${{ matrix.lane }}
+      kind: ${{ inputs.kind }}
+      timeout-minutes: ${{ matrix.timeout }}
+      history: ${{ matrix.history }}
+      download: ${{ join(matrix.download, '|') }}
+      artifact-name: ${{ matrix.artifact.name || '' }}
+      artifact-path: ${{ matrix.artifact.path || '' }}
+      artifact-report: ${{ matrix.artifact.report || '' }}
+      artifact-when: ${{ matrix.artifact.when || 'always' }}
+      runner: ${{ matrix.runner || '' }}
+      os: ${{ matrix.os }}
+      fixture-refresh: ${{ inputs.fixture-refresh }}
+      narrow: ${{ inputs.narrow }}
+      bench_target: ${{ inputs.bench_target }}
+      bench_filter: ${{ inputs.bench_filter }}
+      bench_ref: ${{ inputs.bench_ref }}
+      bench_base_ref: ${{ inputs.bench_base_ref }}
+      bench_mode: ${{ inputs.bench_mode }}
+      bench_allocator_policy: ${{ inputs.bench_allocator_policy }}
+      pr-tests: ${{ inputs.pr-tests }}
+    secrets:
+      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
+      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
+
+  # The lanes that read what the dependent lanes wrote. Same shape, one turn
+  # later: a matrix job runs its members side by side, so a lane whose input
+  # is another consumer's artifact belongs to this turn rather than that one.
+  dependent-final:
+    name: final dependent lane
+    needs: [select, run, dependent]
+    if: ${{ always() && needs.select.result == 'success' && needs.select.outputs.dependent_final != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.dependent_final) }}
     uses: ./.github/workflows/lane.yml
     with:
       lane: ${{ matrix.lane }}

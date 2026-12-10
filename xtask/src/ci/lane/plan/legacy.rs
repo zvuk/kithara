@@ -86,6 +86,7 @@ fn capture(
                 .iter()
                 .map(|entry| &entry.lane)
                 .chain(selection.dependent.iter().map(|entry| &entry.lane))
+                .chain(selection.dependent_final.iter().map(|entry| &entry.lane))
             {
                 let mut lane = serde_json::to_value(&config.lanes[id])?;
                 let object = lane
