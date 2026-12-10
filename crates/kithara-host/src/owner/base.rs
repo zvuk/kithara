@@ -79,33 +79,6 @@ where
         }
     }
 
-    /// Prepares one processor per rack slot for a deck attaching now, at the
-    /// rate the output runs at, or the configured rate before it starts.
-    fn prepare_deck_fx(&self) -> Result<Vec<Box<dyn DeckEffect>>, PlayError> {
-        let rate = self
-            .session
-            .root_view
-            .output
-            .get()
-            .stream_shape
-            .map_or_else(
-                || self.session.settings.config().sample_rate(),
-                |shape| shape.sample_rate,
-            );
-        let effects = self
-            .fx_rack
-            .iter()
-            .map(|slot| {
-                slot.prepare(
-                    rate,
-                    crate::consts::MAX_SAMPLE_RATE,
-                    &self.session.output.pools,
-                )
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(effects)
-    }
-
     fn register_deck(&mut self, id: DeckId, mut deck: Box<D>) -> Result<(), PlayError> {
         tracing::debug!(?id, "host received deck registration");
         deck.accept_tempo(self.session.timeline.trajectory());
@@ -184,6 +157,33 @@ where
                 Err(PlayError::Internal(error.to_string()))
             }
         }
+    }
+
+    /// Prepares one processor per rack slot for a deck attaching now, at the
+    /// rate the output runs at, or the configured rate before it starts.
+    fn prepare_deck_fx(&self) -> Result<Vec<Box<dyn DeckEffect>>, PlayError> {
+        let rate = self
+            .session
+            .root_view
+            .output
+            .get()
+            .stream_shape
+            .map_or_else(
+                || self.session.settings.config().sample_rate(),
+                |shape| shape.sample_rate,
+            );
+        let effects = self
+            .fx_rack
+            .iter()
+            .map(|slot| {
+                slot.prepare(
+                    rate,
+                    crate::consts::MAX_SAMPLE_RATE,
+                    &self.session.output.pools,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(effects)
     }
 
     fn validate_deck_buffers(

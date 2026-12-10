@@ -71,10 +71,10 @@ struct OfflineSessionTask<S, O: HostOwner<S>> {
 pub(crate) struct OfflineTaskConfig<S> {
     #[config(skip = "applied to the offline backend")]
     pub(crate) declared_latency: Duration,
-    #[config(skip = "transferred to session output")]
-    pub(crate) output: SessionOutput<S>,
     #[config(skip = "transferred to the host core")]
     pub(crate) fx_rack: crate::host::FxRack<S>,
+    #[config(skip = "transferred to session output")]
+    pub(crate) output: SessionOutput<S>,
     #[config(skip = "transferred to session state")]
     pub(crate) settings: Live<HostSettings, HostProtocol>,
     #[config(skip = "transferred to session state")]

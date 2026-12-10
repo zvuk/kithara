@@ -18,8 +18,8 @@ pub(crate) type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
 
 /// What a session needs to build its audio path and equip attaching decks.
 pub(crate) struct SessionAudioConfig<S> {
-    pub(crate) output: SessionOutput<S>,
     pub(crate) fx_rack: FxRack<S>,
+    pub(crate) output: SessionOutput<S>,
 }
 
 /// Output backend selected for a realtime `Host` session.

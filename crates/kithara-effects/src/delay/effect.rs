@@ -76,7 +76,7 @@ impl FeedbackDelay {
         let line = DelayLine::new(consts::STEREO, config.capacity(), pools)?;
         let tap = line
             .tap(f64::from(config.time()))
-            .expect("config validates time against capacity");
+            .expect("invariant: config validates time against capacity");
         let comb = FeedbackComb::new(
             line,
             tap,

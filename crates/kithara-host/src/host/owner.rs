@@ -316,8 +316,8 @@ where
                     },
                     channel_config,
                     crate::host::SessionAudioConfig {
-                        output: crate::rt::SessionOutput::new(limiter, pools),
                         fx_rack,
+                        output: crate::rt::SessionOutput::new(limiter, pools),
                     },
                     settings,
                     layer,
