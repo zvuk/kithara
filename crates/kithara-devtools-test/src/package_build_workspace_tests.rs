@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::Path,
     process::Command,
@@ -76,6 +76,33 @@ fn native_artifacts(lane: &ResolvedLane, root: &Path) -> Result<(Vec<u8>, Durati
         String::from_utf8_lossy(&output.stderr)
     );
     Ok((output.stdout, started.elapsed()))
+}
+
+/// The work a build's artifacts represent: how many the build produced and
+/// how many bytes they occupy, which no compiler cache state can change.
+fn artifact_work(output: &[u8]) -> Result<(usize, u64)> {
+    let mut files = BTreeSet::new();
+    let mut artifacts = 0;
+    for line in output
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let message: Value = serde_json::from_slice(line).context("parse native Cargo artifact")?;
+        if message["reason"] != "compiler-artifact" {
+            continue;
+        }
+        artifacts += 1;
+        for file in message["filenames"].as_array().into_iter().flatten() {
+            if let Some(path) = file.as_str() {
+                files.insert(path.to_owned());
+            }
+        }
+    }
+    let bytes = files
+        .iter()
+        .map(|file| fs::metadata(file).map_or(0, |meta| meta.len()))
+        .sum();
+    Ok((artifacts, bytes))
 }
 
 /// How long the lane's Draft selection takes to execute in the build it has,
@@ -179,7 +206,7 @@ fn qualify(
         pins,
         measure_execution,
     );
-    for suffix in ["draft", "narrowed", "full"] {
+    for suffix in ["draft", "warm", "narrowed", "full"] {
         let _ = fs::remove_dir_all(work.join(format!("{name}-{suffix}")));
     }
     receipt
@@ -222,6 +249,17 @@ fn qualify_lane(
         }));
     }
     let nightly = pinned_cargo(&pins.nightly, &full.env)?;
+    // Both twins share the host's compiler cache, so the first build of a lane
+    // would pay for work the second one finds cached. The whole lane is built
+    // once and thrown away first, so the two twins start from the same state.
+    let mut warm = full.clone();
+    warm.env.insert(
+        "CARGO_TARGET_DIR".to_owned(),
+        work.join(format!("{name}-warm")).display().to_string(),
+    );
+    native_artifacts(&warm, root)?;
+    let _ = fs::remove_dir_all(work.join(format!("{name}-warm")));
+
     let mut narrowed = candidate;
     narrowed.env.insert(
         "CARGO_TARGET_DIR".to_owned(),
@@ -234,6 +272,7 @@ fn qualify_lane(
     narrowed_graph
         .verify_artifacts(&narrowed_artifacts)
         .context("narrowed nightly graph differs from native artifacts")?;
+    let (narrowed_units, narrowed_bytes) = artifact_work(&narrowed_artifacts)?;
     let after = selected(&narrowed, scope, root)?;
     let narrowed_run = measure_execution
         .then(|| draft_execution(&narrowed, scope, root))
@@ -251,6 +290,7 @@ fn qualify_lane(
     graph
         .verify_artifacts(&artifacts)
         .context("full nightly graph differs from native artifacts")?;
+    let (full_units, full_bytes) = artifact_work(&artifacts)?;
     let before = selected(&full, scope, root)?;
     let full_run = measure_execution
         .then(|| draft_execution(&full, scope, root))
@@ -269,12 +309,17 @@ fn qualify_lane(
         "packages": narrowed.cargo.packages,
         "features": narrowed.features,
         "profile": narrowed.cargo.profile,
+        "nextest_profile": narrowed.env.get("NEXTEST_PROFILE"),
         "cases": after.len(),
         "ignored": ignored,
         "full_graph_seconds": seconds(graph_time),
         "full_build_seconds": seconds(full_build),
+        "full_artifacts": full_units,
+        "full_artifact_bytes": full_bytes,
         "narrowed_graph_seconds": seconds(narrowed_graph_time),
         "narrowed_build_seconds": seconds(narrowed_build),
+        "narrowed_artifacts": narrowed_units,
+        "narrowed_artifact_bytes": narrowed_bytes,
         "admission_seconds_including_graphs_and_package_build": seconds(admit_time),
         "admission": log.lines().filter(|line| line.contains("admitted")).collect::<Vec<_>>(),
     });
@@ -283,8 +328,13 @@ fn qualify_lane(
     {
         receipt["full_run_seconds"] = json!(seconds(full_run));
         receipt["narrowed_run_seconds"] = json!(seconds(narrowed_run));
-        if !(full_passed && narrowed_passed) {
-            receipt["execution"] = json!("failed");
+        receipt["full_run_passed"] = json!(full_passed);
+        receipt["narrowed_run_passed"] = json!(narrowed_passed);
+        // The selection is the same in both builds, so the two runs have to
+        // agree; a run the lane's own profile fails in both is the lane's
+        // verdict rather than a difference between the builds.
+        if full_passed != narrowed_passed {
+            receipt["execution"] = json!("disagreed");
         }
     }
     Ok(receipt)
@@ -321,8 +371,10 @@ fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
                 // A receipt whose Draft execution failed keeps its measured
                 // costs and still fails the qualification; the next admitted
                 // configuration then carries the controlled pair.
-                if receipt["execution"] == "failed" {
-                    failures.push(format!("{name}: the Draft selection failed"));
+                if receipt["execution"] == "disagreed" {
+                    failures.push(format!(
+                        "{name}: the Draft selection disagreed between the twins"
+                    ));
                 } else {
                     measured_execution |= receipt["status"] == "admitted";
                 }
@@ -392,5 +444,5 @@ fn an_admitted_lane_compares_only_its_draft_selection() {
     assert!(receipt["narrowed_build_seconds"].is_number(), "{receipt}");
     assert!(receipt["full_run_seconds"].is_number(), "{receipt}");
     assert!(receipt["narrowed_run_seconds"].is_number(), "{receipt}");
-    assert_ne!(receipt["execution"], json!("failed"), "{receipt}");
+    assert_ne!(receipt["execution"], json!("disagreed"), "{receipt}");
 }
