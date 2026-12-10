@@ -367,6 +367,11 @@ async fn primary_capture(
     key_lock: bool,
     mut inputs: Vec<TapProbe>,
 ) -> (Vec<f32>, Vec<Audio>, Vec<KeylockReference>) {
+    assert_eq!(
+        inputs.len(),
+        case.decks,
+        "the session rack prepares one capture per deck"
+    );
     rig.request_sync(case).await;
     let frames = CAPTURE_FRAMES;
     open_effects(&rig).await;
