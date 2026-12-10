@@ -47,16 +47,13 @@ pub(crate) const UNITS_PER_TARGET: usize = 188;
 #[cfg(test)]
 pub(crate) const UNIT_DURATION: u32 = 1_024;
 
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) const AMPLITUDE: f32 = 0.25;
 
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) const BROADCAST_SAMPLE_RATE: usize = 48_000;
 
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) const TARGET: Duration = Duration::from_millis(500);
 
 #[cfg(test)]
