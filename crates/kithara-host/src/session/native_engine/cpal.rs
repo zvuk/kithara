@@ -454,13 +454,9 @@ mod tests {
         );
     }
 
-    /// One device invocation whose output does not divide into whole conversion
-    /// chunks. The buffer starts as a sentinel, so every sample the operation
-    /// leaves behind proves its chunk was converted before the invocation
-    /// closed — the trailing 116-frame chunk included. The end record the
-    /// operation publishes counts converted chunks, so an end record emitted
-    /// before that trailing conversion would publish 3 instead of 4; the
-    /// enabled-wire record check in `rtsan-admit` reads that count.
+    // A sentinel buffer proves the trailing 116-frame chunk was converted before
+    // the invocation closed; the end record counts converted chunks, so an early
+    // end record would publish 3 instead of 4 (`rtsan-admit` reads that count).
     #[kithara::test]
     fn converted_output_converts_a_trailing_partial_chunk_before_its_end_record() {
         probe::register_probes();
@@ -487,8 +483,8 @@ mod tests {
         );
     }
 
-    /// A registered emitter that runs no device invocation publishes no begin or
-    /// end record, so an enabled-emitter admission has nothing to admit.
+    // A registered emitter that runs no device invocation publishes no begin or
+    // end record, so an enabled-emitter admission has nothing to admit.
     #[kithara::test]
     fn a_registered_emitter_publishes_no_record_without_an_invocation() {
         probe::register_probes();

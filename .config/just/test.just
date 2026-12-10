@@ -381,10 +381,10 @@ rtsan-file FILTER="phase_continuity": (_rtsan "-p kithara-decode-tests --test de
 rtsan-hls FILTER="phase_continuity": (_rtsan "-p kithara-hls-tests --test hls_stress" "apple-fused-src" FILTER)
 
 # Explicitly scoped RTSan admission for the native outer audio callback boundary
-# and enabled raw USDT emitter (no permit masking). The whole flow — macOS,
+# and enabled raw USDT emitter (no permit masking). The whole flow - macOS,
 # `dtrace` and symbolizer admission, the RTSan build, the DOF section check, the
 # nextest inventory, the positive and negative controls, and the typed `KTH_CB`
-# records each enabled run must publish — lives in `xtask`, which owns the
+# records each enabled run must publish - lives in `xtask`, which owns the
 # callback-tail collector. Unsupported platforms or disabled emitters fail
 # explicitly rather than falling back to tracing.
 rtsan-callback-tail:

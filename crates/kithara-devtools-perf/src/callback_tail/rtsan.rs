@@ -10,14 +10,16 @@
 
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
+    io::{self, BufReader},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
     time::Duration,
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
+use cargo_metadata::{Message, TargetKind};
 use kithara_devtools_context::common::process::{
     ProcessError, ProcessRequest, run_process_with_env,
 };
@@ -145,9 +147,9 @@ pub(super) fn run_admission(root: &Path) -> Result<()> {
         tool_path("dtrace").is_some(),
         "rtsan-callback-tail requires `dtrace` to admit the enabled emitter"
     );
-    let backend = Backend::select()?;
-    let rtsan_options = backend.runtime_options()?;
     let target = host_target()?;
+    let backend = Backend::select(&target)?;
+    let rtsan_options = backend.runtime_options()?;
     let logs = tempfile::TempDir::new().context("create admission log dir")?;
     let step = Step {
         root,
@@ -232,13 +234,7 @@ fn build_test_binary(step: &Step<'_>, backend: &Backend, target: &str) -> Result
         "--target",
         target,
     ]);
-    let jsonl = step.capture(
-        "build",
-        "cargo",
-        &args,
-        &build_env(&backend.flags),
-        BUILD_TIMEOUT,
-    )?;
+    let jsonl = step.capture("build", "cargo", &args, &backend.build_env(), BUILD_TIMEOUT)?;
     let binary = parse_lib_test_executable(jsonl.as_bytes(), HOST_TARGET_NAME)?;
     ensure!(
         binary.is_file(),
@@ -280,7 +276,7 @@ fn check_inventory(step: &Step<'_>, backend: &Backend, target: &str) -> Result<(
         "inventory",
         "cargo",
         &args,
-        &build_env(&backend.flags),
+        &backend.build_env(),
         LIST_TIMEOUT,
     )?;
     for case in POSITIVE_CASES {
@@ -310,20 +306,21 @@ fn run_positive(
         "positive",
         "cargo",
         &args,
-        &run_env(&backend.flags, rtsan_options),
+        &backend.run_env(rtsan_options),
         RUN_TIMEOUT,
     )?;
-    let log = step.read("positive", "stdout")?;
-    print!("{log}");
+    // nextest writes its status lines to stderr, so both streams are read.
+    let stdout = step.read("positive", "stdout")?;
+    let stderr = step.read("positive", "stderr")?;
+    print!("{stdout}{stderr}");
     ensure!(
         status.success(),
-        "positive RTSan controls did not pass:\n{}",
-        step.read("positive", "stderr")?
+        "positive RTSan controls did not pass:\n{stdout}\n{stderr}"
     );
     for case in POSITIVE_CASES {
         let name = qualified(case.test);
         ensure!(
-            executed_pass(&log, &name),
+            executed_pass(&stdout, &name) || executed_pass(&stderr, &name),
             "positive control did not execute: {}",
             case.test
         );
@@ -344,19 +341,19 @@ fn run_negative(
         "negative",
         "cargo",
         &args,
-        &run_env(&backend.flags, rtsan_options),
+        &backend.run_env(rtsan_options),
         RUN_TIMEOUT,
     )?;
-    let log = step.read("negative", "stdout")?;
-    let stderr_log = step.read("negative", "stderr")?;
-    print!("{log}{stderr_log}");
+    let stdout = step.read("negative", "stdout")?;
+    let stderr = step.read("negative", "stderr")?;
+    print!("{stdout}{stderr}");
     ensure!(!status.success(), "negative RTSan control did not fail");
     ensure!(
-        log.contains(&qualified(NEGATIVE_TEST)) || stderr_log.contains(&qualified(NEGATIVE_TEST)),
+        stdout.contains(&qualified(NEGATIVE_TEST)) || stderr.contains(&qualified(NEGATIVE_TEST)),
         "negative RTSan control did not execute"
     );
     ensure!(
-        log.contains("ERROR: RealtimeSanitizer") || stderr_log.contains("ERROR: RealtimeSanitizer"),
+        stdout.contains("ERROR: RealtimeSanitizer") || stderr.contains("ERROR: RealtimeSanitizer"),
         "negative RTSan control did not abort under RealtimeSanitizer"
     );
     Ok(())
@@ -387,6 +384,12 @@ fn run_enabled_negative(
         outcome.run_log,
         outcome.diag_log
     );
+    verify_event_log(
+        &outcome.events,
+        &outcome.diag_log,
+        NEGATIVE_RECORDS.intervals(),
+    )
+    .context("enabled records of the negative control")?;
     verify_enabled_records(&outcome.events, &NEGATIVE_RECORDS)
         .context("enabled-record geometry of the negative control")?;
     println!("callback-tail enabled negative control aborted with its interval recorded");
@@ -431,7 +434,9 @@ fn reject_zero_records(
 }
 
 /// An emitter that never registers cannot be enabled at all, so the same
-/// admission must not accept it either.
+/// admission must not accept it either. Only a `dtrace` that refused the probe
+/// description counts as that rejection; a timeout, an unreadable log or a
+/// traced command that did run is an error.
 fn reject_unregistered(
     step: &Step<'_>,
     binary: &Path,
@@ -440,7 +445,7 @@ fn reject_unregistered(
     rtsan_options: &str,
 ) -> Result<()> {
     let args = format!("--exact {} --nocapture", qualified(UNREGISTERED_TEST));
-    let Ok(outcome) = attach(
+    let run = run_dtrace(
         step,
         binary,
         script,
@@ -448,28 +453,65 @@ fn reject_unregistered(
         UNREGISTERED_TEST,
         backend,
         rtsan_options,
-    ) else {
+    )?;
+    if !run.status.success() {
+        ensure!(
+            !run.run_log.contains("test result"),
+            "dtrace ran {UNREGISTERED_TEST} and still failed:\n{}\n{}",
+            run.run_log,
+            run.diag_log
+        );
         println!(
             "callback-tail rejected an emitter that never registers (dtrace could not attach)"
         );
         return Ok(());
-    };
+    }
     ensure!(
-        verify_event_log(&outcome.events, &outcome.diag_log, 1).is_err(),
+        run.run_log.contains("test result: ok. 1 passed"),
+        "unregistered control did not pass:\n{}\n{}",
+        run.run_log,
+        run.diag_log
+    );
+    ensure!(
+        run.records.is_empty(),
+        "the unregistered control recorded {} callbacks",
+        run.records.len()
+    );
+    ensure!(
+        verify_event_log(&run.events, &run.diag_log, 1).is_err(),
         "an unregistered emitter was admitted"
     );
     println!("callback-tail rejected an emitter that never registers");
     Ok(())
 }
 
-struct AttachOutcome {
+/// One `dtrace` run against the RTSan-built binary, before its status is read.
+struct DtraceRun {
+    status: ExitStatus,
     events: String,
     run_log: String,
     diag_log: String,
     records: Vec<RawProbeEvent>,
 }
 
-/// Run one operation test under `dtrace` against the RTSan-built binary.
+/// Escape one word of a `dtrace -c` command. `dtrace` splits that string
+/// itself and runs no shell, so quoting a word would reach `exec` literally.
+pub(super) fn dtrace_word(word: &str) -> String {
+    let mut escaped = String::with_capacity(word.len());
+    for ch in word.chars() {
+        if matches!(ch, '\\' | ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// Build the `-c` command `dtrace` runs for one operation test.
+pub(super) fn dtrace_command(binary: &Path, test_args: &str) -> String {
+    format!("{} {test_args}", dtrace_word(&binary.to_string_lossy()))
+}
+
 fn attach(
     step: &Step<'_>,
     binary: &Path,
@@ -478,10 +520,31 @@ fn attach(
     tag: &str,
     backend: &Backend,
     rtsan_options: &str,
-) -> Result<AttachOutcome> {
+) -> Result<DtraceRun> {
+    let run = run_dtrace(step, binary, script, test_args, tag, backend, rtsan_options)?;
+    ensure!(
+        run.status.success(),
+        "dtrace could not attach: enabled emitter unavailable for {tag}:\n{}\n{}",
+        run.run_log,
+        run.diag_log
+    );
+    Ok(run)
+}
+
+/// Run one operation test under `dtrace`. Only a spawn failure, a timeout, an
+/// unreadable log or a malformed record fails here; a non-zero `dtrace` status
+/// is the caller's to interpret.
+fn run_dtrace(
+    step: &Step<'_>,
+    binary: &Path,
+    script: &str,
+    test_args: &str,
+    tag: &str,
+    backend: &Backend,
+    rtsan_options: &str,
+) -> Result<DtraceRun> {
     let events_path = step.logs.join(format!("{tag}.events.log"));
     let events_arg = events_path.to_string_lossy().into_owned();
-    let command = format!("'{}' {test_args}", binary.display());
     let args = vec![
         "-q".to_owned(),
         "-o".to_owned(),
@@ -489,30 +552,34 @@ fn attach(
         "-n".to_owned(),
         script.to_owned(),
         "-c".to_owned(),
-        command,
+        dtrace_command(binary, test_args),
     ];
     let status = step.status(
         tag,
         "dtrace",
         &args,
-        &run_env(&backend.flags, rtsan_options),
+        &backend.run_env(rtsan_options),
         COLLECT_TIMEOUT,
     )?;
     let run_log = step.read(tag, "stdout")?;
     let diag_log = step.read(tag, "stderr")?;
-    ensure!(
-        status.success(),
-        "dtrace could not attach: enabled emitter unavailable for {tag}:\n{run_log}\n{diag_log}"
-    );
-    let events = fs::read_to_string(&events_path)
-        .with_context(|| format!("read event log {}", events_path.display()))?;
+    let events = match fs::read_to_string(&events_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(
+                Error::new(error).context(format!("read event log {}", events_path.display()))
+            );
+        }
+    };
     let mut records = Vec::new();
     for line in events.lines() {
         if let Some(event) = parse_dtrace_line(line)? {
             records.push(event);
         }
     }
-    Ok(AttachOutcome {
+    Ok(DtraceRun {
+        status,
         events,
         run_log,
         diag_log,
@@ -526,8 +593,9 @@ fn attach(
 /// # Errors
 ///
 /// Returns an error when the log holds a different number of intervals, a
-/// geometry the case does not declare, an interleaved or inverted interval, or
-/// any stream-error record.
+/// geometry the case does not declare, an interleaved or inverted interval, a
+/// pair from another stream, an out-of-order sequence, or any stream-error
+/// record.
 pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Result<()> {
     let rows = parse_rows(log)?;
     let begins = records_of(&rows, consts::OP_OUTPUT_CALLBACK_BEGIN);
@@ -571,17 +639,23 @@ fn check_interval(
     expect: &EnabledRecords,
     previous_end: Option<u64>,
 ) -> Result<()> {
-    let [_, seq, frames, rate, packed] = begin.args;
-    let [_, end_seq, end_frames, flags, _] = end.args;
+    let [stream, seq, frames, rate, packed] = begin.args;
+    let [end_stream, end_seq, end_frames, flags, _] = end.args;
     let label = format!("interval {index}");
     ensure!(begin.ts <= end.ts, "{label}: end precedes begin");
     if let Some(previous) = previous_end {
         ensure!(previous <= begin.ts, "{label}: intervals interleave");
     }
     ensure!(
+        stream == end_stream,
+        "{label}: begin/end streams {stream}/{end_stream} differ"
+    );
+    ensure!(
         seq == end_seq && frames == end_frames,
         "{label}: begin/end sequence or frames differ"
     );
+    let want_seq = u64::try_from(index + 1).unwrap_or(u64::MAX);
+    ensure!(seq == want_seq, "{label}: sequence {seq} != {want_seq}");
     let want_frames = expect.begin_frames[index];
     ensure!(
         frames == want_frames,
@@ -612,47 +686,71 @@ fn check_interval(
     Ok(())
 }
 
-/// Read the executable of one Cargo test artifact out of `--message-format=json`
-/// output. Lines that are not a matching artifact are ignored.
+/// Read the executable of one Cargo lib-test artifact out of
+/// `--message-format=json` output.
 ///
 /// # Errors
 ///
-/// Returns an error when no matching artifact exists or several do.
+/// Returns an error when the stream does not parse, when no matching artifact
+/// exists, or when several do.
 pub(super) fn parse_lib_test_executable(jsonl: &[u8], target_name: &str) -> Result<PathBuf> {
     let mut found: Option<PathBuf> = None;
-    for line in jsonl.split(|byte| *byte == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+    for message in Message::parse_stream(BufReader::new(jsonl)) {
+        let Message::CompilerArtifact(artifact) = message.context("parse cargo JSON message")?
+        else {
             continue;
         };
-        if value.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
+        if !artifact.profile.test
+            || artifact.target.kind != [TargetKind::Lib]
+            || artifact.target.name != target_name
+        {
             continue;
         }
-        let named = value
-            .get("target")
-            .and_then(|target| target.get("name"))
-            .and_then(serde_json::Value::as_str)
-            == Some(target_name);
-        let test_profile = value
-            .get("profile")
-            .and_then(|profile| profile.get("test"))
-            .and_then(serde_json::Value::as_bool)
-            == Some(true);
-        let Some(executable) = value.get("executable").and_then(serde_json::Value::as_str) else {
+        let Some(path) = artifact.executable else {
             continue;
         };
-        if !(named && test_profile) {
-            continue;
-        }
         ensure!(
             found.is_none(),
             "cargo reported multiple `{target_name}` test executables"
         );
-        found = Some(PathBuf::from(executable));
+        found = Some(PathBuf::from(path));
     }
     found.with_context(|| format!("cargo did not report a `{target_name}` test executable"))
+}
+
+/// Staged `RTSan` runtime file name for one host triple.
+///
+/// # Errors
+///
+/// Returns an error for a triple no staged runtime is named for.
+pub(super) fn staged_library_name(target: &str) -> Result<&'static str> {
+    match target {
+        "x86_64-unknown-linux-gnu" => Ok("libclang_rt.rtsan_linux_x86_64.a"),
+        "aarch64-unknown-linux-gnu" => Ok("libclang_rt.rtsan_linux_aarch64.a"),
+        other if other.ends_with("-apple-darwin") => Ok("libclang_rt.rtsan_osx_dynamic.dylib"),
+        other => bail!("rtsan-callback-tail: no staged runtime name for target '{other}'"),
+    }
+}
+
+/// Resolve the staged runtime path the standalone backend links against.
+///
+/// # Errors
+///
+/// Returns an error when a staged directory names a runtime that is not there.
+fn staged_lib_path(target: &str) -> Result<Option<String>> {
+    if env::var_os("RTSAN_LIB_PATH").is_some() {
+        return Ok(None);
+    }
+    let Some(dir) = env::var_os("KITHARA_RTSAN_LIB_DIR") else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(dir).join(staged_library_name(target)?);
+    ensure!(
+        path.is_file(),
+        "rtsan-callback-tail: staged runtime missing at {}",
+        path.display()
+    );
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 fn host_target() -> Result<String> {
@@ -690,36 +788,26 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// True when some line of `log` reports `test` as a passing case.
-fn executed_pass(log: &str, test: &str) -> bool {
+pub(super) fn executed_pass(log: &str, test: &str) -> bool {
     log.lines()
         .any(|line| line.contains("PASS") && line.contains(test))
 }
 
-fn build_env(flags: &str) -> Vec<(&'static str, &OsStr)> {
-    vec![
-        ("RUSTFLAGS", OsStr::new(flags)),
-        ("RUSTDOCFLAGS", OsStr::new(flags)),
-    ]
-}
-
-fn run_env<'a>(flags: &'a str, rtsan_options: &'a str) -> Vec<(&'static str, &'a OsStr)> {
-    vec![
-        ("RUSTFLAGS", OsStr::new(flags)),
-        ("RUSTDOCFLAGS", OsStr::new(flags)),
-        ("RTSAN_OPTIONS", OsStr::new(rtsan_options)),
-        ("RUST_BACKTRACE", OsStr::new("0")),
-    ]
-}
-
 /// Which `RTSan` backend the run uses, and how it is built and run.
-struct Backend {
-    toolchain: Option<String>,
-    flags: String,
-    symbolizer: Option<PathBuf>,
+pub(super) struct Backend {
+    pub(super) toolchain: Option<String>,
+    pub(super) flags: String,
+    pub(super) symbolizer: Option<PathBuf>,
+    pub(super) standalone: bool,
+    pub(super) lib_path: Option<String>,
 }
 
 impl Backend {
-    fn select() -> Result<Self> {
+    /// # Errors
+    ///
+    /// Returns an error for an unknown backend or a staged runtime that is not
+    /// where its directory says.
+    pub(super) fn select(target: &str) -> Result<Self> {
         let backend = env::var("KITHARA_RTSAN_BACKEND").unwrap_or_else(|_| "instrumented".into());
         let symbolizer = tool_path("llvm-symbolizer");
         match backend.as_str() {
@@ -730,12 +818,16 @@ impl Backend {
                     toolchain: Some(format!("+{toolchain}")),
                     flags: "-Zsanitizer=realtime --cfg rtsan".to_owned(),
                     symbolizer,
+                    standalone: false,
+                    lib_path: None,
                 })
             }
             "standalone" => Ok(Self {
                 toolchain: None,
                 flags: "--cfg rtsan --cfg rtsan_standalone".to_owned(),
                 symbolizer,
+                standalone: true,
+                lib_path: staged_lib_path(target)?,
             }),
             other => {
                 bail!("rtsan-callback-tail: unknown backend `{other}` (instrumented | standalone)")
@@ -782,6 +874,30 @@ impl Backend {
             target,
         ])
     }
+
+    /// Environment a build or an inventory listing runs with. Both carry the
+    /// same standalone staging, so Cargo does not rebuild between them.
+    pub(super) fn build_env(&self) -> Vec<(String, OsString)> {
+        let mut env = vec![
+            ("RUSTFLAGS".to_owned(), OsString::from(&self.flags)),
+            ("RUSTDOCFLAGS".to_owned(), OsString::from(&self.flags)),
+        ];
+        if self.standalone {
+            env.push(("RTSAN_ENABLE".to_owned(), OsString::from("1")));
+        }
+        if let Some(lib) = &self.lib_path {
+            env.push(("RTSAN_LIB_PATH".to_owned(), OsString::from(lib)));
+        }
+        env
+    }
+
+    /// Environment an `RTSan` test run or a traced run executes with.
+    pub(super) fn run_env(&self, rtsan_options: &str) -> Vec<(String, OsString)> {
+        let mut env = self.build_env();
+        env.push(("RTSAN_OPTIONS".to_owned(), OsString::from(rtsan_options)));
+        env.push(("RUST_BACKTRACE".to_owned(), OsString::from("0")));
+        env
+    }
 }
 
 /// One captured child process of the admission flow.
@@ -796,11 +912,15 @@ impl Step<'_> {
         tag: &str,
         program: &str,
         args: &[String],
-        environment: &[(&str, &OsStr)],
+        environment: &[(String, OsString)],
         timeout: Duration,
     ) -> Result<ExitStatus> {
         let stdout_path = self.logs.join(format!("{tag}.stdout.log"));
         let stderr_path = self.logs.join(format!("{tag}.stderr.log"));
+        let pairs: Vec<(&str, &OsStr)> = environment
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_os_str()))
+            .collect();
         let outcome = run_process_with_env(
             &ProcessRequest {
                 program,
@@ -810,7 +930,7 @@ impl Step<'_> {
                 stderr_path: &stderr_path,
                 timeout,
             },
-            environment,
+            &pairs,
         )
         .map_err(|error| match error {
             ProcessError::MissingExecutable(name) => {
@@ -827,7 +947,7 @@ impl Step<'_> {
         tag: &str,
         program: &str,
         args: &[String],
-        environment: &[(&str, &OsStr)],
+        environment: &[(String, OsString)],
         timeout: Duration,
     ) -> Result<String> {
         let status = self.status(tag, program, args, environment, timeout)?;
