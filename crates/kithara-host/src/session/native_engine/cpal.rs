@@ -451,6 +451,62 @@ mod tests {
         );
     }
 
+    /// One device invocation whose output does not divide into whole conversion
+    /// chunks: the trailing partial chunk is converted before the end record, so
+    /// the enabled interval covers the whole invocation through final conversion.
+    #[kithara::test]
+    fn converted_output_converts_a_trailing_partial_chunk_before_its_end_record() {
+        probe::register_probes();
+        let (graph, _install, incoming) = setup_processor(48_000, 128);
+        let mut output = ConvertedOutput::new(
+            OutputCallbackScope::new(next_stream_id(), 48_000, 2, SampleFormatCode::I16 as u16),
+            OutputCallback::new(incoming, 2, NonZeroU32::new(48_000).expect("rate")),
+            128 * 2,
+        );
+        // 500 frames: three whole 128-frame conversion chunks and a 116-frame tail.
+        let mut buffer = [0_i16; 500 * 2];
+        output.process(&mut buffer, &test_callback_info(0));
+        let frames = output.scope.frames_for_samples(buffer.len());
+        let subchunks = u64::try_from(buffer.len().div_ceil(128 * 2)).expect("subchunks fit u64");
+        let [op, _, seq, end_frames, flags, _] = output.scope.end_args(
+            1,
+            frames,
+            subchunks,
+            CallbackOutcome {
+                inferred_underflow: false,
+                inferred_dropped_frames: 0,
+            },
+        );
+        assert_eq!(
+            (
+                output.scope.invocation_seq,
+                graph.heartbeat(),
+                frames,
+                subchunks
+            ),
+            (1, 500, 500, 4)
+        );
+        assert_eq!(
+            (
+                op,
+                seq,
+                end_frames,
+                flags >> consts::CALLBACK_END_SUBCHUNKS_SHIFT
+            ),
+            (consts::OP_OUTPUT_CALLBACK_END, 1, 500, 4)
+        );
+        assert!(buffer.iter().all(|&s| s == 0));
+    }
+
+    /// A registered emitter that runs no device invocation publishes no begin or
+    /// end record, so an enabled-emitter admission has nothing to admit.
+    #[kithara::test]
+    fn a_registered_emitter_publishes_no_record_without_an_invocation() {
+        probe::register_probes();
+        let (graph, _install, output) = setup_f32_output(48_000, 512, next_stream_id());
+        assert_eq!((output.scope.invocation_seq, graph.heartbeat()), (0, 0));
+    }
+
     #[kithara::test]
     fn enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls() {
         probe::register_probes();
