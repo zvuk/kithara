@@ -109,10 +109,10 @@ fn run_scalar_chain<const N: usize>(
         *sample = x;
         if index < 2
             && repeated
-            && frames.is_multiple_of(index + 1)
+            && frames.is_multiple_of(index.saturating_add(1))
             && (mem1.map(f64::to_bits), mem2.map(f64::to_bits), quiet) == initial
         {
-            settled = Some(index + 1);
+            settled = Some(index.saturating_add(1));
             break;
         }
     }
@@ -224,10 +224,10 @@ fn run_pair_simd_chain<S: Simd, const N: usize>(
         *sr = x1;
         if index < 2
             && repeated
-            && frames.is_multiple_of(index + 1)
+            && frames.is_multiple_of(index.saturating_add(1))
             && (pair_state_bits(&mem1), pair_state_bits(&mem2), quiet) == initial
         {
-            settled = Some(index + 1);
+            settled = Some(index.saturating_add(1));
             break;
         }
     }
@@ -263,9 +263,11 @@ fn constant_input(input: &[&[f32]]) -> bool {
     frames > 1
         && input.iter().all(|plane| {
             plane.len() == frames
-                && plane
-                    .iter()
-                    .all(|sample| sample.to_bits() == plane[0].to_bits())
+                && plane.first().is_some_and(|first| {
+                    plane
+                        .iter()
+                        .all(|sample| sample.to_bits() == first.to_bits())
+                })
         })
 }
 
@@ -273,9 +275,9 @@ fn constant_input(input: &[&[f32]]) -> bool {
 fn repeat_prefix(samples: &mut [f32], period: usize) {
     let mut filled = period;
     while filled < samples.len() {
-        let count = filled.min(samples.len() - filled);
+        let count = filled.min(samples.len().saturating_sub(filled));
         samples.copy_within(..count, filled);
-        filled += count;
+        filled = filled.saturating_add(count);
     }
 }
 
