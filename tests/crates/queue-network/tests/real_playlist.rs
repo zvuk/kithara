@@ -474,9 +474,9 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
     wait_for_queue_event(
         &mut rx,
         |ev| matches!(ev, QueueEvent::CurrentTrackChanged { id: Some(id) } if *id == ids[1]),
-        Duration::from_millis(
-            num_traits::cast::<f64, u64>(f64::from(xf_secs) * 1000.0).unwrap_or(u64::MAX) + 3_000,
-        ),
+        Duration::try_from_secs_f32(xf_secs)
+            .unwrap_or(Duration::MAX)
+            .saturating_add(Duration::from_secs(3)),
     )
     .await
     .expect("CurrentTrackChanged to track 1 after crossfade");
