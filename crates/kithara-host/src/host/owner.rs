@@ -295,7 +295,6 @@ where
     where
         L: FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     {
-        config.validate_sample_rates()?;
         let channel_config = config.channel_config();
         match config {
             HostConfig::Realtime {
@@ -308,6 +307,12 @@ where
                 settings,
                 ..
             } => {
+                let session_output = crate::rt::SessionOutput::new(
+                    limiter,
+                    max_sample_rate,
+                    settings.sample_rate(),
+                    pools,
+                )?;
                 let settings = Live::new(settings)?;
                 let root = Self::session_root(*settings.config())?;
                 let (dispatcher, platform) = Platform::realtime(
@@ -320,7 +325,7 @@ where
                     channel_config,
                     crate::host::SessionAudioConfig {
                         fx_rack,
-                        output: crate::rt::SessionOutput::new(limiter, max_sample_rate, pools),
+                        output: session_output,
                     },
                     settings,
                     layer,

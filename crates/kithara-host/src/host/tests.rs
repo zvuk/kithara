@@ -70,7 +70,7 @@ fn host_root_owns_the_configured_sample_rate() {
 
 #[kithara::test(native)]
 #[case::maximum(768_001, 48_000, "max_sample_rate")]
-#[case::starting_rate(96_000, 192_000, "sample_rate")]
+#[case::starting_rate(96_000, 96_001, "sample_rate")]
 fn realtime_host_refuses_sample_rates_out_of_bounds(
     #[case] max: u32,
     #[case] start: u32,

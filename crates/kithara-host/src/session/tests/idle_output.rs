@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 
 use firewheel::{ActivateInfo, backend::BackendProcessInfo, node::StreamStatus};
 use kithara_command::{Batch, Port, When};
+use kithara_config::ConfigOwner;
 use kithara_effects::{LimiterConfig, LookaheadMs};
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
@@ -326,8 +327,10 @@ fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
             .lookahead_ms(LookaheadMs::try_from(5.0).expect("lookahead"))
             .build(),
         consts::DEFAULT_MAX_SAMPLE_RATE,
+        state.settings.config().sample_rate(),
         pools(),
-    );
+    )
+    .expect("fixture output");
     state.add_deck();
     let master = state.session_output_node_id.expect("master node");
     let ctx = state.ctx_mut().expect("context");

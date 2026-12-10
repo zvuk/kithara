@@ -163,20 +163,31 @@ async fn a_deck_and_the_output_chain_restart_with_exactly_the_session_reserve() 
     let limiter = LimiterConfig::builder()
         .lookahead_ms(LookaheadMs::try_from(5.0).expect("fixture lookahead"))
         .build();
-    let output_region = pools_with_budget(usize::MAX);
-    let reference = OfflineHostHarness::new(
-        HostConfig::offline(output_region.clone())
-            .limiter(limiter)
-            .max_block_frames(block_frames())
-            .max_sample_rate(max_rate)
-            .settings(settings)
-            .build(),
-    )
-    .await
-    .expect("reference offline host");
-    reference.render(consts::BLOCK_FRAMES).await;
-    let budget = output_region.stats().allocated_bytes + chorus_bytes;
-    reference.close().await;
+    let output_reserve = async |max_sample_rate| {
+        let region = pools_with_budget(usize::MAX);
+        let reference = OfflineHostHarness::new(
+            HostConfig::offline(region.clone())
+                .limiter(limiter)
+                .max_block_frames(block_frames())
+                .max_sample_rate(max_sample_rate)
+                .settings(settings)
+                .build(),
+        )
+        .await
+        .expect("reference offline host");
+        reference.render(consts::BLOCK_FRAMES).await;
+        let bytes = region.stats().allocated_bytes;
+        reference.close().await;
+        bytes
+    };
+    let output_bytes = output_reserve(max_rate).await;
+    let ceiling = NonZeroU32::new(768_000).expect("session ceiling");
+    let ceiling_bytes = output_reserve(ceiling).await;
+    assert!(
+        output_bytes < ceiling_bytes,
+        "the output chain reserves {output_bytes} bytes at {max_rate} Hz and {ceiling_bytes} at {ceiling} Hz"
+    );
+    let budget = output_bytes + chorus_bytes;
 
     let region = pools_with_budget(budget);
     let host = OfflineHostHarness::new(

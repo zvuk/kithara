@@ -18,7 +18,7 @@ use super::{
 use crate::{
     HostSettled,
     api::{Tempo, TransportRevision},
-    host::{HostSettings, HostSettingsChange, HostSettingsExec},
+    host::{HostSettingsChange, HostSettingsExec},
 };
 
 /// One command the session transport applies.
@@ -117,7 +117,7 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
         if at != When::Next {
             return Err(PlayError::Untimed);
         }
-        HostSettings::check_sample_rate(value, self.output.max_sample_rate(), "sample_rate")?;
+        self.output.check_sample_rate(value)?;
         self.settings.apply(HostSettingsChange::SampleRate(value))?;
         self.publish_root();
         if self.output_phase == OutputPhase::Starting {
