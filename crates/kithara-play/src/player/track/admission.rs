@@ -32,9 +32,9 @@ impl Track for PlayerImpl {
     delegate::delegate! {
         to self {
             fn wants_output(&self) -> bool;
-            /// Whether a published tempo child still awaits its lane receipt,
-            /// so a conflicting command would be refused.
-            #[call(speed_unanswered)]
+            /// Whether a published tempo child still awaits its lane receipt or
+            /// the owner's turn, so a conflicting command would be refused.
+            #[call(tempo_custody)]
             fn holds_tempo_custody(&self) -> bool;
             #[call(projected_settings)]
             fn projected(&self) -> TrackSettings;

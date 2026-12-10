@@ -374,6 +374,18 @@ impl PlayerImpl {
             Some(SpeedAdmission::Awaiting(_))
         )
     }
+
+    /// Whether a published tempo child still stands between this track and a
+    /// conflicting command: its lane receipt has not arrived, or its votes
+    /// published it and the track has not taken its owner turn to accept it.
+    pub(super) fn tempo_custody(&self) -> bool {
+        self.speed_unanswered()
+            || matches!(
+                &self.lane_commands.admission,
+                Some(SpeedAdmission::Preparing(candidate))
+                    if candidate.decision.state() == PublicationState::Published
+            )
+    }
 }
 
 fn submit_lane_batch(

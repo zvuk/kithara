@@ -54,9 +54,10 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         false
     }
 
-    /// Whether a published tempo child still awaits its lane receipt, so a
-    /// conflicting command would be refused. Reads the admission seam without
-    /// sending anything.
+    /// Whether a published tempo child still stands between this track and a
+    /// conflicting command: its lane receipt has not arrived, or its votes
+    /// published it and the track has not taken its owner turn yet. Reads the
+    /// admission seam without sending anything.
     fn holds_tempo_custody(&self) -> bool {
         false
     }

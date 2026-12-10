@@ -243,6 +243,14 @@ impl Custody {
         assert_eq!(self.projected_speed(self.first), 2.0);
     }
 
+    /// The lane votes and the operation owner publishes, without the sounding
+    /// track's next turn: the published child stands until that turn accepts it.
+    fn publish_before_turn(&mut self, owner: &mut Publication) {
+        assert!(self.lane.judge(), "the lane voted");
+        assert_eq!(owner.state(), PublicationState::Ready);
+        owner.publish().expect("the vote published the child");
+    }
+
     /// The lane applies the child on its frame and the track takes the receipt.
     fn release(&mut self) {
         self.lane.apply(CUSTODY);
@@ -913,6 +921,84 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
     custody.pass(|queue, _| {
         assert_eq!(queue.target.map(|target| target.to), Some(third));
         assert!(queue.incoming_index(third).is_some());
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_exact_entry_is_refused_before_the_sounding_track_takes_its_turn(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+    let third = TrackId::allocate();
+    let third_source = fixture_uri(custody.directory.path(), "third.wav");
+    custody
+        .apply(QueueCommand::Append {
+            id: third,
+            source: third_source.into(),
+            position: Position::ZERO,
+        })
+        .expect("the third item is queued");
+    let seq = load_seq(&custody.queue, third);
+    let (loaded, _packets) =
+        synthetic_request(&custody.queue, &mut custody.deck, seq, fixture_chunk());
+    answer_open(&mut custody.queue, &mut custody.deck, seq, loaded);
+    finish(&mut custody.queue, &mut custody.deck);
+    custody
+        .apply(QueueCommand::Remove(second))
+        .expect("the parked successor is next");
+    // The votes published the child and the sounding track has not taken its
+    // turn to accept it: its custody stands all the same.
+    let (mut owner, _child) = custody.propose();
+    custody.publish_before_turn(&mut owner);
+
+    let frame = SessionFrame::new(4_096);
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry is refused before the sounding track takes its turn"
+    );
+    custody.pass(|queue, _| {
+        assert!(
+            queue.target.is_none(),
+            "the refusal queues no future target"
+        );
+        assert!(queue.pending_handover.is_none());
+        assert!(
+            queue
+                .active
+                .parked_iter()
+                .any(|parked| parked.item == third),
+            "the successor waits off the deck as it did"
+        );
+        assert!(queue.incoming_index(third).is_none(), "and is not seated");
+    });
+
+    custody.tick(custody.first);
+    custody.release();
+    custody
+        .apply(QueueCommand::Next {
+            transition: Transition::None,
+            at: When::At(frame),
+        })
+        .expect("the exact entry follows the receipt");
+    custody.pass(|queue, _| {
+        assert_eq!(
+            queue.target.map(|target| (target.to, target.bound)),
+            Some((third, Some(TargetBound::At(frame)))),
+            "the admitted entry keeps its requested frame"
+        );
+        assert!(
+            queue.incoming_index(third).is_some(),
+            "and seats the successor"
+        );
     });
     custody.finish().await;
 }
