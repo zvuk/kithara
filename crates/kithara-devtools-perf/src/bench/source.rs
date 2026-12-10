@@ -97,8 +97,7 @@ fn select_mode(metadata: &Metadata, selector: &str, native: bool) -> Result<Vec<
             .map(str::to_owned)
             .collect();
         requested.sort();
-        let allocator_candidate =
-            target.package == "kithara-integration-tests" && target.bench.ends_with("_mimalloc");
+        let allocator_candidate = target.bench.ends_with("_mimalloc");
         ensure!(
             requested.windows(2).all(|pair| pair[0] != pair[1])
                 && target

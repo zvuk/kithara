@@ -84,15 +84,13 @@ impl Declaration {
         let candidate = target_parts(&self.candidate.target)?;
         let system_features = self.system.features()?;
         let mut candidate_features = self.candidate.features()?;
-        if system[0] == "kithara-integration-tests" {
-            ensure!(
-                !system_features
-                    .iter()
-                    .any(|f| ALLOCATOR_FEATURES.contains(f)),
-                "the System arm must not enable mimalloc"
-            );
-            candidate_features.retain(|f| !ALLOCATOR_FEATURES.contains(f));
-        }
+        ensure!(
+            !system_features
+                .iter()
+                .any(|f| ALLOCATOR_FEATURES.contains(f)),
+            "the System arm must not enable mimalloc"
+        );
+        candidate_features.retain(|f| !ALLOCATOR_FEATURES.contains(f));
         ensure!(
             system[0] == candidate[0]
                 && system[1] != candidate[1]
