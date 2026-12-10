@@ -5,7 +5,7 @@ use super::*;
 struct Fixture {
     _directory: TempDir,
     root: PathBuf,
-    pins: CiPins,
+    pins: toml::Value,
     base: String,
     catalog: BTreeMap<String, Entry>,
     named: BTreeMap<String, NamedInput>,
@@ -78,7 +78,7 @@ impl Fixture {
         fs::write(root.join(".config/xtask.toml"), CONFIG)?;
         let base = commit_fixture(&root)?;
         let repo = crate::testing::workspace::root();
-        let pins = CiPins::load(&repo.join(".config/ci-pins.toml"))?;
+        let pins = planned_pins(&repo.join(".config/ci-pins.toml"))?;
         let project = ProjectConfig::load(&root)?;
         let ext = KitharaExt::load(&root)?;
         let catalog = configurations(

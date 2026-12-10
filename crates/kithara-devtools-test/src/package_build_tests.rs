@@ -43,7 +43,7 @@ pub(super) fn workspace(optional: &str) -> (tempfile::TempDir, Ctx) {
     .unwrap();
     fs::write(
         root.join(".config/nextest.toml"),
-        "[profile.default]\nretries = 0\n[profile.default.junit]\npath = 'junit.xml'\n",
+        "[profile.default]\nretries = 0\n[profile.default.junit]\npath = 'junit.xml'\n[profile.fast]\n",
     )
     .unwrap();
     let mut ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).unwrap();
@@ -404,4 +404,75 @@ fn losing_every_feature_gated_root_retains_the_full_build() {
             .iter()
             .any(|case| case.name == "gated_contract" && !case.failed)
     );
+}
+
+/// A root the draft scope leaves stays when the selected tests compile it, so
+/// that package keeps the `CARGO_PRIMARY_PACKAGE` main gave it; a root the
+/// selection never compiles is dropped and never built.
+#[test]
+fn a_root_the_selection_compiles_keeps_its_environment_and_another_root_is_dropped() {
+    let (temporary, ctx) = workspace("compile_error!(\"a dropped root must not be compiled\");\n");
+    let root = temporary.path();
+    let test = &ctx.config.test;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['required', 'optional', 'primary']\nresolver = '3'\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("primary/src")).unwrap();
+    fs::write(
+        root.join("primary/Cargo.toml"),
+        "[package]\nname = 'primary'\nversion = '0.1.0'\nedition = '2024'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("primary/src/lib.rs"),
+        "pub const PRIMARY: bool = option_env!(\"CARGO_PRIMARY_PACKAGE\").is_some();\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("required/Cargo.toml"),
+        "[package]\nname = 'required'\nversion = '0.1.0'\nedition = '2024'\n[dependencies]\nprimary = { path = '../primary' }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("required/src/lib.rs"),
+        "#[test]\nfn the_selected_test_keeps_its_primary_environment() { assert!(primary::PRIMARY); }\n",
+    )
+    .unwrap();
+    let setup = Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .envs(&test.lanes["workspace"].env)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+
+    let request = TestRequest::parse(&["--draft".to_owned()]).unwrap();
+    let scope = DraftScope::load(test, root, None).unwrap();
+    let full = requested_lane(test, "workspace", &request).unwrap();
+    let candidate = admit(full, &scope, &request, root).unwrap();
+    assert!(!candidate.cargo.workspace);
+    assert_eq!(candidate.cargo.packages, ["primary", "required"]);
+    run_draft(
+        test,
+        root,
+        "workspace",
+        &scope,
+        &request,
+        test_targets_for_platform,
+    )
+    .expect("the dropped root is outside the admitted build");
+    let junit = fs::read_to_string(root.join("target/nextest/default/junit.xml")).unwrap();
+    let cases = kithara_devtools_context::junit::parse_junit(&junit).unwrap();
+    assert_eq!(cases.len(), 1);
+    assert_eq!(
+        cases[0].name,
+        "the_selected_test_keeps_its_primary_environment"
+    );
+    assert!(!cases[0].failed);
 }

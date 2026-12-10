@@ -26,7 +26,7 @@ pub(crate) use build_cache::{admit_linux_build, apple_derived_data_beside, hold_
 pub(crate) use build_dir::fixture;
 pub(crate) use build_dir::{Claim, claim_sources, collect_garbage};
 pub(crate) use command::{CiArgs, is_standalone, run, run_standalone};
-pub(crate) use config::CiPins;
+pub(crate) use config::{planned_pins, required_pin};
 pub(crate) use environment::ci_in;
 pub(crate) use lane::declared::{resolve as declared_arg, step_vars as declared_vars};
 pub(crate) use run::PipelineKind;

@@ -70,6 +70,7 @@ pub(crate) fn run(
     } else {
         None
     };
+    let reviewed = Value::try_from(pins).context("render the reviewed CI pins")?;
     let target_snapshot_to_publish = if process.is_recording() {
         None
     } else {
@@ -93,7 +94,7 @@ pub(crate) fn run(
         let declared = step.args_in(&kind);
         let mut args = declared
             .iter()
-            .map(|arg| resolve(arg, process, pins))
+            .map(|arg| resolve(arg, process, &reviewed))
             .collect::<Result<Vec<_>>>()?;
         if let Some(request) = step.suite_request(lane, declared) {
             let at = declared.len() - request.len();
@@ -108,7 +109,7 @@ pub(crate) fn run(
         {
             args.extend(["-E".to_owned(), filterset.to_owned()]);
         }
-        let vars = step_vars(step, process, pins)?;
+        let vars = step_vars(step, process, &reviewed)?;
         let mut command = process.command(&program);
         command.args(&args).envs(&vars);
         bench::prepare(
@@ -438,7 +439,7 @@ fn source_layer_access(process: &Process, tools: &ToolsConfig) -> Result<(PathBu
 
 /// Fill in the things a lane cannot spell for itself: where the checkout is
 /// and what a reviewed pin currently holds.
-pub(crate) fn resolve(value: &str, process: &Process, pins: &CiPins) -> Result<String> {
+pub(crate) fn resolve(value: &str, process: &Process, pins: &Value) -> Result<String> {
     let mut filled = value.replace(
         consts::ROOT_PLACEHOLDER,
         &process.root().display().to_string(),
@@ -461,7 +462,7 @@ pub(crate) fn resolve(value: &str, process: &Process, pins: &CiPins) -> Result<S
 pub(crate) fn step_vars(
     step: &CiLaneStep,
     process: &Process,
-    pins: &CiPins,
+    pins: &Value,
 ) -> Result<BTreeMap<String, String>> {
     step.env
         .iter()
@@ -471,9 +472,8 @@ pub(crate) fn step_vars(
 
 /// Pins are reviewed as data, so a lane names the one it wants rather than
 /// reaching for a field: a new pin costs a line in `.config/ci-pins.toml`.
-fn pin(pins: &CiPins, key: &str) -> Result<String> {
-    let table = Value::try_from(pins)?;
-    match table.get(key) {
+fn pin(pins: &Value, key: &str) -> Result<String> {
+    match pins.get(key) {
         Some(Value::String(value)) => Ok(value.clone()),
         Some(other) => bail!(
             "pin {key} is {} rather than a version string",

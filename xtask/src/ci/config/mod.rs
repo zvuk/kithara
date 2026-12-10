@@ -10,7 +10,7 @@ pub(crate) use host::{
     default_job_room_wait_seconds, default_log_limit_bytes, is_whole_gigabytes,
     parse_build_cache_size,
 };
-pub(crate) use pins::CiPins;
+pub(crate) use pins::{CiPins, planned_pins, required_pin};
 pub(crate) use profile::CiConfig;
 #[cfg(test)]
 pub(crate) use profile::fixture;
