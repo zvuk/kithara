@@ -10,11 +10,9 @@ use proptest::{
 use super::{
     SourceSpan, SourceStep, SourceSteps,
     affine::{Affine, Offset},
-    approach::{
-        Approach, Dyadic, PreparedDenominator, advance_q32, decode_positive_dyadic,
-        exact_ratio_f64, nearest_q32_dyadic,
-    },
+    approach::{Approach, PreparedDenominator, exact_ratio_f64, u128_to_f64},
     mapping::{Mapping, Rational},
+    quantize::{Dyadic, advance_q32, decode_positive_dyadic, nearest_q32_dyadic},
     ratio::Ratio,
 };
 use crate::ExponentialApproach;
@@ -201,6 +199,34 @@ fn step_bits(step: Option<SourceStep>) -> Option<(u64, u64, u64)> {
     step.map(|step| (step.frame, step.fraction.to_bits(), step.advance.to_bits()))
 }
 
+fn assert_bulk_matches_scalar(mut bulk: SourceSteps) {
+    let mut scalar = bulk;
+    let seed = SourceStep {
+        frame: u64::MAX,
+        fraction: -0.0,
+        advance: 0.0,
+    };
+    for count in [0, 1, 7, 8, 31, 32, 33] {
+        let mut output = [seed; 33];
+        let written = bulk.fill(&mut output[..count]);
+        let mut expected = 0;
+        for value in &output[..count] {
+            let Some(step) = scalar.next_step() else {
+                break;
+            };
+            assert_eq!(step_bits(Some(*value)), step_bits(Some(step)));
+            expected += 1;
+        }
+        assert_eq!(written, expected);
+        for value in &output[written..] {
+            assert_eq!(step_bits(Some(*value)), step_bits(Some(seed)));
+        }
+        for _ in 0..2 {
+            assert_eq!(step_bits(bulk.next_step()), step_bits(scalar.next_step()));
+        }
+    }
+}
+
 fn assert_mapping_matches_oracle(mapping: Mapping, steps: u64, label: &str) {
     let actual = SourceSteps::new(mapping);
     let expected = OracleSteps::new(mapping);
@@ -212,6 +238,7 @@ fn assert_mapping_matches_oracle(mapping: Mapping, steps: u64, label: &str) {
     let (Some(mut actual), Some(mut expected)) = (actual, expected) else {
         return;
     };
+    assert_bulk_matches_scalar(actual);
     for idx in 0..steps {
         let got = step_bits(actual.next_step());
         let want = step_bits(expected.next_step());
@@ -230,6 +257,7 @@ fn assert_span_matches_oracle(span: SourceSpan, extra_steps: u64, label: &str) {
     let (Some(mut actual), Some(mut expected)) = (actual, expected) else {
         return;
     };
+    assert_bulk_matches_scalar(actual);
     let total = span.output_frames().saturating_add(extra_steps);
     for idx in 0..total {
         let got = step_bits(actual.next_step());
@@ -816,6 +844,10 @@ fn nearest_q32_dyadic_matches_ratio_nearest_q32(
 #[case::rising_crosses_half_tie(1, 0, -(0.5 * 2.0_f64.powi(-32)), Some(1u128 << 32))]
 #[case::falling_crosses_half_tie(1, 0, 0.5 * 2.0_f64.powi(-32), Some((1u128 << 32) + 1))]
 #[case::combine_dyadic_shift_overflow(((1u128 << 52) + 1) * 64, 52, -2.0_f64.powi(-122), None)]
+#[case::integer_combined_bound(1_u128 << 63, 0, 2.0_f64.powi(-100), None)]
+#[case::integer_subtracted_bound(1_u128 << 63, 0, -2.0_f64.powi(-100), None)]
+#[case::integer_wide_cancellation(1_u128 << 100, 0, -2.0_f64.powi(100), Some(0))]
+#[case::integer_negative_before_rounding(0, 0, -2.0_f64.powi(-34), None)]
 fn advance_q32_edge_cases(
     #[case] linear_num: u128,
     #[case] t_bits: u32,
@@ -832,6 +864,62 @@ fn advance_q32_edge_cases(
         ),
         expected
     );
+}
+
+#[kithara::test]
+#[case::zero(0)]
+#[case::exact_limit(1_u128 << f64::MANTISSA_DIGITS)]
+#[case::rounding((1_u128 << f64::MANTISSA_DIGITS) + 3)]
+#[case::signed_max((1_u128 << 63) - 1)]
+#[case::signed_overflow(1_u128 << 63)]
+#[case::unsigned_max(u128::from(u64::MAX))]
+#[case::unsigned_overflow(1_u128 << 64)]
+#[case::wide_max(u128::MAX)]
+fn source_integer_conversion_preserves_bits(#[case] value: u128) {
+    assert_eq!(
+        u128_to_f64(value).map(f64::to_bits),
+        OracleRationalSteps::u128_to_f64(value).map(f64::to_bits),
+    );
+}
+
+#[kithara::test]
+fn advance_q32_preserves_reduced_combine_failures() {
+    let strategy = (
+        prop_oneof![any::<u128>(), any::<u64>().prop_map(u128::from)],
+        prop_oneof![Just(0_u32), 0_u32..128],
+        prop_oneof![
+            any::<u64>(),
+            (-1000.0_f64..1000.0_f64).prop_map(f64::to_bits)
+        ],
+    );
+    let mut runner = TestRunner::new(Config {
+        cases: if cfg!(miri) { 16 } else { 4096 },
+        ..Config::default()
+    });
+    runner
+        .run(&strategy, |(num, bits, transient_bits)| {
+            let transient = f64::from_bits(transient_bits);
+            let expected = (|| {
+                if transient == 0.0 {
+                    return nearest_q32_dyadic(num, bits);
+                }
+                let (correction, correction_bits) = decode_positive_dyadic(transient.abs())?;
+                let cancel = num.trailing_zeros().min(bits);
+                let reduced_bits = bits - cancel;
+                let common_bits = reduced_bits.max(correction_bits);
+                let first = (num >> cancel).checked_mul(1_u128 << (common_bits - reduced_bits))?;
+                let second = correction.checked_mul(1_u128 << (common_bits - correction_bits))?;
+                let combined = if transient < 0.0 {
+                    first.checked_sub(second)?
+                } else {
+                    first.checked_add(second)?
+                };
+                nearest_q32_dyadic(combined, common_bits)
+            })();
+            prop_assert_eq!(advance_q32(Dyadic { num, bits }, transient), expected);
+            Ok(())
+        })
+        .expect("reduced-combine parity");
 }
 
 #[kithara::test]
@@ -990,8 +1078,38 @@ fn approach_edge_parity(
     }),
     4
 )]
+#[case::unit_elapsed_overflow_across_blocks(
+    Mapping::Approach(Approach {
+        curve: ExponentialApproach::new(0.75, 1.0, 24.0).expect("curve"),
+        elapsed: u64::MAX - u64::try_from(crate::consts::TRANSIENT_BLOCK).expect("block") - 2,
+        origin: Ratio::new(0, NonZeroU128::MIN).expect("zero"),
+        affine: Affine::identity().expect("id"),
+    }),
+    u64::try_from(crate::consts::TRANSIENT_BLOCK).expect("block") + 4
+)]
 fn approach_failure_and_recovery_parity(#[case] mapping: Mapping, #[case] steps: u64) {
     assert_mapping_matches_oracle(mapping, steps, "approach_failure");
+}
+
+#[kithara::test]
+#[case::rising(0.75, 0)]
+#[case::falling(1.25, 0)]
+#[case::settled(1.03, 200_000)]
+#[case::resumed(1.03, 383)]
+#[case::wide_elapsed(0.75, (1_u64 << 53) + 3)]
+#[case::held(1.0, 383)]
+fn unit_target_bulk_matches_the_rational_oracle(#[case] initial: f64, #[case] elapsed: u64) {
+    let curve = ExponentialApproach::new(initial, 1.0, 4_800.0).expect("curve");
+    let span = SourceSpan::approaching(
+        (10_000_u128 << 32) + 777,
+        nz128(1_u128 << 32),
+        curve,
+        elapsed,
+        rate_48k(),
+        128,
+    )
+    .expect("span");
+    assert_span_matches_oracle(span, 4, "unit-target bulk");
 }
 
 #[kithara::test]

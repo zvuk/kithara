@@ -12,6 +12,7 @@ mod frame_pair;
 mod revision;
 mod sample;
 mod session;
+mod source_span;
 mod spec;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;

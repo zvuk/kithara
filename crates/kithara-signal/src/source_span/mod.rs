@@ -1,6 +1,7 @@
 mod affine;
 mod approach;
 mod mapping;
+mod quantize;
 mod ratio;
 mod span;
 mod steps;
