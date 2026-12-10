@@ -76,7 +76,11 @@ fn run_scalar_chain<const N: usize>(
         *q = *q_slot;
         *c = section.coefficients;
     }
-    for sample in samples {
+    let frames = samples.len();
+    let repeated = constant_input(&[samples]);
+    let initial = (mem1.map(f64::to_bits), mem2.map(f64::to_bits), quiet);
+    let mut settled = None;
+    for (index, sample) in samples.iter_mut().enumerate() {
         let mut x = *sample;
         for (((m1, m2), q), c) in mem1
             .iter_mut()
@@ -103,6 +107,18 @@ fn run_scalar_chain<const N: usize>(
             x = out;
         }
         *sample = x;
+        if index < 2
+            && repeated
+            && frames.is_multiple_of(index + 1)
+            && (mem1.map(f64::to_bits), mem2.map(f64::to_bits), quiet) == initial
+        {
+            settled = Some(index + 1);
+            break;
+        }
+    }
+    if let Some(period) = settled {
+        repeat_prefix(samples, period);
+        return;
     }
     for (section, ((m1, m2), q)) in sections
         .iter_mut()
@@ -174,7 +190,11 @@ fn run_pair_simd_chain<S: Simd, const N: usize>(
         *q = [q0, q1];
         *c = section.coefficients;
     }
-    for (sl, sr) in left.iter_mut().zip(right.iter_mut()) {
+    let frames = left.len();
+    let repeated = constant_input(&[left, right]);
+    let initial = (pair_state_bits(&mem1), pair_state_bits(&mem2), quiet);
+    let mut settled = None;
+    for (index, (sl, sr)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
         let mut x0 = *sl;
         let mut x1 = *sr;
         for (((m1, m2), q), c) in mem1
@@ -202,6 +222,19 @@ fn run_pair_simd_chain<S: Simd, const N: usize>(
         }
         *sl = x0;
         *sr = x1;
+        if index < 2
+            && repeated
+            && frames.is_multiple_of(index + 1)
+            && (pair_state_bits(&mem1), pair_state_bits(&mem2), quiet) == initial
+        {
+            settled = Some(index + 1);
+            break;
+        }
+    }
+    if let Some(period) = settled {
+        repeat_prefix(left, period);
+        repeat_prefix(right, period);
+        return;
     }
     for (section, ((m1, m2), &[q0, q1])) in sections
         .iter_mut()
@@ -219,6 +252,39 @@ fn run_pair_simd_chain<S: Simd, const N: usize>(
         *q_0 = q0;
         *q_1 = q1;
     }
+}
+
+/// A constant block has one repeated bit pattern per equal-length channel.
+fn constant_input(input: &[&[f32]]) -> bool {
+    let Some(first) = input.first() else {
+        return false;
+    };
+    let frames = first.len();
+    frames > 1
+        && input.iter().all(|plane| {
+            plane.len() == frames
+                && plane
+                    .iter()
+                    .all(|sample| sample.to_bits() == plane[0].to_bits())
+        })
+}
+
+/// Extends a rendered cycle by doubling its prefix, preserving every sample bit.
+fn repeat_prefix(samples: &mut [f32], period: usize) {
+    let mut filled = period;
+    while filled < samples.len() {
+        let count = filled.min(samples.len() - filled);
+        samples.copy_within(..count, filled);
+        filled += count;
+    }
+}
+
+/// Every recurrence state bit must stay unchanged before a repeated input can be filled.
+fn pair_state_bits<S: Simd, const N: usize>(state: &[f64x2<S>; N]) -> [[u64; 2]; N] {
+    state.map(|value| {
+        let lanes: [f64; 2] = value.into();
+        lanes.map(f64::to_bits)
+    })
 }
 
 #[inline(always)]
