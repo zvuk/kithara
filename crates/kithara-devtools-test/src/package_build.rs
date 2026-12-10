@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -26,6 +26,10 @@ pub(super) fn admit(
         return Ok(lane);
     };
     if !lane.cargo.workspace && packages == lane.cargo.packages.iter().cloned().collect() {
+        info!(
+            lane = lane.lane,
+            "Draft retains the full Cargo build: the lane's roots already are the draft scope"
+        );
         return Ok(lane);
     }
     let output = native_cargo(&lane)?
@@ -66,13 +70,17 @@ pub(super) fn admit(
         lane.cargo.packages.iter().cloned().collect()
     };
     if packages == original {
+        info!(
+            lane = lane.lane,
+            "Draft retains the full Cargo build: the lane's roots already are the draft scope"
+        );
         return Ok(lane);
     }
     let Some(cargo) = graph_cargo(&lane)? else {
         return Ok(lane);
     };
     let full = UnitGraph::load(&lane, root, &cargo)?;
-    let ids = metadata
+    let ids: BTreeSet<String> = metadata
         .workspace_packages()
         .into_iter()
         .filter(|package| packages.contains(package.name.as_str()))
@@ -85,26 +93,44 @@ pub(super) fn admit(
         );
         return Ok(lane);
     }
-    let removed: BTreeSet<_> = metadata
+    // A root the draft scope leaves can still be a package the selected tests
+    // compile. Cargo derives `CARGO_PRIMARY_PACKAGE` from the roots, so such a
+    // package keeps its root rather than losing the environment main gave it;
+    // only a root the selection never compiles is dropped.
+    let removed: BTreeMap<String, String> = metadata
         .workspace_packages()
         .into_iter()
         .filter(|package| {
             original.contains(package.name.as_str()) && !packages.contains(package.name.as_str())
         })
-        .map(|package| package.id.to_string())
+        .map(|package| (package.id.to_string(), package.name.to_string()))
         .collect();
-    if !full.closure_packages(&ids).is_disjoint(&removed) {
+    let closure = full.closure_packages(&ids);
+    let (kept, dropped): (BTreeMap<String, String>, BTreeMap<String, String>) = removed
+        .into_iter()
+        .partition(|(id, _)| closure.contains(id));
+    if dropped.is_empty() {
         info!(
             lane = lane.lane,
-            "Draft retains the full Cargo build: dependency primary-package environment would change"
+            "Draft retains the full Cargo build: every root outside the draft scope is compiled by its selection"
         );
         return Ok(lane);
     }
-    let expected = full.selected_roots(&ids)?;
+    let expected = full.selected_roots(
+        &ids.iter()
+            .cloned()
+            .chain(kept.keys().cloned())
+            .collect::<BTreeSet<_>>(),
+    )?;
     let mut candidate = lane.clone();
     candidate.cargo.workspace = false;
     candidate.cargo.exclude.clear();
-    candidate.cargo.packages = packages.into_iter().collect();
+    candidate.cargo.packages = packages
+        .into_iter()
+        .chain(kept.values().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let narrowed = UnitGraph::load(&candidate, root, &cargo)?;
     if !narrowed.has_selected_roots(&ids) || narrowed.all_roots()? != expected {
         info!(
@@ -114,7 +140,12 @@ pub(super) fn admit(
         return Ok(lane);
     }
     compile(&candidate, &narrowed, root)?;
-    info!(lane = lane.lane, packages = ?candidate.cargo.packages, "Draft package build admitted");
+    info!(
+        lane = lane.lane,
+        packages = ?candidate.cargo.packages,
+        dropped = ?dropped.values().collect::<Vec<_>>(),
+        "Draft package build admitted"
+    );
     Ok(candidate)
 }
 

@@ -78,6 +78,20 @@ fn native_artifacts(lane: &ResolvedLane, root: &Path) -> Result<(Vec<u8>, Durati
     Ok((output.stdout, started.elapsed()))
 }
 
+/// How long the lane's Draft selection takes to execute in the build it has.
+fn draft_execution(lane: &ResolvedLane, scope: &DraftScope, root: &Path) -> Result<Duration> {
+    let started = Instant::now();
+    let status = lane
+        .clone()
+        .filtered(scope.filterset())?
+        .command(NextestAction::Run, &["--no-tests=pass".to_owned()])?
+        .current_dir(root)
+        .status()
+        .context("run the Draft selection")?;
+    ensure!(status.success(), "the Draft selection failed");
+    Ok(started.elapsed())
+}
+
 /// The cases the lane's Draft selection lists, each with its ignored flag.
 fn selected(
     lane: &ResolvedLane,
@@ -139,7 +153,10 @@ fn admission(
 }
 
 /// Qualifies one lane: a retained full build is reported with its reason, an
-/// admitted package build is compared with the full build it replaces.
+/// admitted package build is compared with the full build it replaces. The
+/// admitted twin is measured the way the full one is, in a build directory of
+/// its own, and `measure_execution` adds the cost of running the Draft
+/// selection in both builds.
 fn qualify(
     test: &TestCommandConfig,
     name: &str,
@@ -148,6 +165,7 @@ fn qualify(
     root: &Path,
     work: &Path,
     pins: &Pins,
+    measure_execution: bool,
 ) -> Result<Value> {
     let mut full = super::command::requested_lane(test, name, request)?;
     if !matches!(full.runner, TestRunner::Nextest(_)) {
@@ -182,6 +200,18 @@ fn qualify(
     graph
         .verify_artifacts(&artifacts)
         .context("full nightly graph differs from native artifacts")?;
+    let mut narrowed = candidate.clone();
+    narrowed.env.insert(
+        "CARGO_TARGET_DIR".to_owned(),
+        work.join(format!("{name}-narrowed")).display().to_string(),
+    );
+    let narrowed_graph_started = Instant::now();
+    let narrowed_graph = UnitGraph::load(&narrowed, root, &nightly)?;
+    let narrowed_graph_time = narrowed_graph_started.elapsed();
+    let (narrowed_artifacts, narrowed_build) = native_artifacts(&narrowed, root)?;
+    narrowed_graph
+        .verify_artifacts(&narrowed_artifacts)
+        .context("narrowed nightly graph differs from native artifacts")?;
     let before = selected(&full, scope, root)?;
     let after = selected(&candidate, scope, root)?;
     ensure!(
@@ -190,10 +220,7 @@ fn qualify(
     );
     ensure!(!after.is_empty(), "the admitted selection lists no tests");
     let ignored = after.values().filter(|ignored| **ignored).count();
-    for suffix in ["full", "draft"] {
-        let _ = fs::remove_dir_all(work.join(format!("{name}-{suffix}")));
-    }
-    Ok(json!({
+    let mut receipt = json!({
         "lane": name,
         "status": "admitted",
         "packages": candidate.cargo.packages,
@@ -203,8 +230,19 @@ fn qualify(
         "ignored": ignored,
         "full_graph_seconds": seconds(graph_time),
         "full_build_seconds": seconds(full_build),
+        "narrowed_graph_seconds": seconds(narrowed_graph_time),
+        "narrowed_build_seconds": seconds(narrowed_build),
         "admission_seconds_including_graphs_and_package_build": seconds(admit_time),
-    }))
+        "admission": log.lines().filter(|line| line.contains("admitted")).collect::<Vec<_>>(),
+    });
+    if measure_execution {
+        receipt["full_run_seconds"] = json!(seconds(draft_execution(&full, scope, root)?));
+        receipt["narrowed_run_seconds"] = json!(seconds(draft_execution(&candidate, scope, root)?));
+    }
+    for suffix in ["full", "draft", "narrowed"] {
+        let _ = fs::remove_dir_all(work.join(format!("{name}-{suffix}")));
+    }
+    Ok(receipt)
 }
 
 #[test]
@@ -218,6 +256,10 @@ fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
     let work = tempfile::tempdir().unwrap();
     let mut receipts = Vec::new();
     let mut failures = Vec::new();
+    // The first admitted configuration is the controlled pair whose execution
+    // cost is measured beside its retained-full twin; every admitted
+    // configuration reports its graph and build cost.
+    let mut measured_execution = false;
     for name in project.test.lanes.keys() {
         let receipt = qualify(
             &project.test,
@@ -227,9 +269,11 @@ fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
             &root,
             work.path(),
             &pins,
+            !measured_execution,
         );
         match receipt {
             Ok(receipt) => {
+                measured_execution |= receipt["status"] == "admitted";
                 eprintln!("{receipt}");
                 receipts.push(receipt);
             }
@@ -286,10 +330,14 @@ fn an_admitted_lane_compares_only_its_draft_selection() {
         root,
         work.path(),
         &pins,
+        true,
     )
     .unwrap();
     assert_eq!(receipt["status"], "admitted", "{receipt}");
     assert_eq!(receipt["packages"], json!(["required"]));
     assert_eq!(receipt["cases"], 2);
     assert_eq!(receipt["ignored"], 1);
+    assert!(receipt["narrowed_build_seconds"].is_number(), "{receipt}");
+    assert!(receipt["full_run_seconds"].is_number(), "{receipt}");
+    assert!(receipt["narrowed_run_seconds"].is_number(), "{receipt}");
 }
