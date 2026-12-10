@@ -45,7 +45,7 @@ impl<P: Track> Linked<P> {
             participants: usize::from(sounding),
             earliest: pass.admission_frame()
                 + self.lead(pass.delivery).map_or(pass.delivery, |lead| {
-                    FrameCount::new(lead.get().saturating_add(track.packet.get()))
+                    FrameCount::new(lead.get().saturating_add(track.as_ref().packet.get()))
                 }),
             ready: !sounding
                 || (self.start.is_none() && self.tempo.is_none() && !track.as_ref().pending_lane),
