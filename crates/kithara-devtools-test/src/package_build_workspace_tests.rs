@@ -78,8 +78,13 @@ fn native_artifacts(lane: &ResolvedLane, root: &Path) -> Result<(Vec<u8>, Durati
     Ok((output.stdout, started.elapsed()))
 }
 
-/// How long the lane's Draft selection takes to execute in the build it has.
-fn draft_execution(lane: &ResolvedLane, scope: &DraftScope, root: &Path) -> Result<Duration> {
+/// How long the lane's Draft selection takes to execute in the build it has,
+/// and whether it passed.
+fn draft_execution(
+    lane: &ResolvedLane,
+    scope: &DraftScope,
+    root: &Path,
+) -> Result<(Duration, bool)> {
     let started = Instant::now();
     let status = lane
         .clone()
@@ -88,8 +93,7 @@ fn draft_execution(lane: &ResolvedLane, scope: &DraftScope, root: &Path) -> Resu
         .current_dir(root)
         .status()
         .context("run the Draft selection")?;
-    ensure!(status.success(), "the Draft selection failed");
-    Ok(started.elapsed())
+    Ok((started.elapsed(), status.success()))
 }
 
 /// The cases the lane's Draft selection lists, each with its ignored flag.
@@ -236,8 +240,13 @@ fn qualify(
         "admission": log.lines().filter(|line| line.contains("admitted")).collect::<Vec<_>>(),
     });
     if measure_execution {
-        receipt["full_run_seconds"] = json!(seconds(draft_execution(&full, scope, root)?));
-        receipt["narrowed_run_seconds"] = json!(seconds(draft_execution(&candidate, scope, root)?));
+        let (full_run, full_passed) = draft_execution(&full, scope, root)?;
+        let (narrowed_run, narrowed_passed) = draft_execution(&candidate, scope, root)?;
+        receipt["full_run_seconds"] = json!(seconds(full_run));
+        receipt["narrowed_run_seconds"] = json!(seconds(narrowed_run));
+        if !(full_passed && narrowed_passed) {
+            receipt["execution"] = json!("failed");
+        }
     }
     for suffix in ["full", "draft", "narrowed"] {
         let _ = fs::remove_dir_all(work.join(format!("{name}-{suffix}")));
@@ -273,7 +282,14 @@ fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
         );
         match receipt {
             Ok(receipt) => {
-                measured_execution |= receipt["status"] == "admitted";
+                // A receipt whose Draft execution failed keeps its measured
+                // costs and still fails the qualification; the next admitted
+                // configuration then carries the controlled pair.
+                if receipt["execution"] == "failed" {
+                    failures.push(format!("{name}: the Draft selection failed"));
+                } else {
+                    measured_execution |= receipt["status"] == "admitted";
+                }
                 eprintln!("{receipt}");
                 receipts.push(receipt);
             }
