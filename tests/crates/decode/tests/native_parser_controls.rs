@@ -78,6 +78,7 @@ fn poll_next_chunk(decoder: &mut dyn Decoder) -> DecodeResult<DecoderChunkOutcom
         hang_tick!();
         decoder.prepare_next_chunk_with_wait(PrepareWait::Poll);
         match decoder.next_chunk_prepared()? {
+            DecoderChunkOutcome::Advanced => continue,
             DecoderChunkOutcome::Pending(
                 PendingReason::Retry | PendingReason::NotReady(NotReadyCause::OperationPending),
             ) => {
