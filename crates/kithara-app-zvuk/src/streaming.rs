@@ -1,8 +1,4 @@
-use std::{
-    io,
-    io::Error,
-    path::{Path, PathBuf},
-};
+use std::{io, io::Error, path::PathBuf};
 
 use kithara_platform::{
     CancelToken,
@@ -88,39 +84,43 @@ impl Streaming {
 fn access(runtime: &Handle, cancel: &CancelToken, path: PathBuf, value: Option<bool>) -> Pending {
     let blocking_runtime = runtime.clone();
     Job::spawn(runtime, cancel, async move {
-        task::spawn_blocking_on(&blocking_runtime, move || persisted(&path, value))
+        task::spawn_blocking_on(&blocking_runtime, move || platform::persisted(&path, value))
             .await
             .map_err(Error::other)?
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn persisted(path: &Path, value: Option<bool>) -> io::Result<bool> {
-    if let Some(value) = value {
-        let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        std::fs::create_dir_all(directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(file.as_file_mut(), &value)?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|error| error.error)?;
-        Ok(value)
-    } else {
-        match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
-                Error::new(
-                    io::ErrorKind::InvalidData,
-                    "expected a boolean streaming preference",
-                )
-            }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error),
+mod platform {
+    use std::{io, path::Path};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn persisted(path: &Path, value: Option<bool>) -> io::Result<bool> {
+        if let Some(value) = value {
+            let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            std::fs::create_dir_all(directory)?;
+            let mut file = tempfile::NamedTempFile::new_in(directory)?;
+            serde_json::to_writer(file.as_file_mut(), &value)?;
+            file.as_file().sync_all()?;
+            file.persist(path).map_err(|error| error.error)?;
+            Ok(value)
+        } else {
+            match std::fs::read(path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "expected a boolean streaming preference",
+                    )
+                }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+                Err(error) => Err(error),
+            }
         }
     }
-}
 
-#[cfg(target_arch = "wasm32")]
-fn persisted(_: &Path, _: Option<bool>) -> io::Result<bool> {
-    Err(io::ErrorKind::Unsupported.into())
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn persisted(_: &Path, _: Option<bool>) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
