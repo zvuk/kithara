@@ -31,11 +31,6 @@ impl Drop for PendingTempo {
 }
 
 impl<P: Track> Linked<P> {
-    /// Where a shared tempo proposal can join this deck. A proposal needs a
-    /// lane service to vote in before its frame, so its lead is a batch's lead
-    /// plus one lane packet: a lane whose ring lead is full has already
-    /// rendered that packet, and a proposal on the batch lead is due the
-    /// moment the lane first reads it.
     pub(super) fn tempo_inputs(&self, pass: DeckPass<'_>) -> TempoBounds {
         let track = self.inner.snapshot();
         let sounding = self.synced()
@@ -43,10 +38,7 @@ impl<P: Track> Linked<P> {
             && matches!(track.as_ref().status, TrackStatus::Playing { .. });
         TempoBounds {
             participants: usize::from(sounding),
-            earliest: pass.admission_frame()
-                + self.lead(pass.delivery).map_or(pass.delivery, |lead| {
-                    FrameCount::new(lead.get().saturating_add(track.as_ref().packet.get()))
-                }),
+            earliest: pass.admission_frame() + self.lead(pass.delivery).unwrap_or(pass.delivery),
             ready: !sounding
                 || (self.start.is_none() && self.tempo.is_none() && !track.as_ref().pending_lane),
         }

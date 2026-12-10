@@ -7,8 +7,7 @@ use kithara_sync::TempoTrajectory;
 pub struct TempoBounds {
     /// Native votes the change needs besides the Host root.
     pub participants: usize,
-    /// The first frame every affected deck can vote for and then apply the
-    /// change on.
+    /// The first frame every affected deck can still apply the change on.
     pub earliest: SessionFrame,
     /// Whether every affected deck can take a proposal now.
     pub ready: bool,

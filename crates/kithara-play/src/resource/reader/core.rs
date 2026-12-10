@@ -223,19 +223,11 @@ pub(super) fn geometry(
         .ok_or_else(|| PlayError::Internal("lane ring frame depth overflow".into()))
 }
 
-/// Frames of one lane packet, the unit of the ring depth.
-pub(super) fn packet(warp: &kithara_warp::WarpConfig) -> FrameCount {
-    FrameCount::new(kithara_render::pcm_quantum(warp).get())
-}
-
 /// The lane sizes a source's configuration fixes before it opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LaneGeometry {
     /// Maximum rendered lead, including the held packet.
     pub(crate) ring_depth: FrameCount,
-    /// Frames of one lane packet. A lane whose lead is full renders one more
-    /// packet while it waits for the reader to free room.
-    pub(crate) packet: FrameCount,
     /// Length of the lane's Jump ramp.
     pub(crate) declick: FrameCount,
 }
@@ -330,7 +322,6 @@ impl ResourceLoad {
         })?;
         Ok(LaneGeometry {
             ring_depth,
-            packet: packet(track.warp()),
             declick: track.declick_frames(rate),
         })
     }
@@ -592,12 +583,11 @@ mod tests {
     }
 
     #[kithara::test]
-    #[case::configured(Some(64), 64, 255)]
-    #[case::uncapped(None, 256, 1_023)]
-    #[case::source_bound(Some(512), 256, 1_023)]
+    #[case::configured(Some(64), 255)]
+    #[case::uncapped(None, 1_023)]
+    #[case::source_bound(Some(512), 1_023)]
     fn lane_geometry_bounds_the_held_packet_and_ring(
         #[case] quantum: Option<usize>,
-        #[case] expected_packet: usize,
         #[case] expected_frames: usize,
     ) {
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
@@ -626,10 +616,12 @@ mod tests {
             .expect("prepared source load")
             .1;
 
-        let geometry = load.lane_geometry().expect("bounded lane geometry");
+        let ring_depth = load
+            .lane_geometry()
+            .expect("bounded lane geometry")
+            .ring_depth;
 
-        assert_eq!(geometry.ring_depth, FrameCount::new(expected_frames));
-        assert_eq!(geometry.packet, FrameCount::new(expected_packet));
+        assert_eq!(ring_depth, FrameCount::new(expected_frames));
     }
 
     #[kithara::test]

@@ -12,7 +12,7 @@ use kithara_stream::StreamType;
 
 use super::{
     super::{PlaybackResamplerBackend, ResourceConfig, ResourceLane, SourceType},
-    core::{LaneGeometry, OpenedTrack, ResourceLoad, geometry, packet},
+    core::{LaneGeometry, OpenedTrack, ResourceLoad, geometry},
 };
 use crate::PlayWorker;
 
@@ -70,7 +70,6 @@ where
     let geometry =
         geometry(config.warp(), config.audio_buffer_chunks()).map(|ring_depth| LaneGeometry {
             ring_depth,
-            packet: packet(config.warp()),
             declick: config.declick_frames(sample_rate),
         });
     let channel_worker = worker.clone();

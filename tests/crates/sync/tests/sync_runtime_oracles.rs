@@ -129,8 +129,7 @@ async fn tempo_retarget_run(
         harness.failures.extend(failures);
     }
     let command_index = samples.len() / usize::from(CHANNELS);
-    let command_lead =
-        record_command_lead(&harness, "tempo", callback_frames, response_budget, true);
+    let command_lead = record_command_lead(&harness, "tempo", callback_frames, response_budget);
     let issued = SessionFrame::new(i64::try_from(harness.host.position()).expect("session frame"));
     let admitted = issued + FrameCount::new(command_lead);
     let first_speed = harness.decks[0].observe(|observation| observation.speeds.len());
@@ -207,13 +206,8 @@ async fn running_sync_run(
         .await;
     harness.failures.extend(failures);
     let command_index = samples.len() / usize::from(CHANNELS);
-    let command_lead = record_command_lead(
-        &harness,
-        "SYNC",
-        callback_frames,
-        Some(response_budget),
-        false,
-    );
+    let command_lead =
+        record_command_lead(&harness, "SYNC", callback_frames, Some(response_budget));
     let issued = SessionFrame::new(i64::try_from(harness.host.position()).expect("session frame"));
     let admitted = issued + FrameCount::new(command_lead);
     let landing = admitted + FrameCount::new(240);
@@ -247,16 +241,11 @@ async fn running_sync_run(
     }
 }
 
-/// Frames from an issue to the frame its lane command is admitted on. A batch
-/// lands on the block and ring lead. A shared tempo proposal is voted for in a
-/// lane service first, and a lane whose lead is full has one packet rendered
-/// beyond its ring, so the proposal lands one lane packet later.
 fn record_command_lead(
     harness: &ProductHarness,
     label: &str,
     block_frames: usize,
     response_budget: Option<NonZeroUsize>,
-    proposal: bool,
 ) -> usize {
     const DEFAULT_PRELOAD_CHUNKS: usize = 3;
     const DEFAULT_RING_CHUNKS: usize = 10;
@@ -274,20 +263,18 @@ fn record_command_lead(
         (callback_chunks.max(DEFAULT_PRELOAD_CHUNKS) + 1).max(DEFAULT_RING_CHUNKS)
     };
     let ring = (ring_chunks + 1) * quantum - 1;
-    let packet = snapshot.track.packet.get();
     assert_eq!(snapshot.track.ring_depth.get(), ring);
-    assert_eq!(packet, quantum, "the ring depth counts lane packets");
     assert_eq!(snapshot.track.engine_latency.get(), 0);
     assert_eq!(snapshot.track.declick.get(), 240);
     eprintln!(
-        "PCM_COMMAND {label} block={block_frames} frame={} mark={:?} ring_depth={} packet={packet} engine_latency={} declick={}",
+        "PCM_COMMAND {label} block={block_frames} frame={} mark={:?} ring_depth={} engine_latency={} declick={}",
         harness.host.position(),
         snapshot.track.mark,
         snapshot.track.ring_depth.get(),
         snapshot.track.engine_latency.get(),
         snapshot.track.declick.get()
     );
-    block_frames + ring + if proposal { packet } else { 0 }
+    block_frames + ring
 }
 
 fn capture_source_anchor(harness: &ProductHarness) -> (u128, NonZeroU128) {

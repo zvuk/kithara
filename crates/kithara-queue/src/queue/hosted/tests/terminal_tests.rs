@@ -58,7 +58,6 @@ impl TrackFactory for SnapshotFactory {
                 mark: None,
                 engine_latency: FrameCount::new(0),
                 ring_depth: FrameCount::new(0),
-                packet: FrameCount::new(0),
                 lane_room: 0,
                 pending_lane: false,
                 pending_playing: None,
