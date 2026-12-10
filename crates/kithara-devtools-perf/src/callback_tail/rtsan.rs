@@ -1,10 +1,10 @@
-//! RTSan + `DTrace` admission for the native outer audio callback boundary and
+//! `RTSan` + `DTrace` admission for the native outer audio callback boundary and
 //! its enabled raw USDT emitter.
 //!
 //! `just test rtsan-callback-tail` delegates here, so the whole flow is typed
-//! Rust: the macOS/`dtrace`/symbolizer admission, the RTSan build, the Cargo
+//! Rust: the macOS/`dtrace`/symbolizer admission, the `RTSan` build, the Cargo
 //! artifact lookup, the DOF section check, the nextest inventory, the positive
-//! and negative RTSan controls, and the `KTH_CB` records each enabled run must
+//! and negative `RTSan` controls, and the `KTH_CB` records each enabled run must
 //! publish. A registered but disabled emitter, or a host where `dtrace` cannot
 //! attach, records nothing and fails; there is no tracing fallback.
 
@@ -30,9 +30,9 @@ use crate::consts;
 
 /// Module path every admitted operation test lives under.
 const TEST_MODULE: &str = "session::native_engine::cpal::tests::";
-/// Package the RTSan lib-test binary and the nextest inventory come from.
+/// Package the `RTSan` lib-test binary and the nextest inventory come from.
 const HOST_PACKAGE: &str = "kithara-host";
-/// Cargo target name of the RTSan lib-test binary.
+/// Cargo target name of the `RTSan` lib-test binary.
 const HOST_TARGET_NAME: &str = "kithara_host";
 /// Feature that puts the raw USDT wire into the binary under test.
 const HOST_USDT_FEATURE: &str = "kithara-host/usdt";
@@ -77,7 +77,7 @@ struct AdmittedCase {
     records: EnabledRecords,
 }
 
-/// Positive cases: each runs under the RTSan guard and then again under
+/// Positive cases: each runs under the `RTSan` guard and then again under
 /// `dtrace`, where its event log must hold exactly these enabled records.
 const POSITIVE_CASES: &[AdmittedCase] = &[
     AdmittedCase {
@@ -218,7 +218,7 @@ fn admit_case(
     Ok(())
 }
 
-/// Build the RTSan lib-test binary and return its executable path.
+/// Build the `RTSan` lib-test binary and return its executable path.
 fn build_test_binary(step: &Step<'_>, backend: &Backend, target: &str) -> Result<PathBuf> {
     let args = backend.cargo_args(&[
         "test",
@@ -711,7 +711,7 @@ fn run_env<'a>(flags: &'a str, rtsan_options: &'a str) -> Vec<(&'static str, &'a
     ]
 }
 
-/// Which RTSan backend the run uses, and how it is built and run.
+/// Which `RTSan` backend the run uses, and how it is built and run.
 struct Backend {
     toolchain: Option<String>,
     flags: String,

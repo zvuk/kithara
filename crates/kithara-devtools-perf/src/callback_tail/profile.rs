@@ -55,7 +55,7 @@ enum CallbackTailCommand {
         intervals: u64,
     },
     /// Admit the native outer callback boundary and its enabled raw emitter
-    /// under RTSan and `DTrace`; this is what `just test rtsan-callback-tail` runs.
+    /// under `RTSan` and `DTrace`; this is what `just test rtsan-callback-tail` runs.
     RtsanAdmit,
 }
 
@@ -154,7 +154,7 @@ pub(super) fn remaining_budget(deadline: Instant, step: &str) -> Result<Duration
 /// # Errors
 ///
 /// Returns an error if controls fail, an event log lacks the expected enabled
-/// records, or the RTSan admission does not hold.
+/// records, or the `RTSan` admission does not hold.
 pub fn run(args: &CallbackTailArgs, root: &Path) -> Result<()> {
     match &args.command {
         CallbackTailCommand::Controls => {
