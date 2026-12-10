@@ -151,6 +151,9 @@ pub struct TrackSnapshot {
     pub mark: Option<SlotMark>,
     pub engine_latency: FrameCount,
     pub ring_depth: FrameCount,
+    /// Frames of one lane packet. A lane whose ring lead is full has one more
+    /// packet rendered that is not queued yet.
+    pub packet: FrameCount,
     pub lane_room: usize,
     pub pending_lane: bool,
     pub attached: bool,
@@ -176,6 +179,7 @@ impl std::fmt::Debug for TrackSnapshot {
             .field("mark", &self.mark)
             .field("engine_latency", &self.engine_latency)
             .field("ring_depth", &self.ring_depth)
+            .field("packet", &self.packet)
             .field("lane_room", &self.lane_room)
             .field("pending_lane", &self.pending_lane)
             .field("attached", &self.attached)

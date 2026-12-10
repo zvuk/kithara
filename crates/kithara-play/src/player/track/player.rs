@@ -217,6 +217,7 @@ impl Player for PlayerImpl {
             mark: self.mark,
             engine_latency: self.engine_latency,
             ring_depth: self.geometry.ring_depth,
+            packet: self.geometry.packet,
             lane_room: self.lane.available(),
             pending_lane: self
                 .lane_commands

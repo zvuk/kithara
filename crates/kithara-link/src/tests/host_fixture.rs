@@ -295,10 +295,7 @@ impl HostSettingsExec<()> for ScriptedHost {
             let mut refused = None;
             self.each_deck(&mut |_, member, out, pass| {
                 if let LinkedHostDeck::Linked(member) = member {
-                    bound = bound.max(
-                        pass.admission_frame()
-                            + member.lead(pass.delivery).unwrap_or(pass.delivery),
-                    );
+                    bound = bound.max(member.tempo_bounds(pass).earliest);
                     if member.synced() && member.lane_room() == 0 {
                         refused = Some(PlayError::Full("lane"));
                     }

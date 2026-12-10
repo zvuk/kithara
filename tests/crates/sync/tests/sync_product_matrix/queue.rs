@@ -1975,6 +1975,7 @@ fn a_pending_cue_allows_the_consumer_turn_that_releases_its_producer() {
         mark: None,
         engine_latency: FrameCount::new(0),
         ring_depth: FrameCount::new(5631),
+        packet: FrameCount::new(512),
         lane_room: 128,
         pending_lane: false,
         pending_playing: None,
