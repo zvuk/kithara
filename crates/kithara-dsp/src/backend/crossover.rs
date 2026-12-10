@@ -47,6 +47,44 @@ fn retire_scalar(silent: bool, quiet: &mut usize, [s1, s2]: [&mut f64; 2]) {
     }
 }
 
+/// One frame through an N-section chain, returning the cascaded output.
+#[inline(always)]
+fn step_scalar_chain<const N: usize>(
+    mem1: &mut [f64; N],
+    mem2: &mut [f64; N],
+    quiet: &mut [usize; N],
+    coeffs: &[[f64; 3]; N],
+    sample: f32,
+    response: Response,
+) -> f32 {
+    let mut x = sample;
+    for (((m1, m2), q), c) in mem1
+        .iter_mut()
+        .zip(mem2.iter_mut())
+        .zip(quiet.iter_mut())
+        .zip(coeffs)
+    {
+        let input = x;
+        let ([next1, next2], output) = svf::step_scalar(
+            f64::from(input),
+            [*m1, *m2],
+            *c,
+            consts::CROSSOVER_DAMPING,
+            response,
+        );
+        let out: f32 = output.as_();
+        *m1 = next1;
+        *m2 = next2;
+        retire_scalar(
+            input.abs() <= consts::SILENT_PEAK && out.abs() <= consts::SILENT_PEAK,
+            q,
+            [m1, m2],
+        );
+        x = out;
+    }
+    x
+}
+
 #[inline(always)]
 fn run_scalar_chain<const N: usize>(
     sections: &mut [Section; N],
@@ -76,33 +114,35 @@ fn run_scalar_chain<const N: usize>(
         *q = *q_slot;
         *c = section.coefficients;
     }
-    for sample in samples {
-        let mut x = *sample;
-        for (((m1, m2), q), c) in mem1
-            .iter_mut()
-            .zip(mem2.iter_mut())
-            .zip(quiet.iter_mut())
-            .zip(&coeffs)
-        {
-            let input = x;
-            let ([next1, next2], output) = svf::step_scalar(
-                f64::from(input),
-                [*m1, *m2],
-                *c,
-                consts::CROSSOVER_DAMPING,
-                response,
-            );
-            let out: f32 = output.as_();
-            *m1 = next1;
-            *m2 = next2;
-            retire_scalar(
-                input.abs() <= consts::SILENT_PEAK && out.abs() <= consts::SILENT_PEAK,
-                q,
-                [m1, m2],
-            );
-            x = out;
+    let frames = samples.len();
+    let mut probed = 0_usize;
+    if constant_input(&[samples]) {
+        let initial = (mem1.map(f64::to_bits), mem2.map(f64::to_bits), quiet);
+        let mut settled = None;
+        for period in 1..=2_usize {
+            let Some(sample) = samples.get_mut(probed) else {
+                break;
+            };
+            *sample =
+                step_scalar_chain(&mut mem1, &mut mem2, &mut quiet, &coeffs, *sample, response);
+            probed = period;
+            if frames.is_multiple_of(period)
+                && (mem1.map(f64::to_bits), mem2.map(f64::to_bits), quiet) == initial
+            {
+                settled = NonZeroUsize::new(period);
+                break;
+            }
         }
-        *sample = x;
+        if let Some(period) = settled {
+            repeat_prefix(samples, period);
+            return;
+        }
+    }
+    if let Some(rest) = samples.get_mut(probed..) {
+        for sample in rest {
+            *sample =
+                step_scalar_chain(&mut mem1, &mut mem2, &mut quiet, &coeffs, *sample, response);
+        }
     }
     for (section, ((m1, m2), q)) in sections
         .iter_mut()
@@ -141,6 +181,44 @@ fn run_scalar_slice(
     }
 }
 
+/// One frame through a pair-lane N-section chain, returning the two cascaded outputs.
+#[inline(always)]
+fn step_pair_simd_chain<S: Simd, const N: usize>(
+    simd: S,
+    mem1: &mut [f64x2<S>; N],
+    mem2: &mut [f64x2<S>; N],
+    quiet: &mut [[usize; 2]; N],
+    coeffs: &[[f64; 3]; N],
+    [x0, x1]: [f32; 2],
+    response: Response,
+) -> [f32; 2] {
+    let (mut x0, mut x1) = (x0, x1);
+    for (((m1, m2), q), c) in mem1
+        .iter_mut()
+        .zip(mem2.iter_mut())
+        .zip(quiet.iter_mut())
+        .zip(coeffs)
+    {
+        let x = f64x2::simd_from(simd, [f64::from(x0), f64::from(x1)]);
+        let ([next1, next2], output) =
+            svf::step(simd, x, [*m1, *m2], *c, consts::CROSSOVER_DAMPING, response);
+        let [o0, o1]: [f64; 2] = output.into();
+        let (out0, out1): (f32, f32) = (o0.as_(), o1.as_());
+        *m1 = next1;
+        *m2 = next2;
+        let silent0 = x0.abs() <= consts::SILENT_PEAK && out0.abs() <= consts::SILENT_PEAK;
+        let silent1 = x1.abs() <= consts::SILENT_PEAK && out1.abs() <= consts::SILENT_PEAK;
+        if silent0 || silent1 {
+            retire_pair(simd, [silent0, silent1], q, [m1, m2]);
+        } else {
+            *q = [0, 0];
+        }
+        x0 = out0;
+        x1 = out1;
+    }
+    [x0, x1]
+}
+
 #[inline(always)]
 fn run_pair_simd_chain<S: Simd, const N: usize>(
     simd: S,
@@ -174,34 +252,54 @@ fn run_pair_simd_chain<S: Simd, const N: usize>(
         *q = [q0, q1];
         *c = section.coefficients;
     }
-    for (sl, sr) in left.iter_mut().zip(right.iter_mut()) {
-        let mut x0 = *sl;
-        let mut x1 = *sr;
-        for (((m1, m2), q), c) in mem1
-            .iter_mut()
-            .zip(mem2.iter_mut())
-            .zip(quiet.iter_mut())
-            .zip(&coeffs)
-        {
-            let x = f64x2::simd_from(simd, [f64::from(x0), f64::from(x1)]);
-            let ([next1, next2], output) =
-                svf::step(simd, x, [*m1, *m2], *c, consts::CROSSOVER_DAMPING, response);
-            let [o0, o1]: [f64; 2] = output.into();
-            let (out0, out1): (f32, f32) = (o0.as_(), o1.as_());
-            *m1 = next1;
-            *m2 = next2;
-            let silent0 = x0.abs() <= consts::SILENT_PEAK && out0.abs() <= consts::SILENT_PEAK;
-            let silent1 = x1.abs() <= consts::SILENT_PEAK && out1.abs() <= consts::SILENT_PEAK;
-            if silent0 || silent1 {
-                retire_pair(simd, [silent0, silent1], q, [m1, m2]);
-            } else {
-                *q = [0, 0];
+    let frames = left.len();
+    let mut probed = 0_usize;
+    if constant_input(&[left, right]) {
+        let initial = (pair_state_bits(&mem1), pair_state_bits(&mem2), quiet);
+        let mut settled = None;
+        for period in 1..=2_usize {
+            let (Some(sl), Some(sr)) = (left.get_mut(probed), right.get_mut(probed)) else {
+                break;
+            };
+            let [out0, out1] = step_pair_simd_chain(
+                simd,
+                &mut mem1,
+                &mut mem2,
+                &mut quiet,
+                &coeffs,
+                [*sl, *sr],
+                response,
+            );
+            *sl = out0;
+            *sr = out1;
+            probed = period;
+            if frames.is_multiple_of(period)
+                && (pair_state_bits(&mem1), pair_state_bits(&mem2), quiet) == initial
+            {
+                settled = NonZeroUsize::new(period);
+                break;
             }
-            x0 = out0;
-            x1 = out1;
         }
-        *sl = x0;
-        *sr = x1;
+        if let Some(period) = settled {
+            repeat_prefix(left, period);
+            repeat_prefix(right, period);
+            return;
+        }
+    }
+    if let (Some(pending_l), Some(pending_r)) = (left.get_mut(probed..), right.get_mut(probed..)) {
+        for (sl, sr) in pending_l.iter_mut().zip(pending_r.iter_mut()) {
+            let [out0, out1] = step_pair_simd_chain(
+                simd,
+                &mut mem1,
+                &mut mem2,
+                &mut quiet,
+                &coeffs,
+                [*sl, *sr],
+                response,
+            );
+            *sl = out0;
+            *sr = out1;
+        }
     }
     for (section, ((m1, m2), &[q0, q1])) in sections
         .iter_mut()
@@ -219,6 +317,40 @@ fn run_pair_simd_chain<S: Simd, const N: usize>(
         *q_0 = q0;
         *q_1 = q1;
     }
+}
+
+/// A constant block has one repeated bit pattern per equal-length channel.
+fn constant_input(input: &[&[f32]]) -> bool {
+    let Some(first) = input.first() else {
+        return false;
+    };
+    let frames = first.len();
+    frames > 1
+        && input.iter().all(|plane| {
+            plane.len() == frames
+                && plane.split_first().is_some_and(|(first, rest)| {
+                    rest.iter()
+                        .all(|sample| sample.to_bits() == first.to_bits())
+                })
+        })
+}
+
+/// Extends a rendered cycle by doubling its prefix, preserving every sample bit.
+fn repeat_prefix(samples: &mut [f32], period: NonZeroUsize) {
+    let mut filled = period.get();
+    while filled < samples.len() {
+        let count = filled.min(samples.len().saturating_sub(filled));
+        samples.copy_within(..count, filled);
+        filled = filled.saturating_add(count);
+    }
+}
+
+/// Every recurrence state bit must stay unchanged before a repeated input can be filled.
+fn pair_state_bits<S: Simd, const N: usize>(state: &[f64x2<S>; N]) -> [[u64; 2]; N] {
+    state.map(|value| {
+        let lanes: [f64; 2] = value.into();
+        lanes.map(f64::to_bits)
+    })
 }
 
 #[inline(always)]
@@ -503,10 +635,13 @@ mod tests {
                         split.reset();
                     }
                 }
-                for frames in [0, 1, 7, 255, 256, 257, 8192] {
+                for frames in [0, 1, 7, 255, 256, 257, 8192, 513] {
+                    // The trailing zero blocks run consecutively: the long one
+                    // retires every section and the short one enters the
+                    // settled constant shortcut on this full channel/band matrix.
                     let input_storage: Vec<Vec<f32>> = (0..channels)
                         .map(|channel| {
-                            if frames == 8192 {
+                            if frames == 8192 || frames == 513 {
                                 return vec![0.0; frames];
                             }
                             [0.0, -0.0, 1.0, -0.5, f32::MIN_POSITIVE, f32::from_bits(1)]
@@ -595,6 +730,209 @@ mod tests {
             for channels in [1, 2, 3, 6] {
                 parity(channels, bands);
             }
+        }
+    }
+
+    /// `tan(π/8)`: constant DC converges to exact steady states within a warmup.
+    const DC_GAIN: f64 = 0.414_213_562_373_095_1;
+    /// `tan(π·1000/48000)`: constant `e` locks a two-sample state cycle.
+    const CYCLE_GAIN: f64 = 0.065_543_462_815_238_22;
+
+    /// Script block: `(frames, per-lane input, per-lane state cycle at entry)`.
+    /// `None` inputs vary per frame; `Some(period)` cycles are asserted on the
+    /// one-frame reference before the block runs.
+    type Block = (usize, [Option<f32>; 2], [Option<usize>; 2]);
+
+    /// (a) consecutive settled silence blocks: `0.0`, `-0.0`, and subnormal
+    /// input from retired state, in odd and even lengths.
+    fn silence_script() -> Vec<Block> {
+        let subnormal = f32::from_bits(1);
+        vec![
+            (8, [Some(0.0), Some(0.0)], [None, None]),
+            (256, [Some(0.0), Some(0.0)], [Some(1), Some(1)]),
+            (257, [Some(-0.0), Some(-0.0)], [Some(1), Some(1)]),
+            (256, [Some(subnormal), Some(subnormal)], [Some(1), Some(1)]),
+            (257, [Some(-0.0), Some(0.0)], [Some(1), Some(1)]),
+            (255, [Some(subnormal), Some(-0.0)], [Some(1), Some(1)]),
+            (257, [Some(0.0), None], [Some(1), None]),
+            (255, [None, Some(0.0)], [None, None]),
+            (256, [None, None], [None, None]),
+        ]
+    }
+
+    /// (a) nonzero constant DC blocks: the warmup converges to exact steady
+    /// states, then odd and even blocks settle a one-sample cycle.
+    fn dc_script() -> Vec<Block> {
+        vec![
+            (1536, [Some(0.5), Some(-0.5)], [None, None]),
+            (256, [Some(0.5), Some(-0.5)], [Some(1), Some(1)]),
+            (257, [Some(0.5), Some(-0.5)], [Some(1), Some(1)]),
+            (256, [Some(-0.5), Some(0.5)], [None, None]),
+            (257, [Some(0.5), None], [None, None]),
+            (256, [None, Some(-0.5)], [None, None]),
+            (255, [None, None], [None, None]),
+        ]
+    }
+
+    /// (a) two-sample cycle blocks: the warmup locks the cycle, even blocks
+    /// settle `Some(2)`, and odd blocks pin `frames.is_multiple_of` to false so
+    /// the probe falls through to the recurrence.
+    fn cycle_script() -> Vec<Block> {
+        let steady = std::f32::consts::E;
+        vec![
+            (2048, [Some(steady), Some(steady)], [None, None]),
+            (256, [Some(steady), Some(steady)], [Some(2), Some(2)]),
+            (257, [Some(steady), Some(steady)], [Some(2), Some(2)]),
+            (255, [Some(steady), Some(steady)], [Some(2), Some(2)]),
+            (512, [Some(steady), Some(steady)], [Some(2), Some(2)]),
+            (257, [Some(steady), None], [Some(2), None]),
+            (256, [None, None], [None, None]),
+        ]
+    }
+
+    fn chain<const N: usize>(gain: f64) -> [Section; N] {
+        let two = NonZeroUsize::MIN.saturating_add(1);
+        std::array::from_fn(|_| Section::new(two, gain))
+    }
+
+    fn lane(frames: usize, value: Option<f32>, channel: usize) -> Vec<f32> {
+        value.map_or_else(
+            || {
+                [0.25, -0.5, 0.75, -1.0, f32::MIN_POSITIVE, f32::from_bits(1)]
+                    .into_iter()
+                    .cycle()
+                    .skip(channel)
+                    .take(frames)
+                    .collect()
+            },
+            |value| vec![value; frames],
+        )
+    }
+
+    /// One channel's carried state, bit-exact like the shortcut probe snapshot.
+    fn carried<const N: usize>(sections: &[Section; N], channel: usize) -> Vec<(u64, u64, usize)> {
+        sections
+            .iter()
+            .map(|section| {
+                let (s1, s2, quiet) = (
+                    section.state1.get(channel).copied().expect("state channel"),
+                    section.state2.get(channel).copied().expect("state channel"),
+                    section.quiet.get(channel).copied().expect("quiet channel"),
+                );
+                (s1.to_bits(), s2.to_bits(), quiet)
+            })
+            .collect()
+    }
+
+    /// Drives one scripted block through the scalar, native-SIMD and fallback
+    /// chains plus a one-frame-at-a-time reference, asserting bit-exact output
+    /// and carried-state parity and the state cycle the shortcut probe observes.
+    fn settled_block<const N: usize>(gain: f64, response: Response, script: &[Block]) {
+        let mut scalar = chain::<N>(gain);
+        let mut native = chain::<N>(gain);
+        let mut fallback = chain::<N>(gain);
+        let mut reference = chain::<N>(gain);
+        for &(frames, [left_value, right_value], cycles) in script {
+            let input: [Vec<f32>; 2] = [lane(frames, left_value, 0), lane(frames, right_value, 1)];
+            assert_eq!(
+                constant_input(&[&input[0], &input[1]]),
+                [left_value, right_value].iter().all(Option::is_some),
+                "constant classification frames{frames}"
+            );
+            let mut actual = input.clone();
+            let mut simd_out = input.clone();
+            let mut fallback_out = input.clone();
+            let mut expected = input.clone();
+            for (channel, out) in actual.iter_mut().enumerate() {
+                run_scalar_chain(&mut scalar, channel, out.as_mut_slice(), response);
+            }
+            {
+                let [left, right] = simd_out.each_mut().map(Vec::as_mut_slice);
+                dispatch!(Level::new(), simd => run_pair_simd_chain(
+                    simd, &mut native, 0, [left, right], response));
+            }
+            {
+                let [left, right] = fallback_out.each_mut().map(Vec::as_mut_slice);
+                dispatch!(Level::fallback(), simd => run_pair_simd_chain(
+                    simd, &mut fallback, 0, [left, right], response));
+            }
+            let entry = [carried(&reference, 0), carried(&reference, 1)];
+            let mut after_one = None;
+            let mut after_two = None;
+            for frame in 0..frames {
+                for (channel, out) in expected.iter_mut().enumerate() {
+                    let one = out.get_mut(frame..=frame).expect("reference frame");
+                    run_scalar_chain(&mut reference, channel, one, response);
+                }
+                if frame == 0 {
+                    after_one = Some([carried(&reference, 0), carried(&reference, 1)]);
+                }
+                if frame == 1 {
+                    after_two = Some([carried(&reference, 0), carried(&reference, 1)]);
+                }
+            }
+            let after_one = after_one.expect("first reference frame");
+            let after_two = after_two.expect("second reference frame");
+            for (channel, (((cycle, entry), after_one), after_two)) in cycles
+                .iter()
+                .zip(&entry)
+                .zip(&after_one)
+                .zip(&after_two)
+                .enumerate()
+            {
+                match cycle {
+                    Some(1) => assert_eq!(
+                        after_one, entry,
+                        "settled period 1 frames{frames} channel{channel}"
+                    ),
+                    Some(_) => {
+                        assert_ne!(
+                            after_one, entry,
+                            "two-sample cycle first step frames{frames} channel{channel}"
+                        );
+                        assert_eq!(
+                            after_two, entry,
+                            "settled period 2 frames{frames} channel{channel}"
+                        );
+                    }
+                    None => {}
+                }
+            }
+            for (label, out, sections) in [
+                ("scalar", &actual, &scalar),
+                ("simd", &simd_out, &native),
+                ("fallback", &fallback_out, &fallback),
+            ] {
+                for (channel, (got, want)) in out.iter().zip(&expected).enumerate() {
+                    for (frame, (got, want)) in got.iter().zip(want).enumerate() {
+                        assert_eq!(
+                            got.to_bits(),
+                            want.to_bits(),
+                            "{label} output frames{frames} channel{channel} frame{frame}"
+                        );
+                    }
+                    assert_eq!(
+                        carried(sections, channel),
+                        carried(&reference, channel),
+                        "{label} carried frames{frames} channel{channel}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// (a)(b)(c): settled silence and DC blocks, a two-sample cycle that pins
+    /// `frames.is_multiple_of` on odd and even lengths, asymmetric stereo with
+    /// one constant and one varying lane, and resumed non-constant excitation
+    /// immediately after shortcutted blocks.
+    #[kithara::test]
+    fn settled_constant_cycles_match_scalar_simd_and_fallback_state() {
+        for response in [Response::LowPass, Response::HighPass, Response::AllPass] {
+            settled_block::<2>(DC_GAIN, response, &silence_script());
+            settled_block::<2>(DC_GAIN, response, &dc_script());
+            settled_block::<2>(CYCLE_GAIN, response, &cycle_script());
+            settled_block::<1>(DC_GAIN, response, &silence_script());
+            settled_block::<1>(CYCLE_GAIN, response, &cycle_script());
         }
     }
 }

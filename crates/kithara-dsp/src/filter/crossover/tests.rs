@@ -164,6 +164,7 @@ fn input() -> Vec<f32> {
     ]
     .into_iter()
     .chain(std::iter::repeat_n(0.0, 8_192))
+    .chain([0.75, -0.25, -0.0, f32::from_bits(1)])
     .collect()
 }
 
