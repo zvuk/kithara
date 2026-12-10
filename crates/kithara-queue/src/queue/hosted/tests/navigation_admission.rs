@@ -854,11 +854,8 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
             position: Position::ZERO,
         })
         .expect("the third item is queued");
-    let seq = load_seq(&custody.queue, third);
-    let (loaded, _packets) =
-        synthetic_request(&custody.queue, &mut custody.deck, seq, fixture_chunk());
-    answer_open(&mut custody.queue, &mut custody.deck, seq, loaded);
-    finish(&mut custody.queue, &mut custody.deck);
+    // The successor's source is still opening, so it holds no entry on the
+    // frame the request names and the exact entry cannot take one.
     custody
         .apply(QueueCommand::Remove(second))
         .expect("the parked successor is next");
@@ -871,10 +868,6 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
             "the successor waits off the deck"
         );
     });
-    // The sounding track holds a published child, so the exact entry over the
-    // parked successor is refused while it takes its seat.
-    let (mut owner, _child) = custody.propose();
-    custody.publish(&mut owner);
 
     let frame = SessionFrame::new(4_096);
     assert!(
@@ -903,7 +896,6 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
         assert!(queue.incoming_index(third).is_none(), "and is not seated");
     });
 
-    custody.release();
     custody
         .apply(QueueCommand::Next {
             transition: Transition::None,
