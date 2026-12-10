@@ -278,6 +278,8 @@ pub trait Decoder: Send + 'static {
     /// Decode the next chunk of PCM data.
     ///
     /// Returns [`DecoderChunkOutcome::Chunk`] with PCM data,
+    /// [`DecoderChunkOutcome::Advanced`] when input or buffered codec work moved
+    /// forward without PCM and decoding should simply be called again,
     /// [`DecoderChunkOutcome::Pending`] with a typed [`PendingReason`]
     /// when the underlying source aborted (seek pending, transient
     /// backpressure), or [`DecoderChunkOutcome::Eof`] at natural end
@@ -308,7 +310,8 @@ pub trait Decoder: Send + 'static {
     /// Prepare input and storage before entering a checked decode quantum.
     ///
     /// Completed PCM, EOF, and errors remain unchanged until the following decode call
-    /// consumes them. Pending is provisional and may be refreshed by later preparation.
+    /// consumes them. Pending and Advanced are provisional and may be refreshed by later
+    /// preparation, which continues the Advanced work without waiting for input.
     fn prepare_next_chunk(&mut self) {}
 
     /// Prepare with an explicit waiting policy for this call.

@@ -165,10 +165,11 @@ where
     {
         let base = absorbed.first().map_or(at, |run| run.start.min(at));
         let mut absorbed = absorbed.into_iter().peekable();
-        let (mut out, mut cursor, mut stream) = match absorbed.next_if(|run| run.start == base) {
-            Some(run) => (run.mono, run.end, run.stream),
-            None => (pools.get::<f32>(), base, None),
-        };
+        let (mut out, mut cursor, mut stream) =
+            match absorbed.next_if(|run| run.start == base && run.start < run.end) {
+                Some(run) => (run.mono, run.end, run.stream),
+                None => (pools.get::<f32>(), base, None),
+            };
         if stream.is_none() {
             pad(&mut out, self.detector_frames(cursor.saturating_sub(base)))?;
         }
@@ -859,6 +860,32 @@ mod tests {
         let advance = set.offset_in_run(100_000, 104_000);
         set.release(|base| base + advance);
         set
+    }
+
+    #[kithara::test]
+    fn a_run_read_to_its_end_does_not_seed_its_extension_with_resampler_delay(run_ramp: Vec<f32>) {
+        // A resampled run released to its end keeps a live resampler whose delay
+        // line still holds the released audio. Extending it must read like a run
+        // opened at that end, not shift the new audio by that stale tail.
+        let mut extended = runs(consts::SRC);
+        extended.push(&ramp(&run_ramp, 4410, 0), 0, Opens::Run);
+        let read = extended.offset_in_run(0, 4410);
+        extended.release(move |_| read);
+        assert_eq!(layout(&extended), vec![(4410, 0)], "released to its end");
+
+        extended.push(&ramp(&run_ramp, 4410, 4410), 4410, Opens::Run);
+        extended.flush();
+
+        let mut opened = runs(consts::SRC);
+        opened.push(&ramp(&run_ramp, 4410, 4410), 4410, Opens::Run);
+        opened.flush();
+
+        assert_eq!(layout(&extended), vec![(4410, 2205)]);
+        assert_eq!(
+            mono_of(&extended),
+            mono_of(&opened),
+            "released resampler delay leaked into the extension"
+        );
     }
 
     #[kithara::test]

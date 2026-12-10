@@ -52,7 +52,7 @@ let mut decoded_samples = 0usize;
 loop {
     match decoder.next_chunk().expect("decoded chunk") {
         kithara_decode::DecoderChunkOutcome::Chunk(chunk) => decoded_samples += chunk.samples.len(),
-        kithara_decode::DecoderChunkOutcome::Pending(_) => continue,
+        kithara_decode::DecoderChunkOutcome::Advanced | kithara_decode::DecoderChunkOutcome::Pending(_) => continue,
         kithara_decode::DecoderChunkOutcome::Eof => break,
     }
 }

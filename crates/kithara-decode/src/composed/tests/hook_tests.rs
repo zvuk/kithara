@@ -301,16 +301,30 @@ fn zero_frame_codec_reports_progress_before_demux_eof(
         .collect();
     let demuxer = StubDemuxer::with_outcomes(zero_packet, outcomes, Vec::new());
     let codec = ConstFrameCodec::new(
-        trim_silence.clone(),
+        trim_silence,
         AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
         0,
     );
-    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    let log = Arc::new(Mutex::new(CallLog::default()));
+    let mut decoder = ComposedDecoder::new(
+        demuxer,
+        codec,
+        DecoderRuntime {
+            hooks: Some(Box::new(LoggingHooks {
+                log: Arc::clone(&log),
+            })),
+            ..DecoderRuntime::for_test()
+        },
+    );
 
     let outcome = decoder.next_chunk().expect("zero-frame decode");
 
     assert!(matches!(outcome, DecoderChunkOutcome::Advanced));
     assert_eq!(decoder.demuxer.next.len(), 1);
+    assert!(
+        log.lock().expect("hook log").chunks.is_empty(),
+        "local advancement must not publish an input stall"
+    );
 }
 
 #[kithara::test]
