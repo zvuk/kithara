@@ -191,30 +191,6 @@ fn a_source_whose_row_the_catalog_does_not_word_is_refused() {
     assert!(Library::new(vec![probe], &words()).is_err());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
-fn explorer_refuses_a_catalog_missing_any_of_its_labels() {
-    let labels = [
-        ("library.source.explorer", "Explorer"),
-        ("library.node.home", "Home"),
-        ("library.node.music_folders", "Music Folders"),
-    ];
-    for (missing, _) in labels {
-        let worded: Vec<(&str, &str)> = labels
-            .into_iter()
-            .filter(|(key, _)| *key != missing)
-            .collect();
-        let catalog = catalog(&[worded.as_slice(), STATUSES.as_slice()].concat());
-        let (explorer, _) =
-            super::Explorer::registered(None, crate::gui::test_fixture::runtime().handle().clone());
-
-        assert!(
-            explorer.build(&catalog).is_err(),
-            "a catalog without `{missing}` builds Explorer"
-        );
-    }
-}
-
 #[kithara::test]
 fn a_title_is_the_last_segment_without_its_extension() {
     assert_eq!(display_name("https://host/path/Song 1.flac"), "Song 1");
@@ -397,14 +373,40 @@ mod explorer {
     use kithara_test_utils::kithara;
     use tempfile::TempDir;
 
-    use super::startup::{listed, tree, with_rig};
+    use super::{
+        STATUSES, catalog,
+        startup::{listed, tree, with_rig},
+    };
     use crate::{
         catalog::canonical_source,
-        gui::{message::Message, reads::ReadRoot, rig::Rig, test_fixture},
+        gui::{library::Explorer, message::Message, reads::ReadRoot, rig::Rig, test_fixture},
     };
 
     const ID: &str = "explorer";
     const STATUS: &str = "source.status@source=explorer";
+
+    #[kithara::test]
+    fn explorer_refuses_a_catalog_missing_any_of_its_labels() {
+        let labels = [
+            ("library.source.explorer", "Explorer"),
+            ("library.node.home", "Home"),
+            ("library.node.music_folders", "Music Folders"),
+        ];
+        for (missing, _) in labels {
+            let worded: Vec<(&str, &str)> = labels
+                .into_iter()
+                .filter(|(key, _)| *key != missing)
+                .collect();
+            let catalog = catalog(&[worded.as_slice(), STATUSES.as_slice()].concat());
+            let (explorer, _) =
+                Explorer::registered(None, test_fixture::runtime().handle().clone());
+
+            assert!(
+                explorer.build(&catalog).is_err(),
+                "a catalog without `{missing}` builds Explorer"
+            );
+        }
+    }
 
     fn words(rig: &Rig, key: &str) -> String {
         rig.ui

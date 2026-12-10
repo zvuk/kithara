@@ -167,7 +167,7 @@ impl PersistenceTask {
         let Some(actor) = self.actor.take() else {
             return;
         };
-        abort_join(&actor);
+        platform::abort_join(&actor);
     }
 }
 
@@ -428,25 +428,29 @@ impl<T> AbortOnDrop<T> {
 
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
-        abort_handle(&self.handle);
+        platform::abort_handle(&self.handle);
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn abort_handle<T>(handle: &JoinHandle<T>) {
-    handle.abort();
+mod platform {
+    use kithara::platform::tokio::task::JoinHandle;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn abort_handle<T>(handle: &JoinHandle<T>) {
+        handle.abort();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn abort_handle<T>(_handle: &JoinHandle<T>) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn abort_join<T>(handle: &JoinHandle<T>) {
+        handle.abort();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn abort_join<T>(_handle: &JoinHandle<T>) {}
 }
-
-#[cfg(target_arch = "wasm32")]
-fn abort_handle<T>(_handle: &JoinHandle<T>) {}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn abort_join<T>(handle: &JoinHandle<T>) {
-    handle.abort();
-}
-
-#[cfg(target_arch = "wasm32")]
-fn abort_join<T>(_handle: &JoinHandle<T>) {}
 
 /// Analysis persistence startup, queue, storage, or archive failure.
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
