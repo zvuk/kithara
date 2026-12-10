@@ -529,7 +529,7 @@ impl<T: StreamType> StreamAudioSource<T> {
                 .build_generation(reader, info, 0, landing, host_rate, gapless_mode)
                 .map(|(generation, _)| IncomingPreparationRequest { generation, target })
         };
-        driver.spawn(self.runtime.clone(), build, wake);
+        driver.spawn(&self.runtime, build, wake);
     }
 
     pub(super) fn install_replacement(
@@ -615,7 +615,7 @@ mod platform {
     impl Driver {
         pub(super) fn spawn(
             self,
-            runtime: Handle,
+            runtime: &Handle,
             build: impl FnOnce() -> Result<IncomingPreparationRequest, DecodeError> + Send + 'static,
             wake: Arc<dyn WorkerWake>,
         ) {
@@ -625,7 +625,7 @@ mod platform {
                 input_control,
             } = self;
             let owned = runtime.clone();
-            drop(spawn_on(&runtime, async move {
+            drop(spawn_on(runtime, async move {
                 if IncomingPreparationRequest::is_abandoned(&mut requested) {
                     return;
                 }
@@ -697,7 +697,7 @@ mod platform {
     impl Driver {
         pub(super) fn spawn(
             self,
-            runtime: Handle,
+            runtime: &Handle,
             build: impl FnOnce() -> Result<IncomingPreparationRequest, DecodeError> + Send + 'static,
             wake: Arc<dyn WorkerWake>,
         ) {
@@ -705,7 +705,7 @@ mod platform {
                 completed,
                 requested,
             } = self;
-            drop(spawn_blocking_on(&runtime, move || {
+            drop(spawn_blocking_on(runtime, move || {
                 if completed
                     .send(build().map(|request| request.prepare(PrepareWait::Wait)))
                     .is_err()
