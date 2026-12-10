@@ -36,6 +36,10 @@ impl Track for PlayerImpl {
             /// the owner's turn, so a conflicting command would be refused.
             #[call(tempo_custody)]
             fn holds_tempo_custody(&self) -> bool;
+            /// Arbitrates that custody against an entry about to commit: an
+            /// unpublished candidate yields to it, a published one stands.
+            #[call(arbitrate_custody)]
+            fn arbitrate_tempo_custody(&mut self) -> bool;
             #[call(projected_settings)]
             fn projected(&self) -> TrackSettings;
         }

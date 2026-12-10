@@ -1004,6 +1004,67 @@ async fn an_exact_entry_is_refused_before_the_sounding_track_takes_its_turn(
 }
 
 #[kithara::test(tokio)]
+async fn an_exact_entry_withdraws_an_unpublished_child_before_it_commits(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+    let third = TrackId::allocate();
+    let third_source = fixture_uri(custody.directory.path(), "third.wav");
+    custody
+        .apply(QueueCommand::Append {
+            id: third,
+            source: third_source.into(),
+            position: Position::ZERO,
+        })
+        .expect("the third item is queued");
+    let seq = load_seq(&custody.queue, third);
+    let (loaded, _packets) =
+        synthetic_request(&custody.queue, &mut custody.deck, seq, fixture_chunk());
+    answer_open(&mut custody.queue, &mut custody.deck, seq, loaded);
+    finish(&mut custody.queue, &mut custody.deck);
+    custody
+        .apply(QueueCommand::Remove(second))
+        .expect("the parked successor is next");
+    // The proposal stands unpublished: its lane has not voted yet.
+    let (mut owner, _child) = custody.propose();
+
+    let frame = SessionFrame::new(4_096);
+    custody
+        .apply(QueueCommand::Next {
+            transition: Transition::None,
+            at: When::At(frame),
+        })
+        .expect("the entry withdraws the unpublished child and commits");
+
+    // The lane votes after the entry committed: the decision the entry
+    // withdrew can no longer publish behind it.
+    let _ = custody.lane.judge();
+    assert_eq!(
+        owner.state(),
+        PublicationState::Aborted,
+        "the entry returned the operation its vote"
+    );
+    assert!(
+        owner.publish().is_err(),
+        "the withdrawn child cannot publish after the entry"
+    );
+    custody.pass(|queue, _| {
+        assert_eq!(
+            queue.target.map(|target| (target.to, target.bound)),
+            Some((third, Some(TargetBound::At(frame)))),
+            "the entry kept its requested frame"
+        );
+        assert!(
+            queue.incoming_index(third).is_some(),
+            "and seated the successor"
+        );
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
 async fn an_exact_entry_refuses_a_successor_that_cannot_enter(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
