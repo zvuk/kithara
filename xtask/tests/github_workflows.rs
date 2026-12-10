@@ -3656,17 +3656,17 @@ fn a_checkout_never_fetches_every_branch() {
 #[test]
 fn dependent_lane_downloads_only_selected_report_artifacts() {
     let workflow = github_workflow("run.yml");
-    let dependent = workflow_job(workflow_jobs(&workflow), "dependent");
-    assert_eq!(
-        dependent["with"]["download"].as_str(),
-        Some("${{ join(matrix.download, '|') }}")
-    );
+    for job in ["dependent", "dependent-final"] {
+        assert_eq!(
+            workflow_job(workflow_jobs(&workflow), job)["with"]["download"].as_str(),
+            Some("${{ join(matrix.download, '|') }}"),
+            "the {job} turn passes its producers' artifacts on"
+        );
+    }
 
     let workflow = github_workflow("lane.yml");
-    let download = named_step(
-        workflow_job(workflow_jobs(&workflow), "run"),
-        "Fetch what this lane reads",
-    );
+    let run = workflow_job(workflow_jobs(&workflow), "run");
+    let download = named_step(run, "Fetch what this lane reads");
     assert_eq!(
         download["if"].as_str(),
         Some("${{ inputs.download != '' }}")
@@ -3678,6 +3678,16 @@ fn dependent_lane_downloads_only_selected_report_artifacts() {
         Some("${{ format('@({0})-{1}-{2}', inputs.download, github.run_id, github.run_attempt) }}")
     );
     assert_ne!(download["with"]["merge-multiple"].as_bool(), Some(true));
+    // The consumer's command is told where its evidence landed whenever it
+    // declared a download - not whenever one succeeded - so a producer that
+    // left nothing fails the consumer instead of sending it back to build
+    // the instrumented suite. Deleting this line restores that rebuild
+    // fallback silently, so the contract pins its exact shape.
+    assert_eq!(
+        named_step(run, "Run the lane")["env"]["KITHARA_LANE_DOWNLOAD"].as_str(),
+        Some("${{ inputs.download != '' && 'artifacts' || '' }}"),
+        "a lane that reads an artifact is told where, and a lane that reads none is told nothing"
+    );
 }
 
 #[test]

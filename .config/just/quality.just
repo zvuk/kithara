@@ -52,8 +52,9 @@ coverage-risk *ARGS:
       fi
       # The assessment's coverage stage wants the evidence at the run's own
       # coverage path, so the received LCOV is placed there before analysis.
-      mkdir -p "$OUTPUT_DIR"
-      cp "$EVIDENCE" "$LCOV"
+      # A placement that fails must stop here: `exec` below would otherwise
+      # read whatever stale file the path held before this run.
+      mkdir -p "$OUTPUT_DIR" && cp "$EVIDENCE" "$LCOV" || exit 1
       exec just quality lab run coverage --lcov "$LCOV" "$@"
     fi
     coverage_rc=0

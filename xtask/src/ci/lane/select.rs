@@ -236,87 +236,7 @@ pub(crate) fn render(
         }
     }
 
-    // A lane with `needs` never earns its own place through `--role`/`--kind`
-    // or `--only`: it rides in only once a lane it reads from already made the
-    // matrix above. Asking for one producer therefore brings its consumer with
-    // it, and asking for an unrelated lane does not. That need-presence test is
-    // necessary but not sufficient: by kind (empty `--only`), the consumer
-    // still has to answer for this fleet's kind the same way a matrix lane
-    // would, or a producer this fleet never runs would drag in a consumer it
-    // never asked for either. By name (`--only` naming the producer), the
-    // consumer's own membership does not gate it, because that is the whole
-    // point of asking for one lane by name. An empty membership still
-    // excludes the consumer from that fleet.
-    // A consumer that reads another consumer lands in the second wave: the
-    // producer's artifact does not exist until that lane has run, and two jobs
-    // of one matrix run side by side. The fan-out orders exactly two dependent
-    // stages (`run.yml`), so a lane whose needs chain reaches a third wave is
-    // refused here rather than rendered into a job that races its producer.
-    // `download` names the artifacts of every landed producer the lane reads,
-    // whichever wave that producer landed in.
-    let mut landed: BTreeMap<&str, usize> = matrix
-        .iter()
-        .map(|entry| (entry.lane.as_str(), 0_usize))
-        .collect();
-    let candidates: Vec<(&str, &CiLaneConfig, &str)> = lanes
-        .iter()
-        .filter(|(_, lane)| lane.role == args.role && !lane.needs.is_empty())
-        .filter(|(_, lane)| {
-            let membership = membership(lane, args.fleet, args.profile);
-            !membership.is_empty() && (!args.only.is_empty() || membership.contains(kind))
-        })
-        .filter_map(|(name, lane)| pool(lane, &args.pools).map(|os| (name.as_str(), lane, os)))
-        .collect();
-    let mut waves: Vec<Vec<Dependent>> = vec![Vec::new(), Vec::new()];
-    loop {
-        let mut progressed = false;
-        for &(name, lane, os) in &candidates {
-            if landed.contains_key(name) {
-                continue;
-            }
-            let read: Vec<usize> = lane
-                .needs
-                .iter()
-                .filter_map(|need| landed.get(need.as_str()).copied())
-                .collect();
-            let Some(producer_wave) = read.iter().max() else {
-                continue;
-            };
-            let wave = producer_wave + 1;
-            if wave > waves.len() {
-                bail!(
-                    "`{name}` reads a lane that reads a lane: the fan-out orders two \
-                     dependent stages, so this needs chain is one too deep"
-                );
-            }
-            let dependent = Dependent {
-                lane: name.to_owned(),
-                timeout: lane.timeout_minutes,
-                history: lane.history,
-                needs: lane.needs.clone(),
-                download: landed
-                    .keys()
-                    .copied()
-                    .filter(|producer| lane.needs.iter().any(|need| need == producer))
-                    .filter_map(|producer| lanes[producer].artifact.as_ref())
-                    .map(|artifact| artifact.name.clone())
-                    .collect(),
-                artifact: lane.artifact.clone(),
-                runner: github_runner(lane, args.kind),
-                os: os.to_owned(),
-            };
-            waves[wave - 1].push(dependent);
-            landed.insert(name, wave);
-            progressed = true;
-        }
-        if !progressed {
-            break;
-        }
-    }
-    let mut dependent = std::mem::take(&mut waves[0]);
-    let mut dependent_final = std::mem::take(&mut waves[1]);
-    dependent.sort_by(|left, right| left.lane.cmp(&right.lane));
-    dependent_final.sort_by(|left, right| left.lane.cmp(&right.lane));
+    let (dependent, dependent_final) = dependent_waves(lanes, args, kind, &matrix)?;
 
     // `--only` is a promise that every name this role owns lands somewhere. A
     // name whose kind or operating system does not match falls out of the
@@ -326,12 +246,18 @@ pub(crate) fn render(
     // A name another role owns is that role's business, not an error here: the
     // dispatcher hands one `--only` to every role it starts, and the three that
     // do not own the lane have nothing to run rather than something to refuse.
+    let landed: BTreeSet<&str> = matrix
+        .iter()
+        .map(|entry| entry.lane.as_str())
+        .chain(dependent.iter().map(|entry| entry.lane.as_str()))
+        .chain(dependent_final.iter().map(|entry| entry.lane.as_str()))
+        .collect();
     let missing: Vec<&str> = args
         .only
         .iter()
         .map(String::as_str)
         .filter(|name| *name != "all")
-        .filter(|name| !landed.contains_key(*name))
+        .filter(|name| !landed.contains(*name))
         .filter(|name| lanes[*name].role == args.role)
         .filter(|name| !membership(&lanes[*name], args.fleet, args.profile).is_empty())
         .collect();
@@ -349,6 +275,144 @@ pub(crate) fn render(
         dependent,
         dependent_final,
     })
+}
+
+/// The lanes that read another lane's artifact, in the two turns the
+/// fan-out orders them in. The first turn reads the matrix; the second
+/// reads lanes of the first. Anything deeper is refused rather than
+/// rendered into a job that races its producer.
+fn dependent_waves(
+    lanes: &BTreeMap<String, CiLaneConfig>,
+    args: &LanesArgs,
+    kind: &str,
+    matrix: &[Entry],
+) -> Result<(Vec<Dependent>, Vec<Dependent>)> {
+    // A lane with `needs` never earns its own place through `--role`/`--kind`
+    // or `--only`: it rides in only once a lane it reads from already made the
+    // matrix above. Asking for one producer therefore brings its consumer with
+    // it, and asking for an unrelated lane does not. That need-presence test is
+    // necessary but not sufficient: by kind (empty `--only`), the consumer
+    // still has to answer for this fleet's kind the same way a matrix lane
+    // would, or a producer this fleet never runs would drag in a consumer it
+    // never asked for either. By name (`--only` naming the producer), the
+    // consumer's own membership does not gate it, because that is the whole
+    // point of asking for one lane by name. An empty membership still
+    // excludes the consumer from that fleet.
+    // A consumer that reads another consumer lands in the second wave: the
+    // producer's artifact does not exist until that lane has run, and two jobs
+    // of one matrix run side by side. The fan-out orders exactly two dependent
+    // stages (`run.yml`), so a lane whose needs chain reaches a third wave is
+    // refused here rather than rendered into a job that races its producer.
+    // `download` names the artifacts of every producer in the selection the
+    // lane reads, whichever wave that producer landed in.
+    //
+    // Which lane reads which is settled first - the fixed point of consumers
+    // reachable from the matrix - and only then is each reachable consumer
+    // landed, once every producer it reads has landed. Landing a lane the
+    // moment any one of its needs is present would hand the waves to the
+    // order the names sort in: a reader that sorts before one of its
+    // producers would land early, run beside that producer, and download a
+    // report that does not exist yet.
+    let mut landed: BTreeMap<&str, usize> = matrix
+        .iter()
+        .map(|entry| (entry.lane.as_str(), 0_usize))
+        .collect();
+    let candidates: Vec<(&str, &CiLaneConfig, &str)> = lanes
+        .iter()
+        .filter(|(_, lane)| lane.role == args.role && !lane.needs.is_empty())
+        .filter(|(_, lane)| {
+            let membership = membership(lane, args.fleet, args.profile);
+            !membership.is_empty() && (!args.only.is_empty() || membership.contains(kind))
+        })
+        .filter_map(|(name, lane)| pool(lane, &args.pools).map(|os| (name.as_str(), lane, os)))
+        .collect();
+    let mut selected: BTreeSet<&str> = landed.keys().copied().collect();
+    let mut reachable: BTreeSet<&str> = BTreeSet::new();
+    loop {
+        let mut progressed = false;
+        for &(name, lane, _) in &candidates {
+            if reachable.contains(name) {
+                continue;
+            }
+            if lane
+                .needs
+                .iter()
+                .any(|need| selected.contains(need.as_str()))
+            {
+                reachable.insert(name);
+                selected.insert(name);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    let mut waves: Vec<Vec<Dependent>> = vec![Vec::new(), Vec::new()];
+    loop {
+        let mut progressed = false;
+        for &(name, lane, os) in &candidates {
+            if landed.contains_key(name) || !reachable.contains(name) {
+                continue;
+            }
+            if lane.needs.iter().any(|need| {
+                reachable.contains(need.as_str()) && !landed.contains_key(need.as_str())
+            }) {
+                continue;
+            }
+            let wave = 1 + lane
+                .needs
+                .iter()
+                .filter_map(|need| landed.get(need.as_str()).copied())
+                .max()
+                .unwrap_or(0);
+            if wave > waves.len() {
+                bail!(
+                    "`{name}` reads a lane that reads a lane: the fan-out orders two \
+                     dependent stages, so this needs chain is one too deep"
+                );
+            }
+            let dependent = Dependent {
+                lane: name.to_owned(),
+                timeout: lane.timeout_minutes,
+                history: lane.history,
+                needs: lane.needs.clone(),
+                download: selected
+                    .iter()
+                    .copied()
+                    .filter(|producer| lane.needs.iter().any(|need| need == producer))
+                    .filter_map(|producer| lanes[producer].artifact.as_ref())
+                    .map(|artifact| artifact.name.clone())
+                    .collect(),
+                artifact: lane.artifact.clone(),
+                runner: github_runner(lane, args.kind),
+                os: os.to_owned(),
+            };
+            waves[wave - 1].push(dependent);
+            landed.insert(name, wave);
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+    }
+    let unresolved: Vec<&str> = reachable
+        .iter()
+        .copied()
+        .filter(|name| !landed.contains_key(*name))
+        .collect();
+    if !unresolved.is_empty() {
+        bail!(
+            "`{}` read each other and no lane the matrix runs: a needs chain must \
+             end at a producer",
+            unresolved.join("`, `")
+        );
+    }
+    let mut dependent = std::mem::take(&mut waves[0]);
+    let mut dependent_final = std::mem::take(&mut waves[1]);
+    dependent.sort_by(|left, right| left.lane.cmp(&right.lane));
+    dependent_final.sort_by(|left, right| left.lane.cmp(&right.lane));
+    Ok((dependent, dependent_final))
 }
 
 fn github_runner(lane: &CiLaneConfig, kind: PipelineKind) -> Option<String> {
@@ -759,6 +823,88 @@ mod tests {
         );
     }
 
+    // The waves follow the reads, not the order the names sort in. A reader
+    // that sorts before one of its producers still lands after it, and still
+    // downloads that producer's artifact.
+    #[test]
+    fn a_reader_that_sorts_before_its_producer_still_lands_after_it() {
+        let mut lanes = BTreeMap::from([
+            ("producer".to_owned(), lane("quality", &["nightly"], &[])),
+            (
+                "z-consumer".to_owned(),
+                lane("quality", &["nightly"], &["producer"]),
+            ),
+            (
+                "a-reader".to_owned(),
+                lane("quality", &["nightly"], &["producer", "z-consumer"]),
+            ),
+        ]);
+        for (name, artifact) in [
+            ("producer", "producer-evidence"),
+            ("z-consumer", "consumer-report"),
+        ] {
+            lanes.get_mut(name).unwrap().artifact = Some(CiLaneArtifact {
+                name: artifact.to_owned(),
+                path: Some("target/report".to_owned()),
+                report: None,
+                when: ArtifactWhen::Always,
+            });
+        }
+
+        let selection = render(&lanes, &args("quality", PipelineKind::Nightly, &[]))
+            .expect("the nightly quality role renders");
+
+        assert_eq!(
+            selection
+                .dependent
+                .iter()
+                .map(|entry| entry.lane.as_str())
+                .collect::<Vec<_>>(),
+            ["z-consumer"]
+        );
+        assert_eq!(
+            selection
+                .dependent_final
+                .iter()
+                .map(|entry| entry.lane.as_str())
+                .collect::<Vec<_>>(),
+            ["a-reader"]
+        );
+        assert_eq!(
+            selection.dependent_final[0].download,
+            ["producer-evidence", "consumer-report"]
+        );
+    }
+
+    // The depth refusal follows the reads too: a lane that reaches a third
+    // wave is refused even when it sorts before its wave-2 producer and also
+    // reads a lane the matrix runs.
+    #[test]
+    fn a_third_wave_lane_sorting_before_its_producers_is_still_refused() {
+        let lanes = BTreeMap::from([
+            ("producer".to_owned(), lane("quality", &["nightly"], &[])),
+            (
+                "z-consumer".to_owned(),
+                lane("quality", &["nightly"], &["producer"]),
+            ),
+            (
+                "m-reader".to_owned(),
+                lane("quality", &["nightly"], &["producer", "z-consumer"]),
+            ),
+            (
+                "a-too-deep".to_owned(),
+                lane("quality", &["nightly"], &["producer", "m-reader"]),
+            ),
+        ]);
+
+        let error = render(&lanes, &args("quality", PipelineKind::Nightly, &[]))
+            .expect_err("a third dependent wave is refused");
+        assert!(
+            error.to_string().contains("a-too-deep"),
+            "the error must name the lane that is one wave too deep: {error}"
+        );
+    }
+
     #[test]
     fn dependent_downloads_exclude_unselected_and_unrelated_producers() {
         let mut lanes = catalog();
@@ -1083,7 +1229,13 @@ mod tests {
                 .matrix
                 .iter()
                 .map(|entry| entry.lane.as_str())
-                .chain(selection.dependent.iter().map(|entry| entry.lane.as_str()));
+                .chain(selection.dependent.iter().map(|entry| entry.lane.as_str()))
+                .chain(
+                    selection
+                        .dependent_final
+                        .iter()
+                        .map(|entry| entry.lane.as_str()),
+                );
             for (name, lane) in selected.filter_map(|name| ext.ci.lanes.get_key_value(name)) {
                 for step in &lane.steps {
                     let step_args = step

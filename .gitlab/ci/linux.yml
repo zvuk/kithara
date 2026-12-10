@@ -498,7 +498,7 @@ linux:selenium-firefox:
 
 linux:coverage:
   extends: [.linux-lane, .gitlab-only-nightly-with-weekly-offer]
-  timeout: 90 minutes
+  timeout: 120 minutes
   script:
     - just ci lane linux-coverage --kind "$KITHARA_PIPELINE_KIND"
   artifacts:
