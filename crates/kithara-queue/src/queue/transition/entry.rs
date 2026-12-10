@@ -104,28 +104,52 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        let id = target.to;
         let standing = self.target;
-        if self
-            .active
+        if self.holds_on_deck(target.to) {
+            return self.enter_held_exact(target, standing, auto, out);
+        }
+        self.enter_seated_exact(target, standing, auto, output, out)
+    }
+
+    /// Whether `id` already holds the deck as a transition target.
+    fn holds_on_deck(&self, id: TrackId) -> bool {
+        self.active
             .position(|active| {
                 active.item == id && matches!(active.role, Role::Preloaded | Role::Incoming)
             })
             .is_some()
-        {
-            let entered = match self.enter_held(target, out) {
-                Ok(Some(sent)) => sent,
-                Ok(None) => return Err(PlayError::NotReady.into()),
-                Err(error) => return Err(error.into()),
-            };
-            if let Some(replaced) = standing {
-                self.retire_replaced(replaced, out)?;
-            }
-            if !auto {
-                self.release_idle_preloads(id, out)?;
-            }
-            return Ok(Some(entered));
-        }
+    }
+
+    /// Admits an exact entry a successor already on the deck can take, then
+    /// retires what the admitted entry replaced.
+    fn enter_held_exact(
+        &mut self,
+        target: Target,
+        standing: Option<Target>,
+        auto: bool,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let id = target.to;
+        let entered = match self.enter_held(target, out) {
+            Ok(Some(sent)) => sent,
+            Ok(None) => return Err(PlayError::NotReady.into()),
+            Err(error) => return Err(error.into()),
+        };
+        self.retire_replaced_by_exact(standing, id, auto, out)?;
+        Ok(Some(entered))
+    }
+
+    /// Admits an exact entry a successor off the deck can take only once it is
+    /// seated; a refusal returns it to the parked entries.
+    fn enter_seated_exact(
+        &mut self,
+        target: Target,
+        standing: Option<Target>,
+        auto: bool,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let id = target.to;
         self.target = Some(target);
         let load = match self.load_track(id, Role::Incoming, output, out) {
             Ok(load) => load,
@@ -139,12 +163,7 @@ where
         };
         match self.enter_armed(out) {
             Ok(sent) => {
-                if let Some(replaced) = standing {
-                    self.retire_replaced(replaced, out)?;
-                }
-                if !auto {
-                    self.release_idle_preloads(id, out)?;
-                }
+                self.retire_replaced_by_exact(standing, id, auto, out)?;
                 Ok(sent.or(load))
             }
             Err(error) => {
@@ -152,18 +171,42 @@ where
                 // does; the armed transition and the records stand as they did.
                 self.target = standing;
                 if let Some(index) = self.incoming_index(id) {
-                    let mut active = self.active.remove(index);
-                    if let Err(release) = active.track.apply(TrackCommand::Release, out) {
-                        tracing::warn!(%release, "a refused exact entry waits to release its seat");
-                    }
-                    self.active.park(Parked {
-                        item: active.item,
-                        track: active.track,
-                        load: active.load,
-                    });
+                    self.return_seated_refusal(index, out);
                 }
                 Err(error.into())
             }
         }
+    }
+
+    /// Retires what an admitted exact entry replaced: the transition armed
+    /// before it and the preloads it does not use.
+    fn retire_replaced_by_exact(
+        &mut self,
+        standing: Option<Target>,
+        id: TrackId,
+        auto: bool,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), QueueError> {
+        if let Some(replaced) = standing {
+            self.retire_replaced(replaced, out)?;
+        }
+        if !auto {
+            self.release_idle_preloads(id, out)?;
+        }
+        Ok(())
+    }
+
+    /// Returns the successor a refused exact entry seated to the parked
+    /// entries, as a refused seat does.
+    fn return_seated_refusal(&mut self, index: usize, out: &mut Outbox<'_>) {
+        let mut active = self.active.remove(index);
+        if let Err(release) = active.track.apply(TrackCommand::Release, out) {
+            tracing::warn!(%release, "a refused exact entry waits to release its seat");
+        }
+        self.active.park(Parked {
+            item: active.item,
+            track: active.track,
+            load: active.load,
+        });
     }
 }

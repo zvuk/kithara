@@ -871,6 +871,10 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
             "the successor waits off the deck"
         );
     });
+    // The sounding track holds a published child, so the exact entry over the
+    // parked successor is refused while it takes its seat.
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
 
     let frame = SessionFrame::new(4_096);
     assert!(
@@ -899,6 +903,7 @@ async fn an_exact_entry_refuses_a_parked_successor_without_seating_it(
         assert!(queue.incoming_index(third).is_none(), "and is not seated");
     });
 
+    custody.release();
     custody
         .apply(QueueCommand::Next {
             transition: Transition::None,
