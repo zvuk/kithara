@@ -83,7 +83,7 @@ macro_rules! vector_routes {
                 simd: crate::filter::Crossover::split_simd;
                 scalar: crate::filter::Crossover::split_scalar;
                 entry: crate::filter::Crossover::split;
-                targets: [Simd, Simd, Simd];
+                targets: [Simd, Scalar, Simd];
             }
             sanitize(samples: &mut [f32]) -> () {
                 simd: crate::backend::simd::sanitize_kernel;
@@ -232,14 +232,14 @@ macro_rules! dispatch_routes {
                 simd: crate::filter::StateVariableFilter::process_fixed_simd;
                 scalar: crate::filter::StateVariableFilter::process_fixed_scalar;
                 entry: crate::filter::StateVariableFilter::<2>::process_fixed;
-                targets: [Scalar, Simd, Simd];
+                targets: [Scalar, Scalar, Simd];
             }
             svf_process[const CHANNELS: usize, P: std::ops::DerefMut<Target = [f32]>](filter: &mut crate::filter::StateVariableFilter<CHANNELS>, planes: &mut [P], range: std::ops::Range<usize>, cutoffs: &[f64], params: (std::num::NonZeroU32, f64, crate::filter::Response)) -> Result<(), crate::filter::FilterError>
             => (filter: &mut crate::filter::StateVariableFilter<2>, planes: &mut [&mut [f32]], range: std::ops::Range<usize>, cutoffs: &[f64], params: (std::num::NonZeroU32, f64, crate::filter::Response)) -> Result<(), crate::filter::FilterError> {
                 simd: crate::filter::StateVariableFilter::process_simd;
                 scalar: crate::filter::StateVariableFilter::process_scalar;
                 entry: |filter: &mut crate::filter::StateVariableFilter<2>, planes: &mut [&mut [f32]], range, cutoffs, (rate, q, response)| filter.process(planes, range, cutoffs, rate, q, response);
-                targets: [Scalar, Simd, Simd];
+                targets: [Scalar, Scalar, Simd];
             }
             layout_deinterleave[Vout: AsMut<[f32]>](input: &[f32], channels: std::num::NonZeroUsize, output: &mut [Vout], range: std::ops::Range<usize>) -> usize
             => (input: &[f32], channels: std::num::NonZeroUsize, output: &mut [&mut [f32]], range: std::ops::Range<usize>) -> usize {

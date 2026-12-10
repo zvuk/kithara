@@ -851,3 +851,33 @@ fn every_table_kernel_declares_valid_selected_route_and_entry() {
         super::table::fft_dft::selected()
     );
 }
+
+/// The cells a benchmark table bound, each written as the three columns
+/// `routes!` declares: Apple aarch64, `x86_64`, other.
+///
+/// The `x86_64` column of every row is the Linux CI host table. The other two
+/// restate the cells as declared, until a table from their host binds them.
+#[kithara::test]
+fn measured_cells_select_their_route_on_the_target() {
+    macro_rules! check_measured_cells {
+        ($($name:ident => [$apple:ident, $x86:ident, $other:ident]),+ $(,)?) => {
+            $(
+                assert_eq!(
+                    super::table::$name::selected(),
+                    super::mechanism::Route::for_target(
+                        super::mechanism::Route::$apple,
+                        super::mechanism::Route::$x86,
+                        super::mechanism::Route::$other,
+                    )
+                    .name(),
+                    stringify!($name),
+                );
+            )+
+        };
+    }
+    check_measured_cells!(
+        crossover => [Simd, Scalar, Simd],
+        svf_fixed => [Scalar, Scalar, Simd],
+        svf_process => [Scalar, Scalar, Simd],
+    );
+}
