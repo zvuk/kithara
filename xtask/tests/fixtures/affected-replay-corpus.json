@@ -1,166 +1,166 @@
 {
   "comparison": "Merged tree against its first parent",
-  "production_main": "2b1ef20e808dfebeab811eeb5a9ed294ac484f3f",
+  "production_main": "53cb7fbd6f2ee879097f5e02335c6b3749044680",
   "records": [
     {
-      "base": "f12e6b2da4b15d29eac9a5e6024423acc63e8aaa",
-      "changed_path_count": 4,
-      "changed_path_receipt_sha256": "12be941334b449a3f0edbd541e213210164b32a3208e9fdcefe6f368f6cb6363",
-      "head": "2b1ef20e808dfebeab811eeb5a9ed294ac484f3f",
-      "pr": 1095,
-      "subject": "feat(test): extend platform declarations to four target OSes (#1095)"
+      "base": "0e7d44970eaffe56cf5be59d3134bf5a08d2366c",
+      "changed_path_count": 11,
+      "changed_path_receipt_sha256": "a2f35935c3468efe8867e588a1b7c4f9559823ae7c24059cbaf338f521dafc68",
+      "head": "53cb7fbd6f2ee879097f5e02335c6b3749044680",
+      "pr": 1322,
+      "subject": "fix(test): narrow a draft build to the roots its selection never compiles (#1322)"
     },
     {
-      "base": "63ed90708eeb1b51434252f83aec32a434f8b447",
-      "changed_path_count": 24,
-      "changed_path_receipt_sha256": "e3f14a2ac2dffcc5e150f755ddcea796a86dd43acfd8a43194c4d5a960206532",
-      "head": "f12e6b2da4b15d29eac9a5e6024423acc63e8aaa",
-      "pr": 1057,
-      "subject": "test(effects,bench): restore crossover EQ acceptance coverage and shipping bench lanes (#1057)"
+      "base": "1bb5a0113e63b1de489363018ae4cd0c4396577a",
+      "changed_path_count": 56,
+      "changed_path_receipt_sha256": "d7c4042f4c947434a39af12a2c525680ed83b0443330e58f764aced62a822d67",
+      "head": "0e7d44970eaffe56cf5be59d3134bf5a08d2366c",
+      "pr": 1317,
+      "subject": "fix(perf): reuse buffers and settle decoder preparation (#1317)"
     },
     {
-      "base": "487e12a35600a79745071ee69d153e624c68c1d2",
-      "changed_path_count": 5,
-      "changed_path_receipt_sha256": "57d48767f3290712459844b9974a8bb45538945a8d3b70fe3df8bd7a71012c2c",
-      "head": "63ed90708eeb1b51434252f83aec32a434f8b447",
-      "pr": 1070,
-      "subject": "perf(build-cache): enable hermetic build scripts and align test profiles (#1070)"
+      "base": "b8f48288efcb758fc922959d8655156a0e12f9b0",
+      "changed_path_count": 63,
+      "changed_path_receipt_sha256": "9e5284951af59e411a04063b38af77e0e18e0273d5af96d4074e227f36500147",
+      "head": "1bb5a0113e63b1de489363018ae4cd0c4396577a",
+      "pr": 1286,
+      "subject": "refactor(host)!: own the deck FX rack in the session (#1286)"
     },
     {
-      "base": "7e0fa460ef3a263046530d55617c8bc1fe8f2d1c",
-      "changed_path_count": 53,
-      "changed_path_receipt_sha256": "e27ba159429343bf8cbdda6571ec03c8fa5fc21ae55881892268a09a1173cded",
-      "head": "487e12a35600a79745071ee69d153e624c68c1d2",
-      "pr": 1048,
-      "subject": "feat(analysis): read a track's served analysis document in the queue (#1048)"
+      "base": "f9cc5b997adb3f3fe3e7671cd64c85963a841851",
+      "changed_path_count": 7,
+      "changed_path_receipt_sha256": "989d3c93330a16da49ca57494c9faafbb8156de8705503a94fbc6375a161c7d0",
+      "head": "b8f48288efcb758fc922959d8655156a0e12f9b0",
+      "pr": 1324,
+      "subject": "test(host): prove enabled callback records cover whole invocations (#1324)"
     },
     {
-      "base": "fe06d53dcfb6b1c743cca10b014510b85b3b5079",
-      "changed_path_count": 31,
-      "changed_path_receipt_sha256": "e20fec62f7f0afa20d2448c6019232c07e02258d2b7040c54f62285259cb1a5d",
-      "head": "7e0fa460ef3a263046530d55617c8bc1fe8f2d1c",
-      "pr": 1080,
-      "subject": "perf(warp): trim per-quantum renderer overhead and split flash tests (#1080)"
+      "base": "7941fac9bce4941c69442a8c241f468f13b22c90",
+      "changed_path_count": 15,
+      "changed_path_receipt_sha256": "d359e1ecb9d2da18cd07fccd2bf763a3a9569d48860eff8b8e8013e6d9abba7f",
+      "head": "f9cc5b997adb3f3fe3e7671cd64c85963a841851",
+      "pr": 1323,
+      "subject": "fix(ci): one instrumented coverage build per GitHub scheduled run (#1323)"
     },
     {
-      "base": "96d74282c2b0938a8526043dcce23bfcb8f65d3d",
+      "base": "9543b140e2eace375cbe5860900a6d1a46562fb5",
+      "changed_path_count": 6,
+      "changed_path_receipt_sha256": "7a4bcd035bb6a6bfef7e158fccc6283596635f6fda3e026162d1620c10a83e64",
+      "head": "7941fac9bce4941c69442a8c241f468f13b22c90",
+      "pr": 1318,
+      "subject": "fix(render): a lane expires a due proposal only when it renders (#1318)"
+    },
+    {
+      "base": "2e2e38a949ca287cf66ff832208772160e205dac",
       "changed_path_count": 1,
-      "changed_path_receipt_sha256": "7a8635bf531cf8e9caa89fbe6fa3a6ec4a8898009cc31873179ff599c261f355",
-      "head": "fe06d53dcfb6b1c743cca10b014510b85b3b5079",
-      "pr": 1093,
-      "subject": "feat(devtools-arch): enforce subject sentence in tests/crates READMEs (#1093)"
+      "changed_path_receipt_sha256": "15bbed60efeef9d04e9429e60ea4c3d8b3939a935bfd230534969cd163b87b7f",
+      "head": "9543b140e2eace375cbe5860900a6d1a46562fb5",
+      "pr": 1326,
+      "subject": "test(bench): record the non-flat EQ render-budget lane baseline (#1326)"
     },
     {
-      "base": "ad37ecfb55616d3f8ad097d09a5873d244dda251",
-      "changed_path_count": 1,
-      "changed_path_receipt_sha256": "28bfdc1d0bc69462c394ee447023a57b737123b2f5cce19ef886663d264aa603",
-      "head": "96d74282c2b0938a8526043dcce23bfcb8f65d3d",
-      "pr": 1092,
-      "subject": "test(xtask): judge the Android product by its analysis engine features (#1092)"
-    },
-    {
-      "base": "7a66450a0dc35d4610e3707091d677deca4175de",
-      "changed_path_count": 13,
-      "changed_path_receipt_sha256": "72368d5d473b31ddb36b0a5218b6eb842707c047148f6cecbe6e3f95e4eaa9f7",
-      "head": "ad37ecfb55616d3f8ad097d09a5873d244dda251",
-      "pr": 1064,
-      "subject": "fix(fixtures): quote AES-128 key URI and key long HLS bundles by encoder version (#1064)"
-    },
-    {
-      "base": "5993d3f1bd87dbdd2ac4e764a0e781f8e5cc794f",
-      "changed_path_count": 4,
-      "changed_path_receipt_sha256": "f78bbcb4857742487f5a3c7c4bd1f506a221098e97ac5ab03c103605623df1aa",
-      "head": "7a66450a0dc35d4610e3707091d677deca4175de",
-      "pr": 1083,
-      "subject": "fix(storage,assets): clear uncommitted availability on discard and drop redundant POSIX msync (#1083)"
-    },
-    {
-      "base": "b209651cc74c6a75170cca60f3237cb6ae7cd700",
-      "changed_path_count": 33,
-      "changed_path_receipt_sha256": "772bb5a848610e55d2cd307108c557286f48d8a79934745aa0638026a922aa07",
-      "head": "5993d3f1bd87dbdd2ac4e764a0e781f8e5cc794f",
-      "pr": 1087,
-      "subject": "test(host): split host integration tests by subject (#1087)"
-    },
-    {
-      "base": "3e7ca9e15bf43936770c1b2539f3a5604cb193de",
+      "base": "f40a552851e6580b9b2c8eef780b0b71f937f707",
       "changed_path_count": 2,
-      "changed_path_receipt_sha256": "ddcf7a462ce66e1bfa74027b833b8fb6819594c00244b129acd16df7a347b4d6",
-      "head": "b209651cc74c6a75170cca60f3237cb6ae7cd700",
-      "pr": 1091,
-      "subject": "fix(ci): invoke xtask directly in host.yml without ci-bootstrap kache gate (#1091)"
+      "changed_path_receipt_sha256": "ca740057056053cbbb1dc0b65163734f4ebdacf15a738944feb8c577d26b7368",
+      "head": "2e2e38a949ca287cf66ff832208772160e205dac",
+      "pr": 1320,
+      "subject": "perf(dsp): reuse exact crossover state cycles (#1320)"
     },
     {
-      "base": "cf2a09c7571a47a697e8b8466d67e726c19d4719",
-      "changed_path_count": 74,
-      "changed_path_receipt_sha256": "2a99cec4f507b82fb0f2be0a81bfbb78c75185c9c355ed60e46b878108809773",
-      "head": "3e7ca9e15bf43936770c1b2539f3a5604cb193de",
-      "pr": 1076,
-      "subject": "test(test-macros): declare case conditions as case options (#1076)"
+      "base": "289ecaa619db1f5e97b989c1a3f43f0c24857231",
+      "changed_path_count": 35,
+      "changed_path_receipt_sha256": "846871263c2f7de31ad140e270fd3c61d8f1358c0952d18caeb0300abdddfd89",
+      "head": "f40a552851e6580b9b2c8eef780b0b71f937f707",
+      "pr": 1321,
+      "subject": "refactor(cfg): gate platform and test code once per module (slice 4: 8 crates) (#1321)"
     },
     {
-      "base": "d9a6a310070410635b6b16f82e2a22914bf5b9d9",
-      "changed_path_count": 718,
-      "changed_path_receipt_sha256": "fa1455f24a2ed5e80524d50c0157b75e4ea3ff6ae490e2452a04cf7cfe4fc976",
-      "head": "cf2a09c7571a47a697e8b8466d67e726c19d4719",
-      "pr": 1069,
-      "subject": "refactor(devtools): split kithara-devtools into parallel crates (#1069)"
+      "base": "4e3eb9c62c833a0dd846d51e531c3a300c633712",
+      "changed_path_count": 28,
+      "changed_path_receipt_sha256": "f6f6ef980ce27a3ede31b26fc78468d34c4e2e71c3374004ad70ad2392b59809",
+      "head": "289ecaa619db1f5e97b989c1a3f43f0c24857231",
+      "pr": 1278,
+      "subject": "perf(signal,warp): qualify batched exact source-span stepping (#1278)"
     },
     {
-      "base": "f90a17c372e4af58e9dc79d49166c813f5037497",
-      "changed_path_count": 6,
-      "changed_path_receipt_sha256": "474b862a8d8743d0985b1fa8af8f0d67af29525eb0cb575ef26a3dc920ea3cb8",
-      "head": "d9a6a310070410635b6b16f82e2a22914bf5b9d9",
-      "pr": 1090,
-      "subject": "fix(ci): declare RUSTC_WRAPPER=kache in CI image env and stop re-spawning cancelled bridge pipelines (#1090)"
-    },
-    {
-      "base": "4cebf827c6dd9dd11591720f0950e0dca34ba240",
-      "changed_path_count": 2,
-      "changed_path_receipt_sha256": "045f2c60469b7d67a05a5dbf5cb071600363ad928a11431697bafb0bec8d4d7d",
-      "head": "f90a17c372e4af58e9dc79d49166c813f5037497",
-      "pr": 1082,
-      "subject": "fix(devtools): keep scan source generations and digests coherent (#1082)"
-    },
-    {
-      "base": "49c7594ca4907b0cc2e7d8f951361d9cc2b7c5b8",
-      "changed_path_count": 26,
-      "changed_path_receipt_sha256": "8d0df2a9e9e8e7c0252687feca8084aa5cd0572e1d1e03b7bc6573e18b6a613c",
-      "head": "4cebf827c6dd9dd11591720f0950e0dca34ba240",
-      "pr": 1084,
-      "subject": "feat(ui): render scrolling waveform bars and marks via device-pixel strips (#1084)"
-    },
-    {
-      "base": "974e888185daa52624a65e6ecb726baaf4e1ecaf",
-      "changed_path_count": 6,
-      "changed_path_receipt_sha256": "0bca54a6b5fa86042e300c564d3030baf98a1996df0512ae5802aac5e37b3d7f",
-      "head": "49c7594ca4907b0cc2e7d8f951361d9cc2b7c5b8",
-      "pr": 1074,
-      "subject": "test(app,host): bind starvation and EOF provenance to real media boundaries (#1074)"
-    },
-    {
-      "base": "035458797a0519a7f82098f6e0e379405eca3900",
-      "changed_path_count": 66,
-      "changed_path_receipt_sha256": "51582caa02646e3b50dd14433979ad3ce5d681f02372af804bbfc67f9a8d73b5",
-      "head": "974e888185daa52624a65e6ecb726baaf4e1ecaf",
-      "pr": 1068,
-      "subject": "build(ci,deps): pin Rust 1.100.0 and add mimalloc benchmark pilot (#1068)"
-    },
-    {
-      "base": "5a5018de6f787e79d5c908f3091b0a829287be46",
-      "changed_path_count": 6,
-      "changed_path_receipt_sha256": "c0d80d8713e5545116277ed02975bbc4381c37f7de101e94ead884917cd0bc04",
-      "head": "035458797a0519a7f82098f6e0e379405eca3900",
-      "pr": 1089,
-      "subject": "fix(audio,warp,decode): eliminate host-rate-change underrun under load and rtsan (#1089)"
-    },
-    {
-      "base": "0742fd5b54aadd8adbe228173855a9fb30917a8c",
+      "base": "b98c90ce5d663d8cd6fefee88cbf05c5d86ae1e1",
       "changed_path_count": 10,
-      "changed_path_receipt_sha256": "60942d548fbab4895145cd4303f966cc3ee6c7fc8a51a455a14c5ebc9655dbcd",
-      "head": "5a5018de6f787e79d5c908f3091b0a829287be46",
-      "pr": 1077,
-      "subject": "fix(test-utils,queue,integration): check post-wakeup progress in HangDetector and offline render loops (#1077)"
+      "changed_path_receipt_sha256": "63a8c04e99dbb664281ade0286ae9aab5f430a3edf68a991ad7f24edbae36590",
+      "head": "4e3eb9c62c833a0dd846d51e531c3a300c633712",
+      "pr": 1303,
+      "subject": "fix(decode): repair Android gapless duration and AAC/FLAC handoffs (#1303)"
+    },
+    {
+      "base": "b83d2f321168bbde5421e02dcf5fd11e6a6e565a",
+      "changed_path_count": 31,
+      "changed_path_receipt_sha256": "37fd8c111b935556de32578e4dde1762b2f8f888f5cc3d71c6da869a87fc8266",
+      "head": "b98c90ce5d663d8cd6fefee88cbf05c5d86ae1e1",
+      "pr": 1316,
+      "subject": "refactor(storage,assets): gate platform code once per module and test module (#1316)"
+    },
+    {
+      "base": "fa0e4cf82eebe885bd506465857e44a7c2fbdfaf",
+      "changed_path_count": 29,
+      "changed_path_receipt_sha256": "cbcf41c4186b11a0f60c0175523a48c508fefae1d3eee66cf67e715ca1004c10",
+      "head": "b83d2f321168bbde5421e02dcf5fd11e6a6e565a",
+      "pr": 1308,
+      "subject": "refactor(worker,platform): group platform cfg gates into module-boundary submodules (#1308)"
+    },
+    {
+      "base": "9423c03afefecdcf955ad1e024f3ccf7c3a0a581",
+      "changed_path_count": 12,
+      "changed_path_receipt_sha256": "30575394b827e1acae61b9a43cde668b63d70233a5a05b919cc9c39b57c2fc4e",
+      "head": "fa0e4cf82eebe885bd506465857e44a7c2fbdfaf",
+      "pr": 1309,
+      "subject": "feat(command,render,host): admit shared tempo by operation identity (#1309)"
+    },
+    {
+      "base": "5f920cda2df44099e3d4e7be3656097c1391371a",
+      "changed_path_count": 9,
+      "changed_path_receipt_sha256": "51a2389646ad145c98d6aa485ed4178c6568fbc56e7fe6f06ae423ac6e4ef27f",
+      "head": "9423c03afefecdcf955ad1e024f3ccf7c3a0a581",
+      "pr": 1302,
+      "subject": "refactor(storage,docs): gate platform code once per module and test module (#1302)"
+    },
+    {
+      "base": "161544c4556c3e8aa7f5d0fe9c25d176acd46399",
+      "changed_path_count": 5,
+      "changed_path_receipt_sha256": "711538f645ac7bbf9c4ece7fb084b76786026ffce89a7aebe43f76f40a054b1b",
+      "head": "5f920cda2df44099e3d4e7be3656097c1391371a",
+      "pr": 1315,
+      "subject": "ci(gitlab): keep the Apple suites measured on the Mac from overlapping (#1315)"
+    },
+    {
+      "base": "64eabda3d2801e87bd7f8a1e2de0b1f5ff68e58d",
+      "changed_path_count": 1,
+      "changed_path_receipt_sha256": "4ca630032a87a4d0c27e3e526ca22d5e51e7bcfe2a6494ab2529aa19a7fca9c9",
+      "head": "161544c4556c3e8aa7f5d0fe9c25d176acd46399",
+      "pr": 1314,
+      "subject": "fix(bench): build one stretch renderer per process iteration (#1314)"
+    },
+    {
+      "base": "37a7992c218df2a669b37420c7462566f3de6e5d",
+      "changed_path_count": 20,
+      "changed_path_receipt_sha256": "6560f1c287c65c0ddb475a17d8a0088151dccad6382e917de8b8100549977fea",
+      "head": "64eabda3d2801e87bd7f8a1e2de0b1f5ff68e58d",
+      "pr": 1312,
+      "subject": "refactor(net): group platform cfg gates into module-boundary submodules (#1312)"
+    },
+    {
+      "base": "21cca09aef74f3bca137813085776c95b75d5b95",
+      "changed_path_count": 6,
+      "changed_path_receipt_sha256": "3d48b975fcb7323a28b27ae87d6dad4e09de2b94e17f66556450a48b9250e397",
+      "head": "37a7992c218df2a669b37420c7462566f3de6e5d",
+      "pr": 1305,
+      "subject": "test(devtools): qualify Draft package admissions against the real workspace (#1305)"
+    },
+    {
+      "base": "d7538e045c4696fbfd8c15306351d56aead6420f",
+      "changed_path_count": 18,
+      "changed_path_receipt_sha256": "8223de2d70c06b64b27fa7d5d24654f932b245d3b81f92fcf7c6859d8d615f23",
+      "head": "21cca09aef74f3bca137813085776c95b75d5b95",
+      "pr": 1304,
+      "subject": "feat(analysis): measure energy in configured four- and five-band layouts (#1304)"
     }
   ]
 }
