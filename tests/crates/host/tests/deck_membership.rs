@@ -7,7 +7,8 @@ use std::{
 
 use delegate::delegate;
 use kithara::{
-    host::{DeckId, HostConfig, HostCore, HostOwned, HostSettings},
+    effects::{FxSlot, LimiterConfig, LookaheadMs, chorus::ChorusConfig},
+    host::{DeckId, HostConfig, HostCore, HostOwned, HostSettings, MetronomeConfig},
     link::{
         LinkedConfig, LinkedFactory, LinkedHost, LinkedHostCommand, LinkedHostConfig,
         LinkedHostDeck, TempoTrajectory, Unlinked,
@@ -26,7 +27,7 @@ use kithara::{
     worker::DispatcherConfig,
 };
 use kithara_integration_tests::{offline::OfflineHostHarness, smoothing::consts};
-use kithara_test_utils::bufpool::{Pools, TestPools, pools};
+use kithara_test_utils::bufpool::{Pools, TestPools, pools, pools_with_budget};
 
 /// An offline Host at the suite's rate and block, drawing on `region`.
 async fn offline_host(region: &Pools) -> OfflineHostHarness<TestPools> {
@@ -109,14 +110,14 @@ async fn failed_deck_preparation_releases_host_membership() {
 #[kithara::test(tokio)]
 #[case::delay(Arc::new(crate::deck_fx::delay_config(1)))]
 #[case::reverb(Arc::new(kithara::effects::reverb::ReverbConfig::default()))]
-#[case::chorus(Arc::new(kithara::effects::chorus::ChorusConfig::default()))]
+#[case::chorus(Arc::new(ChorusConfig::default()))]
 async fn failed_fx_preparation_leaves_the_session_without_a_partial_deck(
     #[case] slot: kithara_integration_tests::offline::host::FxSlot,
 ) {
     use kithara::effects::FxPrepareError;
     use kithara_integration_tests::offline::fx_slot;
 
-    let region = kithara_test_utils::bufpool::pools_with_budget(0);
+    let region = pools_with_budget(0);
     let host = OfflineHostHarness::new(
         HostConfig::offline(region.clone())
             .fx_rack(vec![
@@ -142,6 +143,85 @@ async fn failed_fx_preparation_leaves_the_session_without_a_partial_deck(
         assert!(host.output_sample_rate().measured.is_none());
     })
     .await;
+    host.close().await;
+}
+
+/// The deck rack and output chain restart within the session's maximum rate
+/// without taking storage from a region sized to their prepared reserve.
+#[kithara::test(tokio)]
+async fn a_deck_and_the_output_chain_restart_with_exactly_the_session_reserve() {
+    let max_rate = NonZeroU32::new(96_000).expect("session maximum");
+    let settings = HostSettings::builder()
+        .metronome(MetronomeConfig::builder().enabled(true).build())
+        .build();
+    let chorus = ChorusConfig::default();
+    let chorus_region = pools();
+    let _effect = chorus
+        .prepare(settings.sample_rate(), max_rate, &chorus_region)
+        .expect("reference chorus reserve");
+    let chorus_bytes = chorus_region.stats().allocated_bytes;
+    let limiter = LimiterConfig::builder()
+        .lookahead_ms(LookaheadMs::try_from(5.0).expect("fixture lookahead"))
+        .build();
+    let output_region = pools_with_budget(usize::MAX);
+    let reference = OfflineHostHarness::new(
+        HostConfig::offline(output_region.clone())
+            .limiter(limiter)
+            .max_block_frames(block_frames())
+            .max_sample_rate(max_rate)
+            .settings(settings)
+            .build(),
+    )
+    .await
+    .expect("reference offline host");
+    reference.render(consts::BLOCK_FRAMES).await;
+    let budget = output_region.stats().allocated_bytes + chorus_bytes;
+    reference.close().await;
+
+    let region = pools_with_budget(budget);
+    let host = OfflineHostHarness::new(
+        HostConfig::offline(region.clone())
+            .limiter(limiter)
+            .fx_rack(vec![Arc::new(chorus)])
+            .max_block_frames(block_frames())
+            .max_sample_rate(max_rate)
+            .settings(settings)
+            .build(),
+    )
+    .await
+    .expect("offline host");
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+    let deck = host
+        .insert(Queue::new(
+            QueueConfig::builder()
+                .prep(ResourcePrep::builder().worker(worker).build())
+                .build(),
+        ))
+        .await
+        .expect("the rack and output chain fit the exact reserve");
+    host.render(consts::BLOCK_FRAMES).await;
+    assert_eq!(region.stats().allocated_bytes, budget);
+    let prepared = region.stats();
+
+    for hz in [48_000, 44_100, max_rate.get()] {
+        let rate = NonZeroU32::new(hz).expect("restart rate");
+        let before_restart = region.pool_stats::<f32>();
+        host.set_sample_rate(rate)
+            .await
+            .expect("restart within the session maximum");
+        assert_eq!(region.pool_stats::<f32>(), before_restart);
+        let frames = usize::try_from(hz / 2).expect("one beat in frames")
+            + limiter.latency_frames(rate)
+            + consts::BLOCK_FRAMES;
+        let rendered = host.render(frames).await;
+        assert!(rendered.iter().any(|sample| sample.abs() > 0.1));
+        assert_eq!(
+            host.with(|host| host.output_sample_rate().measured).await,
+            Some(hz)
+        );
+        assert_eq!(region.stats(), prepared);
+        assert_eq!(deck.sample_rate(), hz);
+    }
     host.close().await;
 }
 

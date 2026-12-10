@@ -68,6 +68,7 @@ impl<S> HostConfig<S> {
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
         #[builder(default)] fx_rack: crate::host::FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
+        #[builder(default = crate::consts::DEFAULT_MAX_SAMPLE_RATE)] max_sample_rate: NonZeroU32,
         #[builder(default)] settings: HostSettings,
         #[builder(default = WorkerConfig::new())] worker: WorkerConfig,
         #[builder(default = default_dispatcher_config())] dispatcher: DispatcherConfig,
@@ -83,6 +84,7 @@ impl<S> HostConfig<S> {
             max_deck_slots,
             fx_rack,
             limiter,
+            max_sample_rate,
             settings,
             worker,
             task,
@@ -127,6 +129,7 @@ where
             declick_frames,
             declared_latency,
             limiter,
+            max_sample_rate,
             settings,
             worker,
             dispatcher,
@@ -148,7 +151,7 @@ where
             OfflineTaskConfig::builder()
                 .declared_latency(declared_latency)
                 .fx_rack(fx_rack)
-                .output(SessionOutput::new(limiter, pools.clone()))
+                .output(SessionOutput::new(limiter, max_sample_rate, pools.clone()))
                 .settings(settings)
                 .channel_config(channel_config)
                 .declick_frames(declick_frames)
@@ -340,12 +343,20 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn a_rate_above_the_highest_a_session_serves_is_refused_at_start_and_on_change() {
-        let highest = crate::consts::MAX_SAMPLE_RATE;
-        let above = highest.saturating_add(1);
+    #[case::configured(Some(96_000), 96_000, 192_000)]
+    #[case::default(None, 192_000, 192_001)]
+    #[case::ceiling(Some(768_000), 768_000, 768_001)]
+    fn a_rate_above_the_highest_a_session_serves_is_refused_at_start_and_on_change(
+        #[case] configured_max: Option<u32>,
+        #[case] highest: u32,
+        #[case] above: u32,
+    ) {
+        let highest = NonZeroU32::new(highest).expect("session maximum");
+        let above = NonZeroU32::new(above).expect("rate above the session maximum");
         let host_at = |sample_rate| {
             Host::<TestPools>::new(
                 HostConfig::offline(pools())
+                    .maybe_max_sample_rate(configured_max.and_then(NonZeroU32::new))
                     .settings(HostSettings::builder().sample_rate(sample_rate).build())
                     .build(),
             )

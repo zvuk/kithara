@@ -325,6 +325,7 @@ fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
         LimiterConfig::builder()
             .lookahead_ms(LookaheadMs::try_from(5.0).expect("lookahead"))
             .build(),
+        consts::DEFAULT_MAX_SAMPLE_RATE,
         pools(),
     );
     state.add_deck();

@@ -163,7 +163,7 @@ where
             .map(|slot| {
                 slot.prepare(
                     rate,
-                    crate::consts::MAX_SAMPLE_RATE,
+                    self.session.output.max_sample_rate(),
                     &self.session.output.pools,
                 )
             })

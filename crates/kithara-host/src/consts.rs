@@ -67,14 +67,18 @@ mod cpal {
 #[cfg(all(not(target_arch = "wasm32"), feature = "backend-cpal"))]
 pub(crate) use cpal::*;
 
+pub(crate) const DEFAULT_MAX_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(192_000) {
+    Some(sample_rate) => sample_rate,
+    None => unreachable!(),
+};
+
 pub(crate) const DEFAULT_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
     Some(sample_rate) => sample_rate,
     None => unreachable!(),
 };
 
-/// Highest output rate a session runs at, the Web Audio limit: the output chain takes its
-/// lookahead storage for this rate once, so a stream restart never takes more.
-pub(crate) const MAX_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(768_000) {
+/// Web Audio's upper bound on the configured session maximum.
+pub(crate) const MAX_SAMPLE_RATE_CEILING: NonZeroU32 = match NonZeroU32::new(768_000) {
     Some(sample_rate) => sample_rate,
     None => unreachable!(),
 };
