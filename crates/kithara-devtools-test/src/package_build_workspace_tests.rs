@@ -156,12 +156,40 @@ fn admission(
     Ok((candidate, log, started.elapsed()))
 }
 
-/// Qualifies one lane: a retained full build is reported with its reason, an
-/// admitted package build is compared with the full build it replaces. The
-/// admitted twin is measured the way the full one is, in a build directory of
-/// its own, and `measure_execution` adds the cost of running the Draft
-/// selection in both builds.
+/// Qualifies one lane, and takes its build directories away afterwards
+/// whatever the lane's own verdict was: one lane's build must not fill the
+/// qualification host's temporary directory for the next one.
 fn qualify(
+    test: &TestCommandConfig,
+    name: &str,
+    scope: &DraftScope,
+    request: &TestRequest,
+    root: &Path,
+    work: &Path,
+    pins: &Pins,
+    measure_execution: bool,
+) -> Result<Value> {
+    let receipt = qualify_lane(
+        test,
+        name,
+        scope,
+        request,
+        root,
+        work,
+        pins,
+        measure_execution,
+    );
+    for suffix in ["draft", "narrowed", "full"] {
+        let _ = fs::remove_dir_all(work.join(format!("{name}-{suffix}")));
+    }
+    receipt
+}
+
+/// A retained full build is reported with its reason. An admitted package
+/// build is measured beside the full build it replaces, one twin at a time:
+/// the admission's own build is taken away as soon as it has been proved, so
+/// the host never holds two cold builds of a lane at once.
+fn qualify_lane(
     test: &TestCommandConfig,
     name: &str,
     scope: &DraftScope,
@@ -185,6 +213,7 @@ fn qualify(
         work.join(format!("{name}-draft")).display().to_string(),
     );
     let (candidate, log, admit_time) = admission(&draft, scope, request, root)?;
+    let _ = fs::remove_dir_all(work.join(format!("{name}-draft")));
     if candidate == draft {
         return Ok(json!({
             "lane": name,
@@ -192,19 +221,8 @@ fn qualify(
             "reason": log.lines().filter(|line| line.contains("Draft retains")).collect::<Vec<_>>(),
         }));
     }
-    full.env.insert(
-        "CARGO_TARGET_DIR".to_owned(),
-        work.join(format!("{name}-full")).display().to_string(),
-    );
     let nightly = pinned_cargo(&pins.nightly, &full.env)?;
-    let graph_started = Instant::now();
-    let graph = UnitGraph::load(&full, root, &nightly)?;
-    let graph_time = graph_started.elapsed();
-    let (artifacts, full_build) = native_artifacts(&full, root)?;
-    graph
-        .verify_artifacts(&artifacts)
-        .context("full nightly graph differs from native artifacts")?;
-    let mut narrowed = candidate.clone();
+    let mut narrowed = candidate;
     narrowed.env.insert(
         "CARGO_TARGET_DIR".to_owned(),
         work.join(format!("{name}-narrowed")).display().to_string(),
@@ -216,8 +234,29 @@ fn qualify(
     narrowed_graph
         .verify_artifacts(&narrowed_artifacts)
         .context("narrowed nightly graph differs from native artifacts")?;
+    let after = selected(&narrowed, scope, root)?;
+    let narrowed_run = measure_execution
+        .then(|| draft_execution(&narrowed, scope, root))
+        .transpose()?;
+    let _ = fs::remove_dir_all(work.join(format!("{name}-narrowed")));
+
+    full.env.insert(
+        "CARGO_TARGET_DIR".to_owned(),
+        work.join(format!("{name}-full")).display().to_string(),
+    );
+    let graph_started = Instant::now();
+    let graph = UnitGraph::load(&full, root, &nightly)?;
+    let graph_time = graph_started.elapsed();
+    let (artifacts, full_build) = native_artifacts(&full, root)?;
+    graph
+        .verify_artifacts(&artifacts)
+        .context("full nightly graph differs from native artifacts")?;
     let before = selected(&full, scope, root)?;
-    let after = selected(&candidate, scope, root)?;
+    let full_run = measure_execution
+        .then(|| draft_execution(&full, scope, root))
+        .transpose()?;
+    let _ = fs::remove_dir_all(work.join(format!("{name}-full")));
+
     ensure!(
         before == after,
         "selected test identities or ignored flags changed"
@@ -227,9 +266,9 @@ fn qualify(
     let mut receipt = json!({
         "lane": name,
         "status": "admitted",
-        "packages": candidate.cargo.packages,
-        "features": candidate.features,
-        "profile": candidate.cargo.profile,
+        "packages": narrowed.cargo.packages,
+        "features": narrowed.features,
+        "profile": narrowed.cargo.profile,
         "cases": after.len(),
         "ignored": ignored,
         "full_graph_seconds": seconds(graph_time),
@@ -239,17 +278,14 @@ fn qualify(
         "admission_seconds_including_graphs_and_package_build": seconds(admit_time),
         "admission": log.lines().filter(|line| line.contains("admitted")).collect::<Vec<_>>(),
     });
-    if measure_execution {
-        let (full_run, full_passed) = draft_execution(&full, scope, root)?;
-        let (narrowed_run, narrowed_passed) = draft_execution(&candidate, scope, root)?;
+    if let (Some((full_run, full_passed)), Some((narrowed_run, narrowed_passed))) =
+        (full_run, narrowed_run)
+    {
         receipt["full_run_seconds"] = json!(seconds(full_run));
         receipt["narrowed_run_seconds"] = json!(seconds(narrowed_run));
         if !(full_passed && narrowed_passed) {
             receipt["execution"] = json!("failed");
         }
-    }
-    for suffix in ["full", "draft", "narrowed"] {
-        let _ = fs::remove_dir_all(work.join(format!("{name}-{suffix}")));
     }
     Ok(receipt)
 }

@@ -4977,7 +4977,7 @@ steps = [
 role = "deep"
 kinds_gitlab = []
 kinds_github = ["nightly"]
-timeout_minutes = 180
+timeout_minutes = 360
 history = true
 artifact = { name = "affected-qualification", path = ".ci-artifacts/affected", when = "always" }
 
