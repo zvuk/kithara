@@ -217,27 +217,39 @@ where
         if matches!(settings.duration, Bars(_)) && out.pass().is_none() {
             return Err(PlayError::Untimed.into());
         }
+
         let failed = matches!(self.tracks.status(id), Some(TrackStatus::Failed(_)));
+        // Resume the sounding track if the command is to the current track
         if !auto && !failed && self.can_resume_current(id, reason) {
-            // The sounding track takes its start before the armed transition
-            // is released: a refusal leaves the transition armed.
-            let standing = self.target.filter(|target| !target.auto);
-            if let Some(target) = standing
-                && self.seat_in_flight(target)
-            {
-                return Err(QueueError::NotReady(target.to));
-            }
-            let sent = self.transport(TrackCommand::Play { at }, out)?;
-            if standing.is_some() {
-                self.cancel_target(out)?;
-            }
-            return Ok(sent);
+            return self.resume_current(at, out);
         }
+        // Retarget if the target matches the request
         if !auto && !failed && self.target.is_some_and(|target| target.to == id) {
             return self.retarget_request(request, settings, out);
         }
         let bound = self.transition_bound(request, settings, out)?;
         self.begin_transition(request, settings, bound, output, out)
+    }
+
+    /// Resumes the current track, typically called for Play commands to the
+    /// sounding item. The transition may be refused if another transition
+    /// holds the deck; in that case the request fails with `NotReady`.
+    fn resume_current(
+        &mut self,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let standing = self.target.filter(|target| !target.auto);
+        if let Some(target) = standing
+            && self.seat_in_flight(target)
+        {
+            return Err(QueueError::NotReady(target.to));
+        }
+        let sent = self.transport(TrackCommand::Play { at }, out)?;
+        if standing.is_some() {
+            self.cancel_target(out)?;
+        }
+        Ok(sent)
     }
 
     fn transition_bound(
@@ -381,39 +393,6 @@ where
         }
     }
 
-    /// Admits the entry of a successor that already holds its media on the
-    /// deck. `Ok(None)` leaves the request to the ordinary path; an error
-    /// refused it while the target and the successor stood as they did.
-    fn enter_held(
-        &mut self,
-        target: Target,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let Some(index) = self.active.position(|active| {
-            active.item == target.to && matches!(active.role, Role::Preloaded | Role::Incoming)
-        }) else {
-            return Ok(None);
-        };
-        let held = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.role;
-        self.active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
-            .role = Role::Incoming;
-        self.target = Some(target);
-        let entered = self.transition_loaded(out);
-        if entered.as_ref().is_ok_and(|sent| sent.is_some()) {
-            return entered;
-        }
-        // Nothing entered: the successor waits where it did unless the
-        // transition released it.
-        if self.target.take().is_some()
-            && let Some(active) = self.active.get_mut(index)
-        {
-            active.role = held;
-        }
-        entered
-    }
-
     pub(super) fn initial_attachment(&self, index: usize) -> Result<bool, PlayError> {
         let prepared = self.current.is_none()
             && self
@@ -453,6 +432,39 @@ where
             Err(PlayError::NotReady) if self.target.is_some() => Ok(None),
             entered => entered,
         }
+    }
+
+    /// Admits the entry of a successor that already holds its media on the
+    /// deck. `Ok(None)` leaves the request to the ordinary path; an error
+    /// refused it while the target and the successor stood as they did.
+    fn enter_held(
+        &mut self,
+        target: Target,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let Some(index) = self.active.position(|active| {
+            active.item == target.to && matches!(active.role, Role::Preloaded | Role::Incoming)
+        }) else {
+            return Ok(None);
+        };
+        let held = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.role;
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NoActiveSlot)?
+            .role = Role::Incoming;
+        self.target = Some(target);
+        let entered = self.transition_loaded(out);
+        if matches!(entered, Ok(Some(_))) {
+            return entered;
+        }
+        // Nothing entered: the successor waits where it did unless the
+        // transition released it.
+        if self.target.take().is_some()
+            && let Some(active) = self.active.get_mut(index)
+        {
+            active.role = held;
+        }
+        entered
     }
 
     pub(in crate::queue) fn transition_loaded(

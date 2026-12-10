@@ -185,7 +185,7 @@ impl Custody {
             .expect("the successor loads ahead");
         let seq = load_seq(&self.queue, second);
         let (loaded, _packets) =
-            synthetic_request(&mut self.queue, &mut self.deck, seq, fixture_chunk());
+            synthetic_request(&self.queue, &mut self.deck, seq, fixture_chunk());
         answer_open(&mut self.queue, &mut self.deck, seq, loaded);
         finish(&mut self.queue, &mut self.deck);
         self.pass(|queue, _| {
@@ -349,7 +349,9 @@ async fn navigation_cancels_an_unpublished_tempo_child(
     custody.preload();
     let second = custody.second;
     let room = custody.lane_room(custody.first);
-    let (mut owner, _child) = custody.propose();
+    let (owner, _child) = custody.propose();
+    let reserved = custody.lane_room(custody.first);
+    assert!(reserved < room, "the proposal holds a lane credit");
     assert_eq!(
         custody.projected_speed(custody.first),
         1.0,
@@ -385,7 +387,7 @@ async fn navigation_cancels_an_unpublished_tempo_child(
     custody.tick(custody.first);
     assert_eq!(
         custody.lane_room(custody.first),
-        room,
+        reserved + 1,
         "the vote's credit returns to the lane"
     );
     if let Conflict::Next = conflict {
@@ -510,7 +512,7 @@ async fn clearing_the_queue_returns_an_unpublished_tempo_vote(
     let mut custody = Custody::sounding(&worker_owner.0).await;
     let first = custody.first;
     let room = custody.lane_room(first);
-    let (mut owner, _child) = custody.propose();
+    let (owner, _child) = custody.propose();
     assert_eq!(owner.state(), PublicationState::Preparing);
 
     custody
