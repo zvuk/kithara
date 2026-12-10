@@ -85,9 +85,10 @@ FDK reads actual decoded types/sub-indices and validates WAVE output order.
 Apple queries negotiated AudioConverter labels, expands tags/bitmaps and requests
 canonical order. Unavailable layouts stay unspecified; FormatList source tags
 establish no PCM roles. Android validates output mask/count on every format event:
-positional masks follow AudioFormat bit order; index/absent/unsupported roles stay
-unspecified. Malformed declarations are typed errors; native order requires device
-conformance. Host mapping tests do not qualify device support.
+positional masks follow AudioFormat bit order. FLAC retains its defined mono/stereo
+assignments when the output mask is absent; other absent, index or unsupported
+roles stay unspecified. Malformed declarations are typed errors; native order
+requires device conformance. Host mapping tests do not qualify device support.
 
 WebCodecs AudioData has count/rate/format without roles, so writes unspecified
 layouts even for six/eight channels, without guessing from counts or containers.

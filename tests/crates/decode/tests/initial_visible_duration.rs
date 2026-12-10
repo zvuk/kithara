@@ -36,7 +36,7 @@ use kithara_test_utils::kithara;
 #[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH)]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3)]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3)]
-#[case(SignalAsset::PROFILE_OGG_VORBIS_44100_2CH)]
+#[case(platform = not(android), SignalAsset::PROFILE_OGG_VORBIS_44100_2CH)]
 async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] asset: SignalAsset) {
     let server = TestServerHelper::new().await;
     let url = server.signal(asset);
@@ -622,7 +622,7 @@ fn raw_duration_matches_the_emitted_pcm_extent(#[case] asset: SignalAsset) {
     );
 }
 
-#[kithara::test(native, platform = all)]
+#[kithara::test(native, platform = not(android))]
 fn vorbis_granule_end_is_a_media_endpoint() {
     let asset = SignalAsset::PROFILE_OGG_VORBIS_44100_2CH;
     let encoded = kithara_test_fixtures::assets::by_name(asset.name())

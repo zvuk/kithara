@@ -9,17 +9,19 @@ use std::io::Cursor;
 use kithara_android::media::QueueInput;
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::Duration;
+use kithara_resampler::NoResamplerBackend;
 use kithara_signal::{AudioSpec, ChannelLayout, Speakers};
-use kithara_stream::AudioCodec;
+use kithara_stream::{AudioCodec, ContainerFormat, MediaInfo};
 use kithara_test_fixtures::signal::goertzel_magnitude;
 use kithara_test_utils::kithara;
 
 use super::{AndroidCodec, DrainState, consts};
 use crate::{
+    DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory,
     android::AndroidMediaExtractorDemuxer,
     codec::FrameCodec,
     demuxer::{DemuxOutcome, Demuxer, Frame, PacketMetadata},
-    test_pools::pools,
+    test_pools::{TestPools, pools},
 };
 
 const FIXTURE_RATE: u32 = 48_000;
@@ -224,6 +226,43 @@ fn channel_layout_mediacodec_input_backpressure_keeps_output_roles() {
     assert_eq!(codec.spec().layout, expected);
 }
 
+/// The FLAC fixtures are lossless and carry one constant level per channel,
+/// so every frame proves the published roles against the decoded order.
+#[kithara::test(platform = android)]
+#[case::mono(include_bytes!("../../../tests/decode/fixtures/layout-1.flac").as_slice(), ChannelLayout::MONO)]
+#[case::stereo(include_bytes!("../../../tests/decode/fixtures/layout-2.flac").as_slice(), ChannelLayout::STEREO)]
+fn channel_layout_native_flac_preserves_defined_roles(
+    #[case] bytes: &[u8],
+    #[case] expected: ChannelLayout,
+) {
+    let media = MediaInfo::builder()
+        .codec(AudioCodec::Flac)
+        .container(ContainerFormat::Flac)
+        .build();
+    let config: DecoderConfig<NoResamplerBackend, TestPools> = DecoderConfig::builder()
+        .backend(DecoderBackend::Android)
+        .pools(pools())
+        .build();
+    let mut decoder =
+        DecoderFactory::create_from_media_info(Cursor::new(bytes.to_vec()), &media, config)
+            .expect("native FLAC decoder");
+    let mut samples = Vec::new();
+    loop {
+        match decoder.next_chunk().expect("native FLAC PCM") {
+            DecoderChunkOutcome::Chunk(chunk) => {
+                assert_eq!(chunk.spec().layout, expected, "FLAC output roles");
+                assert_eq!(chunk.spec().sample_rate.get(), FIXTURE_RATE);
+                samples.extend_from_slice(&chunk.samples);
+            }
+            DecoderChunkOutcome::Eof => break,
+            DecoderChunkOutcome::Pending(reason) => panic!("resident FLAC: {reason:?}"),
+        }
+    }
+    let channels = usize::from(expected.channels());
+    assert_eq!(samples.len() / channels, 12_000);
+    check_levels(&samples, channels);
+}
+
 #[kithara::test(platform = android)]
 fn channel_layout_flac_extractor_keeps_large_pcm_packets() {
     let bytes = include_bytes!("../../../tests/decode/fixtures/layout-8.flac");
@@ -303,6 +342,18 @@ fn check_signals(samples: &[f32], channels: usize) {
                     "channel {channel}: expected {expected} Hz vs {other} Hz"
                 );
             }
+        }
+    }
+}
+
+/// Lossless fixtures hold the constant level `(channel + 1) / 32` in every
+/// channel, exact in s16 and f32, so each frame pins the count and the order.
+fn check_levels(pcm: &[f32], channels: usize) {
+    for (frame, samples) in pcm.chunks_exact(channels).enumerate() {
+        for (channel, &sample) in samples.iter().enumerate() {
+            let level =
+                f32::from(u16::try_from(channel + 1).expect("fixture channel fits u16")) / 32.0;
+            assert_eq!(sample, level, "frame {frame}, channel {channel}");
         }
     }
 }
