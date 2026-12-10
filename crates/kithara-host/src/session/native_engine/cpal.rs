@@ -246,7 +246,6 @@ impl ConvertedOutput {
         let mut inferred_underflow = false;
         let mut inferred_dropped_frames: u64 = 0;
         for chunk in output.chunks_mut(self.capacity) {
-            subchunks = subchunks.saturating_add(1);
             let scratch = self
                 .scratch
                 .get_mut(..chunk.len())
@@ -258,6 +257,10 @@ impl ConvertedOutput {
             for (dst, sample) in chunk.iter_mut().zip(scratch.iter()) {
                 *dst = T::from_sample_(*sample);
             }
+            // Counted after the conversion, so the published count is evidence
+            // that this chunk's samples reached the device buffer before the
+            // end record closed the invocation.
+            subchunks = subchunks.saturating_add(1);
         }
         self.scope.emit_end(
             seq,
@@ -441,7 +444,7 @@ mod tests {
             OutputCallback::new(incoming, 2, NonZeroU32::new(48_000).expect("rate")),
             128 * 2,
         );
-        let (mut buffer, trace) = ([0_i16; 512 * 2], usdt::scope());
+        let (mut buffer, trace) = ([i16::MAX; 512 * 2], usdt::scope());
         output.process(&mut buffer, &test_callback_info(0));
         let recorded = trace.events();
         assert_eq!((output.scope.invocation_seq, graph.heartbeat()), (1, 512));
@@ -452,8 +455,12 @@ mod tests {
     }
 
     /// One device invocation whose output does not divide into whole conversion
-    /// chunks: the trailing partial chunk is converted before the end record, so
-    /// the enabled interval covers the whole invocation through final conversion.
+    /// chunks. The buffer starts as a sentinel, so every sample the operation
+    /// leaves behind proves its chunk was converted before the invocation
+    /// closed — the trailing 116-frame chunk included. The end record the
+    /// operation publishes counts converted chunks, so an end record emitted
+    /// before that trailing conversion would publish 3 instead of 4; the
+    /// enabled-wire record check in `rtsan-admit` reads that count.
     #[kithara::test]
     fn converted_output_converts_a_trailing_partial_chunk_before_its_end_record() {
         probe::register_probes();
@@ -464,38 +471,20 @@ mod tests {
             128 * 2,
         );
         // 500 frames: three whole 128-frame conversion chunks and a 116-frame tail.
-        let mut buffer = [0_i16; 500 * 2];
+        let mut buffer = [i16::MAX; 500 * 2];
         output.process(&mut buffer, &test_callback_info(0));
-        let frames = output.scope.frames_for_samples(buffer.len());
-        let subchunks = u64::try_from(buffer.len().div_ceil(128 * 2)).expect("subchunks fit u64");
-        let [op, _, seq, end_frames, flags, _] = output.scope.end_args(
-            1,
-            frames,
-            subchunks,
-            CallbackOutcome {
-                inferred_underflow: false,
-                inferred_dropped_frames: 0,
-            },
+        assert!(
+            buffer.iter().all(|&sample| sample == 0),
+            "every sample of every chunk, the trailing one included, reached the device buffer"
         );
         assert_eq!(
             (
                 output.scope.invocation_seq,
                 graph.heartbeat(),
-                frames,
-                subchunks
+                output.scope.frames_for_samples(buffer.len())
             ),
-            (1, 500, 500, 4)
+            (1, 500, 500)
         );
-        assert_eq!(
-            (
-                op,
-                seq,
-                end_frames,
-                flags >> consts::CALLBACK_END_SUBCHUNKS_SHIFT
-            ),
-            (consts::OP_OUTPUT_CALLBACK_END, 1, 500, 4)
-        );
-        assert!(buffer.iter().all(|&s| s == 0));
     }
 
     /// A registered emitter that runs no device invocation publishes no begin or
