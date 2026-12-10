@@ -1,11 +1,7 @@
 use std::io::SeekFrom;
 
 use kithara_decode::{DecodeError, DecodeResult, DecoderSeekOutcome, InputState};
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::thread::{self, ThreadClass};
-#[cfg(target_arch = "wasm32")]
-use kithara_platform::tokio::task::spawn_blocking_on;
-use kithara_platform::{sync::mpsc, tokio::runtime::Handle};
+use kithara_platform::sync::mpsc;
 use kithara_stream::{PendingReason, ReaderControl, SourcePhase, StreamType};
 
 use super::core::{OwnerPhase, StreamAudioSource};
@@ -342,7 +338,7 @@ impl<T: StreamType> StreamAudioSource<T> {
         );
         let wake = self.wake.clone();
         let (completed, completion) = mpsc::channel();
-        spawn_rebuild(&self.runtime, move || {
+        platform::spawn_rebuild(&self.runtime, move || {
             let result = (|| {
                 if worker_control.is_cancelled() {
                     return Err(DecodeError::Interrupted);
@@ -430,9 +426,14 @@ impl<T: StreamType> StreamAudioSource<T> {
     }
 }
 
-fn spawn_rebuild(runtime: &Handle, job: impl FnOnce() + Send + 'static) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
+#[cfg(not(target_arch = "wasm32"))]
+mod platform {
+    use kithara_platform::{
+        thread::{self, ThreadClass},
+        tokio::runtime::Handle,
+    };
+
+    pub(super) fn spawn_rebuild(runtime: &Handle, job: impl FnOnce() + Send + 'static) {
         let runtime = runtime.clone();
         drop(thread::spawn_named("kithara-audio-rebuild", move || {
             drop(thread::set_current_class(ThreadClass::AudioFeed));
@@ -440,6 +441,13 @@ fn spawn_rebuild(runtime: &Handle, job: impl FnOnce() + Send + 'static) {
             job();
         }));
     }
-    #[cfg(target_arch = "wasm32")]
-    drop(spawn_blocking_on(runtime, job));
+}
+
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use kithara_platform::tokio::{runtime::Handle, task::spawn_blocking_on};
+
+    pub(super) fn spawn_rebuild(runtime: &Handle, job: impl FnOnce() + Send + 'static) {
+        drop(spawn_blocking_on(runtime, job));
+    }
 }

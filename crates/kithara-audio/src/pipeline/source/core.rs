@@ -1,16 +1,8 @@
 use std::num::NonZeroU32;
 
-#[cfg(target_arch = "wasm32")]
-use kithara_decode::PrepareWait;
 use kithara_decode::{DecodeError, DecoderSeekOutcome, PcmOrigin};
 use kithara_events::DeferredBus;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::tokio::{sync::mpsc as async_mpsc, task::spawn_on};
-use kithara_platform::{
-    sync::{Arc, mpsc},
-    time::Duration,
-    tokio::{runtime::Handle, task::spawn_blocking_on},
-};
+use kithara_platform::{sync::Arc, time::Duration, tokio::runtime::Handle};
 use kithara_signal::AudioChunk;
 use kithara_stream::{
     OpenedVariantReader, OutgoingDisposition, PendingReason, PlayheadWrite, SourcePhase,
@@ -29,9 +21,7 @@ use crate::{
             resume::ResumeCursor,
             step::tick,
             transition::OutgoingFrontier,
-            transition_promotion::preparation::{
-                IncomingPreparationOwner, IncomingPreparationRequest,
-            },
+            transition_promotion::preparation::IncomingPreparationRequest,
         },
         rebuild::RecreateState,
         seek::ResumeTarget,
@@ -510,8 +500,6 @@ impl<T: StreamType> StreamAudioSource<T> {
     ) {
         let (plan, reader) = reader.split();
         reader.control().set_worker_wake(self.wake.clone());
-        #[cfg(not(target_arch = "wasm32"))]
-        let input_control = reader.control();
         let landing = Some(ResumeTarget::Position(plan.landing_time()));
         let info = Some(plan.media_info().clone());
         let frontier = self
@@ -527,15 +515,7 @@ impl<T: StreamType> StreamAudioSource<T> {
             self.abort_local_incoming(control, transition);
             return;
         };
-        let (completed, completion) = mpsc::channel();
-        #[cfg(not(target_arch = "wasm32"))]
-        let (requests, mut requested) = async_mpsc::channel::<IncomingPreparationRequest>(1);
-        #[cfg(target_arch = "wasm32")]
-        let (requests, requested) = mpsc::channel::<IncomingPreparationRequest>();
-        let preparation = IncomingPreparationOwner {
-            requests,
-            completion,
-        };
+        let (preparation, driver) = platform::channel(&reader);
         if !self.decode.begin_incoming_build(transition, preparation) {
             let _ = control.abort_variant(transition);
             return;
@@ -549,60 +529,7 @@ impl<T: StreamType> StreamAudioSource<T> {
                 .build_generation(reader, info, 0, landing, host_rate, gapless_mode)
                 .map(|(generation, _)| IncomingPreparationRequest { generation, target })
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let runtime = self.runtime.clone();
-            drop(spawn_on(&self.runtime, async move {
-                if IncomingPreparationRequest::is_abandoned(&mut requested) {
-                    return;
-                }
-                let mut request = match spawn_blocking_on(&runtime, build).await {
-                    Ok(result) => result,
-                    Err(error) => Err(DecodeError::backend(error)),
-                };
-                loop {
-                    let result = match request {
-                        Ok(request) => {
-                            let Some(result) = request
-                                .prepare_on(&runtime, &input_control, &mut requested)
-                                .await
-                            else {
-                                return;
-                            };
-                            result
-                        }
-                        Err(error) => Err(error),
-                    };
-                    if completed.send(result).is_err() {
-                        return;
-                    }
-                    wake.wake();
-                    let Some(next) = requested.recv().await else {
-                        return;
-                    };
-                    request = Ok(next);
-                }
-            }));
-        }
-        #[cfg(target_arch = "wasm32")]
-        drop(spawn_blocking_on(&self.runtime, move || {
-            if completed
-                .send(build().map(|request| request.prepare(PrepareWait::Wait)))
-                .is_err()
-            {
-                return;
-            }
-            wake.wake();
-            while let Ok(request) = requested.recv() {
-                if completed
-                    .send(Ok(request.prepare(PrepareWait::Wait)))
-                    .is_err()
-                {
-                    return;
-                }
-                wake.wake();
-            }
-        }));
+        driver.spawn(self.runtime.clone(), build, wake);
     }
 
     pub(super) fn install_replacement(
@@ -641,6 +568,161 @@ impl<T: StreamType> StreamAudioSource<T> {
             SourcePhase::WaitingDemand => WaitingReason::WaitingDemand,
             SourcePhase::WaitingMetadata => WaitingReason::WaitingMetadata,
             _ => WaitingReason::Waiting,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod platform {
+    use kithara_decode::{DecodeError, DecodeResult};
+    use kithara_platform::{
+        sync::{Arc, mpsc},
+        tokio::{
+            runtime::Handle,
+            sync::mpsc as requests,
+            task::{spawn_blocking_on, spawn_on},
+        },
+    };
+    use kithara_stream::{OpenedReader, ReaderControl, WorkerWake};
+
+    use super::IncomingPreparationRequest;
+    use crate::pipeline::decode::transition_promotion::preparation::{
+        IncomingPreparationOwner, PreparedIncoming,
+    };
+
+    pub(super) struct Driver {
+        completed: mpsc::Sender<DecodeResult<PreparedIncoming>>,
+        requested: requests::Receiver<IncomingPreparationRequest>,
+        input_control: ReaderControl,
+    }
+
+    pub(super) fn channel(reader: &OpenedReader) -> (IncomingPreparationOwner, Driver) {
+        let (requests, requested) = requests::channel::<IncomingPreparationRequest>(1);
+        let (completed, completion) = mpsc::channel();
+        (
+            IncomingPreparationOwner {
+                requests,
+                completion,
+            },
+            Driver {
+                completed,
+                requested,
+                input_control: reader.control(),
+            },
+        )
+    }
+
+    impl Driver {
+        pub(super) fn spawn(
+            self,
+            runtime: Handle,
+            build: impl FnOnce() -> Result<IncomingPreparationRequest, DecodeError> + Send + 'static,
+            wake: Arc<dyn WorkerWake>,
+        ) {
+            let Self {
+                completed,
+                mut requested,
+                input_control,
+            } = self;
+            let owned = runtime.clone();
+            drop(spawn_on(&runtime, async move {
+                if IncomingPreparationRequest::is_abandoned(&mut requested) {
+                    return;
+                }
+                let mut request = match spawn_blocking_on(&owned, build).await {
+                    Ok(result) => result,
+                    Err(error) => Err(DecodeError::backend(error)),
+                };
+                loop {
+                    let result = match request {
+                        Ok(request) => {
+                            let Some(result) = request
+                                .prepare_on(&owned, &input_control, &mut requested)
+                                .await
+                            else {
+                                return;
+                            };
+                            result
+                        }
+                        Err(error) => Err(error),
+                    };
+                    if completed.send(result).is_err() {
+                        return;
+                    }
+                    wake.wake();
+                    let Some(next) = requested.recv().await else {
+                        return;
+                    };
+                    request = Ok(next);
+                }
+            }));
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use kithara_decode::{DecodeError, DecodeResult, PrepareWait};
+    use kithara_platform::{
+        sync::{Arc, mpsc},
+        tokio::{runtime::Handle, task::spawn_blocking_on},
+    };
+    use kithara_stream::{OpenedReader, WorkerWake};
+
+    use super::IncomingPreparationRequest;
+    use crate::pipeline::decode::transition_promotion::preparation::{
+        IncomingPreparationOwner, PreparedIncoming,
+    };
+
+    pub(super) struct Driver {
+        completed: mpsc::Sender<DecodeResult<PreparedIncoming>>,
+        requested: mpsc::Receiver<IncomingPreparationRequest>,
+    }
+
+    pub(super) fn channel(_reader: &OpenedReader) -> (IncomingPreparationOwner, Driver) {
+        let (requests, requested) = mpsc::channel::<IncomingPreparationRequest>();
+        let (completed, completion) = mpsc::channel();
+        (
+            IncomingPreparationOwner {
+                requests,
+                completion,
+            },
+            Driver {
+                completed,
+                requested,
+            },
+        )
+    }
+
+    impl Driver {
+        pub(super) fn spawn(
+            self,
+            runtime: Handle,
+            build: impl FnOnce() -> Result<IncomingPreparationRequest, DecodeError> + Send + 'static,
+            wake: Arc<dyn WorkerWake>,
+        ) {
+            let Self {
+                completed,
+                requested,
+            } = self;
+            drop(spawn_blocking_on(&runtime, move || {
+                if completed
+                    .send(build().map(|request| request.prepare(PrepareWait::Wait)))
+                    .is_err()
+                {
+                    return;
+                }
+                wake.wake();
+                while let Ok(request) = requested.recv() {
+                    if completed
+                        .send(Ok(request.prepare(PrepareWait::Wait)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    wake.wake();
+                }
+            }));
         }
     }
 }

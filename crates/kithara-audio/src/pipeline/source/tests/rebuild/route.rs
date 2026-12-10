@@ -1134,19 +1134,7 @@ async fn route_change_replacement_runs_on_named_audio_rebuild_thread(route_pcm: 
             let name = kithara_platform::thread::current()
                 .name()
                 .map(str::to_owned);
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            let nice = {
-                let stat = std::fs::read_to_string("/proc/thread-self/stat")
-                    .expect("readable thread stat");
-                let (_, fields) = stat.rsplit_once(')').expect("stat command name");
-                fields
-                    .split_whitespace()
-                    .nth(16)
-                    .and_then(|value| value.parse::<i32>().ok())
-            };
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
-            let nice = None;
-            observed_factory.lock().push((name, nice));
+            observed_factory.lock().push((name, platform::nice()));
             factory.create(reader, media, rate)
         },
         None,
@@ -1166,14 +1154,29 @@ async fn route_change_replacement_runs_on_named_audio_rebuild_thread(route_pcm: 
         "source replacement must not share the Tokio blocking pool"
     );
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        let probe = kithara_platform::tokio::task::spawn_blocking(|| {
-            kithara_platform::thread::spawn(|| {
-                let granted = kithara_platform::thread::set_current_class(
-                    kithara_platform::thread::ThreadClass::AudioFeed,
-                )
-                .is_ok();
+    platform::assert_feed_nice(observed[0].1).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod platform {
+    use kithara_platform::{
+        thread::{self, ThreadClass},
+        tokio::task::spawn_blocking,
+    };
+
+    pub(super) fn nice() -> Option<i32> {
+        let stat = std::fs::read_to_string("/proc/thread-self/stat").expect("readable thread stat");
+        let (_, fields) = stat.rsplit_once(')').expect("stat command name");
+        fields
+            .split_whitespace()
+            .nth(16)
+            .and_then(|value| value.parse::<i32>().ok())
+    }
+
+    pub(super) async fn assert_feed_nice(observed: Option<i32>) {
+        let probe = spawn_blocking(|| {
+            thread::spawn(|| {
+                let granted = thread::set_current_class(ThreadClass::AudioFeed).is_ok();
                 let stat = std::fs::read_to_string("/proc/thread-self/stat")
                     .expect("readable thread stat");
                 let (_, fields) = stat.rsplit_once(')').expect("stat command name");
@@ -1190,7 +1193,16 @@ async fn route_change_replacement_runs_on_named_audio_rebuild_thread(route_pcm: 
         .await
         .expect("probe task joins");
         if probe.0 {
-            assert_eq!(observed[0].1, Some(probe.1));
+            assert_eq!(observed, Some(probe.1));
         }
     }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+mod platform {
+    pub(super) fn nice() -> Option<i32> {
+        None
+    }
+
+    pub(super) async fn assert_feed_nice(_observed: Option<i32>) {}
 }
