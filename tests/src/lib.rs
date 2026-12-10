@@ -170,7 +170,6 @@ pub use log_filter::rust_log_filter;
 ))]
 pub use native::*;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
-#[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub use server_url::join_server_url;
 #[cfg(all(
     any(feature = "all", feature = "audio", feature = "wasm"),

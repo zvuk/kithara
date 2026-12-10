@@ -6,8 +6,6 @@ use std::{
 };
 
 use kithara_test_fixtures::assets::by_name;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_test_fixtures::store;
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -30,19 +28,7 @@ fn export(name: &str, out: &Path) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     if name == "--manifest" {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let manifest = store::manifest()?;
-            let bytes = serde_json::to_vec_pretty(&manifest).map_err(Error::other)?;
-            fs::write(out, bytes)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Err(Error::new(
-                ErrorKind::Unsupported,
-                "fixture manifests require a native filesystem",
-            ))
-        }
+        platform::write_manifest(out)
     } else {
         let asset = by_name(name).ok_or_else(|| {
             Error::new(
@@ -51,5 +37,34 @@ fn export(name: &str, out: &Path) -> io::Result<()> {
             )
         })?;
         fs::write(out, asset.try_bytes().map_err(Error::other)?)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod platform {
+    use std::{fs, io, io::Error, path::Path};
+
+    use kithara_test_fixtures::store;
+
+    pub(super) fn write_manifest(out: &Path) -> io::Result<()> {
+        let manifest = store::manifest()?;
+        let bytes = serde_json::to_vec_pretty(&manifest).map_err(Error::other)?;
+        fs::write(out, bytes)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use std::{
+        io,
+        io::{Error, ErrorKind},
+        path::Path,
+    };
+
+    pub(super) fn write_manifest(_out: &Path) -> io::Result<()> {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "fixture manifests require a native filesystem",
+        ))
     }
 }

@@ -1,17 +1,3 @@
-/// License covering every committed encoded-media seed.
-#[cfg(all(feature = "native-fixtures", not(target_arch = "wasm32")))]
-pub(crate) const SEED_LICENSE: &str = "MIT OR Apache-2.0";
-
-/// How the committed WAV seeds were produced.
-#[cfg(all(feature = "native-fixtures", not(target_arch = "wasm32")))]
-pub(crate) const SEED_WAV_ORIGIN: &str = "44.1 kHz mono PCM16 from the fixed integer formula \
-((frame * 31) % 997) - 498, wrapped in a hand-written RIFF/WAVE header";
-
-/// How the committed compressed seeds were produced.
-#[cfg(all(feature = "native-fixtures", not(target_arch = "wasm32")))]
-pub(crate) const SEED_ENCODED_ORIGIN: &str = "the same project-owned PCM, encoded offline with \
-FFmpeg 9.0.2 and committed verbatim";
-
 /// MPEG-1 Layer III bitrates in kbps, indexed by the header's bitrate bits.
 pub(crate) const MPEG1_BITRATES_KBPS: [u32; 16] = [
     0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,

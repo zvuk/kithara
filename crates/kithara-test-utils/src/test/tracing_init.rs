@@ -32,8 +32,7 @@ pub fn setup_tracing_with_filter(_directives: &str) {
 
 #[cfg(not(rtsan))]
 pub fn setup_tracing_with_filter(directives: &str) {
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::hang::install_panic_dump();
+    platform::install_panic_dump();
     let env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
     init_tracing(EnvFilter::new(merged_directives(
         env.as_deref(),
@@ -130,10 +129,21 @@ pub fn init_tracing(filter: EnvFilter) {
         init_rtsan_tracing();
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), not(rtsan)))]
-    {
-        use tracing_subscriber::{Layer as _, layer::SubscriberExt, util::SubscriberInitExt};
+    #[cfg(not(rtsan))]
+    platform::install_subscriber(filter);
+}
 
+#[cfg(all(not(target_arch = "wasm32"), not(rtsan)))]
+mod platform {
+    use tracing_subscriber::{
+        EnvFilter, Layer as _, layer::SubscriberExt, util::SubscriberInitExt,
+    };
+
+    pub(super) fn install_panic_dump() {
+        crate::hang::install_panic_dump();
+    }
+
+    pub(super) fn install_subscriber(filter: EnvFilter) {
         let fmt_layer = tracing_subscriber::fmt::layer()
             .with_test_writer()
             .with_filter(filter);
@@ -143,12 +153,16 @@ pub fn init_tracing(filter: EnvFilter) {
             .with(crate::test::usdt::layer())
             .try_init();
     }
+}
 
-    #[cfg(all(target_arch = "wasm32", not(rtsan)))]
-    {
-        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-        use tracing_wasm::{WASMLayer, WASMLayerConfigBuilder};
+#[cfg(all(target_arch = "wasm32", not(rtsan)))]
+mod platform {
+    use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+    use tracing_wasm::{WASMLayer, WASMLayerConfigBuilder};
 
+    pub(super) fn install_panic_dump() {}
+
+    pub(super) fn install_subscriber(filter: EnvFilter) {
         let mut config = WASMLayerConfigBuilder::new();
         config.set_report_logs_in_timings(false);
         let subscriber = tracing_subscriber::registry().with(filter);

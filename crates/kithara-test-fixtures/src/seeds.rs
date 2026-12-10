@@ -8,7 +8,16 @@ use std::path::{Path, PathBuf};
 
 use kithara_stream::ContainerFormat;
 
-use crate::consts::{SEED_ENCODED_ORIGIN, SEED_LICENSE, SEED_WAV_ORIGIN};
+/// License covering every committed encoded-media seed.
+const SEED_LICENSE: &str = "MIT OR Apache-2.0";
+
+/// How the committed WAV seeds were produced.
+const SEED_WAV_ORIGIN: &str = "44.1 kHz mono PCM16 from the fixed integer formula \
+((frame * 31) % 997) - 498, wrapped in a hand-written RIFF/WAVE header";
+
+/// How the committed compressed seeds were produced.
+const SEED_ENCODED_ORIGIN: &str = "the same project-owned PCM, encoded offline with \
+FFmpeg 9.0.2 and committed verbatim";
 
 /// Why a seed exists.
 #[non_exhaustive]

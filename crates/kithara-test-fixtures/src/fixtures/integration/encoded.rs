@@ -83,14 +83,7 @@ pub fn saw_segments() -> &'static [u8] {
 #[kithara::fixture]
 #[must_use]
 pub fn concurrent_wav() -> &'static [u8] {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        assets::concurrent_wav_native().bytes()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        assets::concurrent_wav_browser().bytes()
-    }
+    assets::concurrent_wav_native().bytes()
 }
 
 #[kithara::fixture]

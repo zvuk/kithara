@@ -1,14 +1,7 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::io::Write as _;
-
-#[cfg(target_arch = "wasm32")]
-use js_sys::{Function, Reflect, global};
 use kithara_platform::{
     flash::{self, Instant},
     time::WallInstant,
 };
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::{JsCast as _, JsValue};
 
 /// Measures the selected clock across a generated test entry.
 ///
@@ -28,11 +21,7 @@ impl ClockMeasurement {
     /// Wasm reads the build environment; native reads the invocation environment.
     #[must_use]
     pub fn start(name: &'static str, on: bool) -> Option<Self> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let enabled = std::env::var_os("KITHARA_TEST_CLOCK_MEASUREMENT").is_some();
-        #[cfg(target_arch = "wasm32")]
-        let enabled = option_env!("KITHARA_TEST_CLOCK_MEASUREMENT").is_some();
-        enabled.then(|| {
+        platform::measurement_enabled().then(|| {
             let wall_started = WallInstant::now();
             let (flash, started) = clock_snapshot(on);
             Self {
@@ -47,34 +36,54 @@ impl ClockMeasurement {
 
 impl Drop for ClockMeasurement {
     fn drop(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        let pid = std::process::id();
-        #[cfg(not(target_arch = "wasm32"))]
-        let identity = format_args!("\"pid\":{pid},");
-        #[cfg(target_arch = "wasm32")]
-        let identity = "";
         let wall_elapsed_ns = self.wall_started.elapsed().as_nanos();
         let elapsed = clock_snapshot(self.flash)
             .1
             .duration_since(self.started)
             .as_nanos();
         let mode = if self.flash { "flash" } else { "real" };
+        platform::report(self.name, mode, elapsed, wall_elapsed_ns);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod platform {
+    use std::io::Write as _;
+
+    pub(super) fn measurement_enabled() -> bool {
+        std::env::var_os("KITHARA_TEST_CLOCK_MEASUREMENT").is_some()
+    }
+
+    pub(super) fn report(name: &str, mode: &str, elapsed: u128, wall_elapsed_ns: u128) {
+        let pid = std::process::id();
         let line = format_args!(
-            "KITHARA_TEST_CLOCK {{\"test\":\"{}\",{identity}\"mode\":\"{mode}\",\"elapsed_ns\":{elapsed},\"wall_elapsed_ns\":{wall_elapsed_ns}}}",
-            self.name,
+            "KITHARA_TEST_CLOCK {{\"test\":\"{name}\",\"pid\":{pid},\"mode\":\"{mode}\",\"elapsed_ns\":{elapsed},\"wall_elapsed_ns\":{wall_elapsed_ns}}}"
         );
-        #[cfg(not(target_arch = "wasm32"))]
         let _ = writeln!(std::io::stderr().lock(), "{line}");
-        #[cfg(target_arch = "wasm32")]
-        let _ = record_clock(&line.to_string());
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn record_clock(line: &str) -> Result<(), JsValue> {
-    let console = Reflect::get(&global(), &JsValue::from_str("console"))?;
-    let log = Reflect::get(&console, &JsValue::from_str("log"))?.dyn_into::<Function>()?;
-    log.call1(&console, &JsValue::from_str(line)).map(|_| ())
+mod platform {
+    use js_sys::{Function, Reflect, global};
+    use wasm_bindgen::{JsCast as _, JsValue};
+
+    pub(super) fn measurement_enabled() -> bool {
+        option_env!("KITHARA_TEST_CLOCK_MEASUREMENT").is_some()
+    }
+
+    pub(super) fn report(name: &str, mode: &str, elapsed: u128, wall_elapsed_ns: u128) {
+        let line = format!(
+            "KITHARA_TEST_CLOCK {{\"test\":\"{name}\",\"mode\":\"{mode}\",\"elapsed_ns\":{elapsed},\"wall_elapsed_ns\":{wall_elapsed_ns}}}"
+        );
+        let _ = record_clock(&line);
+    }
+
+    fn record_clock(line: &str) -> Result<(), JsValue> {
+        let console = Reflect::get(&global(), &JsValue::from_str("console"))?;
+        let log = Reflect::get(&console, &JsValue::from_str("log"))?.dyn_into::<Function>()?;
+        log.call1(&console, &JsValue::from_str(line)).map(|_| ())
+    }
 }
 
 fn clock_snapshot(on: bool) -> (bool, Instant) {

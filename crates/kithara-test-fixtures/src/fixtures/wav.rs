@@ -5,7 +5,6 @@ use kithara_test_macros as kithara;
 use crate::assets;
 
 /// Prepared full-scale stereo 440 Hz WAV input.
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 #[must_use]
 pub fn short_decoder_wav() -> &'static [u8] {
@@ -13,7 +12,6 @@ pub fn short_decoder_wav() -> &'static [u8] {
 }
 
 /// Prepared full-scale stereo 440 Hz WAV input.
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 #[must_use]
 pub fn decoder_wav() -> &'static [u8] {
@@ -21,7 +19,6 @@ pub fn decoder_wav() -> &'static [u8] {
 }
 
 /// Prepared full-scale stereo 440 Hz WAV input.
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 #[must_use]
 pub fn seek_decoder_wav() -> &'static [u8] {

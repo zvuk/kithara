@@ -4,7 +4,7 @@ mod wav;
 
 pub mod analysis;
 pub mod beat;
-#[cfg(all(feature = "hls-inputs", not(target_arch = "wasm32")))]
+#[cfg(feature = "hls-inputs")]
 pub mod hls;
 pub mod integration;
 pub mod mock;
@@ -20,9 +20,9 @@ pub use common::{
 };
 #[cfg(feature = "signal")]
 pub use signal::tone_mp3;
-#[cfg(all(feature = "signal", not(target_arch = "wasm32")))]
+#[cfg(feature = "signal")]
 pub use signal::tone_wav;
 #[cfg(feature = "wav")]
 pub use wav::stress_wav;
-#[cfg(all(feature = "wav", not(target_arch = "wasm32")))]
+#[cfg(feature = "wav")]
 pub use wav::{decoder_wav, seek_decoder_wav, short_decoder_wav};

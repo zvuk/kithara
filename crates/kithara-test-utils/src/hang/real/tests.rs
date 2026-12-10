@@ -1,7 +1,10 @@
 use kithara_platform::time::Duration;
 
 use super::HangDump;
-use crate::{consts, kithara};
+use crate::kithara;
+
+const LOOP_BREAK_COUNT_2: i32 = 2;
+const LOOP_BREAK_COUNT_3: i32 = 3;
 
 #[kithara::test]
 fn no_context_serializes_to_null() {
@@ -61,7 +64,7 @@ mod detector_tests {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod native_detector_tests {
+mod native {
     use std::{
         env,
         panic::{AssertUnwindSafe, catch_unwind},
@@ -69,8 +72,12 @@ mod native_detector_tests {
     };
 
     use kithara_platform::{thread::sleep, time::Duration};
+    use tracing_subscriber::layer::SubscriberExt;
 
-    use super::super::{HangDetector, parse_timeout_secs};
+    use super::super::{
+        HangDetector, HangDump, install_panic_dump, parse_timeout_secs, resolve_dump_dir,
+        sanitize_label, suppress_expected_panic_dumps, write_dump,
+    };
     use crate::kithara;
 
     #[kithara::test]
@@ -393,31 +400,6 @@ mod native_detector_tests {
         assert!(msg.contains("HangDetector"), "msg: {msg}");
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-#[kithara::test]
-fn blanket_impl_serializes_serde_type() {
-    #[derive(serde::Serialize)]
-    struct Ctx {
-        value: i32,
-        name: &'static str,
-    }
-    let json = Ctx {
-        value: 7,
-        name: "x",
-    }
-    .dump_json();
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed["value"], 7);
-    assert_eq!(parsed["name"], "x");
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod dump_tests {
-    use std::path::PathBuf;
-
-    use super::super::{HangDump, resolve_dump_dir, sanitize_label, write_dump};
-    use crate::kithara;
 
     #[kithara::test]
     fn sanitize_label_preserves_safe_chars() {
@@ -574,22 +556,6 @@ mod dump_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod panic_dump_tests {
-    use std::{
-        panic::{AssertUnwindSafe, catch_unwind},
-        path::PathBuf,
-    };
-
-    use kithara_platform::{thread::sleep, time::Duration};
-    use tracing_subscriber::layer::SubscriberExt;
-
-    use super::super::{
-        HangDetector, install_panic_dump, resolve_dump_dir, suppress_expected_panic_dumps,
-    };
-    use crate::kithara;
 
     /// Panic dumps land where `resolve_dump_dir` sends them. Filenames carry
     /// the pid, and each test filters by its own unique panic message.
@@ -743,6 +709,23 @@ mod panic_dump_tests {
 }
 
 #[kithara::test]
+fn blanket_impl_serializes_serde_type() {
+    #[derive(serde::Serialize)]
+    struct Ctx {
+        value: i32,
+        name: &'static str,
+    }
+    let json = Ctx {
+        value: 7,
+        name: "x",
+    }
+    .dump_json();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["value"], 7);
+    assert_eq!(parsed["name"], "x");
+}
+
+#[kithara::test]
 fn attr_macro_loop_compiles_and_runs() {
     let mut count = 0;
 
@@ -750,7 +733,7 @@ fn attr_macro_loop_compiles_and_runs() {
     fn run_loop(count: &mut i32) {
         loop {
             *count += 1;
-            if *count >= consts::LOOP_BREAK_COUNT_3 {
+            if *count >= LOOP_BREAK_COUNT_3 {
                 break;
             }
             hang_reset!();
@@ -759,7 +742,7 @@ fn attr_macro_loop_compiles_and_runs() {
     }
 
     run_loop(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_3);
+    assert_eq!(count, LOOP_BREAK_COUNT_3);
 }
 
 #[kithara::test]
@@ -768,7 +751,7 @@ fn attr_macro_while_compiles_and_runs() {
 
     #[kithara::hang_watchdog]
     fn run_while(count: &mut i32) {
-        while *count < consts::LOOP_BREAK_COUNT_3 {
+        while *count < LOOP_BREAK_COUNT_3 {
             *count += 1;
             hang_reset!();
             hang_tick!();
@@ -776,7 +759,7 @@ fn attr_macro_while_compiles_and_runs() {
     }
 
     run_while(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_3);
+    assert_eq!(count, LOOP_BREAK_COUNT_3);
 }
 
 #[kithara::test]
@@ -787,7 +770,7 @@ fn attr_macro_with_thread_compiles_and_runs() {
     fn run_loop(count: &mut i32) {
         loop {
             *count += 1;
-            if *count >= consts::LOOP_BREAK_COUNT_2 {
+            if *count >= LOOP_BREAK_COUNT_2 {
                 break;
             }
             hang_reset!();
@@ -796,7 +779,7 @@ fn attr_macro_with_thread_compiles_and_runs() {
     }
 
     run_loop(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_2);
+    assert_eq!(count, LOOP_BREAK_COUNT_2);
 }
 
 #[kithara::test]
@@ -807,7 +790,7 @@ fn attr_macro_with_timeout_compiles_and_runs() {
     fn run_loop(count: &mut i32) {
         loop {
             *count += 1;
-            if *count >= consts::LOOP_BREAK_COUNT_2 {
+            if *count >= LOOP_BREAK_COUNT_2 {
                 break;
             }
             hang_reset!();
@@ -816,7 +799,7 @@ fn attr_macro_with_timeout_compiles_and_runs() {
     }
 
     run_loop(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_2);
+    assert_eq!(count, LOOP_BREAK_COUNT_2);
 }
 
 #[kithara::test]
@@ -830,7 +813,7 @@ fn attr_macro_with_thread_and_timeout_compiles_and_runs() {
     fn run_loop(count: &mut i32) {
         loop {
             *count += 1;
-            if *count >= consts::LOOP_BREAK_COUNT_2 {
+            if *count >= LOOP_BREAK_COUNT_2 {
                 break;
             }
             hang_reset!();
@@ -839,5 +822,5 @@ fn attr_macro_with_thread_and_timeout_compiles_and_runs() {
     }
 
     run_loop(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_2);
+    assert_eq!(count, LOOP_BREAK_COUNT_2);
 }
