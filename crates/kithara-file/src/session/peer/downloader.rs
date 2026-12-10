@@ -443,8 +443,6 @@ where
 #[cfg(test)]
 mod tests {
     mod fixtures {
-        #[cfg(not(target_arch = "wasm32"))]
-        use std::sync::Barrier;
         use std::{sync::atomic::AtomicU64, task::Wake};
 
         use kithara_assets::{
@@ -566,12 +564,6 @@ mod tests {
         #[derive(Default)]
         pub(super) struct CountingWake(AtomicU64);
 
-        #[cfg(not(target_arch = "wasm32"))]
-        pub(super) struct BlockingWake {
-            pub(super) entered: Arc<Barrier>,
-            pub(super) release: Arc<Barrier>,
-        }
-
         impl CountingWake {
             pub(super) fn count(&self) -> u64 {
                 self.0.load(Ordering::Acquire)
@@ -585,16 +577,6 @@ mod tests {
 
             fn wake(&self) {
                 self.0.fetch_add(1, Ordering::Release);
-            }
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        impl WorkerWake for BlockingWake {
-            fn defer(&self) {}
-
-            fn wake(&self) {
-                self.entered.wait();
-                self.release.wait();
             }
         }
 
@@ -649,6 +631,29 @@ mod tests {
 
     use super::*;
     use crate::{FileEvent, session::FileSource, test_pools::pools};
+
+    /// A worker wake that parks the worker on `entered` until the test releases it.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native {
+        use std::sync::Barrier;
+
+        use kithara_platform::sync::Arc;
+        use kithara_stream::WorkerWake;
+
+        pub(super) struct BlockingWake {
+            pub(super) entered: Arc<Barrier>,
+            pub(super) release: Arc<Barrier>,
+        }
+
+        impl WorkerWake for BlockingWake {
+            fn defer(&self) {}
+
+            fn wake(&self) {
+                self.entered.wait();
+                self.release.wait();
+            }
+        }
+    }
 
     mod completion {
         use super::*;
@@ -883,7 +888,7 @@ mod tests {
             let (_store, _key, inner, writer) = fresh_session(None);
             let entered = Arc::new(Barrier::new(2));
             let release = Arc::new(Barrier::new(2));
-            inner.set_worker_wake(Arc::new(BlockingWake {
+            inner.set_worker_wake(Arc::new(native::BlockingWake {
                 entered: Arc::clone(&entered),
                 release: Arc::clone(&release),
             }));
@@ -924,7 +929,7 @@ mod tests {
                 epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
-            inner.set_worker_wake(Arc::new(BlockingWake {
+            inner.set_worker_wake(Arc::new(native::BlockingWake {
                 entered: Arc::clone(&entered),
                 release: Arc::clone(&release),
             }));
@@ -2186,8 +2191,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    use fixtures::BlockingWake;
     use fixtures::{
         CountingWake, assert_ready_bytes, attach_pending, completion, fresh_session, make_coord,
         make_inner, make_inner_with_cancel, make_peer, test_key,
