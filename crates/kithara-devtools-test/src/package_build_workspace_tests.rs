@@ -356,4 +356,5 @@ fn an_admitted_lane_compares_only_its_draft_selection() {
     assert!(receipt["narrowed_build_seconds"].is_number(), "{receipt}");
     assert!(receipt["full_run_seconds"].is_number(), "{receipt}");
     assert!(receipt["narrowed_run_seconds"].is_number(), "{receipt}");
+    assert_ne!(receipt["execution"], json!("failed"), "{receipt}");
 }
