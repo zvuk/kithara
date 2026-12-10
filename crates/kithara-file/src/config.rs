@@ -224,92 +224,93 @@ mod tests {
         assert!(config.bus.is_some());
         assert!(cloned.bus.is_some());
     }
-}
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod document_tests {
-    use kithara_assets::{AssetStore, StorageBackend};
-    use kithara_test_utils::kithara;
+    /// Documents are parsed with `serde_yaml_ng`, a native-only dev-dependency.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native {
+        use kithara_assets::{AssetStore, StorageBackend};
+        use kithara_test_utils::kithara;
 
-    use super::{Duration, FileConfig, FileConfigPatch, FileSrc, Url};
-    use crate::test_pools::{TestPools, pools};
+        use super::{Duration, FileConfig, FileConfigPatch, FileSrc, Url};
+        use crate::test_pools::{TestPools, pools};
 
-    fn config() -> FileConfig<TestPools> {
-        FileConfig::for_src(FileSrc::Remote(
-            Url::parse("http://example.com/audio.mp3").expect("a literal URL parses"),
-        ))
-        .store(
-            AssetStore::builder(pools())
-                .backend(StorageBackend::Memory)
-                .build(),
-        )
-        .build()
-    }
+        fn config() -> FileConfig<TestPools> {
+            FileConfig::for_src(FileSrc::Remote(
+                Url::parse("http://example.com/audio.mp3").expect("a literal URL parses"),
+            ))
+            .store(
+                AssetStore::builder(pools())
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
+            .build()
+        }
 
-    #[kithara::test(native)]
-    fn a_document_sets_the_reader_capacity_and_leaves_the_poll_interval() {
-        let patch: FileConfigPatch =
-            serde_yaml_ng::from_str("reader_event_capacity: 512\n").expect("the document types");
-        // Seeded off the crate default so a merge that reset every unnamed
-        // field could not pass this by coincidence.
-        let mut config = config();
-        config.tmp_claim_poll_interval = Duration::from_millis(77);
+        #[kithara::test(native)]
+        fn a_document_sets_the_reader_capacity_and_leaves_the_poll_interval() {
+            let patch: FileConfigPatch = serde_yaml_ng::from_str("reader_event_capacity: 512\n")
+                .expect("the document types");
+            // Seeded off the crate default so a merge that reset every unnamed
+            // field could not pass this by coincidence.
+            let mut config = config();
+            config.tmp_claim_poll_interval = Duration::from_millis(77);
 
-        config.apply(patch);
+            config.apply(patch);
 
-        assert_eq!(config.reader_event_capacity, 512);
-        assert_eq!(
-            config.tmp_claim_poll_interval,
-            Duration::from_millis(77),
-            "a key the document does not name must keep its seeded value"
-        );
-    }
+            assert_eq!(config.reader_event_capacity, 512);
+            assert_eq!(
+                config.tmp_claim_poll_interval,
+                Duration::from_millis(77),
+                "a key the document does not name must keep its seeded value"
+            );
+        }
 
-    /// `reader_event_capacity_bytes` contains a real field name, which is
-    /// what makes the assertion meaningful: serde's "expected one of" list
-    /// names the real key, so a `contains` on the real name alone would pass
-    /// vacuously.
-    #[kithara::test(native)]
-    fn an_unknown_field_is_rejected_and_named() {
-        let error =
-            serde_yaml_ng::from_str::<FileConfigPatch>("reader_event_capacity_bytes: 512\n")
-                .expect_err("a typo must not be silently ignored");
+        /// `reader_event_capacity_bytes` contains a real field name, which is
+        /// what makes the assertion meaningful: serde's "expected one of" list
+        /// names the real key, so a `contains` on the real name alone would pass
+        /// vacuously.
+        #[kithara::test(native)]
+        fn an_unknown_field_is_rejected_and_named() {
+            let error =
+                serde_yaml_ng::from_str::<FileConfigPatch>("reader_event_capacity_bytes: 512\n")
+                    .expect_err("a typo must not be silently ignored");
 
-        assert!(
-            error.to_string().contains("reader_event_capacity_bytes"),
-            "{error}"
-        );
-    }
+            assert!(
+                error.to_string().contains("reader_event_capacity_bytes"),
+                "{error}"
+            );
+        }
 
-    #[kithara::test(native)]
-    fn a_document_reads_the_poll_interval_from_humantime_text() {
-        let patch: FileConfigPatch =
-            serde_yaml_ng::from_str("tmp_claim_poll_interval: 25ms\n").expect("the document types");
-        let mut config = config();
+        #[kithara::test(native)]
+        fn a_document_reads_the_poll_interval_from_humantime_text() {
+            let patch: FileConfigPatch = serde_yaml_ng::from_str("tmp_claim_poll_interval: 25ms\n")
+                .expect("the document types");
+            let mut config = config();
 
-        config.apply(patch);
+            config.apply(patch);
 
-        assert_eq!(config.tmp_claim_poll_interval, Duration::from_millis(25));
-    }
+            assert_eq!(config.tmp_claim_poll_interval, Duration::from_millis(25));
+        }
 
-    #[kithara::test(native)]
-    fn a_document_sets_the_consumed_codec_extension() {
-        let patch: FileConfigPatch =
-            serde_yaml_ng::from_str("extension: wav\n").expect("the document types");
-        let mut config = config();
+        #[kithara::test(native)]
+        fn a_document_sets_the_consumed_codec_extension() {
+            let patch: FileConfigPatch =
+                serde_yaml_ng::from_str("extension: wav\n").expect("the document types");
+            let mut config = config();
 
-        config.apply(patch);
+            config.apply(patch);
 
-        assert_eq!(config.extension.as_deref(), Some("wav"));
-    }
+            assert_eq!(config.extension.as_deref(), Some("wav"));
+        }
 
-    /// The per-call wiring is not reachable from a document: naming it is
-    /// refused rather than parsed and dropped.
-    #[kithara::test(native)]
-    fn the_per_call_wiring_is_not_a_document_key() {
-        let error = serde_yaml_ng::from_str::<FileConfigPatch>("discriminator: deck-0\n")
-            .expect_err("per-call wiring is handed over in code, not named in a document");
+        /// The per-call wiring is not reachable from a document: naming it is
+        /// refused rather than parsed and dropped.
+        #[kithara::test(native)]
+        fn the_per_call_wiring_is_not_a_document_key() {
+            let error = serde_yaml_ng::from_str::<FileConfigPatch>("discriminator: deck-0\n")
+                .expect_err("per-call wiring is handed over in code, not named in a document");
 
-        assert!(error.to_string().contains("discriminator"), "{error}");
+            assert!(error.to_string().contains("discriminator"), "{error}");
+        }
     }
 }

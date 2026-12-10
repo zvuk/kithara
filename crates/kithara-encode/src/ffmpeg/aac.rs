@@ -71,11 +71,19 @@ mod tests {
 
     use super::{AacFFmpegEncoder, PackagedEncodeRequest};
     use crate::{
-        EncodedTrack, consts,
+        EncodedTrack,
         stream::{StreamBackend, StreamEncoder},
         test_pcm::TestPcm,
         test_pools,
     };
+
+    mod consts {
+        pub(super) const AAC_BIT_RATE: u64 = 128_000;
+        pub(super) const AAC_CHANNELS: u16 = 2;
+        pub(super) const AAC_SAMPLE_RATE: u32 = 48_000;
+        pub(super) const ENCODER_DELAY: u32 = 2_112;
+        pub(super) const TRAILING_DELAY: u32 = 1_920;
+    }
 
     fn encode_offline(pcm: &TestPcm) -> EncodedTrack {
         let pools = test_pools::pools();

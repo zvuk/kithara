@@ -310,10 +310,18 @@ mod tests {
         Resampler, ResamplerConfig, ResamplerMode, ResamplerOptions, ResamplerQuality,
         ResamplerSettings,
         apple::AppleAudioConverterBackend,
-        consts, create_resampler,
+        create_resampler,
         rubato::{RubatoBackend, RubatoResampler},
         test_pools::{TestPools, pools},
     };
+
+    mod consts {
+        pub(super) const CHUNK_FRAMES: usize = 1024;
+        pub(super) const DRAIN_LIMIT: usize = 16;
+        pub(super) const FLUSH_FRAME_TOLERANCE: usize = 1;
+        pub(super) const PASSTHROUGH_RMS_TOLERANCE: f64 = 0.000_01;
+        pub(super) const SHAPE_ENERGY_DELTA_TOLERANCE: f64 = 0.12;
+    }
 
     struct Rendered {
         output: Vec<Vec<f32>>,

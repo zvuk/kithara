@@ -1,13 +1,10 @@
-#[cfg(feature = "stretch-bungee")]
-#[cfg(test)]
+#[cfg(all(test, feature = "stretch-bungee"))]
 pub(crate) const CHANNELS: usize = 2;
 
-#[cfg(feature = "stretch-bungee")]
-#[cfg(test)]
+#[cfg(all(test, feature = "stretch-bungee"))]
 pub(crate) const CONTEXT_FRAMES: usize = 8192;
 
-#[cfg(feature = "stretch-bungee")]
-#[cfg(test)]
+#[cfg(all(test, feature = "stretch-bungee"))]
 pub(crate) const SAMPLE_RATE: u32 = 48_000;
 
 pub(crate) const CONTINUITY_TOLERANCE: f64 = 1.0e-6;

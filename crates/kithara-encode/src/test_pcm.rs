@@ -1,7 +1,7 @@
 #[cfg(feature = "ffmpeg")]
 use std::mem::size_of;
 
-use crate::{PcmSource, consts};
+use crate::PcmSource;
 
 pub(crate) struct TestPcm {
     bytes: Vec<u8>,
@@ -20,11 +20,13 @@ impl TestPcm {
 
     #[cfg(feature = "ffmpeg")]
     pub(crate) fn samples_f32(&self) -> Vec<f32> {
+        const I16_SCALE: f32 = 32_768.0;
+
         self.bytes
             .as_chunks::<{ size_of::<i16>() }>()
             .0
             .iter()
-            .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / consts::I16_SCALE)
+            .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / I16_SCALE)
             .collect()
     }
 }

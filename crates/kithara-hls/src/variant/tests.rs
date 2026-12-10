@@ -91,19 +91,7 @@ fn ctx_over(
         ),
         config: Arc::new(
             HlsConfig::for_url(Url::parse("https://example.com/master.m3u8").expect("master url"))
-                .downloader(kithara_download::Downloader::new({
-                    let config = kithara_download::DownloaderConfig::for_client(
-                        kithara_net::HttpClient::new(
-                            kithara_net::NetOptions::default(),
-                            crate::test_pools::pools(),
-                            CancelToken::never(),
-                        ),
-                    );
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let config =
-                        config.runtime(kithara_platform::tokio::runtime::Handle::current());
-                    config.build()
-                }))
+                .downloader(crate::test_downloader::downloader(CancelToken::never()))
                 .store(store.clone())
                 .pools(crate::test_pools::pools())
                 .download_batch_size(prefetch_budget)

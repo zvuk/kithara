@@ -1,5 +1,24 @@
 use super::{StreamBackend, StreamEncoder};
-use crate::{EncodeError, EncodedAccessUnit, consts};
+use crate::{EncodeError, EncodedAccessUnit};
+
+mod consts {
+    use super::{StreamBackend, StreamEncoder};
+
+    pub(super) const STREAM_BIT_RATE: u64 = 128_000;
+    pub(super) const STREAM_CHANNELS: u16 = 2;
+    pub(super) const FRAMES: usize = 4_096;
+    pub(super) const STREAM_SAMPLE_RATE: u32 = 48_000;
+
+    #[cfg(feature = "ffmpeg")]
+    pub(super) const FFMPEG_BACKEND: StreamBackend = StreamBackend::Ffmpeg;
+    #[cfg(feature = "ffmpeg")]
+    pub(super) const FFMPEG_PRIMING_FRAMES: usize = StreamEncoder::FRAME_SAMPLES;
+
+    #[cfg(feature = "fdk-aac")]
+    pub(super) const FDK_BACKEND: StreamBackend = StreamBackend::Fdk;
+    #[cfg(feature = "fdk-aac")]
+    pub(super) const FDK_PRIMING_FRAMES: usize = 2 * StreamEncoder::FRAME_SAMPLES;
+}
 
 fn encode_in_chunks(
     backend: StreamBackend,
@@ -165,7 +184,7 @@ mod ffmpeg {
     use kithara_test_fixtures::unit_fixtures::{encode_saw, trim_silence};
     use kithara_test_utils::kithara;
 
-    use crate::consts;
+    use super::consts;
 
     #[kithara::test(native)]
     fn chunking_does_not_change_the_encoded_stream(encode_saw: Vec<f32>) {
@@ -211,7 +230,7 @@ mod fdk {
     use kithara_test_fixtures::unit_fixtures::{encode_saw, trim_silence};
     use kithara_test_utils::kithara;
 
-    use crate::consts;
+    use super::consts;
 
     #[kithara::test(native)]
     fn native_delay_explains_the_encoded_clock_origin(encode_saw: Vec<f32>) {

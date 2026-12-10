@@ -1,6 +1,4 @@
 use std::{num::NonZeroUsize, path::PathBuf};
-#[cfg(not(target_arch = "wasm32"))]
-use std::{sync::Barrier, thread};
 
 use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResource, AssetSource, AssetStore, ReadSide, ResourceKey,
@@ -8,8 +6,6 @@ use kithara_assets::{
 };
 use kithara_config::ConfigOwner;
 use kithara_events::{Envelope, EventBus};
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::CancelScope;
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_storage::{StorageError, WaitOutcome};
 use kithara_stream::{
@@ -520,7 +516,7 @@ fn source_cancel_interrupts_blocked_wait_without_poisoning_asset() {
     let (reader, writer) = create_active_resource(b"");
     let coord = make_coord();
     coord.set_total_bytes(Some(4));
-    let scope = CancelScope::new(None);
+    let scope = kithara_platform::CancelScope::new(None);
     let mut source = FileSource::local(
         FileLocalConfig::builder()
             .reader(reader)
@@ -531,9 +527,9 @@ fn source_cancel_interrupts_blocked_wait_without_poisoning_asset() {
             .build(),
         local_config(),
     );
-    let entering_wait = Arc::new(Barrier::new(2));
+    let entering_wait = Arc::new(std::sync::Barrier::new(2));
 
-    let handle = thread::spawn({
+    let handle = std::thread::spawn({
         let entering_wait = Arc::clone(&entering_wait);
         move || {
             entering_wait.wait();

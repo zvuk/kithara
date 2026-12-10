@@ -29,7 +29,6 @@ pub use factory::create_resampler;
 pub use mode::ResamplerMode;
 pub use mono::{MonoStream, MonoStreamConfig};
 pub use traits::{Resampler, ResamplerControl, ResamplerProcess, ResamplerProcessTag};
-mod consts;
 
 #[cfg(all(doctest, feature = "resample-glide"))]
 #[doc = include_str!("../README.md")]
