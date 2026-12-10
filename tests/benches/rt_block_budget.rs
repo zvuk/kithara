@@ -2,6 +2,8 @@
 
 use std::{
     cell::LazyCell,
+    fs::OpenOptions,
+    io::Write,
     num::{NonZeroU32, NonZeroUsize},
     task::{Context, Waker},
 };
@@ -562,21 +564,31 @@ fn install_nonflat_eq(mixer: &mut BenchMixer, bands: usize) {
     );
 }
 
-fn prepare_eq_window(mixer: &mut BenchMixer, lane: Lane, out_l: &mut [f32], out_r: &mut [f32]) {
+fn prepare_eq_window(
+    mixer: &mut BenchMixer,
+    lane: Lane,
+    label: &str,
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) {
     let Lane::Eq { bands, swap_layout } = lane else {
         return;
     };
-    {
+    let gains_db: Vec<f32> = {
         let snapshot = mixer.deck.snapshot.read();
         assert_eq!(snapshot.eq.bands(), bands);
-        for band in 0..bands {
-            assert_eq!(
-                snapshot.eq.gain(band),
-                GainDb::checked(consts::EQ_GAINS_DB[band % consts::EQ_GAINS_DB.len()])
-            );
-            assert!(snapshot.eq.program(band).is_none());
-        }
-    }
+        (0..bands)
+            .map(|band| {
+                let gain = snapshot.eq.gain(band);
+                assert_eq!(
+                    gain,
+                    GainDb::checked(consts::EQ_GAINS_DB[band % consts::EQ_GAINS_DB.len()])
+                );
+                assert!(snapshot.eq.program(band).is_none());
+                f32::from(gain.expect("observed bench band gain"))
+            })
+            .collect()
+    };
     let gain_db = GainDb::checked(consts::EQ_GAINS_DB[0]).expect("low-band bench gain");
     let expected = TEST_PCM_DEFAULT_VALUE * 10.0_f32.powf(f32::from(gain_db) / 20.0);
     for _ in 0..2 {
@@ -589,9 +601,68 @@ fn prepare_eq_window(mixer: &mut BenchMixer, lane: Lane, out_l: &mut [f32], out_
             "the settled DC signal must carry the low band's nonzero cut"
         );
     }
+    let metrics = mixer.deck.snapshot.read().metrics;
+    observe_eq_baseline(label, &gains_db, expected, out_l, out_r, metrics);
     if swap_layout {
         install_nonflat_eq(mixer, 10);
     }
+}
+
+/// Appends what the public deck API reported for an EQ lane's settled window:
+/// the active gains of every band and the settled block the measured window
+/// starts from, with the counters that would invalidate its timing. Only a run
+/// that reads its baseline reads this; the lane itself never reads it back.
+fn observe_eq_baseline(
+    label: &str,
+    gains_db: &[f32],
+    expected: f32,
+    out_l: &[f32],
+    out_r: &[f32],
+    metrics: kithara_render::bridge::RtMetricsSnapshot,
+) {
+    let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
+        return;
+    };
+    let mut min = f32::MAX;
+    let mut max = f32::MIN;
+    let mut error = 0.0_f32;
+    for sample in out_l.iter().chain(out_r.iter()) {
+        min = min.min(*sample);
+        max = max.max(*sample);
+        error = error.max((*sample / expected - 1.0).abs());
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open benchmark observations");
+    serde_json::to_writer(
+        &mut file,
+        &serde_json::json!({
+            "identity": format!("rt_block_budget/block/{label}"),
+            "observation": {
+                "eq": {
+                    "bands": gains_db.len(),
+                    "gains_db": gains_db,
+                },
+                "settled": {
+                    "expected": expected,
+                    "min": min,
+                    "max": max,
+                    "max_relative_error": error,
+                },
+                "metrics": {
+                    "underruns": metrics.underruns(),
+                    "decode_errors": metrics.decode_errors(),
+                    "event_overflows": metrics.event_overflows(),
+                    "evicted_playing": metrics.evicted_playing(),
+                },
+            }
+        }),
+    )
+    .expect("write EQ baseline observation");
+    file.write_all(b"\n")
+        .expect("terminate EQ baseline observation");
 }
 
 /// Whether every live slot's envelope sits strictly between silence and
@@ -613,6 +684,7 @@ fn measure(
     limiter: LimiterConfig,
     frames: u32,
     blocks: usize,
+    label: &str,
 ) -> Duration {
     assert!((1..=consts::MEASURED_BLOCKS).contains(&blocks));
     let runtime = tokio::runtime::Runtime::new().expect("bench runtime");
@@ -632,7 +704,7 @@ fn measure(
     for _ in 0..consts::WARMUP_BLOCKS {
         render_block(&mut processor, &mut out_l, &mut out_r);
     }
-    prepare_eq_window(&mut processor, lane, &mut out_l, &mut out_r);
+    prepare_eq_window(&mut processor, lane, label, &mut out_l, &mut out_r);
 
     let fading_before = every_slot_fading(&mut processor);
     let before = processor.deck.snapshot.read().metrics;
@@ -775,6 +847,7 @@ fn bench_blocks(c: &mut Criterion) {
         });
         let _ = latency;
         let label = native_id(case_index);
+        let identity = label.clone();
         group.bench_function(BenchmarkId::new("block", label), |b| {
             b.iter_custom(|mut blocks| {
                 let mut elapsed = Duration::ZERO;
@@ -788,6 +861,7 @@ fn bench_blocks(c: &mut Criterion) {
                         limiter,
                         frames,
                         usize::try_from(batch).expect("bounded window fits usize"),
+                        &identity,
                     );
                     blocks -= batch;
                 }
@@ -897,7 +971,13 @@ fn native_prepare(index: usize) -> NativePrepared {
         for _ in 0..consts::WARMUP_BLOCKS {
             render_block(&mut processor, &mut out_l, &mut out_r);
         }
-        prepare_eq_window(&mut processor, lane, &mut out_l, &mut out_r);
+        prepare_eq_window(
+            &mut processor,
+            lane,
+            &native_id(index),
+            &mut out_l,
+            &mut out_r,
+        );
     }
     let fading_before = every_slot_fading(&mut processor);
     let before = processor.deck.snapshot.read().metrics;
