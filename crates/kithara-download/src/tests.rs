@@ -1401,16 +1401,14 @@ async fn poll_next_respects_max_concurrent() {
     assert!(observed_peak > 0, "sanity: at least one request ran");
 }
 
-/// `urgent_slot_reserve` bounds total Low-priority occupancy across all
-/// `process()` calls so High-priority (demand/seek) fetches always have a
-/// slot. With `max_concurrent = 3` and `urgent_slot_reserve = 1`, at most 2
-/// Low fetches run concurrently; a High fetch claims the reserved slot
-/// immediately even when Low prefetches saturate the non-reserved slots.
+/// `urgent_slot_reserve` bounds speculative Low-priority occupancy to
+/// `max_concurrent - reserve` even BEFORE any High command is queued.
+/// A concurrent High fetch immediately claims the reserved slot.
 #[kithara::test(tokio, timeout(Long))]
 async fn urgent_slot_reserve_bounds_low_occupancy() {
     const MAX_CONCURRENT: usize = 3;
     const URGENT_RESERVE: usize = 1;
-    let server = spawn_slow_server(200).await;
+    let (server, in_flight) = spawn_in_flight_server().await;
     let url = server.url("/data");
 
     let config = DownloaderConfig {
@@ -1421,26 +1419,92 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
     let dl = Downloader::new(config);
     let handle = dl.register(Arc::new(MockPeer::new()), None);
 
-    // Submit 3 Low-priority commands (default priority is Low when not
-    // demanded). With reserve=1, at most 2 should run concurrently.
+    // Probed Low prefetches (demand probe returns false = speculative).
     let low_cmds: Vec<FetchCmd> = (0..3)
-        .map(|_| FetchCmd::head(url.clone()).build())
+        .map(|_| {
+            FetchCmd::head(url.clone())
+                .demand(Box::new(|| false))
+                .build()
+        })
         .collect();
     let low_results = handle.batch(low_cmds).await;
     assert_eq!(low_results.len(), 3, "all Low commands must complete");
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT - URGENT_RESERVE,
+        "speculative Low peak {} exceeds max - reserve {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT - URGENT_RESERVE
+    );
+}
 
-    // Now submit 3 Low + 1 High and verify the High gets through.
+/// A mixed batch of High + speculative Low never oversubscribes
+/// `max_concurrent`. With `max_concurrent = 3` and `reserve = 1`,
+/// 3 High + 1 Low must complete with `peak <= 3`.
+#[kithara::test(tokio, timeout(Long))]
+async fn mixed_batch_never_oversubscribes_max_concurrent() {
+    const MAX_CONCURRENT: usize = 3;
+    const URGENT_RESERVE: usize = 1;
+    let (server, in_flight) = spawn_in_flight_server().await;
+    let url = server.url("/data");
+
+    let config = DownloaderConfig {
+        max_concurrent: MAX_CONCURRENT,
+        urgent_slot_reserve: URGENT_RESERVE,
+        ..test_config()
+    };
+    let dl = Downloader::new(config);
+    let handle = dl.register(Arc::new(MockPeer::new()), None);
+
     let mut mixed: Vec<FetchCmd> = (0..3)
+        .map(|_| {
+            FetchCmd::head(url.clone())
+                .priority(RequestPriority::High)
+                .build()
+        })
+        .collect();
+    mixed.push(
+        FetchCmd::head(url.clone())
+            .demand(Box::new(|| false))
+            .build(),
+    );
+    let results = handle.batch(mixed).await;
+    assert_eq!(results.len(), 4, "all commands must complete");
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
+        "mixed batch peak {} exceeds max_concurrent {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT
+    );
+}
+
+/// Probe-less commands (`demand: None, priority: None`) are NOT subject to
+/// the reserve and saturate `max_concurrent` fully.
+#[kithara::test(tokio, timeout(Long))]
+async fn probe_less_commands_saturate_max_concurrent() {
+    const MAX_CONCURRENT: usize = 3;
+    const URGENT_RESERVE: usize = 1;
+    let (server, in_flight) = spawn_in_flight_server().await;
+    let url = server.url("/data");
+
+    let config = DownloaderConfig {
+        max_concurrent: MAX_CONCURRENT,
+        urgent_slot_reserve: URGENT_RESERVE,
+        ..test_config()
+    };
+    let dl = Downloader::new(config);
+    let handle = dl.register(Arc::new(MockPeer::new()), None);
+
+    let cmds: Vec<FetchCmd> = (0..MAX_CONCURRENT)
         .map(|_| FetchCmd::head(url.clone()).build())
         .collect();
-    let high_cmd = FetchCmd::head(url.clone())
-        .priority(RequestPriority::High)
-        .build();
-    mixed.push(high_cmd);
-    let mixed_results = handle.batch(mixed).await;
-    assert_eq!(mixed_results.len(), 4, "all commands must complete");
-    let ok_count = mixed_results.iter().filter(|r| r.is_ok()).count();
-    assert_eq!(ok_count, 4, "all commands must succeed");
+    let results = handle.batch(cmds).await;
+    assert_eq!(results.len(), MAX_CONCURRENT, "all commands must complete");
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
+        "probe-less peak {} exceeds max_concurrent {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT
+    );
 }
 
 /// Verify that Downloaders sharing a single [`HttpClient`] reuse the same

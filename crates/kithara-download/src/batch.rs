@@ -86,9 +86,8 @@ impl BatchGroup {
         inner: &DownloaderInner,
         cancelled: &mut CancelledBatch,
     ) -> BatchResult {
-        let limits = AdmissionLimits::from_inner(inner);
+        let mut limits = AdmissionLimits::from(inner);
         let mut dispatched = 0;
-        let mut low_dispatched = 0;
         let mut pending: Vec<SlotEntry> = Vec::new();
         for entry in self.entries {
             if entry.cmd.cancel.is_cancelled() {
@@ -96,17 +95,9 @@ impl BatchGroup {
                 continue;
             }
             let is_low = is_speculative_low(&entry.cmd.cmd, entry.cmd.effective_priority());
-            let allowed = if is_low {
-                low_dispatched < limits.low_capacity
-            } else {
-                dispatched < limits.capacity
-            };
-            if allowed && limits.can_admit(is_low) {
+            if limits.try_admit(is_low) {
                 spawn_fetch(inner, entry.cmd, entry.peer_cancel, is_low);
                 dispatched += 1;
-                if is_low {
-                    low_dispatched += 1;
-                }
             } else {
                 pending.push(entry);
             }
@@ -129,8 +120,8 @@ pub(crate) struct AdmissionLimits {
     pub(crate) low_capacity: usize,
 }
 
-impl AdmissionLimits {
-    pub(crate) fn from_inner(inner: &DownloaderInner) -> Self {
+impl From<&DownloaderInner> for AdmissionLimits {
+    fn from(inner: &DownloaderInner) -> Self {
         let max = inner.config.max_concurrent;
         let inflight = inner.inflight.load(Ordering::Relaxed);
         let capacity = max.saturating_sub(inflight);
@@ -143,13 +134,31 @@ impl AdmissionLimits {
             low_capacity: capacity.min(low_room),
         }
     }
+}
 
+impl AdmissionLimits {
     pub(crate) fn can_admit(self, is_speculative_low: bool) -> bool {
         if is_speculative_low {
             self.low_capacity > 0
         } else {
             self.capacity > 0
         }
+    }
+
+    /// Try to admit one command. Decrements capacity and, for speculative
+    /// Low, low_capacity. For High, clamps low_capacity to the new capacity
+    /// so a mixed batch never oversubscribes max_concurrent.
+    pub(crate) fn try_admit(&mut self, is_speculative_low: bool) -> bool {
+        if !self.can_admit(is_speculative_low) {
+            return false;
+        }
+        self.capacity -= 1;
+        if is_speculative_low {
+            self.low_capacity -= 1;
+        } else {
+            self.low_capacity = self.low_capacity.min(self.capacity);
+        }
+        true
     }
 }
 

@@ -136,7 +136,7 @@ impl Registry {
             aggregate.drained_cmds += stats.drained_cmds;
             aggregate.peer_batches += stats.peer_batches;
             self.reschedule();
-            let limits = AdmissionLimits::from_inner(inner);
+            let limits = AdmissionLimits::from(inner);
             let has_work_now = limits.capacity > 0 && self.slots.has_admissible_work(limits);
             if deadline_elapsed
                 || aggregate.abr_ticked

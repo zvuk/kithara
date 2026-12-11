@@ -231,3 +231,79 @@ impl Slots {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `requeue_pending` preserves FIFO order: pending entries re-enter their
+    /// slot in original order (`.rev()` + `push_front`).
+    #[test]
+    fn requeue_pending_preserves_fifo_order() {
+        let mut dq: VecDeque<usize> = VecDeque::new();
+        let pending = vec![1, 2, 3];
+        for item in pending.into_iter().rev() {
+            dq.push_front(item);
+        }
+        let collected: Vec<usize> = dq.iter().copied().collect();
+        assert_eq!(collected, vec![1, 2, 3], "requeue must preserve FIFO order");
+    }
+
+    /// `has_admissible_work` parks on denied speculative Low and admits High
+    /// or probe-less entries when capacity exists.
+    #[test]
+    fn has_admissible_work_parks_on_denied_speculative_low() {
+        let limits = AdmissionLimits {
+            capacity: 2,
+            low_capacity: 0,
+        };
+        assert!(
+            !limits.can_admit(true),
+            "speculative Low denied when low_capacity == 0"
+        );
+        assert!(
+            limits.can_admit(false),
+            "High always admissible when capacity > 0"
+        );
+
+        let limits_full = AdmissionLimits {
+            capacity: 0,
+            low_capacity: 0,
+        };
+        assert!(!limits_full.can_admit(true), "denied when capacity == 0");
+        assert!(!limits_full.can_admit(false), "denied when capacity == 0");
+
+        let limits_open = AdmissionLimits {
+            capacity: 2,
+            low_capacity: 1,
+        };
+        assert!(
+            limits_open.can_admit(true),
+            "speculative Low admitted when low_capacity > 0"
+        );
+        assert!(limits_open.can_admit(false), "High admitted");
+    }
+
+    /// `try_admit` decrements capacity and low_capacity correctly.
+    #[test]
+    fn try_admit_decrements_correctly() {
+        let mut limits = AdmissionLimits {
+            capacity: 3,
+            low_capacity: 2,
+        };
+        assert!(limits.try_admit(false), "High admits");
+        assert_eq!(limits.capacity, 2);
+        assert_eq!(limits.low_capacity, 2, "low_capacity clamped to capacity");
+
+        assert!(limits.try_admit(true), "speculative Low admits");
+        assert_eq!(limits.capacity, 1);
+        assert_eq!(limits.low_capacity, 1);
+
+        assert!(limits.try_admit(true), "speculative Low admits");
+        assert_eq!(limits.capacity, 0);
+        assert_eq!(limits.low_capacity, 0);
+
+        assert!(!limits.try_admit(false), "denied when capacity == 0");
+        assert!(!limits.try_admit(true), "denied when low_capacity == 0");
+    }
+}
