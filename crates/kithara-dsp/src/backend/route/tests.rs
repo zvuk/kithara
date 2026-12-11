@@ -125,16 +125,28 @@ fn apple_os_stateful_route_matches_target_os_before_arch() {
 
 #[kithara::test]
 fn entry_executes_the_form_selected_by_its_cell() {
+    let native = Form::Simd(discriminant(&Level::new()));
+    let fallback = Form::Simd(discriminant(&Level::fallback()));
+
+    // Scalar cell → plain function. Fails if dispatch ignores the cell and
+    // always runs the simd arm, or if Scalar were Level::fallback() instead.
     assert_eq!(scalar_entry(), Form::Scalar);
+    assert_ne!(scalar_entry(), native);
+    assert_ne!(scalar_entry(), fallback);
     assert_eq!(scalar_probe::selected(), form_name(&scalar_entry()));
-    assert_eq!(simd_entry(), Form::Simd(discriminant(&Level::new())));
-    assert_eq!(simd_probe::selected(), form_name(&simd_entry()));
     assert!(scalar_probe::routes().any(|(name, entry)| name == "entry" && entry() == Form::Scalar));
-    assert!(
-        simd_probe::routes()
-            .any(|(name, entry)| name == "entry"
-                && entry() == Form::Simd(discriminant(&Level::new())))
-    );
+    assert!(scalar_probe::routes().any(|(name, run)| name == "scalar" && run() == Form::Scalar));
+
+    // Simd cell → native Level::new(). Fails if dispatch ignores the cell and
+    // always runs the plain scalar arm, or if Simd were Level::fallback().
+    assert_eq!(simd_entry(), native);
+    assert_ne!(simd_entry(), Form::Scalar);
+    assert_eq!(simd_probe::selected(), form_name(&simd_entry()));
+    assert!(simd_probe::routes().any(|(name, entry)| name == "entry" && entry() == native));
+    assert!(simd_probe::routes().any(|(name, run)| name == "simd" && run() == native));
+    if discriminant(&Level::new()) != discriminant(&Level::fallback()) {
+        assert_ne!(simd_entry(), fallback);
+    }
 
     let apple_scalar = target_scalar_apple_entry();
     let apple_simd = target_simd_apple_entry();
@@ -154,11 +166,11 @@ fn entry_executes_the_form_selected_by_its_cell() {
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     {
         assert_eq!(apple_scalar, Form::Scalar);
-        assert_eq!(apple_simd, Form::Simd(discriminant(&Level::new())));
+        assert_eq!(apple_simd, native);
     }
     #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
     {
-        assert_eq!(apple_scalar, Form::Simd(discriminant(&Level::new())));
+        assert_eq!(apple_scalar, native);
         assert_eq!(apple_simd, Form::Scalar);
     }
 }
@@ -857,6 +869,8 @@ fn every_table_kernel_declares_valid_selected_route_and_entry() {
 ///
 /// The `x86_64` column of every row is the Linux CI host table. The other two
 /// restate the cells as declared, until a table from their host binds them.
+/// Apple aarch64 for `ratio_ramp` stays restated (not Mac-CI-bound); Task 2.3
+/// Mac timing and Task 3.2 remaining cells stay open.
 #[kithara::test]
 fn measured_cells_select_their_route_on_the_target() {
     macro_rules! check_measured_cells {
@@ -877,5 +891,7 @@ fn measured_cells_select_their_route_on_the_target() {
     }
     check_measured_cells!(
         crossover => [Simd, Scalar, Simd],
+        // x86_64 from Linux deep-bench (#1338); Apple restated as declared.
+        ratio_ramp => [Scalar, Simd, Simd],
     );
 }
