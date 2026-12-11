@@ -1,13 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::task::Wake;
-use std::task::Waker;
-
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::sync::Weak;
-use kithara_platform::{
-    maybe_send::{MaybeSend, MaybeSync},
-    sync::Arc,
-};
+use kithara_platform::maybe_send::{MaybeSend, MaybeSync};
 use kithara_play::{HostedDeck, PlayError};
 
 use crate::{DeckId, HostOwner};
@@ -45,42 +36,59 @@ pub(crate) trait DeckInbox: MaybeSend + MaybeSync + 'static {
     fn post(&self, message: DeckMsg) -> Result<(), PlayError>;
 
     #[cfg(target_arch = "wasm32")]
-    fn waker(self: Arc<Self>, message: DeckMsg) -> Waker;
+    fn waker(self: kithara_platform::sync::Arc<Self>, message: DeckMsg) -> std::task::Waker;
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct DeckWake {
-    message: DeckMsg,
-    inbox: Weak<dyn DeckInbox>,
-}
+mod platform {
+    use std::task::{Wake, Waker};
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) struct DeckWake;
+    use kithara_platform::sync::{Arc, Weak};
 
-impl DeckWake {
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn waker(inbox: &Arc<dyn DeckInbox>, message: DeckMsg) -> Waker {
-        inbox.clone().waker(message)
+    use super::{DeckInbox, DeckMsg};
+
+    pub(crate) struct DeckWake {
+        message: DeckMsg,
+        inbox: Weak<dyn DeckInbox>,
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn waker(inbox: &Arc<dyn DeckInbox>, message: DeckMsg) -> Waker {
-        Waker::from(Arc::new(Self {
-            message,
-            inbox: Arc::downgrade(inbox),
-        }))
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Wake for DeckWake {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
+    impl DeckWake {
+        pub(crate) fn waker(inbox: &Arc<dyn DeckInbox>, message: DeckMsg) -> Waker {
+            Waker::from(Arc::new(Self {
+                message,
+                inbox: Arc::downgrade(inbox),
+            }))
+        }
     }
 
-    fn wake_by_ref(self: &Arc<Self>) {
-        if let Some(inbox) = self.inbox.upgrade() {
-            drop(inbox.post(self.message));
+    impl Wake for DeckWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            if let Some(inbox) = self.inbox.upgrade() {
+                drop(inbox.post(self.message));
+            }
         }
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use std::task::Waker;
+
+    use kithara_platform::sync::Arc;
+
+    use super::{DeckInbox, DeckMsg};
+
+    pub(crate) struct DeckWake;
+
+    impl DeckWake {
+        pub(crate) fn waker(inbox: &Arc<dyn DeckInbox>, message: DeckMsg) -> Waker {
+            inbox.clone().waker(message)
+        }
+    }
+}
+
+pub(crate) use platform::DeckWake;

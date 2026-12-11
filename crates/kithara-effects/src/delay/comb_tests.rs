@@ -454,46 +454,50 @@ fn an_invalid_cutoff_is_refused() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[global_allocator]
-static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+mod native {
+    use super::*;
 
-#[kithara::test(native)]
-fn feedback_comb_process_retime_and_retune_never_allocate() {
-    use assert_no_alloc::assert_no_alloc;
+    #[global_allocator]
+    static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
-    const FRAMES: usize = 1024;
-    const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
-    const PLANE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(FRAMES + 7);
-    const WINDOW: NonZeroUsize = NonZeroUsize::MIN.saturating_add(299);
-    let section = SvfDesign::new(
-        NonZeroU32::new(48_000).expect("rate"),
-        1500.0,
-        0.25,
-        Response::LowPass,
-    )
-    .expect("design");
-    let line = DelayLine::new(TWO, PLANE, &pools()).expect("comb fits");
-    let tap = line.tap(300.5).expect("fixture tap fits the line");
-    let mut comb = Comb::new(line, tap, WINDOW, section, 0.5);
-    let near = comb.tap(100.0).expect("tap in range");
-    let far = comb.tap(700.25).expect("tap in range");
-    let input = vec![vec![0.25_f32; FRAMES]; TWO.get()];
-    let mut output = vec![vec![0.0_f32; FRAMES]; TWO.get()];
-    assert_no_alloc(|| {
-        for tap in [near, far] {
-            comb.retime(tap);
-            comb.process(&input, &mut output, 0..FRAMES)
-                .expect("planes cover the block");
-        }
-        comb.set_gain(0.25);
-        comb.set_cross(TWO);
-        let design = SvfDesign::new(
+    #[kithara::test(native)]
+    fn feedback_comb_process_retime_and_retune_never_allocate() {
+        use assert_no_alloc::assert_no_alloc;
+
+        const FRAMES: usize = 1024;
+        const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
+        const PLANE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(FRAMES + 7);
+        const WINDOW: NonZeroUsize = NonZeroUsize::MIN.saturating_add(299);
+        let section = SvfDesign::new(
             NonZeroU32::new(48_000).expect("rate"),
-            2300.0,
-            1.0,
-            Response::HighPass,
+            1500.0,
+            0.25,
+            Response::LowPass,
         )
         .expect("design");
-        comb.retune(design);
-    });
+        let line = DelayLine::new(TWO, PLANE, &pools()).expect("comb fits");
+        let tap = line.tap(300.5).expect("fixture tap fits the line");
+        let mut comb = Comb::new(line, tap, WINDOW, section, 0.5);
+        let near = comb.tap(100.0).expect("tap in range");
+        let far = comb.tap(700.25).expect("tap in range");
+        let input = vec![vec![0.25_f32; FRAMES]; TWO.get()];
+        let mut output = vec![vec![0.0_f32; FRAMES]; TWO.get()];
+        assert_no_alloc(|| {
+            for tap in [near, far] {
+                comb.retime(tap);
+                comb.process(&input, &mut output, 0..FRAMES)
+                    .expect("planes cover the block");
+            }
+            comb.set_gain(0.25);
+            comb.set_cross(TWO);
+            let design = SvfDesign::new(
+                NonZeroU32::new(48_000).expect("rate"),
+                2300.0,
+                1.0,
+                Response::HighPass,
+            )
+            .expect("design");
+            comb.retune(design);
+        });
+    }
 }

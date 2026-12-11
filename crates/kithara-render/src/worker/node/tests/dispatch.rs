@@ -8,7 +8,7 @@ use kithara_platform::sync::mpsc;
 use kithara_signal::FrameCount;
 
 use super::{
-    admission::{Node, at, capture, native_node, samples, speed},
+    admission::{Node, at, capture, native::native_node, samples, speed},
     *,
 };
 use crate::{

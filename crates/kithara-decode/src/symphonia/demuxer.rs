@@ -432,8 +432,7 @@ impl SymphoniaDemuxer {
     }
 }
 
-#[cfg(test)]
-#[cfg(all(feature = "symphonia", not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 mod tests {
     use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 

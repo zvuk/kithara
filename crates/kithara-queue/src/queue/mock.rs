@@ -47,7 +47,6 @@ pub(crate) fn downloader() -> Downloader {
         NoNetwork,
         CancelToken::never(),
     ));
-    #[cfg(not(target_arch = "wasm32"))]
     let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
     Downloader::new(config.build())
 }
