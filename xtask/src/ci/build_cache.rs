@@ -1041,6 +1041,8 @@ fn holds_a_build(directory: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     use std::{
         fs::{File, FileTimes},
         time::UNIX_EPOCH,
