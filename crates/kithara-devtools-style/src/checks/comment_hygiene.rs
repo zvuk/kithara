@@ -46,7 +46,7 @@ impl CommentHygiene {
             };
             let comments = scan_comments(&src);
             let macro_spans = collect_macro_spans(&file);
-            let new_src = apply_category_fix(
+            let new_src = apply_fix(
                 &src,
                 &comments,
                 &macro_spans,
@@ -61,7 +61,7 @@ impl CommentHygiene {
         }
         if outcome.writes == 0 {
             outcome.skipped.push(format!(
-                "{ID}: size and density violations require manual review",
+                "{ID}: density violations require manual review",
                 ID = consts::ID
             ));
         }
@@ -877,11 +877,12 @@ impl Edit {
     }
 }
 
-/// Promote each prose block that sits above an item to a doc comment, and
-/// remove every other reported block whole: a comment survives only as
-/// documentation. `reported` holds the first lines of the blocks the report
-/// names, so code the report excludes keeps its comments.
-fn apply_category_fix(
+/// Promote each prose block that sits above an item to a doc comment, remove
+/// every other reported prose block whole, and delete oversized `///` / `//!`
+/// runs whole: a comment survives only as short documentation. `reported`
+/// holds the first lines of the category blocks the report names, so code the
+/// report excludes keeps its prose comments.
+fn apply_fix(
     src: &str,
     comments: &[Comment],
     macro_spans: &[Range<usize>],
@@ -904,6 +905,57 @@ fn apply_category_fix(
                 .map(|c| Edit::Remove(removal_range(src, &c.byte_range))),
         );
     }
+    edits.extend(size_remove_edits(cfg, src, &visible));
+    apply_edits(src, edits)
+}
+
+/// Delete each contiguous `///` / `//!` run that exceeds the doc size limit.
+/// A truncated stump is still header junk, so the fix drops the whole block
+/// and leaves rewriting a short contract to a judgment pass. Whitelisted
+/// inline markup (`SAFETY:`, …) and `/* */` blocks stay report-only.
+fn size_remove_edits(cfg: &CommentHygieneConfig, src: &str, comments: &[&Comment]) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    for run in comment_runs(comments) {
+        if run[0].kind != CommentKind::Line {
+            continue;
+        }
+        if !matches!(run[0].doc_style, DocStyle::Outer | DocStyle::Inner) {
+            continue;
+        }
+        if run.len() <= cfg.doc_block_max_lines {
+            continue;
+        }
+        edits.extend(
+            run.iter()
+                .map(|c| Edit::Remove(removal_range(src, &c.byte_range))),
+        );
+    }
+    edits
+}
+
+/// Contiguous same-style line-comment runs (and each block comment alone), in
+/// source order — the same grouping `detect_size` measures.
+fn comment_runs<'a>(comments: &[&'a Comment]) -> Vec<Vec<&'a Comment>> {
+    let mut runs: Vec<Vec<&Comment>> = Vec::new();
+    for c in comments {
+        if c.kind == CommentKind::Block {
+            runs.push(vec![c]);
+            continue;
+        }
+        if let Some(last) = runs.last_mut()
+            && last[0].kind == CommentKind::Line
+            && last[0].doc_style == c.doc_style
+            && c.line_start == last[last.len() - 1].line_end + 1
+        {
+            last.push(c);
+            continue;
+        }
+        runs.push(vec![c]);
+    }
+    runs
+}
+
+fn apply_edits(src: &str, mut edits: Vec<Edit>) -> Option<String> {
     if edits.is_empty() {
         return None;
     }
@@ -924,6 +976,18 @@ fn apply_category_fix(
         }
     }
     Some(buf)
+}
+
+#[cfg(test)]
+fn apply_category_fix(
+    src: &str,
+    comments: &[Comment],
+    macro_spans: &[Range<usize>],
+    file: &File,
+    cfg: &CommentHygieneConfig,
+    reported: &HashSet<usize>,
+) -> Option<String> {
+    apply_fix(src, comments, macro_spans, file, cfg, reported)
 }
 
 fn is_standalone_line(src: &str, comment_start: usize) -> bool {
@@ -1223,7 +1287,7 @@ mod tests {
     #[test]
     fn size_doc_block_at_limit_ok() {
         let mut src = String::new();
-        for i in 0..12 {
+        for i in 0..3 {
             src.push_str(&format!("/// line {i}\n"));
         }
         src.push_str("struct S;\n");
@@ -1232,6 +1296,34 @@ mod tests {
             .filter(|v| v.key.contains(":size:"))
             .collect();
         assert!(vs.is_empty(), "got: {vs:?}");
+    }
+
+    #[test]
+    fn fix_deletes_an_oversized_file_header_whole() {
+        let src = "//! one\n//! two\n//! three\n//! four\nfn f() {}\n";
+        assert_eq!(fixed(src).as_deref(), Some("fn f() {}\n"));
+    }
+
+    #[test]
+    fn fix_deletes_an_oversized_item_doc_whole() {
+        let src = "/// one\n/// two\n/// three\n/// four\nstruct S;\n";
+        assert_eq!(fixed(src).as_deref(), Some("struct S;\n"));
+    }
+
+    #[test]
+    fn fix_keeps_a_doc_block_at_the_limit() {
+        let src = "//! one\n//! two\n//! three\nfn f() {}\n";
+        assert!(fixed(src).is_none());
+    }
+
+    #[test]
+    fn fix_leaves_oversized_markup_inline_blocks_for_manual_review() {
+        let src = "fn f() {\n    // SAFETY: a\n    // b\n    // c\n    // d\n    g();\n}\n";
+        assert!(fixed(src).is_none());
+        assert!(
+            run_all(src).iter().any(|v| v.key.contains(":size:inline")),
+            "still reported"
+        );
     }
 
     #[test]

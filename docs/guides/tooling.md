@@ -63,7 +63,11 @@ A comment inside a function body has no mechanical destination: being the only
 comment there does not make it the function's documentation - far more often it
 annotates the first statement of a long body, and a hoist would publish a wrong
 contract. Carrying a reason worth keeping into the owning item's doc is therefore
-a judgment made before the fix runs, not by it. Doc size has no autofix.
+a judgment made before the fix runs, not by it. Oversized `///` / `//!` blocks
+do have an autofix: delete the whole block. Keeping a truncated prefix would
+still leave prose junk in the header, so the fix refuses to invent a shorter
+contract. Restoring a one-to-three-line API doc is a judgment pass after the
+ratchet. Oversized whitelisted inline markup and density findings stay manual.
 
 ## Architecture Analysis
 
