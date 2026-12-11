@@ -198,8 +198,6 @@ fn apply(
         }
         Mutation::RemoveOutcome => fs::remove_file(outcome)?,
         Mutation::InjectManifestKey => {
-            // Re-seal so the checksum matches the mutated payload: refusal must
-            // be the injected `command` key itself, not a dirty checksum.
             let mut value: serde_json::Value = serde_json::from_slice(&fs::read(manifest_path)?)?;
             value
                 .get_mut("manifest")
@@ -221,8 +219,6 @@ fn apply(
             manifest::seal(manifest_path, &bumped)?;
         }
         Mutation::InjectRecordKey => {
-            // Re-seal the invocation record and the custody member that names
-            // it, so verify reaches the semantic refusal of `command`.
             let mut value: serde_json::Value = serde_json::from_slice(&fs::read(invocation)?)?;
             value
                 .get_mut("record")
@@ -280,7 +276,6 @@ fn refuse_mismatched_settings(inventory: &Inventory, original: &InvocationRecord
 }
 
 fn check_retention_and_refuse_expired(recorded: &CustodyManifest) -> Result<()> {
-    // Positive: the real retrieved envelope is within the declared retention.
     manifest::check_retention(recorded, consts::ACCEPTANCE_RETENTION_DAYS)
         .context("the retrieved envelope must stay within declared retention")?;
 
@@ -293,9 +288,6 @@ fn check_retention_and_refuse_expired(recorded: &CustodyManifest) -> Result<()> 
     Ok(())
 }
 
-/// A retrieved envelope that lost its finding cannot verify, while the sealed
-/// target classification stays the crash. Both causes remain visible: the
-/// outcome still records the crash, and verify refuses the missing member.
 fn refuse_dual_failure(envelope: &Path, recorded: &CustodyManifest, finding: &str) -> Result<()> {
     ensure!(
         recorded.outcome.classification == Classification::Crash,
@@ -316,8 +308,9 @@ fn refuse_dual_failure(envelope: &Path, recorded: &CustodyManifest, finding: &st
     copy_tree(envelope, &copy)?;
     let member = manifest::member_path(&copy, finding)?;
     fs::remove_file(&member).with_context(|| format!("removing {}", member.display()))?;
-    let error = manifest::verify(&copy, recorded)
-        .expect_err("a retrieved envelope missing its finding still verified");
+    let Err(error) = manifest::verify(&copy, recorded) else {
+        bail!("a retrieved envelope missing its finding still verified");
+    };
     let message = format!("{error:#}");
     ensure!(
         message.contains(finding) || message.contains("inspecting") || message.contains("member"),
