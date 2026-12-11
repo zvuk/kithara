@@ -303,24 +303,38 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn probe<T>(stream: Stream<T>) -> Result<Stream<T>, DecodeError>
-where
-    T: StreamType,
-{
-    spawn_blocking(move || probe_blocking(stream))
-        .await
-        .map_err(|error| DecodeError::Io {
-            source: IoError::other(format!("probe task panicked: {error}")),
-        })?
+mod platform {
+    use std::io::Error as IoError;
+
+    use kithara_platform::tokio::task::spawn_blocking;
+
+    use super::{DecodeError, Stream, StreamType, probe_blocking};
+
+    pub(super) async fn probe<T>(stream: Stream<T>) -> Result<Stream<T>, DecodeError>
+    where
+        T: StreamType,
+    {
+        spawn_blocking(move || probe_blocking(stream))
+            .await
+            .map_err(|error| DecodeError::Io {
+                source: IoError::other(format!("probe task panicked: {error}")),
+            })?
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn probe<T>(stream: Stream<T>) -> Result<Stream<T>, DecodeError>
-where
-    T: StreamType,
-{
-    probe_blocking(stream)
+mod platform {
+    use super::{DecodeError, Stream, StreamType, probe_blocking};
+
+    pub(super) async fn probe<T>(stream: Stream<T>) -> Result<Stream<T>, DecodeError>
+    where
+        T: StreamType,
+    {
+        probe_blocking(stream)
+    }
 }
+
+use platform::probe;
 
 fn probe_blocking<T>(mut stream: Stream<T>) -> Result<Stream<T>, DecodeError>
 where

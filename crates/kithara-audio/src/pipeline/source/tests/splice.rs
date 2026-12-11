@@ -525,17 +525,6 @@ fn media_info(variant: usize) -> MediaInfo {
     info
 }
 
-fn decoder_backend() -> kithara_decode::DecoderBackend {
-    #[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-    {
-        kithara_decode::DecoderBackend::Apple
-    }
-    #[cfg(not(all(feature = "apple", any(target_os = "macos", target_os = "ios"))))]
-    {
-        kithara_decode::DecoderBackend::default()
-    }
-}
-
 fn decoder_config<T: StreamType>(
     stream: &SharedStream<T>,
     backend: kithara_decode::DecoderBackend,
@@ -565,7 +554,7 @@ async fn splice_source(variants: Vec<VariantLayout>) -> SpliceFixture {
     .await
     .expect("create in-memory splice stream");
     let shared_stream = SharedStream::new(stream);
-    let backend = decoder_backend();
+    let backend = platform::decoder_backend();
     let pools = pools();
     let initial_byte_len = Arc::new(AtomicU64::new(0));
     let initial_decoder = DecodeFactory::create_from_media_info(
@@ -1858,4 +1847,18 @@ async fn hls_aac_lc_same_variant_recreate_continuity_metric(slq_layout: VariantL
         ratio < 3.0,
         "same-variant recreate discontinuity {recreate_peak:.6} is {ratio:.1}x the worst same-content segment boundary {control_peak:.6}",
     );
+}
+
+#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
+mod platform {
+    pub(super) fn decoder_backend() -> kithara_decode::DecoderBackend {
+        kithara_decode::DecoderBackend::Apple
+    }
+}
+
+#[cfg(not(all(feature = "apple", any(target_os = "macos", target_os = "ios"))))]
+mod platform {
+    pub(super) fn decoder_backend() -> kithara_decode::DecoderBackend {
+        kithara_decode::DecoderBackend::default()
+    }
 }
