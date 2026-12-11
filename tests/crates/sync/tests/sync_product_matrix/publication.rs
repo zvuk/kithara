@@ -1,16 +1,7 @@
-//! Whole-path PCM and race proof for `session-timeline-publication` tasks 6.1–6.3.
+//! Whole-path PCM and race proof for `session-timeline-publication` tasks 6.1-6.3.
 //!
 //! Owner/scope: `tests/crates/sync`. Validation: `just test run -p kithara-sync-tests`.
-//!
-//! Red-mutation invariants (contract, not left broken in git):
-//! - Frontier bypass and cached-interior bypass RED at the Render seam (Wave 2
-//!   receipt on tasks 1.1: 4/4 frontier bypass failed; production restored).
-//! - Ignoring a second participant refusal RED at the Host owner
-//!   (`a_second_member_refusal_preserves_the_root_and_first_lane`).
-//! - Timeout/commit races stay single-decision at the Render publication CAS
-//!   (`worker_expiry_and_publication_keep_both_pcm_laws_together`).
-//! Product cases below exercise the green two-lane path; those unit RED
-//! receipts remain the mutation witnesses.
+//! Red-mutation invariants stay documented by landed Render/Host receipts, not broken mutations in git.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -387,8 +378,6 @@ async fn two_sounding_take(block: usize, tempo: Option<(f64, usize)>) -> Take {
     fixture.capture_take(block, tempo).await
 }
 
-// --- 6.1: two sounding tracks + tempo edit at T ---
-
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 #[case::blocks_128(128)]
@@ -490,8 +479,6 @@ async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
     drop(rig);
 }
 
-// --- 6.2: refusal, overtake, owner delay, exact deadline, timeout/commit ---
-
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn an_exact_late_tempo_is_refused_on_two_sounding_lanes() {
@@ -583,7 +570,6 @@ async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
         .configure_tempo(60.0, TEMPO_AT)
         .await
         .expect("shared tempo waits at its exact frame");
-    // Owner stays idle across many worker quanta: only render advances PCM.
     for _ in 0..8 {
         let _ = fixture.host.render(128).await;
     }
@@ -592,8 +578,6 @@ async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
         "owner delay must not jump past the accepted frontier"
     );
     let delayed = fixture.capture_take(512, None).await;
-    // Tempo was already admitted before the delay; capture_take(None) only
-    // continues the already-accepted law, so pre-T PCM still matches control.
     prefix_matches(&control, &delayed, TEMPO_AT);
     assert_eq!(
         pcm_difference(&control.samples, &delayed.samples, WARM),
@@ -629,8 +613,6 @@ async fn a_tight_exact_deadline_keeps_one_shared_outcome() {
             );
         }
         Err(PlayError::Late) => {
-            // The frontier expired before both lanes voted: one refusal, no
-            // partial apply. Same single-decision outcome as the Render CAS.
             let grid = fixture.host.session_grid().await;
             let expected: f64 = HostSettings::builder()
                 .sample_rate(NonZeroU32::new(RATE).expect("sample rate"))
@@ -650,8 +632,6 @@ async fn a_tight_exact_deadline_keeps_one_shared_outcome() {
     assert_eq!(stream_starts() - fixture.start_baseline, 1);
     Fixture::close(fixture).await;
 }
-
-// --- 6.3: far-future replacement and conflicting seek ---
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
@@ -730,8 +710,6 @@ async fn replacing_a_far_future_start_does_not_resurrect_the_old_start() {
     assert!(silent.iter().all(|sample| *sample == 0.0));
     fixture.play(0, When::At(frame(FIRST))).await;
     fixture.render_to(WARM, 512).await;
-    // Deck 1 stays prepared and silent; only the last admitted far-future
-    // start may create its first onset.
     fixture
         .post(
             1,
@@ -901,8 +879,6 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(#[case] 
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(120)))]
 async fn shared_tempo_control_pcm_stays_clean_under_partition_variance() {
-    // Product-path partition variance beside the OfflineHostHarness cases:
-    // the existing bound tempo oracle keeps its tolerances while two decks sync.
     let sources = super::synthetic_sources().await;
     let case = SyncCase {
         decks: 2,
