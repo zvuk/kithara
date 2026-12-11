@@ -95,6 +95,8 @@ pub(crate) mod native {
                 pub(crate) fn set_active_probe(&mut self, probe: ActiveProbe) -> Option<ActiveProbe>;
                 #[call(take)]
                 pub(crate) fn take_active_probe(&mut self) -> Option<ActiveProbe>;
+                #[call(is_some)]
+                pub(crate) fn has_active_probe(&self) -> bool;
             }
         }
 
@@ -102,10 +104,6 @@ pub(crate) mod native {
             let id = self.next_probe_id;
             self.next_probe_id = self.next_probe_id.saturating_add(1);
             id
-        }
-
-        pub(crate) const fn has_active_probe(&self) -> bool {
-            self.active_probe.is_some()
         }
 
         pub(crate) fn begin_queue_loading(&mut self) -> Option<ActiveProbe> {
