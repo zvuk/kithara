@@ -1,9 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-//! Warp-owned RenderContext seam: borrowed tempo spans across tempo boundaries,
-//! equal beat progress under another partition, and zero per-callback allocation.
-
 use std::num::NonZeroU32;
 
 use ::kithara::{
