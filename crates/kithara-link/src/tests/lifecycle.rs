@@ -121,7 +121,10 @@ fn a_member_grid_publication_fences_installing_and_arming() {
         let before = deck.snapshot();
         assert!(matches!(
             rig.apply(&mut deck, old, 96_000),
-            Settled::Pending
+            Settled::Rejected {
+                reason: Rejection::Stale,
+                ..
+            }
         ));
         assert_track_unchanged(deck.snapshot().as_ref(), before.as_ref());
         assert_eq!(deck.snapshot().sync, before.sync);
@@ -172,7 +175,10 @@ fn a_receipt_under_other_facts_or_an_older_operation_commits_nothing() {
     let held = deck.snapshot();
     assert!(matches!(
         rig.apply(&mut deck, old, 96_000),
-        Settled::Pending
+        Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     assert_track_unchanged(deck.snapshot().as_ref(), held.as_ref());
     let loading = load(&mut deck, &mut rig, 6_000);
@@ -377,7 +383,13 @@ fn a_tempo_commit_retargets_only_the_member_holding_no_prepared_map() {
             assert_eq!(commands[0].0, commands[1].0);
             assert_ne!(commands[0].0, start);
             assert_eq!(commands[1].1, Command::Seek(position(0)));
-            assert!(matches!(rig.apply(deck, start, 288_000), Settled::Pending));
+            assert!(matches!(
+                rig.apply(deck, start, 288_000),
+                Settled::Rejected {
+                    reason: Rejection::Stale,
+                    ..
+                }
+            ));
             assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
         }
     }
@@ -845,7 +857,10 @@ fn an_armed_preparation_survives_a_tempo_commit_and_then_converges() {
     assert_eq!(commands.len(), 2);
     assert!(matches!(
         rig.apply(&mut deck, armed, 96_000),
-        Settled::Pending
+        Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
     rig.apply(&mut deck, commands[0].0, 0);
@@ -859,7 +874,7 @@ fn an_armed_preparation_survives_a_tempo_commit_and_then_converges() {
         Command::Play(When::At(SessionFrame::new(0)))
     );
     assert!(
-        matches!(rig.apply(&mut deck, replacement[0].0, 0), Settled::Applied { seq, .. } if seq == armed)
+        matches!(rig.apply(&mut deck, replacement[0].0, 0), Settled::Applied { seq, .. } if seq == replacement[0].0)
     );
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
 }
@@ -903,7 +918,10 @@ fn stale_host_seek_member_grid_stamp_commits_nothing() {
     let held = deck.snapshot();
     assert!(matches!(
         rig.apply(&mut deck, old, 96_000),
-        Settled::Pending
+        Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     assert_track_unchanged(deck.snapshot().as_ref(), held.as_ref());
     assert_eq!(deck.snapshot().sync, held.sync);
@@ -938,7 +956,10 @@ fn stale_host_seek_owner_grid_stamp_commits_nothing_without_topology_change() {
     let held = deck.snapshot();
     assert!(matches!(
         rig.apply(&mut deck, old, 288_000),
-        Settled::Pending
+        Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     assert_eq!(deck.snapshot().as_ref().item, item);
     assert_track_unchanged(deck.snapshot().as_ref(), held.as_ref());

@@ -1,4 +1,4 @@
-use kithara_command::{Seq, When};
+use kithara_command::{Rejection, Seq, When};
 use kithara_host::{HostOwner, api::Tempo};
 use kithara_play::{
     Bound, HostedDeck, PlayError, Player, Settled, Track, TrackClock, TrackCommand, TrackReceipt,
@@ -66,7 +66,10 @@ fn a_tempo_commit_before_the_activation_moves_it_onto_the_live_beat() {
     assert_eq!(commands[1].1, Command::Seek(position(48_000)));
     assert!(matches!(
         rig.apply(&mut deck, old, 48_000),
-        Settled::Pending
+        Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
     rig.apply(&mut deck, commands[0].0, 36_000);
@@ -102,7 +105,13 @@ fn every_pending_member_moves_in_one_transaction_onto_its_own_map() {
         assert_eq!(commands[0].0, commands[1].0);
         assert!(commands[0].0 > *old);
         assert_eq!(commands[1].1, Command::Seek(source));
-        assert!(matches!(rig.apply(deck, *old, 48_000), Settled::Pending));
+        assert!(matches!(
+            rig.apply(deck, *old, 48_000),
+            Settled::Rejected {
+                reason: Rejection::Stale,
+                ..
+            }
+        ));
         rig.apply(deck, commands[0].0, 36_000);
         assert_eq!(deck.snapshot().as_ref().position, source);
         assert_eq!(
@@ -154,7 +163,10 @@ fn an_activation_pushed_past_its_window_is_withdrawn() {
     );
     assert!(matches!(
         rig.apply(&mut deck, old, 48_000),
-        Settled::Pending
+        Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
     assert_eq!(deck.snapshot().as_ref().position, position(48_000));
@@ -171,7 +183,10 @@ fn a_replaced_member_grid_withdraws_its_preparation() {
     let held = deck.snapshot();
     assert!(matches!(
         rig.apply(&mut deck, old, 48_000),
-        Settled::Pending
+        Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     assert_eq!(deck.snapshot().as_ref().position, held.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, held.as_ref().status);
