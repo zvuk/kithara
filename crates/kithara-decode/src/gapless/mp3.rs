@@ -156,8 +156,7 @@ const fn side_info_len(header: FrameHeader) -> usize {
     }
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use kithara_test_utils::kithara;
 

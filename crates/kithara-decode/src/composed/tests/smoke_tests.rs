@@ -6,6 +6,7 @@ use kithara_test_fixtures::fixtures::tone_mp3;
 use super::{default_priming_tests::build_mp3_decoder, *};
 #[cfg(feature = "symphonia")]
 use crate::symphonia::{FileOpen, SymphoniaCodec, SymphoniaConfig, SymphoniaDemuxer};
+use crate::traits::Decoder;
 
 #[kithara::test]
 fn mp3_track_info_carries_codec_and_rate(tone_mp3: &'static [u8]) {

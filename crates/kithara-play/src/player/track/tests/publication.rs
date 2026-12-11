@@ -1,31 +1,13 @@
 use std::num::NonZeroU64;
-#[cfg(not(target_arch = "wasm32"))]
-use std::{
-    sync::atomic::{AtomicUsize, Ordering},
-    task::{Wake, Waker},
-};
 
 use kithara_audio::TrackFailureKind;
 use kithara_command::{Publication, PublicationState};
 use kithara_render::LaneApplied;
 use kithara_signal::ExponentialApproach;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_signal::SessionEpoch;
 
 use super::*;
 
 const TARGET: i64 = 1_000_000;
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-struct Wakes(AtomicUsize);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Wake for Wakes {
-    fn wake(self: Arc<Self>) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
 
 fn sounding() -> (Track, Inbox<LaneProtocol>) {
     let (mut track, inbox) = prepared_track();
@@ -339,88 +321,6 @@ fn a_delayed_owner_cannot_publish_after_the_native_deadline() {
     assert_eq!(track.lane.available(), credits);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
-#[case::same_epoch(false)]
-#[case::changed_epoch(true)]
-fn readiness_wakes_the_owner_and_epoch_change_refuses_publication(#[case] restart: bool) {
-    let wakes = Arc::new(Wakes::default());
-    let waker = Waker::from(wakes.clone());
-    let (mut track, mut inbox) = sounding();
-    let mut rig = rig();
-    let output = mock::output(None).get();
-    let mut deck = crate::DeckSnapshot {
-        epoch: Some(SessionEpoch::new(1)),
-        ..crate::DeckSnapshot::default()
-    };
-    let tempo = mock::planned_tempo();
-    let mut with_owner = |deck: &crate::DeckSnapshot, track: &mut Track, command| {
-        let pass = crate::DeckPass {
-            mix: DeckMixSettings::default(),
-            suspended: false,
-            now: frame(0),
-            delivery: FrameCount::new(0),
-            deck_delivery: FrameCount::new(0),
-            output: &output,
-            deck,
-            planned_tempo: &tempo,
-        };
-        let deck_rig: &mut DeckRig<TestPools> = &mut rig;
-        let mut scope = deck_rig.ring.scope(deck_rig.scope).expect("scope");
-        let mut out = Outbox::new(&mut scope, &mut deck_rig.dispatcher)
-            .in_pass(pass)
-            .with_waker(waker.clone());
-        if command {
-            track
-                .apply(
-                    TrackCommand::AdmitSpeed {
-                        speed: SpeedCurve::Constant(2.0),
-                        at: frame(TARGET),
-                    },
-                    &mut out,
-                )
-                .expect("candidate")
-        } else {
-            track.tick(frame(0), &mut out);
-            None
-        }
-    };
-    let seq = with_owner(&deck, &mut track, true).expect("candidate sequence");
-    prepare(&track, &mut inbox);
-    assert!(wakes.0.load(Ordering::SeqCst) > 0);
-    if restart {
-        deck.epoch = Some(SessionEpoch::new(2));
-    }
-    with_owner(&deck, &mut track, false);
-    let at = LaneFrame {
-        segment: track.segment.id,
-        frame: u64::try_from(TARGET).expect("target"),
-    };
-    if restart {
-        assert_eq!(track.projected().speed(), 1.0);
-        assert!(inbox.next_due(at, 1).is_none());
-        track.settle_lane();
-        assert!(
-            matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, reason: Rejection::Aborted }) if actual == seq)
-        );
-    } else {
-        assert_eq!(track.projected().speed(), 2.0);
-        inbox
-            .next_due(at, 1)
-            .expect("accepted candidate")
-            .apply(LaneApplied {
-                source_basis: None,
-                engine_latency: FrameCount::new(0),
-                ready: None,
-            });
-        track.settle_lane();
-        assert!(
-            matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
-        );
-    }
-    assert!(track.lane_receipt().is_none());
-}
-
 #[kithara::test]
 fn accepted_speed_retains_its_native_obligation_before_conflicting_seek() {
     let (mut track, mut inbox) = sounding();
@@ -595,87 +495,6 @@ fn ordinary_timed_speeds_publish_the_native_plan_before_the_next_edit() {
         );
     }
     assert!(track.lane_receipt().is_none());
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct InlinePreparation {
-    inbox: std::sync::Mutex<Inbox<LaneProtocol>>,
-    start: LaneFrame,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Wake for InlinePreparation {
-    fn wake(self: Arc<Self>) {
-        self.inbox
-            .lock()
-            .expect("worker inbox")
-            .prepare_timed(self.start, |_| Ok(()));
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test]
-fn preparation_during_send_wakes_the_owner_before_its_first_poll() {
-    let (mut track, inbox) = sounding();
-    let worker = Arc::new(InlinePreparation {
-        inbox: std::sync::Mutex::new(inbox),
-        start: LaneFrame {
-            segment: track.segment.id,
-            frame: 0,
-        },
-    });
-    let worker_waker = Waker::from(worker.clone());
-    assert!(
-        worker
-            .inbox
-            .lock()
-            .expect("worker inbox")
-            .poll_drain(&mut std::task::Context::from_waker(&worker_waker))
-            .is_pending()
-    );
-    let wakes = Arc::new(Wakes::default());
-    let mut rig = rig();
-    let output = mock::output(None).get();
-    let deck = crate::DeckSnapshot::default();
-    let pass = crate::DeckPass {
-        mix: DeckMixSettings::default(),
-        suspended: false,
-        now: frame(0),
-        delivery: FrameCount::new(0),
-        deck_delivery: FrameCount::new(0),
-        output: &output,
-        deck: &deck,
-        planned_tempo: &mock::planned_tempo(),
-    };
-    let deck_rig: &mut DeckRig<TestPools> = &mut rig;
-    let mut scope = deck_rig.ring.scope(deck_rig.scope).expect("scope");
-    let mut out = Outbox::new(&mut scope, &mut deck_rig.dispatcher)
-        .in_pass(pass)
-        .with_waker(Waker::from(wakes.clone()));
-    let seq = track
-        .apply(
-            TrackCommand::AdmitSpeed {
-                speed: SpeedCurve::Constant(2.0),
-                at: frame(TARGET),
-            },
-            &mut out,
-        )
-        .expect("candidate")
-        .expect("sequence");
-    let Some(crate::player::publication::SpeedAdmission::Preparing(candidate)) =
-        track.lane_commands.admission.as_ref()
-    else {
-        panic!("candidate is owned by Play")
-    };
-    assert_eq!(candidate.seq, seq);
-    assert_eq!(candidate.decision.state(), PublicationState::Ready);
-    assert_eq!(track.projected().speed(), 1.0);
-    assert!(
-        wakes.0.load(Ordering::SeqCst) > 0,
-        "already-ready admission must schedule its owner"
-    );
-    track.tick(frame(0), &mut out);
-    assert_eq!(track.projected().speed(), 2.0);
 }
 
 #[kithara::test]
@@ -1148,4 +967,184 @@ fn cancelling_a_published_shared_speed_accepts_it() {
     assert!(
         matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Wake, Waker},
+    };
+
+    use kithara_signal::SessionEpoch;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[kithara::test]
+    #[case::same_epoch(false)]
+    #[case::changed_epoch(true)]
+    fn readiness_wakes_the_owner_and_epoch_change_refuses_publication(#[case] restart: bool) {
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(wakes.clone());
+        let (mut track, mut inbox) = sounding();
+        let mut rig = rig();
+        let output = mock::output(None).get();
+        let mut deck = crate::DeckSnapshot {
+            epoch: Some(SessionEpoch::new(1)),
+            ..crate::DeckSnapshot::default()
+        };
+        let tempo = mock::planned_tempo();
+        let mut with_owner = |deck: &crate::DeckSnapshot, track: &mut Track, command| {
+            let pass = crate::DeckPass {
+                mix: DeckMixSettings::default(),
+                suspended: false,
+                now: frame(0),
+                delivery: FrameCount::new(0),
+                deck_delivery: FrameCount::new(0),
+                output: &output,
+                deck,
+                planned_tempo: &tempo,
+            };
+            let deck_rig: &mut DeckRig<TestPools> = &mut rig;
+            let mut scope = deck_rig.ring.scope(deck_rig.scope).expect("scope");
+            let mut out = Outbox::new(&mut scope, &mut deck_rig.dispatcher)
+                .in_pass(pass)
+                .with_waker(waker.clone());
+            if command {
+                track
+                    .apply(
+                        TrackCommand::AdmitSpeed {
+                            speed: SpeedCurve::Constant(2.0),
+                            at: frame(TARGET),
+                        },
+                        &mut out,
+                    )
+                    .expect("candidate")
+            } else {
+                track.tick(frame(0), &mut out);
+                None
+            }
+        };
+        let seq = with_owner(&deck, &mut track, true).expect("candidate sequence");
+        prepare(&track, &mut inbox);
+        assert!(wakes.0.load(Ordering::SeqCst) > 0);
+        if restart {
+            deck.epoch = Some(SessionEpoch::new(2));
+        }
+        with_owner(&deck, &mut track, false);
+        let at = LaneFrame {
+            segment: track.segment.id,
+            frame: u64::try_from(TARGET).expect("target"),
+        };
+        if restart {
+            assert_eq!(track.projected().speed(), 1.0);
+            assert!(inbox.next_due(at, 1).is_none());
+            track.settle_lane();
+            assert!(
+                matches!(track.lane_receipt(), Some(Settled::Rejected { seq: actual, reason: Rejection::Aborted }) if actual == seq)
+            );
+        } else {
+            assert_eq!(track.projected().speed(), 2.0);
+            inbox
+                .next_due(at, 1)
+                .expect("accepted candidate")
+                .apply(LaneApplied {
+                    source_basis: None,
+                    engine_latency: FrameCount::new(0),
+                    ready: None,
+                });
+            track.settle_lane();
+            assert!(
+                matches!(track.lane_receipt(), Some(Settled::Applied { seq: actual, .. }) if actual == seq)
+            );
+        }
+        assert!(track.lane_receipt().is_none());
+    }
+
+    struct InlinePreparation {
+        inbox: std::sync::Mutex<Inbox<LaneProtocol>>,
+        start: LaneFrame,
+    }
+
+    impl Wake for InlinePreparation {
+        fn wake(self: Arc<Self>) {
+            self.inbox
+                .lock()
+                .expect("worker inbox")
+                .prepare_timed(self.start, |_| Ok(()));
+        }
+    }
+
+    #[kithara::test]
+    fn preparation_during_send_wakes_the_owner_before_its_first_poll() {
+        let (mut track, inbox) = sounding();
+        let worker = Arc::new(InlinePreparation {
+            inbox: std::sync::Mutex::new(inbox),
+            start: LaneFrame {
+                segment: track.segment.id,
+                frame: 0,
+            },
+        });
+        let worker_waker = Waker::from(worker.clone());
+        assert!(
+            worker
+                .inbox
+                .lock()
+                .expect("worker inbox")
+                .poll_drain(&mut std::task::Context::from_waker(&worker_waker))
+                .is_pending()
+        );
+        let wakes = Arc::new(Wakes::default());
+        let mut rig = rig();
+        let output = mock::output(None).get();
+        let deck = crate::DeckSnapshot::default();
+        let pass = crate::DeckPass {
+            mix: DeckMixSettings::default(),
+            suspended: false,
+            now: frame(0),
+            delivery: FrameCount::new(0),
+            deck_delivery: FrameCount::new(0),
+            output: &output,
+            deck: &deck,
+            planned_tempo: &mock::planned_tempo(),
+        };
+        let deck_rig: &mut DeckRig<TestPools> = &mut rig;
+        let mut scope = deck_rig.ring.scope(deck_rig.scope).expect("scope");
+        let mut out = Outbox::new(&mut scope, &mut deck_rig.dispatcher)
+            .in_pass(pass)
+            .with_waker(Waker::from(wakes.clone()));
+        let seq = track
+            .apply(
+                TrackCommand::AdmitSpeed {
+                    speed: SpeedCurve::Constant(2.0),
+                    at: frame(TARGET),
+                },
+                &mut out,
+            )
+            .expect("candidate")
+            .expect("sequence");
+        let Some(crate::player::publication::SpeedAdmission::Preparing(candidate)) =
+            track.lane_commands.admission.as_ref()
+        else {
+            panic!("candidate is owned by Play")
+        };
+        assert_eq!(candidate.seq, seq);
+        assert_eq!(candidate.decision.state(), PublicationState::Ready);
+        assert_eq!(track.projected().speed(), 1.0);
+        assert!(
+            wakes.0.load(Ordering::SeqCst) > 0,
+            "already-ready admission must schedule its owner"
+        );
+        track.tick(frame(0), &mut out);
+        assert_eq!(track.projected().speed(), 2.0);
+    }
 }

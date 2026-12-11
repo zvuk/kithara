@@ -12,8 +12,7 @@ pub(crate) mod layout;
 #[cfg(feature = "symphonia")]
 mod open;
 mod packets;
-#[cfg(all(test, feature = "symphonia"))]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
 mod tests;
 pub(crate) mod track;
 

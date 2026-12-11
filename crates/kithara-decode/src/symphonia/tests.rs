@@ -18,7 +18,6 @@ use symphonia::core::{
 
 use crate::consts;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod flac {
     use symphonia::{
         core::{
@@ -744,7 +743,6 @@ fn mpa_seek_preserves_packet_position(mpeg_eight: &'static [u8]) {
     assert_eq!(packets.data(), expected.data.as_ref());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod wav {
     use std::io::Cursor;
 
