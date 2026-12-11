@@ -63,9 +63,6 @@ impl Crossover {
         route!(table::crossover => (self, input, bands))
     }
 
-    /// Inline-always, as `fearless_simd` requires of the code between
-    /// `dispatch!` and its ops, so they compile in the target-feature context.
-    #[inline(always)]
     pub(crate) fn split_simd<S: Simd>(
         simd: S,
         filter: &mut Self,
