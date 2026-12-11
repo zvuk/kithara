@@ -4,6 +4,15 @@
     clippy::unwrap_used,
     reason = "integration test crate - unwraps are acceptable in test code"
 )]
+//! Live playback through the product web graph, heard on the browser main
+//! thread's mix tap and measured against the rate the session asked the device
+//! for.
+//!
+//! `wasm-bindgen-test` picks its thread from a link-section flag that covers a
+//! whole binary, and `kithara::test` sets that flag to a dedicated worker. The
+//! product web session opens its `AudioContext` on the main thread only, so its
+//! tests get a binary whose flag says so and run through one locally owned
+//! browser session with explicit teardown.
 
 use std::num::NonZeroU32;
 
@@ -65,6 +74,7 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 const WORKER_TICK: Duration = Duration::from_millis(100);
 /// How long the tap may take to carry its second of audio.
 const AUDIO_BUDGET_MS: f64 = 15_000.0;
+const AUDIBLE_THRESHOLD: f32 = 0.01;
 const TONE_HZ: f64 = 440.0;
 const TONE_TOLERANCE: f64 = 0.02;
 /// The signal route serves every tone at full scale, so a sine has RMS
@@ -191,8 +201,6 @@ fn collect_tap(tap: &mut HeapCons<f32>, window: &mut Vec<f32>) -> usize {
 }
 
 fn first_audible_sample(samples: &[f32]) -> Option<usize> {
-    const AUDIBLE_THRESHOLD: f32 = 0.01;
-
     samples
         .chunks_exact(CHANNELS)
         .position(|frame| frame.iter().any(|sample| sample.abs() > AUDIBLE_THRESHOLD))
@@ -317,6 +325,9 @@ async fn verify_single_deck_plays_at_session_rate(host: &Host<TestPools>) {
     );
 }
 
+const DECK_TONES_HZ: [f64; 2] = [440.0, 880.0];
+const DECK_ASSETS: [SignalAsset; 2] = [SignalAsset::MP3_SINE440_60S, SignalAsset::MP3_SINE880_30S];
+
 struct DeckPair {
     requested: AtomicU32,
     applied: AtomicU32,
@@ -325,13 +336,13 @@ struct DeckPair {
 }
 
 impl DeckPair {
+    const UNAPPLIED: u32 = u32::MAX;
     const STAGES: [&str; 4] = [
         "spawning the Worker",
         "opening both decks",
         "ticking both decks",
         "past the tick loop",
     ];
-    const UNAPPLIED: u32 = u32::MAX;
 
     fn new(position: f32) -> Self {
         Self {
@@ -404,9 +415,6 @@ async fn run_deck_pair_worker(
     stop: mpsc::Receiver<()>,
     done: mpsc::Sender<()>,
 ) {
-    const DECK_ASSETS: [SignalAsset; 2] =
-        [SignalAsset::MP3_SINE440_60S, SignalAsset::MP3_SINE880_30S];
-
     pair.stage.store(1, Ordering::Relaxed);
     let mut host = wasm::remote_host(sender);
     host.attach_outputs(Tap::Master, outputs)
@@ -527,8 +535,6 @@ fn tone_and_level(window: &[f32], measured: u32) -> (f64, f32) {
 }
 
 async fn verify_two_decks_follow_the_crossfader(host: &Host<TestPools>) {
-    const DECK_TONES_HZ: [f64; 2] = [440.0, 880.0];
-
     let (sender, receiver) = wasm::worker_host_channel(host).expect("open the Worker route");
 
     let (pcm_tx, mut pcm_rx) = HeapRb::<f32>::new(TAP_CAPACITY).split();
@@ -649,24 +655,10 @@ pub fn kithara_worklet_panic_probe() {
     panic!("{PANIC_PROBE_PAYLOAD}");
 }
 
-#[wasm_bindgen]
-extern "C" {
-    type ImportMeta;
-
-    #[wasm_bindgen(method, getter)]
-    fn url(this: &ImportMeta) -> js_sys::JsString;
-
-    #[wasm_bindgen(js_namespace = import, js_name = meta, thread_local_v2)]
-    static IMPORT_META: ImportMeta;
-}
-
-#[kithara::flash(io)]
-#[kithara_test_utils::kithara::hang_watchdog]
-async fn reported_from_the_render_scope(probe_name: &str) -> String {
-    /// Loads the bindgen module into an `AudioWorkletGlobalScope`, calls the named
-    /// export there and resolves to what `console.error` received. A call that
-    /// traps still resolves: the diagnostic under test is written before the trap.
-    const WORKLET_PROBE: &str = r#"
+/// Loads the bindgen module into an `AudioWorkletGlobalScope`, calls the named
+/// export there and resolves to what `console.error` received. A call that
+/// traps still resolves: the diagnostic under test is written before the trap.
+const WORKLET_PROBE: &str = r#"
 const source = `
 registerProcessor("kithara-diagnostic-probe", class extends AudioWorkletProcessor {
   constructor(options) {
@@ -707,6 +699,20 @@ return reported.finally(() => {
 });
 "#;
 
+#[wasm_bindgen]
+extern "C" {
+    type ImportMeta;
+
+    #[wasm_bindgen(method, getter)]
+    fn url(this: &ImportMeta) -> js_sys::JsString;
+
+    #[wasm_bindgen(js_namespace = import, js_name = meta, thread_local_v2)]
+    static IMPORT_META: ImportMeta;
+}
+
+#[kithara::flash(io)]
+#[kithara_test_utils::kithara::hang_watchdog]
+async fn reported_from_the_render_scope(probe_name: &str) -> String {
     let probe = js_sys::Function::new_with_args(
         "moduleUrl, wasmModule, wasmMemory, probeName",
         WORKLET_PROBE,

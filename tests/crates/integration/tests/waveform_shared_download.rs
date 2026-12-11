@@ -1,4 +1,9 @@
 #![cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+//! End-to-end proof that a waveform analysis and a concurrent player of
+//! the same URL, sharing one app-wide `AssetStore`, cooperate on a single
+//! network download. This exercises the production
+//! `kithara_app::waveform::TrackAnalysisRunner` (open + preload + shared
+//! analysis-worker decode), not a bare `Resource`.
 #![forbid(unsafe_code)]
 use std::{
     num::NonZeroU32,
@@ -24,6 +29,7 @@ use kithara_integration_tests::{ModeledServer, mock::LaneAudio};
 use kithara_test_fixtures::integration_fixtures::audio_wav_44100;
 
 const RATE: NonZeroU32 = NonZeroU32::new(44_100).expect("fixture rate is non-zero");
+const CHUNK_SECONDS: NonZeroU32 = NonZeroU32::new(16).expect("fixture chunk duration is non-zero");
 
 #[derive(Clone)]
 struct CountState {
@@ -53,9 +59,6 @@ fn drain_to_eof(mut audio: LaneAudio<Stream<File<AppPools>>, AppPools>) -> bool 
 
 #[kithara::test(tokio, timeout(Duration::from_secs(2)), hang_timeout_secs(2))]
 async fn waveform_and_player_share_one_get(audio_wav_44100: &'static [u8]) {
-    const CHUNK_SECONDS: NonZeroU32 =
-        NonZeroU32::new(16).expect("fixture chunk duration is non-zero");
-
     // 1s stereo WAV.
     let wav = Arc::new(audio_wav_44100.to_vec());
     let gets = Arc::new(AtomicUsize::new(0));
