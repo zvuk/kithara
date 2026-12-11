@@ -51,7 +51,7 @@ where
 }
 
 #[must_use]
-pub fn pod_write_to_slice<T>(value: &T, out: &mut [u8]) -> bool
+pub const fn pod_write_to_slice<T>(value: &T, out: &mut [u8]) -> bool
 where
     T: ApplePod,
 {

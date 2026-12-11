@@ -21,7 +21,7 @@ pub fn reconstructed_peak(samples: &[f32]) -> f32 {
                 else {
                     continue;
                 };
-                value += (sample * sinc) * window;
+                value = f32::mul_add(sample * sinc, window, value);
             }
             peak = peak.max(value.abs());
         }
@@ -34,30 +34,6 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{reconstructed_peak, true_peak_kernel};
-
-    const MIXED: [f32; 97] = {
-        let pattern = [0.13, -0.71, 0.333_333_34, -0.125, 0.91, -0.001, 0.49];
-        let mut samples = [0.0; 97];
-        let mut index = 0;
-        while index < samples.len() {
-            samples[index] = pattern[index % pattern.len()];
-            index += 1;
-        }
-        samples
-    };
-    const LEADING: [f32; 97] = {
-        let mut samples = [0.0; 97];
-        samples[0] = 0.73;
-        samples[1] = -0.41;
-        samples
-    };
-    const TRAILING: [f32; 97] = {
-        let mut samples = [0.0; 97];
-        samples[64] = -0.51;
-        samples[95] = 0.37;
-        samples[96] = -0.83;
-        samples
-    };
 
     fn scalar_reference(samples: &[f32]) -> f32 {
         let (sinc, window) = true_peak_kernel();
@@ -83,6 +59,30 @@ mod tests {
 
     #[kithara::test]
     fn prepared_kernel_preserves_scalar_rounding_and_both_boundaries() {
+        const MIXED: [f32; 97] = {
+            let pattern = [0.13, -0.71, 0.333_333_34, -0.125, 0.91, -0.001, 0.49];
+            let mut samples = [0.0; 97];
+            let mut index = 0;
+            while index < samples.len() {
+                samples[index] = pattern[index % pattern.len()];
+                index += 1;
+            }
+            samples
+        };
+        const LEADING: [f32; 97] = {
+            let mut samples = [0.0; 97];
+            samples[0] = 0.73;
+            samples[1] = -0.41;
+            samples
+        };
+        const TRAILING: [f32; 97] = {
+            let mut samples = [0.0; 97];
+            samples[64] = -0.51;
+            samples[95] = 0.37;
+            samples[96] = -0.83;
+            samples
+        };
+
         for samples in [&MIXED, &LEADING, &TRAILING] {
             for length in [0, 31, 32, 33, 64, 65, 97] {
                 let samples = &samples[..length];

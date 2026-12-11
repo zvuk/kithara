@@ -41,15 +41,16 @@ impl LayoutHasher {
         Self { hasher }
     }
 
+    /// Finalize the digest and encode the truncated layout hex key.
+    #[must_use]
+    pub fn finish(self) -> String {
+        let hash = self.hasher.finalize();
+        hex::encode(&hash[..consts::HASH_BYTES])
+    }
+
     /// Feed raw domain or discriminator bytes without a length prefix.
     pub fn update_bytes(&mut self, bytes: &[u8]) {
         self.hasher.update(bytes);
-    }
-
-    /// Feed a count or byte length encoded as big-endian `u64`.
-    pub fn update_len(&mut self, value: usize) {
-        self.hasher
-            .update(u64::try_from(value).unwrap_or(u64::MAX).to_be_bytes());
     }
 
     /// Feed a length-prefixed byte field.
@@ -58,11 +59,10 @@ impl LayoutHasher {
         self.hasher.update(value);
     }
 
-    /// Finalize the digest and encode the truncated layout hex key.
-    #[must_use]
-    pub fn finish(self) -> String {
-        let hash = self.hasher.finalize();
-        hex::encode(&hash[..consts::HASH_BYTES])
+    /// Feed a count or byte length encoded as big-endian `u64`.
+    pub fn update_len(&mut self, value: usize) {
+        self.hasher
+            .update(u64::try_from(value).unwrap_or(u64::MAX).to_be_bytes());
     }
 }
 

@@ -49,45 +49,6 @@ struct Queued {
 }
 
 impl Slots {
-    pub(super) fn register_waker(&self, waker: &std::task::Waker) {
-        self.cancel_waker.register(waker);
-    }
-
-    fn queued(&self, entry: SlotEntry) -> Queued {
-        let waker = Arc::clone(&self.cancel_waker);
-        let guards = entry.cmd.cancel.on_cancel(move || waker.wake());
-        Queued {
-            entry,
-            _cancel_wakes: guards,
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.slots.iter().map(VecDeque::len).sum()
-    }
-
-    pub(super) fn has_work(&self) -> bool {
-        self.slots.iter().any(|slot| !slot.is_empty())
-    }
-
-    delegate::delegate! {
-        to self.urgent_notify {
-            #[call(notify_one)]
-            pub(super) fn notify_urgent(&self);
-            #[call(notified)]
-            pub(super) fn urgent_notified(&self) -> impl Future<Output = ()> + '_;
-        }
-    }
-
-    pub(super) fn take(&mut self, range: Range<usize>) -> BatchGroup {
-        BatchGroup::from_iter(
-            self.slots[range]
-                .iter_mut()
-                .flat_map(|slot| slot.drain(..))
-                .map(|queued| queued.entry),
-        )
-    }
-
     pub(super) fn cancel_all(&mut self, cancelled: &mut CancelledBatch) {
         for slot in &mut self.slots {
             for entry in slot.drain(..) {
@@ -123,6 +84,27 @@ impl Slots {
                 priority,
             });
         }
+    }
+
+    pub(super) fn has_work(&self) -> bool {
+        self.slots.iter().any(|slot| !slot.is_empty())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.slots.iter().map(VecDeque::len).sum()
+    }
+
+    fn queued(&self, entry: SlotEntry) -> Queued {
+        let waker = Arc::clone(&self.cancel_waker);
+        let guards = entry.cmd.cancel.on_cancel(move || waker.wake());
+        Queued {
+            entry,
+            _cancel_wakes: guards,
+        }
+    }
+
+    pub(super) fn register_waker(&self, waker: &std::task::Waker) {
+        self.cancel_waker.register(waker);
     }
 
     pub(super) fn requeue_pending(
@@ -201,6 +183,24 @@ impl Slots {
             if slot <= 1 {
                 self.urgent_notify.notify_one();
             }
+        }
+    }
+
+    pub(super) fn take(&mut self, range: Range<usize>) -> BatchGroup {
+        BatchGroup::from_iter(
+            self.slots[range]
+                .iter_mut()
+                .flat_map(|slot| slot.drain(..))
+                .map(|queued| queued.entry),
+        )
+    }
+
+    delegate::delegate! {
+        to self.urgent_notify {
+            #[call(notify_one)]
+            pub(super) fn notify_urgent(&self);
+            #[call(notified)]
+            pub(super) fn urgent_notified(&self) -> impl Future<Output = ()> + '_;
         }
     }
 }

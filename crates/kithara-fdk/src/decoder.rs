@@ -64,25 +64,6 @@ impl Decoder {
         Ok(decoder)
     }
 
-    /// Reads channel types and sub-indices for the actual interleaved output buffer.
-    ///
-    /// # Errors
-    /// Returns an error if native output metadata is absent or invalid.
-    pub fn output_channels(
-        &self,
-    ) -> Result<impl ExactSizeIterator<Item = (u32, u8)> + Clone + '_, Error> {
-        let info = self.stream_info()?;
-        let count = usize::try_from(info.numChannels).map_err(|_| Error::MissingChannelMap)?;
-        if count == 0 || info.pChannelType.is_null() || info.pChannelIndices.is_null() {
-            return Err(Error::MissingChannelMap);
-        }
-        // SAFETY: FDK owns both arrays with numChannels entries until the next mutable decoder call.
-        let types = unsafe { std::slice::from_raw_parts(info.pChannelType, count) };
-        // SAFETY: the same native lifetime and length contract applies to channel sub-indices.
-        let indices = unsafe { std::slice::from_raw_parts(info.pChannelIndices, count) };
-        Ok(types.iter().copied().zip(indices.iter().copied()))
-    }
-
     /// Decodes one frame, or flushes delayed native PCM when `draining` is true.
     ///
     /// # Errors
@@ -115,6 +96,25 @@ impl Decoder {
         Ok(())
     }
 
+    /// Reads channel types and sub-indices for the actual interleaved output buffer.
+    ///
+    /// # Errors
+    /// Returns an error if native output metadata is absent or invalid.
+    pub fn output_channels(
+        &self,
+    ) -> Result<impl ExactSizeIterator<Item = (u32, u8)> + Clone + '_, Error> {
+        let info = self.stream_info()?;
+        let count = usize::try_from(info.numChannels).map_err(|_| Error::MissingChannelMap)?;
+        if count == 0 || info.pChannelType.is_null() || info.pChannelIndices.is_null() {
+            return Err(Error::MissingChannelMap);
+        }
+        // SAFETY: FDK owns both arrays with numChannels entries until the next mutable decoder call.
+        let types = unsafe { std::slice::from_raw_parts(info.pChannelType, count) };
+        // SAFETY: the same native lifetime and length contract applies to channel sub-indices.
+        let indices = unsafe { std::slice::from_raw_parts(info.pChannelIndices, count) };
+        Ok(types.iter().copied().zip(indices.iter().copied()))
+    }
+
     /// Borrows the native stream metadata until the next decoder mutation.
     ///
     /// # Errors
@@ -133,7 +133,7 @@ impl Drop for Decoder {
     }
 }
 
-fn check(status: sys::AAC_DECODER_ERROR) -> Result<(), Error> {
+const fn check(status: sys::AAC_DECODER_ERROR) -> Result<(), Error> {
     if status == sys::AAC_DECODER_ERROR_AAC_DEC_OK {
         Ok(())
     } else {

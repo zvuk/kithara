@@ -168,7 +168,7 @@ impl BungeeElastic {
         }
     }
 
-    fn reset_rate(&mut self) {
+    const fn reset_rate(&mut self) {
         self.last_request = None;
         self.rate_age_frames = 0;
         self.tail_remaining = None;

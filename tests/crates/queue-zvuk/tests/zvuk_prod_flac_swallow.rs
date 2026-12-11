@@ -37,18 +37,12 @@ const PROD_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/
 
 const OUT_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
-const BLOCKS_PER_WINDOW: usize = 8;
-/// Play long enough to cover the "skip recurs every ~30 s" window observed
-/// in production (app.log 2026-05-27).
-const PLAY_SECS: f64 = 90.0;
 /// The committed playhead advances ~one decoded chunk (~0.1 s) per
 /// `write_playhead` event from `PlayheadWrite::advance`. A single forward step
 /// beyond this is the production
 /// swallow — the playhead leaping forward by seconds with no seek (app.log
 /// showed +10.4 s in one step).
 const MAX_COMMITTED_STEP_SECS: f64 = 1.5;
-/// Wall time the queue gets to commit the loaded track as current.
-const COMMIT_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Production FLAC "swallow" guard. Repeats the reported user scenario
 /// exactly: play a production DRM master, pin the Lossless (FLAC) variant
@@ -86,6 +80,13 @@ const COMMIT_DEADLINE: Duration = Duration::from_secs(10);
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn zvuk_prod_flac_no_swallow(#[case] backend: DecoderBackend) {
+    const BLOCKS_PER_WINDOW: usize = 8;
+    /// Play long enough to cover the "skip recurs every ~30 s" window observed
+    /// in production (app.log 2026-05-27).
+    const PLAY_SECS: f64 = 90.0;
+    /// Wall time the queue gets to commit the loaded track as current.
+    const COMMIT_DEADLINE: Duration = Duration::from_secs(10);
+
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 

@@ -34,7 +34,6 @@ pub(super) const CHANNELS: u16 = 2;
 pub(super) const BLOCK_FRAMES: usize = 512;
 pub(super) const MAX_SWITCH_FRAMES: usize = 44_100;
 pub(super) const SINE_HZ: f64 = 441.0;
-const SEGMENT_SECS: f64 = 0.5;
 const SEGMENTS_PER_VARIANT: usize = 16;
 const VARIANT_COUNT: usize = 3;
 // Each encoded variant can add one tail segment and has one init resource.
@@ -188,6 +187,8 @@ pub(super) fn fixture_with_encoding(
     signal: PackagedSignal,
     gapless_encoding: GaplessEncoding,
 ) -> HlsFixtureBuilder {
+    const SEGMENT_SECS: f64 = 0.5;
+
     HlsFixtureBuilder::new()
         .variant_count(VARIANT_COUNT)
         .variant_bandwidths(vec![64_000, 256_000, 768_000])

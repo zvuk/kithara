@@ -27,7 +27,7 @@ struct Shares {
 
 impl Shares {
     /// The number a budget is judged by: whichever of the two is worse.
-    fn worst(self) -> f64 {
+    const fn worst(self) -> f64 {
         self.differing.max(self.ink)
     }
 }
@@ -61,7 +61,7 @@ impl Report {
     /// Whether every page stayed within its budget. A run given no budget
     /// decided nothing and passes.
     #[must_use]
-    pub fn passed(&self) -> bool {
+    pub const fn passed(&self) -> bool {
         self.over.is_empty()
     }
 }

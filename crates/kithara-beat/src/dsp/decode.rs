@@ -35,7 +35,8 @@ where
     else {
         return Ok((pools.get::<f32>(), f32::NEG_INFINITY));
     };
-    let states = (longest + consts::DECODE_STATE_MARGIN * tempo.tolerance_frames())
+    let states = consts::DECODE_STATE_MARGIN
+        .mul_add(tempo.tolerance_frames(), longest)
         .floor()
         .to_usize()
         .unwrap_or(0);

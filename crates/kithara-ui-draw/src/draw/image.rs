@@ -83,7 +83,7 @@ impl Image {
 
     /// The pixels, or nothing when they live on the device.
     #[must_use]
-    pub fn rgba(&self) -> Option<&Arc<[u8]>> {
+    pub const fn rgba(&self) -> Option<&Arc<[u8]>> {
         self.rgba.as_ref()
     }
 

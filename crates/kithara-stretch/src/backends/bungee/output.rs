@@ -15,36 +15,10 @@ impl OutputCursor {
         Self { chunk, consumed: 0 }
     }
 
-    fn timed_chunk(&self) -> Option<&NativeOutput> {
-        let chunk = &self.chunk;
-        (chunk.valid && chunk.end.is_finite() && chunk.frames > 0).then_some(chunk)
-    }
-
-    fn source_bound(&self, source_position: f64) -> Result<usize, ElasticError> {
-        let chunk = &self.chunk;
-        let frames = chunk
-            .frames
-            .to_f64()
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        ((source_position - chunk.begin) * frames / (chunk.end - chunk.begin))
-            .ceil()
-            .clamp(0.0, frames)
-            .to_usize()
-            .ok_or(ElasticError::SampleCountOverflow)
-    }
-
-    pub(super) fn discard_before(&mut self, source_position: f64) -> Result<bool, ElasticError> {
-        let Some(chunk) = self.timed_chunk() else {
-            return Ok(false);
-        };
-        let discard = if chunk.end <= chunk.begin {
-            chunk.frames
-        } else {
-            self.source_bound(source_position)?
-        };
-        let previous = self.consumed;
-        self.consumed = self.consumed.max(discard);
-        Ok(self.consumed > previous)
+    pub(super) fn advances(&self, previous_end: Option<f64>) -> bool {
+        self.timed_chunk().is_some_and(|chunk| {
+            chunk.end > chunk.begin && previous_end.is_none_or(|end| chunk.end > end)
+        })
     }
 
     pub(super) fn consume(
@@ -87,26 +61,6 @@ impl OutputCursor {
         Ok(frames)
     }
 
-    pub(super) fn consume_to_end(
-        &mut self,
-        audio: &PlanarBuffer,
-        source_end: f64,
-        capacity: usize,
-        output: Option<&mut [f32]>,
-        output_frame: usize,
-    ) -> Result<usize, ElasticError> {
-        let Some(chunk) = self.timed_chunk() else {
-            return Ok(0);
-        };
-        let until_end = if chunk.end <= chunk.begin {
-            0
-        } else {
-            self.source_bound(source_end)?
-        };
-        let available = until_end.saturating_sub(self.consumed);
-        self.consume(audio, available.min(capacity), output, output_frame)
-    }
-
     pub(super) fn consume_pre_cue(
         &mut self,
         audio: &PlanarBuffer,
@@ -128,18 +82,46 @@ impl OutputCursor {
         Ok(copied)
     }
 
-    pub(super) fn has_remaining(&self) -> bool {
-        self.chunk.valid && self.chunk.frames > self.consumed
+    pub(super) fn consume_to_end(
+        &mut self,
+        audio: &PlanarBuffer,
+        source_end: f64,
+        capacity: usize,
+        output: Option<&mut [f32]>,
+        output_frame: usize,
+    ) -> Result<usize, ElasticError> {
+        let Some(chunk) = self.timed_chunk() else {
+            return Ok(0);
+        };
+        let until_end = if chunk.end <= chunk.begin {
+            0
+        } else {
+            self.source_bound(source_end)?
+        };
+        let available = until_end.saturating_sub(self.consumed);
+        self.consume(audio, available.min(capacity), output, output_frame)
     }
 
-    pub(super) fn advances(&self, previous_end: Option<f64>) -> bool {
-        self.timed_chunk().is_some_and(|chunk| {
-            chunk.end > chunk.begin && previous_end.is_none_or(|end| chunk.end > end)
-        })
+    pub(super) fn discard_before(&mut self, source_position: f64) -> Result<bool, ElasticError> {
+        let Some(chunk) = self.timed_chunk() else {
+            return Ok(false);
+        };
+        let discard = if chunk.end <= chunk.begin {
+            chunk.frames
+        } else {
+            self.source_bound(source_position)?
+        };
+        let previous = self.consumed;
+        self.consumed = self.consumed.max(discard);
+        Ok(self.consumed > previous)
     }
 
     pub(super) fn end_position(&self) -> Option<f64> {
         self.timed_chunk().map(|chunk| chunk.end)
+    }
+
+    pub(super) const fn has_remaining(&self) -> bool {
+        self.chunk.valid && self.chunk.frames > self.consumed
     }
 
     pub(super) fn position(&self) -> Option<f64> {
@@ -149,7 +131,25 @@ impl OutputCursor {
             .to_f64()
             .zip(chunk.frames.to_f64())
             .map(|(consumed, frames)| consumed / frames)?;
-        Some(chunk.begin + consumed * (chunk.end - chunk.begin))
+        Some(f64::mul_add(consumed, chunk.end - chunk.begin, chunk.begin))
+    }
+
+    fn source_bound(&self, source_position: f64) -> Result<usize, ElasticError> {
+        let chunk = &self.chunk;
+        let frames = chunk
+            .frames
+            .to_f64()
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        ((source_position - chunk.begin) * frames / (chunk.end - chunk.begin))
+            .ceil()
+            .clamp(0.0, frames)
+            .to_usize()
+            .ok_or(ElasticError::SampleCountOverflow)
+    }
+
+    fn timed_chunk(&self) -> Option<&NativeOutput> {
+        let chunk = &self.chunk;
+        (chunk.valid && chunk.end.is_finite() && chunk.frames > 0).then_some(chunk)
     }
 }
 

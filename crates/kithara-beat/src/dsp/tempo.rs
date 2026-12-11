@@ -1,5 +1,3 @@
-//! The tempo the periodicity stage searches.
-
 use std::ops::RangeInclusive;
 
 use bon::bon;
@@ -105,7 +103,7 @@ impl Tempo {
 
     /// The band, in BPM.
     #[must_use]
-    pub fn band(&self) -> RangeInclusive<f32> {
+    pub const fn band(&self) -> RangeInclusive<f32> {
         self.low..=self.high
     }
 

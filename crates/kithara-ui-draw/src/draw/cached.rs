@@ -23,7 +23,7 @@ impl<K: PartialEq + Default, V> CachedValue<K, V> {
         }
     }
 
-    pub fn value(&self) -> Option<&V> {
+    pub const fn value(&self) -> Option<&V> {
         self.value.as_ref()
     }
 }

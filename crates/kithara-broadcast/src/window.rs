@@ -59,7 +59,7 @@ impl LiveWindow {
     }
 
     /// End the stream: the playlist gains `EXT-X-ENDLIST`.
-    pub fn finish(&mut self) {
+    pub const fn finish(&mut self) {
         self.finished = true;
     }
 

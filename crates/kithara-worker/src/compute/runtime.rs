@@ -187,7 +187,7 @@ pub struct ComputeRejected<T> {
 }
 
 impl<T> ComputeRejected<T> {
-    fn new(reason: ComputeSubmitError, payload: T) -> Self {
+    const fn new(reason: ComputeSubmitError, payload: T) -> Self {
         Self { reason, payload }
     }
 

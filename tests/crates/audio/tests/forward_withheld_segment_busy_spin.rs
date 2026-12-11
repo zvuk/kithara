@@ -1,12 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Regression contract for forward playback at a withheld HLS segment.
-//!
-//! The decoder must park at the real segment gate and then resume after the
-//! body arrives. Parking is measured off the `decode_step` USDT probe: a
-//! parked worker fires it only on the occasional wake, while a busy-spin fires
-//! it thousands of times over the same window.
-
 use std::{
     num::NonZeroUsize,
     sync::atomic::{AtomicBool, Ordering},
@@ -39,7 +32,6 @@ use kithara_test_utils::{kithara as watchdog, test::usdt::events_of};
 use num_traits::AsPrimitive;
 use tracing::info;
 
-const SAMPLE_RATE: u32 = 44_100;
 const CHANNELS: u16 = 2;
 /// Small segments so the boundary is reached after only a few reads.
 const SEGMENT_SIZE: usize = 32_768;
@@ -72,6 +64,8 @@ async fn gated_audio(
     hls_header_boundary: Vec<u8>,
     hls_pcm_boundary: Vec<u8>,
 ) -> (CreatedHls, SegmentGateHandle) {
+    const SAMPLE_RATE: u32 = 44_100;
+
     let init_segment = Arc::new(hls_header_boundary);
     let pcm = Arc::new(hls_pcm_boundary);
     let (segment_size, sample_bytes): (f64, f64) = (SEGMENT_SIZE.as_(), size_of::<i16>().as_());

@@ -1,13 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Completion events are published for whichever track in the player's
-//! arena reached EOF or failed, not for the one being heard:
-//! `PlayerImpl::process_notifications` walks every active slot, and a slot
-//! holds more than one track. An orphaned slot decoding ahead, or the
-//! outgoing half of a crossfade, reaches its own end while the current
-//! track has minutes left. The player names the role in `item`; only
-//! `ItemRole::Leading` may advance the queue.
-
 use kithara::{
     audio::{DecodeErrorKind, TrackFailureKind},
     events::{EventReceiver, SlotId, TrackId},
@@ -32,8 +24,6 @@ const CHANNELS: u16 = 2;
 const BLOCK_FRAMES: usize = 512;
 /// ≈ 0.74 s of rendered audio — far short of the 30 s tracks.
 const WARMUP_BLOCKS: usize = 64;
-const CROSSFADE_SECS: f32 = 1.0;
-const OUTGOING_EOF_BLOCKS: usize = 192;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Completion {
@@ -210,6 +200,9 @@ async fn background_completion_does_not_cut_the_current_track_audio(
 /// terminal notification.
 #[kithara::test(tokio, platform = all)]
 async fn outgoing_eof_does_not_advance_the_promoted_successor() {
+    const CROSSFADE_SECS: f32 = 1.0;
+    const OUTGOING_EOF_BLOCKS: usize = 192;
+
     let (harness, queue) = offline_queue_fixture_with_options(
         OfflinePlayerOptions::builder()
             .block_on_underrun(true)

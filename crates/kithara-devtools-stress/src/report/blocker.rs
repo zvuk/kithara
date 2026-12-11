@@ -1,12 +1,3 @@
-//! Reads, out of a lane's own log, what stopped it from producing evidence.
-//!
-//! A lane whose inventory or `JUnit` cannot be parsed has nothing to say about
-//! tests, so the report states the parser's complaint and stops. The parser is
-//! the last casualty, not the cause: what stopped the lane is in the log the
-//! run already collected beside the artifact it could not read. One run
-//! excluded two of its six lanes as "evidence artifact missing or invalid"
-//! while the `E0599` that kept them from compiling sat in the same directory,
-//! so the reader reconstructed by hand a cause the run had in hand.
 use std::collections::BTreeSet;
 
 use kithara_devtools_context::common::project::StressRenderBudgets;
@@ -57,7 +48,9 @@ fn diagnostic(line: &str) -> bool {
 mod tests {
     use super::*;
 
-    const BUILD_FAILURE: &str = "\
+    #[test]
+    fn the_first_diagnostic_is_the_reason_and_the_messengers_follow() {
+        const BUILD_FAILURE: &str = "\
    Compiling kithara-app v0.0.1-alpha4 (/runner/subject/crates/kithara-app)
 error[E0599]: no method named `send_modify` found for struct `Sender<T>`
    --> crates/kithara-app/src/analysis/fixtures.rs:419:24
@@ -66,8 +59,6 @@ warning: build failed, waiting for other jobs to finish...
 error: command `cargo test --no-run` exited with code 101
 ";
 
-    #[test]
-    fn the_first_diagnostic_is_the_reason_and_the_messengers_follow() {
         let found = blocker(BUILD_FAILURE, &StressRenderBudgets::default())
             .expect("a log that failed to compile names its defect");
         assert_eq!(

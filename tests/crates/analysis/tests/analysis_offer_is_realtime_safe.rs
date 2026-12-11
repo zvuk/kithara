@@ -18,9 +18,6 @@ use kithara_integration_tests::{
 };
 use kithara_test_fixtures::play_fixtures::quarter;
 
-const RATE: u32 = 44_100;
-const FRAMES: usize = 1024;
-
 #[kithara::rtsan_forbid_blocking]
 fn offer_under_rt(
     producer: &mut AnalysisProducer,
@@ -35,6 +32,9 @@ fn offer_under_rt(
 #[case::stereo(2)]
 #[case::six_channels(6)]
 fn offering_a_decoded_range_neither_blocks_nor_allocates(quarter: Vec<f32>, #[case] channels: u16) {
+    const RATE: u32 = 44_100;
+    const FRAMES: usize = 1024;
+
     let rate = NonZeroU32::new(RATE).expect("test rate is non-zero");
     let spec = AudioSpec::new(ChannelLayout::unspecified(channels), rate);
     let cancel = CancelToken::never();

@@ -23,15 +23,6 @@ pub(super) const WINDOW: usize = 6;
 pub(super) const GRACE: usize = 3;
 pub(super) const SEGMENT_FRAMES: u64 = 24_000;
 
-const CHUNK_FRAMES: usize = 2_400;
-const BUFFER_FRAMES: NonZeroUsize = match NonZeroUsize::new(512_000) {
-    Some(frames) => frames,
-    None => unreachable!(),
-};
-
-/// Non-progress watchdog: the wait resolves as soon as the segment is reported.
-const PACKAGER_DEADLINE: Duration = Duration::from_secs(20);
-
 const TONE_MARGIN: f64 = 50.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -201,6 +192,9 @@ pub(super) struct Origin {
 
 impl Origin {
     pub(super) async fn advance_to(&self, segments: u64) {
+        /// Non-progress watchdog: the wait resolves as soon as the segment is reported.
+        const PACKAGER_DEADLINE: Duration = Duration::from_secs(20);
+
         self.output
             .lock()
             .write_until(SEGMENT_FRAMES * segments + SEGMENT_FRAMES / 2);
@@ -236,6 +230,11 @@ impl Origin {
     }
 
     pub(super) fn start(samples: Vec<f32>) -> Self {
+        const BUFFER_FRAMES: NonZeroUsize = match NonZeroUsize::new(512_000) {
+            Some(frames) => frames,
+            None => unreachable!(),
+        };
+
         let scope = CancelScope::new(None);
         let worker = Worker::new(WorkerConfig::new());
         let pools = pools();
@@ -287,6 +286,8 @@ impl SignalOutput {
     }
 
     fn write_until(&mut self, target: u64) {
+        const CHUNK_FRAMES: usize = 2_400;
+
         while self.produced < target {
             let remaining = target - self.produced;
             let chunk_frames = u64::try_from(CHUNK_FRAMES).expect("test chunk fits u64");

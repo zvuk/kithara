@@ -60,20 +60,6 @@ struct CaptureBlock {
 }
 
 impl CaptureBlock {
-    /// `(lead, admitted end)` of each playing slot after this block: the
-    /// frames rendered past the slot's read mark. The admitted end is read
-    /// before the mark, so a lead is never overstated.
-    fn leads(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
-        self.after.slots.iter().filter_map(|slot| {
-            let mark = slot.mark?;
-            let &(_, admitted) = self
-                .admitted
-                .iter()
-                .find(|(segment, _)| *segment == mark.lane.segment.get())?;
-            Some((admitted.saturating_sub(mark.lane.frame), admitted))
-        })
-    }
-
     fn diagnostic(&self) -> String {
         let lane_frames = self
             .before
@@ -102,6 +88,20 @@ impl CaptureBlock {
             self.event_error,
             self.refill_probes,
         )
+    }
+
+    /// `(lead, admitted end)` of each playing slot after this block: the
+    /// frames rendered past the slot's read mark. The admitted end is read
+    /// before the mark, so a lead is never overstated.
+    fn leads(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.after.slots.iter().filter_map(|slot| {
+            let mark = slot.mark?;
+            let &(_, admitted) = self
+                .admitted
+                .iter()
+                .find(|(segment, _)| *segment == mark.lane.segment.get())?;
+            Some((admitted.saturating_sub(mark.lane.frame), admitted))
+        })
     }
 }
 

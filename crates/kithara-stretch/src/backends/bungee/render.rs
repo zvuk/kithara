@@ -168,7 +168,7 @@ impl StreamCore {
             .source_latency_frames
             .to_f64()
             .ok_or(ElasticError::SampleCountOverflow)?;
-        Ok(source_latency + rate * (native_center - source_latency))
+        Ok(rate.mul_add(native_center - source_latency, source_latency))
     }
 
     pub(super) fn render(
@@ -269,10 +269,14 @@ impl StreamCore {
                 .ok_or(ElasticError::SampleCountOverflow)?;
             let desired_position =
                 (self.grain_output_position - output_end).mul_add(rate, source_end);
-            let minimum_position =
-                previous_position + output_hop * self.rate_envelope.min_source_frames_per_output();
-            let maximum_position =
-                previous_position + output_hop * self.rate_envelope.max_source_frames_per_output();
+            let minimum_position = output_hop.mul_add(
+                self.rate_envelope.min_source_frames_per_output(),
+                previous_position,
+            );
+            let maximum_position = output_hop.mul_add(
+                self.rate_envelope.max_source_frames_per_output(),
+                previous_position,
+            );
             self.request.position = desired_position.clamp(minimum_position, maximum_position);
             self.request.reset = 0;
         }
@@ -300,10 +304,14 @@ impl StreamCore {
                 "Bungee reported an invalid running grain hop",
             ));
         }
-        let minimum_position =
-            previous_position + unit_hop * self.rate_envelope.min_source_frames_per_output();
-        let maximum_position =
-            previous_position + unit_hop * self.rate_envelope.max_source_frames_per_output();
+        let minimum_position = unit_hop.mul_add(
+            self.rate_envelope.min_source_frames_per_output(),
+            previous_position,
+        );
+        let maximum_position = unit_hop.mul_add(
+            self.rate_envelope.max_source_frames_per_output(),
+            previous_position,
+        );
         self.request.position = desired_position.clamp(minimum_position, maximum_position);
         self.request.reset = 0;
         Ok(())

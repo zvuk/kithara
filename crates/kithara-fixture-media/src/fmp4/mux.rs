@@ -56,7 +56,7 @@ pub struct Fmp4Package {
 impl Fmp4Package {
     /// A package read back from segments that were muxed earlier.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         init_segment: Vec<u8>,
         media_segments: Vec<Vec<u8>>,
         segment_durations_secs: Vec<f64>,

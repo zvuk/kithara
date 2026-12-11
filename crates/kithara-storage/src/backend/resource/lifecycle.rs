@@ -53,56 +53,6 @@ impl<D: DriverIo> ResourceCore<D> {
         self.inner.gate.notify_all();
     }
 
-    /// Notify the original observer after the canonical backing is readable,
-    /// before publishing readiness. Callers release their handover locks first
-    /// because an observer may read the resource it is recording.
-    pub(super) fn notify_commit_inner(&self, final_len: Option<u64>) {
-        if let Some(len) = final_len
-            && let Some(observer) = self.inner.observer.as_ref()
-        {
-            observer.on_commit(len);
-        }
-    }
-
-    /// Hold a reopened driver's readable snapshot in an active lifecycle until
-    /// its original observer has recorded the commit. Unlike reactivation,
-    /// this leaves the backing store and available bytes untouched.
-    pub(super) fn stage_commit_inner(&self) {
-        self.inner.committed.store(false, Ordering::Release);
-        let mut state = self.inner.gate.lock();
-        state.committed = false;
-        state.final_len = None;
-    }
-
-    /// Publish readiness after the observer has recorded availability. Whoever
-    /// sees `Committed` may evict the resource, so its record must already exist.
-    /// The displaced availability snapshot is retired to the write side.
-    pub(super) fn publish_commit_inner(&self, final_len: Option<u64>) {
-        self.inner.committed.store(true, Ordering::Release);
-
-        {
-            let mut state = self.inner.gate.lock();
-            state.committed = true;
-            state.final_len = final_len;
-            if let Some(len) = final_len
-                && len > 0
-            {
-                self.inner.edit_available(state, |available| {
-                    available.insert(0..len);
-                    if let Some(window) = self.inner.driver.valid_window() {
-                        if window.start > 0 {
-                            available.remove(0..window.start);
-                        }
-                        if window.end < len {
-                            available.remove(window.end..len);
-                        }
-                    }
-                });
-            }
-        }
-        self.inner.gate.notify_all();
-    }
-
     /// The committed snapshot stays published across a `reactivate`, so this confirms the lock-free
     /// lifecycle flag is still committed before trusting the snapshot's length as the resource's
     /// final length.
@@ -134,6 +84,46 @@ impl<D: DriverIo> ResourceCore<D> {
             .gaps(&(from..upper))
             .next()
             .map(|gap| gap.start..gap.end.min(upper))
+    }
+
+    /// Notify the original observer after the canonical backing is readable,
+    /// before publishing readiness. Callers release their handover locks first
+    /// because an observer may read the resource it is recording.
+    pub(super) fn notify_commit_inner(&self, final_len: Option<u64>) {
+        if let Some(len) = final_len
+            && let Some(observer) = self.inner.observer.as_ref()
+        {
+            observer.on_commit(len);
+        }
+    }
+
+    /// Publish readiness after the observer has recorded availability. Whoever
+    /// sees `Committed` may evict the resource, so its record must already exist.
+    /// The displaced availability snapshot is retired to the write side.
+    pub(super) fn publish_commit_inner(&self, final_len: Option<u64>) {
+        self.inner.committed.store(true, Ordering::Release);
+
+        {
+            let mut state = self.inner.gate.lock();
+            state.committed = true;
+            state.final_len = final_len;
+            if let Some(len) = final_len
+                && len > 0
+            {
+                self.inner.edit_available(state, |available| {
+                    available.insert(0..len);
+                    if let Some(window) = self.inner.driver.valid_window() {
+                        if window.start > 0 {
+                            available.remove(0..window.start);
+                        }
+                        if window.end < len {
+                            available.remove(window.end..len);
+                        }
+                    }
+                });
+            }
+        }
+        self.inner.gate.notify_all();
     }
 
     /// A new write generation starts armed: `abandon` only waives the anti-hang stamp for the
@@ -174,6 +164,16 @@ impl<D: DriverIo> ResourceCore<D> {
         }
         let state = self.inner.gate.lock();
         !state.committed && state.failed.is_none()
+    }
+
+    /// Hold a reopened driver's readable snapshot in an active lifecycle until
+    /// its original observer has recorded the commit. Unlike reactivation,
+    /// this leaves the backing store and available bytes untouched.
+    pub(super) fn stage_commit_inner(&self) {
+        self.inner.committed.store(false, Ordering::Release);
+        let mut state = self.inner.gate.lock();
+        state.committed = false;
+        state.final_len = None;
     }
 
     pub(super) fn status_inner(&self) -> ResourceStatus {
