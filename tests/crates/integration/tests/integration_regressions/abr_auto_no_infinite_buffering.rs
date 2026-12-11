@@ -24,11 +24,6 @@ use url::Url;
 const STORM_ROUNDS: usize = 10;
 const VARIANT_COUNT: usize = 3;
 const SEGMENTS_PER_VARIANT: usize = 12;
-/// First media segment stays pending for this modeled delay so the ABR
-/// mode/cap storm lands while the stream is still buffering. The delay is
-/// flash-aware through the modeled downloader; it is not a wall readiness
-/// wait and must not be confused with the rejected stalled-ABR
-/// OutputAvailable readiness candidate.
 const FIRST_SEGMENT_DELAY_MS: u64 = 2_000;
 const BANDWIDTHS: [u64; VARIANT_COUNT] = [64_000, 192_000, 512_000];
 const CAPS: [Option<u64>; VARIANT_COUNT] = [Some(96_000), Some(256_000), None];

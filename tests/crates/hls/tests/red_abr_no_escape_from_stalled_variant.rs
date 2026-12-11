@@ -41,7 +41,7 @@
 //!      `current_variant != 0` and drained chunk variants therefore pin the
 //!      fix specifically.
 //!   3. Progress: the default two-second downloader soft timeout remains
-//!      load-bearing (virtual elapsed through open ≥ 2 s). Under Flash the
+//!      load-bearing (virtual elapsed through open >= 2 s). Under Flash the
 //!      modeled fixture must finish the whole scenario in under one wall
 //!      second. The rejected readiness-only patch that waited on the first
 //!      `OutputAvailable` after `load()` is not this proof — it left both
@@ -73,21 +73,11 @@ mod consts {
     pub(super) const VARIANT_COUNT: usize = 3;
     pub(super) const SEGMENTS_PER_VARIANT: usize = 8;
     pub(super) const SEGMENT_DURATION_S: f64 = 2.0;
-    /// Variant 0 cheapest so `auto(0)` starts there and even a modest
-    /// throughput estimate justifies an up-switch off it.
     pub(super) const BANDWIDTHS: [u64; 3] = [48_000, 512_000, 2_048_000];
-    /// Withhold variant 0 / segment 0 far longer than the whole test —
-    /// effectively "this segment never arrives".
     pub(super) const STALL_MS: u64 = 600_000;
-    /// Chunks that prove real playback advanced past startup.
     pub(super) const MIN_CHUNKS: usize = 10;
-    /// Default [`DownloaderConfig::soft_timeout`]: the stall detector must
-    /// still wait this virtual interval before `EscapeStalled`.
     pub(super) const SOFT_TIMEOUT: Duration = Duration::from_secs(2);
-    /// Drain budget. A healthy escape fills the ring in well under a second;
-    /// the livelock spins on `Pending` for the whole window.
     pub(super) const DRAIN_BUDGET: Duration = Duration::from_secs(10);
-    /// Flash wall bound for the complete modeled scenario.
     pub(super) const FLASH_WALL_BUDGET: Duration = Duration::from_secs(1);
 }
 
@@ -123,9 +113,6 @@ async fn abr_escapes_stalled_initial_variant(
             .build(),
         TrackConfig::builder().block_on_underrun(true).build(),
     );
-    // Soft-timeout progress is owned by the open/preload receipt: the stalled
-    // variant 0 fetch must cross the default 2 s detector before EscapeStalled
-    // can admit a deliverable variant's decoded preload.
     let proof_wall = WallInstant::now();
     let proof_virtual = Instant::now();
     let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)
@@ -133,20 +120,8 @@ async fn abr_escapes_stalled_initial_variant(
         .expect("audio creation");
     let load_virtual = proof_virtual.elapsed();
 
-    // Clone the live ABR handle to read `current_variant` after the drain —
-    // the `Arc<AbrState>` it holds outlives `audio` (dropped inside the
-    // blocking closure), so the read reflects the last committed variant.
     let abr = audio.abr_handle();
 
-    // Offline-pull drain on a dedicated thread (`block_on_underrun`): a ring
-    // underrun blocks in the engine-aware park (`ThreadWake::wait_timeout`) instead of
-    // returning `Pending`, so this thread yields the CPU to the current-thread
-    // runtime that drives the HLS fetch/scheduler tasks. A sleep-poll loop is
-    // the wrong pattern here: under the flash virtual clock `thread::sleep`
-    // collapses to ~0 real time, so the poll loop busy-spins and starves the
-    // runtime's in-flight segment fetch — the escape commits and the recreate
-    // starts, but the new variant's bytes never land. The engine-aware park is
-    // the canonical offline-consumer contract (pull, never sleep-poll).
     let drained = spawn_blocking(move || {
         let deadline = Instant::now() + consts::DRAIN_BUDGET;
         let mut chunks = 0usize;
