@@ -12,10 +12,6 @@ pub(crate) fn ratio_ramp(output: &mut [f64], first: u64, divisor: NonZeroU64) ->
     route!(table::ratio_ramp => (output, first, divisor))
 }
 
-/// Plain scalar form measured as the `scalar` route row. Lives in `backend`
-/// so Criterion and metabench list `simd` / `scalar` / `entry` through
-/// `routes!` on both Linux and Mac hosts. The Apple aarch64 cell stays
-/// unbound by Mac CI timing (Task 2.3); do not change it from bench guesses.
 pub(in crate::backend) fn ratio_scalar(
     output: &mut [f64],
     first: u64,
