@@ -465,6 +465,7 @@ mod tests {
                 exit_code: Some(1),
                 notes: Vec::new(),
                 findings: vec![finding.to_string_lossy().into_owned()],
+                diagnostics: Vec::new(),
             },
         )
         .expect("outcome");

@@ -23,6 +23,7 @@ use super::{
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Scope<'a> {
     Campaign { seconds: u64 },
+    Corpus { dir: &'a Path, seconds: u64 },
     Replay { input: &'a Path },
 }
 
@@ -81,6 +82,12 @@ pub(crate) fn run(
             let c = prepare_corpus(&root, &target.policy, &cdir)?;
             (InvocationMode::Campaign, c, None, None)
         }
+        Scope::Corpus { dir, .. } => (
+            InvocationMode::Campaign,
+            Some(corpus_identity(&root, dir)?),
+            None,
+            None,
+        ),
         Scope::Replay { input } => {
             let resolved = resolve_path(input)?;
             let identity = input_identity(&root, &resolved)?;
@@ -112,7 +119,7 @@ pub(crate) fn run(
     };
     let sealed = invocation.seal(&receipts.join(format!("invocation-{stamp}.json")))?;
     let target_arg = match scope {
-        Scope::Campaign { .. } => working_corpus.as_deref(),
+        Scope::Campaign { .. } | Scope::Corpus { .. } => working_corpus.as_deref(),
         Scope::Replay { .. } => replay_input.as_deref(),
     };
     let (text, success, exit_code) =
@@ -138,9 +145,18 @@ pub(crate) fn run(
         .collect();
     let findings = text
         .lines()
-        .filter_map(|l| l.trim().strip_prefix(consts::ARTIFACT_NOTE))
-        .map(|s| s.trim().to_owned())
+        .filter_map(|l| l.split_once(consts::ARTIFACT_NOTE))
+        .map(|(_, path)| path.trim().to_owned())
         .collect();
+    let mut diagnostics: Vec<String> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .rev()
+        .take(consts::DIAGNOSTIC_LINES)
+        .map(str::to_owned)
+        .collect();
+    diagnostics.reverse();
     let outcome_path = receipts.join(format!("outcome-{stamp}.json"));
     let outcome = OutcomeRecord {
         kind: consts::OUTCOME_KIND.to_owned(),
@@ -151,6 +167,7 @@ pub(crate) fn run(
         exit_code,
         notes,
         findings,
+        diagnostics,
     };
     record::write_pretty(&outcome_path, &outcome)?;
     Ok(Outcome {
@@ -266,6 +283,37 @@ fn admit_options_from_help(help: &str, options: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn corpus_identity(root: &Path, dir: &Path) -> Result<CorpusIdentity> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            files.push(CorpusFile {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                bytes: entry.metadata()?.len(),
+                sha256: record::sha256_file(&entry.path())?,
+            });
+        }
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    ensure!(
+        !files.is_empty(),
+        "corpus {} declares no seed",
+        dir.display()
+    );
+    let listing: String = files
+        .iter()
+        .map(|f| format!("{}:{}\n", f.name, f.sha256))
+        .collect();
+    let path = rel(root, dir);
+    Ok(CorpusIdentity {
+        prepared_path: path.clone(),
+        checksum: record::sha256_hex(listing.as_bytes()),
+        files,
+        working_path: path,
+    })
+}
+
 fn prepare_corpus(
     root: &Path,
     policy: &ResolvedPolicy,
@@ -310,7 +358,9 @@ fn prepare_corpus(
 
 fn process_options(policy: &ResolvedPolicy, scope: &Scope<'_>, artifacts: &Path) -> Vec<String> {
     let tail = match scope {
-        Scope::Campaign { seconds } => format!("-max_total_time={seconds}"),
+        Scope::Campaign { seconds } | Scope::Corpus { seconds, .. } => {
+            format!("-max_total_time={seconds}")
+        }
         Scope::Replay { .. } => "-runs=1".to_owned(),
     };
     let (t, r, m) = (policy.timeout_secs, policy.rss_limit_mb, policy.max_len);

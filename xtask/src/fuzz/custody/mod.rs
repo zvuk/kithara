@@ -1,6 +1,7 @@
 //! Custody of fuzz evidence: one sealed envelope per invocation, verified by a
 //! consumer that never saw the worker that produced it.
 
+mod acceptance;
 mod command;
 mod manifest;
 

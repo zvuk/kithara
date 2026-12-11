@@ -1475,46 +1475,64 @@
 # deep-fuzz / bench
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / branch
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / platforms
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / merge-request
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / quarantine
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / main
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / nightly
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / weekly
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-fuzz / release
   <require os> linux
   <require tools> cargo cargo-fuzz just
+  just test fuzz-custody acceptance
+    RUSTUP_TOOLCHAIN=1.100.0
   just test fuzz
     RUSTUP_TOOLCHAIN=1.100.0
 # deep-miri / bench
