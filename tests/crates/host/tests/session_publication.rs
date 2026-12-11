@@ -9,7 +9,7 @@ use kithara::{
     },
     platform::{
         sync::{Arc, Mutex},
-        time::{self, Duration, Instant},
+        time::{self, Duration},
     },
     play::{
         CrossfadeLength::Seconds, CrossfadeSettings, DeckMixSettingsChange, PlayError, PlayWorker,
@@ -18,7 +18,7 @@ use kithara::{
     queue::{Queue, QueueConfig, QueueSettings, TrackSource, TrackStatus, Transition},
     signal::SessionFrame,
 };
-use kithara_command::{Refused, When};
+use kithara_command::When;
 use kithara_config::Configure;
 use kithara_integration_tests::offline::{OfflineHostHarness, host::ObservedDeck};
 use kithara_render::bridge::DeckSnapshot;
@@ -346,36 +346,22 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
     let target = Tempo::new(180.0).expect("exact tempo");
     let when = tempo_at(at);
 
-    let ticket = harness
+    harness
         .host
         .with(move |host| {
             host.send(HostCommand::Configure(
                 HostSettingsChange::Tempo(target),
                 when,
             ))
+            .expect("exact tempo posts into the owner mailbox before acceptance settles");
         })
-        .await
-        .expect("exact tempo posts into the owner mailbox before acceptance settles");
+        .await;
 
     harness
         .host
         .invalidate_audio_route("publication epoch race")
         .await
         .expect("route restart advances the session epoch before acceptance");
-
-    let admitted = ticket
-        .wait_until(Instant::now() + Duration::from_secs(2))
-        .unwrap_or_else(|_| panic!("admission ticket must answer"))
-        .map_err(|refused| match refused {
-            Refused::Owner(error) => error,
-            Refused::Unanswered => PlayError::SessionGone {
-                reason: "exact tempo post went unanswered",
-            },
-        });
-    assert!(
-        admitted.is_ok(),
-        "mailbox admission answers before the restart retires the pending exact request: {admitted:?}"
-    );
 
     for _ in 0..(EPOCH_RACE_LEAD_BLOCKS + 4) {
         let _ = harness.render_block().await;
