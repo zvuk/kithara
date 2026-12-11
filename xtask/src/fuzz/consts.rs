@@ -17,3 +17,7 @@ pub(super) const CUSTODY_PREFIX: &str = "custody-";
 pub(super) const CUSTODY_KIND: &str = "kithara.fuzz.custody";
 pub(super) const CUSTODY_VERSION: u64 = 1;
 pub(super) const SECS_PER_DAY: u64 = 86_400;
+pub(super) const ACCEPTANCE_TARGET: &str = "invocation_control";
+pub(super) const ACCEPTANCE_INPUT: &[u8] = b"kithara-fuzz-custody-failure";
+pub(super) const ACCEPTANCE_DERIVED_INPUT: &[u8] = b"k";
+pub(super) const ACCEPTANCE_RETENTION_DAYS: u64 = 30;

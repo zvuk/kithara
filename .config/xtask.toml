@@ -5083,6 +5083,12 @@ artifact = { name = "miri-junit", path = "target/nextest/miri/junit.xml", when =
 # envelope beside every invocation, on failure paths too, and the declared
 # artifact carries that directory whole: the raw findings, the sealed
 # invocation records, the outcomes and the envelopes that describe them.
+#
+# The second step is the custody acceptance. It runs the deliberate failing
+# fixture, retrieves the envelope in a fresh consumer, replays the retained
+# finding through the canonical resolver and refuses every state that must not
+# become a clean verdict. `invocation_control` stays out of the campaign, so
+# an ordinary night never fails on that fixture; only this step runs it.
 [ext.ci.lanes.deep-fuzz]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5090,7 +5096,17 @@ label = "Linux"
 os = "linux"
 tools = ["cargo", "cargo-fuzz", "just"]
 program = "just"
-steps = [{ args = ["test", "fuzz"], label = "libFuzzer targets" }]
+steps = [
+  { args = [
+    "test",
+    "fuzz",
+  ], label = "libFuzzer targets" },
+  { args = [
+    "test",
+    "fuzz-custody",
+    "acceptance",
+  ], label = "Custody acceptance" },
+]
 role = "deep"
 kinds_gitlab = []
 kinds_github = ["nightly", "weekly"]
