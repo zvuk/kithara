@@ -21,40 +21,147 @@ use super::{
 use crate::PlayError;
 
 impl PlayerImpl {
-    pub(super) fn adopt_newest_epoch(&mut self, out: &mut Outbox<'_>) {
-        if self.preparation_closed() {
-            self.adoptions.newest_epoch = None;
-            return;
+    pub(super) fn segment(
+        &mut self,
+        from: Position,
+        rate: Option<NonZeroU32>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let load_entry = self.segment.load_entry;
+        let sent = self.segment_with(
+            from,
+            rate,
+            SpeedCurve::Constant(self.projected_settings().speed()),
+            out,
+        );
+        if rate.is_some() {
+            self.segment.load_entry = load_entry;
         }
-        let Some(caller) = self.adoptions.newest_epoch else {
-            return;
+        sent
+    }
+
+    pub(super) fn segment_with(
+        &mut self,
+        from: Position,
+        rate: Option<NonZeroU32>,
+        mut speed: SpeedCurve,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let final_speed = super::geometry::check_curve(&mut speed)?;
+        let change = TrackSettingsChange::Speed(final_speed);
+        let starting_speed = self.segment_start_speed(&speed)?;
+        self.check_segment(out)?;
+        let attached = self.attached();
+        let origin = if rate.is_some() {
+            self.speed_position().ok()
+        } else {
+            Some(from)
         };
-        if out.deck_available() == 0 {
-            return;
+        let segment = self.issued_segment.next();
+        let command = rate.map_or(
+            LaneCommand::Segment {
+                id: segment,
+                from,
+                speed,
+            },
+            |rate| LaneCommand::SetHostRate { id: segment, rate },
+        );
+        let commands = match starting_speed {
+            Some(speed) => vec![LaneCommand::SetSpeed(SpeedCurve::Constant(speed)), command],
+            None => vec![command],
+        };
+        let seq = self.send_lane_batch(commands, When::Next)?;
+        self.issued_segment = segment;
+        if rate.is_none() {
+            self.settings.track(seq, When::Next, change);
         }
-        let Some(slot) = self.seat.slot() else {
-            return;
-        };
-        match out.deck_owned(
-            When::Next,
-            vec![DeckPart::Adopt {
-                slot,
-                segment: self.segment.id,
-            }],
-        ) {
-            Ok(Some(seq)) => {
+        self.select_segment(
+            Segment::issued(segment, origin, starting_speed.unwrap_or(final_speed))
+                .with_request(seq),
+        );
+        self.observed_source = None;
+        self.mark = None;
+        self.resume = None;
+        if self.seat.slot().is_none() && self.loading.is_some() {
+            self.status = TrackStatus::Loading;
+        }
+        if attached {
+            let adopt = out
+                .deck_owned(
+                    When::Next,
+                    vec![DeckPart::Adopt {
+                        slot: self.seat()?,
+                        segment,
+                    }],
+                )
+                .map_err(|(error, _parts)| error)?;
+            if let Some(adopt) = adopt {
                 self.adoptions.inflight.push(Adoption {
-                    seq,
-                    caller,
-                    segment: self.segment.id,
+                    seq: adopt,
+                    caller: adopt,
+                    segment,
                     parked: None,
                     cancelled: false,
                 });
-                self.adoptions.newest_epoch = None;
             }
-            Ok(None) => {}
-            Err((error, _parts)) => warn!(%error, "the latest segment's adoption waits for room"),
+            return Ok(adopt);
         }
+        Ok(Some(seq))
+    }
+
+    pub(super) fn execute_speed(
+        &mut self,
+        speed: SpeedCurve,
+        target: f32,
+        when: When<LaneFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        if !matches!(self.status, TrackStatus::Playing { .. }) {
+            let unopened = !self.attached();
+            if let Some(loading) = self
+                .loading
+                .as_mut()
+                .filter(|loading| unopened && loading.opened.is_none())
+            {
+                loading.speed = Some((speed, target));
+                return Ok(None);
+            }
+            let load_entry = self.segment.load_entry;
+            let sent = self.segment_with(self.speed_position()?, None, speed, out);
+            self.segment.load_entry = load_entry;
+            return sent;
+        }
+        let seq = self.send_speed_programme(vec![LaneCommand::SetSpeed(speed)], when)?;
+        self.settings
+            .track(seq, when, TrackSettingsChange::Speed(target));
+        Ok(Some(seq))
+    }
+
+    fn segment_start_speed(&self, speed: &SpeedCurve) -> Result<Option<f32>, PlayError> {
+        Ok(match speed {
+            SpeedCurve::Ramp { .. } => Some(self.consumed_speed()?),
+            SpeedCurve::Steps(steps) if steps.first().is_some_and(|(at, _)| *at > 0) => {
+                Some(self.consumed_speed()?)
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn check_segment(&self, out: &Outbox<'_>) -> Result<(), PlayError> {
+        let attached = self.attached();
+        if attached && out.is_grouped() {
+            return Err(PlayError::Internal(
+                "a segment adoption cannot join a timed group".into(),
+            ));
+        }
+        let lane = self.lane.sender().ok_or(PlayError::NotReady)?;
+        if lane.available() == 0 {
+            return Err(PlayError::Full("lane"));
+        }
+        if attached && out.deck_available() == 0 {
+            return Err(PlayError::Full("deck"));
+        }
+        Ok(())
     }
 
     pub(super) fn applied(
@@ -165,181 +272,6 @@ impl PlayerImpl {
         None
     }
 
-    pub(super) fn check_segment(&self, out: &Outbox<'_>) -> Result<(), PlayError> {
-        let attached = self.attached();
-        if attached && out.is_grouped() {
-            return Err(PlayError::Internal(
-                "a segment adoption cannot join a timed group".into(),
-            ));
-        }
-        let lane = self.lane.sender().ok_or(PlayError::NotReady)?;
-        if lane.available() == 0 {
-            return Err(PlayError::Full("lane"));
-        }
-        if attached && out.deck_available() == 0 {
-            return Err(PlayError::Full("deck"));
-        }
-        Ok(())
-    }
-
-    pub(super) fn execute_speed(
-        &mut self,
-        speed: SpeedCurve,
-        target: f32,
-        when: When<LaneFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        if !matches!(self.status, TrackStatus::Playing { .. }) {
-            let unopened = !self.attached();
-            if let Some(loading) = self
-                .loading
-                .as_mut()
-                .filter(|loading| unopened && loading.opened.is_none())
-            {
-                loading.speed = Some((speed, target));
-                return Ok(None);
-            }
-            let load_entry = self.segment.load_entry;
-            let sent = self.segment_with(self.speed_position()?, None, speed, out);
-            self.segment.load_entry = load_entry;
-            return sent;
-        }
-        let seq = self.send_speed_programme(vec![LaneCommand::SetSpeed(speed)], when)?;
-        self.settings
-            .track(seq, when, TrackSettingsChange::Speed(target));
-        Ok(Some(seq))
-    }
-
-    /// Drops what the track holds only while its deck plays it.
-    pub(super) fn leave_deck(&mut self) {
-        self.segment.ready = false;
-        self.play = None;
-        self.fading_out = false;
-        self.playback_commands.clear();
-        self.adoptions.clear();
-    }
-
-    pub(super) fn release_lane(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        self.close_lane_admission();
-        if let Some(lane) = self.lane.release_needed() {
-            match out.release(lane) {
-                Ok(seq) => self.lane.releasing(Some(seq)),
-                // Dispatcher teardown retires residents before closing its inbox.
-                Err(PlayError::Closed) => self.finish_lane(),
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
-
-    fn released(&mut self, out: &mut Outbox<'_>) {
-        self.status = TrackStatus::Released;
-        self.seat.detached();
-        self.mark = None;
-        self.leave_deck();
-        if let Err(error) = self.release_lane(out) {
-            warn!(%error, "lane release waits for dispatcher room");
-        }
-    }
-
-    pub(super) fn segment(
-        &mut self,
-        from: Position,
-        rate: Option<NonZeroU32>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let load_entry = self.segment.load_entry;
-        let sent = self.segment_with(
-            from,
-            rate,
-            SpeedCurve::Constant(self.projected_settings().speed()),
-            out,
-        );
-        if rate.is_some() {
-            self.segment.load_entry = load_entry;
-        }
-        sent
-    }
-
-    fn segment_start_speed(&self, speed: &SpeedCurve) -> Result<Option<f32>, PlayError> {
-        Ok(match speed {
-            SpeedCurve::Ramp { .. } => Some(self.consumed_speed()?),
-            SpeedCurve::Steps(steps) if steps.first().is_some_and(|(at, _)| *at > 0) => {
-                Some(self.consumed_speed()?)
-            }
-            _ => None,
-        })
-    }
-
-    pub(super) fn segment_with(
-        &mut self,
-        from: Position,
-        rate: Option<NonZeroU32>,
-        mut speed: SpeedCurve,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let final_speed = super::geometry::check_curve(&mut speed)?;
-        let change = TrackSettingsChange::Speed(final_speed);
-        let starting_speed = self.segment_start_speed(&speed)?;
-        self.check_segment(out)?;
-        let attached = self.attached();
-        let origin = if rate.is_some() {
-            self.speed_position().ok()
-        } else {
-            Some(from)
-        };
-        let segment = self.issued_segment.next();
-        let command = rate.map_or(
-            LaneCommand::Segment {
-                id: segment,
-                from,
-                speed,
-            },
-            |rate| LaneCommand::SetHostRate { id: segment, rate },
-        );
-        let commands = match starting_speed {
-            Some(speed) => vec![LaneCommand::SetSpeed(SpeedCurve::Constant(speed)), command],
-            None => vec![command],
-        };
-        let seq = self.send_lane_batch(commands, When::Next)?;
-        self.issued_segment = segment;
-        if rate.is_none() {
-            self.settings.track(seq, When::Next, change);
-        }
-        self.select_segment(
-            Segment::issued(segment, origin, starting_speed.unwrap_or(final_speed))
-                .with_request(seq),
-        );
-        self.observed_source = None;
-        self.mark = None;
-        self.resume = None;
-        if self.seat.slot().is_none() && self.loading.is_some() {
-            self.status = TrackStatus::Loading;
-        }
-        if attached {
-            let adopt = out
-                .deck_owned(
-                    When::Next,
-                    vec![DeckPart::Adopt {
-                        slot: self.seat()?,
-                        segment,
-                    }],
-                )
-                .map_err(|(error, _parts)| error)?;
-            if let Some(adopt) = adopt {
-                self.adoptions.inflight.push(Adoption {
-                    seq: adopt,
-                    caller: adopt,
-                    segment,
-                    parked: None,
-                    cancelled: false,
-                });
-            }
-            return Ok(adopt);
-        }
-        Ok(Some(seq))
-    }
-
     fn settle_parts(
         &mut self,
         batch: &Batch<DeckProtocol>,
@@ -388,6 +320,74 @@ impl PlayerImpl {
         self.status = TrackStatus::Paused { at: self.position };
         self.fading_out = false;
         self.cancel_speed();
+    }
+
+    /// Drops what the track holds only while its deck plays it.
+    pub(super) fn leave_deck(&mut self) {
+        self.segment.ready = false;
+        self.play = None;
+        self.fading_out = false;
+        self.playback_commands.clear();
+        self.adoptions.clear();
+    }
+
+    fn released(&mut self, out: &mut Outbox<'_>) {
+        self.status = TrackStatus::Released;
+        self.seat.detached();
+        self.mark = None;
+        self.leave_deck();
+        if let Err(error) = self.release_lane(out) {
+            warn!(%error, "lane release waits for dispatcher room");
+        }
+    }
+
+    pub(super) fn adopt_newest_epoch(&mut self, out: &mut Outbox<'_>) {
+        if self.preparation_closed() {
+            self.adoptions.newest_epoch = None;
+            return;
+        }
+        let Some(caller) = self.adoptions.newest_epoch else {
+            return;
+        };
+        if out.deck_available() == 0 {
+            return;
+        }
+        let Some(slot) = self.seat.slot() else {
+            return;
+        };
+        match out.deck_owned(
+            When::Next,
+            vec![DeckPart::Adopt {
+                slot,
+                segment: self.segment.id,
+            }],
+        ) {
+            Ok(Some(seq)) => {
+                self.adoptions.inflight.push(Adoption {
+                    seq,
+                    caller,
+                    segment: self.segment.id,
+                    parked: None,
+                    cancelled: false,
+                });
+                self.adoptions.newest_epoch = None;
+            }
+            Ok(None) => {}
+            Err((error, _parts)) => warn!(%error, "the latest segment's adoption waits for room"),
+        }
+    }
+
+    pub(super) fn release_lane(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        self.close_lane_admission();
+        if let Some(lane) = self.lane.release_needed() {
+            match out.release(lane) {
+                Ok(seq) => self.lane.releasing(Some(seq)),
+                // Dispatcher teardown retires residents before closing its inbox.
+                Err(PlayError::Closed) => self.finish_lane(),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 }
 

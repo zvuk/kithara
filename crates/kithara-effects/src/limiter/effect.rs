@@ -59,7 +59,7 @@ impl LimiterConfig {
         start_fn(name = builder, vis = "pub"),
         finish_fn(vis = "pub")
     )]
-    const fn new(
+    fn new(
         #[builder(default)] ceiling: Ceiling,
         #[builder(default)] release_ms: ReleaseMs,
         #[builder(default)] lookahead_ms: LookaheadMs,
@@ -187,42 +187,48 @@ impl PeakLimiter {
         Ok(limiter)
     }
 
-    /// Replace `range` of every channel with the sanitized input the latency earlier.
-    fn delay(&mut self, channels: &mut [&mut [f32]], range: Range<usize>) {
-        let Some(delay) = self.delay.as_mut().filter(|_| self.latency > 0) else {
-            return;
-        };
-        // The range is written first, so one read covers it by reaching back the range and the
-        // latency: the storage holds a chunk beyond the longest latency.
-        let reach = self
-            .latency
-            .saturating_add(range.len())
-            .to_f64()
-            .unwrap_or(0.0);
-        let delayed = delay.write(channels, range.clone()).and_then(|()| {
-            let tap = delay.tap(reach)?;
-            channels
-                .iter_mut()
-                .enumerate()
-                .try_for_each(|(index, channel)| {
-                    delay.read(index, tap, &mut channel[range.clone()])
-                })
+    /// Move to `sample_rate` in the storage taken by [`new`](Self::new) and restart from
+    /// unity gain and empty history, as a limiter built at that rate.
+    ///
+    /// # Errors
+    /// Returns [`LimiterError::Latency`] when the latency at `sample_rate` is longer than at
+    /// the `max_rate` given to [`new`](Self::new); the limiter keeps its rate and state.
+    pub fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), LimiterError> {
+        let frames = self.config.latency_frames(sample_rate);
+        let prepared = self.delay.as_ref().map_or(0, |line| {
+            line.capacity().get().saturating_sub(Self::CHUNK_FRAMES)
         });
-        debug_assert!(
-            delayed.is_ok(),
-            "one plane per channel and a chunk beyond the longest latency fit every read"
-        );
+        if frames > prepared {
+            return Err(LimiterError::Latency {
+                sample_rate,
+                frames,
+                prepared,
+            });
+        }
+        self.window
+            .set_len(NonZeroUsize::MIN.saturating_add(frames))
+            .map_err(|WindowTooLong { capacity, .. }| LimiterError::Latency {
+                sample_rate,
+                frames,
+                prepared: capacity.saturating_sub(1),
+            })?;
+        if (frames >= Self::DETECTOR_HALF_WIDTH) != (self.latency >= Self::DETECTOR_HALF_WIDTH) {
+            self.detector = Fir::new(Self::detector_taps(frames >= Self::DETECTOR_HALF_WIDTH));
+        }
+        self.latency = frames;
+        self.envelope = Self::release_envelope(self.config, sample_rate);
+        self.detector.reset();
+        if let Some(delay) = self.delay.as_mut() {
+            delay.reset();
+        }
+        Ok(())
     }
 
-    /// Hann-windowed sinc evaluated `distance` input samples away from a tap.
-    fn detector_tap(distance: f32) -> f32 {
-        if distance.abs() < f32::EPSILON {
-            return 1.0;
-        }
-        let argument = PI * distance;
-        let half_width = Self::DETECTOR_HALF_WIDTH.to_f32().unwrap_or(1.0);
-        let window = 0.5 * (1.0 + (PI * distance / half_width).cos());
-        argument.sin() / argument * window
+    /// Unity gain releasing over `config`'s release time at `sample_rate`.
+    fn release_envelope(config: LimiterConfig, sample_rate: NonZeroU32) -> AttackRelease {
+        let samples = f32::from(config.release_ms()) / consts::MS_PER_SEC
+            * sample_rate.get().to_f32().unwrap_or(1.0);
+        AttackRelease::new((-1.0 / samples).exp())
     }
 
     /// Add past-interval rows without changing the immediate rows or their phase grid.
@@ -247,6 +253,17 @@ impl PeakLimiter {
                 Self::detector_tap(offset - position)
             })
         })
+    }
+
+    /// Hann-windowed sinc evaluated `distance` input samples away from a tap.
+    fn detector_tap(distance: f32) -> f32 {
+        if distance.abs() < f32::EPSILON {
+            return 1.0;
+        }
+        let argument = PI * distance;
+        let half_width = Self::DETECTOR_HALF_WIDTH.to_f32().unwrap_or(1.0);
+        let window = 0.5 * (1.0 + (PI * distance / half_width).cos());
+        argument.sin() / argument * window
     }
 
     /// Delay the common prefix by the latency and apply linked gains, without allocation.
@@ -311,11 +328,31 @@ impl PeakLimiter {
         }
     }
 
-    /// Unity gain releasing over `config`'s release time at `sample_rate`.
-    fn release_envelope(config: LimiterConfig, sample_rate: NonZeroU32) -> AttackRelease {
-        let samples = f32::from(config.release_ms()) / consts::MS_PER_SEC
-            * sample_rate.get().to_f32().unwrap_or(1.0);
-        AttackRelease::new((-1.0 / samples).exp())
+    /// Replace `range` of every channel with the sanitized input the latency earlier.
+    fn delay(&mut self, channels: &mut [&mut [f32]], range: Range<usize>) {
+        let Some(delay) = self.delay.as_mut().filter(|_| self.latency > 0) else {
+            return;
+        };
+        // The range is written first, so one read covers it by reaching back the range and the
+        // latency: the storage holds a chunk beyond the longest latency.
+        let reach = self
+            .latency
+            .saturating_add(range.len())
+            .to_f64()
+            .unwrap_or(0.0);
+        let delayed = delay.write(channels, range.clone()).and_then(|()| {
+            let tap = delay.tap(reach)?;
+            channels
+                .iter_mut()
+                .enumerate()
+                .try_for_each(|(index, channel)| {
+                    delay.read(index, tap, &mut channel[range.clone()])
+                })
+        });
+        debug_assert!(
+            delayed.is_ok(),
+            "one plane per channel and a chunk beyond the longest latency fit every read"
+        );
     }
 
     /// Reset the gain envelope to unity and forget detector, gain-target and delayed-input
@@ -327,43 +364,6 @@ impl PeakLimiter {
         if let Some(delay) = self.delay.as_mut() {
             delay.reset();
         }
-    }
-
-    /// Move to `sample_rate` in the storage taken by [`new`](Self::new) and restart from
-    /// unity gain and empty history, as a limiter built at that rate.
-    ///
-    /// # Errors
-    /// Returns [`LimiterError::Latency`] when the latency at `sample_rate` is longer than at
-    /// the `max_rate` given to [`new`](Self::new); the limiter keeps its rate and state.
-    pub fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), LimiterError> {
-        let frames = self.config.latency_frames(sample_rate);
-        let prepared = self.delay.as_ref().map_or(0, |line| {
-            line.capacity().get().saturating_sub(Self::CHUNK_FRAMES)
-        });
-        if frames > prepared {
-            return Err(LimiterError::Latency {
-                sample_rate,
-                frames,
-                prepared,
-            });
-        }
-        self.window
-            .set_len(NonZeroUsize::MIN.saturating_add(frames))
-            .map_err(|WindowTooLong { capacity, .. }| LimiterError::Latency {
-                sample_rate,
-                frames,
-                prepared: capacity.saturating_sub(1),
-            })?;
-        if (frames >= Self::DETECTOR_HALF_WIDTH) != (self.latency >= Self::DETECTOR_HALF_WIDTH) {
-            self.detector = Fir::new(Self::detector_taps(frames >= Self::DETECTOR_HALF_WIDTH));
-        }
-        self.latency = frames;
-        self.envelope = Self::release_envelope(self.config, sample_rate);
-        self.detector.reset();
-        if let Some(delay) = self.delay.as_mut() {
-            delay.reset();
-        }
-        Ok(())
     }
 }
 

@@ -81,77 +81,6 @@ where
         Self { config }
     }
 
-    async fn download<T: ArtifactDocument>(
-        &self,
-        url: &Url,
-        headers: Option<Headers>,
-        cancel: Option<&CancelToken>,
-    ) -> Result<Vec<u8>, ArtifactLoadError> {
-        let downloader =
-            self.config
-                .downloader
-                .as_ref()
-                .ok_or_else(|| ArtifactLoadError::NoDownloader {
-                    kind: T::KIND,
-                    url: url.clone(),
-                })?;
-        let scope = CancelScope::new(cancel.cloned());
-        let token = scope.token();
-        // The downloader races an imperative fetch only against its peer, so
-        // the fetch races the token here: ending it drops the peer, which
-        // aborts the transfer in flight.
-        let fetch = async {
-            let handle = downloader.register(
-                Arc::new(ArtifactPeer {
-                    cancel: scope.token(),
-                }),
-                None,
-            );
-            let cmd = FetchCmd::get(url.clone())
-                .cancel(scope.token())
-                .maybe_headers(headers)
-                .max_bytes(MAX_ARTIFACT_BYTES as u64)
-                .build();
-            let body = handle
-                .execute(cmd)
-                .await
-                .map_err(|error| net_failure::<T>(url, error))?
-                .body;
-            body.collect()
-                .await
-                .map(Vec::from)
-                .map_err(|error| net_failure::<T>(url, error))
-        };
-        tokio::select! {
-            biased;
-            () = token.cancelled() => Err(ArtifactLoadError::Cancelled { kind: T::KIND }),
-            downloaded = fetch => downloaded,
-        }
-    }
-
-    /// Download the document into `writer` and commit it only once it reads
-    /// and `cancel` has not fired; any other end fails the writer.
-    async fn fill<T, F>(
-        &self,
-        writer: AssetWriter<S>,
-        url: &Url,
-        headers: Option<&Headers>,
-        cancel: &CancelToken,
-        check: F,
-    ) -> Result<T, ArtifactLoadError>
-    where
-        T: ArtifactDocument + Send + 'static,
-        F: FnOnce(&T) -> Result<(), String> + Send + 'static,
-    {
-        let downloaded = self
-            .download::<T>(url, headers.cloned(), Some(cancel))
-            .await;
-        let (url, cancel) = (url.clone(), cancel.clone());
-        task::spawn_blocking(move || settle(writer, downloaded, &url, &cancel, check))
-            .await
-            .map_err(|_| ArtifactLoadError::Cancelled { kind: T::KIND })?
-    }
-
     /// Headers a track artifact sends to `url`. The audio source's credentials
     /// are the audio host's: an artifact served from anywhere else is fetched
     /// plain, so configuring an artifact URL can never leak a token to a third
@@ -319,6 +248,77 @@ where
             warn!(%url, %error, "a stored document that does not read could not be removed");
         }
         Err(rejected)
+    }
+
+    /// Download the document into `writer` and commit it only once it reads
+    /// and `cancel` has not fired; any other end fails the writer.
+    async fn fill<T, F>(
+        &self,
+        writer: AssetWriter<S>,
+        url: &Url,
+        headers: Option<&Headers>,
+        cancel: &CancelToken,
+        check: F,
+    ) -> Result<T, ArtifactLoadError>
+    where
+        T: ArtifactDocument + Send + 'static,
+        F: FnOnce(&T) -> Result<(), String> + Send + 'static,
+    {
+        let downloaded = self
+            .download::<T>(url, headers.cloned(), Some(cancel))
+            .await;
+        let (url, cancel) = (url.clone(), cancel.clone());
+        task::spawn_blocking(move || settle(writer, downloaded, &url, &cancel, check))
+            .await
+            .map_err(|_| ArtifactLoadError::Cancelled { kind: T::KIND })?
+    }
+
+    async fn download<T: ArtifactDocument>(
+        &self,
+        url: &Url,
+        headers: Option<Headers>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<u8>, ArtifactLoadError> {
+        let downloader =
+            self.config
+                .downloader
+                .as_ref()
+                .ok_or_else(|| ArtifactLoadError::NoDownloader {
+                    kind: T::KIND,
+                    url: url.clone(),
+                })?;
+        let scope = CancelScope::new(cancel.cloned());
+        let token = scope.token();
+        // The downloader races an imperative fetch only against its peer, so
+        // the fetch races the token here: ending it drops the peer, which
+        // aborts the transfer in flight.
+        let fetch = async {
+            let handle = downloader.register(
+                Arc::new(ArtifactPeer {
+                    cancel: scope.token(),
+                }),
+                None,
+            );
+            let cmd = FetchCmd::get(url.clone())
+                .cancel(scope.token())
+                .maybe_headers(headers)
+                .max_bytes(MAX_ARTIFACT_BYTES as u64)
+                .build();
+            let body = handle
+                .execute(cmd)
+                .await
+                .map_err(|error| net_failure::<T>(url, error))?
+                .body;
+            body.collect()
+                .await
+                .map(Vec::from)
+                .map_err(|error| net_failure::<T>(url, error))
+        };
+        tokio::select! {
+            biased;
+            () = token.cancelled() => Err(ArtifactLoadError::Cancelled { kind: T::KIND }),
+            downloaded = fetch => downloaded,
+        }
     }
 }
 

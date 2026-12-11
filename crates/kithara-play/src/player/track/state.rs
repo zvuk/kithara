@@ -11,9 +11,7 @@ use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_render::{
     CrossfadeEnvelope, LaneCommand, LaneFrame, LaneId, LaneProtocol, LaneTarget, PcmReceiver,
-    bridge::{
-        FadeDir, PlaybackFault, Slot, SlotGainProgram, SlotMark, SlotOutputSnapshot, TrackClock,
-    },
+    bridge::{FadeDir, PlaybackFault, Slot, SlotMark, TrackClock},
 };
 use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionFrame};
 use kithara_sync::SpeedCurve;
@@ -26,7 +24,7 @@ pub type Position = Duration;
 
 /// What a track is told to do.
 pub enum TrackCommand {
-    GainProgram(SlotGainProgram),
+    GainProgram(kithara_render::bridge::SlotGainProgram),
     Load {
         item: ResourceLoad,
         position: Position,
@@ -131,7 +129,7 @@ pub enum TrackStatus {
 /// ```
 #[derive(Clone)]
 pub struct TrackSnapshot {
-    pub output: SlotOutputSnapshot,
+    pub output: kithara_render::bridge::SlotOutputSnapshot,
     pub item: TrackId,
     /// None while a background load holds the track off the deck.
     pub slot: Option<Slot>,
@@ -229,8 +227,39 @@ pub(super) enum Lane {
 }
 
 impl Lane {
+    pub(super) fn sender(&self) -> Option<&Sender<LaneProtocol>> {
+        match self {
+            Self::Opening(sender) | Self::Registered { sender, .. } => Some(sender),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sender_mut(&mut self) -> Option<&mut Sender<LaneProtocol>> {
+        match self {
+            Self::Opening(sender) | Self::Registered { sender, .. } => Some(sender),
+            _ => None,
+        }
+    }
+
     pub(super) fn available(&self) -> usize {
         self.sender().map_or(0, Sender::available)
+    }
+
+    pub(super) fn receipt(&mut self) -> Option<Receipt<LaneProtocol>> {
+        match self {
+            Self::None => None,
+            Self::Opening(sender)
+            | Self::Registered { sender, .. }
+            | Self::RetiringOpen(sender)
+            | Self::Retiring { sender, .. } => sender.receipts().next(),
+        }
+    }
+
+    pub(super) fn resident(&self) -> Option<LaneId> {
+        match self {
+            Self::Registered { id, .. } => Some(*id),
+            _ => None,
+        }
     }
 
     pub(super) fn loaded(&mut self, id: LaneId) {
@@ -245,14 +274,20 @@ impl Lane {
         };
     }
 
-    pub(super) fn receipt(&mut self) -> Option<Receipt<LaneProtocol>> {
-        match self {
-            Self::None => None,
-            Self::Opening(sender)
-            | Self::Registered { sender, .. }
-            | Self::RetiringOpen(sender)
-            | Self::Retiring { sender, .. } => sender.receipts().next(),
-        }
+    pub(super) fn retire(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::Opening(sender) => Self::RetiringOpen(sender),
+            Self::Registered { id, sender } => Self::Retiring {
+                id,
+                sender,
+                release: None,
+            },
+            state => state,
+        };
+    }
+
+    pub(super) fn retiring(&self) -> bool {
+        matches!(self, Self::RetiringOpen(_) | Self::Retiring { .. })
     }
 
     pub(super) fn release_needed(&self) -> Option<LaneId> {
@@ -276,43 +311,6 @@ impl Lane {
             *release = seq;
         }
     }
-
-    pub(super) fn resident(&self) -> Option<LaneId> {
-        match self {
-            Self::Registered { id, .. } => Some(*id),
-            _ => None,
-        }
-    }
-
-    pub(super) fn retire(&mut self) {
-        *self = match std::mem::take(self) {
-            Self::Opening(sender) => Self::RetiringOpen(sender),
-            Self::Registered { id, sender } => Self::Retiring {
-                id,
-                sender,
-                release: None,
-            },
-            state => state,
-        };
-    }
-
-    pub(super) fn retiring(&self) -> bool {
-        matches!(self, Self::RetiringOpen(_) | Self::Retiring { .. })
-    }
-
-    pub(super) fn sender(&self) -> Option<&Sender<LaneProtocol>> {
-        match self {
-            Self::Opening(sender) | Self::Registered { sender, .. } => Some(sender),
-            _ => None,
-        }
-    }
-
-    pub(super) fn sender_mut(&mut self) -> Option<&mut Sender<LaneProtocol>> {
-        match self {
-            Self::Opening(sender) | Self::Registered { sender, .. } => Some(sender),
-            _ => None,
-        }
-    }
 }
 
 pub(super) struct Loading {
@@ -334,6 +332,10 @@ pub(super) struct LaneOperation {
 }
 
 impl LaneOperation {
+    pub(super) fn is_projected(&self, current: &HashSet<Seq>) -> bool {
+        self.applied || self.basis.is_empty() || current.contains(&self.seq)
+    }
+
     pub(super) fn frame_for(&self, segment: SegmentId) -> Option<u64> {
         match self.command {
             LaneCommand::Segment { id, .. } if id == segment => Some(0),
@@ -342,10 +344,6 @@ impl LaneOperation {
                 _ => None,
             },
         }
-    }
-
-    pub(super) fn is_projected(&self, current: &HashSet<Seq>) -> bool {
-        self.applied || self.basis.is_empty() || current.contains(&self.seq)
     }
 }
 
@@ -409,6 +407,56 @@ pub(super) struct LaneCommands {
 }
 
 impl LaneCommands {
+    pub(super) fn operations(&self) -> &[LaneOperation] {
+        self.commands.as_slice()
+    }
+
+    pub(super) fn cached_end(&self, plan: &EndPlan, after: u64) -> Option<u64> {
+        self.projected_end
+            .borrow()
+            .as_ref()
+            .filter(|projected| &projected.plan == plan && projected.frame >= after)
+            .map(|projected| projected.frame)
+    }
+
+    pub(super) fn cache_end(&self, plan: EndPlan, frame: u64) {
+        *self.projected_end.borrow_mut() = Some(ProjectedEnd { plan, frame });
+    }
+
+    pub(super) fn select(&mut self, segment: SegmentId) {
+        self.commands.sort_unstable_by_key(|operation| {
+            (
+                operation.frame_for(segment),
+                operation.seq,
+                operation.ordinal,
+            )
+        });
+        *self.projected_end.get_mut() = None;
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        segment: SegmentId,
+        operations: impl IntoIterator<Item = LaneOperation>,
+    ) {
+        self.commands.extend(operations);
+        self.select(segment);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.admission = None;
+        self.commands.clear();
+        *self.projected_end.get_mut() = None;
+    }
+
+    pub(super) fn retain(&mut self, keep: impl FnMut(&LaneOperation) -> bool) {
+        let before = self.commands.len();
+        self.commands.retain(keep);
+        if self.commands.len() != before {
+            *self.projected_end.get_mut() = None;
+        }
+    }
+
     pub(super) fn applied(
         &mut self,
         seq: Seq,
@@ -430,56 +478,6 @@ impl LaneCommands {
             .iter()
             .filter(move |operation| operation.seq == seq)
             .filter_map(move |operation| requested.map(|when| (when, operation)))
-    }
-
-    pub(super) fn cache_end(&self, plan: EndPlan, frame: u64) {
-        *self.projected_end.borrow_mut() = Some(ProjectedEnd { plan, frame });
-    }
-
-    pub(super) fn cached_end(&self, plan: &EndPlan, after: u64) -> Option<u64> {
-        self.projected_end
-            .borrow()
-            .as_ref()
-            .filter(|projected| &projected.plan == plan && projected.frame >= after)
-            .map(|projected| projected.frame)
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.admission = None;
-        self.commands.clear();
-        *self.projected_end.get_mut() = None;
-    }
-
-    pub(super) fn operations(&self) -> &[LaneOperation] {
-        self.commands.as_slice()
-    }
-
-    pub(super) fn retain(&mut self, keep: impl FnMut(&LaneOperation) -> bool) {
-        let before = self.commands.len();
-        self.commands.retain(keep);
-        if self.commands.len() != before {
-            *self.projected_end.get_mut() = None;
-        }
-    }
-
-    pub(super) fn select(&mut self, segment: SegmentId) {
-        self.commands.sort_unstable_by_key(|operation| {
-            (
-                operation.frame_for(segment),
-                operation.seq,
-                operation.ordinal,
-            )
-        });
-        *self.projected_end.get_mut() = None;
-    }
-
-    pub(super) fn submit(
-        &mut self,
-        segment: SegmentId,
-        operations: impl IntoIterator<Item = LaneOperation>,
-    ) {
-        self.commands.extend(operations);
-        self.select(segment);
     }
 }
 
