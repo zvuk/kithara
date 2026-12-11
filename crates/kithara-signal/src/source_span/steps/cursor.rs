@@ -75,6 +75,16 @@ impl SourceSteps {
         Some(Self { state, transients })
     }
 
+    /// The next output frame's coordinate, or `None` when it is not
+    /// representable.
+    #[inline(always)]
+    pub fn next_step(&mut self) -> Option<SourceStep> {
+        match &mut self.state {
+            State::Rational(steps) => steps.next_step(),
+            State::Approach(steps) => steps.next_step(&mut self.transients),
+        }
+    }
+
     /// Writes consecutive coordinates, returning the number written. Stops on
     /// the first unrepresentable step, consuming that failed call exactly as
     /// [`Self::next_step`] does; the unwritten suffix remains unchanged.
@@ -101,16 +111,6 @@ impl SourceSteps {
             }
         }
     }
-
-    /// The next output frame's coordinate, or `None` when it is not
-    /// representable.
-    #[inline(always)]
-    pub fn next_step(&mut self) -> Option<SourceStep> {
-        match &mut self.state {
-            State::Rational(steps) => steps.next_step(),
-            State::Approach(steps) => steps.next_step(&mut self.transients),
-        }
-    }
 }
 
 #[inline(always)]
@@ -124,7 +124,7 @@ fn fill_steps(output: &mut [SourceStep], mut next: impl FnMut() -> Option<Source
     output.len()
 }
 
-pub(super) const fn div_rem_by_denominator(
+pub(super) fn div_rem_by_denominator(
     value: u128,
     denominator: u128,
     den_is_pow2: bool,
@@ -142,7 +142,7 @@ pub(super) const fn div_rem_by_denominator(
 }
 
 #[inline(always)]
-pub(super) const fn headroom_add(rest: u128, add: u128, denominator: u128) -> (u128, u128) {
+pub(super) fn headroom_add(rest: u128, add: u128, denominator: u128) -> (u128, u128) {
     let (sum, wrapped) = rest.overflowing_add(add);
     if wrapped || sum >= denominator {
         (sum.wrapping_sub(denominator), 1)
@@ -245,6 +245,47 @@ impl ApproachSteps {
     }
 
     #[inline(always)]
+    fn next_q<const UNIT_TARGET: bool>(&mut self, transients: &mut Transients) -> Option<u128> {
+        self.frame = self.frame.checked_add(1)?;
+        // Consumed before any failure so the block stays aligned with `frame`.
+        let transient = if self.has_transient {
+            transients.take(self.curve, self.elapsed_base, NonZeroU64::new(self.frame)?)
+        } else {
+            Some(0.0)
+        };
+        // The frame's elapsed time stays representable, as in `ratio_at`.
+        let elapsed = self.elapsed_base.checked_add(self.frame)?;
+        self.linear_num = if UNIT_TARGET {
+            u128::from(elapsed)
+        } else {
+            self.linear_num.checked_add(self.t_num)?
+        };
+        let transient = transient?;
+        let q32 = if UNIT_TARGET {
+            transients.integer_advance(elapsed, transient)?
+        } else {
+            advance_q32(
+                Dyadic {
+                    num: self.linear_num,
+                    bits: self.t_bits,
+                },
+                transient,
+            )?
+        };
+        let q_shift = if UNIT_TARGET {
+            consts::Q32_SHIFT
+        } else {
+            self.q_shift
+        };
+        Some(q32 >> (consts::Q32_SHIFT - q_shift))
+    }
+
+    #[inline(never)]
+    fn next_step(&mut self, transients: &mut Transients) -> Option<SourceStep> {
+        self.advance::<false, false>(transients)
+    }
+
+    #[inline(always)]
     fn advance<const UNIT_TARGET: bool, const Q32_LATTICE: bool>(
         &mut self,
         transients: &mut Transients,
@@ -293,46 +334,5 @@ impl ApproachSteps {
             fraction,
             advance,
         })
-    }
-
-    #[inline(always)]
-    fn next_q<const UNIT_TARGET: bool>(&mut self, transients: &mut Transients) -> Option<u128> {
-        self.frame = self.frame.checked_add(1)?;
-        // Consumed before any failure so the block stays aligned with `frame`.
-        let transient = if self.has_transient {
-            transients.take(self.curve, self.elapsed_base, NonZeroU64::new(self.frame)?)
-        } else {
-            Some(0.0)
-        };
-        // The frame's elapsed time stays representable, as in `ratio_at`.
-        let elapsed = self.elapsed_base.checked_add(self.frame)?;
-        self.linear_num = if UNIT_TARGET {
-            u128::from(elapsed)
-        } else {
-            self.linear_num.checked_add(self.t_num)?
-        };
-        let transient = transient?;
-        let q32 = if UNIT_TARGET {
-            transients.integer_advance(elapsed, transient)?
-        } else {
-            advance_q32(
-                Dyadic {
-                    num: self.linear_num,
-                    bits: self.t_bits,
-                },
-                transient,
-            )?
-        };
-        let q_shift = if UNIT_TARGET {
-            consts::Q32_SHIFT
-        } else {
-            self.q_shift
-        };
-        Some(q32 >> (consts::Q32_SHIFT - q_shift))
-    }
-
-    #[inline(never)]
-    fn next_step(&mut self, transients: &mut Transients) -> Option<SourceStep> {
-        self.advance::<false, false>(transients)
     }
 }

@@ -1,3 +1,29 @@
+//! What each check concluded about each file, kept between runs.
+//!
+//! A ratchet run parses the same source once per check, and almost every file
+//! is byte-identical to the previous run. A check whose findings about a file
+//! depend on that file alone is handed a view of the workspace holding exactly
+//! that file, and what it finds is kept under the file's path beside the
+//! digest of the bytes it judged. A later run that finds the same bytes at the
+//! same path reads the verdict back instead of parsing and analysing the file
+//! again.
+//!
+//! A verdict is a function of the program that reached it, the configuration
+//! that program was given, the workspace, and the file. The file is the digest
+//! kept beside each verdict; the rest fold into one salt that a store carries
+//! whole, so a store another build of the linter wrote, or one written under
+//! another configuration, reads as empty and is replaced rather than served.
+//!
+//! Each check keeps one store per namespace, so the cache never holds more
+//! than one store per check, and two checks running in parallel never write
+//! the same file. A store is replaced through a rename: a concurrent run reads
+//! the previous store or the whole new one, and when two runs replace it at
+//! once the later one's verdicts stay and the earlier one's are reached again
+//! next time.
+//!
+//! What is kept is the verdict, not the syntax tree: `syn::File` holds
+//! `proc_macro2` spans, which are neither `Send`, `Sync`, nor serialisable.
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -8,7 +34,6 @@ use std::{
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tempfile::NamedTempFile;
 
 use super::{scan::Scan, violation::Violation, walker::relative_to};
 
@@ -165,7 +190,7 @@ fn write_store(path: &Path, store: &Store) -> Result<()> {
     let parent = path.parent().context("a verdict store has no directory")?;
     fs::create_dir_all(parent)
         .with_context(|| format!("create the verdict cache {}", parent.display()))?;
-    let mut staged = NamedTempFile::new_in(parent)
+    let mut staged = tempfile::NamedTempFile::new_in(parent)
         .with_context(|| format!("stage verdict store in {}", parent.display()))?;
     serde_json::to_writer(&mut staged, store)?;
     staged

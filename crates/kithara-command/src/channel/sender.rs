@@ -38,11 +38,6 @@ pub(super) struct Sent<P: Protocol> {
 }
 
 impl<P: Protocol> Sent<P> {
-    /// Execution order: earlier moments first, then send order.
-    pub(super) fn key(&self) -> (When<P::Clock>, Seq) {
-        (self.when, self.seq)
-    }
-
     pub(super) fn unanswered(self) -> Receipt<P> {
         if let Some(participant) = &self.publication {
             participant.abort();
@@ -53,6 +48,11 @@ impl<P: Protocol> Sent<P> {
             seq: self.seq,
             outcome: Outcome::Rejected(Rejection::Unanswered),
         }
+    }
+
+    /// Execution order: earlier moments first, then send order.
+    pub(super) fn key(&self) -> (When<P::Clock>, Seq) {
+        (self.when, self.seq)
     }
 }
 
@@ -90,6 +90,11 @@ impl Drop for Doorbell {
 }
 
 impl<P: Protocol> Sender<P> {
+    /// Rechecks pending proposals after their owner's publication or cancellation.
+    pub fn notify(&self) {
+        self.doorbell.0.wake();
+    }
+
     /// Wakes `waker` after each receipt from now on, so its owner reads the
     /// answer when it arrives instead of on its next tick. An owner whose
     /// executor runs on the audio thread never holds its sender: the audio
@@ -99,9 +104,64 @@ impl<P: Protocol> Sender<P> {
         self.holder = Some(waker);
     }
 
-    /// Rechecks pending proposals after their owner's publication or cancellation.
-    pub fn notify(&self) {
+    /// Stops waking the owner; receipts wait for its next read.
+    pub fn release(&mut self) {
+        self.holder = None;
+        self.answered.register(Waker::noop());
+    }
+
+    /// Receipts that arrived since the last call, in the order the executor
+    /// answered them. Each one returns a credit to the sender.
+    pub fn receipts(&mut self) -> impl Iterator<Item = Receipt<P>> {
+        // A wake spends the registration; hold the owner again before reading,
+        // so a receipt that lands after the last read wakes it once more.
+        if let Some(holder) = &self.holder {
+            self.answered.register(holder);
+        }
+        iter::from_fn(move || {
+            let receipt = self.receipts.try_pop().or_else(|| {
+                if self.receipts.write_is_held() {
+                    return None;
+                }
+                HeapCons::new(self.commands.rb_ref().clone())
+                    .try_pop()
+                    .map(Sent::unanswered)
+            })?;
+            self.book.settle(&receipt);
+            Some(receipt)
+        })
+    }
+
+    delegate::delegate! {
+        to self.book {
+            /// The last projected shift of `target` at `when`.
+            #[must_use]
+            pub fn basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq>;
+            /// Batches still available before the channel returns [`SendError::Full`].
+            #[must_use]
+            pub fn available(&self) -> usize;
+            /// Pending batch sequences whose declared bases remain valid.
+            pub fn current_pending(&self) -> impl Iterator<Item = Seq> + '_;
+        }
+    }
+
+    /// Sends `batch` to apply at `when`, wakes an executor waiting on its
+    /// inbox, and returns the batch's number.
+    ///
+    /// # Errors
+    ///
+    /// Returns the batch whole as [`SendError::Target`] when its basis names a
+    /// target at or past the configured count, as [`SendError::Closed`] once
+    /// the inbox is gone, and as [`SendError::Full`] when the channel's
+    /// capacity of batches is already in flight. None spends a number.
+    pub fn send(&mut self, when: When<P::Clock>, batch: Batch<P>) -> Result<Seq, SendError<P>> {
+        if !self.gate.enter() {
+            return Err(SendError::Closed(batch));
+        }
+        let pushed = self.push(when, batch, None);
+        let seq = pushed?;
         self.doorbell.0.wake();
+        Ok(seq)
     }
 
     /// Sends a fixed-frame proposal whose commands stay inactive until shared acceptance.
@@ -157,66 +217,6 @@ impl<P: Protocol> Sender<P> {
         self.book.spend(when, seq, &basis, decision);
         self.next = seq.next();
         Ok(seq)
-    }
-
-    /// Receipts that arrived since the last call, in the order the executor
-    /// answered them. Each one returns a credit to the sender.
-    pub fn receipts(&mut self) -> impl Iterator<Item = Receipt<P>> {
-        // A wake spends the registration; hold the owner again before reading,
-        // so a receipt that lands after the last read wakes it once more.
-        if let Some(holder) = &self.holder {
-            self.answered.register(holder);
-        }
-        iter::from_fn(move || {
-            let receipt = self.receipts.try_pop().or_else(|| {
-                if self.receipts.write_is_held() {
-                    return None;
-                }
-                HeapCons::new(self.commands.rb_ref().clone())
-                    .try_pop()
-                    .map(Sent::unanswered)
-            })?;
-            self.book.settle(&receipt);
-            Some(receipt)
-        })
-    }
-
-    /// Stops waking the owner; receipts wait for its next read.
-    pub fn release(&mut self) {
-        self.holder = None;
-        self.answered.register(Waker::noop());
-    }
-
-    /// Sends `batch` to apply at `when`, wakes an executor waiting on its
-    /// inbox, and returns the batch's number.
-    ///
-    /// # Errors
-    ///
-    /// Returns the batch whole as [`SendError::Target`] when its basis names a
-    /// target at or past the configured count, as [`SendError::Closed`] once
-    /// the inbox is gone, and as [`SendError::Full`] when the channel's
-    /// capacity of batches is already in flight. None spends a number.
-    pub fn send(&mut self, when: When<P::Clock>, batch: Batch<P>) -> Result<Seq, SendError<P>> {
-        if !self.gate.enter() {
-            return Err(SendError::Closed(batch));
-        }
-        let pushed = self.push(when, batch, None);
-        let seq = pushed?;
-        self.doorbell.0.wake();
-        Ok(seq)
-    }
-
-    delegate::delegate! {
-        to self.book {
-            /// The last projected shift of `target` at `when`.
-            #[must_use]
-            pub fn basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq>;
-            /// Batches still available before the channel returns [`SendError::Full`].
-            #[must_use]
-            pub fn available(&self) -> usize;
-            /// Pending batch sequences whose declared bases remain valid.
-            pub fn current_pending(&self) -> impl Iterator<Item = Seq> + '_;
-        }
     }
 }
 

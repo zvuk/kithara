@@ -1,3 +1,8 @@
+//! The fixture HTTP server the browser tests fetch media from.
+//!
+//! `test_server` is built by `kithara-integration-tests` next to this binary.
+//! It is reused when one already answers on the port, else started for the run.
+
 use std::{
     env,
     process::{Child, Command, Stdio},
@@ -5,6 +10,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use kithara_platform::time::{Duration, Instant, sleep};
+
+const DEFAULT_PORT: u16 = 3444;
+const DEFAULT_STARTUP_SECS: u64 = 30;
 
 /// A `test_server` this run started; dropping it stops the server.
 pub(crate) struct FixtureServer(Option<Child>);
@@ -30,9 +38,6 @@ async fn ready(url: &str) -> bool {
 }
 
 pub(crate) async fn ensure() -> Result<FixtureServer> {
-    const DEFAULT_PORT: u16 = 3444;
-    const DEFAULT_STARTUP_SECS: u64 = 30;
-
     let port = u16::try_from(setting("TEST_SERVER_PORT", DEFAULT_PORT.into()))
         .context("TEST_SERVER_PORT")?;
     let startup = Duration::from_secs(setting(

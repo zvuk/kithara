@@ -157,34 +157,6 @@ impl Default for ThreadGate {
 }
 
 impl ThreadGate {
-    const FLAGS: u64 = Self::WAITING | Self::POSTED;
-    const POSTED: u64 = 1 << 62;
-    const SEQUENCE_MASK: u64 = !Self::FLAGS;
-    const WAITING: u64 = 1 << 63;
-
-    fn advance(&self) -> u64 {
-        let mut current = self.state.load(Ordering::SeqCst);
-        loop {
-            let next = (current & Self::FLAGS) | (current.wrapping_add(1) & Self::SEQUENCE_MASK);
-            match self.state.compare_exchange_weak(
-                current,
-                next,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(previous) => return previous,
-                Err(observed) => current = observed,
-            }
-        }
-    }
-
-    /// Whether a signal moved the edge past `since`. Sequentially consistent:
-    /// it pairs with the waiter flag [`signal`](WaitGate::signal) reads, so
-    /// either the waiter sees the edge or the signaller sees the waiter.
-    fn moved(&self, since: u64) -> bool {
-        Self::sequence(self.state.load(Ordering::SeqCst)) != since
-    }
-
     /// Record a deferred edge without waking the waiter: one atomic RMW, no
     /// syscall, so a real-time thread may call it. The next wait observes it,
     /// and a [`wait_poll_timeout`](Self::wait_poll_timeout) poll observes it at
@@ -192,28 +164,6 @@ impl ThreadGate {
     pub fn post(&self) {
         self.state.fetch_or(Self::POSTED, Ordering::SeqCst);
         self.backend.post();
-    }
-
-    /// Writer-held retirees make signal guard drops pure decrements; reclaim
-    /// quiesced ones here, off the signal path.
-    fn publish_waiter(&self) {
-        let mut retired = self.retired_waiters.lock();
-        if let Some(displaced) = self.waiter.swap(Some(Arc::new(thread::current()))) {
-            retired.retire(displaced);
-        }
-    }
-
-    fn register(&self) {
-        let waiter_id = thread::current_thread_id();
-        if self.waiter_id.load(Ordering::Acquire) != waiter_id || self.waiter.load().is_none() {
-            self.publish_waiter();
-            self.waiter_id.store(waiter_id, Ordering::Release);
-        }
-        self.state.fetch_or(Self::WAITING, Ordering::SeqCst);
-    }
-
-    const fn sequence(state: u64) -> u64 {
-        state & Self::SEQUENCE_MASK
     }
 
     /// Consume a posted edge, reporting whether one was pending.
@@ -246,6 +196,56 @@ impl ThreadGate {
         // check stays pending for the next wait.
         self.state.fetch_and(!Self::WAITING, Ordering::SeqCst);
         result
+    }
+
+    const FLAGS: u64 = Self::WAITING | Self::POSTED;
+    const POSTED: u64 = 1 << 62;
+    const SEQUENCE_MASK: u64 = !Self::FLAGS;
+    const WAITING: u64 = 1 << 63;
+
+    fn advance(&self) -> u64 {
+        let mut current = self.state.load(Ordering::SeqCst);
+        loop {
+            let next = (current & Self::FLAGS) | (current.wrapping_add(1) & Self::SEQUENCE_MASK);
+            match self.state.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(previous) => return previous,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// Writer-held retirees make signal guard drops pure decrements; reclaim
+    /// quiesced ones here, off the signal path.
+    fn publish_waiter(&self) {
+        let mut retired = self.retired_waiters.lock();
+        if let Some(displaced) = self.waiter.swap(Some(Arc::new(thread::current()))) {
+            retired.retire(displaced);
+        }
+    }
+
+    fn register(&self) {
+        let waiter_id = thread::current_thread_id();
+        if self.waiter_id.load(Ordering::Acquire) != waiter_id || self.waiter.load().is_none() {
+            self.publish_waiter();
+            self.waiter_id.store(waiter_id, Ordering::Release);
+        }
+        self.state.fetch_or(Self::WAITING, Ordering::SeqCst);
+    }
+
+    /// Whether a signal moved the edge past `since`. Sequentially consistent:
+    /// it pairs with the waiter flag [`signal`](WaitGate::signal) reads, so
+    /// either the waiter sees the edge or the signaller sees the waiter.
+    fn moved(&self, since: u64) -> bool {
+        Self::sequence(self.state.load(Ordering::SeqCst)) != since
+    }
+
+    const fn sequence(state: u64) -> u64 {
+        state & Self::SEQUENCE_MASK
     }
 }
 
