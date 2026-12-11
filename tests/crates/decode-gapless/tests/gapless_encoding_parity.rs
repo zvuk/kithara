@@ -619,7 +619,7 @@ fn decoder_with_declared_trim(
     info: &kithara::stream::MediaInfo,
 ) -> Box<dyn kithara::decode::Decoder> {
     use kithara::{
-        decode::{DecoderBackend, DecoderConfig, DecoderFactory},
+        decode::{DecoderConfig, DecoderFactory},
         resampler::NoResamplerBackend,
     };
 

@@ -195,17 +195,30 @@ mod native {
         failures: &'a [String],
     }
 
-    pub(super) fn write_listening_artifacts(
-        case: &Case,
+    pub(super) struct ListeningArtifacts<'a> {
+        case: &'a Case,
         decks: Vec<Deck>,
-        final_mix: &CapturedAudio,
+        final_mix: &'a CapturedAudio,
         mix_level: f32,
-        oracles: &OracleReports,
-        audio_levels: &[AudioLevelReport],
-        matched_mix: &MatchedMixAudio,
-        signals: &[(String, AudioRole, &[f32])],
-        failures: &[String],
-    ) {
+        oracles: &'a OracleReports,
+        audio_levels: &'a [AudioLevelReport],
+        matched_mix: &'a MatchedMixAudio,
+        signals: &'a [(String, AudioRole, &'a [f32])],
+        failures: &'a [String],
+    }
+
+    pub(super) fn write_listening_artifacts(input: ListeningArtifacts<'_>) {
+        let ListeningArtifacts {
+            case,
+            decks,
+            final_mix,
+            mix_level,
+            oracles,
+            audio_levels,
+            matched_mix,
+            signals,
+            failures,
+        } = input;
         let observations: Vec<DeckObservation> =
             decks.into_iter().map(|deck| deck.observation).collect();
         let manifest = ArtifactManifest {
@@ -474,17 +487,17 @@ async fn run_case(
     );
     #[cfg(not(target_os = "android"))]
     if record_artifacts {
-        native::write_listening_artifacts(
+        native::write_listening_artifacts(native::ListeningArtifacts {
             case,
             decks,
-            &final_mix,
+            final_mix: &final_mix,
             mix_level,
-            &oracles,
-            &audio_levels,
-            &matched_mix,
-            &signals,
-            &failures,
-        );
+            oracles: &oracles,
+            audio_levels: &audio_levels,
+            matched_mix: &matched_mix,
+            signals: &signals,
+            failures: &failures,
+        });
     }
     host.close().await;
     failures
