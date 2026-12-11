@@ -85,15 +85,19 @@ impl BatchGroup {
         self,
         inner: &DownloaderInner,
         cancelled: &mut CancelledBatch,
+        has_high_work: bool,
     ) -> BatchResult {
         let max = inner.config.max_concurrent;
         let inflight = inner.inflight.load(Ordering::Relaxed);
         let capacity = max.saturating_sub(inflight);
-        // Reserve slots for High-priority (demand / seek) fetches so Low
-        // prefetches cannot starve them. The reserve bounds total Low
-        // occupancy across all process() calls (tracked by inflight_low),
-        // not just this batch. Clamped so max_concurrent = 1 never deadlocks.
-        let reserve = inner.config.urgent_slot_reserve.min(max.saturating_sub(1));
+        // Reserve slots for High-priority (demand/seek) fetches so Low
+        // prefetches cannot starve them. Only applied when High work is
+        // actually queued — if no High work exists, Low gets full capacity.
+        let reserve = if has_high_work {
+            inner.config.urgent_slot_reserve.min(max.saturating_sub(1))
+        } else {
+            0
+        };
         let low_room = max
             .saturating_sub(reserve)
             .saturating_sub(inner.inflight_low.load(Ordering::Relaxed));
@@ -106,16 +110,16 @@ impl BatchGroup {
                 cancelled.push(entry);
                 continue;
             }
-            let high = matches!(entry.cmd.effective_priority(), RequestPriority::High);
-            let allowed = if high {
-                dispatched < capacity
-            } else {
+            let is_low = !matches!(entry.cmd.effective_priority(), RequestPriority::High);
+            let allowed = if is_low {
                 dispatched < capacity && low_dispatched < low_capacity
+            } else {
+                dispatched < capacity
             };
             if allowed {
-                spawn_fetch(inner, entry.cmd, entry.peer_cancel);
+                spawn_fetch(inner, entry.cmd, entry.peer_cancel, is_low);
                 dispatched += 1;
-                if !high {
+                if is_low {
                     low_dispatched += 1;
                 }
             } else {
@@ -130,12 +134,16 @@ impl BatchGroup {
 }
 
 /// Spawn an HTTP fetch task for one command.
-fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: CancelToken) {
+fn spawn_fetch(
+    inner: &DownloaderInner,
+    internal: InternalCmd,
+    peer_cancel: CancelToken,
+    is_low: bool,
+) {
     let client = inner.config.client.clone();
     let soft_timeout = inner.config.soft_timeout;
     let inflight = inner.inflight.clone();
     let inflight_low = inner.inflight_low.clone();
-    let is_low = !matches!(internal.effective_priority(), RequestPriority::High);
     let lane = inner.lane.clone();
     let fetch_waker = inner.fetch_waker.clone();
     let abr = Arc::clone(&inner.abr);

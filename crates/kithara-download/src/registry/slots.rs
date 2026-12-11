@@ -72,7 +72,7 @@ impl Slots {
 
     /// Whether any High-priority (demand/seek) work is queued. Used to decide
     /// if the urgent-slot reserve should keep the scheduler awake. High-cmd
-    /// slots are 0 (HighHigh) and 2 (LowHigh) in the 2×2 (peer, cmd) map.
+    /// slots are `HighHigh` and `LowHigh` in the 2x2 (peer, cmd) map.
     pub(super) fn has_high_work(&self) -> bool {
         !self.slots[0].is_empty() || !self.slots[2].is_empty()
     }
@@ -137,6 +137,8 @@ impl Slots {
         pending: Vec<SlotEntry>,
         peer_priority: impl Fn(Index) -> Option<RequestPriority>,
     ) {
+        // .rev() + push_front preserves FIFO order. Never mix .rev() with
+        // push_back — that reverses the queue.
         for entry in pending.into_iter().rev() {
             let cmd_priority = entry.cmd.effective_priority();
             let peer_priority = entry
@@ -146,14 +148,7 @@ impl Slots {
                 .unwrap_or(RequestPriority::Low);
             let slot = slot_index(peer_priority, cmd_priority);
             let queued = self.queued(entry);
-            // High-priority entries go to the front so they overtake the
-            // queue; Low entries go to the back to avoid a tight re-dispatch
-            // loop when the urgent-slot reserve holds them back.
-            if matches!(cmd_priority, RequestPriority::High) {
-                self.slots[slot].push_front(queued);
-            } else {
-                self.slots[slot].push_back(queued);
-            }
+            self.slots[slot].push_front(queued);
         }
     }
 

@@ -71,7 +71,8 @@ impl Registry {
     }
 
     async fn process_batch(&mut self, batch: BatchGroup, inner: &DownloaderInner) -> usize {
-        let result = batch.process(inner, &mut self.cancelled);
+        let has_high_work = self.slots.has_high_work();
+        let result = batch.process(inner, &mut self.cancelled, has_high_work);
         self.slots
             .requeue_pending(result.pending, |peer| self.peers.priority(peer));
         self.finish_cancellations().await;
@@ -138,20 +139,24 @@ impl Registry {
             self.reschedule();
             let inflight = inner.inflight.load(Ordering::Relaxed);
             let capacity = inflight < inner.config.max_concurrent;
+            let has_high_work = self.slots.has_high_work();
             // Account for the urgent-slot reserve: when only Low work remains
             // and the reserve blocks it, there is nothing to dispatch — park
             // instead of busy-spinning on has_work && capacity.
-            let reserve = inner
-                .config
-                .urgent_slot_reserve
-                .min(inner.config.max_concurrent.saturating_sub(1));
+            let reserve = if has_high_work {
+                inner
+                    .config
+                    .urgent_slot_reserve
+                    .min(inner.config.max_concurrent.saturating_sub(1))
+            } else {
+                0
+            };
             let low_room = inner
                 .config
                 .max_concurrent
                 .saturating_sub(reserve)
                 .saturating_sub(inner.inflight_low.load(Ordering::Relaxed));
             let can_dispatch_low = low_room > 0;
-            let has_high_work = self.slots.has_high_work();
             let has_work_now = if can_dispatch_low || has_high_work {
                 self.slots.has_work()
             } else {
@@ -176,35 +181,18 @@ impl Registry {
 
         let mut dispatched: usize = 0;
 
-        let urgent_batch = self.slots.take(0..2);
-        if !urgent_batch.is_empty() {
-            dispatched += self.process_batch(urgent_batch, inner).await;
+        // Take all slots in one pass so denied Low work in slot 1 cannot
+        // short-circuit dispatchable High work in slot 2 (LowHigh). The
+        // slot ordering (0→1→2→3) already encodes priority within the batch.
+        let all_batch = self.slots.take(0..4);
+        if !all_batch.is_empty() {
+            dispatched += self.process_batch(all_batch, inner).await;
             return classify_progress(
                 inflight_enter,
                 inner.inflight.load(Ordering::Relaxed),
                 aggregate,
                 dispatched,
             );
-        }
-
-        if !inner.config.demand_throttle.is_zero() {
-            let preempted_by_urgent = tokio::select! {
-                () = sleep(inner.config.demand_throttle) => false,
-                () = self.slots.urgent_notified() => true,
-            };
-            if preempted_by_urgent {
-                return classify_progress(
-                    inflight_enter,
-                    inner.inflight.load(Ordering::Relaxed),
-                    aggregate,
-                    dispatched,
-                );
-            }
-        }
-
-        let demand_batch = self.slots.take(2..4);
-        if !demand_batch.is_empty() {
-            dispatched += self.process_batch(demand_batch, inner).await;
         }
 
         classify_progress(
