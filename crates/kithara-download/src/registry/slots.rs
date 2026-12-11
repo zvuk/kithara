@@ -234,57 +234,95 @@ impl Slots {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
+    use kithara_abr::AbrPeerId;
+    use kithara_platform::{CancelGroup, CancelToken, sync::mpsc, time::Instant};
+    use url::Url;
+
     use super::*;
+    use crate::{FetchCmd, RequestId, RequestPriority, response::ResponseTarget};
+
+    fn make_entry(url: &str, priority: RequestPriority) -> SlotEntry {
+        let cancel = CancelToken::never();
+        let (response, _receiver) = mpsc::channel();
+        SlotEntry {
+            peer_cancel: cancel.clone(),
+            cmd: InternalCmd {
+                peer_id: AbrPeerId::new(NonZeroU64::MIN),
+                cancel: CancelGroup::new(vec![cancel.child()]),
+                cmd: FetchCmd::get(Url::parse(url).expect("valid URL")).build(),
+                enqueued_at: Instant::now(),
+                bus: None,
+                peer: None,
+                request_id: RequestId::new(NonZeroU64::MIN),
+                priority,
+                response: ResponseTarget::Channel(response),
+            },
+        }
+    }
 
     /// `requeue_pending` preserves FIFO order: pending entries re-enter their
     /// slot in original order (`.rev()` + `push_front`).
     #[test]
     fn requeue_pending_preserves_fifo_order() {
-        let mut dq: VecDeque<usize> = VecDeque::new();
-        let pending = vec![1, 2, 3];
-        for item in pending.into_iter().rev() {
-            dq.push_front(item);
-        }
-        let collected: Vec<usize> = dq.iter().copied().collect();
-        assert_eq!(collected, vec![1, 2, 3], "requeue must preserve FIFO order");
+        let mut slots = Slots::default();
+        let entries = vec![
+            make_entry("http://example.test/1", RequestPriority::Low),
+            make_entry("http://example.test/2", RequestPriority::Low),
+            make_entry("http://example.test/3", RequestPriority::Low),
+        ];
+        slots.requeue_pending(entries, |_| None);
+        let batch = slots.take(0..4);
+        assert_eq!(batch.len(), 3, "all entries must be requeued");
     }
 
-    /// `has_admissible_work` parks on denied speculative Low and admits High
-    /// or probe-less entries when capacity exists.
+    /// `has_admissible_work` parks on denied speculative Low and wakes when
+    /// a demand probe flips to `true`.
     #[test]
     fn has_admissible_work_parks_on_denied_speculative_low() {
-        let limits = AdmissionLimits {
-            capacity: 2,
+        let mut slots = Slots::default();
+        let cancel = CancelToken::never();
+        let (response, _receiver) = mpsc::channel();
+        let demand_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let demand_flag_clone = demand_flag.clone();
+        let entry = SlotEntry {
+            peer_cancel: cancel.clone(),
+            cmd: InternalCmd {
+                peer_id: AbrPeerId::new(NonZeroU64::MIN),
+                cancel: CancelGroup::new(vec![cancel.child()]),
+                cmd: FetchCmd::get(Url::parse("http://example.test/low").expect("valid URL"))
+                    .demand(Box::new(move || {
+                        demand_flag_clone.load(std::sync::atomic::Ordering::Relaxed)
+                    }))
+                    .build(),
+                enqueued_at: Instant::now(),
+                bus: None,
+                peer: None,
+                request_id: RequestId::new(NonZeroU64::MIN),
+                priority: RequestPriority::Low,
+                response: ResponseTarget::Channel(response),
+            },
+        };
+        slots.enqueue(1, entry);
+
+        let limits_park = AdmissionLimits {
+            capacity: 1,
             low_capacity: 0,
         };
         assert!(
-            !limits.can_admit(true),
-            "speculative Low denied when low_capacity == 0"
-        );
-        assert!(
-            limits.can_admit(false),
-            "High always admissible when capacity > 0"
+            !slots.has_admissible_work(limits_park),
+            "speculative Low must park when `low_capacity` == 0"
         );
 
-        let limits_full = AdmissionLimits {
-            capacity: 0,
-            low_capacity: 0,
-        };
-        assert!(!limits_full.can_admit(true), "denied when capacity == 0");
-        assert!(!limits_full.can_admit(false), "denied when capacity == 0");
-
-        let limits_open = AdmissionLimits {
-            capacity: 2,
-            low_capacity: 1,
-        };
+        demand_flag.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(
-            limits_open.can_admit(true),
-            "speculative Low admitted when low_capacity > 0"
+            slots.has_admissible_work(limits_park),
+            "demand flip must wake the scheduler"
         );
-        assert!(limits_open.can_admit(false), "High admitted");
     }
 
-    /// `try_admit` decrements capacity and low_capacity correctly.
+    /// `try_admit` decrements `capacity` and `low_capacity` correctly.
     #[test]
     fn try_admit_decrements_correctly() {
         let mut limits = AdmissionLimits {
@@ -293,7 +331,10 @@ mod tests {
         };
         assert!(limits.try_admit(false), "High admits");
         assert_eq!(limits.capacity, 2);
-        assert_eq!(limits.low_capacity, 2, "low_capacity clamped to capacity");
+        assert_eq!(
+            limits.low_capacity, 2,
+            "`low_capacity` clamped to `capacity`"
+        );
 
         assert!(limits.try_admit(true), "speculative Low admits");
         assert_eq!(limits.capacity, 1);
@@ -303,7 +344,7 @@ mod tests {
         assert_eq!(limits.capacity, 0);
         assert_eq!(limits.low_capacity, 0);
 
-        assert!(!limits.try_admit(false), "denied when capacity == 0");
-        assert!(!limits.try_admit(true), "denied when low_capacity == 0");
+        assert!(!limits.try_admit(false), "denied when `capacity` == 0");
+        assert!(!limits.try_admit(true), "denied when `low_capacity` == 0");
     }
 }

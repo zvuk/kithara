@@ -145,9 +145,9 @@ impl AdmissionLimits {
         }
     }
 
-    /// Try to admit one command. Decrements capacity and, for speculative
-    /// Low, low_capacity. For High, clamps low_capacity to the new capacity
-    /// so a mixed batch never oversubscribes max_concurrent.
+    /// Try to admit one command. Decrements `capacity` and, for speculative
+    /// Low, `low_capacity`. For High, clamps `low_capacity` to the new `capacity`
+    /// so a mixed batch never oversubscribes `max_concurrent`.
     pub(crate) fn try_admit(&mut self, is_speculative_low: bool) -> bool {
         if !self.can_admit(is_speculative_low) {
             return false;

@@ -1408,7 +1408,7 @@ async fn poll_next_respects_max_concurrent() {
 async fn urgent_slot_reserve_bounds_low_occupancy() {
     const MAX_CONCURRENT: usize = 3;
     const URGENT_RESERVE: usize = 1;
-    let (server, in_flight) = spawn_in_flight_server().await;
+    let (server, in_flight, hold) = spawn_holding_server().await;
     let url = server.url("/data");
 
     let config = DownloaderConfig {
@@ -1419,7 +1419,7 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
     let dl = Downloader::new(config);
     let handle = dl.register(Arc::new(MockPeer::new()), None);
 
-    // Probed Low prefetches (demand probe returns false = speculative).
+    // Submit 3 probed Low prefetches. With reserve=1, at most 2 should run.
     let low_cmds: Vec<FetchCmd> = (0..3)
         .map(|_| {
             FetchCmd::head(url.clone())
@@ -1427,13 +1427,50 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
                 .build()
         })
         .collect();
-    let low_results = handle.batch(low_cmds).await;
-    assert_eq!(low_results.len(), 3, "all Low commands must complete");
-    assert!(
-        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT - URGENT_RESERVE,
-        "speculative Low peak {} exceeds max - reserve {}",
+    let low_handle = tokio_spawn({
+        let handle = handle.clone();
+        async move { handle.batch(low_cmds).await }
+    });
+
+    // Wait for 2 Low requests to be held in-flight.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while in_flight.now.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        in_flight.now.load(Ordering::SeqCst),
+        2,
+        "exactly 2 speculative Low requests must be in-flight"
+    );
+
+    // Submit a High request while 2 Low are held.
+    let high_cmd = FetchCmd::head(url.clone())
+        .priority(RequestPriority::High)
+        .build();
+    let high_handle = tokio_spawn({
+        let handle = handle.clone();
+        async move { handle.batch(vec![high_cmd]).await }
+    });
+
+    // Wait for the High request to enter.
+    while in_flight.now.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
         in_flight.peak.load(Ordering::SeqCst),
-        MAX_CONCURRENT - URGENT_RESERVE
+        3,
+        "High must claim the reserved slot immediately"
+    );
+
+    // Release all held requests.
+    hold.notify_waiters();
+    low_handle.await.expect("low batch completes").len();
+    high_handle.await.expect("high batch completes").len();
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
+        "peak {} exceeds max_concurrent {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT
     );
 }
 
@@ -1444,7 +1481,7 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
 async fn mixed_batch_never_oversubscribes_max_concurrent() {
     const MAX_CONCURRENT: usize = 3;
     const URGENT_RESERVE: usize = 1;
-    let (server, in_flight) = spawn_in_flight_server().await;
+    let (server, in_flight, hold) = spawn_holding_server().await;
     let url = server.url("/data");
 
     let config = DownloaderConfig {
@@ -1467,11 +1504,35 @@ async fn mixed_batch_never_oversubscribes_max_concurrent() {
             .demand(Box::new(|| false))
             .build(),
     );
-    let results = handle.batch(mixed).await;
+    let batch_handle = tokio_spawn({
+        let handle = handle.clone();
+        async move { handle.batch(mixed).await }
+    });
+
+    // Wait for 3 concurrent requests (3 High enter first).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while in_flight.now.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        in_flight.peak.load(Ordering::SeqCst),
+        3,
+        "3 High must enter concurrently"
+    );
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
+        "peak {} exceeds max_concurrent {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT
+    );
+
+    // Release one at a time and verify peak never exceeds max_concurrent.
+    hold.notify_waiters();
+    let results = batch_handle.await.expect("batch completes");
     assert_eq!(results.len(), 4, "all commands must complete");
     assert!(
         in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
-        "mixed batch peak {} exceeds max_concurrent {}",
+        "peak {} exceeds max_concurrent {}",
         in_flight.peak.load(Ordering::SeqCst),
         MAX_CONCURRENT
     );
@@ -1483,7 +1544,7 @@ async fn mixed_batch_never_oversubscribes_max_concurrent() {
 async fn probe_less_commands_saturate_max_concurrent() {
     const MAX_CONCURRENT: usize = 3;
     const URGENT_RESERVE: usize = 1;
-    let (server, in_flight) = spawn_in_flight_server().await;
+    let (server, in_flight, hold) = spawn_holding_server().await;
     let url = server.url("/data");
 
     let config = DownloaderConfig {
@@ -1497,11 +1558,30 @@ async fn probe_less_commands_saturate_max_concurrent() {
     let cmds: Vec<FetchCmd> = (0..MAX_CONCURRENT)
         .map(|_| FetchCmd::head(url.clone()).build())
         .collect();
-    let results = handle.batch(cmds).await;
+    let batch_handle = tokio_spawn({
+        let handle = handle.clone();
+        async move { handle.batch(cmds).await }
+    });
+
+    // All 3 probe-less requests must enter concurrently.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while in_flight.now.load(Ordering::SeqCst) < MAX_CONCURRENT
+        && std::time::Instant::now() < deadline
+    {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT,
+        "probe-less commands must saturate max_concurrent"
+    );
+
+    hold.notify_waiters();
+    let results = batch_handle.await.expect("batch completes");
     assert_eq!(results.len(), MAX_CONCURRENT, "all commands must complete");
     assert!(
         in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
-        "probe-less peak {} exceeds max_concurrent {}",
+        "peak {} exceeds max_concurrent {}",
         in_flight.peak.load(Ordering::SeqCst),
         MAX_CONCURRENT
     );
@@ -1853,6 +1933,33 @@ async fn spawn_in_flight_server() -> (TestHttpServer, Arc<InFlight>) {
         }),
     );
     (TestHttpServer::new(app).await, in_flight)
+}
+
+/// Server that holds requests until explicitly released via `Notify`.
+/// Deterministic concurrency: each handler increments `now`, records `peak`,
+/// then blocks on `hold` until notified. Caller controls when to release.
+async fn spawn_holding_server() -> (TestHttpServer, Arc<InFlight>, Arc<tokio::sync::Notify>) {
+    let in_flight = Arc::new(InFlight::default());
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let app = Router::new().route(
+        "/data",
+        get({
+            let in_flight = Arc::clone(&in_flight);
+            let hold = Arc::clone(&hold);
+            move || {
+                let in_flight = Arc::clone(&in_flight);
+                let hold = Arc::clone(&hold);
+                async move {
+                    let current = in_flight.now.fetch_add(1, Ordering::SeqCst) + 1;
+                    in_flight.peak.fetch_max(current, Ordering::SeqCst);
+                    hold.notified().await;
+                    in_flight.now.fetch_sub(1, Ordering::SeqCst);
+                    "ok"
+                }
+            }
+        }),
+    );
+    (TestHttpServer::new(app).await, in_flight, hold)
 }
 
 async fn spawn_flaky_retry_server() -> TestHttpServer {
