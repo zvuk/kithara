@@ -306,6 +306,7 @@ linux:deep-fuzz:
     expire_in: 30 days
     paths:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - tests/fuzz/artifacts
 
 linux:deep-mutants-stream:
   extends: [.linux-lane, .gitlab-only-weekly]

@@ -50,3 +50,26 @@ just test fuzz --record tests/fuzz/artifacts/<target>/receipts/invocation-<stamp
 ```
 
 Avoid committing crash artifacts — investigate, minimize without losing the original failure predicate, fix, and add a regression test in the owning crate's `tests/`.
+
+## Custody
+
+`just test fuzz` seals a custody envelope beside every invocation, on failure paths too: `tests/fuzz/artifacts/<target>/receipts/custody-<stamp>.json`. It relays the invocation owner's whole sealed record and checksum, the outcome, every finding libFuzzer wrote, the working corpus snapshot, the origin and the seal time. It carries no command: the replay description names a target, a record and findings as data. Collection status is separate from the target's own status, so a failed collection never turns a crash green.
+
+The `deep-fuzz` lane declares `tests/fuzz/artifacts` as its artifact with `when = "always"`, and the GitLab job mirrors that with a 30-day expiry. A consumer that never saw the worker verifies and replays through the canonical resolver:
+
+```sh
+just test fuzz-custody verify --manifest <envelope>/receipts/custody-<stamp>.json --retention-days 30
+just test fuzz-custody replay --manifest <envelope>/receipts/custody-<stamp>.json --retention-days 30 --finding <crash-id>
+```
+
+`--retention-days` has no default: an expired, missing, corrupt or version-mismatched envelope fails rather than passing empty, and a replay whose attempted settings or outcome differ from the record is not admitted as the reproducer. The original finding stays retained either way.
+
+A deliberate failing fixture needs no product hook:
+
+```sh
+input=$(mktemp)
+printf 'kithara-fuzz-custody-failure' > "$input"
+just test fuzz --input "$input" invocation_control
+```
+
+Custody writes only under `tests/fuzz/artifacts`, so a branch snapshot cannot overwrite the accepted corpus, which stays the prepared one the invocation record names. Size and retention follow the declared artifact policy; GitHub's own retention default and any expiry beyond the job's are outside what the lane's tests cover.

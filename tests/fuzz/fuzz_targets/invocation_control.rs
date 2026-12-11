@@ -24,6 +24,7 @@ mod consts {
     pub(super) const STALLED_OPEN_PREFIX: &[u8] = b"kithara-fuzz-stalled-open";
     pub(super) const RESIDENT_GROWTH_PREFIX: &[u8] = b"kithara-fuzz-resident-growth";
     pub(super) const REPORT_LENGTH_PREFIX: &[u8] = b"kithara-fuzz-report-length";
+    pub(super) const CUSTODY_FAILURE_PREFIX: &[u8] = b"kithara-fuzz-custody-failure";
     pub(super) const POLL_MS: u64 = 200;
     pub(super) const POLLS_PER_SEC: u64 = 5;
     pub(super) const EXTRA_TIMEOUT_SECS: u64 = 10;
@@ -99,5 +100,7 @@ fuzz_target!(|data: &[u8]| {
         if *mode == InvocationMode::Replay {
             eprintln!("kithara-fuzz-outcome: input-bytes={}", data.len());
         }
+    } else if data.starts_with(consts::CUSTODY_FAILURE_PREFIX) {
+        panic!("kithara-fuzz-custody-failure: input-bytes={}", data.len());
     }
 });

@@ -270,6 +270,14 @@ loom-debug FILE *ARGS:
 fuzz *ARGS:
     just _xtask fuzz "$@"
 
+# Verify a retrieved custody envelope, or replay one finding it retains
+# through the canonical target and policy resolver. The envelope's manifest
+# names the target, the sealed invocation record and the findings as data;
+# nothing in it is executed as a command.
+[positional-arguments]
+fuzz-custody *ARGS:
+    just _xtask fuzz-custody "$@"
+
 [positional-arguments]
 miri *ARGS:
     just _xtask miri -- "$@"

@@ -7,8 +7,10 @@
 
 mod command;
 mod consts;
+mod custody;
 mod invoke;
 mod policy;
 mod record;
 
 pub(crate) use command::{FuzzArgs, run};
+pub(crate) use custody::{CustodyArgs, run as run_custody};

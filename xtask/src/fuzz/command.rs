@@ -9,6 +9,7 @@ use tracing::info;
 
 use super::{
     consts,
+    custody::{self, CollectionStatus, Custody},
     invoke::{self, Classification, Scope},
     policy::{Inventory, Target},
     record,
@@ -48,20 +49,35 @@ pub(crate) fn run(args: &FuzzArgs, ctx: &Ctx) -> Result<()> {
             PlanScope::Replay { input } => Scope::Replay { input },
         };
         let outcome = invoke::run(&ctx.root, &inventory, target, &scope)?;
+        let envelope: Custody = custody::collect(&ctx.root, target, &outcome)?;
         info!(
             target = %target.name,
             classification = ?outcome.classification,
             invocation = %outcome.sealed.path.display(),
             invocation_checksum = %outcome.sealed.checksum,
             outcome = %outcome.outcome_path.display(),
+            custody = %envelope.path.display(),
+            custody_collection = ?envelope.collection.status,
             "fuzz invocation finished"
         );
+        let mut failures = Vec::new();
+        if outcome.classification != Classification::Completed {
+            failures.push(format!("target ended as {:?}", outcome.classification));
+        }
+        if envelope.collection.status != CollectionStatus::Collected {
+            failures.push(format!(
+                "custody collection ended as {:?} ({})",
+                envelope.collection.status,
+                envelope.collection.notes.join("; ")
+            ));
+        }
         ensure!(
-            outcome.classification == Classification::Completed,
-            "fuzz target `{}` ended as {:?}; record {}",
+            failures.is_empty(),
+            "fuzz target `{}`: {}; record {}; envelope {}",
             target.name,
-            outcome.classification,
-            outcome.sealed.path.display()
+            failures.join(" and "),
+            outcome.sealed.path.display(),
+            envelope.path.display()
         );
     }
     Ok(())

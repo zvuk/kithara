@@ -5079,8 +5079,10 @@ artifact = { name = "miri-junit", path = "target/nextest/miri/junit.xml", when =
 # libFuzzer needs the nightly sanitizer flags, so the targets build on the
 # pinned nightly the image links as `nightly`. Each target runs for a fixed
 # budget rather than to exhaustion: the lane looks for inputs that crash a
-# parser or a resource state machine, and a crash is saved under
-# `tests/fuzz/artifacts/` for reproduction.
+# parser or a resource state machine. `just test fuzz` seals a custody
+# envelope beside every invocation, on failure paths too, and the declared
+# artifact carries that directory whole: the raw findings, the sealed
+# invocation records, the outcomes and the envelopes that describe them.
 [ext.ci.lanes.deep-fuzz]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5094,6 +5096,7 @@ kinds_gitlab = []
 kinds_github = ["nightly", "weekly"]
 queue = "heavy-linux"
 timeout_minutes = 90
+artifact = { name = "fuzz-custody", path = "tests/fuzz/artifacts", when = "always" }
 
 # Mutation testing, scoped by `.config/mutation-suites.toml` rather than by the
 # workspace: ten suites, each naming one package, the production files it may
