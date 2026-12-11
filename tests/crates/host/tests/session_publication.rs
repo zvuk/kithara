@@ -3,7 +3,7 @@
 //! 6.4: prepared track insertion, unaffected-voice PCM control, epoch race,
 //! source failure after acceptance, and full resource return on shutdown.
 //! 7.4: allocation/copy counters for plan replacement and stale-reader
-//! retirement — no sample copies or decoder resets on the unaffected voice,
+//! retirement -- no sample copies or decoder resets on the unaffected voice,
 //! no allocation or last free inside the RT callback, and bounded
 //! current/candidate/retired retention.
 
@@ -42,11 +42,8 @@ const BLOCK_FRAMES: usize = 512;
 const SETTLE_BLOCKS: usize = 40;
 const MEASURE_BLOCKS: usize = 8;
 const TOL: f32 = 2.0e-3;
-/// Far enough ahead that preparation can race a route restart.
 const EPOCH_RACE_LEAD_FRAMES: u64 = BLOCK_FRAMES as u64 * 32;
-/// Retention budget for current + one candidate + one retired generation.
 const RETENTION_BUDGET_BYTES: usize = 64 * 1024 * 1024;
-/// RT callbacks may reclaim idle scratch, but must not grow owning plans.
 const CALLBACK_ALLOC_SLACK: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,7 +143,6 @@ impl PublicationHarness {
             .build()
     }
 
-    /// Insert one prepared deck into the Host (running or idle).
     async fn insert_prepared(&mut self) {
         let (member, snapshot) = self
             .host
@@ -265,8 +261,6 @@ fn tempo_at(frame: u64) -> When<SessionFrame> {
     ))
 }
 
-/// 6.4: a prepared deck joins a running Host; the sounding voice matches a
-/// silent-insertion control (independent PCM of the unaffected deck).
 #[kithara::test(tokio, platform = all)]
 async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
     let alone = PublicationHarness::new(1).await;
@@ -291,7 +285,6 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
     );
 
     running.insert_prepared().await;
-    // Leave the inserted deck silent: membership and capacity only.
     assert_eq!(running.players.len(), 2);
     let after_join = running.measure_pcm().await;
     assert_pcm_equal(
@@ -303,8 +296,6 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
     running.close().await;
 }
 
-/// 6.4: an exact tempo prepared against the current epoch is refused when the
-/// output axis restarts before acceptance; the Host keeps the prior tempo.
 #[kithara::test(tokio, platform = all)]
 async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo() {
     let harness = PublicationHarness::new(2).await;
@@ -331,8 +322,6 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
         .await
         .expect("route restart advances the session epoch");
 
-    // Route restart may rebase the offline cursor; render past the lead on the
-    // new axis so a surviving exact edit would have applied if it were valid.
     for _ in 0..(EPOCH_RACE_LEAD_FRAMES as usize / BLOCK_FRAMES + 4) {
         let _ = harness.render_block().await;
     }
@@ -353,8 +342,6 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
     harness.close().await;
 }
 
-/// 6.4: after an accepted tempo lands, clearing one source is a runtime fault
-/// on that track; the peer keeps the accepted plan.
 #[kithara::test(tokio, platform = all)]
 async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo() {
     let harness = PublicationHarness::new(2).await;
@@ -408,10 +395,6 @@ async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo(
     harness.close().await;
 }
 
-/// 6.4 + 7.4: shutdown returns worker/pool ownership; plan replacement leaves
-/// the unaffected voice's samples and decoder identity alone, allocates and
-/// frees outside the RT callback, and keeps current/candidate/retired retention
-/// inside the budget.
 #[kithara::test(tokio, platform = all)]
 async fn plan_replacement_counters_and_shutdown_return_resources() {
     let mut harness = PublicationHarness::new(2).await;
@@ -511,7 +494,6 @@ async fn plan_replacement_counters_and_shutdown_return_resources() {
     );
 }
 
-/// 6.4: a failed preparation of a new deck leaves the running session intact.
 #[kithara::test(tokio)]
 async fn a_failed_prepared_insertion_leaves_the_running_session() {
     let harness = PublicationHarness::new(1).await;
