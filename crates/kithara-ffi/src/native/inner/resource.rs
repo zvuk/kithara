@@ -22,7 +22,7 @@ use kithara::{
 
 use crate::{
     asset::FfiAssetStore,
-    item::{ActiveProbe, AudioPlayerItem},
+    item::{AudioPlayerItem, native::ActiveProbe},
     native::salt,
     observer::{AUTH_TOKEN_HEADER, FfiKeyProcessor, ItemLoadCallback, SALT_HEADER},
     pools::{FfiResourceConfig, FfiTrackSource, Pools},
