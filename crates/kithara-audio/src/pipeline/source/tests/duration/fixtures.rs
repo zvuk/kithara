@@ -71,35 +71,6 @@ impl Decoder for PhysicalDecoder {
         self.original
     }
 
-    delegate::delegate! {
-        to self.extent {
-            #[field(declared)]
-            fn duration(&self) -> Option<kithara_decode::DecoderDuration>;
-            #[field]
-            fn media_origin(&self) -> Option<Duration>;
-        }
-    }
-
-    fn track_info(&self) -> kithara_decode::DecoderTrackInfo {
-        let mut info = kithara_decode::DecoderTrackInfo::default();
-        info.gapless = self
-            .extent
-            .gapless
-            .map(|info| {
-                let scale = u64::from(self.spec.sample_rate.get());
-                GaplessInfo::new(
-                    info.leading_frames * scale / 1_000,
-                    info.trailing_frames * scale / 1_000,
-                )
-            })
-            .or_else(|| {
-                self.extent.priming.map(|priming| {
-                    GaplessInfo::new(priming * u64::from(self.spec.sample_rate.get()) / 1_000, 0)
-                })
-            });
-        info
-    }
-
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         if self.next_frame >= self.end_frame() {
             return Ok(DecoderChunkOutcome::Eof);
@@ -160,7 +131,36 @@ impl Decoder for PhysicalDecoder {
         self.spec
     }
 
+    fn track_info(&self) -> kithara_decode::DecoderTrackInfo {
+        let mut info = kithara_decode::DecoderTrackInfo::default();
+        info.gapless = self
+            .extent
+            .gapless
+            .map(|info| {
+                let scale = u64::from(self.spec.sample_rate.get());
+                GaplessInfo::new(
+                    info.leading_frames * scale / 1_000,
+                    info.trailing_frames * scale / 1_000,
+                )
+            })
+            .or_else(|| {
+                self.extent.priming.map(|priming| {
+                    GaplessInfo::new(priming * u64::from(self.spec.sample_rate.get()) / 1_000, 0)
+                })
+            });
+        info
+    }
+
     fn update_byte_len(&self, _len: u64) {}
+
+    delegate::delegate! {
+        to self.extent {
+            #[field(declared)]
+            fn duration(&self) -> Option<kithara_decode::DecoderDuration>;
+            #[field]
+            fn media_origin(&self) -> Option<Duration>;
+        }
+    }
 }
 
 pub(super) async fn physical_source(extent: PcmExtent) -> StreamAudioSource<TestStream> {

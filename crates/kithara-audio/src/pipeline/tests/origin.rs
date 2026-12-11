@@ -52,17 +52,6 @@ impl Decoder for OriginDecoder {
         None
     }
 
-    delegate::delegate! {
-        to self {
-            #[field(initial)]
-            fn initial_pcm_origin(&self) -> Option<PcmOrigin>;
-            #[field(gap)]
-            fn timeline_gap_frames(&self) -> u64;
-            #[field]
-            fn spec(&self) -> AudioSpec;
-        }
-    }
-
     fn gapless_profile(&self, _codec: Option<AudioCodec>) -> GaplessProfile {
         GaplessProfile::new(
             self.spec,
@@ -101,6 +90,17 @@ impl Decoder for OriginDecoder {
     }
 
     fn update_byte_len(&self, _len: u64) {}
+
+    delegate::delegate! {
+        to self {
+            #[field(initial)]
+            fn initial_pcm_origin(&self) -> Option<PcmOrigin>;
+            #[field(gap)]
+            fn timeline_gap_frames(&self) -> u64;
+            #[field]
+            fn spec(&self) -> AudioSpec;
+        }
+    }
 }
 
 fn generation(decoder: OriginDecoder, mode: GaplessMode) -> DecoderGeneration {

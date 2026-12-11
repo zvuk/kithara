@@ -16,178 +16,6 @@ use crate::{
 };
 
 impl<T: StreamType> StreamAudioSource<T> {
-    pub(super) fn release_seek_abr(&mut self) {
-        if let Some(abr) = self.seek_abr.take() {
-            abr.unlock();
-        }
-    }
-
-    pub(super) fn resume_target(&self) -> ResumeTarget {
-        if let OwnerPhase::Changing(change) = &self.phase
-            && let Some(target) = change.command.target()
-        {
-            return target;
-        }
-        if let OwnerPhase::Seeking { target, .. } = self.phase {
-            return target;
-        }
-        if let Some(target) = self.decode.active().resume_target() {
-            return target;
-        }
-        self.resume.source_end().map_or_else(
-            || ResumeTarget::Position(self.playhead.position()),
-            ResumeTarget::Source,
-        )
-    }
-
-    pub(super) fn prepare_active(&mut self) -> Result<(), (TrackFailureKind, DecodeError)> {
-        if let OwnerPhase::Changing(change) = &self.phase {
-            let offset = match &change.command {
-                SourceCommand::Recreate { recreate, .. } => recreate.offset,
-                SourceCommand::Seek(_) | SourceCommand::Rate { .. } => {
-                    self.decode.active().base_offset()
-                }
-            };
-            self.prepare_source_change(offset)?;
-            if !matches!(
-                self.phase,
-                OwnerPhase::Decoding | OwnerPhase::Seeking { .. }
-            ) {
-                return Ok(());
-            }
-        }
-        loop {
-            let seeking = match self.phase {
-                OwnerPhase::Seeking { target, .. } => Some(target),
-                _ => None,
-            };
-            if let OwnerPhase::Seeking {
-                target,
-                reason: PendingReason::SessionRetired,
-            } = self.phase
-            {
-                self.replace_retired_reader(target)?;
-                return Ok(());
-            }
-            let Some(outcome) = self.prepare_decoder_seek(seeking.is_some())? else {
-                return Ok(());
-            };
-            if !self.continue_prepared_seek(outcome, seeking)? {
-                return Ok(());
-            }
-        }
-    }
-
-    fn continue_prepared_seek(
-        &mut self,
-        outcome: DecoderSeekOutcome,
-        seeking: Option<ResumeTarget>,
-    ) -> Result<bool, (TrackFailureKind, DecodeError)> {
-        let target = self.resume_target();
-        if matches!(
-            outcome,
-            DecoderSeekOutcome::Pending(PendingReason::SessionRetired)
-        ) {
-            self.replace_retired_reader(target)?;
-            return Ok(false);
-        }
-        if matches!(
-            outcome,
-            DecoderSeekOutcome::Pending(PendingReason::VariantChange)
-        ) && let FormatDecision::Recreate(recreate) =
-            detect(&self.shared_stream, self.decode.active())
-        {
-            let offset = recreate.offset;
-            self.install_replacement(recreate, Some(target))
-                .map_err(|error| (TrackFailureKind::RecreateFailed { offset }, error))?;
-            return Ok(false);
-        }
-        if let Some(target) = seeking {
-            self.accept_seek_outcome(target, outcome).map_err(|error| {
-                (
-                    TrackFailureKind::Decode {
-                        kind: crate::map_decode_error_kind(&error),
-                    },
-                    error,
-                )
-            })?;
-        }
-        Ok(matches!(outcome, DecoderSeekOutcome::Landed { .. }))
-    }
-
-    fn prepare_source_change(
-        &mut self,
-        offset: u64,
-    ) -> Result<(), (TrackFailureKind, DecodeError)> {
-        self.drive_source_change().map(|_| ()).map_err(|error| {
-            let failure = if self.shared_stream.phase() == SourcePhase::Cancelled {
-                TrackFailureKind::SourceCancelled
-            } else {
-                TrackFailureKind::RecreateFailed { offset }
-            };
-            (failure, error)
-        })
-    }
-
-    fn prepare_decoder_seek(
-        &mut self,
-        seeking: bool,
-    ) -> Result<Option<DecoderSeekOutcome>, (TrackFailureKind, DecodeError)> {
-        let outcome = self.decode.prepare_deferred(true).map_err(|error| {
-            let failure = if self.shared_stream.phase() == SourcePhase::Cancelled {
-                TrackFailureKind::SourceCancelled
-            } else {
-                TrackFailureKind::Decode {
-                    kind: crate::map_decode_error_kind(&error),
-                }
-            };
-            (failure, error)
-        })?;
-        if self.shared_stream.phase() == SourcePhase::Cancelled {
-            return Err((TrackFailureKind::SourceCancelled, DecodeError::Interrupted));
-        }
-        if outcome.is_none() {
-            return if seeking {
-                Err((
-                    TrackFailureKind::Decode {
-                        kind: crate::DecodeErrorKind::InvalidData,
-                    },
-                    DecodeError::InvalidData {
-                        detail: "pending seek has no decoder continuation",
-                    },
-                ))
-            } else {
-                Ok(None)
-            };
-        };
-        Ok(outcome)
-    }
-
-    pub(super) fn replace_retired_reader(
-        &mut self,
-        target: ResumeTarget,
-    ) -> Result<DecoderSeekOutcome, (TrackFailureKind, DecodeError)> {
-        self.install_replacement(
-            RecreateState {
-                media_info: None,
-                offset: self.decode.active().base_offset(),
-                cause: RecreateCause::VariantSwitch,
-            },
-            Some(target),
-        )
-        .map_err(|error| {
-            let failure = if self.shared_stream.phase() == SourcePhase::Cancelled {
-                TrackFailureKind::SourceCancelled
-            } else {
-                TrackFailureKind::RecreateFailed {
-                    offset: self.decode.active().base_offset(),
-                }
-            };
-            (failure, error)
-        })?;
-        Ok(DecoderSeekOutcome::Pending(PendingReason::Retry))
-    }
-
     pub(super) fn accept_seek_outcome(
         &mut self,
         target: ResumeTarget,
@@ -242,6 +70,207 @@ impl<T: StreamType> StreamAudioSource<T> {
         Ok(accepted)
     }
 
+    fn continue_prepared_seek(
+        &mut self,
+        outcome: DecoderSeekOutcome,
+        seeking: Option<ResumeTarget>,
+    ) -> Result<bool, (TrackFailureKind, DecodeError)> {
+        let target = self.resume_target();
+        if matches!(
+            outcome,
+            DecoderSeekOutcome::Pending(PendingReason::SessionRetired)
+        ) {
+            self.replace_retired_reader(target)?;
+            return Ok(false);
+        }
+        if matches!(
+            outcome,
+            DecoderSeekOutcome::Pending(PendingReason::VariantChange)
+        ) && let FormatDecision::Recreate(recreate) =
+            detect(&self.shared_stream, self.decode.active())
+        {
+            let offset = recreate.offset;
+            self.install_replacement(recreate, Some(target))
+                .map_err(|error| (TrackFailureKind::RecreateFailed { offset }, error))?;
+            return Ok(false);
+        }
+        if let Some(target) = seeking {
+            self.accept_seek_outcome(target, outcome).map_err(|error| {
+                (
+                    TrackFailureKind::Decode {
+                        kind: crate::map_decode_error_kind(&error),
+                    },
+                    error,
+                )
+            })?;
+        }
+        Ok(matches!(outcome, DecoderSeekOutcome::Landed { .. }))
+    }
+
+    pub(super) fn prepare_active(&mut self) -> Result<(), (TrackFailureKind, DecodeError)> {
+        if let OwnerPhase::Changing(change) = &self.phase {
+            let offset = match &change.command {
+                SourceCommand::Recreate { recreate, .. } => recreate.offset,
+                SourceCommand::Seek(_) | SourceCommand::Rate { .. } => {
+                    self.decode.active().base_offset()
+                }
+            };
+            self.prepare_source_change(offset)?;
+            if !matches!(
+                self.phase,
+                OwnerPhase::Decoding | OwnerPhase::Seeking { .. }
+            ) {
+                return Ok(());
+            }
+        }
+        loop {
+            let seeking = match self.phase {
+                OwnerPhase::Seeking { target, .. } => Some(target),
+                _ => None,
+            };
+            if let OwnerPhase::Seeking {
+                target,
+                reason: PendingReason::SessionRetired,
+            } = self.phase
+            {
+                self.replace_retired_reader(target)?;
+                return Ok(());
+            }
+            let Some(outcome) = self.prepare_decoder_seek(seeking.is_some())? else {
+                return Ok(());
+            };
+            if !self.continue_prepared_seek(outcome, seeking)? {
+                return Ok(());
+            }
+        }
+    }
+
+    fn prepare_decoder_seek(
+        &mut self,
+        seeking: bool,
+    ) -> Result<Option<DecoderSeekOutcome>, (TrackFailureKind, DecodeError)> {
+        let outcome = self.decode.prepare_deferred(true).map_err(|error| {
+            let failure = if self.shared_stream.phase() == SourcePhase::Cancelled {
+                TrackFailureKind::SourceCancelled
+            } else {
+                TrackFailureKind::Decode {
+                    kind: crate::map_decode_error_kind(&error),
+                }
+            };
+            (failure, error)
+        })?;
+        if self.shared_stream.phase() == SourcePhase::Cancelled {
+            return Err((TrackFailureKind::SourceCancelled, DecodeError::Interrupted));
+        }
+        if outcome.is_none() {
+            return if seeking {
+                Err((
+                    TrackFailureKind::Decode {
+                        kind: crate::DecodeErrorKind::InvalidData,
+                    },
+                    DecodeError::InvalidData {
+                        detail: "pending seek has no decoder continuation",
+                    },
+                ))
+            } else {
+                Ok(None)
+            };
+        };
+        Ok(outcome)
+    }
+
+    fn prepare_source_change(
+        &mut self,
+        offset: u64,
+    ) -> Result<(), (TrackFailureKind, DecodeError)> {
+        self.drive_source_change().map(|_| ()).map_err(|error| {
+            let failure = if self.shared_stream.phase() == SourcePhase::Cancelled {
+                TrackFailureKind::SourceCancelled
+            } else {
+                TrackFailureKind::RecreateFailed { offset }
+            };
+            (failure, error)
+        })
+    }
+
+    pub(super) fn release_seek_abr(&mut self) {
+        if let Some(abr) = self.seek_abr.take() {
+            abr.unlock();
+        }
+    }
+
+    pub(super) fn replace_retired_reader(
+        &mut self,
+        target: ResumeTarget,
+    ) -> Result<DecoderSeekOutcome, (TrackFailureKind, DecodeError)> {
+        self.install_replacement(
+            RecreateState {
+                media_info: None,
+                offset: self.decode.active().base_offset(),
+                cause: RecreateCause::VariantSwitch,
+            },
+            Some(target),
+        )
+        .map_err(|error| {
+            let failure = if self.shared_stream.phase() == SourcePhase::Cancelled {
+                TrackFailureKind::SourceCancelled
+            } else {
+                TrackFailureKind::RecreateFailed {
+                    offset: self.decode.active().base_offset(),
+                }
+            };
+            (failure, error)
+        })?;
+        Ok(DecoderSeekOutcome::Pending(PendingReason::Retry))
+    }
+
+    pub(super) fn resume_target(&self) -> ResumeTarget {
+        if let OwnerPhase::Changing(change) = &self.phase
+            && let Some(target) = change.command.target()
+        {
+            return target;
+        }
+        if let OwnerPhase::Seeking { target, .. } = self.phase {
+            return target;
+        }
+        if let Some(target) = self.decode.active().resume_target() {
+            return target;
+        }
+        self.resume.source_end().map_or_else(
+            || ResumeTarget::Position(self.playhead.position()),
+            ResumeTarget::Source,
+        )
+    }
+
+    pub(super) fn seek_owned(
+        &mut self,
+        position: Duration,
+        for_render: bool,
+    ) -> Result<SeekOutcome, crate::AudioReadError> {
+        if !position.is_zero() {
+            self.decode.seal_visible_origin();
+        }
+        if self.seek_abr.is_none()
+            && let Some(abr) = self.shared_stream.abr_handle()
+        {
+            abr.lock();
+            self.seek_abr = Some(abr);
+        }
+        self.abandon_incoming();
+        self.resume.clear();
+        self.waiting_for_source = false;
+        let target = if for_render {
+            ResumeTarget::Render(position)
+        } else {
+            ResumeTarget::Position(position)
+        };
+        let result = self.request_source_change(SourceCommand::Seek(target))?;
+        Ok(result.unwrap_or(SeekOutcome::Pending {
+            target: position,
+            reason: PendingReason::Retry,
+        }))
+    }
+
     pub(super) fn seek_selected(
         &mut self,
         position: Duration,
@@ -276,34 +305,5 @@ impl<T: StreamType> StreamAudioSource<T> {
             }
         }
         result
-    }
-
-    pub(super) fn seek_owned(
-        &mut self,
-        position: Duration,
-        for_render: bool,
-    ) -> Result<SeekOutcome, crate::AudioReadError> {
-        if !position.is_zero() {
-            self.decode.seal_visible_origin();
-        }
-        if self.seek_abr.is_none()
-            && let Some(abr) = self.shared_stream.abr_handle()
-        {
-            abr.lock();
-            self.seek_abr = Some(abr);
-        }
-        self.abandon_incoming();
-        self.resume.clear();
-        self.waiting_for_source = false;
-        let target = if for_render {
-            ResumeTarget::Render(position)
-        } else {
-            ResumeTarget::Position(position)
-        };
-        let result = self.request_source_change(SourceCommand::Seek(target))?;
-        Ok(result.unwrap_or(SeekOutcome::Pending {
-            target: position,
-            reason: PendingReason::Retry,
-        }))
     }
 }

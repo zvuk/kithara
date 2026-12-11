@@ -68,6 +68,10 @@ impl Decoder for TestDecoder {
         ))
     }
 
+    fn input_state(&self) -> kithara_decode::InputState {
+        *self.input_state.lock()
+    }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         if std::mem::take(&mut self.advance_once) {
             return Ok(DecoderChunkOutcome::Advanced);
@@ -81,15 +85,27 @@ impl Decoder for TestDecoder {
         Ok(DecoderChunkOutcome::Eof)
     }
 
-    fn input_state(&self) -> kithara_decode::InputState {
-        *self.input_state.lock()
-    }
-
     fn prepare_next_chunk(&mut self) {
         if let Some((stream, expected)) = &self.prepare_at_byte {
             assert_eq!(stream.position(), *expected);
         }
         self.preparations.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
+        if !self.pending_seek {
+            return Ok(None);
+        }
+        self.seek_preparations.fetch_add(1, Ordering::Relaxed);
+        let result = self
+            .settlement
+            .lock()
+            .take()
+            .unwrap_or(Ok(DecoderSeekOutcome::Pending(self.pending_reason)));
+        if !matches!(&result, Ok(DecoderSeekOutcome::Pending(_))) {
+            self.pending_seek = false;
+        }
+        result.map(Some)
     }
 
     fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
@@ -110,22 +126,6 @@ impl Decoder for TestDecoder {
             preroll: PrerollHint::NotNeeded,
             clock: kithara_decode::LandingClock::Kept,
         })
-    }
-
-    fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
-        if !self.pending_seek {
-            return Ok(None);
-        }
-        self.seek_preparations.fetch_add(1, Ordering::Relaxed);
-        let result = self
-            .settlement
-            .lock()
-            .take()
-            .unwrap_or(Ok(DecoderSeekOutcome::Pending(self.pending_reason)));
-        if !matches!(&result, Ok(DecoderSeekOutcome::Pending(_))) {
-            self.pending_seek = false;
-        }
-        result.map(Some)
     }
 
     fn seek_prefix(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
@@ -351,6 +351,12 @@ impl Decoder for RouteSignalDecoder {
         })
     }
 
+    fn timeline_gap_frames(&self) -> u64 {
+        self.timeline_gap
+    }
+
+    fn update_byte_len(&self, _len: u64) {}
+
     delegate::delegate! {
         to self {
             #[call(seek)]
@@ -359,12 +365,6 @@ impl Decoder for RouteSignalDecoder {
             fn spec(&self) -> AudioSpec;
         }
     }
-
-    fn timeline_gap_frames(&self) -> u64 {
-        self.timeline_gap
-    }
-
-    fn update_byte_len(&self, _len: u64) {}
 }
 
 pub(in crate::pipeline::source) struct TestControl {
@@ -465,10 +465,6 @@ impl TestControl {
 }
 
 impl VariantControl for TestControl {
-    fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader {
-        reader
-    }
-
     fn abort_variant(&self, transition: VariantTransition) -> bool {
         let mut exact_plan = self.exact_plan.lock();
         if exact_plan
@@ -481,6 +477,10 @@ impl VariantControl for TestControl {
         drop(exact_plan);
         *self.aborted_transition.lock() = Some(transition);
         true
+    }
+
+    fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader {
+        reader
     }
 
     fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
@@ -730,10 +730,6 @@ impl Source for TestSource {
         self.activity.clone()
     }
 
-    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
-        self.writer.take()
-    }
-
     fn advance(&self, n: u64) {
         self.position.fetch_add(n, Ordering::AcqRel);
     }
@@ -789,6 +785,10 @@ impl Source for TestSource {
 
     fn set_position(&self, pos: u64) {
         self.position.store(pos, Ordering::Release);
+    }
+
+    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
+        self.writer.take()
     }
 
     fn variant_control(&self) -> Option<Arc<dyn VariantControl>> {

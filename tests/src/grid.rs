@@ -1,8 +1,3 @@
-//! Expresses a fixture's [`BeatArtifact`] as the warp [`SegmentSet`] a deck
-//! publishes for a track, and reads the beat grid the fixture build analysed
-//! for an audio fixture. Fixture support: the product publishes
-//! grids from its own analysis bridge, not through this module.
-
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use kithara::{
@@ -16,9 +11,6 @@ use kithara::{
 use kithara_test_fixtures::assets::by_name;
 use num_traits::cast::AsPrimitive;
 
-/// The fingerprint the fixture build writes every analysis file under.
-const ANALYSIS_FINGERPRINT: &str = "rhythm-fixture:v1";
-
 /// The beat grid the fixture build analysed for the audio fixture `track`,
 /// from its derived `analysis_<track>` asset. A test reads it instead of
 /// analysing the track again.
@@ -29,6 +21,9 @@ const ANALYSIS_FINGERPRINT: &str = "rhythm-fixture:v1";
 /// grid.
 #[must_use]
 pub fn analysed_grid(track: &str) -> BeatGridModel {
+    /// The fingerprint the fixture build writes every analysis file under.
+    const ANALYSIS_FINGERPRINT: &str = "rhythm-fixture:v1";
+
     let name = format!("analysis_{track}");
     let asset = by_name(&name).unwrap_or_else(|| panic!("analysis `{name}` is not registered"));
     let file = AnalysisFile::parse(
@@ -63,24 +58,6 @@ impl Start {
         Self::Bar { bar, beat: 0 }
     }
 
-    /// The second this start opens the track at; `grid` is the track's
-    /// analysed grid, if it has one.
-    ///
-    /// # Panics
-    ///
-    /// When a start on the grid meets a track without one, or [`Self::beat`]
-    /// panics.
-    #[must_use]
-    pub fn seconds(self, grid: Option<&BeatGridModel>) -> f64 {
-        match self {
-            Self::Seconds(seconds) => seconds,
-            on_grid => {
-                let grid = grid.unwrap_or_else(|| panic!("{on_grid:?} needs a track with a grid"));
-                on_grid.beat(grid).at
-            }
-        }
-    }
-
     /// The analysed beat this start names in `grid`.
     ///
     /// # Panics
@@ -108,6 +85,24 @@ impl Start {
             .iter()
             .find(|beat| beat.ordinal == ordinal)
             .unwrap_or_else(|| panic!("{self:?} names beat {ordinal}, which the grid does not"))
+    }
+
+    /// The second this start opens the track at; `grid` is the track's
+    /// analysed grid, if it has one.
+    ///
+    /// # Panics
+    ///
+    /// When a start on the grid meets a track without one, or [`Self::beat`]
+    /// panics.
+    #[must_use]
+    pub fn seconds(self, grid: Option<&BeatGridModel>) -> f64 {
+        match self {
+            Self::Seconds(seconds) => seconds,
+            on_grid => {
+                let grid = grid.unwrap_or_else(|| panic!("{on_grid:?} needs a track with a grid"));
+                on_grid.beat(grid).at
+            }
+        }
     }
 }
 

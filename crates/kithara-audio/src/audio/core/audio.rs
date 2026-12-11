@@ -71,9 +71,10 @@ impl<S> Audio<S> {
         }
     }
 
-    /// Transfer the sole loader-priority writer to the owning lane.
-    pub fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
-        self.activity_writer.take()
+    /// Adaptive bitrate control for this open source.
+    #[must_use]
+    pub fn abr_handle(&self) -> Option<kithara_abr::AbrHandle> {
+        self.abr.clone()
     }
 
     /// Read-only loader-priority snapshot.
@@ -82,10 +83,33 @@ impl<S> Audio<S> {
         self.activity.clone()
     }
 
-    /// Adaptive bitrate control for this open source.
+    /// Currently selected adaptive variant.
     #[must_use]
-    pub fn abr_handle(&self) -> Option<kithara_abr::AbrHandle> {
-        self.abr.clone()
+    pub fn current_variant(&self) -> Option<kithara_abr::VariantInfo> {
+        self.abr.as_ref()?.current_variant()
+    }
+
+    /// Whether initial input preparation was requested.
+    #[must_use]
+    pub const fn is_preloaded(&self) -> bool {
+        self.preloaded
+    }
+
+    /// Track metadata captured at open.
+    #[must_use]
+    pub const fn metadata(&self) -> &TrackMetadata {
+        &self.metadata
+    }
+
+    /// Current decoded output format.
+    #[must_use]
+    pub fn spec(&self) -> AudioSpec {
+        self.cursor.spec()
+    }
+
+    /// Transfer the sole loader-priority writer to the owning lane.
+    pub const fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
+        self.activity_writer.take()
     }
 
     delegate::delegate! {
@@ -113,33 +137,118 @@ impl<S> Audio<S> {
             pub fn playhead_read(&self) -> Arc<dyn PlayheadRead>;
         }
     }
-
-    /// Currently selected adaptive variant.
-    #[must_use]
-    pub fn current_variant(&self) -> Option<kithara_abr::VariantInfo> {
-        self.abr.as_ref()?.current_variant()
-    }
-
-    /// Whether initial input preparation was requested.
-    #[must_use]
-    pub const fn is_preloaded(&self) -> bool {
-        self.preloaded
-    }
-
-    /// Track metadata captured at open.
-    #[must_use]
-    pub const fn metadata(&self) -> &TrackMetadata {
-        &self.metadata
-    }
-
-    /// Current decoded output format.
-    #[must_use]
-    pub fn spec(&self) -> AudioSpec {
-        self.cursor.spec()
-    }
 }
 
 impl<S> Audio<S> {
+    fn commit_read(&mut self, meta: AudioChunkInfo) {
+        self.release_seek_lock();
+        if std::mem::take(&mut self.seek_pending) {
+            self.emit.enqueue(crate::AudioEvent::SeekLifecycle {
+                stage: crate::SeekLifecycleStage::OutputCommitted,
+                location: crate::SegmentLocation::new(
+                    meta.variant_index,
+                    meta.segment_index,
+                    None,
+                    None,
+                ),
+            });
+            self.emit.enqueue(crate::AudioEvent::SeekComplete {
+                position: meta.timestamp,
+            });
+        }
+    }
+
+    fn emit_progress(&mut self, position_ms: u64) {
+        self.last_progress_emit = Some(position_ms);
+        let total_ms = self
+            .duration()
+            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        let decoded_ms =
+            u64::try_from(self.playhead.decoded_frontier().as_millis()).unwrap_or(u64::MAX);
+        self.emit.enqueue(crate::AudioEvent::PlaybackProgress {
+            position_ms,
+            total_ms,
+            buffered_ms: Some(total_ms.map_or(decoded_ms, |total| decoded_ms.min(total))),
+        });
+    }
+
+    fn ensure_read_chunk(&mut self) -> Result<ControlFlow<ChunkOutcome>, AudioReadError> {
+        if self.current_chunk.is_some() {
+            return Ok(ControlFlow::Continue(()));
+        }
+        match self.pull_chunk()? {
+            ChunkOutcome::Chunk(chunk) => {
+                self.cursor.begin_chunk(&chunk);
+                self.current_chunk = Some(*chunk);
+                Ok(ControlFlow::Continue(()))
+            }
+            outcome => Ok(ControlFlow::Break(outcome)),
+        }
+    }
+
+    fn finish_read(
+        &mut self,
+        written: usize,
+        source_span: Option<SourceSpan>,
+        eof: bool,
+    ) -> ReadOutcome {
+        if let Some(count) = NonZeroUsize::new(written) {
+            self.release_seek_lock();
+            self.publish_progress();
+            self.emit.flush();
+            return ReadOutcome::Frames {
+                count,
+                source_span,
+                position: self.position(),
+            };
+        }
+        if eof {
+            ReadOutcome::Eof {
+                position: self.position(),
+            }
+        } else {
+            ReadOutcome::Pending {
+                reason: PendingReason::StreamBackpressure,
+                position: self.position(),
+            }
+        }
+    }
+
+    /// Pull a chunk on the owning thread.
+    ///
+    /// # Errors
+    /// Returns a source or decoder failure.
+    pub fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
+        let chunk = if let Some(chunk) = self.current_chunk.take() {
+            let mut consumed = self.cursor.consumed_frames();
+            crate::pipeline::seek::skip::apply_frames(chunk, &mut consumed)?
+        } else {
+            None
+        };
+        let outcome = match chunk {
+            Some(chunk) => ChunkOutcome::Chunk(Box::new(chunk)),
+            None => self.pull_chunk()?,
+        };
+        if let ChunkOutcome::Chunk(chunk) = &outcome {
+            self.cursor.begin_chunk(chunk);
+            self.playhead.advance(&chunk_position(&chunk.meta));
+            self.source.commit_source_end(
+                source_end(&chunk.meta, u64::from(chunk.meta.frames))?,
+                chunk.meta,
+            );
+            if chunk.meta.frames > 0 {
+                self.commit_read(chunk.meta);
+            }
+            self.publish_progress();
+            self.emit.flush();
+        }
+        Ok(outcome)
+    }
+
+    fn position_ms(&self) -> u64 {
+        u64::try_from(self.position().as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Prepare one initial chunk without moving work to another thread.
     ///
     /// # Errors
@@ -155,82 +264,23 @@ impl<S> Audio<S> {
         Ok(())
     }
 
-    /// Seek inside the open source, discarding locally buffered PCM.
-    /// Pending input is continued by deferred preparation on the owning lane.
-    ///
-    /// # Errors
-    /// Returns a source or decoder failure without rebuilding for a seek failure.
-    pub fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
-        self.seek_selected(position, false)
+    /// The end of the track is the throttle's trailing edge: observers always
+    /// see the final committed position.
+    fn publish_final_progress(&mut self) {
+        let position_ms = self.position_ms();
+        if self.last_progress_emit != Some(position_ms) {
+            self.emit_progress(position_ms);
+        }
     }
 
-    fn seek_selected(
-        &mut self,
-        position: Duration,
-        for_render: bool,
-    ) -> Result<SeekOutcome, AudioReadError> {
-        self.seek_pending = false;
-        self.last_progress_emit = None;
-        if let Some(failure) = self.failure {
-            return Err(AudioReadError::Stream {
-                what: "seek decoded source",
-                source: FailureSource::ProducerAfterSeek { failure },
-            });
-        }
-        self.current_chunk = None;
-        self.cursor.clear();
-        let result = if for_render {
-            self.source.seek_for_render(position)
-        } else {
-            self.source.seek(position)
-        };
-        if let Err(error) = &result {
-            self.failure = Some(crate::TrackFailureKind::from(error));
-        }
-        if !matches!(result, Ok(SeekOutcome::Pending { .. }))
-            && let Some(spec) = self.source.prepare_deferred()
-        {
-            self.cursor.set_spec(spec);
-        }
-        self.source.finish_deferred();
-        result
-    }
-
-    fn seek_controlled(
-        &mut self,
-        position: Duration,
-        for_render: bool,
-    ) -> Result<SeekOutcome, AudioReadError> {
-        if self.seek_lock.is_none()
-            && let Some(abr) = &self.abr
-        {
-            abr.lock();
-            self.seek_lock = Some(abr.clone());
-        }
-        let result = self.seek_selected(position, for_render);
-        self.seek_pending = matches!(
-            result,
-            Ok(SeekOutcome::Landed { .. } | SeekOutcome::Pending { .. })
-        );
-        if !self.seek_pending {
-            self.release_seek_lock();
-        }
-        result
-    }
-
-    /// Rebuild the decoder at a host-rate change on the owning thread.
-    /// A rebuild error becomes the source's terminal read failure.
-    pub fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
-        if self.source.host_sample_rate() == Some(rate) {
+    fn publish_progress(&mut self) {
+        let position_ms = self.position_ms();
+        if self.last_progress_emit.is_some_and(|last| {
+            position_ms.abs_diff(last) < crate::consts::PROGRESS_EMIT_MIN_DELTA_MS
+        }) {
             return;
         }
-        self.current_chunk = None;
-        self.cursor.clear();
-        self.source.set_host_sample_rate(rate);
-        if let Some(spec) = self.source.prepare_deferred() {
-            self.cursor.set_spec(spec);
-        }
-        self.source.finish_deferred();
+        self.emit_progress(position_ms);
     }
 
     fn pull_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
@@ -273,54 +323,12 @@ impl<S> Audio<S> {
         }
     }
 
-    /// Pull a chunk on the owning thread.
-    ///
-    /// # Errors
-    /// Returns a source or decoder failure.
-    pub fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
-        let chunk = if let Some(chunk) = self.current_chunk.take() {
-            let mut consumed = self.cursor.consumed_frames();
-            crate::pipeline::seek::skip::apply_frames(chunk, &mut consumed)?
-        } else {
-            None
-        };
-        let outcome = match chunk {
-            Some(chunk) => ChunkOutcome::Chunk(Box::new(chunk)),
-            None => self.pull_chunk()?,
-        };
-        if let ChunkOutcome::Chunk(chunk) = &outcome {
-            self.cursor.begin_chunk(chunk);
-            self.playhead.advance(&chunk_position(&chunk.meta));
-            self.source.commit_source_end(
-                source_end(&chunk.meta, u64::from(chunk.meta.frames))?,
-                chunk.meta,
-            );
-            if chunk.meta.frames > 0 {
-                self.commit_read(chunk.meta);
-            }
-            self.publish_progress();
-            self.emit.flush();
-        }
-        Ok(outcome)
-    }
-
     /// Copy interleaved samples from the open source.
     ///
     /// # Errors
     /// Returns invalid buffer geometry or a source failure.
     pub fn read(&mut self, output: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(ReadBuffer::Interleaved(output))
-    }
-
-    /// Copy samples into equal-length channel planes.
-    ///
-    /// # Errors
-    /// Returns invalid plane geometry or a source failure.
-    pub fn read_planar<'a>(
-        &mut self,
-        output: &'a mut [&'a mut [f32]],
-    ) -> Result<ReadOutcome, AudioReadError> {
-        self.read_into(ReadBuffer::Planar(output))
     }
 
     #[kithara::hang_watchdog]
@@ -382,46 +390,15 @@ impl<S> Audio<S> {
         Ok(self.finish_read(written, source_span, eof))
     }
 
-    fn ensure_read_chunk(&mut self) -> Result<ControlFlow<ChunkOutcome>, AudioReadError> {
-        if self.current_chunk.is_some() {
-            return Ok(ControlFlow::Continue(()));
-        }
-        match self.pull_chunk()? {
-            ChunkOutcome::Chunk(chunk) => {
-                self.cursor.begin_chunk(&chunk);
-                self.current_chunk = Some(*chunk);
-                Ok(ControlFlow::Continue(()))
-            }
-            outcome => Ok(ControlFlow::Break(outcome)),
-        }
-    }
-
-    fn finish_read(
+    /// Copy samples into equal-length channel planes.
+    ///
+    /// # Errors
+    /// Returns invalid plane geometry or a source failure.
+    pub fn read_planar<'a>(
         &mut self,
-        written: usize,
-        source_span: Option<SourceSpan>,
-        eof: bool,
-    ) -> ReadOutcome {
-        if let Some(count) = NonZeroUsize::new(written) {
-            self.release_seek_lock();
-            self.publish_progress();
-            self.emit.flush();
-            return ReadOutcome::Frames {
-                count,
-                source_span,
-                position: self.position(),
-            };
-        }
-        if eof {
-            ReadOutcome::Eof {
-                position: self.position(),
-            }
-        } else {
-            ReadOutcome::Pending {
-                reason: PendingReason::StreamBackpressure,
-                position: self.position(),
-            }
-        }
+        output: &'a mut [&'a mut [f32]],
+    ) -> Result<ReadOutcome, AudioReadError> {
+        self.read_into(ReadBuffer::Planar(output))
     }
 
     fn release_seek_lock(&mut self) {
@@ -430,59 +407,82 @@ impl<S> Audio<S> {
         }
     }
 
-    fn commit_read(&mut self, meta: AudioChunkInfo) {
-        self.release_seek_lock();
-        if std::mem::take(&mut self.seek_pending) {
-            self.emit.enqueue(crate::AudioEvent::SeekLifecycle {
-                stage: crate::SeekLifecycleStage::OutputCommitted,
-                location: crate::SegmentLocation::new(
-                    meta.variant_index,
-                    meta.segment_index,
-                    None,
-                    None,
-                ),
-            });
-            self.emit.enqueue(crate::AudioEvent::SeekComplete {
-                position: meta.timestamp,
-            });
-        }
+    /// Seek inside the open source, discarding locally buffered PCM.
+    /// Pending input is continued by deferred preparation on the owning lane.
+    ///
+    /// # Errors
+    /// Returns a source or decoder failure without rebuilding for a seek failure.
+    pub fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        self.seek_selected(position, false)
     }
 
-    fn publish_progress(&mut self) {
-        let position_ms = self.position_ms();
-        if self.last_progress_emit.is_some_and(|last| {
-            position_ms.abs_diff(last) < crate::consts::PROGRESS_EMIT_MIN_DELTA_MS
-        }) {
+    fn seek_controlled(
+        &mut self,
+        position: Duration,
+        for_render: bool,
+    ) -> Result<SeekOutcome, AudioReadError> {
+        if self.seek_lock.is_none()
+            && let Some(abr) = &self.abr
+        {
+            abr.lock();
+            self.seek_lock = Some(abr.clone());
+        }
+        let result = self.seek_selected(position, for_render);
+        self.seek_pending = matches!(
+            result,
+            Ok(SeekOutcome::Landed { .. } | SeekOutcome::Pending { .. })
+        );
+        if !self.seek_pending {
+            self.release_seek_lock();
+        }
+        result
+    }
+
+    fn seek_selected(
+        &mut self,
+        position: Duration,
+        for_render: bool,
+    ) -> Result<SeekOutcome, AudioReadError> {
+        self.seek_pending = false;
+        self.last_progress_emit = None;
+        if let Some(failure) = self.failure {
+            return Err(AudioReadError::Stream {
+                what: "seek decoded source",
+                source: FailureSource::ProducerAfterSeek { failure },
+            });
+        }
+        self.current_chunk = None;
+        self.cursor.clear();
+        let result = if for_render {
+            self.source.seek_for_render(position)
+        } else {
+            self.source.seek(position)
+        };
+        if let Err(error) = &result {
+            self.failure = Some(crate::TrackFailureKind::from(error));
+        }
+        if !matches!(result, Ok(SeekOutcome::Pending { .. }))
+            && let Some(spec) = self.source.prepare_deferred()
+        {
+            self.cursor.set_spec(spec);
+        }
+        self.source.finish_deferred();
+        result
+    }
+
+    /// Rebuild the decoder at a host-rate change on the owning thread.
+    /// A rebuild error becomes the source's terminal read failure.
+    pub fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
+        if self.source.host_sample_rate() == Some(rate) {
             return;
         }
-        self.emit_progress(position_ms);
-    }
-
-    /// The end of the track is the throttle's trailing edge: observers always
-    /// see the final committed position.
-    fn publish_final_progress(&mut self) {
-        let position_ms = self.position_ms();
-        if self.last_progress_emit != Some(position_ms) {
-            self.emit_progress(position_ms);
+        self.current_chunk = None;
+        self.cursor.clear();
+        self.source.set_host_sample_rate(rate);
+        if let Some(spec) = self.source.prepare_deferred() {
+            self.cursor.set_spec(spec);
         }
-    }
-
-    fn position_ms(&self) -> u64 {
-        u64::try_from(self.position().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    fn emit_progress(&mut self, position_ms: u64) {
-        self.last_progress_emit = Some(position_ms);
-        let total_ms = self
-            .duration()
-            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
-        let decoded_ms =
-            u64::try_from(self.playhead.decoded_frontier().as_millis()).unwrap_or(u64::MAX);
-        self.emit.enqueue(crate::AudioEvent::PlaybackProgress {
-            position_ms,
-            total_ms,
-            buffered_ms: Some(total_ms.map_or(decoded_ms, |total| decoded_ms.min(total))),
-        });
+        self.source.finish_deferred();
     }
 }
 
@@ -565,6 +565,10 @@ impl<S> AudioRead for Audio<S> {
 }
 
 impl<S> AudioSession for Audio<S> {
+    fn event_bus(&self) -> &EventBus {
+        self.emit.bus()
+    }
+
     delegate::delegate! {
         to self {
             fn abr_handle(&self) -> Option<kithara_abr::AbrHandle>;
@@ -575,40 +579,23 @@ impl<S> AudioSession for Audio<S> {
             fn metadata(&self) -> &TrackMetadata;
         }
     }
-
-    fn event_bus(&self) -> &EventBus {
-        self.emit.bus()
-    }
 }
 
 impl<S> AudioControl for Audio<S> {
+    fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        self.seek_controlled(position, false)
+    }
+
     delegate::delegate! {
         to self {
             fn preload(&mut self) -> Result<(), AudioReadError>;
             fn set_host_sample_rate(&mut self, rate: NonZeroU32);
         }
     }
-
-    fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
-        self.seek_controlled(position, false)
-    }
 }
 
 impl<S: 'static> AudioSource for Audio<S> {
     type Chunk = AudioChunk;
-
-    fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
-        AudioControl::seek(self, position)
-    }
-
-    fn seek_for_render(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
-        self.seek_controlled(position, true)
-    }
-
-    fn finish_segment(&mut self) {
-        self.source.finish_segment();
-        self.publish_final_progress();
-    }
 
     fn commit_source_end(&mut self, end: SourceEnd, meta: AudioChunkInfo) {
         self.source.commit_source_end(end, meta);
@@ -620,21 +607,17 @@ impl<S: 'static> AudioSource for Audio<S> {
         self.publish_progress();
     }
 
-    delegate::delegate! {
-        to self {
-            fn set_host_sample_rate(&mut self, rate: NonZeroU32);
-            fn media_origin(&self) -> Option<Duration>;
-            fn media_end(&self) -> Option<Duration>;
-            fn visible_origin(&self) -> Option<Duration>;
-        }
-        to self.source {
-            fn native_pcm_basis(&self) -> Option<AudioChunkInfo>;
-            fn host_sample_rate(&self) -> Option<NonZeroU32>;
-            fn discontinuity(&self) -> Option<crate::SourceDiscontinuity>;
-            fn finish_deferred(&mut self);
-            fn prepare_deferred(&mut self) -> Option<AudioSpec>;
-            fn warm_up(&mut self);
-        }
+    fn finish_segment(&mut self) {
+        self.source.finish_segment();
+        self.publish_final_progress();
+    }
+
+    fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        AudioControl::seek(self, position)
+    }
+
+    fn seek_for_render(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        self.seek_controlled(position, true)
     }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
@@ -684,6 +667,23 @@ impl<S: 'static> AudioSource for Audio<S> {
             | TrackStep::StateChanged => {}
         }
         step
+    }
+
+    delegate::delegate! {
+        to self {
+            fn set_host_sample_rate(&mut self, rate: NonZeroU32);
+            fn media_origin(&self) -> Option<Duration>;
+            fn media_end(&self) -> Option<Duration>;
+            fn visible_origin(&self) -> Option<Duration>;
+        }
+        to self.source {
+            fn native_pcm_basis(&self) -> Option<AudioChunkInfo>;
+            fn host_sample_rate(&self) -> Option<NonZeroU32>;
+            fn discontinuity(&self) -> Option<crate::SourceDiscontinuity>;
+            fn finish_deferred(&mut self);
+            fn prepare_deferred(&mut self) -> Option<AudioSpec>;
+            fn warm_up(&mut self);
+        }
     }
 }
 

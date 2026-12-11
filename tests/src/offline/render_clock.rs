@@ -41,6 +41,10 @@ impl<S, O: HostOwner<S>> HostOwner<S> for RenderClock<O> {
     type Command = O::Command;
     type Deck = O::Deck;
 
+    fn release_id(command: &Self::Command) -> Option<DeckId> {
+        O::release_id(command)
+    }
+
     fn render_offline(
         &mut self,
         position: u64,
@@ -73,10 +77,6 @@ impl<S, O: HostOwner<S>> HostOwner<S> for RenderClock<O> {
             fn begin_pass(&mut self);
             fn pass(&mut self) -> Vec<HostSettled>;
         }
-    }
-
-    fn release_id(command: &Self::Command) -> Option<DeckId> {
-        O::release_id(command)
     }
 }
 
