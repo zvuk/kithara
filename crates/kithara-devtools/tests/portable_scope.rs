@@ -930,14 +930,17 @@ mod native {
     fn explicit_directory_symlinks_keep_cargo_threshold_ownership() {
         check_aliased_package_threshold("packages/alias/src/lib.rs", true);
     }
+
     #[test]
     fn excluded_member_manifest_symlinks_keep_package_boundary() {
         check_symlink_manifest_boundary("../../packages/renamed-directory/Cargo.toml");
     }
+
     #[test]
     fn dangling_manifest_symlinks_keep_package_boundary() {
         check_symlink_manifest_boundary("../../missing/Cargo.toml");
     }
+
     fn check_symlink_manifest_boundary(target: &str) {
         let temp = fixture();
         let source = "vendor/excluded/src/lib.rs";

@@ -3524,6 +3524,7 @@ mod tests {
             assert!(error.to_string().contains("outside the raw evidence"));
             assert!(!raw.join("missing").exists());
         }
+
         #[test]
         fn raw_output_symlink_cannot_alias_subject_nextest_evidence() {
             let temp = tempfile::tempdir().expect("tempdir");

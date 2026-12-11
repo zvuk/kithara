@@ -517,6 +517,7 @@ mod tests {
                 "struct After;"
             );
         }
+
         #[test]
         fn creating_a_file_under_a_symlinked_root_unifies_captured_absence() {
             let dir = tempfile::tempdir().expect("workspace");
