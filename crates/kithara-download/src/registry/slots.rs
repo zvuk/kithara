@@ -131,14 +131,22 @@ impl Slots {
         peer_priority: impl Fn(Index) -> Option<RequestPriority>,
     ) {
         for entry in pending.into_iter().rev() {
+            let cmd_priority = entry.cmd.effective_priority();
             let peer_priority = entry
                 .cmd
                 .peer
                 .and_then(&peer_priority)
                 .unwrap_or(RequestPriority::Low);
-            let slot = slot_index(peer_priority, entry.cmd.effective_priority());
+            let slot = slot_index(peer_priority, cmd_priority);
             let queued = self.queued(entry);
-            self.slots[slot].push_front(queued);
+            // High-priority entries go to the front so they overtake the
+            // queue; Low entries go to the back to avoid a tight re-dispatch
+            // loop when the urgent-slot reserve holds them back.
+            if matches!(cmd_priority, RequestPriority::High) {
+                self.slots[slot].push_front(queued);
+            } else {
+                self.slots[slot].push_back(queued);
+            }
         }
     }
 

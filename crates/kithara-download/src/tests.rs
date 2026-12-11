@@ -1434,7 +1434,7 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
         .map(|_| FetchCmd::head(url.clone()).build())
         .collect();
     let high_cmd = FetchCmd::head(url.clone())
-        .priority(kithara_download::RequestPriority::High)
+        .priority(RequestPriority::High)
         .build();
     mixed.push(high_cmd);
     let mixed_results = handle.batch(mixed).await;
