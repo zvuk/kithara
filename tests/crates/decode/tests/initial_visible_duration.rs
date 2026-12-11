@@ -4,8 +4,7 @@ use ::kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{
         Audio, AudioConfig, AudioDecoderConfig, AudioEvent, AudioSource, ChunkOutcome,
-        DecoderBackend as ObservedBackend, DecoderChangeCause, DecoderEvent, SeekLifecycleStage,
-        SeekOutcome,
+        DecoderChangeCause, DecoderEvent, SeekLifecycleStage, SeekOutcome,
     },
     decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory, PcmOrigin},
     events::EventBus,

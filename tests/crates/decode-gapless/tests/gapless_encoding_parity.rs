@@ -19,10 +19,9 @@ use crate::gapless_common::{
 mod native {
     use std::num::NonZeroU32;
 
-    pub(super) use NativeGaplessEncoding;
     use kithara::stream::AudioCodec;
     use kithara_integration_tests::bufpool_ext::pools;
-    use kithara_test_fixtures::fmp4::GaplessEncoding as NativeGaplessEncoding;
+    pub(super) use kithara_test_fixtures::fmp4::GaplessEncoding as NativeGaplessEncoding;
 
     pub(super) fn encoded_clock_domain_track(
         codec: AudioCodec,

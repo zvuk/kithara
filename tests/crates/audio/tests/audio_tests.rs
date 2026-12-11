@@ -6,7 +6,7 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{
         AudioConfig, AudioControl, AudioEvent, AudioRead, AudioSession, ChunkOutcome,
-        DecoderBackend, DecoderChangeCause, DecoderEvent, ReadOutcome,
+        DecoderChangeCause, DecoderEvent, ReadOutcome,
     },
     events::{EventBus, EventReceiver},
     file::{FileConfig, FileSrc},

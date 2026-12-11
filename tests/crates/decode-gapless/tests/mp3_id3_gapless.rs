@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use kithara::{
-    decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory, GaplessTrimmer},
+    decode::{DecoderChunkOutcome, DecoderConfig, DecoderFactory, GaplessTrimmer},
     platform::time::Duration,
     resampler::NoResamplerBackend,
     stream::id3v2_tag_len,
