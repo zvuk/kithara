@@ -11,7 +11,7 @@ use tracing::trace;
 
 use crate::{
     DownloaderEvent, RequestPriority,
-    batch::{BatchGroup, CancelledBatch},
+    batch::{AdmissionLimits, BatchGroup, CancelledBatch},
     consts,
     peer::SlotEntry,
 };
@@ -70,11 +70,23 @@ impl Slots {
         self.slots.iter().any(|slot| !slot.is_empty())
     }
 
-    /// Whether any High-priority (demand/seek) work is queued. Used to decide
-    /// if the urgent-slot reserve should keep the scheduler awake. High-cmd
-    /// slots are `HighHigh` and `LowHigh` in the 2x2 (peer, cmd) map.
-    pub(super) fn has_high_work(&self) -> bool {
-        !self.slots[0].is_empty() || !self.slots[2].is_empty()
+    /// Whether any queued entry can be admitted under the given limits.
+    /// Used by `Registry::tick` to decide if the scheduler should park
+    /// instead of busy-spinning when the reserve blocks all Low work.
+    pub(super) fn has_admissible_work(&self, limits: AdmissionLimits) -> bool {
+        self.slots.iter().enumerate().any(|(idx, slot)| {
+            if slot.is_empty() {
+                return false;
+            }
+            // Slots 0,2 = High-cmd (always admissible). Slots 1,3 = Low-cmd
+            // (admissible only if speculative Low room exists).
+            let is_high_cmd = idx == 0 || idx == 2;
+            if is_high_cmd {
+                limits.capacity > 0
+            } else {
+                limits.capacity > 0 && limits.low_capacity > 0
+            }
+        })
     }
 
     delegate::delegate! {

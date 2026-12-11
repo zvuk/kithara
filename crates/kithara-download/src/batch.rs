@@ -85,23 +85,8 @@ impl BatchGroup {
         self,
         inner: &DownloaderInner,
         cancelled: &mut CancelledBatch,
-        has_high_work: bool,
     ) -> BatchResult {
-        let max = inner.config.max_concurrent;
-        let inflight = inner.inflight.load(Ordering::Relaxed);
-        let capacity = max.saturating_sub(inflight);
-        // Reserve slots for High-priority (demand/seek) fetches so Low
-        // prefetches cannot starve them. Only applied when High work is
-        // actually queued — if no High work exists, Low gets full capacity.
-        let reserve = if has_high_work {
-            inner.config.urgent_slot_reserve.min(max.saturating_sub(1))
-        } else {
-            0
-        };
-        let low_room = max
-            .saturating_sub(reserve)
-            .saturating_sub(inner.inflight_low.load(Ordering::Relaxed));
-        let low_capacity = capacity.min(low_room);
+        let limits = AdmissionLimits::from_inner(inner);
         let mut dispatched = 0;
         let mut low_dispatched = 0;
         let mut pending: Vec<SlotEntry> = Vec::new();
@@ -110,11 +95,11 @@ impl BatchGroup {
                 cancelled.push(entry);
                 continue;
             }
-            let is_low = !matches!(entry.cmd.effective_priority(), RequestPriority::High);
+            let is_low = is_speculative_low(&entry.cmd.cmd, entry.cmd.effective_priority());
             let allowed = if is_low {
-                dispatched < capacity && low_dispatched < low_capacity
+                dispatched < limits.capacity && low_dispatched < limits.low_capacity
             } else {
-                dispatched < capacity
+                dispatched < limits.capacity
             };
             if allowed {
                 spawn_fetch(inner, entry.cmd, entry.peer_cancel, is_low);
@@ -133,7 +118,48 @@ impl BatchGroup {
     }
 }
 
-/// Spawn an HTTP fetch task for one command.
+/// Canonical admission limits shared by `Registry::tick` and `BatchGroup::process`.
+/// The reserve is proactive — always bounded for speculative Low prefetches —
+/// so the urgent slot stays free before an urgent seek arrives. Probe-less
+/// commands (`demand.is_none() && priority.is_none()`) are NOT subject to the
+/// reserve: the peer cannot tell if a reader blocks on them.
+#[derive(Clone, Copy)]
+pub(crate) struct AdmissionLimits {
+    pub(crate) capacity: usize,
+    pub(crate) low_capacity: usize,
+}
+
+impl AdmissionLimits {
+    pub(crate) fn from_inner(inner: &DownloaderInner) -> Self {
+        let max = inner.config.max_concurrent;
+        let inflight = inner.inflight.load(Ordering::Relaxed);
+        let capacity = max.saturating_sub(inflight);
+        let reserve = inner.config.urgent_slot_reserve.min(max.saturating_sub(1));
+        let low_room = max
+            .saturating_sub(reserve)
+            .saturating_sub(inner.inflight_low.load(Ordering::Relaxed));
+        Self {
+            capacity,
+            low_capacity: capacity.min(low_room),
+        }
+    }
+
+    pub(crate) fn can_admit(self, is_speculative_low: bool) -> bool {
+        if is_speculative_low {
+            self.low_capacity > 0
+        } else {
+            self.capacity > 0
+        }
+    }
+}
+
+/// Whether a command is a speculative Low prefetch subject to the reserve.
+/// Probe-less commands (`demand.is_none() && priority.is_none()`) are NOT
+/// speculative — the peer cannot tell if a reader blocks on them.
+pub(crate) fn is_speculative_low(cmd: &FetchCmd, effective: RequestPriority) -> bool {
+    !matches!(effective, RequestPriority::High)
+        && (cmd.demand.is_some() || cmd.priority == Some(RequestPriority::Low))
+}
 fn spawn_fetch(
     inner: &DownloaderInner,
     internal: InternalCmd,
