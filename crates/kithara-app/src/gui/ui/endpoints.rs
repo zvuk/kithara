@@ -337,7 +337,13 @@ static ENDPOINTS: &[Endpoint] = &[
     Endpoint {
         category: EndpointCategory::Command,
         id: "mix.crossfade_duration_unit",
-        value: ValueKind::Trigger,
+        value: ValueKind::Index,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
+        category: EndpointCategory::Model,
+        id: "mix.crossfade_duration_unit_index",
+        value: ValueKind::Scalar,
         scopes: Endpoint::GLOBAL,
     },
     Endpoint {

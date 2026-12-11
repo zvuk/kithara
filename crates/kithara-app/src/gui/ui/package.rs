@@ -7,9 +7,10 @@ use kithara::ui::{
     package::{PackageDoc, load_package},
     render::Skin,
     skin::load_skin,
-    source::{Limits, MemResolver, OverlayResolver, SourceResolver},
+    source::{FillDocument, Limits, MemResolver, OverlayResolver, SourceResolver},
     text::{TextDoc, parse_text},
 };
+use kithara_app_library::SECTIONS;
 
 use super::{cache::DeckLayout, endpoints::Registry};
 use crate::gui::library::SourceAdditions;
@@ -53,6 +54,9 @@ pub(crate) struct Package {
 impl Package {
     /// The manifest naming everything this application asks a package for.
     const MANIFEST: &'static str = "package.kpackage.ron";
+    /// The settings section this application ships itself, behind the sources'
+    /// own: crossfade duration and its unit.
+    const PLAYBACK_SECTION: &'static str = "playback";
     /// The writes every screen must declare.
     pub(crate) const REQUIRED: &'static [&'static str] = &[
         "deck.transport.toggle_play@deck=a",
@@ -80,10 +84,15 @@ impl Package {
         limits: &Limits,
     ) -> Result<Rc<Self>, UiDocError> {
         let SourceAdditions {
-            fills,
+            mut fills,
             registry,
             texts,
         } = pages;
+        fills.fill(
+            SECTIONS,
+            Self::PLAYBACK_SECTION,
+            FillDocument::Path("modules/settings/playback.kmodule.ron".to_owned()),
+        );
         let resolver: Box<dyn SourceResolver> = Box::new(OverlayResolver::new(fills, documents));
         let manifest = load_package(resolver.as_ref(), Self::MANIFEST, limits)?;
         let screens = Screens::resolve(&manifest, resolver.as_ref())?;

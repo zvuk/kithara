@@ -169,6 +169,19 @@ fn toggle_crossfade_unit(current: CrossfadeLength) -> Option<CrossfadeLength> {
     })
 }
 
+fn set_crossfade_unit(current: CrossfadeLength, index: usize) -> Option<CrossfadeLength> {
+    let wants_bars = match index {
+        0 => true,
+        1 => false,
+        _ => return None,
+    };
+    if wants_bars == matches!(current, CrossfadeLength::Bars(_)) {
+        Some(current)
+    } else {
+        toggle_crossfade_unit(current)
+    }
+}
+
 fn update_crossfade_value(current: CrossfadeLength, value: f64) -> Option<CrossfadeLength> {
     if !value.is_finite() || value < 0.0 {
         return None;
@@ -209,8 +222,8 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
         ("mix.crossfader", WriteValue::Scalar(position)) => {
             MixCmd::Crossfader(position.clamp(0.0, 1.0).as_())
         }
-        ("mix.crossfade_duration_unit", WriteValue::Trigger) => {
-            MixCmd::CrossfadeDuration(toggle_crossfade_unit(current)?)
+        ("mix.crossfade_duration_unit", WriteValue::Index(index)) => {
+            MixCmd::CrossfadeDuration(set_crossfade_unit(current, *index)?)
         }
         ("mix.crossfade_duration_value", WriteValue::Scalar(value)) => {
             MixCmd::CrossfadeDuration(update_crossfade_value(current, *value)?)

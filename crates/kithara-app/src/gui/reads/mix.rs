@@ -30,6 +30,10 @@ impl<'a> Node<'a> for MixNode<'a> {
                 CrossfadeLength::Seconds(_) => "seconds",
                 CrossfadeLength::Bars(_) => "bars",
             }),
+            "crossfade_duration_unit_index" => ReadValue::Scalar(match self.mix.crossfade_length {
+                CrossfadeLength::Bars(_) => 0.0,
+                CrossfadeLength::Seconds(_) => 1.0,
+            }),
             "crossfade_duration_value" => ReadValue::Scalar(match self.mix.crossfade_length {
                 CrossfadeLength::Seconds(s) => f64::from(s),
                 CrossfadeLength::Bars(b) => f64::from(b.get()),

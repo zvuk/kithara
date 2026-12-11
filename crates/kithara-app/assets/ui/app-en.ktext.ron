@@ -22,5 +22,9 @@
         "settings.version": "KITHARA",
         "settings.reset": "RESET",
         "settings.done": "DONE",
+        "settings.playback": "Playback",
+        "settings.crossfade": "Crossfade",
+        "settings.crossfade.bars": "BARS",
+        "settings.crossfade.seconds": "SEC",
     },
 )
