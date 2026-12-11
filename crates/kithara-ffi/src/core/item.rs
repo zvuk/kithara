@@ -330,7 +330,7 @@ mod wasm {
             }
         }
 
-        /// Wasm has no long-lived per-item bus bridge -- the worker owns the
+        /// Wasm has no long-lived per-item bus bridge — the worker owns the
         /// queue and routes events through the main-thread router
         /// ([`crate::web::observer::router`]). What restart still needs to do
         /// is replay the item's cached [`ItemView`] to its observers, so they

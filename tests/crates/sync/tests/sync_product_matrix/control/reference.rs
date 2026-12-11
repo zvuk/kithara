@@ -2395,7 +2395,7 @@ impl PhysicalReference {
 }
 
 /// Whether rotating the reference by one interleaved frame leaves it
-/// unchanged -- the shift the rotation negative has to reject. Requires
+/// unchanged — the shift the rotation negative has to reject. Requires
 /// at least three interleaved frames.
 fn frame_rotation_is_inaudible(expected: &[f32]) -> bool {
     let channels = usize::from(CHANNELS);
