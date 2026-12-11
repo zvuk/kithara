@@ -579,21 +579,18 @@ mod native {
         };
         let mut paths = Vec::new();
         for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => continue,
+            let Ok(entry) = entry else {
+                continue;
             };
             let name = entry.file_name().to_string_lossy().into_owned();
             if !(name.starts_with("kithara-hang-panic-") && name.contains(&pid)) {
                 continue;
             }
             let path = entry.path();
-            match std::fs::read_to_string(&path) {
-                Ok(body) if body.contains(needle) => paths.push(path),
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {}
+            if let Ok(body) = std::fs::read_to_string(&path)
+                && body.contains(needle)
+            {
+                paths.push(path);
             }
         }
         paths
