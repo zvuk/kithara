@@ -13,20 +13,21 @@ use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
 use kithara::{
     assets::{AssetStore, StorageBackend},
-    host::{HostConfig, HostOwned, HostSettings, HostSettingsChange, HostSettingsControl, Tempo},
+    host::{HostConfig, HostOwned, HostSettings, HostSettingsChange, HostSettingsControl},
     platform::{
         sync::{Arc, Mutex},
         time::{self, Duration},
     },
     play::{
         CrossfadeLength::Seconds, CrossfadeSettings, DeckMixSettingsChange, PlayError, PlayWorker,
-        PlayWorkerConfig, ResourcePrep, SessionError,
+        PlayWorkerConfig, ResourcePrep, SessionError, Tempo,
     },
     queue::{Queue, QueueConfig, QueueSettings, TrackSource, Transition},
     signal::SessionFrame,
     warp::WarpConfig,
 };
 use kithara_command::When;
+use kithara_config::Configure;
 use kithara_integration_tests::offline::{OfflineHostHarness, asset_source, host::ObservedDeck};
 use kithara_render::bridge::DeckSnapshot;
 use kithara_test_fixtures::{asset::Asset, assets, signal::peak};
