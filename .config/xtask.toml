@@ -5076,19 +5076,22 @@ queue = "heavy-linux"
 timeout_minutes = 60
 artifact = { name = "miri-junit", path = "target/nextest/miri/junit.xml", when = "always" }
 
-# libFuzzer needs the nightly sanitizer flags, so the targets build on the
-# pinned nightly the image links as `nightly`. Each target runs for a fixed
-# budget rather than to exhaustion: the lane looks for inputs that crash a
-# parser or a resource state machine. `just test fuzz` seals a custody
-# envelope beside every invocation, on failure paths too, and the declared
-# artifact carries that directory whole: the raw findings, the sealed
-# invocation records, the outcomes and the envelopes that describe them.
+# The first step is the custody acceptance. It runs the deliberate failing
+# fixture over a corpus directory, retrieves the envelope in a fresh consumer,
+# replays the retained finding through the canonical resolver and refuses every
+# state that must not become a clean verdict. `invocation_control` stays out of
+# the campaign, so an ordinary night never fails on that fixture; only this
+# step runs it. It runs first because a campaign that finds a real crash ends
+# the lane, and custody must be proved whether or not that happens.
 #
-# The second step is the custody acceptance. It runs the deliberate failing
-# fixture, retrieves the envelope in a fresh consumer, replays the retained
-# finding through the canonical resolver and refuses every state that must not
-# become a clean verdict. `invocation_control` stays out of the campaign, so
-# an ordinary night never fails on that fixture; only this step runs it.
+# The second step is the campaign itself. libFuzzer needs the nightly
+# sanitizer flags, so the targets build on the pinned nightly the image links
+# as `nightly`. Each target runs for a fixed budget rather than to exhaustion:
+# the lane looks for inputs that crash a parser or a resource state machine.
+# `just test fuzz` seals a custody envelope beside every invocation, on failure
+# paths too, and the declared artifact carries that directory whole: the raw
+# findings, the sealed invocation records, the outcomes and the envelopes that
+# describe them.
 [ext.ci.lanes.deep-fuzz]
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5099,13 +5102,13 @@ program = "just"
 steps = [
   { args = [
     "test",
-    "fuzz",
-  ], label = "libFuzzer targets" },
-  { args = [
-    "test",
     "fuzz-custody",
     "acceptance",
   ], label = "Custody acceptance" },
+  { args = [
+    "test",
+    "fuzz",
+  ], label = "libFuzzer targets" },
 ]
 role = "deep"
 kinds_gitlab = []
