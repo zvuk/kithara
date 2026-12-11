@@ -237,17 +237,19 @@ fn documents_compile_against_the_registry() {
     }
 }
 
-/// `DS 1d`: the mixer is its channels and the `Crossfader` alone. The fade
-/// duration moved to Settings, so no mixer node addresses it.
 #[kithara::test]
 fn the_mixer_is_channels_and_the_crossfader_without_a_fade_row() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
         let bindings = controls(&ui);
-        assert!(
-            bindings.iter().any(|(path, _)| *path == "mixer/xfade"),
-            "{layout:?}: the crossfader stands"
-        );
+        let has_xfade = bindings.iter().any(|(path, _)| *path == "mixer/xfade");
+        match layout {
+            DeckLayout::Dual => assert!(has_xfade, "{layout:?}: the crossfader stands"),
+            DeckLayout::Single => assert!(
+                !has_xfade,
+                "{layout:?}: a single-deck mixer has no crossfader: {bindings:?}"
+            ),
+        }
         assert!(
             bindings
                 .iter()
