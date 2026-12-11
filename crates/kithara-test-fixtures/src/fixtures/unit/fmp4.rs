@@ -1,4 +1,4 @@
-#![cfg(all(feature = "hls", not(target_arch = "wasm32")))]
+#![cfg(feature = "hls")]
 
 use std::fs;
 

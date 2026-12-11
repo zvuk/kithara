@@ -1,11 +1,7 @@
 use kithara::{platform::sync::Arc, stream::AudioCodec};
-#[cfg(target_arch = "wasm32")]
-use reqwest::Client;
 use thiserror::Error;
 use url::Url;
 
-#[cfg(target_arch = "wasm32")]
-use crate::token_store::{TokenRequest, TokenResponse};
 use crate::{
     fixture_protocol::{
         DataMode, DelayRule, EncryptionRequest, HttpErrorRule, InitMode, PackagedAudioRequest,
@@ -511,30 +507,43 @@ impl Default for HlsFixtureBuilder {
     }
 }
 
+/// Browser-only token registration: the wasm fixture server asks the native
+/// test server for the token its HLS routes hand out.
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn post_token(
-    base_url: &Url,
-    request: &TokenRequest,
-) -> Result<String, CreateHlsError> {
-    let body = serde_json::to_vec(request).expect("token request must serialize");
-    let response = Client::new()
-        .post(
-            base_url
-                .join("/token")
-                .expect("join token registration URL"),
-        )
-        .header("content-type", "application/json")
-        .body(body)
-        .send()
-        .await
-        .map_err(CreateHlsError::Request)?
-        .error_for_status()
-        .map_err(CreateHlsError::Response)?;
-    let text = response.text().await.map_err(CreateHlsError::Response)?;
-    serde_json::from_str::<TokenResponse>(&text)
-        .map(|response| response.token)
-        .map_err(CreateHlsError::Parse)
+mod wasm {
+    use reqwest::Client;
+    use url::Url;
+
+    use super::CreateHlsError;
+    use crate::token_store::{TokenRequest, TokenResponse};
+
+    pub(crate) async fn post_token(
+        base_url: &Url,
+        request: &TokenRequest,
+    ) -> Result<String, CreateHlsError> {
+        let body = serde_json::to_vec(request).expect("token request must serialize");
+        let response = Client::new()
+            .post(
+                base_url
+                    .join("/token")
+                    .expect("join token registration URL"),
+            )
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(CreateHlsError::Request)?
+            .error_for_status()
+            .map_err(CreateHlsError::Response)?;
+        let text = response.text().await.map_err(CreateHlsError::Response)?;
+        serde_json::from_str::<TokenResponse>(&text)
+            .map(|response| response.token)
+            .map_err(CreateHlsError::Parse)
+    }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wasm::post_token;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
