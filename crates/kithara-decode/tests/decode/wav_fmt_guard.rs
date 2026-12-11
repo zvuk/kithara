@@ -70,11 +70,11 @@ fn with_empty_id3(payload: &[u8]) -> Vec<u8> {
 }
 
 fn assert_invalid_data(bytes: Vec<u8>) {
-    let result = DecoderFactory::create_with_probe(Cursor::new(bytes), None, config());
-    assert!(
-        matches!(result, Err(DecodeError::InvalidData { .. })),
-        "expected InvalidData, got {result:?}"
-    );
+    match DecoderFactory::create_with_probe(Cursor::new(bytes), None, config()) {
+        Err(DecodeError::InvalidData { .. }) => {}
+        Err(err) => panic!("expected InvalidData, got Err({err:?})"),
+        Ok(_) => panic!("expected InvalidData, got Ok(decoder)"),
+    }
 }
 
 #[kithara::test]
