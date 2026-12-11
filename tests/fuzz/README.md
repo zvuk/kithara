@@ -68,18 +68,18 @@ A deliberate failing fixture needs no product hook:
 
 ```sh
 input=$(mktemp)
-printf 'kithara-fuzz-stalled-open' > "$input"
+printf 'kithara-fuzz-custody-failure' > "$input"
 just test fuzz --input "$input" invocation_control
 ```
 
-That input stalls inside an open step, so libFuzzer's own timeout handler retains it and custody has a finding to carry. `kithara-fuzz-custody-failure` ends the process itself: the target still fails, but no artifact is written, so collection reports a failure next to the target's own status rather than retaining an input.
-
-`invocation_control` stays out of the campaign, so an ordinary night never fails on that fixture. The `deep-fuzz` lane proves custody on it in a second step:
+A single positional file is not enough to retain anything: libFuzzer runs it without the loop that writes an artifact, so the target fails and custody has no input to carry. Retaining a finding means running over a corpus directory, which is what the `deep-fuzz` lane's second step does:
 
 ```sh
 just test fuzz-custody acceptance
 ```
 
-That step runs the fixture, retrieves the envelope in a fresh consumer, verifies it, replays the retained finding through the canonical resolver, and refuses every state that must not become a clean verdict: a tampered or missing member, an injected key in the manifest or the relayed record, an unknown manifest version, a record of another version or with a missing bounded option, a policy that drifted from the manifest, an expired envelope, and a collection failure that must not replace the target's own status. A derived input that lost the predicate is not admitted as the reproducer, and the original finding stays retained.
+That step seeds the fixture into a corpus directory under the target's artifacts, runs the bounded campaign loop so libFuzzer's own death handler writes and names the input, then retrieves the envelope in a fresh consumer, verifies it, and replays the retained finding through the canonical resolver. It refuses every state that must not become a clean verdict: a tampered or missing member, an injected key in the manifest or the relayed record, an unknown manifest version, a record of another version or with a missing bounded option, a policy that drifted from the manifest, an expired envelope, and a collection failure that must not replace the target's own status. A derived input that lost the predicate is not admitted as the reproducer, and the original finding stays retained.
+
+`invocation_control` stays out of the campaign, so an ordinary night never fails on that fixture; only the acceptance step runs it.
 
 Custody writes only under `tests/fuzz/artifacts`, so a branch snapshot cannot overwrite the accepted corpus, which stays the prepared one the invocation record names. Size and retention follow the declared artifact policy; GitHub's own retention default and any expiry beyond the job's are outside what the lane's tests cover.

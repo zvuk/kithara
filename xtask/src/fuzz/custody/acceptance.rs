@@ -25,20 +25,35 @@ enum Mutation {
 /// finding replays through the canonical resolver, and every state that must
 /// not become a clean verdict is refused.
 ///
-/// The fixture stalls inside an open step, so libFuzzer's own timeout handler
-/// retains the input. A fixture that ends the process itself fails without
-/// leaving an artifact, and custody then has nothing to retain.
+/// The fixture is seeded into a corpus directory rather than replayed as a
+/// single file. libFuzzer runs a lone positional file without the loop that
+/// writes an artifact, so a single-file replay fails and leaves custody
+/// nothing to retain; over a corpus directory its own death handler writes the
+/// input and names it.
 pub(crate) fn run(root: &Path) -> Result<()> {
     let inventory = Inventory::load(root)?;
     let target = inventory.target(consts::ACCEPTANCE_TARGET)?;
     let scratch = tempfile::tempdir().context("creating the acceptance scratch directory")?;
-    let fixture = scratch.path().join("custody-fixture");
-    fs::write(&fixture, consts::ACCEPTANCE_INPUT).context("writing the deliberate fixture")?;
+    let corpus = invoke::artifacts_dir(root, &target.name).join(consts::ACCEPTANCE_CORPUS_DIR);
+    if corpus.exists() {
+        fs::remove_dir_all(&corpus).with_context(|| format!("clearing {}", corpus.display()))?;
+    }
+    fs::create_dir_all(&corpus).with_context(|| format!("creating {}", corpus.display()))?;
+    fs::write(corpus.join("custody-fixture"), consts::ACCEPTANCE_INPUT)
+        .context("seeding the deliberate fixture")?;
 
-    let outcome = invoke::run(root, &inventory, target, &Scope::Replay { input: &fixture })?;
+    let outcome = invoke::run(
+        root,
+        &inventory,
+        target,
+        &Scope::Corpus {
+            dir: &corpus,
+            seconds: consts::ACCEPTANCE_SECONDS,
+        },
+    )?;
     ensure!(
-        outcome.classification == Classification::Timeout,
-        "the deliberate fixture ended as {:?}, not a timeout",
+        outcome.classification == Classification::Crash,
+        "the deliberate fixture ended as {:?}, not a crash",
         outcome.classification
     );
     let custody = manifest::collect(root, target, &outcome)?;
