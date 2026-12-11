@@ -68,6 +68,8 @@ def plan(root, directory, label, *arguments, environment=env):
 
 def graph_entries(root, entries):
     config = tomllib.loads((root / ".config/xtask.toml").read_text())
+    test_lanes = config.get("test", {}).get("lanes", {})
+    loom_lane = config.get("test", {}).get("loom_lane")
     for entry in entries:
         lane, step_number = entry["configuration"].split("/")
         lane = config["ext"]["ci"]["lanes"][lane]
@@ -79,7 +81,15 @@ def graph_entries(root, entries):
             or role == "<xtask>" and args[:1] == ["test"]
         ):
             continue
-        if {"--lane=doc", "--lane=loom"}.intersection(args):
+        # The planner builds a graph only for a suite whose lane is neither
+        # the loom lane nor a cargo-doc runner; mirror that resolution by
+        # name, so a named lane the planner cannot graph shifts no pairing.
+        named = {value.removeprefix("--lane=") for value in args if value.startswith("--lane=")}
+        if any(
+            name == loom_lane
+            or test_lanes.get(name, {}).get("runner", {}).get("cargo", {}).get("doc") is True
+            for name in named
+        ):
             continue
         host = lane.get("os", [])
         supported = [host] if isinstance(host, str) else host
@@ -189,6 +199,17 @@ def closure_check(root, directory, selected, paths, base):
         if entry["decision"] == "full":
             continue
         name = entry["configuration"]
+        # The paired graph must be the entry's own plan graph: the plan's
+        # full_target_count counts the distinct non-doctest root identities.
+        paired = {
+            (unit["pkg_id"], unit["target"]["name"], unit["target"]["kind"][0], unit["mode"] == "test")
+            for index in graph["roots"]
+            if (unit := graph["units"][index])["mode"] != "doctest"
+        }
+        assert len(paired) == entry.get("full_target_count"), (
+            f"{name}: paired graph carries {len(paired)} targets, "
+            f"plan recorded {entry.get('full_target_count')}",
+        )
         expected = reachable_seeds(graph, paths, root, members)
         if previous:
             base_graph, checkout = previous
