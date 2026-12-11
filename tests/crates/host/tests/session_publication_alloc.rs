@@ -37,6 +37,24 @@ fn tempo_at(frame: u64) -> When<SessionFrame> {
     ))
 }
 
+fn queue_config(
+    store: AssetStore<TestPools>,
+    worker: PlayWorker<TestPools>,
+) -> QueueConfig<TestPools> {
+    QueueConfig::builder()
+        .store(store)
+        .prep(ResourcePrep::builder().worker(worker).build())
+        .settings(
+            QueueSettings::builder()
+                .crossfade(CrossfadeSettings {
+                    duration: Seconds(0.0),
+                    ..Default::default()
+                })
+                .build(),
+        )
+        .build()
+}
+
 #[kithara::test(tokio)]
 async fn plan_replacement_render_callback_never_allocates_or_frees() {
     let region = pools();
@@ -56,25 +74,12 @@ async fn plan_replacement_render_callback_never_allocates_or_frees() {
     .await
     .expect("offline Host");
 
-    let queue_config = QueueConfig::builder()
-        .store(store)
-        .prep(ResourcePrep::builder().worker(worker.clone()).build())
-        .settings(
-            QueueSettings::builder()
-                .crossfade(CrossfadeSettings {
-                    duration: Seconds(0.0),
-                    ..Default::default()
-                })
-                .build(),
-        )
-        .build();
-
     let (first, _) = host
-        .insert_observed(Queue::new(queue_config.clone()))
+        .insert_observed(Queue::new(queue_config(store.clone(), worker.clone())))
         .await
         .expect("first deck");
     let (second, _) = host
-        .insert_observed(Queue::new(queue_config))
+        .insert_observed(Queue::new(queue_config(store, worker.clone())))
         .await
         .expect("second deck");
 
