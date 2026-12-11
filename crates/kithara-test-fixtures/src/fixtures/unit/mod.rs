@@ -41,7 +41,7 @@ pub use eq::{
     eq_bypass, eq_finite, eq_half, eq_impulse, eq_oscillation, eq_silence, eq_sine_40,
     eq_sine_1000, eq_sine_10000, eq_sine_15000, eq_transition,
 };
-#[cfg(all(feature = "hls", not(target_arch = "wasm32")))]
+#[cfg(feature = "hls")]
 pub use fmp4::{aac_init, aac_segment, flac_init};
 pub use limiter::{
     limiter_attack, limiter_half, limiter_infinity, limiter_intersample, limiter_left,
