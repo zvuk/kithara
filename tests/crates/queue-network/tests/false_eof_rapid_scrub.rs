@@ -48,7 +48,6 @@ const SCRUB_TARGET_SECS: f64 = 216.07;
 /// latency (cold CDN cache, slow CI runner) so flakes surface as
 /// real bugs, not flake margin.
 const LOAD_BUDGET: Duration = Duration::from_secs(45);
-const WARMUP_PROBE_BUDGET: Duration = Duration::from_secs(30);
 const OUTCOME_BUDGET: Duration = Duration::from_secs(45);
 
 /// Minimum playback growth past `SCRUB_TARGET_SECS` that proves the
@@ -132,6 +131,8 @@ async fn wait_for_target(
     target: TrackId,
     chunks: &AtomicUsize,
 ) -> Result<(), String> {
+    const WARMUP_PROBE_BUDGET: Duration = Duration::from_secs(30);
+
     wait_until(WARMUP_PROBE_BUDGET, "native scrub target Playing", || {
         ctx.queue.current().is_some_and(|entry| entry.id == target)
             && chunks.load(Ordering::Relaxed) > 0

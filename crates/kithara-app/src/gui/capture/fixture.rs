@@ -1,7 +1,3 @@
-//! The reads every studio page is drawn against.
-//!
-//! One fixture answers every endpoint both hosts ask for, so the two sets
-//! differ in how they draw and never in what they were given to draw.
 use std::rc::Rc;
 
 use kithara::ui::{
@@ -12,6 +8,7 @@ use kithara::ui::{
         PortalMapView, PortalTarget, ReadValue, Reads, ScalarRange, Scope, Skin, StereoLevels,
         TableCell, TableRow, TreeRow, UiEvent, WaveBands, WaveBucket, WaveformView,
     },
+    skin::ColorRole,
 };
 use kithara_app_library::Registration;
 
@@ -140,7 +137,7 @@ impl Reads for Fixture {
             return self.library.page().map(ReadValue::Text);
         }
         let value = match readable_kind(base)? {
-            ValueKind::Color => ReadValue::Color(kithara::ui::skin::ColorRole::Key4m),
+            ValueKind::Color => ReadValue::Color(ColorRole::Key4m),
             ValueKind::Bool => ReadValue::Bool(Self::on(base)),
             ValueKind::Scalar => ReadValue::Scalar(Self::SCALAR),
             ValueKind::Stereo => ReadValue::Stereo(Self::LEVELS),

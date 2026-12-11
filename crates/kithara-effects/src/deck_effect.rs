@@ -27,24 +27,6 @@ pub struct FxParamDescriptor {
 }
 
 impl FxParamDescriptor {
-    /// The inclusive domain in native units.
-    #[must_use]
-    pub fn range(&self) -> &RangeInclusive<f64> {
-        &self.range
-    }
-
-    /// The parameter's native unit.
-    #[must_use]
-    pub fn unit(&self) -> FxParamUnit {
-        self.unit
-    }
-
-    /// Continuous interpolation, or no mapping for integral steps.
-    #[must_use]
-    pub fn mapping(&self) -> Option<FxParamMapping> {
-        self.mapping
-    }
-
     /// Checks finite ordered bounds, positive log bounds and integral stepped bounds.
     #[must_use]
     pub fn checked(
@@ -78,6 +60,24 @@ impl FxParamDescriptor {
             && self.range.contains(&value)
             && (self.mapping.is_some() || value.fract() == 0.0)
     }
+
+    /// Continuous interpolation, or no mapping for integral steps.
+    #[must_use]
+    pub const fn mapping(&self) -> Option<FxParamMapping> {
+        self.mapping
+    }
+
+    /// The inclusive domain in native units.
+    #[must_use]
+    pub const fn range(&self) -> &RangeInclusive<f64> {
+        &self.range
+    }
+
+    /// The parameter's native unit.
+    #[must_use]
+    pub const fn unit(&self) -> FxParamUnit {
+        self.unit
+    }
 }
 
 /// One effect parameter's index and native-unit value, checked by render before application.
@@ -92,13 +92,13 @@ pub struct FxParamChange {
 /// It arrives prepared off the audio thread with all the memory it uses when
 /// its deck is built, and stays in its unit for the deck's lifetime.
 pub trait DeckEffect: Send {
-    /// Writes the wet signal of the planar stereo `input` into `wet`, both of
-    /// one length.
-    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
-
     /// Domains prepared outside RT. They MUST remain unchanged for the deck's lifetime,
     /// across every supported sample-rate retune; storage MUST cover that domain.
     fn parameters(&self) -> &[FxParamDescriptor];
+
+    /// Writes the wet signal of the planar stereo `input` into `wet`, both of
+    /// one length.
+    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
 
     /// Applies a declared change validated against [`DeckEffect::parameters`]
     /// from the next frame processed, without allocating or freeing.

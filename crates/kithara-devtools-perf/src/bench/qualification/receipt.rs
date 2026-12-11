@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use serde::de::DeserializeOwned;
 
 use super::{Arm, ArmEvidence, CaseEvidence, Declaration, Invocation, PairEvidence, Receipt};
 use crate::{
@@ -222,7 +223,7 @@ fn read_arm(
     })
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let UniqueValue(value) =
         serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;

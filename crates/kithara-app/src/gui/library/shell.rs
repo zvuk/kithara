@@ -121,95 +121,33 @@ impl Library {
         Ok(library)
     }
 
-    pub(in crate::gui) fn index_of(&self, id: &str) -> Option<usize> {
-        self.sources
-            .iter()
-            .position(|mounted| mounted.source.id() == id)
-    }
-
-    delegate::delegate! {
-        to self.sources {
-            #[expr(Some($?.source.as_ref()))]
-            #[call(get)]
-            pub(in crate::gui) fn source(&self, index: usize) -> Option<&dyn LibrarySource>;
-            #[expr($?.row.as_deref())]
-            #[call(get)]
-            pub(in crate::gui) fn selected_row(&self, at: usize) -> Option<&str>;
-            #[expr($.map(|mounted| mounted.source.as_ref()))]
-            #[call(iter)]
-            pub(in crate::gui) fn sources(&self) -> impl Iterator<Item = &dyn LibrarySource>;
-        }
-    }
-
-    /// Hands a write the source's page declares to that source.
-    pub(in crate::gui) fn write(&mut self, id: &str, endpoint: &str, value: &WriteValue) {
-        if let Some(at) = self.index_of(id) {
-            self.sources[at].source.write(endpoint, value);
-        }
-    }
-
-    pub(in crate::gui) fn page(&self) -> Option<&str> {
-        let selected = self.selected.as_ref()?;
-        Some(self.sources.get(selected.source)?.source.id())
+    fn at(&self, row: usize) -> Option<NodeAt> {
+        self.shown().into_iter().nth(row).map(|shown| NodeAt {
+            source: shown.source,
+            key: shown.node.key.clone(),
+        })
     }
 
     pub(in crate::gui) fn column_width(&self, source: usize, column: &str) -> Option<f64> {
         self.sources.get(source)?.widths.get(column).copied()
     }
 
-    pub(in crate::gui) fn set_column_width(&mut self, source: &str, column: &str, width: f64) {
-        if !width.is_finite() || width <= 0.0 {
-            return;
+    pub(in crate::gui) fn index_of(&self, id: &str) -> Option<usize> {
+        self.sources
+            .iter()
+            .position(|mounted| mounted.source.id() == id)
+    }
+
+    fn open(&mut self, at: NodeAt) {
+        if let Some(source) = self.sources.get_mut(at.source) {
+            source.source.expand(&at.key);
         }
-        if let Some(at) = self.index_of(source) {
-            self.sources[at].widths.insert(column.to_owned(), width);
-        }
+        self.expanded.push(at);
     }
 
-    pub(in crate::gui) fn select_row(&mut self, id: &str, row: usize) {
-        let Some(at) = self.index_of(id) else {
-            return;
-        };
-        let key = self.sources[at].source.row_key(row).map(str::to_owned);
-        self.sources[at].row = key;
-    }
-
-    pub(in crate::gui) fn select(&mut self, row: usize) {
-        if let Some(at) = self.at(row) {
-            self.select_at(at);
-        }
-    }
-
-    pub(in crate::gui) fn tick(&mut self) {
-        for source in &mut self.sources {
-            source.source.tick();
-        }
-    }
-
-    pub(in crate::gui) fn toggle(&mut self, row: usize) {
-        let Some(at) = self.at(row) else {
-            return;
-        };
-        if let Some(index) = self.expanded.iter().position(|open| *open == at) {
-            self.expanded.swap_remove(index);
-            return;
-        }
-        self.open(at);
-    }
-
-    pub(in crate::gui) fn tree(&self) -> Vec<TreeRow<'_>> {
-        self.shown().into_iter().map(|shown| shown.row).collect()
-    }
-
-    pub(in crate::gui) fn status_words<'a>(&'a self, status: PageStatus<'a>) -> &'a str {
-        self.statuses.of(status)
-    }
-
-    fn at(&self, row: usize) -> Option<NodeAt> {
-        self.shown().into_iter().nth(row).map(|shown| NodeAt {
-            source: shown.source,
-            key: shown.node.key.clone(),
-        })
+    pub(in crate::gui) fn page(&self) -> Option<&str> {
+        let selected = self.selected.as_ref()?;
+        Some(self.sources.get(selected.source)?.source.id())
     }
 
     fn push<'a>(
@@ -244,11 +182,10 @@ impl Library {
         }
     }
 
-    fn open(&mut self, at: NodeAt) {
-        if let Some(source) = self.sources.get_mut(at.source) {
-            source.source.expand(&at.key);
+    pub(in crate::gui) fn select(&mut self, row: usize) {
+        if let Some(at) = self.at(row) {
+            self.select_at(at);
         }
-        self.expanded.push(at);
     }
 
     fn select_at(&mut self, at: NodeAt) {
@@ -263,11 +200,74 @@ impl Library {
         self.selected = Some(at);
     }
 
+    pub(in crate::gui) fn select_row(&mut self, id: &str, row: usize) {
+        let Some(at) = self.index_of(id) else {
+            return;
+        };
+        let key = self.sources[at].source.row_key(row).map(str::to_owned);
+        self.sources[at].row = key;
+    }
+
+    pub(in crate::gui) fn set_column_width(&mut self, source: &str, column: &str, width: f64) {
+        if !width.is_finite() || width <= 0.0 {
+            return;
+        }
+        if let Some(at) = self.index_of(source) {
+            self.sources[at].widths.insert(column.to_owned(), width);
+        }
+    }
+
     fn shown(&self) -> Vec<Shown<'_>> {
         let mut out = Vec::new();
         for (at, source) in self.sources.iter().enumerate() {
             self.push(&mut out, at, source.source.branch(), 0);
         }
         out
+    }
+
+    pub(in crate::gui) fn status_words<'a>(&'a self, status: PageStatus<'a>) -> &'a str {
+        self.statuses.of(status)
+    }
+
+    pub(in crate::gui) fn tick(&mut self) {
+        for source in &mut self.sources {
+            source.source.tick();
+        }
+    }
+
+    pub(in crate::gui) fn toggle(&mut self, row: usize) {
+        let Some(at) = self.at(row) else {
+            return;
+        };
+        if let Some(index) = self.expanded.iter().position(|open| *open == at) {
+            self.expanded.swap_remove(index);
+            return;
+        }
+        self.open(at);
+    }
+
+    pub(in crate::gui) fn tree(&self) -> Vec<TreeRow<'_>> {
+        self.shown().into_iter().map(|shown| shown.row).collect()
+    }
+
+    /// Hands a write the source's page declares to that source.
+    pub(in crate::gui) fn write(&mut self, id: &str, endpoint: &str, value: &WriteValue) {
+        if let Some(at) = self.index_of(id) {
+            self.sources[at].source.write(endpoint, value);
+        }
+    }
+
+    delegate::delegate! {
+        to self.sources {
+            #[expr(Some($?.source.as_ref()))]
+            #[call(get)]
+            pub(in crate::gui) fn source(&self, index: usize) -> Option<&dyn LibrarySource>;
+            #[expr($?.row.as_deref())]
+            #[call(get)]
+            pub(in crate::gui) fn selected_row(&self, at: usize) -> Option<&str>;
+            #[expr($.map(|mounted| mounted.source.as_ref()))]
+            #[call(iter)]
+            pub(in crate::gui) fn sources(&self) -> impl Iterator<Item = &dyn LibrarySource>;
+        }
     }
 }

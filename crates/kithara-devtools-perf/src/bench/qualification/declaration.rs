@@ -35,12 +35,12 @@ impl Arm {
 }
 
 impl Declaration {
-    pub(super) fn parse(input: &str) -> Result<Self> {
-        let UniqueValue(value) =
-            serde_json::from_str(input).context("parse qualification declaration")?;
-        let declaration: Self = serde_json::from_value(value)?;
-        declaration.validate()?;
-        Ok(declaration)
+    pub(super) fn arm(&self, name: &str) -> Result<&Arm> {
+        match name {
+            "system" => Ok(&self.system),
+            "candidate" => Ok(&self.candidate),
+            other => bail!("unknown qualification arm {other:?}"),
+        }
     }
 
     pub(super) fn case_ids(&self) -> BTreeSet<String> {
@@ -51,12 +51,12 @@ impl Declaration {
             .collect()
     }
 
-    pub(super) fn arm(&self, name: &str) -> Result<&Arm> {
-        match name {
-            "system" => Ok(&self.system),
-            "candidate" => Ok(&self.candidate),
-            other => bail!("unknown qualification arm {other:?}"),
-        }
+    pub(super) fn parse(input: &str) -> Result<Self> {
+        let UniqueValue(value) =
+            serde_json::from_str(input).context("parse qualification declaration")?;
+        let declaration: Self = serde_json::from_value(value)?;
+        declaration.validate()?;
+        Ok(declaration)
     }
 
     fn validate(&self) -> Result<()> {

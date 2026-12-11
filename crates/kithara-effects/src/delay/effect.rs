@@ -94,7 +94,7 @@ impl FeedbackDelay {
 
     /// Requested cutoff, retained when the design saturates at a lower rate.
     #[must_use]
-    pub fn high_pass(&self) -> FeedbackHighPass {
+    pub const fn high_pass(&self) -> FeedbackHighPass {
         self.high_pass
     }
 
@@ -105,6 +105,10 @@ impl FeedbackDelay {
 }
 
 impl DeckEffect for FeedbackDelay {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
     fn process(&mut self, input: [&[f32]; 2], mut wet: [&mut [f32]; 2]) {
         let frames = input
             .iter()
@@ -118,10 +122,6 @@ impl DeckEffect for FeedbackDelay {
                 plane.fill(0.0);
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.parameters
     }
 
     fn set(&mut self, change: FxParamChange) {
@@ -147,13 +147,6 @@ impl DeckEffect for FeedbackDelay {
         }
     }
 
-    delegate::delegate! {
-        to self.comb {
-            #[call(rung_out)]
-            fn tail_exhausted(&self) -> bool;
-        }
-    }
-
     /// Keeps the history, the delay time in frames and the feedback, and
     /// retunes the high-pass, the cross length and the tail window to
     /// `sample_rate`; only the design cutoff saturates at the DSP ceiling.
@@ -165,6 +158,13 @@ impl DeckEffect for FeedbackDelay {
         self.sample_rate = sample_rate;
         self.comb.set_cross(cross_frames(sample_rate));
         self.tune(self.high_pass);
+    }
+
+    delegate::delegate! {
+        to self.comb {
+            #[call(rung_out)]
+            fn tail_exhausted(&self) -> bool;
+        }
     }
 }
 

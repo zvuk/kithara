@@ -175,6 +175,15 @@ pub(super) struct RestatedLaw {
 }
 
 impl RestatedLaw {
+    pub(super) fn finish(self) -> Result<SpeedCurve, PlayError> {
+        match (self.steps.as_slice(), self.constant) {
+            ([], _) => Err(PlayError::Untimed),
+            ([_], Some(speed)) => Ok(SpeedCurve::Constant(speed)),
+            ([(_, approach)], None) => Ok(SpeedCurve::Approach(*approach)),
+            _ => Ok(SpeedCurve::ApproachSteps(self.steps.into())),
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
@@ -230,15 +239,6 @@ impl RestatedLaw {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn finish(self) -> Result<SpeedCurve, PlayError> {
-        match (self.steps.as_slice(), self.constant) {
-            ([], _) => Err(PlayError::Untimed),
-            ([_], Some(speed)) => Ok(SpeedCurve::Constant(speed)),
-            ([(_, approach)], None) => Ok(SpeedCurve::Approach(*approach)),
-            _ => Ok(SpeedCurve::ApproachSteps(self.steps.into())),
-        }
     }
 }
 

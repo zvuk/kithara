@@ -23,25 +23,6 @@ impl Player for PlayerImpl {
     type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        if self.preparation_closed() {
-            return None;
-        }
-        if matches!(
-            self.status,
-            TrackStatus::Loading
-                | TrackStatus::Loaded
-                | TrackStatus::Paused { .. }
-                | TrackStatus::Faded { .. }
-        ) && !self.segment.ready
-        {
-            return None;
-        }
-        match bound {
-            Bound::AtOrAfter(frame) | Bound::AtOrBefore(frame) => Some(frame),
-        }
-    }
-
     fn apply(
         &mut self,
         command: TrackCommand,
@@ -104,6 +85,25 @@ impl Player for PlayerImpl {
         sent
     }
 
+    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+        if self.preparation_closed() {
+            return None;
+        }
+        if matches!(
+            self.status,
+            TrackStatus::Loading
+                | TrackStatus::Loaded
+                | TrackStatus::Paused { .. }
+                | TrackStatus::Faded { .. }
+        ) && !self.segment.ready
+        {
+            return None;
+        }
+        match bound {
+            Bound::AtOrAfter(frame) | Bound::AtOrBefore(frame) => Some(frame),
+        }
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
         match receipt {
             TrackReceipt::Loaded(receipt) => {
@@ -157,37 +157,6 @@ impl Player for PlayerImpl {
         }
     }
 
-    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
-        self.observe(out);
-        self.settle_lane();
-        self.fail_preparation(now);
-        self.publish_speed(out);
-        self.adopt_newest_epoch(out);
-        self.promote(out);
-        self.retry_clock(out);
-        if self.lane.retiring() {
-            if let Err(error) = self.release_lane(out) {
-                warn!(%error, "lane release waits for room");
-            }
-        } else if self.seat.releasing()
-            && self.seat.attaching().is_none()
-            && self.playback_commands.is_empty()
-        {
-            if let Err(error) = self.release_track(out) {
-                warn!(%error, "released replacement waits to detach");
-            }
-        } else if self.attached()
-            && self.segment.ready
-            && let Some(at) = self.play
-        {
-            match self.play(at, out) {
-                Ok(Some(_)) => self.play = None,
-                Ok(None) => {}
-                Err(error) => warn!(%error, "ready start was rejected"),
-            }
-        }
-    }
-
     fn snapshot(&self) -> TrackSnapshot {
         TrackSnapshot {
             output: self.output,
@@ -231,17 +200,40 @@ impl Player for PlayerImpl {
             declick: self.geometry.declick,
         }
     }
+
+    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
+        self.observe(out);
+        self.settle_lane();
+        self.fail_preparation(now);
+        self.publish_speed(out);
+        self.adopt_newest_epoch(out);
+        self.promote(out);
+        self.retry_clock(out);
+        if self.lane.retiring() {
+            if let Err(error) = self.release_lane(out) {
+                warn!(%error, "lane release waits for room");
+            }
+        } else if self.seat.releasing()
+            && self.seat.attaching().is_none()
+            && self.playback_commands.is_empty()
+        {
+            if let Err(error) = self.release_track(out) {
+                warn!(%error, "released replacement waits to detach");
+            }
+        } else if self.attached()
+            && self.segment.ready
+            && let Some(at) = self.play
+        {
+            match self.play(at, out) {
+                Ok(Some(_)) => self.play = None,
+                Ok(None) => {}
+                Err(error) => warn!(%error, "ready start was rejected"),
+            }
+        }
+    }
 }
 
 impl PlayerImpl {
-    /// Sends a clock the seated slot has not taken yet, such as one a full
-    /// deck queue refused on an earlier pass.
-    fn retry_clock(&mut self, out: &mut Outbox<'_>) {
-        if let Err(error) = self.sync_clock(out) {
-            warn!(%error, "track clock waits for deck room");
-        }
-    }
-
     fn apply_transport(
         &mut self,
         command: TrackCommand,
@@ -305,6 +297,27 @@ impl PlayerImpl {
         }
     }
 
+    fn fail_preparation(&mut self, now: SessionFrame) {
+        if self.status != TrackStatus::Released
+            && let Some(failure) = self.preparation_failure()
+        {
+            if !matches!(self.status, TrackStatus::Failed { .. }) {
+                self.status = TrackStatus::Failed {
+                    at: now,
+                    fault: PlaybackFault::Source(failure),
+                };
+            }
+            self.segment.ready = false;
+            self.withdraw_play();
+            self.adoptions.newest_epoch = None;
+            self.repeat = false;
+            self.fading_out = false;
+            if let Some(attaching) = self.seat.attaching_mut() {
+                attaching.obsolete = true;
+            }
+        }
+    }
+
     /// Whether a fade-in at `at` joins the staged replacement attachment's group.
     fn joins_staged_attachment(
         &self,
@@ -318,37 +331,6 @@ impl PlayerImpl {
                 .seat
                 .attaching()
                 .is_some_and(|attach| attach.seq.is_none() && attach.replacement && attach.at == at)
-    }
-
-    /// Whether the slot's admitted playback at `at` ends in a stop.
-    fn stop_pending(&self, slot: Slot, at: When<SessionFrame>, out: &Outbox<'_>) -> bool {
-        let basis = out.deck_basis(slot, at);
-        self.pending_playback_action(slot, basis, PlaybackQuery::Admission)
-            .is_some_and(|(_, action)| action == PlaybackAction::Stop)
-    }
-
-    /// Fades out a track that is not sounding: the fade cancels a start still
-    /// outstanding, and the start the track owes is withdrawn once sent.
-    fn withdraw_start(
-        &mut self,
-        at: When<SessionFrame>,
-        fade: DeckPart,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let start_outstanding = self
-            .playback_commands
-            .iter()
-            .rev()
-            .find_map(|operation| operation.action)
-            == Some(PlaybackAction::Start);
-        let sent = if start_outstanding {
-            self.send_playback(at, vec![fade], out)?
-        } else {
-            None
-        };
-
-        self.withdraw_play();
-        Ok(sent)
     }
 
     fn play_after(&mut self, track: Slot, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
@@ -414,60 +396,11 @@ impl PlayerImpl {
         Ok(Some(seq))
     }
 
-    fn supersede(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        if self.adoptions.parking() && self.lane.available() == 0 {
-            return Err(PlayError::Full("lane"));
-        }
-        out.supersede(self.seat()?)?;
-        self.adoptions.cancel_parked();
-        self.adoptions.newest_epoch = None;
-        self.repeat = false;
-        Ok(None)
-    }
-
-    fn settle_returned(&mut self, seq: Seq, batch: &Batch<DeckProtocol>, out: &mut Outbox<'_>) {
-        // A batch sent before this attachment cannot return its consumer.
-        if self.seat.attachment().is_some_and(|birth| seq > birth)
-            && self.status != TrackStatus::Released
-            && batch.commands.iter().any(|part| {
-                matches!(part, DeckPart::Returned(Returned::Pcm { slot, .. })
-                if Some(*slot) == self.seat.slot())
-            })
-        {
-            if !self.preparation_closed() {
-                self.status = TrackStatus::Released;
-            }
-            self.seat.detached();
-            self.mark = None;
-            self.leave_deck();
-            if let Err(error) = self.release_lane(out) {
-                warn!(%error, "lane release waits for dispatcher room");
-            }
-        }
-    }
-
-    fn settle_playback(
-        &mut self,
-        operation: &PlaybackOperation,
-        outcome: &Outcome<DeckProtocol>,
-        batch: &Batch<DeckProtocol>,
-        seq: Seq,
-    ) {
-        if matches!(outcome, Outcome::Applied { .. })
-            && let Some(slot) = self.seat.slot()
-            && let Some((_, basis)) = operation.basis.iter().find(|(named, _)| *named == slot)
-        {
-            if operation.action.is_some() {
-                self.obsolete_playback_ancestors(slot, *basis);
-            } else if batch.commands.iter().any(|part| {
-                matches!(part,
-            DeckPart::Fade { slot: named, .. } if *named == slot)
-            }) && let Some((ancestor, _)) =
-                self.pending_playback_action(slot, *basis, PlaybackQuery::Receipt)
-                && let Some(ancestor) = self.playback_commands.get_mut(ancestor)
-            {
-                ancestor.transparent = ancestor.transparent.max(Some(seq));
-            }
+    /// Sends a clock the seated slot has not taken yet, such as one a full
+    /// deck queue refused on an earlier pass.
+    fn retry_clock(&mut self, out: &mut Outbox<'_>) {
+        if let Err(error) = self.sync_clock(out) {
+            warn!(%error, "track clock waits for deck room");
         }
     }
 
@@ -520,24 +453,91 @@ impl PlayerImpl {
         Settled::Pending
     }
 
-    fn fail_preparation(&mut self, now: SessionFrame) {
-        if self.status != TrackStatus::Released
-            && let Some(failure) = self.preparation_failure()
+    fn settle_playback(
+        &mut self,
+        operation: &PlaybackOperation,
+        outcome: &Outcome<DeckProtocol>,
+        batch: &Batch<DeckProtocol>,
+        seq: Seq,
+    ) {
+        if matches!(outcome, Outcome::Applied { .. })
+            && let Some(slot) = self.seat.slot()
+            && let Some((_, basis)) = operation.basis.iter().find(|(named, _)| *named == slot)
         {
-            if !matches!(self.status, TrackStatus::Failed { .. }) {
-                self.status = TrackStatus::Failed {
-                    at: now,
-                    fault: PlaybackFault::Source(failure),
-                };
-            }
-            self.segment.ready = false;
-            self.withdraw_play();
-            self.adoptions.newest_epoch = None;
-            self.repeat = false;
-            self.fading_out = false;
-            if let Some(attaching) = self.seat.attaching_mut() {
-                attaching.obsolete = true;
+            if operation.action.is_some() {
+                self.obsolete_playback_ancestors(slot, *basis);
+            } else if batch.commands.iter().any(|part| {
+                matches!(part,
+            DeckPart::Fade { slot: named, .. } if *named == slot)
+            }) && let Some((ancestor, _)) =
+                self.pending_playback_action(slot, *basis, PlaybackQuery::Receipt)
+                && let Some(ancestor) = self.playback_commands.get_mut(ancestor)
+            {
+                ancestor.transparent = ancestor.transparent.max(Some(seq));
             }
         }
+    }
+
+    fn settle_returned(&mut self, seq: Seq, batch: &Batch<DeckProtocol>, out: &mut Outbox<'_>) {
+        // A batch sent before this attachment cannot return its consumer.
+        if self.seat.attachment().is_some_and(|birth| seq > birth)
+            && self.status != TrackStatus::Released
+            && batch.commands.iter().any(|part| {
+                matches!(part, DeckPart::Returned(Returned::Pcm { slot, .. })
+                if Some(*slot) == self.seat.slot())
+            })
+        {
+            if !self.preparation_closed() {
+                self.status = TrackStatus::Released;
+            }
+            self.seat.detached();
+            self.mark = None;
+            self.leave_deck();
+            if let Err(error) = self.release_lane(out) {
+                warn!(%error, "lane release waits for dispatcher room");
+            }
+        }
+    }
+
+    /// Whether the slot's admitted playback at `at` ends in a stop.
+    fn stop_pending(&self, slot: Slot, at: When<SessionFrame>, out: &Outbox<'_>) -> bool {
+        let basis = out.deck_basis(slot, at);
+        self.pending_playback_action(slot, basis, PlaybackQuery::Admission)
+            .is_some_and(|(_, action)| action == PlaybackAction::Stop)
+    }
+
+    fn supersede(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        if self.adoptions.parking() && self.lane.available() == 0 {
+            return Err(PlayError::Full("lane"));
+        }
+        out.supersede(self.seat()?)?;
+        self.adoptions.cancel_parked();
+        self.adoptions.newest_epoch = None;
+        self.repeat = false;
+        Ok(None)
+    }
+
+    /// Fades out a track that is not sounding: the fade cancels a start still
+    /// outstanding, and the start the track owes is withdrawn once sent.
+    fn withdraw_start(
+        &mut self,
+        at: When<SessionFrame>,
+        fade: DeckPart,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let start_outstanding = self
+            .playback_commands
+            .iter()
+            .rev()
+            .find_map(|operation| operation.action)
+            == Some(PlaybackAction::Start);
+        let sent = if start_outstanding {
+            self.send_playback(at, vec![fade], out)?
+        } else {
+            None
+        };
+
+        self.withdraw_play();
+        Ok(sent)
     }
 }

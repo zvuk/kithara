@@ -129,32 +129,6 @@ impl Config {
         store
     }
 
-    delegate::delegate! {
-        to self.document.audio {
-            /// Knobs the document sets on every track's audio pipeline. `audio:`,
-            /// `hls:`, and `file:` are the document's only spelling for the three
-            /// configurations a track is opened with -- `resource.audio`,
-            /// `resource.hls`, and `resource.file` are refused -- and each rides to
-            /// its construction site as a patch, because none of those configurations
-            /// exists until a track does.
-            #[must_use]
-            #[field(pipeline)]
-            #[expr($.clone())]
-            pub fn audio(&self) -> AudioConfigPatch;
-            #[must_use]
-            #[field]
-            pub fn preload_chunks(&self) -> Option<NonZeroUsize>;
-            #[must_use]
-            #[field]
-            pub fn audio_buffer_chunks(&self) -> Option<NonZeroUsize>;
-        }
-    }
-
-    #[must_use]
-    pub fn warp(&self) -> WarpConfigPatch {
-        self.document.warp.clone()
-    }
-
     /// What the document's `beat:` section says about source beat analysis,
     /// merged onto the crate's own defaults. The backend the analyzer resamples
     /// through is the caller's, never a document key.
@@ -178,6 +152,12 @@ impl Config {
     #[must_use]
     pub fn broadcast(&self) -> BroadcastConfigPatch {
         self.document.broadcast.clone()
+    }
+
+    /// The DRM providers left out because their credentials resolved nowhere.
+    #[must_use]
+    pub fn disabled_providers(&self) -> &[DisabledProvider] {
+        &self.disabled_providers
     }
 
     /// Knobs the document sets on the background dispatchers the app builds.
@@ -213,6 +193,37 @@ impl Config {
     pub fn dump(&self) -> String {
         serde_yaml_ng::to_string(&self.source)
             .unwrap_or_else(|e| format!("cannot render the configuration: {e}"))
+    }
+
+    /// Expands each DRM provider on its own. A provider is credentials for one
+    /// key server, so one whose references resolve nowhere is left out rather
+    /// than stopping a build that has none of them; every other reference in
+    /// the document stays required.
+    fn expand_providers(
+        providers: &mut Vec<Value>,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Vec<DisabledProvider> {
+        let mut disabled: Vec<DisabledProvider> = Vec::new();
+        let mut index = 0;
+        providers.retain_mut(|provider| {
+            let path = format!("drm.providers[{index}]");
+            index += 1;
+            match expand(provider, &path, lookup) {
+                Ok(()) => true,
+                Err(missing) => {
+                    let name = provider
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&path);
+                    disabled.push(DisabledProvider {
+                        name: name.to_string(),
+                        missing,
+                    });
+                    false
+                }
+            }
+        });
+        disabled
     }
 
     /// Knobs the document sets on every file track's stream.
@@ -310,50 +321,6 @@ impl Config {
         })
     }
 
-    /// The DRM providers left out because their credentials resolved nowhere.
-    #[must_use]
-    pub fn disabled_providers(&self) -> &[DisabledProvider] {
-        &self.disabled_providers
-    }
-
-    fn providers_mut(tree: &mut Value) -> Option<&mut Vec<Value>> {
-        match tree.get_mut("drm")?.get_mut("providers")? {
-            Value::Sequence(providers) => Some(providers),
-            _ => None,
-        }
-    }
-
-    /// Expands each DRM provider on its own. A provider is credentials for one
-    /// key server, so one whose references resolve nowhere is left out rather
-    /// than stopping a build that has none of them; every other reference in
-    /// the document stays required.
-    fn expand_providers(
-        providers: &mut Vec<Value>,
-        lookup: &dyn Fn(&str) -> Option<String>,
-    ) -> Vec<DisabledProvider> {
-        let mut disabled: Vec<DisabledProvider> = Vec::new();
-        let mut index = 0;
-        providers.retain_mut(|provider| {
-            let path = format!("drm.providers[{index}]");
-            index += 1;
-            match expand(provider, &path, lookup) {
-                Ok(()) => true,
-                Err(missing) => {
-                    let name = provider
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&path);
-                    disabled.push(DisabledProvider {
-                        name: name.to_string(),
-                        missing,
-                    });
-                    false
-                }
-            }
-        });
-        disabled
-    }
-
     /// The HTTP options the document names.
     #[must_use]
     pub fn net(&self) -> NetOptionsPatch {
@@ -395,17 +362,17 @@ impl Config {
         self.document.pools.clone()
     }
 
+    fn providers_mut(tree: &mut Value) -> Option<&mut Vec<Value>> {
+        match tree.get_mut("drm")?.get_mut("providers")? {
+            Value::Sequence(providers) => Some(providers),
+            _ => None,
+        }
+    }
+
     /// Knobs the document sets on the queue.
     #[must_use]
     pub fn queue(&self) -> QueueConfigPatch {
         self.document.queue.clone()
-    }
-
-    /// Each library source's entry by source id, references resolved; the
-    /// source that reads an entry owns its schema.
-    #[must_use]
-    pub const fn sources(&self) -> &BTreeMap<String, Value> {
-        &self.document.sources
     }
 
     fn read(path: &Path) -> Result<Value, LoadError> {
@@ -417,6 +384,13 @@ impl Config {
             source,
             path: path.to_path_buf(),
         })
+    }
+
+    /// Each library source's entry by source id, references resolved; the
+    /// source that reads an entry owns its schema.
+    #[must_use]
+    pub const fn sources(&self) -> &BTreeMap<String, Value> {
+        &self.document.sources
     }
 
     /// Tracks the document opens with.
@@ -443,10 +417,36 @@ impl Config {
         Ok(config)
     }
 
+    #[must_use]
+    pub fn warp(&self) -> WarpConfigPatch {
+        self.document.warp.clone()
+    }
+
     /// Knobs the document sets on the compute worker.
     #[must_use]
     pub fn worker(&self) -> WorkerConfigPatch {
         self.document.worker.clone()
+    }
+
+    delegate::delegate! {
+        to self.document.audio {
+            /// Knobs the document sets on every track's audio pipeline. `audio:`,
+            /// `hls:`, and `file:` are the document's only spelling for the three
+            /// configurations a track is opened with -- `resource.audio`,
+            /// `resource.hls`, and `resource.file` are refused -- and each rides to
+            /// its construction site as a patch, because none of those configurations
+            /// exists until a track does.
+            #[must_use]
+            #[field(pipeline)]
+            #[expr($.clone())]
+            pub fn audio(&self) -> AudioConfigPatch;
+            #[must_use]
+            #[field]
+            pub fn preload_chunks(&self) -> Option<NonZeroUsize>;
+            #[must_use]
+            #[field]
+            pub fn audio_buffer_chunks(&self) -> Option<NonZeroUsize>;
+        }
     }
 }
 

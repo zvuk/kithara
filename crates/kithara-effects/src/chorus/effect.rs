@@ -95,8 +95,93 @@ impl Chorus {
 
     /// Prepared native domains in base delay, rate, depth and stereo phase order.
     #[must_use]
-    pub fn parameters(&self) -> &[FxParamDescriptor] {
+    pub const fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
+    }
+
+    /// Writes the stereo wet chorus signal across arbitrary block partitions.
+    ///
+    /// # Errors
+    /// [`ChorusError::Shape`] when frame counts differ; no signal or state is
+    /// modified on refusal.
+    pub fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), ChorusError> {
+        let [first, second] = input;
+        let frames = first.len();
+        if second.len() != frames || wet.iter().any(|plane| plane.len() != frames) {
+            return Err(ChorusError::Shape);
+        }
+        let [left, right] = wet;
+        let mut cursor = 0;
+        while cursor < frames {
+            let count = span_len(
+                self.geometry.span.get(),
+                frames.wrapping_sub(cursor),
+                self.geometry.tail_bound,
+                self.tail_age,
+            )?;
+            let end = cursor.wrapping_add(count);
+            let (in_span, out_span) = slice_stereo([first, second], [left, right], cursor..end)?;
+            self.process_span(in_span, out_span)?;
+            cursor = end;
+        }
+        Ok(())
+    }
+
+    fn process_span(
+        &mut self,
+        input: [&[f32]; 2],
+        wet: [&mut [f32]; 2],
+    ) -> Result<(), ChorusError> {
+        let [in_left, in_right] = input;
+        let [out_left, out_right] = wet;
+        let count = in_left.len();
+        let last = input.iter().filter_map(|plane| last_loud(plane, 0.0)).max();
+        if self.tail_exhausted() && last.is_none() {
+            math::advance_phase(&mut self.phase, self.phase_step, count);
+            out_left.fill(0.0);
+            out_right.fill(0.0);
+            return Ok(());
+        }
+        math::read_modulated_pair(
+            &self.line,
+            &mut self.phase,
+            (self.phase_step, self.stereo_phase),
+            (self.geometry.base_frames, self.geometry.depth_frames),
+            [out_left, out_right],
+        )?;
+        self.line.write(&[in_left, in_right], 0..count)?;
+        record_tail(
+            &mut self.line,
+            last,
+            count,
+            (self.geometry.tail_bound, &mut self.tail_age),
+        )
+    }
+
+    /// Moves the running chorus to `sample_rate` inside prepared storage.
+    ///
+    /// # Errors
+    /// [`ChorusError::Geometry`] when `sample_rate` exceeds `max_rate`, leaving
+    /// the running state unchanged.
+    pub fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), ChorusError> {
+        if sample_rate > self.max_rate {
+            return Err(ChorusError::Geometry(sample_rate));
+        }
+        if sample_rate == self.sample_rate {
+            return Ok(());
+        }
+        let was_exhausted = self.tail_exhausted();
+        let geometry = math::geometry(sample_rate, self.base_delay, self.depth)?;
+        self.sample_rate = sample_rate;
+        self.phase_step = math::phase_increment(sample_rate, self.lfo_rate);
+        self.geometry = geometry;
+        apply_tail_bound(
+            &mut self.line,
+            self.geometry.tail_bound,
+            &mut self.tail_age,
+            was_exhausted,
+        );
+        Ok(())
     }
 
     /// Applies a native parameter from the next frame while keeping delay history.
@@ -146,99 +231,18 @@ impl Chorus {
         Ok(())
     }
 
-    /// Writes the stereo wet chorus signal across arbitrary block partitions.
-    ///
-    /// # Errors
-    /// [`ChorusError::Shape`] when frame counts differ; no signal or state is
-    /// modified on refusal.
-    pub fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), ChorusError> {
-        let [first, second] = input;
-        let frames = first.len();
-        if second.len() != frames || wet.iter().any(|plane| plane.len() != frames) {
-            return Err(ChorusError::Shape);
-        }
-        let [left, right] = wet;
-        let mut cursor = 0;
-        while cursor < frames {
-            let count = span_len(
-                self.geometry.span.get(),
-                frames.wrapping_sub(cursor),
-                self.geometry.tail_bound,
-                self.tail_age,
-            )?;
-            let end = cursor.wrapping_add(count);
-            let (in_span, out_span) = slice_stereo([first, second], [left, right], cursor..end)?;
-            self.process_span(in_span, out_span)?;
-            cursor = end;
-        }
-        Ok(())
-    }
-
-    /// Moves the running chorus to `sample_rate` inside prepared storage.
-    ///
-    /// # Errors
-    /// [`ChorusError::Geometry`] when `sample_rate` exceeds `max_rate`, leaving
-    /// the running state unchanged.
-    pub fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), ChorusError> {
-        if sample_rate > self.max_rate {
-            return Err(ChorusError::Geometry(sample_rate));
-        }
-        if sample_rate == self.sample_rate {
-            return Ok(());
-        }
-        let was_exhausted = self.tail_exhausted();
-        let geometry = math::geometry(sample_rate, self.base_delay, self.depth)?;
-        self.sample_rate = sample_rate;
-        self.phase_step = math::phase_increment(sample_rate, self.lfo_rate);
-        self.geometry = geometry;
-        apply_tail_bound(
-            &mut self.line,
-            self.geometry.tail_bound,
-            &mut self.tail_age,
-            was_exhausted,
-        );
-        Ok(())
-    }
-
     /// Whether the delayed tail has completely drained since the last loud input.
     #[must_use]
-    pub fn tail_exhausted(&self) -> bool {
+    pub const fn tail_exhausted(&self) -> bool {
         self.tail_age >= self.geometry.tail_bound
-    }
-
-    fn process_span(
-        &mut self,
-        input: [&[f32]; 2],
-        wet: [&mut [f32]; 2],
-    ) -> Result<(), ChorusError> {
-        let [in_left, in_right] = input;
-        let [out_left, out_right] = wet;
-        let count = in_left.len();
-        let last = input.iter().filter_map(|plane| last_loud(plane, 0.0)).max();
-        if self.tail_exhausted() && last.is_none() {
-            math::advance_phase(&mut self.phase, self.phase_step, count);
-            out_left.fill(0.0);
-            out_right.fill(0.0);
-            return Ok(());
-        }
-        math::read_modulated_pair(
-            &self.line,
-            &mut self.phase,
-            (self.phase_step, self.stereo_phase),
-            (self.geometry.base_frames, self.geometry.depth_frames),
-            [out_left, out_right],
-        )?;
-        self.line.write(&[in_left, in_right], 0..count)?;
-        record_tail(
-            &mut self.line,
-            last,
-            count,
-            (self.geometry.tail_bound, &mut self.tail_age),
-        )
     }
 }
 
 impl DeckEffect for Chorus {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        Self::parameters(self)
+    }
+
     /// Silences `wet` when the planes disagree in length.
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         let [left, right] = wet;
@@ -246,10 +250,6 @@ impl DeckEffect for Chorus {
             left.fill(0.0);
             right.fill(0.0);
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        Self::parameters(self)
     }
 
     /// Keeps the current value when `change` lies outside the declared domains.

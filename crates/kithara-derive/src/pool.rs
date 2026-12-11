@@ -1,5 +1,3 @@
-//! Expansion of `#[derive(Pool)]`.
-
 #![cfg(feature = "pool")]
 
 use proc_macro::TokenStream;
