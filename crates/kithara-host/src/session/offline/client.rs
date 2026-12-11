@@ -1,7 +1,5 @@
 use kithara_bufpool::SampleBuffer;
 use kithara_command::Ticket;
-#[cfg(target_arch = "wasm32")]
-use kithara_platform::sync::Notify;
 use kithara_platform::{
     maybe_send::MaybeSend,
     sync::{
@@ -105,7 +103,7 @@ impl<C: MaybeSend + 'static> DeckInbox for OfflineSessionClient<C> {
 
     #[cfg(target_arch = "wasm32")]
     fn waker(self: Arc<Self>, message: DeckMsg) -> std::task::Waker {
-        std::task::Waker::from(Arc::new(OfflineDeckWake {
+        std::task::Waker::from(Arc::new(wasm::OfflineDeckWake {
             message,
             cmd_tx: self.cmd_tx.clone(),
             notify: self.control.notify().clone(),
@@ -114,26 +112,31 @@ impl<C: MaybeSend + 'static> DeckInbox for OfflineSessionClient<C> {
 }
 
 #[cfg(target_arch = "wasm32")]
-struct OfflineDeckWake {
-    cmd_tx: Arc<Mutex<mpsc::Sender<OfflineMsg>>>,
-    notify: Arc<Notify>,
-    message: DeckMsg,
-}
+mod wasm {
+    use kithara_platform::sync::{Arc, Mutex, Notify, mpsc};
 
-#[cfg(target_arch = "wasm32")]
-impl std::task::Wake for OfflineDeckWake {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
+    use super::{DeckMsg, OfflineMsg};
+
+    pub(super) struct OfflineDeckWake {
+        pub(super) cmd_tx: Arc<Mutex<mpsc::Sender<OfflineMsg>>>,
+        pub(super) notify: Arc<Notify>,
+        pub(super) message: DeckMsg,
     }
 
-    fn wake_by_ref(self: &Arc<Self>) {
-        if self
-            .cmd_tx
-            .lock()
-            .send(OfflineMsg::Deck(self.message))
-            .is_ok()
-        {
-            self.notify.notify_one();
+    impl std::task::Wake for OfflineDeckWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            if self
+                .cmd_tx
+                .lock()
+                .send(OfflineMsg::Deck(self.message))
+                .is_ok()
+            {
+                self.notify.notify_one();
+            }
         }
     }
 }
