@@ -49,13 +49,25 @@ pub(crate) fn install_double(bin: &Path, role: &str) -> PathBuf {
 /// writing hands that descriptor to its child; executing the copy then fails
 /// with "Text file busy" until the child execs. A link writes nothing.
 #[cfg(unix)]
-fn publish(source: &Path, destination: &Path) {
-    std::os::unix::fs::symlink(source, destination).expect("publish the fake tool");
+mod publish_platform {
+    use std::path::Path;
+
+    pub(super) fn publish(source: &Path, destination: &Path) {
+        std::os::unix::fs::symlink(source, destination).expect("publish the fake tool");
+    }
 }
 
 #[cfg(not(unix))]
+mod publish_platform {
+    use std::{fs, path::Path};
+
+    pub(super) fn publish(source: &Path, destination: &Path) {
+        fs::copy(source, destination).expect("publish the fake tool");
+    }
+}
+
 fn publish(source: &Path, destination: &Path) {
-    fs::copy(source, destination).expect("publish the fake tool");
+    publish_platform::publish(source, destination)
 }
 
 /// Install the workspace's `fake-tool` at `bin/<role>` running `body`, for a

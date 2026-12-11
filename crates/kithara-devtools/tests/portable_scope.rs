@@ -803,59 +803,6 @@ fn explicit_parent_components_keep_cargo_threshold_ownership() {
     check_aliased_package_threshold("packages/renamed-directory/src/../src/lib.rs", false);
 }
 
-#[cfg(unix)]
-#[test]
-fn explicit_directory_symlinks_keep_cargo_threshold_ownership() {
-    check_aliased_package_threshold("packages/alias/src/lib.rs", true);
-}
-
-#[cfg(unix)]
-#[test]
-fn excluded_member_manifest_symlinks_keep_package_boundary() {
-    check_symlink_manifest_boundary("../../packages/renamed-directory/Cargo.toml");
-}
-
-#[cfg(unix)]
-#[test]
-fn dangling_manifest_symlinks_keep_package_boundary() {
-    check_symlink_manifest_boundary("../../missing/Cargo.toml");
-}
-
-#[cfg(unix)]
-fn check_symlink_manifest_boundary(target: &str) {
-    let temp = fixture();
-    let source = "vendor/excluded/src/lib.rs";
-    let manifest = fs::read_to_string(temp.path().join("Cargo.toml")).expect("fixture manifest");
-    write(
-        temp.path(),
-        "Cargo.toml",
-        &manifest.replace(
-            "exclude=['vendor/kithara-external']",
-            "exclude=['vendor/kithara-external','vendor/excluded']",
-        ),
-    );
-    write(temp.path(), source, THRESHOLD_SOURCE);
-    std::os::unix::fs::symlink(target, temp.path().join("vendor/excluded/Cargo.toml"))
-        .expect("create excluded manifest symlink");
-    write(
-        temp.path(),
-        ".config/arch/thresholds.toml",
-        "[god_module]\nwarn=3\n[god_module.overrides]\nlsq-consumer=99\nlsq-engine=99\n\
-         [module_fan_out]\nwarn=3\n[module_fan_out.overrides]\nlsq-consumer=99\nlsq-engine=99\n",
-    );
-    let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml"))
-        .expect("load root member with an excluded manifest symlink");
-    for check in ["god_module", "module_fan_out"] {
-        let report = threshold_report(&ctx, check, Some(source));
-        assert!(report.contains("warn threshold 3"), "{check}: {report}");
-        assert!(
-            report.contains("- warn violations: 1\n"),
-            "{check}: {report}"
-        );
-        assert!(!report.contains("warn threshold 99"), "{check}: {report}");
-    }
-}
-
 fn check_aliased_package_threshold(path: &str, symlink: bool) {
     let temp = fixture();
     write(
@@ -972,5 +919,57 @@ fn cargo_threshold_selection_preserves_layout_specific_import_counting() {
         );
         assert!(report.contains("warn threshold 4"), "{report}");
         assert!(report.contains("- warn violations: 1\n"), "{report}");
+    }
+}
+
+#[cfg(unix)]
+mod native {
+    use super::*;
+
+    #[test]
+    fn explicit_directory_symlinks_keep_cargo_threshold_ownership() {
+        check_aliased_package_threshold("packages/alias/src/lib.rs", true);
+    }
+    #[test]
+    fn excluded_member_manifest_symlinks_keep_package_boundary() {
+        check_symlink_manifest_boundary("../../packages/renamed-directory/Cargo.toml");
+    }
+    #[test]
+    fn dangling_manifest_symlinks_keep_package_boundary() {
+        check_symlink_manifest_boundary("../../missing/Cargo.toml");
+    }
+    fn check_symlink_manifest_boundary(target: &str) {
+        let temp = fixture();
+        let source = "vendor/excluded/src/lib.rs";
+        let manifest =
+            fs::read_to_string(temp.path().join("Cargo.toml")).expect("fixture manifest");
+        write(
+            temp.path(),
+            "Cargo.toml",
+            &manifest.replace(
+                "exclude=['vendor/kithara-external']",
+                "exclude=['vendor/kithara-external','vendor/excluded']",
+            ),
+        );
+        write(temp.path(), source, THRESHOLD_SOURCE);
+        std::os::unix::fs::symlink(target, temp.path().join("vendor/excluded/Cargo.toml"))
+            .expect("create excluded manifest symlink");
+        write(
+            temp.path(),
+            ".config/arch/thresholds.toml",
+            "[god_module]\nwarn=3\n[god_module.overrides]\nlsq-consumer=99\nlsq-engine=99\n\
+             [module_fan_out]\nwarn=3\n[module_fan_out.overrides]\nlsq-consumer=99\nlsq-engine=99\n",
+        );
+        let ctx = Ctx::load_from_manifest(&temp.path().join("Cargo.toml"))
+            .expect("load root member with an excluded manifest symlink");
+        for check in ["god_module", "module_fan_out"] {
+            let report = threshold_report(&ctx, check, Some(source));
+            assert!(report.contains("warn threshold 3"), "{check}: {report}");
+            assert!(
+                report.contains("- warn violations: 1\n"),
+                "{check}: {report}"
+            );
+            assert!(!report.contains("warn threshold 99"), "{check}: {report}");
+        }
     }
 }

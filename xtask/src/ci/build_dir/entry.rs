@@ -195,13 +195,25 @@ fn point(alias: &Path, build: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn link(target: &Path, at: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, at)
+mod link_platform {
+    use std::{io, path::Path};
+
+    pub(super) fn link(target: &Path, at: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(target, at)
+    }
 }
 
 #[cfg(windows)]
+mod link_platform {
+    use std::{io, path::Path};
+
+    pub(super) fn link(target: &Path, at: &Path) -> io::Result<()> {
+        std::os::windows::fs::symlink_dir(target, at)
+    }
+}
+
 fn link(target: &Path, at: &Path) -> io::Result<()> {
-    std::os::windows::fs::symlink_dir(target, at)
+    link_platform::link(target, at)
 }
 
 #[cfg(test)]

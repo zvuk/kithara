@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
@@ -739,13 +737,25 @@ fn directory_sizes(path: &Path) -> Result<(u64, u64)> {
 }
 
 #[cfg(unix)]
-fn allocated_bytes(metadata: &fs::Metadata) -> u64 {
-    metadata.blocks().saturating_mul(512)
+mod allocated {
+    use std::{fs, os::unix::fs::MetadataExt};
+
+    pub(super) fn bytes(metadata: &fs::Metadata) -> u64 {
+        metadata.blocks().saturating_mul(512)
+    }
 }
 
 #[cfg(not(unix))]
+mod allocated {
+    use std::fs;
+
+    pub(super) fn bytes(metadata: &fs::Metadata) -> u64 {
+        metadata.len()
+    }
+}
+
 fn allocated_bytes(metadata: &fs::Metadata) -> u64 {
-    metadata.len()
+    allocated::bytes(metadata)
 }
 
 /// Whether a live job holds the lock file at `path`: a lease, a lane slot's

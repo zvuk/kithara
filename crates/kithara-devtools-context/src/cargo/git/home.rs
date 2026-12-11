@@ -81,6 +81,35 @@ impl GitHome {
     }
 }
 
+#[cfg(unix)]
+mod share {
+    use std::path::Path;
+
+    use anyhow::{Context, Result};
+
+    pub(super) fn link_input(source: &Path, target: &Path, name: &str) -> Result<()> {
+        std::os::unix::fs::symlink(source, target)
+            .with_context(|| format!("share Cargo home input {name}"))
+    }
+}
+
+#[cfg(windows)]
+mod share {
+    use std::path::Path;
+
+    use anyhow::{Context, Result};
+
+    pub(super) fn link_input(source: &Path, target: &Path, name: &str) -> Result<()> {
+        if name == "registry" {
+            std::os::windows::fs::symlink_dir(source, target)
+                .with_context(|| format!("share Cargo home input {name}"))
+        } else {
+            std::os::windows::fs::symlink_file(source, target)
+                .with_context(|| format!("share Cargo home input {name}"))
+        }
+    }
+}
+
 /// Create a Cargo home with private Git repositories and shared registry/configuration data.
 /// Cached object files are cloned under Cargo's mutation and download locks; automatic
 /// cleaning must stay disabled because usage metadata is private. The home stays beside `shared`
@@ -120,17 +149,7 @@ where
             continue;
         }
         let target = directory.path().join(name);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&source, &target)
-            .with_context(|| format!("share Cargo home input {name}"))?;
-        #[cfg(windows)]
-        if name == "registry" {
-            std::os::windows::fs::symlink_dir(&source, &target)
-                .with_context(|| format!("share Cargo home input {name}"))?;
-        } else {
-            std::os::windows::fs::symlink_file(&source, &target)
-                .with_context(|| format!("share Cargo home input {name}"))?;
-        }
+        share::link_input(&source, &target, name)?;
     }
     let file = OpenOptions::new()
         .read(true)

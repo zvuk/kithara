@@ -1,27 +1,16 @@
-#[cfg(unix)]
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
 
 use kithara_devtools_context::common::project::TestCommandConfig;
-#[cfg(unix)]
 use kithara_test_args::discovery::test_targets_for_platform;
-#[cfg(unix)]
 use serde_json::json;
-#[cfg(unix)]
 use tempfile::TempDir;
 
-#[cfg(unix)]
-use super::command::run_lane;
-use super::request::TestRequest;
-#[cfg(unix)]
-use super::tests::synthetic_project;
+use super::{command::run_lane, request::TestRequest, tests::synthetic_project};
 
-#[cfg(unix)]
 fn fixture(
     selected: &[(&str, &str)],
     expected: &[u8],
 ) -> (TempDir, TestCommandConfig, TestRequest) {
-    use std::os::unix::fs::PermissionsExt;
-
     let temp = TempDir::new().expect("fixture directory");
     let root = temp.path();
     let mut suites = BTreeMap::<&str, serde_json::Value>::new();
@@ -106,13 +95,11 @@ esac
     (temp, test, request)
 }
 
-#[cfg(unix)]
 fn children(temp: &TempDir) -> String {
     fs::read_to_string(temp.path().join("children")).unwrap_or_default()
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_rejects_one_of_four_before_running_any_test() {
     let expected = b"demo::tests\tone\ndemo::tests\ttwo\ndemo::tests\tthree\ndemo::tests\tfour\n";
     let (temp, test, request) = fixture(&[("demo::tests", "one")], expected);
@@ -136,7 +123,6 @@ fn expected_selection_rejects_one_of_four_before_running_any_test() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_reports_unexpected_tests_without_running_them() {
     let (temp, test, request) = fixture(
         &[("demo::tests", "one"), ("demo::tests", "extra")],
@@ -157,7 +143,6 @@ fn expected_selection_reports_unexpected_tests_without_running_them() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_distinguishes_binary_ids_with_the_same_test_name() {
     let (temp, test, request) = fixture(&[("demo::tests", "seek")], b"demo::other\tseek\n");
     let error = run_lane(
@@ -178,7 +163,6 @@ fn expected_selection_distinguishes_binary_ids_with_the_same_test_name() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_reports_every_missing_identity_for_an_empty_selection() {
     let (temp, test, request) = fixture(&[], b"demo::tests\tone\ndemo::tests\ttwo\n");
     let error = run_lane(
@@ -197,7 +181,6 @@ fn expected_selection_reports_every_missing_identity_for_an_empty_selection() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_rejects_invalid_ledgers_before_starting_a_child() {
     for expected in [
         b"".as_slice(),
@@ -226,7 +209,6 @@ fn expected_selection_rejects_invalid_ledgers_before_starting_a_child() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_rejects_a_missing_ledger_before_starting_a_child() {
     let (temp, test, request) = fixture(&[("demo::tests", "one")], b"demo::tests\tone\n");
     fs::remove_file(temp.path().join("expected.tsv")).expect("remove ledger fixture");
@@ -242,7 +224,6 @@ fn expected_selection_rejects_a_missing_ledger_before_starting_a_child() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_requires_a_successful_native_inventory() {
     let (temp, mut test, request) = fixture(&[("demo::tests", "one")], b"demo::tests\tone\n");
     test.lanes
@@ -262,7 +243,6 @@ fn expected_selection_requires_a_successful_native_inventory() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_admits_exact_sets_independent_of_input_order() {
     let (temp, test, request) = fixture(
         &[("demo::tests", "one"), ("demo::tests", "two")],
@@ -280,7 +260,6 @@ fn expected_selection_admits_exact_sets_independent_of_input_order() {
 }
 
 #[test]
-#[cfg(unix)]
 fn unguarded_runs_do_not_add_an_inventory_process() {
     let (temp, test, _) = fixture(&[("demo::tests", "one")], b"demo::tests\tone\n");
     let request = TestRequest::parse(&["--narrow=test(one)".to_owned()]).expect("request");
@@ -296,7 +275,6 @@ fn unguarded_runs_do_not_add_an_inventory_process() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_admits_runner_options_in_separate_and_attached_forms() {
     for extra in [
         vec![
@@ -331,7 +309,6 @@ fn expected_selection_admits_runner_options_in_separate_and_attached_forms() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_treats_shared_option_values_as_values() {
     let (temp, test, _) = fixture(&[("demo::tests", "one")], b"demo::tests\tone\n");
     let request = TestRequest::parse(&[
@@ -363,7 +340,6 @@ fn expected_selection_treats_shared_option_values_as_values() {
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_preserves_libtest_filters_and_skip_values_after_the_separator() {
     let (temp, test, _) = fixture(&[("demo::tests", "one")], b"demo::tests\tone\n");
     let request = TestRequest::parse(&[
@@ -389,7 +365,6 @@ fn expected_selection_preserves_libtest_filters_and_skip_values_after_the_separa
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_excludes_ignored_mismatched_and_skipped_inventory_entries() {
     let (temp, test, request) = fixture(&[("demo::tests", "one")], b"demo::tests\tone\n");
     fs::write(temp.path().join("selected.json"), json!({"rust-suites": {
@@ -412,7 +387,6 @@ fn expected_selection_excludes_ignored_mismatched_and_skipped_inventory_entries(
 }
 
 #[test]
-#[cfg(unix)]
 fn expected_selection_reports_missing_identities_when_no_binary_is_listed() {
     let (temp, test, request) = fixture(&[], b"demo::tests\tone\n");
     fs::write(temp.path().join("selected.json"), "{\"rust-suites\": {}}")

@@ -19,14 +19,28 @@ pub(super) fn set_mode(path: &Path, mode: u32) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn apply(path: &Path, mode: u32) -> Result<()> {
-    use std::{fs, os::unix::fs::PermissionsExt};
+mod platform {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    Ok(())
+    use anyhow::Result;
+
+    pub(super) fn apply(path: &Path, mode: u32) -> Result<()> {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+        Ok(())
+    }
 }
 
 #[cfg(not(unix))]
-fn apply(_path: &Path, _mode: u32) -> Result<()> {
-    Ok(())
+mod platform {
+    use std::path::Path;
+
+    use anyhow::Result;
+
+    pub(super) fn apply(_path: &Path, _mode: u32) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn apply(path: &Path, mode: u32) -> Result<()> {
+    platform::apply(path, mode)
 }

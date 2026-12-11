@@ -337,26 +337,39 @@ pub(crate) fn scratch_root() -> PathBuf {
 }
 
 #[cfg(unix)]
-fn raise_open_file_limit() -> Result<()> {
+mod open_files {
+    use anyhow::{Context, Result};
     use nix::sys::resource::{Resource, getrlimit, setrlimit};
 
-    let (soft, hard) =
-        getrlimit(Resource::RLIMIT_NOFILE).context("reading the file descriptor limit")?;
-    let target = hard.min(consts::OPEN_FILES);
-    if soft >= target {
-        return Ok(());
+    use crate::consts;
+
+    pub(super) fn raise_limit() -> Result<()> {
+        let (soft, hard) =
+            getrlimit(Resource::RLIMIT_NOFILE).context("reading the file descriptor limit")?;
+        let target = hard.min(consts::OPEN_FILES);
+        if soft >= target {
+            return Ok(());
+        }
+        setrlimit(Resource::RLIMIT_NOFILE, target, hard)
+            .context("raising the file descriptor limit")?;
+        Ok(())
     }
-    setrlimit(Resource::RLIMIT_NOFILE, target, hard)
-        .context("raising the file descriptor limit")?;
-    Ok(())
 }
 
 /// Windows hands out handles from a pool and has no per-process ceiling to
 /// lift, so the suite already gets the budget the Unix executors have to ask
 /// for.
 #[cfg(not(unix))]
+mod open_files {
+    use anyhow::Result;
+
+    pub(super) fn raise_limit() -> Result<()> {
+        Ok(())
+    }
+}
+
 fn raise_open_file_limit() -> Result<()> {
-    Ok(())
+    open_files::raise_limit()
 }
 
 fn shared_root(config: &CiConfig, cache_group: CacheGroup) -> PathBuf {

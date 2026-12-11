@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::process::CommandExt as _;
 use std::{
     io::Read as _,
     process::{Child, Command, ExitStatus, Output, Stdio},
@@ -13,93 +11,122 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-#[cfg(unix)]
-use nix::{
-    errno::Errno,
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
 use signal_hook::{
     SigId,
     consts::signal::{SIGINT, SIGTERM},
     flag, low_level,
 };
 
-#[cfg(target_os = "macos")]
-use super::macos::{group_has_exited, has_exited};
 use crate::consts;
 
-/// Children of a run get their own process group, including commands they spawn.
 #[cfg(unix)]
-pub(crate) fn isolate(command: &mut Command) {
-    command.process_group(0);
+mod platform {
+    use std::{
+        os::unix::process::CommandExt as _,
+        process::{Child, Command, ExitStatus},
+        time::Duration,
+    };
+
+    use anyhow::{Context, Result};
+    use nix::{
+        errno::Errno,
+        sys::signal::{Signal, killpg},
+        unistd::Pid,
+    };
+
+    #[cfg(target_os = "macos")]
+    use super::super::macos::group_has_exited;
+
+    /// Children of a run get their own process group, including commands they spawn.
+    pub(crate) fn isolate(command: &mut Command) {
+        command.process_group(0);
+    }
+
+    /// Stop the owned group even when its leader has already exited.
+    pub(super) fn kill_owned(child: &mut Child) -> Result<()> {
+        let pid = i32::try_from(child.id()).context("child process group id")?;
+        match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
+            Ok(()) | Err(Errno::ESRCH) => Ok(()),
+            #[cfg(target_os = "macos")]
+            Err(Errno::EPERM) if group_has_exited(pid)? => Ok(()),
+            Err(error) => Err(error).context("stopping owned process group"),
+        }
+    }
+
+    /// Asks the owned group to stop, and kills it if its leader is still running
+    /// once `grace` is up.
+    pub(crate) fn terminate(child: &mut Child, grace: Duration) -> Result<ExitStatus> {
+        let pid = i32::try_from(child.id()).context("child process group id")?;
+        match killpg(Pid::from_raw(pid), Signal::SIGTERM) {
+            Ok(()) | Err(Errno::ESRCH) => {}
+            Err(error) => return Err(error).context("asking the owned group to stop"),
+        }
+        super::reap(child, grace, "terminated command")?
+            .map_or_else(|| super::stop(child, "terminated command"), Ok)
+    }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn isolate(_command: &mut Command) {}
+mod platform {
+    use std::{
+        process::{Child, Command, ExitStatus},
+        time::Duration,
+    };
+
+    use anyhow::{Context, Result, bail};
+
+    use crate::consts;
+
+    pub(crate) fn isolate(_command: &mut Command) {}
+
+    pub(super) fn kill_owned(child: &mut Child) -> Result<()> {
+        let mut taskkill = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .spawn()
+            .context("stopping owned process tree")?;
+        let status = if let Some(status) = super::reap(&mut taskkill, consts::GRACE, "taskkill")? {
+            status
+        } else {
+            taskkill.kill().context("stopping timed-out taskkill")?;
+            super::reap(&mut taskkill, consts::GRACE, "taskkill")?
+                .context("taskkill did not exit")?;
+            bail!("taskkill exceeded its deadline");
+        };
+        if !status.success() && child.try_wait()?.is_none() {
+            bail!("taskkill failed: {status}");
+        }
+        Ok(())
+    }
+
+    /// Windows has no request to stop a process tree, only the kill.
+    pub(crate) fn terminate(child: &mut Child, _grace: Duration) -> Result<ExitStatus> {
+        super::stop(child, "terminated command")
+    }
+}
+
+pub(crate) use platform::{isolate, terminate};
+
+#[cfg(target_os = "macos")]
+use super::macos::has_exited;
+
+#[cfg(not(target_os = "macos"))]
+fn has_exited(child: &mut Child) -> Result<bool> {
+    Ok(child.try_wait()?.is_some())
+}
 
 pub(crate) fn spawn(command: &mut Command) -> Result<Child> {
     isolate(command);
     command.spawn().context("spawning owned command")
 }
 
-/// Stop the owned group even when its leader has already exited.
-#[cfg(unix)]
-fn kill_owned(child: &mut Child) -> Result<()> {
-    let pid = i32::try_from(child.id()).context("child process group id")?;
-    match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
-        Ok(()) | Err(Errno::ESRCH) => Ok(()),
-        #[cfg(target_os = "macos")]
-        Err(Errno::EPERM) if group_has_exited(pid)? => Ok(()),
-        Err(error) => Err(error).context("stopping owned process group"),
-    }
-}
-
-#[cfg(not(unix))]
-fn kill_owned(child: &mut Child) -> Result<()> {
-    let mut taskkill = Command::new("taskkill")
-        .args(["/PID", &child.id().to_string(), "/T", "/F"])
-        .spawn()
-        .context("stopping owned process tree")?;
-    let status = if let Some(status) = reap(&mut taskkill, consts::GRACE, "taskkill")? {
-        status
-    } else {
-        taskkill.kill().context("stopping timed-out taskkill")?;
-        reap(&mut taskkill, consts::GRACE, "taskkill")?.context("taskkill did not exit")?;
-        bail!("taskkill exceeded its deadline");
-    };
-    if !status.success() && child.try_wait()?.is_none() {
-        bail!("taskkill failed: {status}");
-    }
-    Ok(())
-}
-
 pub(crate) fn stop(child: &mut Child, what: &str) -> Result<ExitStatus> {
-    kill_owned(child).with_context(|| format!("stopping {what}"))?;
+    platform::kill_owned(child).with_context(|| format!("stopping {what}"))?;
     reap(child, consts::GRACE, what)?.with_context(|| {
         format!(
             "{what} outlived the {}s stop grace",
             consts::GRACE.as_secs()
         )
     })
-}
-
-/// Asks the owned group to stop, and kills it if its leader is still running
-/// once `grace` is up.
-#[cfg(unix)]
-pub(crate) fn terminate(child: &mut Child, grace: Duration) -> Result<ExitStatus> {
-    let pid = i32::try_from(child.id()).context("child process group id")?;
-    match killpg(Pid::from_raw(pid), Signal::SIGTERM) {
-        Ok(()) | Err(Errno::ESRCH) => {}
-        Err(error) => return Err(error).context("asking the owned group to stop"),
-    }
-    reap(child, grace, "terminated command")?.map_or_else(|| stop(child, "terminated command"), Ok)
-}
-
-/// Windows has no request to stop a process tree, only the kill.
-#[cfg(not(unix))]
-pub(crate) fn terminate(child: &mut Child, _grace: Duration) -> Result<ExitStatus> {
-    stop(child, "terminated command")
 }
 
 pub(crate) fn check(cancel: Option<&Cancel>) -> Result<()> {
@@ -117,11 +144,6 @@ pub(crate) fn supervise(
     timeout: Option<Duration>,
 ) -> Result<ExitStatus> {
     supervise_observed(child, cancel, timeout, || Ok(()))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn has_exited(child: &mut Child) -> Result<bool> {
-    Ok(child.try_wait()?.is_some())
 }
 
 pub(crate) fn supervise_observed(
@@ -149,7 +171,7 @@ pub(crate) fn supervise_observed(
         }
         match has_exited(child).context("waiting on owned command") {
             Ok(true) => {
-                kill_owned(child)?;
+                platform::kill_owned(child)?;
                 return child.wait().context("reaping owned command");
             }
             Ok(false) => thread::sleep(consts::CHILD_POLL),
@@ -162,7 +184,6 @@ pub(crate) fn supervise_observed(
         }
     }
 }
-
 /// Limit stdout while the owned command runs; diagnostic stderr is discarded.
 pub(crate) fn bounded_output(
     command: &mut Command,

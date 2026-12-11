@@ -777,15 +777,24 @@ fn tool_path(name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+mod platform {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    pub(super) fn is_executable(path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+    }
 }
 
 #[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
+mod platform {
+    use std::path::Path;
+
+    pub(super) fn is_executable(path: &Path) -> bool {
+        path.is_file()
+    }
 }
+
+use platform::is_executable;
 
 /// True when some line of `log` reports `test` as a passing case.
 pub(super) fn executed_pass(log: &str, test: &str) -> bool {

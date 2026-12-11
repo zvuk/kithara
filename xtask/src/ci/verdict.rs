@@ -225,19 +225,35 @@ impl Journal {
 }
 
 #[cfg(unix)]
-fn sync_directory(path: &Path) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("verdict journal has no parent directory")?;
-    fs::File::open(parent)
-        .with_context(|| format!("opening verdict directory {}", parent.display()))?
-        .sync_all()
-        .with_context(|| format!("syncing verdict directory {}", parent.display()))
+mod sync {
+    use std::{fs, path::Path};
+
+    use anyhow::{Context, Result};
+
+    pub(super) fn directory(path: &Path) -> Result<()> {
+        let parent = path
+            .parent()
+            .context("verdict journal has no parent directory")?;
+        fs::File::open(parent)
+            .with_context(|| format!("opening verdict directory {}", parent.display()))?
+            .sync_all()
+            .with_context(|| format!("syncing verdict directory {}", parent.display()))
+    }
 }
 
 #[cfg(not(unix))]
-fn sync_directory(_path: &Path) -> Result<()> {
-    Ok(())
+mod sync {
+    use std::path::Path;
+
+    use anyhow::Result;
+
+    pub(super) fn directory(_path: &Path) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn sync_directory(path: &Path) -> Result<()> {
+    sync::directory(path)
 }
 
 /// A test's identity across runs and lanes.

@@ -13,7 +13,7 @@ mod retried;
 mod selection;
 mod unit_graph;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod inventory_tests;
 #[cfg(test)]
 mod leak_tests;

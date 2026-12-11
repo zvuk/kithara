@@ -484,57 +484,59 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn aliases_share_a_snapshot_and_writes_publish_to_all_spellings() {
-        let dir = tempfile::tempdir().expect("workspace");
-        let path = dir.path().join("lib.rs");
-        let alias = dir.path().join("alias.rs");
-        std::fs::write(&path, "struct Before;").expect("source");
-        std::os::unix::fs::symlink(&path, &alias).expect("source alias");
-        let scan = Scan::new(dir.path());
-        let before = scan.source(&alias).expect("alias source");
-        assert!(Arc::ptr_eq(
-            &before,
-            &scan.source(&path).expect("canonical source")
-        ));
-        assert!(Arc::ptr_eq(
-            &before,
-            &scan.source(Path::new("./lib.rs")).expect("relative source")
-        ));
-        scan.write(&alias, "struct After;".into())
-            .expect("publish through alias");
-        assert_eq!(
-            scan.source(&path).expect("new source").as_str(),
-            "struct After;"
-        );
-        assert_eq!(scan.digest(&path), scan.digest(&alias));
-        std::fs::remove_file(&path).expect("remove source");
-        assert_eq!(
-            scan.source(&alias).expect("retained snapshot").as_str(),
-            "struct After;"
-        );
-    }
+    mod native {
+        use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn creating_a_file_under_a_symlinked_root_unifies_captured_absence() {
-        let dir = tempfile::tempdir().expect("workspace");
-        let alias = dir.path().join("workspace");
-        std::os::unix::fs::symlink(dir.path(), &alias).expect("workspace alias");
-        let canonical = dir
-            .path()
-            .canonicalize()
-            .expect("workspace identity")
-            .join("new.rs");
-        let scan = Scan::new(&alias);
-        assert!(scan.source(&canonical).is_none());
-        assert!(scan.source(Path::new("new.rs")).is_none());
-        scan.write(Path::new("new.rs"), "struct Created;".into())
-            .expect("create source");
-        let relative = scan.source(Path::new("new.rs")).expect("relative source");
-        let absolute = scan.source(&canonical).expect("canonical source");
-        assert_eq!(absolute.as_str(), "struct Created;");
-        assert!(Arc::ptr_eq(&relative, &absolute));
-        assert_eq!(scan.digest(Path::new("new.rs")), scan.digest(&canonical));
+        #[test]
+        fn aliases_share_a_snapshot_and_writes_publish_to_all_spellings() {
+            let dir = tempfile::tempdir().expect("workspace");
+            let path = dir.path().join("lib.rs");
+            let alias = dir.path().join("alias.rs");
+            std::fs::write(&path, "struct Before;").expect("source");
+            std::os::unix::fs::symlink(&path, &alias).expect("source alias");
+            let scan = Scan::new(dir.path());
+            let before = scan.source(&alias).expect("alias source");
+            assert!(Arc::ptr_eq(
+                &before,
+                &scan.source(&path).expect("canonical source")
+            ));
+            assert!(Arc::ptr_eq(
+                &before,
+                &scan.source(Path::new("./lib.rs")).expect("relative source")
+            ));
+            scan.write(&alias, "struct After;".into())
+                .expect("publish through alias");
+            assert_eq!(
+                scan.source(&path).expect("new source").as_str(),
+                "struct After;"
+            );
+            assert_eq!(scan.digest(&path), scan.digest(&alias));
+            std::fs::remove_file(&path).expect("remove source");
+            assert_eq!(
+                scan.source(&alias).expect("retained snapshot").as_str(),
+                "struct After;"
+            );
+        }
+        #[test]
+        fn creating_a_file_under_a_symlinked_root_unifies_captured_absence() {
+            let dir = tempfile::tempdir().expect("workspace");
+            let alias = dir.path().join("workspace");
+            std::os::unix::fs::symlink(dir.path(), &alias).expect("workspace alias");
+            let canonical = dir
+                .path()
+                .canonicalize()
+                .expect("workspace identity")
+                .join("new.rs");
+            let scan = Scan::new(&alias);
+            assert!(scan.source(&canonical).is_none());
+            assert!(scan.source(Path::new("new.rs")).is_none());
+            scan.write(Path::new("new.rs"), "struct Created;".into())
+                .expect("create source");
+            let relative = scan.source(Path::new("new.rs")).expect("relative source");
+            let absolute = scan.source(&canonical).expect("canonical source");
+            assert_eq!(absolute.as_str(), "struct Created;");
+            assert!(Arc::ptr_eq(&relative, &absolute));
+            assert_eq!(scan.digest(Path::new("new.rs")), scan.digest(&canonical));
+        }
     }
 }
