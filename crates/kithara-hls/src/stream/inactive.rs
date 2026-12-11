@@ -1,4 +1,4 @@
-use std::io;
+use std::io::Error;
 
 use arc_swap::ArcSwapOption;
 use kithara_bufpool::HasPool;
@@ -6,6 +6,7 @@ use kithara_download::FetchCmd;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, Retired},
+    time::Duration,
 };
 use kithara_stream::{OpenedReader, ReaderControl, SourceError, StreamError, StreamResult};
 
@@ -48,7 +49,7 @@ where
     fn install(&self, session: Arc<HlsSession<S>>) -> StreamResult<()> {
         let mut retired = self.retired.lock();
         if self.current().is_some() {
-            return Err(StreamError::Source(SourceError::Io(io::Error::other(
+            return Err(StreamError::Source(SourceError::Io(Error::other(
                 "inactive reader still owned by another decoder",
             ))));
         }
@@ -64,11 +65,20 @@ impl<S> HlsCoord<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(crate) fn dispatch_inactive(
+        &self,
+        ctx: &PlanCtx<S>,
+        budget: usize,
+    ) -> Option<Vec<FetchCmd>> {
+        let session = self.inactive.current()?;
+        Some(session.dispatch_head(ctx, budget))
+    }
+
     pub(super) fn open_delay_reader(
         &self,
         index: usize,
         cancel: CancelToken,
-        head_end: Option<kithara_platform::time::Duration>,
+        head_end: Option<Duration>,
     ) -> StreamResult<Option<OpenedReader>> {
         if self.cancel.is_cancelled() || cancel.is_cancelled() {
             return Err(StreamError::Source(SourceError::Cancelled));
@@ -100,15 +110,6 @@ where
         self.dispatch_inputs_changed();
         self.signal().wake_peer();
         Ok(Some(reader))
-    }
-
-    pub(crate) fn dispatch_inactive(
-        &self,
-        ctx: &PlanCtx<S>,
-        budget: usize,
-    ) -> Option<Vec<FetchCmd>> {
-        let session = self.inactive.current()?;
-        Some(session.dispatch_head(ctx, budget))
     }
 }
 

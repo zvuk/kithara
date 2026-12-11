@@ -65,77 +65,6 @@ where
         }
     }
 
-    pub(in crate::worker) fn engine_latency(&self) -> FrameCount {
-        self.source.engine_latency()
-    }
-
-    pub(super) fn synchronize(&mut self) -> Result<(), TrackFailureKind> {
-        if let Some(failure) = self.failure() {
-            self.source.reject_preparation(failure);
-            return Ok(());
-        }
-        // A pending packet is admitted before anything renders, so a lane that
-        // still holds one produces nothing in this service.
-        if self.source.service_commands(self.pending.is_none())?
-            && self.priority != ServiceClass::Idle
-            && let Some(activity) = &mut self.activity
-        {
-            activity.set_playing(true);
-        }
-        let segment = self.source.cursor().segment;
-        if self
-            .terminal
-            .is_some_and(|terminal| matches!(terminal, Ok(ended) if ended != segment))
-        {
-            self.terminal = None;
-        }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| match &pending.packet {
-                PcmPacket::Chunk(chunk) => chunk.meta.segment != segment,
-                PcmPacket::Failed { .. } => false,
-            })
-            && let Some(pending) = self.pending.take()
-        {
-            self.retire(pending.packet);
-        }
-        Ok(())
-    }
-
-    fn retire(&self, packet: PcmPacket) {
-        if let PcmPacket::Chunk(chunk) = packet {
-            self.source.retire_chunk(*chunk);
-        }
-    }
-
-    fn failure(&self) -> Option<TrackFailureKind> {
-        self.terminal
-            .and_then(Result::err)
-            .or_else(|| match self.pending.as_ref()?.packet {
-                PcmPacket::Failed { failure, .. } => Some(failure),
-                PcmPacket::Chunk(_) => None,
-            })
-    }
-
-    fn fail(&mut self, failure: TrackFailureKind) {
-        self.source.reject_preparation(failure);
-        if let Some(activity) = &mut self.activity {
-            activity.set_playing(false);
-        }
-        if self.failure().is_some() {
-            return;
-        }
-        self.load_error = Some(failure);
-        self.pending = Some(PendingPacket {
-            packet: PcmPacket::Failed {
-                failure,
-                segment: self.source.cursor().segment,
-            },
-            source_end: None,
-        });
-    }
-
     fn admit(&mut self) -> TickResult {
         let Some(pending) = self.pending.take() else {
             return TickResult::Waiting;
@@ -206,6 +135,10 @@ where
         }
     }
 
+    pub(in crate::worker) fn engine_latency(&self) -> FrameCount {
+        self.source.engine_latency()
+    }
+
     fn eof(&mut self) {
         if let Some(activity) = &mut self.activity {
             activity.set_playing(false);
@@ -253,6 +186,51 @@ where
         });
     }
 
+    fn fail(&mut self, failure: TrackFailureKind) {
+        self.source.reject_preparation(failure);
+        if let Some(activity) = &mut self.activity {
+            activity.set_playing(false);
+        }
+        if self.failure().is_some() {
+            return;
+        }
+        self.load_error = Some(failure);
+        self.pending = Some(PendingPacket {
+            packet: PcmPacket::Failed {
+                failure,
+                segment: self.source.cursor().segment,
+            },
+            source_end: None,
+        });
+    }
+
+    fn failure(&self) -> Option<TrackFailureKind> {
+        self.terminal
+            .and_then(Result::err)
+            .or_else(|| match self.pending.as_ref()?.packet {
+                PcmPacket::Failed { failure, .. } => Some(failure),
+                PcmPacket::Chunk(_) => None,
+            })
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.terminal.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| match &pending.packet {
+                    PcmPacket::Chunk(chunk) => chunk.meta.end_of_track,
+                    PcmPacket::Failed { .. } => true,
+                })
+            || self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+    }
+
+    fn retire(&self, packet: PcmPacket) {
+        if let PcmPacket::Chunk(chunk) = packet {
+            self.source.retire_chunk(*chunk);
+        }
+    }
+
     fn source_blocked(&mut self, reason: WaitingReason) -> TickResult {
         tracing::trace!(
             target: "render_refill",
@@ -282,23 +260,45 @@ where
         }
     }
 
-    fn is_terminal(&self) -> bool {
-        self.terminal.is_some()
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| match &pending.packet {
-                    PcmPacket::Chunk(chunk) => chunk.meta.end_of_track,
-                    PcmPacket::Failed { .. } => true,
-                })
-            || self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
-    }
-
     fn sync_activity(&mut self) {
         let playing = self.priority != ServiceClass::Idle && !self.is_terminal();
         if let Some(activity) = &mut self.activity {
             activity.set_playing(playing);
         }
+    }
+
+    pub(super) fn synchronize(&mut self) -> Result<(), TrackFailureKind> {
+        if let Some(failure) = self.failure() {
+            self.source.reject_preparation(failure);
+            return Ok(());
+        }
+        // A pending packet is admitted before anything renders, so a lane that
+        // still holds one produces nothing in this service.
+        if self.source.service_commands(self.pending.is_none())?
+            && self.priority != ServiceClass::Idle
+            && let Some(activity) = &mut self.activity
+        {
+            activity.set_playing(true);
+        }
+        let segment = self.source.cursor().segment;
+        if self
+            .terminal
+            .is_some_and(|terminal| matches!(terminal, Ok(ended) if ended != segment))
+        {
+            self.terminal = None;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| match &pending.packet {
+                PcmPacket::Chunk(chunk) => chunk.meta.segment != segment,
+                PcmPacket::Failed { .. } => false,
+            })
+            && let Some(pending) = self.pending.take()
+        {
+            self.retire(pending.packet);
+        }
+        Ok(())
     }
 }
 
@@ -307,11 +307,6 @@ where
     T: AudioSource<Chunk = AudioChunk>,
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    fn set_priority(&mut self, class: ServiceClass) {
-        self.priority = class;
-        self.sync_activity();
-    }
-
     fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         self.source.poll_commands(cx)
     }
@@ -325,6 +320,11 @@ where
         }
         Ok(self.source.is_preloaded())
     }
+
+    fn set_priority(&mut self, class: ServiceClass) {
+        self.priority = class;
+        self.sync_activity();
+    }
 }
 
 impl<T, S> Task for DecoderNode<T, S>
@@ -332,16 +332,6 @@ where
     T: AudioSource<Chunk = AudioChunk>,
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    fn priority(&self) -> Option<Priority> {
-        Some(self.priority.into())
-    }
-
-    fn on_cancel(&mut self) {
-        if let Some(activity) = &mut self.activity {
-            activity.set_playing(false);
-        }
-    }
-
     /// Half a packet while a full lead holds a packet behind the consumer's next
     /// one. The consumer frees lead without waking the worker and can read
     /// faster than real time, so the recheck never outgrows the packet it
@@ -354,6 +344,16 @@ where
             .duration_for(u64::from(self.last_output.frames))
             .ok()?;
         (self.port.lead.queues_ahead() && !packet.is_zero()).then(|| packet / 2)
+    }
+
+    fn on_cancel(&mut self) {
+        if let Some(activity) = &mut self.activity {
+            activity.set_playing(false);
+        }
+    }
+
+    fn priority(&self) -> Option<Priority> {
+        Some(self.priority.into())
     }
 
     #[kithara::hang_watchdog]

@@ -14,6 +14,75 @@ pub(crate) struct TrackBuffers<'block, 'scratch, 'bus> {
 }
 
 impl PlayerTrack {
+    pub(crate) fn can_read(&self) -> bool {
+        self.state == SlotState::Playing && !self.gate.is_shut()
+    }
+
+    fn end_underrun(
+        &mut self,
+        offset: usize,
+        position: Option<Duration>,
+        recovered: bool,
+        sink: &mut RtSink<'_>,
+    ) {
+        self.paid = 0;
+        if self.gap > 0 {
+            if let Some((at, position)) = self.deferred_gap_start.take() {
+                self.report_underrun_start(at, position, sink);
+            }
+            sink.report(DeckEvent::UnderrunEnded {
+                slot: sink.slot,
+                item: self.item_id,
+                at: sink.at(offset),
+                position,
+                frames: std::mem::take(&mut self.gap),
+                recovered,
+            });
+        }
+    }
+
+    fn finish_terminal(&mut self, event: DeckEvent, offset: usize, sink: &mut RtSink<'_>) {
+        self.finish_underrun(offset, sink);
+        if self.stopping() {
+            self.finish_stop(sink.at(offset));
+            self.fade.stop();
+        }
+        self.state = SlotState::Ended;
+        self.shut();
+        sink.report(event);
+    }
+
+    pub(in crate::rt) fn finish_underrun(&mut self, offset: usize, sink: &mut RtSink<'_>) {
+        self.end_underrun(offset, self.media_position(), false, sink);
+    }
+
+    fn media_position(&self) -> Option<Duration> {
+        Some(
+            self.resource
+                .position()?
+                .position_at(0)?
+                .saturating_sub(self.media_origin()?),
+        )
+    }
+
+    /// Drops the lane frames a session-time dropout missed before any plays;
+    /// a debt PCM cannot cover yet keeps the track silent.
+    fn pay_owed(&mut self, budget: &mut usize) -> Option<ReadOutcome> {
+        let owed = usize::try_from(self.owed()).unwrap_or(usize::MAX);
+        if owed == 0 {
+            return None;
+        }
+        let outcome = self.resource.discard(owed, budget);
+        let dropped = match outcome {
+            ReadOutcome::Full { frames } | ReadOutcome::Partial { frames } => frames,
+            ReadOutcome::Eof | ReadOutcome::Failed(_) => return Some(outcome),
+        };
+        self.paid = self
+            .paid
+            .saturating_add(u32::try_from(dropped).unwrap_or(u32::MAX));
+        None
+    }
+
     pub(crate) fn poll_end(
         &mut self,
         offset: usize,
@@ -45,15 +114,72 @@ impl PlayerTrack {
         true
     }
 
-    fn finish_terminal(&mut self, event: DeckEvent, offset: usize, sink: &mut RtSink<'_>) {
-        self.finish_underrun(offset, sink);
-        if self.stopping() {
-            self.finish_stop(sink.at(offset));
-            self.fade.stop();
+    /// Reads a fading tail; `usize` frame counts fit within `f32`'s finite range.
+    pub(crate) fn read_tail(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        budget: &mut usize,
+        read_pcm: ReadPcm,
+    ) -> usize {
+        let length = left.len().min(right.len());
+        if self.state != SlotState::Playing || length == 0 {
+            return 0;
         }
-        self.state = SlotState::Ended;
-        self.shut();
-        sink.report(event);
+        let gain = self.gain()
+            * self
+                .output
+                .gain()
+                .to_f32()
+                .expect("prepared output gain fits f32");
+        let mut buffers = [&mut left[..length], &mut right[..length]];
+        let written = match read_pcm(&mut self.resource, None, &mut buffers, 0..length, budget) {
+            ReadOutcome::Full { frames } | ReadOutcome::Partial { frames } => frames,
+            ReadOutcome::Eof | ReadOutcome::Failed(_) => 0,
+        };
+        let mut gains = [0.0; crate::consts::FADE_CHUNK];
+        for (block, (left, right)) in left[..written]
+            .chunks_mut(crate::consts::FADE_CHUNK)
+            .zip(right[..written].chunks_mut(crate::consts::FADE_CHUNK))
+            .enumerate()
+        {
+            let gains = &mut gains[..left.len()];
+            for (offset, level) in gains.iter_mut().enumerate() {
+                let index = block * crate::consts::FADE_CHUNK + offset;
+                let progress = if length <= 1 {
+                    1.0
+                } else {
+                    index.to_f32().unwrap_or(f32::MAX) / (length - 1).to_f32().unwrap_or(f32::MAX)
+                };
+                *level = gain * (1.0 - progress);
+            }
+            kithara_dsp::multiply_in_place(left, gains);
+            kithara_dsp::multiply_in_place(right, gains);
+        }
+        written
+    }
+
+    fn record_missing_frames(
+        &mut self,
+        offset: usize,
+        frames: usize,
+        limit: usize,
+        sink: &mut RtSink<'_>,
+    ) {
+        if frames < limit && self.state == SlotState::Playing && !self.stopping() {
+            if self.gap == 0 {
+                let at = sink.at(offset.saturating_add(frames));
+                let position = self.media_position();
+                // Publish the seek entry gap as a completed interval.
+                if self.clock == TrackClock::Media && self.resource.awaiting_segment() {
+                    self.deferred_gap_start = Some((at, position));
+                } else {
+                    self.report_underrun_start(at, position, sink);
+                }
+            }
+            let missing = u32::try_from(limit - frames).unwrap_or(u32::MAX);
+            self.gap = self.gap.saturating_add(missing);
+        }
     }
 
     #[kithara::probe(
@@ -127,60 +253,6 @@ impl PlayerTrack {
         outcome
     }
 
-    /// Drops the lane frames a session-time dropout missed before any plays;
-    /// a debt PCM cannot cover yet keeps the track silent.
-    fn pay_owed(&mut self, budget: &mut usize) -> Option<ReadOutcome> {
-        let owed = usize::try_from(self.owed()).unwrap_or(usize::MAX);
-        if owed == 0 {
-            return None;
-        }
-        let outcome = self.resource.discard(owed, budget);
-        let dropped = match outcome {
-            ReadOutcome::Full { frames } | ReadOutcome::Partial { frames } => frames,
-            ReadOutcome::Eof | ReadOutcome::Failed(_) => return Some(outcome),
-        };
-        self.paid = self
-            .paid
-            .saturating_add(u32::try_from(dropped).unwrap_or(u32::MAX));
-        None
-    }
-
-    fn media_position(&self) -> Option<Duration> {
-        Some(
-            self.resource
-                .position()?
-                .position_at(0)?
-                .saturating_sub(self.media_origin()?),
-        )
-    }
-
-    pub(in crate::rt) fn finish_underrun(&mut self, offset: usize, sink: &mut RtSink<'_>) {
-        self.end_underrun(offset, self.media_position(), false, sink);
-    }
-
-    fn end_underrun(
-        &mut self,
-        offset: usize,
-        position: Option<Duration>,
-        recovered: bool,
-        sink: &mut RtSink<'_>,
-    ) {
-        self.paid = 0;
-        if self.gap > 0 {
-            if let Some((at, position)) = self.deferred_gap_start.take() {
-                self.report_underrun_start(at, position, sink);
-            }
-            sink.report(DeckEvent::UnderrunEnded {
-                slot: sink.slot,
-                item: self.item_id,
-                at: sink.at(offset),
-                position,
-                frames: std::mem::take(&mut self.gap),
-                recovered,
-            });
-        }
-    }
-
     fn report_underrun_start(
         &self,
         at: SessionFrame,
@@ -194,78 +266,6 @@ impl PlayerTrack {
             at,
             position,
         });
-    }
-
-    fn record_missing_frames(
-        &mut self,
-        offset: usize,
-        frames: usize,
-        limit: usize,
-        sink: &mut RtSink<'_>,
-    ) {
-        if frames < limit && self.state == SlotState::Playing && !self.stopping() {
-            if self.gap == 0 {
-                let at = sink.at(offset.saturating_add(frames));
-                let position = self.media_position();
-                // Publish the seek entry gap as a completed interval.
-                if self.clock == TrackClock::Media && self.resource.awaiting_segment() {
-                    self.deferred_gap_start = Some((at, position));
-                } else {
-                    self.report_underrun_start(at, position, sink);
-                }
-            }
-            let missing = u32::try_from(limit - frames).unwrap_or(u32::MAX);
-            self.gap = self.gap.saturating_add(missing);
-        }
-    }
-
-    pub(crate) fn can_read(&self) -> bool {
-        self.state == SlotState::Playing && !self.gate.is_shut()
-    }
-
-    /// Reads a fading tail; `usize` frame counts fit within `f32`'s finite range.
-    pub(crate) fn read_tail(
-        &mut self,
-        left: &mut [f32],
-        right: &mut [f32],
-        budget: &mut usize,
-        read_pcm: ReadPcm,
-    ) -> usize {
-        let length = left.len().min(right.len());
-        if self.state != SlotState::Playing || length == 0 {
-            return 0;
-        }
-        let gain = self.gain()
-            * self
-                .output
-                .gain()
-                .to_f32()
-                .expect("prepared output gain fits f32");
-        let mut buffers = [&mut left[..length], &mut right[..length]];
-        let written = match read_pcm(&mut self.resource, None, &mut buffers, 0..length, budget) {
-            ReadOutcome::Full { frames } | ReadOutcome::Partial { frames } => frames,
-            ReadOutcome::Eof | ReadOutcome::Failed(_) => 0,
-        };
-        let mut gains = [0.0; crate::consts::FADE_CHUNK];
-        for (block, (left, right)) in left[..written]
-            .chunks_mut(crate::consts::FADE_CHUNK)
-            .zip(right[..written].chunks_mut(crate::consts::FADE_CHUNK))
-            .enumerate()
-        {
-            let gains = &mut gains[..left.len()];
-            for (offset, level) in gains.iter_mut().enumerate() {
-                let index = block * crate::consts::FADE_CHUNK + offset;
-                let progress = if length <= 1 {
-                    1.0
-                } else {
-                    index.to_f32().unwrap_or(f32::MAX) / (length - 1).to_f32().unwrap_or(f32::MAX)
-                };
-                *level = gain * (1.0 - progress);
-            }
-            kithara_dsp::multiply_in_place(left, gains);
-            kithara_dsp::multiply_in_place(right, gains);
-        }
-        written
     }
 }
 

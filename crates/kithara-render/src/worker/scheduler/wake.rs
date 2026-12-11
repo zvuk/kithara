@@ -1,4 +1,5 @@
 use kithara_platform::sync::Arc;
+use kithara_stream::WorkerWake;
 
 /// Playback adapter for the base worker wake capability.
 #[derive(Clone)]
@@ -11,7 +12,7 @@ impl StreamWake {
     }
 }
 
-impl kithara_stream::WorkerWake for StreamWake {
+impl WorkerWake for StreamWake {
     delegate::delegate! {
         to self.0 {
             fn wake(&self);
@@ -22,11 +23,11 @@ impl kithara_stream::WorkerWake for StreamWake {
 
 impl std::task::Wake for StreamWake {
     fn wake(self: Arc<Self>) {
-        kithara_stream::WorkerWake::wake(&*self);
+        WorkerWake::wake(&*self);
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        kithara_stream::WorkerWake::wake(&**self);
+        WorkerWake::wake(&**self);
     }
 }
 

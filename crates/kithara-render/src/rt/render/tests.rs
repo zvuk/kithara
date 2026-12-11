@@ -68,6 +68,10 @@ impl kithara_effects::FxSlot<crate::test_pools::TestPools> for EchoConfig {
 }
 
 impl DeckEffect for Echo {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
     fn process(&mut self, [left, right]: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
         self.heard.lock().extend_from_slice(left);
         for frame in 0..left.len() {
@@ -78,10 +82,6 @@ impl DeckEffect for Echo {
             self.cursor = (self.cursor + 1) % LINE;
             self.quiet = if input == [0.0; 2] { self.quiet + 1 } else { 0 };
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.parameters
     }
 
     fn set(&mut self, change: FxParamChange) {

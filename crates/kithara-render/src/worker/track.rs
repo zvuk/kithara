@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use kithara_config::{Config, Patch};
 use kithara_dsp::param::SmootherConfig;
 use kithara_platform::sync::Arc;
+use kithara_signal::FrameCount;
 use kithara_warp::WarpConfig;
 
 use super::EngineLoad;
@@ -48,8 +49,8 @@ pub struct TrackConfig {
 impl TrackConfig {
     /// Output frames to subtract from a Jump's intended landing frame.
     #[must_use]
-    pub fn declick_frames(&self, rate: std::num::NonZeroU32) -> kithara_signal::FrameCount {
-        kithara_signal::FrameCount::for_seconds(self.declick.smooth_seconds, rate)
+    pub fn declick_frames(&self, rate: std::num::NonZeroU32) -> FrameCount {
+        FrameCount::for_seconds(self.declick.smooth_seconds, rate)
     }
 }
 

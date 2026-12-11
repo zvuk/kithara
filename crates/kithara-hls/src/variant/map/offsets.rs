@@ -98,21 +98,6 @@ impl std::ops::Deref for Frame {
 }
 
 impl Frame {
-    pub(in crate::variant) fn complete_from_zero(&self) -> bool {
-        self.first_segment == 0 && self.tail.is_complete()
-    }
-
-    pub(in crate::variant) fn header_is_addressable(&self) -> bool {
-        self.byte_shift == 0 && self.served_from == self.first_segment
-    }
-
-    pub(in crate::variant) fn live_playlist(&self) -> Option<&crate::playlist::MediaPlaylist> {
-        match &self.tail {
-            PlaylistTail::Open(playlist) => Some(playlist),
-            PlaylistTail::Complete | PlaylistTail::Failed => None,
-        }
-    }
-
     pub(in crate::variant) fn announces_live_media(&self, segment: usize) -> bool {
         let Some(playlist) = self.live_playlist() else {
             return false;
@@ -128,47 +113,6 @@ impl Frame {
         media.contains(&segment)
     }
 
-    pub(in crate::variant) fn segment(&self, index: usize) -> Option<&Arc<Segment>> {
-        self.segments
-            .get(index.checked_sub(self.first_segment as usize)?)
-    }
-
-    pub(in crate::variant) fn segment_range(
-        &self,
-        range: std::ops::Range<usize>,
-    ) -> Option<&[Arc<Segment>]> {
-        let base = self.first_segment as usize;
-        self.segments
-            .get(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
-    }
-
-    pub(in crate::variant) fn segment_tail(&self, from: usize) -> Option<&[Arc<Segment>]> {
-        self.segments
-            .get(from.checked_sub(self.first_segment as usize)?..)
-    }
-
-    pub(in crate::variant) fn entries(&self) -> impl Iterator<Item = (usize, &Arc<Segment>)> {
-        self.segments
-            .iter()
-            .enumerate()
-            .map(|(index, segment)| (self.first_segment as usize + index, segment))
-    }
-
-    pub(in crate::variant) fn boundary_time(&self, index: usize) -> Option<Duration> {
-        if index == self.segment_end as usize {
-            let segment = self.segments.last()?.as_media()?;
-            return Some(segment.decode_time().saturating_add(segment.duration()));
-        }
-        Some(self.segment(index)?.as_media()?.decode_time())
-    }
-
-    pub(in crate::variant) fn download_head(&self) -> u32 {
-        (self.first_segment..self.segment_end)
-            .zip(self.segments.iter())
-            .find(|(_, segment)| !segment.state().is_loaded())
-            .map_or(self.segment_end, |(index, _)| index)
-    }
-
     fn bisect_left(&self, byte: u64) -> usize {
         let mut lo = 0_usize;
         let mut hi = self.offsets.len();
@@ -181,6 +125,32 @@ impl Frame {
             }
         }
         self.first_segment as usize + lo
+    }
+
+    pub(in crate::variant) fn boundary_time(&self, index: usize) -> Option<Duration> {
+        if index == self.segment_end as usize {
+            let segment = self.segments.last()?.as_media()?;
+            return Some(segment.decode_time().saturating_add(segment.duration()));
+        }
+        Some(self.segment(index)?.as_media()?.decode_time())
+    }
+
+    pub(in crate::variant) fn complete_from_zero(&self) -> bool {
+        self.first_segment == 0 && self.tail.is_complete()
+    }
+
+    pub(in crate::variant) fn download_head(&self) -> u32 {
+        (self.first_segment..self.segment_end)
+            .zip(self.segments.iter())
+            .find(|(_, segment)| !segment.state().is_loaded())
+            .map_or(self.segment_end, |(index, _)| index)
+    }
+
+    pub(in crate::variant) fn entries(&self) -> impl Iterator<Item = (usize, &Arc<Segment>)> {
+        self.segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| (self.first_segment as usize + index, segment))
     }
 
     /// Binary search in **natural** byte space — no shift, no served-range
@@ -233,6 +203,17 @@ impl Frame {
         Some((idx, off_virtual, size))
     }
 
+    pub(in crate::variant) fn header_is_addressable(&self) -> bool {
+        self.byte_shift == 0 && self.served_from == self.first_segment
+    }
+
+    pub(in crate::variant) fn live_playlist(&self) -> Option<&crate::playlist::MediaPlaylist> {
+        match &self.tail {
+            PlaylistTail::Open(playlist) => Some(playlist),
+            PlaylistTail::Complete | PlaylistTail::Failed => None,
+        }
+    }
+
     #[kithara::probe]
     fn recompute(&mut self, init_size: u64) {
         let segments = &self.segments;
@@ -249,6 +230,11 @@ impl Frame {
         }
     }
 
+    pub(in crate::variant) fn segment(&self, index: usize) -> Option<&Arc<Segment>> {
+        self.segments
+            .get(index.checked_sub(self.first_segment as usize)?)
+    }
+
     pub(in crate::variant) fn segment_byte_offset(&self, idx: u32) -> Option<u64> {
         let natural = self
             .offsets
@@ -256,6 +242,20 @@ impl Frame {
             .copied()?;
         let virt = i64::try_from(natural).ok()?.checked_add(self.byte_shift)?;
         u64::try_from(virt).ok()
+    }
+
+    pub(in crate::variant) fn segment_range(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<&[Arc<Segment>]> {
+        let base = self.first_segment as usize;
+        self.segments
+            .get(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
+    }
+
+    pub(in crate::variant) fn segment_tail(&self, from: usize) -> Option<&[Arc<Segment>]> {
+        self.segments
+            .get(from.checked_sub(self.first_segment as usize)?..)
     }
 
     /// Whether every served segment `[served_from, served_until)` has an
@@ -345,17 +345,34 @@ pub(in crate::variant) struct Layout {
 }
 
 impl Layout {
-    pub(in crate::variant) fn fail_live(&self, init_size: impl FnOnce() -> u64) {
-        self.mutate_frame(init_size, |frame, _| {
-            if matches!(frame.tail, PlaylistTail::Open(_)) {
-                frame.tail = PlaylistTail::Failed;
-                frame.pending_publication = None;
-            }
-        });
-    }
-
-    pub(in crate::variant) fn live_failed(&self) -> bool {
-        matches!(self.frame.load().tail, PlaylistTail::Failed)
+    pub(in crate::variant) fn new(
+        init_size: u64,
+        segments: Arc<[Arc<Segment>]>,
+        tail: PlaylistTail,
+    ) -> Self {
+        let num = u32::try_from(segments.len()).unwrap_or(u32::MAX);
+        let mut frame = Frame {
+            first_segment: 0,
+            segment_end: num,
+            retired_media_bytes: 0,
+            tail,
+            pending_publication: None,
+            segments,
+            byte_shift: 0,
+            served_from: 0,
+            served_until: num,
+            init_seed: 0,
+            offsets: Vec::new(),
+        };
+        frame.recompute(init_size);
+        let snapshot = frame.snapshot(init_size);
+        Self {
+            frame: ArcSwap::from(Arc::new(frame)),
+            write_lock: Mutex::new(Retired::default()),
+            total: AtomicU64::new(snapshot.total),
+            sizes_complete: AtomicBool::new(snapshot.sizes_complete),
+            publication_seq: AtomicU64::new(0),
+        }
     }
 
     pub(in crate::variant) fn append_live(
@@ -453,36 +470,6 @@ impl Layout {
         })
     }
 
-    pub(in crate::variant) fn new(
-        init_size: u64,
-        segments: Arc<[Arc<Segment>]>,
-        tail: PlaylistTail,
-    ) -> Self {
-        let num = u32::try_from(segments.len()).unwrap_or(u32::MAX);
-        let mut frame = Frame {
-            first_segment: 0,
-            segment_end: num,
-            retired_media_bytes: 0,
-            tail,
-            pending_publication: None,
-            segments,
-            byte_shift: 0,
-            served_from: 0,
-            served_until: num,
-            init_seed: 0,
-            offsets: Vec::new(),
-        };
-        frame.recompute(init_size);
-        let snapshot = frame.snapshot(init_size);
-        Self {
-            frame: ArcSwap::from(Arc::new(frame)),
-            write_lock: Mutex::new(Retired::default()),
-            total: AtomicU64::new(snapshot.total),
-            sizes_complete: AtomicBool::new(snapshot.sizes_complete),
-            publication_seq: AtomicU64::new(0),
-        }
-    }
-
     /// Apply a settled size and recompute offsets in one frame swap. `store`
     /// performs the caller-owned size store (init or segment atom) and returns
     /// the post-store `init_size` to seed the recompute — so a reader never
@@ -516,17 +503,17 @@ impl Layout {
         self.publication_seq.fetch_add(1, Ordering::AcqRel);
     }
 
-    fn finish_publication(&self) {
-        self.publication_seq.fetch_add(1, Ordering::Release);
+    pub(in crate::variant) fn fail_live(&self, init_size: impl FnOnce() -> u64) {
+        self.mutate_frame(init_size, |frame, _| {
+            if matches!(frame.tail, PlaylistTail::Open(_)) {
+                frame.tail = PlaylistTail::Failed;
+                frame.pending_publication = None;
+            }
+        });
     }
 
-    /// Publishes coordinate metadata against one stable layout without rebuilding its table.
-    pub(in crate::variant) fn with_metadata_update<T>(&self, update: impl FnOnce() -> T) -> T {
-        let _writer = self.write_lock.lock();
-        self.begin_publication();
-        let result = update();
-        self.finish_publication();
-        result
+    fn finish_publication(&self) {
+        self.publication_seq.fetch_add(1, Ordering::Release);
     }
 
     /// True when the frame is already the canonical single-variant
@@ -551,6 +538,14 @@ impl Layout {
             && frame.offsets.len() == segments.len()
     }
 
+    pub(in crate::variant) fn is_complete(&self) -> bool {
+        self.frame.load().tail.is_complete()
+    }
+
+    pub(in crate::variant) fn live_failed(&self) -> bool {
+        matches!(self.frame.load().tail, PlaylistTail::Failed)
+    }
+
     /// Serialized load-clone-mutate-store for off-RT writers. Takes
     /// `write_lock`, runs the caller-owned `store` (size stores + the
     /// post-store `init_size`) under it, clones the live frame, applies `f`
@@ -568,6 +563,77 @@ impl Layout {
             Ok(value) => value,
             Err(never) => match never {},
         }
+    }
+
+    pub(in crate::variant) fn natural_offset(&self, idx: usize) -> Option<u64> {
+        let frame = self.frame.load();
+        frame
+            .offsets
+            .get(idx.checked_sub(frame.first_segment as usize)?)
+            .copied()
+    }
+
+    pub(in crate::variant) fn poll_published<T>(&self, read: impl FnOnce() -> T) -> Poll<T> {
+        let before = self.publication_seq.load(Ordering::Acquire);
+        if before & 1 != 0 {
+            return Poll::Pending;
+        }
+        let value = read();
+        fence(Ordering::Acquire);
+        if before == self.publication_seq.load(Ordering::Acquire) {
+            Poll::Ready(value)
+        } else {
+            Poll::Pending
+        }
+    }
+
+    pub(in crate::variant) fn published<T>(&self, read: impl FnOnce() -> T) -> T {
+        let _publication = self.write_lock.lock();
+        read()
+    }
+
+    /// Republish the lock-free `total` + `sizes_complete` snapshot computed
+    /// from the just-published frame. The two atomics together form the
+    /// produce-core EOF view, stored in one place at the tail of every
+    /// mutation.
+    fn republish(&self, snapshot: FrameSnapshot) {
+        self.total.store(snapshot.total, Ordering::Release);
+        self.sizes_complete
+            .store(snapshot.sizes_complete, Ordering::Release);
+    }
+
+    /// Collapse to a single-variant layout: `byte_shift = 0`,
+    /// `served = [first_segment, segment_end)`, offsets recomputed from the existing
+    /// seed. `store` runs under the write lock before the recompute — the
+    /// caller applies size stores deferred while the old byte space was
+    /// live (see `HlsVariant::apply_commit`) and returns the post-store
+    /// `init_size`, so the fresh frame and those sizes publish atomically.
+    pub(in crate::variant) fn reset(&self, store: impl FnOnce() -> u64) {
+        self.mutate_frame(store, |frame, init_size| {
+            frame.byte_shift = 0;
+            frame.served_from = frame.first_segment;
+            frame.served_until = frame.segment_end;
+            frame.init_seed = 0;
+            frame.recompute(init_size);
+        });
+    }
+
+    pub(in crate::variant) fn segments(&self) -> arc_swap::Guard<Arc<Frame>> {
+        self.frame.load()
+    }
+
+    /// Lock-free `sizes_complete` read for the produce-core EOF gates. `false`
+    /// means at least one served segment's size is still unknown, so
+    /// [`Self::total_bytes`] is a lower bound and must not mint EOF.
+    pub(in crate::variant) fn sizes_complete(&self) -> bool {
+        self.sizes_complete.load(Ordering::Acquire)
+    }
+
+    /// Lock-free `total_bytes` read for the produce-core. Returns the value
+    /// published by the most recent write-lock mutation — never takes the
+    /// frame lock, so it cannot spin on a concurrent activation/commit.
+    pub(in crate::variant) fn total_bytes(&self) -> u64 {
+        self.total.load(Ordering::Acquire)
     }
 
     fn try_mutate_frame<T, E>(
@@ -599,81 +665,6 @@ impl Layout {
         Ok(result)
     }
 
-    pub(in crate::variant) fn natural_offset(&self, idx: usize) -> Option<u64> {
-        let frame = self.frame.load();
-        frame
-            .offsets
-            .get(idx.checked_sub(frame.first_segment as usize)?)
-            .copied()
-    }
-
-    /// Republish the lock-free `total` + `sizes_complete` snapshot computed
-    /// from the just-published frame. The two atomics together form the
-    /// produce-core EOF view, stored in one place at the tail of every
-    /// mutation.
-    fn republish(&self, snapshot: FrameSnapshot) {
-        self.total.store(snapshot.total, Ordering::Release);
-        self.sizes_complete
-            .store(snapshot.sizes_complete, Ordering::Release);
-    }
-
-    /// Collapse to a single-variant layout: `byte_shift = 0`,
-    /// `served = [first_segment, segment_end)`, offsets recomputed from the existing
-    /// seed. `store` runs under the write lock before the recompute — the
-    /// caller applies size stores deferred while the old byte space was
-    /// live (see `HlsVariant::apply_commit`) and returns the post-store
-    /// `init_size`, so the fresh frame and those sizes publish atomically.
-    pub(in crate::variant) fn reset(&self, store: impl FnOnce() -> u64) {
-        self.mutate_frame(store, |frame, init_size| {
-            frame.byte_shift = 0;
-            frame.served_from = frame.first_segment;
-            frame.served_until = frame.segment_end;
-            frame.init_seed = 0;
-            frame.recompute(init_size);
-        });
-    }
-
-    /// Lock-free `sizes_complete` read for the produce-core EOF gates. `false`
-    /// means at least one served segment's size is still unknown, so
-    /// [`Self::total_bytes`] is a lower bound and must not mint EOF.
-    pub(in crate::variant) fn sizes_complete(&self) -> bool {
-        self.sizes_complete.load(Ordering::Acquire)
-    }
-
-    pub(in crate::variant) fn segments(&self) -> arc_swap::Guard<Arc<Frame>> {
-        self.frame.load()
-    }
-
-    pub(in crate::variant) fn is_complete(&self) -> bool {
-        self.frame.load().tail.is_complete()
-    }
-
-    /// Lock-free `total_bytes` read for the produce-core. Returns the value
-    /// published by the most recent write-lock mutation — never takes the
-    /// frame lock, so it cannot spin on a concurrent activation/commit.
-    pub(in crate::variant) fn total_bytes(&self) -> u64 {
-        self.total.load(Ordering::Acquire)
-    }
-
-    pub(in crate::variant) fn published<T>(&self, read: impl FnOnce() -> T) -> T {
-        let _publication = self.write_lock.lock();
-        read()
-    }
-
-    pub(in crate::variant) fn poll_published<T>(&self, read: impl FnOnce() -> T) -> Poll<T> {
-        let before = self.publication_seq.load(Ordering::Acquire);
-        if before & 1 != 0 {
-            return Poll::Pending;
-        }
-        let value = read();
-        fence(Ordering::Acquire);
-        if before == self.publication_seq.load(Ordering::Acquire) {
-            Poll::Ready(value)
-        } else {
-            Poll::Pending
-        }
-    }
-
     pub(in crate::variant) fn try_published<T>(
         &self,
         read: impl FnOnce() -> Option<T>,
@@ -682,6 +673,15 @@ impl Layout {
             Poll::Ready(value) => value,
             Poll::Pending => None,
         }
+    }
+
+    /// Publishes coordinate metadata against one stable layout without rebuilding its table.
+    pub(in crate::variant) fn with_metadata_update<T>(&self, update: impl FnOnce() -> T) -> T {
+        let _writer = self.write_lock.lock();
+        self.begin_publication();
+        let result = update();
+        self.finish_publication();
+        result
     }
 
     delegate::delegate! {

@@ -118,6 +118,16 @@ where
         })
     }
 
+    /// The default crossovers are implied; any other layout names its edges.
+    fn energy_tag(&self, windows: NonZeroU32) -> String {
+        let layout = self.params.layout_tag();
+        if layout == AnalysisParams::default().layout_tag() {
+            format!("energy:lr4:w{windows}:v3")
+        } else {
+            format!("energy:lr4:e{layout}:w{windows}:v3")
+        }
+    }
+
     /// What this configuration produces, per artifact. The tags are separate
     /// so a waveform resolution change cannot invalidate stored beat results.
     #[must_use]
@@ -160,16 +170,6 @@ where
                 (self.loudness && demand.loudness()).then_some("loudness:bs1770-4:tp4:v1"),
             )
             .build()
-    }
-
-    /// The default crossovers are implied; any other layout names its edges.
-    fn energy_tag(&self, windows: NonZeroU32) -> String {
-        let layout = self.params.layout_tag();
-        if layout == AnalysisParams::default().layout_tag() {
-            format!("energy:lr4:w{windows}:v3")
-        } else {
-            format!("energy:lr4:e{layout}:w{windows}:v3")
-        }
     }
 
     #[must_use]
@@ -222,6 +222,15 @@ where
         detector
     }
 
+    /// Set the crossover boundaries and band layout (four or five bands) of the
+    /// shared window pass; waveform columns and energy bands both follow it.
+    #[must_use]
+    #[cfg(feature = "analysis-waveform")]
+    pub const fn with_analysis_params(mut self, params: AnalysisParams) -> Self {
+        self.params = params;
+        self
+    }
+
     #[must_use]
     pub fn with_beat(self) -> Self
     where
@@ -260,13 +269,6 @@ where
         builder
     }
 
-    #[must_use]
-    pub const fn with_key(self) -> Self {
-        let mut builder = self;
-        builder.key = true;
-        builder
-    }
-
     /// Enable energy analysis at four native windows per frame, about 250 ms.
     #[must_use]
     #[cfg(feature = "analysis-energy")]
@@ -283,13 +285,11 @@ where
         self
     }
 
-    /// Set the crossover boundaries and band layout (four or five bands) of the
-    /// shared window pass; waveform columns and energy bands both follow it.
     #[must_use]
-    #[cfg(feature = "analysis-waveform")]
-    pub const fn with_analysis_params(mut self, params: AnalysisParams) -> Self {
-        self.params = params;
-        self
+    pub const fn with_key(self) -> Self {
+        let mut builder = self;
+        builder.key = true;
+        builder
     }
 
     /// Enable the ITU-R BS.1770-4 / EBU R128 loudness summary: integrated

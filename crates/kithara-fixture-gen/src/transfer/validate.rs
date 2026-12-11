@@ -45,48 +45,12 @@ fn is_strong_etag(raw: &[u8]) -> bool {
 }
 
 impl TransferState {
-    fn strong_etag(&self) -> Option<&HeaderValue> {
-        self.etag
-            .as_ref()
-            .filter(|etag| is_strong_etag(etag.as_bytes()))
-    }
-
     pub(super) fn can_resume(&self, policy: ResumePolicy) -> bool {
         match policy {
             ResumePolicy::None => false,
             ResumePolicy::Verified => true,
             ResumePolicy::Validated => self.strong_etag().is_some(),
         }
-    }
-
-    pub(super) fn if_range_value(&self, policy: ResumePolicy) -> Option<HeaderValue> {
-        match policy {
-            ResumePolicy::None => None,
-            ResumePolicy::Validated => self.strong_etag().cloned(),
-            ResumePolicy::Verified => self
-                .strong_etag()
-                .or_else(|| {
-                    self.etag
-                        .is_none()
-                        .then_some(self.last_modified.as_ref())
-                        .flatten()
-                })
-                .cloned(),
-        }
-    }
-
-    pub(super) fn reset_body(&mut self) {
-        self.bytes.clear();
-        self.etag = None;
-        self.expected_total = None;
-        self.final_url = None;
-        self.last_modified = None;
-    }
-
-    fn record_initial_validators(&mut self, response: &Response) {
-        self.final_url = Some(response.url().clone());
-        self.etag = single_header_value(response, ETAG);
-        self.last_modified = single_header_value(response, LAST_MODIFIED);
     }
 
     fn check_validators(
@@ -124,6 +88,42 @@ impl TransferState {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn if_range_value(&self, policy: ResumePolicy) -> Option<HeaderValue> {
+        match policy {
+            ResumePolicy::None => None,
+            ResumePolicy::Validated => self.strong_etag().cloned(),
+            ResumePolicy::Verified => self
+                .strong_etag()
+                .or_else(|| {
+                    self.etag
+                        .is_none()
+                        .then_some(self.last_modified.as_ref())
+                        .flatten()
+                })
+                .cloned(),
+        }
+    }
+
+    fn record_initial_validators(&mut self, response: &Response) {
+        self.final_url = Some(response.url().clone());
+        self.etag = single_header_value(response, ETAG);
+        self.last_modified = single_header_value(response, LAST_MODIFIED);
+    }
+
+    pub(super) fn reset_body(&mut self) {
+        self.bytes.clear();
+        self.etag = None;
+        self.expected_total = None;
+        self.final_url = None;
+        self.last_modified = None;
+    }
+
+    fn strong_etag(&self) -> Option<&HeaderValue> {
+        self.etag
+            .as_ref()
+            .filter(|etag| is_strong_etag(etag.as_bytes()))
     }
 }
 

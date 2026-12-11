@@ -16,6 +16,7 @@ use crate::{
     graph,
     registry::{AssetBuild, AssetDef},
     store,
+    store::Refresh,
 };
 
 mod consts {
@@ -56,14 +57,14 @@ fn resolve(defs: &[&'static AssetDef]) -> Vec<(String, String, &'static AssetDef
 /// subsets. The small acyclic graph makes repeated dependency closure finite.
 fn refreshed(
     resolved: &[(String, String, &'static AssetDef)],
-    selection: &store::Refresh,
+    selection: &Refresh,
 ) -> HashSet<String> {
     let mut names: HashSet<String> = resolved
         .iter()
         .filter(|(name, _, def)| selection.selects(def.func, name))
         .map(|(name, _, _)| name.clone())
         .collect();
-    if let store::Refresh::Named(requested) = selection {
+    if let Refresh::Named(requested) = selection {
         for requested in requested {
             if !resolved
                 .iter()
@@ -355,7 +356,7 @@ pub fn generate() {
     let unavailable = materialize(
         &namespace,
         &resolved,
-        &refreshed(&resolved, &store::Refresh::requested()),
+        &refreshed(&resolved, &Refresh::requested()),
     );
     for (_, id, def) in resolved
         .iter()

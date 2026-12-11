@@ -52,6 +52,10 @@ impl MockSource {
 impl AudioSource for MockSource {
     type Chunk = AudioChunk;
 
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
         self.origin = tests::empty_chunk(&self.pools)
             .spec()
@@ -72,10 +76,6 @@ impl AudioSource for MockSource {
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         if !self.ready {
@@ -99,6 +99,10 @@ struct FailingSource;
 impl AudioSource for FailingSource {
     type Chunk = AudioChunk;
 
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
         Ok(SeekOutcome::Landed {
             target,
@@ -107,10 +111,6 @@ impl AudioSource for FailingSource {
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         TrackStep::Failed(TrackFailureKind::Decode {
@@ -279,6 +279,10 @@ mod probed {
     impl AudioSource for EndlessSource {
         type Chunk = AudioChunk;
 
+        fn host_sample_rate(&self) -> Option<NonZeroU32> {
+            None
+        }
+
         fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
             self.cursor = 0;
             Ok(SeekOutcome::Landed {
@@ -288,10 +292,6 @@ mod probed {
         }
 
         fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-        fn host_sample_rate(&self) -> Option<NonZeroU32> {
-            None
-        }
 
         fn step_track(&mut self) -> TrackStep<AudioChunk> {
             thread::sleep(self.step);
@@ -310,6 +310,10 @@ mod probed {
     impl AudioSource for WaitingSource {
         type Chunk = AudioChunk;
 
+        fn host_sample_rate(&self) -> Option<NonZeroU32> {
+            None
+        }
+
         fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
             Ok(SeekOutcome::Landed {
                 target,
@@ -318,10 +322,6 @@ mod probed {
         }
 
         fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-        fn host_sample_rate(&self) -> Option<NonZeroU32> {
-            None
-        }
 
         fn step_track(&mut self) -> TrackStep<AudioChunk> {
             thread::sleep(self.step);

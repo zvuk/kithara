@@ -3,6 +3,7 @@ use kithara_bufpool::HasPool;
 use kithara_download::{DemandFn, FetchCmd, OnCompleteFn, OnSlowFn, WriterFn};
 use kithara_platform::{CancelToken, SerialLane, sync::Arc, tokio};
 use kithara_storage::ResourceStatus;
+use kithara_test_utils::kithara;
 use url::Url;
 
 use crate::{
@@ -53,10 +54,7 @@ where
                     };
                     let settled = lane
                         .spawn(move || {
-                            kithara_test_utils::kithara::probe_event!(
-                                joined_writer_released,
-                                released
-                            );
+                            kithara::probe_event!(joined_writer_released, released);
                             if released && !cancel.is_cancelled() {
                                 match reader.status() {
                                     ResourceStatus::Committed {

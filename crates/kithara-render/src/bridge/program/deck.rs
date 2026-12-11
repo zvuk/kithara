@@ -12,9 +12,8 @@ pub struct LayoutRevision {
 }
 
 impl LayoutRevision {
-    #[must_use]
-    pub fn scope(&self) -> ScopeId {
-        self.scope
+    pub(crate) const fn new(scope: ScopeId, instance: Option<Seq>) -> Self {
+        Self { scope, instance }
     }
 
     #[must_use]
@@ -22,8 +21,9 @@ impl LayoutRevision {
         self.instance
     }
 
-    pub(crate) const fn new(scope: ScopeId, instance: Option<Seq>) -> Self {
-        Self { scope, instance }
+    #[must_use]
+    pub fn scope(&self) -> ScopeId {
+        self.scope
     }
 }
 
@@ -50,11 +50,11 @@ pub enum DeckParameter {
 
 impl DeckParameter {
     pub(crate) const CHANNELS: usize = 3;
+    pub(crate) const CROSSFADER: usize = 2;
+    pub(crate) const EQ_START: usize = Self::FILTER + 1;
+    pub(crate) const FILTER: usize = Self::CHANNELS;
     pub(crate) const TRIM: usize = 0;
     pub(crate) const VOLUME: usize = 1;
-    pub(crate) const CROSSFADER: usize = 2;
-    pub(crate) const FILTER: usize = Self::CHANNELS;
-    pub(crate) const EQ_START: usize = Self::FILTER + 1;
 
     pub(crate) const fn eq_index(band: usize) -> usize {
         Self::EQ_START.saturating_add(band)
@@ -82,11 +82,6 @@ pub struct DeckProgram {
 }
 
 impl DeckProgram {
-    #[must_use]
-    pub fn parameter(&self) -> DeckParameter {
-        self.parameter
-    }
-
     pub const MAX_KNOTS: usize = ParameterCurve::MAX_KNOTS;
 
     /// Checks ordered knots and the addressed control's native range off the
@@ -120,6 +115,11 @@ impl DeckProgram {
             return Err(ParameterCurveError::Range);
         }
         Ok(Self { parameter, curve })
+    }
+
+    #[must_use]
+    pub fn parameter(&self) -> DeckParameter {
+        self.parameter
     }
 
     delegate::delegate! {

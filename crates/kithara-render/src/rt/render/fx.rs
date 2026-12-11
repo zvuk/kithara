@@ -39,18 +39,10 @@ impl Ramp {
         }
     }
 
-    fn value(&self) -> f32 {
-        if self.settled() {
-            self.to
-        } else {
-            let step: f32 = self.step.as_();
-            let steps: f32 = self.steps.as_();
-            self.from + (self.to - self.from) * (step / steps)
-        }
-    }
-
-    const fn settled(&self) -> bool {
-        self.step >= self.steps
+    /// The value of the next frame.
+    fn next(&mut self) -> f32 {
+        self.step = (self.step + 1).min(self.steps);
+        self.value()
     }
 
     const fn remaining(&self) -> usize {
@@ -86,10 +78,18 @@ impl Ramp {
         }
     }
 
-    /// The value of the next frame.
-    fn next(&mut self) -> f32 {
-        self.step = (self.step + 1).min(self.steps);
-        self.value()
+    const fn settled(&self) -> bool {
+        self.step >= self.steps
+    }
+
+    fn value(&self) -> f32 {
+        if self.settled() {
+            self.to
+        } else {
+            let step: f32 = self.step.as_();
+            let steps: f32 = self.steps.as_();
+            self.from + (self.to - self.from) * (step / steps)
+        }
     }
 }
 
@@ -110,75 +110,6 @@ pub(super) struct FxUnit {
 }
 
 impl RenderPass {
-    pub(super) fn run_fx(
-        &mut self,
-        left: &mut [f32],
-        right: &mut [f32],
-        programs: Option<&DeckPrograms>,
-    ) {
-        for (index, unit) in self.units.iter_mut().enumerate() {
-            unit.run(index, [left, right], &mut self.fx, programs);
-        }
-    }
-
-    /// A route transition already running or about to start in this block.
-    pub(in crate::rt) fn route_transition(
-        &self,
-        programs: Option<&DeckPrograms>,
-        frames: usize,
-    ) -> bool {
-        self.units.iter().enumerate().any(|(index, unit)| {
-            unit.moving()
-                || programs
-                    .and_then(|rows| rows.route_values(index, frames))
-                    .is_some_and(|values| unit.route_changes(values))
-        })
-    }
-
-    delegate::delegate! {
-        to self.units {
-            #[call(len)]
-            pub(in crate::rt) fn fx_units(&self) -> usize;
-            /// The route each unit is set to, in unit order.
-            #[call(iter)]
-            #[expr($.map(|unit| unit.route))]
-            pub(in crate::rt) fn fx_routes(&self) -> impl Iterator<Item = f64> + '_;
-        }
-    }
-
-    /// Build one unit for each of `fx`, in order, each effect tuned to
-    /// `sample_rate` and closed.
-    pub(in crate::rt) fn hold_fx(&mut self, fx: Vec<Box<dyn DeckEffect>>, sample_rate: NonZeroU32) {
-        self.units = fx
-            .into_iter()
-            .map(|mut effect| {
-                effect.update_sample_rate(sample_rate);
-                FxUnit {
-                    delivered: vec![None; effect.parameters().len()].into_boxed_slice(),
-                    effect,
-                    route: 0.0,
-                    mix: Ramp::at(0.0),
-                    gate: Ramp::at(0.0),
-                    steps: transition_steps(sample_rate),
-                }
-            })
-            .collect();
-    }
-
-    /// The descriptor of parameter `index` of the effect `unit` holds.
-    pub(in crate::rt) fn fx_param(&self, unit: usize, index: usize) -> Option<&FxParamDescriptor> {
-        self.units
-            .get(unit)
-            .and_then(|unit| unit.effect.parameters().get(index))
-    }
-
-    /// The value `unit` last delivered to effect parameter `index`.
-    pub(in crate::rt) fn fx_delivered(&self, unit: usize, index: usize) -> Option<f64> {
-        self.units
-            .get(unit)
-            .and_then(|unit| unit.delivered.get(index).copied().flatten())
-    }
-
     /// Check a parameter against the effect `unit` holds.
     pub(in crate::rt) fn accepts_fx(&self, unit: usize, change: FxParamChange) -> bool {
         self.fx_param(unit, change.index)
@@ -200,6 +131,75 @@ impl RenderPass {
             }
         }
     }
+
+    /// The value `unit` last delivered to effect parameter `index`.
+    pub(in crate::rt) fn fx_delivered(&self, unit: usize, index: usize) -> Option<f64> {
+        self.units
+            .get(unit)
+            .and_then(|unit| unit.delivered.get(index).copied().flatten())
+    }
+
+    /// The descriptor of parameter `index` of the effect `unit` holds.
+    pub(in crate::rt) fn fx_param(&self, unit: usize, index: usize) -> Option<&FxParamDescriptor> {
+        self.units
+            .get(unit)
+            .and_then(|unit| unit.effect.parameters().get(index))
+    }
+
+    /// Build one unit for each of `fx`, in order, each effect tuned to
+    /// `sample_rate` and closed.
+    pub(in crate::rt) fn hold_fx(&mut self, fx: Vec<Box<dyn DeckEffect>>, sample_rate: NonZeroU32) {
+        self.units = fx
+            .into_iter()
+            .map(|mut effect| {
+                effect.update_sample_rate(sample_rate);
+                FxUnit {
+                    delivered: vec![None; effect.parameters().len()].into_boxed_slice(),
+                    effect,
+                    route: 0.0,
+                    mix: Ramp::at(0.0),
+                    gate: Ramp::at(0.0),
+                    steps: transition_steps(sample_rate),
+                }
+            })
+            .collect();
+    }
+
+    /// A route transition already running or about to start in this block.
+    pub(in crate::rt) fn route_transition(
+        &self,
+        programs: Option<&DeckPrograms>,
+        frames: usize,
+    ) -> bool {
+        self.units.iter().enumerate().any(|(index, unit)| {
+            unit.moving()
+                || programs
+                    .and_then(|rows| rows.route_values(index, frames))
+                    .is_some_and(|values| unit.route_changes(values))
+        })
+    }
+
+    pub(super) fn run_fx(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        programs: Option<&DeckPrograms>,
+    ) {
+        for (index, unit) in self.units.iter_mut().enumerate() {
+            unit.run(index, [left, right], &mut self.fx, programs);
+        }
+    }
+
+    delegate::delegate! {
+        to self.units {
+            #[call(len)]
+            pub(in crate::rt) fn fx_units(&self) -> usize;
+            /// The route each unit is set to, in unit order.
+            #[call(iter)]
+            #[expr($.map(|unit| unit.route))]
+            pub(in crate::rt) fn fx_routes(&self) -> impl Iterator<Item = f64> + '_;
+        }
+    }
 }
 
 /// Whether a route opens the INSERT: a positive value does, zero or a
@@ -216,40 +216,24 @@ fn transition_steps(sample_rate: NonZeroU32) -> usize {
 }
 
 impl FxUnit {
-    /// Open the INSERT at a positive `value`, or close it, from the next
-    /// frame: opening takes the gate to one and the mix to `value`, closing
-    /// takes both to zero, and a new amount while open moves the mix alone.
-    fn route_to(&mut self, value: f64) {
-        self.route = value;
-        self.gate.retarget(f32::from(opens(value)), self.steps);
-        self.mix.retarget(value.max(0.0).as_(), self.steps);
-    }
-
-    /// Take the programmed `value`: the mix follows it at once, and the gate
-    /// starts a transition only when `value` crosses zero.
-    fn follow(&mut self, value: f64) {
-        if opens(value) != opens(self.route) {
-            self.gate.retarget(f32::from(opens(value)), self.steps);
+    /// Apply the last prepared values after advancing an idle block.
+    pub(super) fn advance(&mut self, rows: &DeckPrograms, unit: usize, frames: usize) {
+        if let Some(value) = rows.route_values(unit, frames).and_then(<[f64]>::last) {
+            self.follow(*value);
         }
-        self.route = value;
-        self.mix = Ramp::at(value.max(0.0).as_());
+        if let Some(last) = frames.checked_sub(1) {
+            self.deliver(rows, unit, last, frames);
+        }
     }
 
-    fn moving(&self) -> bool {
-        !self.mix.settled() || !self.gate.settled()
-    }
-
-    pub(super) fn has_tail(&self) -> bool {
-        !self.effect.tail_exhausted()
-    }
-
-    /// Retune the effect and the transition length to `sample_rate`; a
-    /// transition in flight goes on from where it is.
-    pub(super) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
-        self.steps = transition_steps(sample_rate);
-        self.mix.retune(self.steps);
-        self.gate.retune(self.steps);
-        self.effect.update_sample_rate(sample_rate);
+    /// Whether a program prepared a parameter value for `frame` that differs
+    /// from the last one delivered.
+    fn changes_at(&self, rows: &DeckPrograms, unit: usize, frame: usize, frames: usize) -> bool {
+        self.delivered.iter().enumerate().any(|(index, last)| {
+            rows.param_values(unit, index, frames)
+                .and_then(|values| values.get(frame))
+                .is_some_and(|value| Some(value.to_bits()) != last.map(f64::to_bits))
+        })
     }
 
     /// Deliver to the effect each parameter value a program prepared for
@@ -268,23 +252,138 @@ impl FxUnit {
         }
     }
 
-    /// Whether a program prepared a parameter value for `frame` that differs
-    /// from the last one delivered.
-    fn changes_at(&self, rows: &DeckPrograms, unit: usize, frame: usize, frames: usize) -> bool {
-        self.delivered.iter().enumerate().any(|(index, last)| {
-            rows.param_values(unit, index, frames)
-                .and_then(|values| values.get(frame))
-                .is_some_and(|value| Some(value.to_bits()) != last.map(f64::to_bits))
-        })
+    /// Run the effect on the input under the gate, its wet signal left in
+    /// `buffers`.
+    fn feed(&mut self, [left, right]: [&[f32]; 2], buffers: &mut FxBuffers) {
+        let frames = left.len().min(right.len());
+        let [wet_left, wet_right] = &mut buffers.wet;
+        let wet = [&mut wet_left[..frames], &mut wet_right[..frames]];
+        if self.gate.settled() && self.gate.to == 1.0 {
+            self.effect.process([left, right], wet);
+            return;
+        }
+        let [input_left, input_right] = &mut buffers.input;
+        let (input_left, input_right) = (&mut input_left[..frames], &mut input_right[..frames]);
+        if self.gate.settled() {
+            input_left.fill(0.0);
+            input_right.fill(0.0);
+            self.effect.process([input_left, input_right], wet);
+            return;
+        }
+        input_left.copy_from_slice(left);
+        input_right.copy_from_slice(right);
+        let mut gates = [0.0; FADE_CHUNK];
+        for start in (0..frames).step_by(FADE_CHUNK) {
+            let end = (start + FADE_CHUNK).min(frames);
+            let gates = &mut gates[..end - start];
+            for gate in &mut *gates {
+                *gate = self.gate.next();
+            }
+            kithara_dsp::multiply_in_place(&mut input_left[start..end], gates);
+            kithara_dsp::multiply_in_place(&mut input_right[start..end], gates);
+        }
+        self.effect.process([input_left, input_right], wet);
     }
 
-    /// Apply the last prepared values after advancing an idle block.
-    pub(super) fn advance(&mut self, rows: &DeckPrograms, unit: usize, frames: usize) {
-        if let Some(value) = rows.route_values(unit, frames).and_then(<[f64]>::last) {
-            self.follow(*value);
+    /// Take the programmed `value`: the mix follows it at once, and the gate
+    /// starts a transition only when `value` crosses zero.
+    fn follow(&mut self, value: f64) {
+        if opens(value) != opens(self.route) {
+            self.gate.retarget(f32::from(opens(value)), self.steps);
         }
-        if let Some(last) = frames.checked_sub(1) {
-            self.deliver(rows, unit, last, frames);
+        self.route = value;
+        self.mix = Ramp::at(value.max(0.0).as_());
+    }
+
+    pub(super) fn has_tail(&self) -> bool {
+        !self.effect.tail_exhausted()
+    }
+
+    /// Mix the `wet` signal into the frames by the programmed or manual mix.
+    fn mix_in(
+        &mut self,
+        [left, right]: [&mut [f32]; 2],
+        [wet_left, wet_right]: [&[f32]; 2],
+        programmed: Option<&[f64]>,
+    ) {
+        if programmed.is_none() && self.mix.settled() {
+            let mix = self.mix.to;
+            if mix != 0.0 {
+                for (dry, wet) in [(left, wet_left), (right, wet_right)] {
+                    kithara_dsp::scale_in_place(dry, 1.0 - mix);
+                    kithara_dsp::scale_add(wet, mix, dry);
+                }
+            }
+            return;
+        }
+        let frames = left.len().min(right.len());
+        let mut mixes = [0.0; FADE_CHUNK];
+        let mut keeps = [0.0; FADE_CHUNK];
+        for start in (0..frames).step_by(FADE_CHUNK) {
+            let end = (start + FADE_CHUNK).min(frames);
+            let len = end - start;
+            if let Some(programmed) = programmed {
+                kithara_dsp::narrow_f64(&programmed[start..end], &mut mixes[..len]);
+            } else {
+                for mix in &mut mixes[..len] {
+                    *mix = self.mix.next();
+                }
+            }
+            for (keep, mix) in keeps.iter_mut().zip(&mixes[..len]) {
+                *keep = 1.0 - *mix;
+            }
+            for (dry, wet) in [
+                (&mut left[start..end], &wet_left[start..end]),
+                (&mut right[start..end], &wet_right[start..end]),
+            ] {
+                kithara_dsp::multiply_in_place(dry, &keeps[..len]);
+                kithara_dsp::mul_add(wet, &mixes[..len], dry);
+            }
+        }
+    }
+
+    fn moving(&self) -> bool {
+        !self.mix.settled() || !self.gate.settled()
+    }
+
+    fn process(
+        &mut self,
+        [left, right]: [&mut [f32]; 2],
+        buffers: &mut FxBuffers,
+        programmed: Option<&[f64]>,
+        closed_tail: &mut Option<bool>,
+    ) {
+        let frames = left.len().min(right.len());
+        let mut start = 0;
+        while start < frames {
+            let moving = self.mix.remaining().max(self.gate.remaining());
+            let fed = moving != 0 || self.gate.to != 0.0;
+            let end = if moving == 0 {
+                frames
+            } else {
+                start + moving.min(frames - start)
+            };
+            if fed {
+                *closed_tail = None;
+            } else if !*closed_tail.get_or_insert_with(|| self.has_tail()) {
+                return;
+            }
+
+            let (dry_left, dry_right) = (&mut left[start..end], &mut right[start..end]);
+            self.feed([dry_left, dry_right], buffers);
+            if !self.mix.settled()
+                || self.mix.to != 0.0
+                || (programmed.is_some() && opens(self.route))
+            {
+                let [wet_left, wet_right] = &buffers.wet;
+                let len = end - start;
+                self.mix_in(
+                    [dry_left, dry_right],
+                    [&wet_left[..len], &wet_right[..len]],
+                    programmed.map(|values| &values[start..end]),
+                );
+            }
+            start = end;
         }
     }
 
@@ -294,6 +393,15 @@ impl FxUnit {
         values
             .iter()
             .fold(false, |changes, &value| changes | (opens(value) != open))
+    }
+
+    /// Open the INSERT at a positive `value`, or close it, from the next
+    /// frame: opening takes the gate to one and the mix to `value`, closing
+    /// takes both to zero, and a new amount while open moves the mix alone.
+    fn route_to(&mut self, value: f64) {
+        self.route = value;
+        self.gate.retarget(f32::from(opens(value)), self.steps);
+        self.mix.retarget(value.max(0.0).as_(), self.steps);
     }
 
     fn run(
@@ -369,120 +477,12 @@ impl FxUnit {
         }
     }
 
-    fn process(
-        &mut self,
-        [left, right]: [&mut [f32]; 2],
-        buffers: &mut FxBuffers,
-        programmed: Option<&[f64]>,
-        closed_tail: &mut Option<bool>,
-    ) {
-        let frames = left.len().min(right.len());
-        let mut start = 0;
-        while start < frames {
-            let moving = self.mix.remaining().max(self.gate.remaining());
-            let fed = moving != 0 || self.gate.to != 0.0;
-            let end = if moving == 0 {
-                frames
-            } else {
-                start + moving.min(frames - start)
-            };
-            if fed {
-                *closed_tail = None;
-            } else if !*closed_tail.get_or_insert_with(|| self.has_tail()) {
-                return;
-            }
-
-            let (dry_left, dry_right) = (&mut left[start..end], &mut right[start..end]);
-            self.feed([dry_left, dry_right], buffers);
-            if !self.mix.settled()
-                || self.mix.to != 0.0
-                || (programmed.is_some() && opens(self.route))
-            {
-                let [wet_left, wet_right] = &buffers.wet;
-                let len = end - start;
-                self.mix_in(
-                    [dry_left, dry_right],
-                    [&wet_left[..len], &wet_right[..len]],
-                    programmed.map(|values| &values[start..end]),
-                );
-            }
-            start = end;
-        }
-    }
-
-    /// Run the effect on the input under the gate, its wet signal left in
-    /// `buffers`.
-    fn feed(&mut self, [left, right]: [&[f32]; 2], buffers: &mut FxBuffers) {
-        let frames = left.len().min(right.len());
-        let [wet_left, wet_right] = &mut buffers.wet;
-        let wet = [&mut wet_left[..frames], &mut wet_right[..frames]];
-        if self.gate.settled() && self.gate.to == 1.0 {
-            self.effect.process([left, right], wet);
-            return;
-        }
-        let [input_left, input_right] = &mut buffers.input;
-        let (input_left, input_right) = (&mut input_left[..frames], &mut input_right[..frames]);
-        if self.gate.settled() {
-            input_left.fill(0.0);
-            input_right.fill(0.0);
-            self.effect.process([input_left, input_right], wet);
-            return;
-        }
-        input_left.copy_from_slice(left);
-        input_right.copy_from_slice(right);
-        let mut gates = [0.0; FADE_CHUNK];
-        for start in (0..frames).step_by(FADE_CHUNK) {
-            let end = (start + FADE_CHUNK).min(frames);
-            let gates = &mut gates[..end - start];
-            for gate in &mut *gates {
-                *gate = self.gate.next();
-            }
-            kithara_dsp::multiply_in_place(&mut input_left[start..end], gates);
-            kithara_dsp::multiply_in_place(&mut input_right[start..end], gates);
-        }
-        self.effect.process([input_left, input_right], wet);
-    }
-
-    /// Mix the `wet` signal into the frames by the programmed or manual mix.
-    fn mix_in(
-        &mut self,
-        [left, right]: [&mut [f32]; 2],
-        [wet_left, wet_right]: [&[f32]; 2],
-        programmed: Option<&[f64]>,
-    ) {
-        if programmed.is_none() && self.mix.settled() {
-            let mix = self.mix.to;
-            if mix != 0.0 {
-                for (dry, wet) in [(left, wet_left), (right, wet_right)] {
-                    kithara_dsp::scale_in_place(dry, 1.0 - mix);
-                    kithara_dsp::scale_add(wet, mix, dry);
-                }
-            }
-            return;
-        }
-        let frames = left.len().min(right.len());
-        let mut mixes = [0.0; FADE_CHUNK];
-        let mut keeps = [0.0; FADE_CHUNK];
-        for start in (0..frames).step_by(FADE_CHUNK) {
-            let end = (start + FADE_CHUNK).min(frames);
-            let len = end - start;
-            if let Some(programmed) = programmed {
-                kithara_dsp::narrow_f64(&programmed[start..end], &mut mixes[..len]);
-            } else {
-                for mix in &mut mixes[..len] {
-                    *mix = self.mix.next();
-                }
-            }
-            for (keep, mix) in keeps.iter_mut().zip(&mixes[..len]) {
-                *keep = 1.0 - *mix;
-            }
-            for (dry, wet) in [
-                (&mut left[start..end], &wet_left[start..end]),
-                (&mut right[start..end], &wet_right[start..end]),
-            ] {
-                kithara_dsp::multiply_in_place(dry, &keeps[..len]);
-                kithara_dsp::mul_add(wet, &mixes[..len], dry);
-            }
-        }
+    /// Retune the effect and the transition length to `sample_rate`; a
+    /// transition in flight goes on from where it is.
+    pub(super) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        self.steps = transition_steps(sample_rate);
+        self.mix.retune(self.steps);
+        self.gate.retune(self.steps);
+        self.effect.update_sample_rate(sample_rate);
     }
 }

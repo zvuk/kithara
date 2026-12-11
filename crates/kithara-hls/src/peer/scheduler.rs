@@ -7,6 +7,7 @@ use std::{
 use kithara_bufpool::HasPool;
 use kithara_download::FetchCmd;
 use kithara_platform::{LaneTask, SerialLane, sync::Arc};
+use kithara_test_utils::kithara;
 
 use crate::{stream::HlsCoord, variant::PlanCtx};
 
@@ -40,6 +41,27 @@ pub(super) struct Dispatch {
 }
 
 impl Dispatch {
+    fn collect(&mut self, cx: &mut Context<'_>) -> Poll<Option<Vec<FetchCmd>>> {
+        let Some(acquisition) = &mut self.acquisition else {
+            return Poll::Ready(None);
+        };
+        let result = ready!(Pin::new(&mut acquisition.task).poll(cx));
+        let generation = acquisition.generation;
+        self.acquisition = None;
+        kithara::probe_event!(acquisition_collected);
+        match result {
+            Ok(mut acquired) => {
+                self.turns = mem::take(&mut acquired.turns);
+                if !acquired.commands.is_empty() {
+                    return Poll::Ready(Some(mem::take(&mut acquired.commands)));
+                }
+            }
+            Err(error) => tracing::error!(%error, "HLS acquisition task failed"),
+        }
+        self.quiet_at = Some(generation);
+        Poll::Ready(None)
+    }
+
     pub(super) fn poll<S>(
         &mut self,
         cx: &mut Context<'_>,
@@ -62,7 +84,7 @@ impl Dispatch {
 
         let mut turns = mem::take(&mut self.turns);
         let owner = Arc::clone(coord);
-        kithara_test_utils::kithara::probe_event!(acquisition_queued);
+        kithara::probe_event!(acquisition_queued);
         let lane = ctx.lane.clone();
         let task = lane.spawn(move || {
             let mut commands = if owner.cancel.is_cancelled() {
@@ -89,27 +111,6 @@ impl Dispatch {
         }
         Poll::Pending
     }
-
-    fn collect(&mut self, cx: &mut Context<'_>) -> Poll<Option<Vec<FetchCmd>>> {
-        let Some(acquisition) = &mut self.acquisition else {
-            return Poll::Ready(None);
-        };
-        let result = ready!(Pin::new(&mut acquisition.task).poll(cx));
-        let generation = acquisition.generation;
-        self.acquisition = None;
-        kithara_test_utils::kithara::probe_event!(acquisition_collected);
-        match result {
-            Ok(mut acquired) => {
-                self.turns = mem::take(&mut acquired.turns);
-                if !acquired.commands.is_empty() {
-                    return Poll::Ready(Some(mem::take(&mut acquired.commands)));
-                }
-            }
-            Err(error) => tracing::error!(%error, "HLS acquisition task failed"),
-        }
-        self.quiet_at = Some(generation);
-        Poll::Ready(None)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,16 +135,6 @@ struct SessionTurns {
 }
 
 impl SessionTurns {
-    fn next(&mut self, has_incoming: bool) -> SessionSlot {
-        let incoming = self.incoming && has_incoming;
-        self.incoming = has_incoming && !self.incoming;
-        if incoming {
-            SessionSlot::Incoming
-        } else {
-            SessionSlot::Active
-        }
-    }
-
     fn dispatch<S>(&mut self, coord: &HlsCoord<S>, ctx: &PlanCtx<S>, budget: usize) -> Vec<FetchCmd>
     where
         S: HasPool<u8> + Send + Sync + 'static,
@@ -220,6 +211,16 @@ impl SessionTurns {
             }
         }
         cmds
+    }
+
+    fn next(&mut self, has_incoming: bool) -> SessionSlot {
+        let incoming = self.incoming && has_incoming;
+        self.incoming = has_incoming && !self.incoming;
+        if incoming {
+            SessionSlot::Incoming
+        } else {
+            SessionSlot::Active
+        }
     }
 }
 

@@ -45,11 +45,31 @@ struct FetchDiagnostics<'a> {
 }
 
 impl TransferObserver for FetchDiagnostics<'_> {
+    fn on_body(&self, sequence: u64, offset: u64, retained_bytes: usize, complete: bool) {
+        diagnostic(
+            self.url,
+            "body",
+            format_args!(
+                "request_sequence={sequence} offset={offset} retained_bytes={retained_bytes} complete={complete}"
+            ),
+        );
+    }
+
     fn on_budget_expired(&self, requests_started: u64, retained_bytes: u64) {
         diagnostic(
             self.url,
             "budget_expired",
             format_args!("requests_started={requests_started} retained_bytes={retained_bytes}"),
+        );
+    }
+
+    fn on_failure(&self, requests_started: u64, retained_bytes: usize) {
+        diagnostic(
+            self.url,
+            "complete",
+            format_args!(
+                "outcome=request_error requests_started={requests_started} retained_bytes={retained_bytes}"
+            ),
         );
     }
 
@@ -64,14 +84,6 @@ impl TransferObserver for FetchDiagnostics<'_> {
         );
     }
 
-    fn on_response_timeout(&self, sequence: u64, offset: u64) {
-        diagnostic(
-            self.url,
-            "response",
-            format_args!("request_sequence={sequence} offset={offset} outcome=timeout"),
-        );
-    }
-
     fn on_response_status(&self, sequence: u64, offset: u64, status: StatusCode) {
         diagnostic(
             self.url,
@@ -83,23 +95,11 @@ impl TransferObserver for FetchDiagnostics<'_> {
         );
     }
 
-    fn on_body(&self, sequence: u64, offset: u64, retained_bytes: usize, complete: bool) {
+    fn on_response_timeout(&self, sequence: u64, offset: u64) {
         diagnostic(
             self.url,
-            "body",
-            format_args!(
-                "request_sequence={sequence} offset={offset} retained_bytes={retained_bytes} complete={complete}"
-            ),
-        );
-    }
-
-    fn on_failure(&self, requests_started: u64, retained_bytes: usize) {
-        diagnostic(
-            self.url,
-            "complete",
-            format_args!(
-                "outcome=request_error requests_started={requests_started} retained_bytes={retained_bytes}"
-            ),
+            "response",
+            format_args!("request_sequence={sequence} offset={offset} outcome=timeout"),
         );
     }
 }

@@ -1,5 +1,3 @@
-//! The audio-thread side of a deck, driven by a test in place of a `DeckMixer`.
-
 use kithara_command::{LevelInbox, Seq, Target};
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
@@ -58,7 +56,7 @@ pub fn loaded<O>(seq: Seq, opened: O) -> crate::Loaded<O> {
     crate::Loaded {
         lane: crate::LaneId::admitted(seq),
         opened,
-        engine_latency: kithara_signal::FrameCount::new(0),
+        engine_latency: FrameCount::new(0),
     }
 }
 
@@ -158,14 +156,13 @@ impl MockDeck {
         due.apply(());
     }
 
-    /// Reports `event` to the deck's owner as the mixer does.
-    ///
-    /// # Errors
-    /// Returns the event when the ring is full.
-    pub fn report(&mut self, event: DeckEvent) -> Result<(), DeckEvent> {
-        report(&mut self.inputs, event).inspect_err(|_| {
-            self.metrics.record_event_overflow();
-        })
+    /// The track whose consumer is held in `slot`.
+    #[must_use]
+    pub fn held(&self, slot: Slot) -> Option<TrackId> {
+        self.held
+            .get(usize::from(slot.get()))
+            .and_then(Option::as_ref)
+            .map(|(item, _, _)| *item)
     }
 
     #[must_use]
@@ -182,13 +179,14 @@ impl MockDeck {
             .map(|(_, pcm, _)| pcm.as_ref())
     }
 
-    /// The track whose consumer is held in `slot`.
-    #[must_use]
-    pub fn held(&self, slot: Slot) -> Option<TrackId> {
-        self.held
-            .get(usize::from(slot.get()))
-            .and_then(Option::as_ref)
-            .map(|(item, _, _)| *item)
+    /// Reports `event` to the deck's owner as the mixer does.
+    ///
+    /// # Errors
+    /// Returns the event when the ring is full.
+    pub fn report(&mut self, event: DeckEvent) -> Result<(), DeckEvent> {
+        report(&mut self.inputs, event).inspect_err(|_| {
+            self.metrics.record_event_overflow();
+        })
     }
 }
 
@@ -263,6 +261,8 @@ fn hold(
         other => Some(other),
     }
 }
+
+use kithara_signal::FrameCount;
 
 #[cfg(all(test, feature = "mock"))]
 pub(crate) use crate::worker::{mock as pcm_fixture, node_fixture};
