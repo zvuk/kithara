@@ -1,11 +1,4 @@
-#[cfg(not(all(target_os = "macos", feature = "system-log")))]
-use std::{fs::OpenOptions, path::Path, sync::Mutex};
-
-use tracing::{Dispatch, metadata::LevelFilter};
-#[cfg(all(target_os = "macos", feature = "system-log"))]
-use tracing_oslog::OsLogger;
-#[cfg(all(target_os = "macos", feature = "system-log"))]
-use tracing_subscriber::layer::SubscriberExt;
+use tracing::metadata::LevelFilter;
 use tracing_subscriber::{EnvFilter, util::SubscriberInitExt};
 
 /// Default file destination; `KITHARA_LOG_FILE` overrides it in file builds.
@@ -34,7 +27,7 @@ pub fn init_tracing(directives: &[&str]) -> Result<(), Box<dyn std::error::Error
         filter
     };
 
-    subscriber(filter).try_init()?;
+    platform::subscriber(filter).try_init()?;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         system_log = cfg!(all(target_os = "macos", feature = "system-log")),
@@ -43,38 +36,53 @@ pub fn init_tracing(directives: &[&str]) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-fn subscriber(filter: EnvFilter) -> Dispatch {
-    #[cfg(all(target_os = "macos", feature = "system-log"))]
-    {
+/// Unified Logging: the packaged build writes through the operating system's
+/// own log store.
+#[cfg(all(target_os = "macos", feature = "system-log"))]
+mod platform {
+    use tracing::Dispatch;
+    use tracing_oslog::OsLogger;
+    use tracing_subscriber::{EnvFilter, layer::SubscriberExt};
+
+    pub(super) fn subscriber(filter: EnvFilter) -> Dispatch {
         Dispatch::new(
             tracing_subscriber::registry()
                 .with(filter)
                 .with(OsLogger::new("com.kithara.app", "runtime")),
         )
     }
-    #[cfg(not(all(target_os = "macos", feature = "system-log")))]
-    {
-        let path = std::env::var_os("KITHARA_LOG_FILE").unwrap_or_else(|| DEFAULT_LOG_FILE.into());
-        file_subscriber(filter, Path::new(&path))
-    }
 }
 
+/// A file in the working directory, or `KITHARA_LOG_FILE` when it names one.
 #[cfg(not(all(target_os = "macos", feature = "system-log")))]
-fn file_subscriber(filter: EnvFilter, path: &Path) -> Dispatch {
-    let builder = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_line_number(false)
-        .with_file(false);
+mod platform {
+    use std::{fs::OpenOptions, path::Path, sync::Mutex};
 
-    if let Ok(file) = OpenOptions::new().create(true).append(true).open(path) {
-        Dispatch::new(
-            builder
-                .with_writer(Mutex::new(file))
-                .with_ansi(false)
-                .finish(),
-        )
-    } else {
-        Dispatch::new(builder.finish())
+    use tracing::Dispatch;
+    use tracing_subscriber::EnvFilter;
+
+    pub(super) fn subscriber(filter: EnvFilter) -> Dispatch {
+        let path =
+            std::env::var_os("KITHARA_LOG_FILE").unwrap_or_else(|| super::DEFAULT_LOG_FILE.into());
+        file_subscriber(filter, Path::new(&path))
+    }
+
+    pub(super) fn file_subscriber(filter: EnvFilter, path: &Path) -> Dispatch {
+        let builder = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_line_number(false)
+            .with_file(false);
+
+        if let Ok(file) = OpenOptions::new().create(true).append(true).open(path) {
+            Dispatch::new(
+                builder
+                    .with_writer(Mutex::new(file))
+                    .with_ansi(false)
+                    .finish(),
+            )
+        } else {
+            Dispatch::new(builder.finish())
+        }
     }
 }
 
@@ -89,7 +97,7 @@ mod tests {
     fn file_logging_retains_fields_and_filtering() {
         let dir = kithara_test_utils::TestTempDir::new();
         let path = dir.path().join("app.log");
-        let dispatch = file_subscriber(EnvFilter::new("info"), &path);
+        let dispatch = platform::file_subscriber(EnvFilter::new("info"), &path);
         tracing::dispatcher::with_default(&dispatch, || {
             tracing::debug!("filtered logging probe");
             tracing::info!(status = 503_u16, "file logging probe");
@@ -103,8 +111,8 @@ mod tests {
     #[cfg(all(target_os = "macos", feature = "system-log"))]
     #[kithara::test(native, platform = apple)]
     fn packaged_logging_uses_unified_logging() {
-        let dispatch = subscriber(EnvFilter::new("info"));
-        assert!(dispatch.downcast_ref::<OsLogger>().is_some());
+        let dispatch = platform::subscriber(EnvFilter::new("info"));
+        assert!(dispatch.downcast_ref::<tracing_oslog::OsLogger>().is_some());
         tracing::dispatcher::with_default(&dispatch, || {
             let span = tracing::info_span!("packaged_logging_probe");
             let _entered = span.enter();
