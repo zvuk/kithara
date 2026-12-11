@@ -74,6 +74,9 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
             detail: "WAV block alignment is zero",
         },
     )?;
+    let num_channels = u16::from_le_bytes([fmt[2], fmt[3]]);
+    let bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]);
+    validate_wav_fmt_layout(num_channels, bits_per_sample)?;
     let tag = u16::from_le_bytes([fmt[0], fmt[1]]);
     let tag = if tag == 0xfffe {
         if size < 40
@@ -87,6 +90,7 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
     } else {
         tag
     };
+    validate_wav_fmt_bits(tag, bits_per_sample)?;
     let codec = match tag {
         1 | 3 | 6 | 7 => AudioCodec::Pcm,
         0x55 => AudioCodec::Mp3,
@@ -94,6 +98,43 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
         _ => return Err(DecodeError::ProbeFailed),
     };
     Ok((codec, block_align))
+}
+
+fn validate_wav_fmt_layout(num_channels: u16, bits_per_sample: u16) -> DecodeResult<()> {
+    if num_channels == 0 {
+        return Err(DecodeError::InvalidData {
+            detail: "WAV channel count is zero",
+        });
+    }
+    if !bits_per_sample.is_multiple_of(8) {
+        return Ok(());
+    }
+    let bytes_per_sample = bits_per_sample / 8;
+    if bytes_per_sample == 0 {
+        return Ok(());
+    }
+    num_channels
+        .checked_mul(bytes_per_sample)
+        .map(|_| ())
+        .ok_or(DecodeError::InvalidData {
+            detail: "WAV fmt frame size overflows",
+        })
+}
+
+fn validate_wav_fmt_bits(tag: u16, bits_per_sample: u16) -> DecodeResult<()> {
+    let ok = match tag {
+        1 => matches!(bits_per_sample, 8 | 16 | 24 | 32),
+        3 => matches!(bits_per_sample, 32 | 64),
+        2 | 0x11 => bits_per_sample == 4,
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(DecodeError::InvalidData {
+            detail: "WAV bits per sample is invalid for format",
+        })
+    }
 }
 
 /// Classic WAVE mono/stereo defines speaker order; extensible declarations keep their own mask.
@@ -571,5 +612,79 @@ mod tests {
     fn test_probe_fails_for_insufficient_hints(#[case] hint: ProbeHint) {
         let result = probe_codec(&hint);
         assert!(matches!(result, Err(DecodeError::ProbeFailed)));
+    }
+
+    fn pcm_fmt_wav(channels: u16, bits_per_sample: u16, block_align: u16) -> Vec<u8> {
+        let mut wav = Vec::with_capacity(44);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&36_u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&44_100_u32.to_le_bytes());
+        wav.extend_from_slice(&88_200_u32.to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&0_u32.to_le_bytes());
+        wav
+    }
+
+    fn extensible_pcm_wav(channels: u16, bits_per_sample: u16) -> Vec<u8> {
+        let bytes_per_sample = bits_per_sample / 8;
+        let block_align = channels.saturating_mul(bytes_per_sample).max(1);
+        let mut fmt = vec![0; 40];
+        fmt[..2].copy_from_slice(&0xfffe_u16.to_le_bytes());
+        fmt[2..4].copy_from_slice(&channels.to_le_bytes());
+        fmt[4..8].copy_from_slice(&44_100_u32.to_le_bytes());
+        fmt[8..12].copy_from_slice(&88_200_u32.to_le_bytes());
+        fmt[12..14].copy_from_slice(&block_align.to_le_bytes());
+        fmt[14..16].copy_from_slice(&bits_per_sample.to_le_bytes());
+        fmt[16..18].copy_from_slice(&22_u16.to_le_bytes());
+        fmt[18..20].copy_from_slice(&bits_per_sample.to_le_bytes());
+        fmt[24..28].copy_from_slice(&1_u32.to_le_bytes());
+        fmt[28..].copy_from_slice(&[0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&60_u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&40_u32.to_le_bytes());
+        wav.extend_from_slice(&fmt);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&0_u32.to_le_bytes());
+        let riff_size = u32::try_from(wav.len().saturating_sub(8)).expect("WAV fits u32");
+        wav[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        wav
+    }
+
+    const FUZZ_WAV_FMT_OVERFLOW: &[u8] = &[
+        0x52, 0x49, 0x46, 0x46, 0x24, 0x10, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74,
+        0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0xdb, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58,
+        0x01, 0x00, 0x02, 0x00, 0x10, 0x00, 0x64, 0x61, 0x74, 0x61, 0xf0, 0xff, 0xff, 0xff,
+    ];
+
+    #[kithara::test]
+    fn sniff_wav_format_rejects_overflow_fmt() {
+        for bytes in [
+            FUZZ_WAV_FMT_OVERFLOW.to_vec(),
+            pcm_fmt_wav(0, 16, 2),
+            pcm_fmt_wav(20_000, 32, 2),
+            extensible_pcm_wav(40_000, 16),
+        ] {
+            let mut source: BoxedSource = Box::new(Cursor::new(bytes));
+            assert!(matches!(
+                sniff_wav_format(&mut source),
+                Err(DecodeError::InvalidData { .. })
+            ));
+        }
+    }
+
+    #[kithara::test]
+    fn sniff_wav_format_accepts_valid_pcm() {
+        let bytes = kithara_test_fixtures::fixtures::tone_wav();
+        let mut source: BoxedSource = Box::new(Cursor::new(bytes.to_vec()));
+        let (codec, align) = sniff_wav_format(&mut source).expect("valid PCM WAV");
+        assert_eq!(codec, AudioCodec::Pcm);
+        assert!(align.get() > 0);
     }
 }
