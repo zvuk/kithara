@@ -21,6 +21,7 @@ use kithara_command::{Refused, Ticket, When};
 use kithara_integration_tests::{offline::asset_source, waits::wait_for_loader_done};
 use kithara_test_fixtures::assets;
 use kithara_test_utils::wait_until;
+use num_traits::ToPrimitive;
 
 use super::{
     Audible, CHANNELS, CUE, ProductHarness, SEQUENTIAL_SYNC, SyncCase, binding,
@@ -63,14 +64,14 @@ fn keylock_settings() -> TrackSettings {
         .build()
 }
 
-fn default_trajectory() -> kithara::sync::TempoTrajectory {
+fn default_trajectory() -> TempoTrajectory {
     HostSettings::builder()
         .sample_rate(NonZeroU32::new(RATE).expect("sample rate"))
         .build()
         .trajectory()
 }
 
-fn trajectory_with(steps: &[(usize, f64)]) -> kithara::sync::TempoTrajectory {
+fn trajectory_with(steps: &[(usize, f64)]) -> TempoTrajectory {
     let mut expected = default_trajectory();
     for &(at, bpm) in steps {
         expected
@@ -430,7 +431,12 @@ fn source_positions(capture: &Capture, range: Range<usize>) -> Vec<f64> {
                 .source
                 .source_ratio_at(u64::try_from(at - start).expect("span offset"))
                 .expect("consumed source position");
-            positions.push(numerator as f64 / denominator as f64);
+            let position = numerator
+                .to_f64()
+                .zip(denominator.get().to_f64())
+                .map(|(numerator, denominator)| numerator / denominator)
+                .expect("consumed source position fits f64");
+            positions.push(position);
         }
     }
     assert_eq!(positions.len(), range.len());
@@ -903,7 +909,7 @@ async fn replacing_a_far_future_start_does_not_resurrect_the_old_start() {
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn replacing_a_far_future_fade_keeps_independent_tempo() {
     let cut = {
-        let fixture = Fixture::new(1, 0..FAR_FADE + 4_096, 512).await;
+        let mut fixture = Fixture::new(1, 0..FAR_FADE + 4_096, 512).await;
         let prepared = usize::try_from(fixture.host.position()).expect("prepared cursor");
         let silent = fixture.host.render(SEATED.saturating_sub(prepared)).await;
         assert!(silent.iter().all(|sample| *sample == 0.0));
