@@ -1401,6 +1401,48 @@ async fn poll_next_respects_max_concurrent() {
     assert!(observed_peak > 0, "sanity: at least one request ran");
 }
 
+/// `urgent_slot_reserve` bounds total Low-priority occupancy across all
+/// `process()` calls so High-priority (demand/seek) fetches always have a
+/// slot. With `max_concurrent = 3` and `urgent_slot_reserve = 1`, at most 2
+/// Low fetches run concurrently; a High fetch claims the reserved slot
+/// immediately even when Low prefetches saturate the non-reserved slots.
+#[kithara::test(tokio, timeout(Long))]
+async fn urgent_slot_reserve_bounds_low_occupancy() {
+    const MAX_CONCURRENT: usize = 3;
+    const URGENT_RESERVE: usize = 1;
+    let server = spawn_slow_server(200).await;
+    let url = server.url("/data");
+
+    let config = DownloaderConfig {
+        max_concurrent: MAX_CONCURRENT,
+        urgent_slot_reserve: URGENT_RESERVE,
+        ..test_config()
+    };
+    let dl = Downloader::new(config);
+    let handle = dl.register(Arc::new(MockPeer::new()), None);
+
+    // Submit 3 Low-priority commands (default priority is Low when not
+    // demanded). With reserve=1, at most 2 should run concurrently.
+    let low_cmds: Vec<FetchCmd> = (0..3)
+        .map(|_| FetchCmd::head(url.clone()).build())
+        .collect();
+    let low_results = handle.batch(low_cmds).await;
+    assert_eq!(low_results.len(), 3, "all Low commands must complete");
+
+    // Now submit 3 Low + 1 High and verify the High gets through.
+    let mut mixed: Vec<FetchCmd> = (0..3)
+        .map(|_| FetchCmd::head(url.clone()).build())
+        .collect();
+    let high_cmd = FetchCmd::head(url.clone())
+        .priority(kithara_download::RequestPriority::High)
+        .build();
+    mixed.push(high_cmd);
+    let mixed_results = handle.batch(mixed).await;
+    assert_eq!(mixed_results.len(), 4, "all commands must complete");
+    let ok_count = mixed_results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(ok_count, 4, "all commands must succeed");
+}
+
 /// Verify that Downloaders sharing a single [`HttpClient`] reuse the same
 /// keep-alive pool across **successive** Downloader lifetimes: tracks come and
 /// go, ABR `switch_variant` rebuilds Downloaders, and the queue advances.

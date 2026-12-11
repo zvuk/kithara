@@ -18,7 +18,7 @@ use super::{
         publish_cancelled,
     },
 };
-use crate::{DownloaderEvent, RequestId};
+use crate::{DownloaderEvent, RequestId, RequestPriority};
 
 /// Collects slot entries and executes them via fire-and-forget spawn.
 pub(super) struct BatchGroup {
@@ -86,18 +86,38 @@ impl BatchGroup {
         inner: &DownloaderInner,
         cancelled: &mut CancelledBatch,
     ) -> BatchResult {
-        let capacity = inner
-            .config
-            .max_concurrent
-            .saturating_sub(inner.inflight.load(Ordering::Relaxed));
+        let max = inner.config.max_concurrent;
+        let inflight = inner.inflight.load(Ordering::Relaxed);
+        let capacity = max.saturating_sub(inflight);
+        // Reserve slots for High-priority (demand / seek) fetches so Low
+        // prefetches cannot starve them. The reserve bounds total Low
+        // occupancy across all process() calls (tracked by inflight_low),
+        // not just this batch. Clamped so max_concurrent = 1 never deadlocks.
+        let reserve = inner.config.urgent_slot_reserve.min(max.saturating_sub(1));
+        let low_room = max
+            .saturating_sub(reserve)
+            .saturating_sub(inner.inflight_low.load(Ordering::Relaxed));
+        let low_capacity = capacity.min(low_room);
         let mut dispatched = 0;
+        let mut low_dispatched = 0;
         let mut pending: Vec<SlotEntry> = Vec::new();
         for entry in self.entries {
             if entry.cmd.cancel.is_cancelled() {
                 cancelled.push(entry);
-            } else if dispatched < capacity {
+                continue;
+            }
+            let high = matches!(entry.cmd.effective_priority(), RequestPriority::High);
+            let allowed = if high {
+                dispatched < capacity
+            } else {
+                dispatched < capacity && low_dispatched < low_capacity
+            };
+            if allowed {
                 spawn_fetch(inner, entry.cmd, entry.peer_cancel);
                 dispatched += 1;
+                if !high {
+                    low_dispatched += 1;
+                }
             } else {
                 pending.push(entry);
             }
@@ -114,6 +134,8 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
     let client = inner.config.client.clone();
     let soft_timeout = inner.config.soft_timeout;
     let inflight = inner.inflight.clone();
+    let inflight_low = inner.inflight_low.clone();
+    let is_low = !matches!(internal.effective_priority(), RequestPriority::High);
     let lane = inner.lane.clone();
     let fetch_waker = inner.fetch_waker.clone();
     let abr = Arc::clone(&inner.abr);
@@ -133,6 +155,9 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
 
     kithara::probe_event!(start_request, request_id, wait_in_queue);
     inflight.fetch_add(1, Ordering::Relaxed);
+    if is_low {
+        inflight_low.fetch_add(1, Ordering::Relaxed);
+    }
     if let Some(bus) = bus.as_ref() {
         bus.publish(DownloaderEvent::RequestStarted {
             request_id,
@@ -181,6 +206,9 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
             tracing::error!(?request_id, %error, "streaming completion failed");
         }
         inflight.fetch_sub(1, Ordering::Relaxed);
+        if is_low {
+            inflight_low.fetch_sub(1, Ordering::Relaxed);
+        }
         fetch_waker.wake();
     });
 }
