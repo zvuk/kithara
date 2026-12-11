@@ -1,11 +1,3 @@
-//! The hand each host asks for over a stepping surface.
-//!
-//! A surface is a property of a group, not a control standing in one, so the
-//! gesture census - which enumerates kinds of control - has no row for it and
-//! never asked either host what it shows over one. The two answered
-//! differently: the immediate host reads the surface as a thing that steps, the
-//! retained host read nothing at all.
-
 use iced::mouse;
 use kithara_test_utils::kithara;
 use kithara_ui::{

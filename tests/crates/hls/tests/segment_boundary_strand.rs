@@ -1,34 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Deterministic Tier-B repro for flake F1 (`stress_chunk_integrity_mmap`):
-//! a Symphonia read-ahead byte-strand at a not-ready segment boundary.
-//!
-//! Original root (now structurally fixed): during a post-seek forward
-//! read-ahead, Symphonia's `MediaSourceStream` consumed the tail of segment
-//! N into a packet buffer, then the blocking `Stream::read` GAVE UP at the
-//! not-yet-delivered segment N+1 (a fixed read-layer budget) → `Interrupted`
-//! → the half-read packet was discarded with `read_pos` already advanced →
-//! the stranded ~640 frames were swallowed (the saw-tooth jumped).
-//!
-//! The give-up budget at the read layer is gone: give-up authority moved
-//! down into the downloader, which retries a stalled fetch and only surfaces
-//! a TERMINAL error once it permanently fails. So the blocking read no longer
-//! abandons a packet mid-read at a slow-but-arriving boundary — it WAITS for
-//! the bytes. The strand can no longer form by construction; this test now
-//! pins that improved contract: a boundary segment delivered slowly (released
-//! the moment its GET parks at the gate — i.e. exactly when the read is
-//! blocked waiting for it) yields ONE continuous decoded saw-tooth, no
-//! swallowed frames.
-//!
-//! Determinism: no `sleep`, no real-time pacing, no ABR (single variant,
-//! manual mode). The `CreatedHls` segment gate withholds segment N+1's
-//! BODY while its size (HEAD) stays known, so the decoder reaches the
-//! boundary and blocks on the withheld body. The decode loop runs
-//! synchronously on a blocking thread; a release task observes the parked
-//! GET on the gate's in-process counter and releases it. After release the
-//! blocking read completes — the decoded saw-tooth must stay continuous
-//! across the boundary (phase +1 per frame, the same metric
-//! `stress_chunk_integrity` asserts).
 use kithara::{
     assets::{AssetStore, StorageBackend},
     decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory},

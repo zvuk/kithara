@@ -369,8 +369,6 @@ fn wait_for_backpressure(
     report: &PassReport,
     poll_interval: Duration,
 ) {
-    // A pass where every live task waits on its sink has nothing to do before
-    // the soonest recheck; a waiting task keeps the wait budget.
     let deadline = if report.waiting_tasks == 0 && report.upstream_pending_tasks == 0 {
         budgets.wait_timeout.max(poll_interval)
     } else {

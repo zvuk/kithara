@@ -1,25 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-//! The queue contract under test: **superseding a still-loading selection
-//! cancels it so it never plays.** When `select(slow)` is followed by
-//! `select(fast)` while `slow` is still constructing, the supersede path marks
-//! `slow` [`TrackStatus::Cancelled`]; its loader completion must then skip
-//! `replace_item`, and auto-advance must skip the cancelled entry — so `slow`
-//! never becomes `current()`, not even after `fast` plays out.
-//!
-//! Determinism: the supersede premise is gated, not timed. An **init gate**
-//! (`EXT-X-MAP` body withhold) parks `slow`'s off-RT blocking construction read
-//! (the initial-decoder build inside `Resource::new` reads the container header
-//! from the init body), holding `slow`'s loader in `Loading` until the test
-//! releases it — so the test drives `select(slow)`/`select(fast)` while `slow`
-//! is provably still constructing. There is no reliance on wall-clock
-//! construction speed: the older `select(slow)` → `sleep(50ms)` →
-//! `select(fast)` window was a lottery, because the slow fixture's per-segment
-//! delay only gates media-segment bodies fetched at *playback*, while
-//! construction (playlists + size HEADs + the init/header read) is otherwise
-//! undelayed — so `slow` routinely reached `Loaded` before the second select,
-//! leaving the supersede path untaken.
 use kithara::{
     abr::AbrMode,
     assets::AssetStore,

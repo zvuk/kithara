@@ -463,8 +463,6 @@ where
             return Ok(());
         };
         let continued = settled_continuation(target, seq);
-        // An applied seat already gave the slot to the replacement, so it
-        // enters whatever its status; a paused target waits for its frame.
         let seated = matches!(continued, Some(Continuation::Seat(_)));
         let paused = seated
             || matches!(

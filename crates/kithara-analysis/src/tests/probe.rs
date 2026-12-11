@@ -1,16 +1,3 @@
-//! The real detector over a real track, driven the way the app drives it.
-//!
-//! `KITHARA_PROBE_PCM` names raw stereo f32 at `SR`; without it there is
-//! nothing to read and the test stands down. No gate lane builds `beat-nn`,
-//! so this runs when someone asks for it:
-//!
-//! ```text
-//! ffmpeg -i assets/track.mp3 -f f32le -ac 2 -ar 44100 /tmp/track.f32le
-//! KITHARA_PROBE_PCM=/tmp/track.f32le cargo nextest run -p kithara-analysis \
-//!   --features analysis-beat,analysis-waveform,beat-nn --cargo-profile test-release \
-//!   -E 'test(/a_real_track_reaches_its_end_whole/)'
-//! ```
-
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_platform::{

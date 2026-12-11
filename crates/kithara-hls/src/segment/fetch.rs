@@ -163,7 +163,6 @@ where
 
     pub(crate) fn into_unpublished(mut self) -> FetchClaim<Unpublished, S> {
         self.data.slot.mark_unpublished();
-        // A closing playlist can publish between the 404 check and this flag.
         if let PlannedFetch::Segment(segment) = self.data.planned
             && let Some(variant) = self.variant()
             && !variant.announces_live_media(segment)

@@ -4,7 +4,7 @@ use crate::{ChannelConfig, Protocol, PublicationState, Seq, When};
 pub(super) struct Docket<P: Protocol> {
     pub(super) schedule: Schedule<P>,
     pub(super) ledger: Ledger,
-    // Scratch projection, copied from the applied ledger before each admission check.
+    /// Scratch projection, copied from the applied ledger before each admission check.
     preparation: Ledger,
     pub(super) parked: Vec<Sent<P>>,
     pub(super) committed: Vec<(P::Clock, Sent<P>)>,

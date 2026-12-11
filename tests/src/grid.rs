@@ -1,8 +1,3 @@
-//! Expresses a fixture's [`BeatArtifact`] as the warp [`SegmentSet`] a deck
-//! publishes for a track, and reads the beat grid the fixture build analysed
-//! for an audio fixture. Fixture support: the product publishes
-//! grids from its own analysis bridge, not through this module.
-
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use kithara::{

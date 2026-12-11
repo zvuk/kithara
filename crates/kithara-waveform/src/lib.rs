@@ -1,9 +1,3 @@
-//! A track's waveform: the rendered model, its byte codec, and the progressive
-//! analyzer that produces it.
-//!
-//! The model and its codec carry no DSP, so a consumer that receives a served
-//! waveform needs no analyzer to read one.
-
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "dsp")]

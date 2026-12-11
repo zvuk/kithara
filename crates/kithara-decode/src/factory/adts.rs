@@ -68,7 +68,6 @@ pub(in crate::factory) fn track_with_profile(
                 detail: "unsupported AAC SBR output rate",
             },
         )?)?;
-    // ADTS carries the LC core; HLS CODECS supplies the SBR/PS object type.
     let asc = (object_type << 27)
         | (frequency << 23)
         | (channels << 19)
@@ -251,7 +250,6 @@ impl AdtsFraming {
                 .checked_add(Duration::from(1_u64))
                 .ok_or(Self::OUT_OF_RANGE)?;
             let upper = base.calc_time(next).ok_or(Self::OUT_OF_RANGE)?;
-            // Fractional upper edges round into this bin; exact edges exclude a nanosecond.
             let exact_edge = base.calc_timestamp(upper) == Some(next);
             let time = crate::symphonia::track::time_to_duration(upper)
                 .ok_or(Self::OUT_OF_RANGE)?

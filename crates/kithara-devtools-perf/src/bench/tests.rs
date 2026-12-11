@@ -210,8 +210,8 @@ required-features = ["spectrum", "portable"]
     (temp, ctx, base)
 }
 
-// A child that writes to stdout and stderr before exiting, used to prove the
-// bench build path streams stderr while keeping stdout as parseable JSON.
+/// A child that writes to stdout and stderr before exiting, used to prove the
+/// bench build path streams stderr while keeping stdout as parseable JSON.
 #[cfg(unix)]
 fn stream_fixture(root: &Path, exit_code: i32) -> PathBuf {
     let source = root.join("stream_child.rs");
@@ -268,10 +268,10 @@ fn bench_output_streams_stderr_and_keeps_stdout_json() {
     assert_eq!(log.matches("stderr-before-exit").count(), 2);
 }
 
-// A child that fills stdout beyond the pipe buffer while writing a stderr
-// marker first. Proves the parent drains both pipes concurrently: a
-// sequential stderr-then-stdout reader would block on the full stdout pipe and
-// deadlock unless stdout is drained concurrently.
+/// A child that fills stdout beyond the pipe buffer while writing a stderr
+/// marker first. Proves the parent drains both pipes concurrently: a
+/// sequential stderr-then-stdout reader would block on the full stdout pipe and
+/// deadlock unless stdout is drained concurrently.
 #[cfg(unix)]
 fn pipe_pressure_fixture(root: &Path) -> PathBuf {
     let source = root.join("pipe_pressure_child.rs");
@@ -327,9 +327,9 @@ fn bench_output_drains_full_stdout_pipe_without_deadlock() {
     );
 }
 
-// A read-only file yields EBADF on write, exercising the helper's error path.
-// The helper must return the write error while still reaping the child, so the
-// child is not left running (its drop neither kills nor reaps).
+/// A read-only file yields EBADF on write, exercising the helper's error path.
+/// The helper must return the write error while still reaping the child, so the
+/// child is not left running (its drop neither kills nor reaps).
 #[cfg(unix)]
 #[test]
 fn bench_output_preserves_error_and_reaps_child() {

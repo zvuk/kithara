@@ -1,9 +1,3 @@
-//! Unified download orchestrator.
-//!
-//! [`Downloader`] owns the sole [`HttpClient`](kithara_net::HttpClient) and
-//! routes fetch commands from registered peers. Protocols register via
-//! [`Downloader::register`] and issue fetches through [`PeerHandle::execute`].
-
 #![forbid(unsafe_code)]
 
 mod batch;

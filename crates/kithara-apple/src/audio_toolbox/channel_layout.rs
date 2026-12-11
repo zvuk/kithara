@@ -50,7 +50,6 @@ impl AudioConverter {
                 &mut writable,
             )
         };
-        // Unannotated PCM has no layout property: AudioFormat reports unknown format with no payload.
         if status == i32::from_be_bytes(*b"prop")
             || (status == i32::from_be_bytes(*b"fmt?") && size == 0)
             || (status == NO_ERR && size == 0)
@@ -200,7 +199,6 @@ fn read_labels(
         .take(usize::from(channels))
     {
         let label = description[0];
-        // Unknown/unused/coordinate labels can repeat; positioned labels cannot.
         if label != 0 && label != u32::MAX && label != 100 && labels.contains(&label) {
             return Err(invalid_layout());
         }

@@ -1,9 +1,3 @@
-//! Native `MediaCodec` channel-layout conformance.
-//!
-//! These cases decode real fixtures through the platform decoder and assert the
-//! actual channel signals against the reported roles, so a compile receipt or a
-//! host mapping unit test cannot stand in for native output evidence.
-
 use std::io::Cursor;
 
 use kithara_android::media::QueueInput;

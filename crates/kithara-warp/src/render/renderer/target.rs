@@ -52,7 +52,6 @@ where
                 .build()
         };
         let prepared = build(Self::MAX_OUTPUT_FRAMES)?;
-        // Native priming can exceed the live render quantum.
         let Some(quantum) = config.render_quantum_frames().filter(|_| {
             !backend
                 .capabilities()

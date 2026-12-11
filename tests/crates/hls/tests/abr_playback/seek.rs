@@ -658,7 +658,7 @@ pub(crate) async fn abr_frozen_during_seek_resumes_after(
     const SEEK_SEGMENT: usize = 25;
     const SLOW_FROM_SEGMENT: usize = SEEK_SEGMENT + 1;
     const SLOW_BURST: usize = 20;
-    // Packaged to whole AAC and FLAC frames: 36864 frames, about 0.836 s.
+    /// Packaged to whole AAC and FLAC frames: 36864 frames, about 0.836 s.
     const SEGMENT_SECS: f64 = 0.8;
     const SEEK_TARGET: Duration = Duration::from_millis(21_300);
     const SOFT_TIMEOUT: Duration = Duration::from_secs(10);

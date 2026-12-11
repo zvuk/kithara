@@ -52,7 +52,6 @@ impl AndroidMediaExtractorDemuxer {
             codec,
             channels,
             sample_rate,
-            // AMediaExtractor reports sample times in whole microseconds.
             packet_tick: Duration::from_micros(1),
             duration: if duration_us > 0 {
                 u64::try_from(duration_us)

@@ -1,10 +1,3 @@
-//! The gallery: one program that reads its pages from disk and shows them.
-//!
-//! What the pages are made of is the toolkit's, and the library beside this
-//! binary mounts them; the suites under `tests/` check that same library. This
-//! file is only the window and the harnesses that stand in front of it, each
-//! named by a flag of its own — `--help` lists them.
-
 mod compare;
 mod offscreen;
 #[cfg(feature = "masonry")]

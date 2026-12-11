@@ -173,7 +173,7 @@ fn interior_taps(
     Ok(())
 }
 
-// Admitted endpoint projection is equivalent for every tap in the checked radius.
+/// Admitted endpoint projection is equivalent for every tap in the checked radius.
 fn clamped_offsets(
     source: i64,
     radius: i64,

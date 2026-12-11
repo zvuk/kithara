@@ -524,15 +524,11 @@ fn stream_output(command: &mut Command, log: &mut File) -> io::Result<Output> {
     let mut child = command.spawn()?;
     let mut stdout = child.stdout.take().expect("benchmark stdout is piped");
     let mut child_stderr = child.stderr.take().expect("benchmark stderr is piped");
-    // Drain stdout on its own thread so the child is never blocked on a full
-    // stdout pipe while we read stderr.
     let stdout_thread = thread::spawn(move || {
         let mut collected = Vec::new();
         stdout.read_to_end(&mut collected).map(|_| collected)
     });
 
-    // Tee stderr, preserving the first I/O error instead of returning early,
-    // so the child is still reaped and the reader joined on every exit.
     let mut stderr_collected = Vec::new();
     let mut primary_error = None;
     let mut buffer = [0_u8; 4096];

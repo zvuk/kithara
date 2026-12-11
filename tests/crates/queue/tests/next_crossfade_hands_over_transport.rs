@@ -1,10 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! A Next press crossfades into the following track and hands the deck's
-//! transport to it: once the fade lands, the queue names the incoming track
-//! as current, and Pause and Play reach the track that now sounds rather than
-//! the one the fade silenced.
-
 use std::num::NonZeroU32;
 
 use kithara::{

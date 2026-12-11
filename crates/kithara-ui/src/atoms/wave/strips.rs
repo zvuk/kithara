@@ -298,7 +298,6 @@ fn rasterise_band(buf: &mut [u8], width: usize, x: Range<usize>, y: Range<f32>, 
     for (row, pixels) in rows.enumerate().take(y_end).skip(y_start) {
         let yf: f32 = row.as_();
         let coverage = ((yf + 1.0).min(y.end) - yf.max(y.start)).clamp(0.0, 1.0);
-        // Pixels in a bar row share the same blend history.
         let pixels = pixels[x.start * 4..x.end * 4].as_chunks_mut::<4>().0;
         if let Some((first, rest)) = pixels.split_first_mut() {
             blend_opaque(first, color, coverage);
@@ -317,7 +316,6 @@ fn tile_spans(
     let count = if len <= max_tile {
         1
     } else {
-        // Reserve 1 start and 2 end pad texels so fractional tile clips stay interior.
         let core_max = max_tile.checked_sub(3)?;
         if core_max < 2 {
             return None;
@@ -334,7 +332,7 @@ fn tile_spans(
 }
 
 fn rasterise_strip(request: &StripRequest<'_>, key: StripKey) -> Option<Vec<StripTile>> {
-    // Leave atlas border room and stay strictly below iced_wgpu's async upload threshold.
+    /// Leave atlas border room and stay strictly below `iced_wgpu`'s async upload threshold.
     const MAX_EDGE: u32 = 2046;
     const MAX_RGBA_BYTES: u32 = 2 * 1024 * 1024 - 1;
     let width = request.geom.strip_width_px();

@@ -1,10 +1,3 @@
-//! Pure native backend. Knows nothing about the other backends;
-//! cross-platform code lives in `crate::common` and is re-imported here.
-//! Compiled only off wasm32 (gated in `lib.rs`). Every native build takes
-//! its logging, `WasmSend` bound, and ownership types from here; the flash
-//! backends replace the thread, time, and Tokio modules, and loom replaces
-//! the lock primitives.
-
 #[cfg(not(any(feature = "flash", feature = "loom")))]
 pub(crate) mod errors;
 #[cfg(feature = "flash")]

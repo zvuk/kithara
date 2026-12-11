@@ -1228,7 +1228,7 @@ fn interp(c: &mut Criterion) {
 
 type Crossfade = fn(&[f32], &mut [f32], NonZeroUsize, usize, usize) -> usize;
 
-// The scalar audio-join law is an independent timing control.
+/// The scalar audio-join law is an independent timing control.
 fn previous_audio_crossfade(
     outgoing: &[f32],
     output: &mut [f32],

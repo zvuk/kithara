@@ -1,13 +1,3 @@
-//! Per-thread OS snapshot taken alongside a hang dump.
-//!
-//! The quiescence engine names the thread holding an `active` credit, but it
-//! cannot say what that thread is doing: a holder spinning in a loop, a holder
-//! parked in a blocking call the engine does not model, and a credit whose
-//! thread already exited all read identically in the engine dump. The kernel
-//! distinguishes them — a spinning thread reports `R` with climbing CPU ticks,
-//! a parked one reports `S` or `D` with a `wchan` naming the wait, and an exited
-//! thread has no entry at all.
-
 use std::fs;
 
 /// Upper bound on reported threads. A wedged audio process runs a few dozen; a

@@ -207,7 +207,6 @@ impl PlayerTrack {
             if self.gap == 0 {
                 let at = sink.at(offset.saturating_add(frames));
                 let position = self.media_position();
-                // Publish the seek entry gap as a completed interval.
                 if self.clock == TrackClock::Media && self.resource.awaiting_segment() {
                     self.deferred_gap_start = Some((at, position));
                 } else {

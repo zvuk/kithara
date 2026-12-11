@@ -118,7 +118,7 @@ pub struct PcmReceiver {
     pub(super) forward: HeapCons<PcmPacket>,
     pub(super) reverse: HeapProd<PcmPacket>,
     pub(super) playing: Input<bool>,
-    // The producer and active off-RT waiters own the signal.
+    /// The producer and active off-RT waiters own the signal.
     pub(super) ready: Option<Weak<ThreadGate>>,
     pub(super) wake: Wake,
     pub(super) spec: AudioSpec,
@@ -168,7 +168,6 @@ impl PcmReceiver {
         let Some(packet) = self.pop() else {
             return false;
         };
-        // This receiver is the sole producer of the reverse ring.
         let Ok(()) = self.recycle(packet) else {
             unreachable!("the reverse reader can only free space");
         };

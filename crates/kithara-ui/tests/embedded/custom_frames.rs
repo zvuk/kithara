@@ -1,8 +1,3 @@
-//! How often the retained route paints a custom widget an application outside
-//! this workspace mounts: never while nothing changes, once when the
-//! application says its own state changed, and on every frame of an
-//! animation only while the widget still asks for one.
-
 use std::{cell::Cell, rc::Rc};
 
 use kithara_platform::time::Duration;

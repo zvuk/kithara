@@ -1,19 +1,3 @@
-//! Micro-benchmarks for the propagate-down cancel primitives
-//! (`common::cancel`): `CancelToken` and the `CancelGroup`
-//! OR-combinator. Runtime-free — `cancelled()` futures are polled by hand with
-//! a noop waker (uncancelled tokens stay `Pending`), so the numbers isolate the
-//! primitive, not a scheduler.
-//!
-//! What each group measures:
-//! - `is_cancelled` — the real-time audio produce-core read path: a single
-//!   `Acquire` load of one flag, flat in tree depth. **The headline.**
-//! - `on_cancel` — register + unregister one sync cancel-waker on a node.
-//! - `cancel` — a master `cancel()` propagating DOWN to N descendants.
-//! - `cancelled` poll churn — the `select!` cancel-safety path: register a
-//!   waiter then drop it.
-//! - creation / `child` — allocation cost (`Arc<Node>`).
-//! - `group/*` — the `CancelGroup` fan-in: `is_cancelled` polls each source
-//!   (N×O(1)); `cancelled` parks one slot per source in a single future.
 use std::{
     future::Future,
     pin::pin,

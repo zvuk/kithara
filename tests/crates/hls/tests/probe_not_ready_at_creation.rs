@@ -1,15 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Decoder construction must stay bounded when the bytes it reads are
-//! withheld, and must surface the stream's typed readiness error rather than a
-//! synthetic timeout. Releasing the body restores playback.
-//!
-//! The WAV header heads segment 0 instead of riding a separate `EXT-X-MAP`
-//! init, because the withheld unit has to be the one construction reads: a
-//! read never awaits past the unit holding its cursor, so an init leaves
-//! construction satisfied by those 44 bytes and the withheld segment asserts
-//! nothing: construction with an init returns `Ok` in 0.25 s, while reading
-//! the withheld unit spends the 1.5 s blocking-read budget and then fails.
 use std::{
     num::NonZeroUsize,
     sync::atomic::{AtomicBool, Ordering},

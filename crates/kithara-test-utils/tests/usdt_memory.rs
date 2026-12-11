@@ -1,9 +1,3 @@
-//! Memory contract of the tracing USDT backend: probes fired without pause
-//! keep the heap bounded whether nothing observes them or a scope records
-//! them far past its history cap.
-//!
-//! Android test images link the standard library dynamically, and it
-//! allocates outside the counting allocator, so the count bounds nothing there.
 #![cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 
 use std::{

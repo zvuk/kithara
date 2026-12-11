@@ -411,8 +411,6 @@ impl PlayerResource {
             } else {
                 false
             };
-            // A spent packet goes back at once: its frames leave the producer's
-            // lead within the block that used them, not the block after.
             if spent {
                 let _ = self.return_packet();
             }

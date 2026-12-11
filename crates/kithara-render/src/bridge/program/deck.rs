@@ -109,7 +109,6 @@ impl DeckProgram {
             DeckParameter::EqBand { .. } => {
                 f64::from(f32::from(GainDb::MIN))..=f64::from(f32::from(GainDb::MAX))
             }
-            // The held effect's descriptor bounds the knots when the deck takes the program.
             DeckParameter::Fx {
                 target: FxTarget::Param(_),
                 ..

@@ -290,7 +290,6 @@ impl FxUnit {
 
     fn route_changes(&self, values: &[f64]) -> bool {
         let open = opens(self.route);
-        // A reduction lets the uniform-sign scan compare several frames at once.
         values
             .iter()
             .fold(false, |changes, &value| changes | (opens(value) != open))

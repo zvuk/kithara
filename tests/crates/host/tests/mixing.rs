@@ -227,8 +227,8 @@ struct MixHarness {
 }
 
 impl MixHarness {
-    // Players are built but not started, so a level set before `play` is kept for
-    // each player's first slot.
+    /// Players are built but not started, so a level set before `play` is kept for
+    /// each player's first slot.
     async fn new(count: usize) -> Self {
         Self::with_fx(count, Vec::new()).await
     }
@@ -378,7 +378,7 @@ impl MixHarness {
         }
     }
 
-    // Removing every item empties the deck; the Host still holds it.
+    /// Removing every item empties the deck; the Host still holds it.
     async fn remove_all_items(&self) {
         let players: Vec<_> = self
             .players
@@ -413,9 +413,9 @@ impl MixHarness {
             .await
     }
 
-    // The Host ticks its decks ahead of the block. Paced at the block's real
-    // audio duration, or the render outruns the decode worker and samples
-    // underruns instead of the steady state.
+    /// The Host ticks its decks ahead of the block. Paced at the block's real
+    /// audio duration, or the render outruns the decode worker and samples
+    /// underruns instead of the steady state.
     async fn render_block(&self) -> Vec<f32> {
         let block = self.host.render(BLOCK_FRAMES).await;
         let block_frames: f64 = BLOCK_FRAMES.as_();

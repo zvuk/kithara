@@ -49,7 +49,6 @@ impl EngineLoad {
         }
         let audio_secs = to_f64(frames) / f64::from(sample_rate.max(1));
         let time_constant = consts::LOAD_TIME_CONSTANT.as_secs_f64();
-        // `1 - exp` would lose the weight of a chunk far shorter than the constant.
         let forgotten = -(-audio_secs / time_constant).exp_m1();
         let kept = f64::from(self.audio.load()) * (1.0 - forgotten);
         let fresh = time_constant * forgotten;

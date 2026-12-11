@@ -337,7 +337,6 @@ async fn open_render_request(
         request.inbox
     ));
     let (opened, lane, _) = {
-        // WHY: Source reads run on real threads, so their watchdog must not leap in virtual time.
         let _real_io = kithara_platform::flash::real_io();
         loop {
             hang_tick!();

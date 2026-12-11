@@ -1,9 +1,3 @@
-//! Production instrumentation macros and an optional test DSL.
-//!
-//! The `test` feature enables test, fixture and test-asset generation.
-//! Probe, measurement, Flash, watchdog and realtime annotations remain available
-//! without it; each keeps its caller's runtime feature selection.
-
 #[cfg(feature = "test")]
 mod asset;
 #[cfg(feature = "test")]

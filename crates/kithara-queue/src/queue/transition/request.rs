@@ -314,8 +314,6 @@ where
             repeat: None,
             chained: false,
         };
-        // An exact entry is admitted before this request replaces anything:
-        // its refusal leaves the queue as it found it.
         if matches!(bound, Some(TargetBound::At(_))) {
             return self.enter_exact(target, auto, output, out);
         }
@@ -412,9 +410,6 @@ where
         if matches!(entered, Ok(Some(_))) {
             return entered;
         }
-        // Nothing entered: the armed transition waits as it did, even when the
-        // attempt cancelled the target it took, and the successor keeps its
-        // place unless the transition released it.
         self.target = standing;
         if let Some(active) = self.active.get_mut(index)
             && active.role == Role::Incoming
@@ -613,8 +608,6 @@ where
         {
             return Ok(None);
         }
-        // A replacement takes over its slot seated and stopped; the paused
-        // source it replaces stands on the same frame until then.
         let replacement = self.active.is_replacement(index);
         let command = if replacement {
             TrackCommand::Seat {

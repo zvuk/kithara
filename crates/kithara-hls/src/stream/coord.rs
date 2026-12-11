@@ -296,7 +296,6 @@ where
     pub(crate) fn refresh_cached(&self) {
         let session = self.active_session();
         let variant = session.variant();
-        // Check completion before sampling the span so a concurrent final commit cannot outrun it.
         let completion = variant.take_cache_complete();
         let cached = variant.cached_duration(session.position());
         self.playhead.set_cached(CachedSpan::Duration(cached));

@@ -1,14 +1,3 @@
-//! What the graphics device holds for this process.
-//!
-//! The renderer's own counters see only the resources it asked for; the bulk
-//! of a frame's cost is the command-buffer storage the driver allocates
-//! underneath them, which appears in no wgpu report. The device itself does
-//! know, and answers in bytes — so a budget on the renderer is expressed
-//! against [`allocated_bytes`], not against a resource count.
-//!
-//! Every backend that cannot answer returns `None`, which a caller reports as
-//! "unmeasured" rather than as zero.
-
 /// Bytes the process's graphics device currently holds, when the platform can
 /// say.
 ///

@@ -504,7 +504,7 @@ async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
     );
 }
 
-// Session bars at 120 BPM in 4/4 on the 44.1 kHz fixture axis, numbered from one.
+/// Session bars at 120 BPM in 4/4 on the 44.1 kHz fixture axis, numbered from one.
 const BAR_32: usize = 2_734_200;
 const BAR_33: usize = 2_822_400;
 const BAR_34: usize = 2_910_600;

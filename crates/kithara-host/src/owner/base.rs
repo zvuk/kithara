@@ -793,7 +793,6 @@ impl<'a, D: ?Sized> DeckVisit<'a, D> {
     ) -> Self {
         let timed = clock.is_some();
         let clock = clock.unwrap_or_default();
-        // One read: the suspension test and the pass view see the same snapshot.
         let snapshot = record.snapshot.read();
         let pass = DeckPass {
             mix: *record.mix.config(),
@@ -939,8 +938,6 @@ impl<S: 'static, D: ?Sized + HostedDeck<S>> Drop for HostCore<S, D> {
             }
         }
         self.retire_stopped_scopes();
-        // Closing settles on a zero clock; the pass view rides along only
-        // inside an iteration.
         self.route_receipts(self.session.iteration_clock.map(|_| PassClock::default()));
     }
 }

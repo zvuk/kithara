@@ -103,7 +103,6 @@ where
         ctx: &PlanCtx<S>,
         reader: u32,
     ) -> Poll<HlsResult<RefreshProgress>> {
-        // Initialize JS-backed timers on the downloader worker that polls this peer.
         let pending = self.pending.get_or_insert_with(|| {
             Self::request(
                 self.loaders
