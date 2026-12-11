@@ -141,6 +141,15 @@ pub(crate) fn run(
         .filter_map(|l| l.split_once(consts::ARTIFACT_NOTE))
         .map(|(_, path)| path.trim().to_owned())
         .collect();
+    let mut diagnostics: Vec<String> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .rev()
+        .take(consts::DIAGNOSTIC_LINES)
+        .map(str::to_owned)
+        .collect();
+    diagnostics.reverse();
     let outcome_path = receipts.join(format!("outcome-{stamp}.json"));
     let outcome = OutcomeRecord {
         kind: consts::OUTCOME_KIND.to_owned(),
@@ -151,6 +160,7 @@ pub(crate) fn run(
         exit_code,
         notes,
         findings,
+        diagnostics,
     };
     record::write_pretty(&outcome_path, &outcome)?;
     Ok(Outcome {

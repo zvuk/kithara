@@ -1,6 +1,6 @@
 use std::{ffi::OsStr, fs, path::Path};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use tracing::info;
 
 use super::manifest::{self, CollectionStatus, CustodyManifest, MemberRole};
@@ -42,12 +42,15 @@ pub(crate) fn run(root: &Path) -> Result<()> {
         outcome.classification
     );
     let custody = manifest::collect(root, target, &outcome)?;
-    ensure!(
-        custody.collection.status == CollectionStatus::Collected,
-        "collection ended as {:?}: {}",
-        custody.collection.status,
-        custody.collection.notes.join("; ")
-    );
+    if custody.collection.status != CollectionStatus::Collected {
+        let sealed = manifest::read(&custody.path)?;
+        bail!(
+            "collection ended as {:?}: {}\n{}",
+            custody.collection.status,
+            custody.collection.notes.join("; "),
+            sealed.manifest.outcome.diagnostics.join("\n")
+        );
+    }
 
     let consumer = tempfile::tempdir().context("creating the fresh consumer")?;
     let envelope = consumer.path().join(&target.name);
