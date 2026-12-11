@@ -3,7 +3,7 @@ use std::{ffi::OsStr, fs, path::Path};
 use anyhow::{Context, Result, bail, ensure};
 use tracing::info;
 
-use super::manifest::{self, CustodyManifest, MemberRole};
+use super::manifest::{self, CollectionStatus, CustodyManifest, MemberRole};
 use crate::fuzz::{
     consts,
     invoke::{self, Classification, Scope},
