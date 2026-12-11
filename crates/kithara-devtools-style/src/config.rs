@@ -261,9 +261,9 @@ pub(crate) struct CommentHygieneConfig {
     /// Maximum number of consecutive lines a `///` or `//!` doc-block may
     /// span before flagging `size:doc`. A public contract stays short (a few
     /// lines); past that it is a document, and a document belongs in the
-    /// owning crate `README.md` per AGENTS.md. `--fix` deletes the whole
-    /// oversized block rather than keeping a truncated stump that is still
-    /// prose junk.
+    /// owning crate `README.md` per AGENTS.md. `--fix` deletes oversized
+    /// `//!` headers whole rather than keeping a truncated stump; oversized
+    /// outer `///` stays report-only.
     #[serde(default = "default_doc_block_max_lines")]
     pub(crate) doc_block_max_lines: usize,
     /// Functions with body shorter than this many lines are exempt from

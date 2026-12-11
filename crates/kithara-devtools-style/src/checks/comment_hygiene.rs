@@ -878,8 +878,8 @@ impl Edit {
 }
 
 /// Promote each prose block that sits above an item to a doc comment, remove
-/// every other reported prose block whole, and delete oversized `///` / `//!`
-/// runs whole: a comment survives only as short documentation. `reported`
+/// every other reported prose block whole, and delete oversized `//!` file
+/// headers whole: a comment survives only as short documentation. `reported`
 /// holds the first lines of the category blocks the report names, so code the
 /// report excludes keeps its prose comments.
 fn apply_fix(
@@ -909,17 +909,16 @@ fn apply_fix(
     apply_edits(src, edits)
 }
 
-/// Delete each contiguous `///` / `//!` run that exceeds the doc size limit.
-/// A truncated stump is still header junk, so the fix drops the whole block
-/// and leaves rewriting a short contract to a judgment pass. Whitelisted
-/// inline markup (`SAFETY:`, …) and `/* */` blocks stay report-only.
+/// Delete each contiguous `//!` run that exceeds the doc size limit. Those are
+/// file and module headers: a truncated stump is still prose junk, so the fix
+/// drops the whole block. Oversized outer `///` stays report-only — deleting
+/// it would strip `# Errors` contracts that clippy requires on `Result`
+/// APIs, and inventing a replacement is a judgment pass. Whitelisted inline
+/// markup and `/* */` blocks also stay report-only.
 fn size_remove_edits(cfg: &CommentHygieneConfig, src: &str, comments: &[&Comment]) -> Vec<Edit> {
     let mut edits = Vec::new();
     for run in comment_runs(comments) {
-        if run[0].kind != CommentKind::Line {
-            continue;
-        }
-        if !matches!(run[0].doc_style, DocStyle::Outer | DocStyle::Inner) {
+        if run[0].kind != CommentKind::Line || run[0].doc_style != DocStyle::Inner {
             continue;
         }
         if run.len() <= cfg.doc_block_max_lines {
@@ -1305,13 +1304,17 @@ mod tests {
     }
 
     #[test]
-    fn fix_deletes_an_oversized_item_doc_whole() {
+    fn fix_leaves_an_oversized_item_doc_for_manual_review() {
         let src = "/// one\n/// two\n/// three\n/// four\nstruct S;\n";
-        assert_eq!(fixed(src).as_deref(), Some("struct S;\n"));
+        assert!(fixed(src).is_none());
+        assert!(
+            run_all(src).iter().any(|v| v.key.contains(":size:doc")),
+            "still reported"
+        );
     }
 
     #[test]
-    fn fix_keeps_a_doc_block_at_the_limit() {
+    fn fix_keeps_a_file_header_at_the_limit() {
         let src = "//! one\n//! two\n//! three\nfn f() {}\n";
         assert!(fixed(src).is_none());
     }
