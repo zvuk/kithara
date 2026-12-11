@@ -34,7 +34,7 @@ impl ReaderEventSink for LoggingHooks {
             ReaderChunkSignal::Eof => "eof",
             _ => "other",
         };
-        self.log.lock().unwrap().chunks.push(tag);
+        self.log.lock().expect("call log").chunks.push(tag);
     }
 
     fn on_seek(&mut self, signal: ReaderSeekSignal) {
@@ -43,7 +43,7 @@ impl ReaderEventSink for LoggingHooks {
             ReaderSeekSignal::PastEof => "past_eof",
             _ => "other",
         };
-        self.log.lock().unwrap().seeks.push(tag);
+        self.log.lock().expect("call log").seeks.push(tag);
     }
 }
 

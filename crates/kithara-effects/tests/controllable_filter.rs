@@ -595,32 +595,36 @@ fn parameter_range_edges_keep_normalized_pcm_finite() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[global_allocator]
-static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+mod native {
+    use super::*;
 
-#[kithara::test(native)]
-fn filter_construction_controls_process_reset_and_rate_retune_never_allocate() {
-    let settings = FilterSettings::default();
-    let low = NonZeroU32::new(32_000).expect("rate");
-    let mut effect = assert_no_alloc::assert_no_alloc(|| FilterEffect::new(rate(), settings));
-    let knobs = vec![-0.6; 1027];
-    for (index, frames) in [0, 1, 7, 256, 1027].into_iter().enumerate() {
-        let target = knob(if index % 2 == 0 { -0.6 } else { 0.4 });
-        let retune = if index % 2 == 0 { low } else { rate() };
-        let mut planes = [vec![0.25; frames], vec![0.25; frames]];
-        assert_no_alloc::assert_no_alloc(|| {
-            effect.update_sample_rate(retune);
-            effect.configure(target);
-            effect
-                .process(&mut planes, 0..frames)
-                .expect("glide output");
-            effect
-                .process_program(&mut planes, 0..frames, &knobs[..frames])
-                .expect("program output");
-            effect.advance(frames);
-            effect.reset();
-        });
-        assert!(planes.iter().all(|plane| plane.len() == frames));
+    #[global_allocator]
+    static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+    #[kithara::test(native)]
+    fn filter_construction_controls_process_reset_and_rate_retune_never_allocate() {
+        let settings = FilterSettings::default();
+        let low = NonZeroU32::new(32_000).expect("rate");
+        let mut effect = assert_no_alloc::assert_no_alloc(|| FilterEffect::new(rate(), settings));
+        let knobs = vec![-0.6; 1027];
+        for (index, frames) in [0, 1, 7, 256, 1027].into_iter().enumerate() {
+            let target = knob(if index % 2 == 0 { -0.6 } else { 0.4 });
+            let retune = if index % 2 == 0 { low } else { rate() };
+            let mut planes = [vec![0.25; frames], vec![0.25; frames]];
+            assert_no_alloc::assert_no_alloc(|| {
+                effect.update_sample_rate(retune);
+                effect.configure(target);
+                effect
+                    .process(&mut planes, 0..frames)
+                    .expect("glide output");
+                effect
+                    .process_program(&mut planes, 0..frames, &knobs[..frames])
+                    .expect("program output");
+                effect.advance(frames);
+                effect.reset();
+            });
+            assert!(planes.iter().all(|plane| plane.len() == frames));
+        }
     }
 }
 

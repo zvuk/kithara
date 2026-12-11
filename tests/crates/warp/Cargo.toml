@@ -37,6 +37,7 @@ kithara-derive = { workspace = true, optional = true }
 kithara-integration-tests = { workspace = true, optional = true, features = ["all", "analysis"] }
 kithara-test-utils = { workspace = true, features = ["test", "temp-dir"] }
 
+assert_no_alloc = { workspace = true }
 delegate = { workspace = true, optional = true }
 num-traits = { workspace = true }
 serde = { workspace = true, optional = true }
@@ -59,6 +60,10 @@ workspace = true
 name = "warp"
 path = "tests/suite.rs"
 required-features = ["stretch-signalsmith"]
+
+[[test]]
+name = "render_context"
+path = "tests/render_context.rs"
 
 [[test]]
 name = "warp_playback"
