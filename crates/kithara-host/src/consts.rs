@@ -4,12 +4,16 @@ use kithara_platform::time::Duration;
 
 pub(crate) const SESSION_PUMP_INTERVAL: Duration = Duration::from_millis(10);
 
-/// Web output is partitioned into the existing 128-frame graph processing quantum.
 #[cfg(target_arch = "wasm32")]
-pub(crate) const WEB_RENDER_QUANTUM: usize = 128;
-/// Stereo interleaved storage for one web processing quantum.
+mod wasm {
+    /// Web output is partitioned into the existing 128-frame graph processing quantum.
+    pub(crate) const WEB_RENDER_QUANTUM: usize = 128;
+    /// Stereo interleaved storage for one web processing quantum.
+    pub(crate) const WEB_OUTPUT_SAMPLES: usize = 256;
+}
+
 #[cfg(target_arch = "wasm32")]
-pub(crate) const WEB_OUTPUT_SAMPLES: usize = 256;
+pub(crate) use wasm::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -84,18 +88,16 @@ pub(crate) const GRAPH_BLOCK_FRAMES: usize = 128;
 #[cfg(test)]
 pub(crate) const STEREO_CHANNELS: usize = 2;
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const RING_ADMISSION_SAMPLE_RATE: u32 = 48_000;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod native_test {
+    pub(crate) const RING_ADMISSION_SAMPLE_RATE: u32 = 48_000;
+    pub(crate) const RING_ADMISSION_BLOCK_FRAMES: u32 = 512;
+    /// The thread a test session that holds probe decks runs on.
+    pub(crate) const DECK_SESSION: &str = "host-deck-session";
+}
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const RING_ADMISSION_BLOCK_FRAMES: u32 = 512;
-
-/// The thread a test session that holds probe decks runs on.
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const DECK_SESSION: &str = "host-deck-session";
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use native_test::*;
 
 #[cfg(test)]
 pub(crate) const TRANSPORT_BLOCK_FRAMES: usize = 480;
