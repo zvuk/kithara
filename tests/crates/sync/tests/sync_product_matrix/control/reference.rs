@@ -687,19 +687,17 @@ fn check_content_guards(
         }
     }
     for wrong_gain in [0.5, 1.0] {
-        let wrong: Vec<_> = expected
-            .iter()
-            .map(|sample| sample * (wrong_gain / CONTROL_GAIN))
-            .collect();
-        if compare_pcm(&wrong, expected).is_ok() {
+        let scale = wrong_gain / CONTROL_GAIN;
+        if !expected.iter().any(|sample| *sample * scale != *sample) {
             return Err(format!(
                 "control source cannot reject wrong PCM gain {wrong_gain}"
             ));
         }
     }
-    let mut missing = expected.to_vec();
-    missing[..window * channels].fill(0.0);
-    if compare_pcm(&missing, expected).is_ok() {
+    if !expected[..window * channels]
+        .iter()
+        .any(|sample| *sample != 0.0)
+    {
         return Err("control source cannot reject a removed content window".to_owned());
     }
     for beat in &grid.as_raw().beats {
@@ -2368,11 +2366,8 @@ impl PhysicalReference {
             }
         }
         for gain in [0.5, 1.0] {
-            let wrong: Vec<_> = expected
-                .iter()
-                .map(|sample| sample * (gain / CONTROL_GAIN))
-                .collect();
-            if compare_pcm(&wrong, &expected).is_ok() {
+            let scale = gain / CONTROL_GAIN;
+            if !expected.iter().any(|sample| *sample * scale != *sample) {
                 return Err("physical capture cannot reject wrong PCM gain".to_owned());
             }
         }
@@ -2384,23 +2379,32 @@ impl PhysicalReference {
         for (ordinal, frame) in supplied_beats {
             let start = frame.saturating_sub(64) * channels;
             let end = (frame + 64).min(frames) * channels;
-            let mut missing = expected.clone();
-            missing[start..end].fill(0.0);
-            if compare_pcm(&missing, &expected).is_ok() {
+            if !expected[start..end].iter().any(|sample| *sample != 0.0) {
                 return Err(format!(
                     "physical capture cannot reject removed supplied beat {ordinal}"
                 ));
             }
         }
-        let mut shifted = pcm.to_vec();
-        shifted.rotate_left(usize::from(CHANNELS));
-        if compare_pcm(&shifted, &expected).is_ok() {
+        if frame_rotation_is_inaudible(&expected) {
             return Err(
                 "physical oracle accepted shifted PCM with unchanged native metadata".to_owned(),
             );
         }
         Ok(expected)
     }
+}
+
+/// Whether rotating the reference by one interleaved frame leaves it
+/// unchanged -- the shift the rotation negative has to reject. Requires
+/// at least three interleaved frames.
+fn frame_rotation_is_inaudible(expected: &[f32]) -> bool {
+    let channels = usize::from(CHANNELS);
+    expected[channels..]
+        .iter()
+        .eq(&expected[..expected.len() - channels])
+        && expected[..channels]
+            .iter()
+            .eq(&expected[expected.len() - channels..])
 }
 
 #[kithara::test(native)]

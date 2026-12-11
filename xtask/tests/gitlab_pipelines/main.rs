@@ -842,8 +842,6 @@ fn every_gitlab_suite_run_uploads_its_own_hang_dumps() {
                             .iter()
                             .filter_map(toml::Value::as_str)
                             .collect::<Vec<_>>();
-                        // `--no-run` builds the suite and starts no test, so the
-                        // step has no dump to place beside the checkout.
                         matches!(args.as_slice(), ["test", "run", ..])
                             && !args.contains(&"--no-run")
                     })

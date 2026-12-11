@@ -9,8 +9,6 @@ use crate::{
         FfiPlaybackOrder, FfiPlayerSnapshot, FfiRepeatMode,
     },
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{config::FfiPlayerConfig, meter::FfiOutputMeter};
 
 /// FFI-facing audio player. A thin facade over the platform-selected
 /// `Inner` engine (`NativeInner` on Apple / Android, `WasmInner` on
@@ -30,23 +28,6 @@ pub struct AudioPlayer {
 /// Methods exported across the FFI boundary.
 #[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), uniffi::export)]
 impl AudioPlayer {
-    #[cfg(not(target_arch = "wasm32"))]
-    #[cfg_attr(
-        all(feature = "uniffi", not(target_arch = "wasm32")),
-        uniffi::constructor
-    )]
-    /// # Errors
-    /// Returns an error when the player configuration cannot be created,
-    /// including a playing rate that is not a finite number.
-    pub fn new(config: FfiPlayerConfig) -> Result<Arc<Self>, FfiError> {
-        let rate_change = super::rate::prepare_change(config.playing_rate)?;
-        let player = Arc::new(Self {
-            inner: Inner::new(config)?,
-        });
-        player.inner.configure_track(rate_change)?;
-        Ok(player)
-    }
-
     pub fn action_at_item_end(&self) -> FfiActionAtItemEnd {
         self.inner.action_at_item_end()
     }
@@ -251,15 +232,6 @@ impl AudioPlayer {
         self.inner.set_muted(muted)
     }
 
-    /// Opens a reader of this player's output peaks after its volume and mute.
-    ///
-    /// # Errors
-    /// Returns a closed player.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn open_output_meter(&self) -> Result<Arc<FfiOutputMeter>, FfiError> {
-        self.inner.open_output_meter().map(Arc::new)
-    }
-
     pub fn set_observer(self: &Arc<Self>, observer: Arc<dyn PlayerObserver>) {
         self.inner.set_observer(observer);
     }
@@ -353,12 +325,45 @@ impl AudioPlayer {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use kithara::platform::sync::Arc;
+
+    use super::AudioPlayer;
+    use crate::{Inner, config::FfiPlayerConfig, meter::FfiOutputMeter, types::FfiError};
+
+    /// Methods exported across the FFI boundary on the native targets.
+    #[cfg_attr(feature = "uniffi", uniffi::export)]
+    impl AudioPlayer {
+        #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+        /// # Errors
+        /// Returns an error when the player configuration cannot be created,
+        /// including a playing rate that is not a finite number.
+        pub fn new(config: FfiPlayerConfig) -> Result<Arc<Self>, FfiError> {
+            let rate_change = crate::player::rate::prepare_change(config.playing_rate)?;
+            let player = Arc::new(Self {
+                inner: Inner::new(config)?,
+            });
+            player.inner.configure_track(rate_change)?;
+            Ok(player)
+        }
+
+        /// Opens a reader of this player's output peaks after its volume and mute.
+        ///
+        /// # Errors
+        /// Returns a closed player.
+        pub fn open_output_meter(&self) -> Result<Arc<FfiOutputMeter>, FfiError> {
+            self.inner.open_output_meter().map(Arc::new)
+        }
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use kithara::platform::sync::mpsc::{Receiver, Sender, channel};
 
     use super::*;
-    use crate::types::FfiPlayerEvent;
+    use crate::{config::FfiPlayerConfig, types::FfiPlayerEvent};
 
     struct ChannelObserver {
         sender: Sender<FfiPlayerEvent>,

@@ -176,6 +176,8 @@ pub(crate) struct OutcomeRecord {
     pub(crate) notes: Vec<String>,
     #[serde(default)]
     pub(crate) findings: Vec<String>,
+    #[serde(default)]
+    pub(crate) diagnostics: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

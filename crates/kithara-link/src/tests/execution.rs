@@ -721,7 +721,10 @@ async fn a_seek_before_a_queued_start_keeps_the_latest_cue_without_another_play(
                         mark,
                         withdrawn.take().expect("old Start")
                     ),
-                    kithara_play::Settled::Pending
+                    kithara_play::Settled::Rejected {
+                        reason: Rejection::Stale,
+                        ..
+                    }
                 ));
             }
             EntryDelivery::WithdrawnStart => {}
@@ -790,7 +793,10 @@ async fn a_seek_before_a_queued_start_keeps_the_latest_cue_without_another_play(
                 mark,
                 withdrawn.take().expect("late old Start")
             ),
-            kithara_play::Settled::Pending
+            kithara_play::Settled::Rejected {
+                reason: Rejection::Stale,
+                ..
+            }
         ));
     }
     let snapshot = deck.snapshot();

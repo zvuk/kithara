@@ -42,18 +42,23 @@ gate:
     just lint fast
     just test run --lane=tooling '--narrow=package(xtask)' --retries=0
 
-# Full CI chain: fast checks, xtask tests, quality scans, idioms, and struct twins.
-# It runs every idiom check below, so it takes the shared part directly rather
-# than through `fast`, whose two-check pass it would then repeat.
-full:
+# Every static gate, with no test execution: the scan chain CI's lint lane runs,
+# and the first half of `full`. Keeping the scans ahead of any test keeps a test
+# failure from hiding a scan result.
+static:
     just lint _shared
-    just test run --lane=tooling '--narrow=package(xtask)' --retries=0
     just quality unimock-check
     just quality rstest-audit
     just quality trait-mock-audit
     just quality trait-mock-exceptions
     just lint idioms
     just lint similarity --gate
+
+# Complete standalone chain: every static gate, then the tooling tests. CI runs
+# the static half in `linux-lint` and the tests once in `linux-tooling`.
+full:
+    just lint static
+    just test run --lane=tooling '--narrow=package(xtask)' --retries=0
 
 # Deterministic offline Tier 1 validation for Kithara-owned skills (skips
 # upstream vendor skills marked with `generatedBy:`).

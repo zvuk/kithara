@@ -99,8 +99,6 @@ impl FfiAssetLayout for NativeLayout {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     use std::{
         path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
@@ -399,20 +397,26 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[kithara::test]
-    fn non_utf8_local_source_is_rejected_without_lossy_conversion() {
-        let path = PathBuf::from(OsString::from_vec(vec![b'/', 0xff]));
-        let source = AssetSource::Local { path };
-        // An unstubbed `Unimock` panics on any call, so reaching the foreign
-        // delegate at all fails the test.
-        let store = FfiStore::builder(pools::build().expect("valid FFI pool policy"))
-            .backend(StorageBackend::Memory)
-            .layouts(AssetLayoutRegistry::new(layout(Unimock::new(()))))
-            .build();
-        let error = store
-            .scope::<Unimock>(&source)
-            .expect_err("non-UTF-8 source must be rejected");
+    mod unix {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-        assert!(matches!(error, AssetsError::InvalidKey));
+        use super::{super::*, *};
+
+        #[kithara::test]
+        fn non_utf8_local_source_is_rejected_without_lossy_conversion() {
+            let path = PathBuf::from(OsString::from_vec(vec![b'/', 0xff]));
+            let source = AssetSource::Local { path };
+            // An unstubbed `Unimock` panics on any call, so reaching the foreign
+            // delegate at all fails the test.
+            let store = FfiStore::builder(pools::build().expect("valid FFI pool policy"))
+                .backend(StorageBackend::Memory)
+                .layouts(AssetLayoutRegistry::new(layout(Unimock::new(()))))
+                .build();
+            let error = store
+                .scope::<Unimock>(&source)
+                .expect_err("non-UTF-8 source must be rejected");
+
+            assert!(matches!(error, AssetsError::InvalidKey));
+        }
     }
 }
