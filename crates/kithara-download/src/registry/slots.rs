@@ -70,6 +70,13 @@ impl Slots {
         self.slots.iter().any(|slot| !slot.is_empty())
     }
 
+    /// Whether any High-priority (demand/seek) work is queued. Used to decide
+    /// if the urgent-slot reserve should keep the scheduler awake. High-cmd
+    /// slots are 0 (HighHigh) and 2 (LowHigh) in the 2×2 (peer, cmd) map.
+    pub(super) fn has_high_work(&self) -> bool {
+        !self.slots[0].is_empty() || !self.slots[2].is_empty()
+    }
+
     delegate::delegate! {
         to self.urgent_notify {
             #[call(notify_one)]

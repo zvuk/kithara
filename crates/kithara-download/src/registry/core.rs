@@ -136,11 +136,31 @@ impl Registry {
             aggregate.drained_cmds += stats.drained_cmds;
             aggregate.peer_batches += stats.peer_batches;
             self.reschedule();
-            let capacity = inner.inflight.load(Ordering::Relaxed) < inner.config.max_concurrent;
+            let inflight = inner.inflight.load(Ordering::Relaxed);
+            let capacity = inflight < inner.config.max_concurrent;
+            // Account for the urgent-slot reserve: when only Low work remains
+            // and the reserve blocks it, there is nothing to dispatch — park
+            // instead of busy-spinning on has_work && capacity.
+            let reserve = inner
+                .config
+                .urgent_slot_reserve
+                .min(inner.config.max_concurrent.saturating_sub(1));
+            let low_room = inner
+                .config
+                .max_concurrent
+                .saturating_sub(reserve)
+                .saturating_sub(inner.inflight_low.load(Ordering::Relaxed));
+            let can_dispatch_low = low_room > 0;
+            let has_high_work = self.slots.has_high_work();
+            let has_work_now = if can_dispatch_low || has_high_work {
+                self.slots.has_work()
+            } else {
+                false
+            };
             if deadline_elapsed
                 || aggregate.abr_ticked
                 || !self.cancelled.is_empty()
-                || (self.slots.has_work() && capacity)
+                || (has_work_now && capacity)
             {
                 Poll::Ready(())
             } else {
