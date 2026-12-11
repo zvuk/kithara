@@ -39,7 +39,7 @@ mod apple_fused {
 
     use kithara::{
         assets::{AssetStore, StorageBackend},
-        audio::{AudioConfig, AudioRead},
+        audio::{AudioConfig, AudioRead, AudioSession},
         decode::DecoderBackend,
         file::{File, FileConfig, FileSrc},
         platform::{time::Duration, tokio::task::spawn_blocking},

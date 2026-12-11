@@ -196,15 +196,15 @@ mod native {
     }
 
     pub(super) struct ListeningArtifacts<'a> {
-        case: &'a Case,
-        decks: Vec<Deck>,
-        final_mix: &'a CapturedAudio,
-        mix_level: f32,
-        oracles: &'a OracleReports,
-        audio_levels: &'a [AudioLevelReport],
-        matched_mix: &'a MatchedMixAudio,
-        signals: &'a [(String, AudioRole, &'a [f32])],
-        failures: &'a [String],
+        pub(super) case: &'a Case,
+        pub(super) decks: Vec<Deck>,
+        pub(super) final_mix: &'a CapturedAudio,
+        pub(super) mix_level: f32,
+        pub(super) oracles: &'a OracleReports,
+        pub(super) audio_levels: &'a [AudioLevelReport],
+        pub(super) matched_mix: &'a MatchedMixAudio,
+        pub(super) signals: &'a [(String, AudioRole, &'a [f32])],
+        pub(super) failures: &'a [String],
     }
 
     pub(super) fn write_listening_artifacts(input: ListeningArtifacts<'_>) {

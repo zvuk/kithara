@@ -149,12 +149,6 @@ mod native {
     }
 }
 
-#[cfg(not(target_os = "android"))]
-use native::{
-    NativeGaplessEncoding, encoded_clock_domain_track, implicit_sbr_media, open_implicit_audio,
-    remaining_implicit_pcm,
-};
-
 #[cfg(target_os = "android")]
 mod platform {
     use kithara::decode::DecoderBackend;
@@ -186,7 +180,7 @@ fn itunsmpb_mux_probe_roundtrip_preserves_pcm_counts(
     use kithara_test_fixtures::fmp4::{GaplessEncoding, mux_audio_track};
 
     let region = pools();
-    let track = encoded_clock_domain_track(codec, bit_rate, &region);
+    let track = native::encoded_clock_domain_track(codec, bit_rate, &region);
     let info = track.media_info.clone();
     assert_eq!(track.timescale, 24_000);
     assert_eq!(track.media_info.sample_rate, Some(48_000));
@@ -257,7 +251,7 @@ fn edts_mux_roundtrip_preserves_pcm_counts(#[case] codec: AudioCodec, #[case] bi
     use kithara::decode::{DecoderChunkOutcome, GaplessInfo};
     use kithara_test_fixtures::fmp4::{GaplessEncoding, mux_audio_track};
 
-    let track = encoded_clock_domain_track(codec, bit_rate, &pools());
+    let track = native::encoded_clock_domain_track(codec, bit_rate, &pools());
     assert_eq!(track.media_info.sample_rate, Some(48_000));
     assert_eq!(track.timescale, 24_000);
     assert!(track.codec_delay > 0);
@@ -302,7 +296,7 @@ async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
     let encode_region = region.clone();
     let (stored, first_raw, leading) = spawn_blocking(move || {
         let (bytes, info, leading) =
-            implicit_sbr_media(&encode_region, NativeGaplessEncoding::Edts);
+            native::implicit_sbr_media(&encode_region, native::NativeGaplessEncoding::Edts);
         let output_rate = NonZeroU32::new(48_000).expect("output rate");
         let core_rate = NonZeroU32::new(24_000).expect("core rate");
         let mut raw = DecoderFactory::create_from_media_info(
@@ -386,12 +380,12 @@ fn encoder_delay_resampled_sbr_settles_geometry_and_prepared_origin(#[case] decl
     };
 
     let region = pools();
-    let (bytes, _, leading) = implicit_sbr_media(
+    let (bytes, _, leading) = native::implicit_sbr_media(
         &region,
         if declared {
-            NativeGaplessEncoding::Edts
+            native::NativeGaplessEncoding::Edts
         } else {
-            NativeGaplessEncoding::None
+            native::NativeGaplessEncoding::None
         },
     );
     let target_rate = NonZeroU32::new(96_000).expect("output rate");
@@ -472,14 +466,15 @@ async fn an_implicit_sbr_seek_before_first_output_matches_the_prepared_seek(
     };
 
     let stored = spawn_blocking(|| {
-        let (bytes, _, _) = implicit_sbr_media(&pools(), NativeGaplessEncoding::Edts);
+        let (bytes, _, _) =
+            native::implicit_sbr_media(&pools(), native::NativeGaplessEncoding::Edts);
         let mut file = tempfile::NamedTempFile::new().expect("local encoded source");
         file.write_all(&bytes).expect("write encoded source");
         file
     })
     .await
     .expect("real packet preparation");
-    let mut reference = open_implicit_audio(stored.path()).await;
+    let mut reference = native::open_implicit_audio(stored.path()).await;
     loop {
         match reference.next_chunk().expect("prepare reference PCM") {
             ChunkOutcome::Chunk(chunk) => {
@@ -490,7 +485,7 @@ async fn an_implicit_sbr_seek_before_first_output_matches_the_prepared_seek(
             ChunkOutcome::Eof { .. } => panic!("reference must have audible PCM"),
         }
     }
-    let mut subject = open_implicit_audio(stored.path()).await;
+    let mut subject = native::open_implicit_audio(stored.path()).await;
     assert_eq!(
         subject.spec().sample_rate.get(),
         24_000,
@@ -499,8 +494,8 @@ async fn an_implicit_sbr_seek_before_first_output_matches_the_prepared_seek(
     let target = Duration::from_millis(target_ms);
     reference.seek(target).expect("prepared reference seek");
     subject.seek(target).expect("pre-output subject seek");
-    let expected = remaining_implicit_pcm(&mut reference).await;
-    let actual = remaining_implicit_pcm(&mut subject).await;
+    let expected = native::remaining_implicit_pcm(&mut reference).await;
+    let actual = native::remaining_implicit_pcm(&mut subject).await;
     if target_ms == 1_000 {
         use kithara::audio::{AudioReadError, DecodeErrorKind, FailureSource, TrackFailureKind};
         for (path, result) in [("prepared", expected), ("pre-output", actual)] {

@@ -28,7 +28,7 @@ use kithara_test_utils::kithara;
 
 #[cfg(not(target_os = "android"))]
 mod native {
-    use std::{io::Cursor, num::NonZeroU32, sync::Arc};
+    use std::{io::Cursor, num::NonZeroU32};
 
     use ::kithara::{
         assets::{AssetStore, StorageBackend},
@@ -36,6 +36,7 @@ mod native {
         decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory},
         file::{File, FileConfig},
         platform::{
+            sync::Arc,
             time::Duration,
             tokio::task::{spawn_blocking, yield_now},
         },
