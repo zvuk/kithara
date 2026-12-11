@@ -1,3 +1,8 @@
+//! A decoder's source clock change ends the outgoing source by the true-EOF
+//! law and starts the incoming source at the phase its last output left.
+//! A source command during or after that cut starts the incoming source on
+//! its own entry; a control change keeps the phase.
+
 use std::num::NonZeroU64;
 
 use kithara_audio::WaitingReason;
@@ -106,18 +111,6 @@ struct ClockSource {
 impl AudioSource for ClockSource {
     type Chunk = AudioChunk;
 
-    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
-        Some(self.stamp)
-    }
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
-
-    fn prepare_deferred(&mut self) -> Option<AudioSpec> {
-        Some(*self.stamp.spec())
-    }
-
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         Ok(SeekOutcome::Landed {
             target,
@@ -130,6 +123,18 @@ impl AudioSource for ClockSource {
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
+
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
+    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
+        Some(self.stamp)
+    }
+
+    fn prepare_deferred(&mut self) -> Option<AudioSpec> {
+        Some(*self.stamp.spec())
+    }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         match self.chunks.pop_front() {
@@ -193,6 +198,15 @@ impl Lane {
         }
     }
 
+    fn push(&mut self, chunk: AudioChunk) {
+        self.source.source.chunks.push_back(chunk);
+    }
+
+    /// The decoder publishes `revision` before any of its PCM.
+    fn publish(&mut self, revision: u64, spec: AudioSpec) {
+        self.source.source.stamp = SourceDiscontinuity::new(revision, spec);
+    }
+
     /// The decoder moves to `revision`, whose source starts at `start`.
     fn change_clock(&mut self, pools: &PoolRegion<TestPools>, revision: u64, start: u64) {
         self.publish(revision, stereo());
@@ -203,26 +217,11 @@ impl Lane {
         self.source.source.ended = true;
     }
 
-    fn metas(&self) -> impl Iterator<Item = &AudioChunkInfo> {
-        self.emitted.iter().map(|output| &output.meta)
-    }
-
-    /// The decoder publishes `revision` before any of its PCM.
-    fn publish(&mut self, revision: u64, spec: AudioSpec) {
-        self.source.source.stamp = SourceDiscontinuity::new(revision, spec);
-    }
-
-    fn push(&mut self, chunk: AudioChunk) {
-        self.source.source.chunks.push_back(chunk);
-    }
-
-    /// Every sample `revision` emitted, in order.
-    fn samples(&self, revision: u64) -> Vec<f32> {
-        self.emitted
-            .iter()
-            .filter(|output| output.meta.source_revision == revision)
-            .flat_map(|output| output.samples.iter().copied())
-            .collect()
+    fn staged(&self) -> usize {
+        self.source
+            .render_input
+            .as_ref()
+            .map_or(0, |input| input.len() / 2)
     }
 
     fn send(&mut self, command: LaneCommand) {
@@ -241,11 +240,17 @@ impl Lane {
             .expect("the lane has room for the command");
     }
 
-    fn staged(&self) -> usize {
-        self.source
-            .render_input
-            .as_ref()
-            .map_or(0, |input| input.len() / 2)
+    fn metas(&self) -> impl Iterator<Item = &AudioChunkInfo> {
+        self.emitted.iter().map(|output| &output.meta)
+    }
+
+    /// Every sample `revision` emitted, in order.
+    fn samples(&self, revision: u64) -> Vec<f32> {
+        self.emitted
+            .iter()
+            .filter(|output| output.meta.source_revision == revision)
+            .flat_map(|output| output.samples.iter().copied())
+            .collect()
     }
 
     /// One lane step under a scheduler that prepares deferred decoder work
