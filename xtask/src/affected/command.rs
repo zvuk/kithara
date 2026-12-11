@@ -922,7 +922,9 @@ mod tests {
                                 arguments.next();
                             }
                         }
-                        "--ignore-default-filter" | "--timings" | "--locked" => {}
+                        // `graph_options` drops `--no-run` because the graph
+                        // command always adds it right after `test`.
+                        "--ignore-default-filter" | "--timings" | "--locked" | "--no-run" => {}
                         "--" => break,
                         _ => expected.push(argument.clone()),
                     }

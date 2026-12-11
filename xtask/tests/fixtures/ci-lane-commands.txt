@@ -3580,6 +3580,12 @@
   just test test-utils
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network-manual --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / branch
   <require os> linux
   <require tools> cargo just sccache kache
@@ -3589,6 +3595,12 @@
     KITHARA_HANG_PREKILL_SECS=110
     RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --draft --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --draft --lane=network-manual --no-run
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / platforms
@@ -3602,6 +3614,12 @@
   just test test-utils
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network-manual --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / merge-request
   <require os> linux
   <require tools> cargo just sccache kache
@@ -3611,6 +3629,12 @@
     KITHARA_HANG_PREKILL_SECS=110
     RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network-manual --no-run
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / quarantine
@@ -3624,6 +3648,12 @@
   just test test-utils
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network-manual --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / main
   <require os> linux
   <require tools> cargo just sccache kache
@@ -3633,6 +3663,12 @@
     KITHARA_HANG_PREKILL_SECS=110
     RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network-manual --no-run
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / nightly
@@ -3646,6 +3682,12 @@
   just test test-utils
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network-manual --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / weekly
   <require os> linux
   <require tools> cargo just sccache kache
@@ -3657,6 +3699,12 @@
   just test test-utils
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network-manual --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
 # linux-test-simulated-clock / release
   <require os> linux
   <require tools> cargo just sccache kache
@@ -3666,6 +3714,12 @@
     KITHARA_HANG_PREKILL_SECS=110
     RUSTUP_TOOLCHAIN=1.100.0
   just test test-utils
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network --no-run
+    CARGO_BUILD_JOBS=2
+    RUSTUP_TOOLCHAIN=1.100.0
+  just test run --lane=network-manual --no-run
     CARGO_BUILD_JOBS=2
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-tooling / bench

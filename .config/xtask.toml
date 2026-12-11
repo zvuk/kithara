@@ -5316,6 +5316,22 @@ steps = [
     "test",
     "test-utils",
   ], label = "Test utilities at checked-out revision", env = { CARGO_BUILD_JOBS = "2" } },
+  # `required-features` hides these targets from `cargo check --workspace` and
+  # `cargo clippy --all-targets`, and the lane that runs them is manual and
+  # main-only, so before this step no pull request compiled them. Build them
+  # without running: their tests reach hosts no runner serves.
+  { args = [
+    "test",
+    "run",
+    "--lane=network",
+    "--no-run",
+  ], label = "Network test targets build", env = { CARGO_BUILD_JOBS = "2" } },
+  { args = [
+    "test",
+    "run",
+    "--lane=network-manual",
+    "--no-run",
+  ], label = "Network-manual test targets build", env = { CARGO_BUILD_JOBS = "2" } },
 ]
 role = "gate"
 kinds_gitlab = ["merge-request"]
