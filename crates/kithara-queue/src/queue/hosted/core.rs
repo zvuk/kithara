@@ -104,7 +104,7 @@ where
         if let Err(error) = self.release_tails(out) {
             warn!(%error, "outgoing queue track could not release");
         }
-        if let Err(error) = self.transition_loaded(out) {
+        if let Err(error) = self.enter_armed(out) {
             warn!(%error, "loaded queue target could not enter");
         }
         self.reap_released();
@@ -402,7 +402,7 @@ where
         if let Err(error) = self.tick_deadlines(now, output, out) {
             warn!(%error, "queue deadline could not advance");
         }
-        if let Err(error) = self.transition_loaded(out) {
+        if let Err(error) = self.enter_armed(out) {
             warn!(%error, "loaded queue target could not enter");
         }
         self.reap_released();

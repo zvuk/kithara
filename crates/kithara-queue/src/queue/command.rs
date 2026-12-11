@@ -391,27 +391,30 @@ where
             target.set_playing(false);
             return Ok(None);
         }
-        if self.target.is_some_and(|target| {
+        let changing = self.target.is_some_and(|target| {
             target.playing
                 && self.current == Some(target.to)
                 && self.tracks.is_changing_source(target.to)
-        }) {
-            self.cancel_target(out)?;
-        }
-        if self.active_current_index().is_none() && self.target.is_some() {
+        });
+        if !changing && self.active_current_index().is_none() && self.target.is_some() {
             self.withdraw_transition(out)?;
             self.target
                 .as_mut()
                 .ok_or(PlayError::NotReady)?
                 .set_playing(false);
-            return self.transition_loaded(out).map_err(Into::into);
+            return self.enter_armed(out).map_err(Into::into);
+        }
+        // The sounding track takes its stop before the queue drops what it
+        // armed: a refusal leaves everything armed.
+        let sent = self.transport(TrackCommand::Pause { at }, out)?;
+        if changing {
+            self.cancel_target(out)?;
         }
         if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
             target.set_playing(false);
         }
         self.cancel_auto(out)?;
-        self.transport(TrackCommand::Pause { at }, out)
-            .map_err(Into::into)
+        Ok(sent)
     }
 
     fn play_at(
@@ -450,10 +453,12 @@ where
             );
         }
         if self.active_current_index().is_some() {
+            // The sounding track takes its start before the armed transition
+            // is told to play: a refusal leaves the transition as it was.
+            let sent = self.transport(TrackCommand::Play { at }, out)?;
             if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
                 target.set_playing(true);
             }
-            let sent = self.transport(TrackCommand::Play { at }, out)?;
             if let Some(id) = self.current {
                 self.tracks.set_status(id, TrackStatus::Consumed);
             }
@@ -463,7 +468,7 @@ where
                 .as_mut()
                 .ok_or(PlayError::NotReady)?
                 .set_playing(true);
-            self.transition_loaded(out).map_err(Into::into)
+            self.enter_armed(out).map_err(Into::into)
         } else {
             self.next_target(
                 Transition::None,
@@ -683,20 +688,26 @@ where
         to: Position,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if let Some(id) = self
+        let changing = self
             .current
-            .filter(|id| self.tracks.is_changing_source(*id))
-        {
+            .filter(|id| self.tracks.is_changing_source(*id));
+        if let Some(id) = changing {
             if self.pending_handover.is_some() {
                 return Err(QueueError::NotReady(id));
             }
-            self.cancel_target(out)?;
+            if self
+                .target
+                .is_some_and(|target| self.seat_in_flight(target))
+            {
+                return Err(QueueError::NotReady(id));
+            }
         }
         let index = self.active_current_index().or_else(|| {
             self.target
                 .and_then(|target| self.incoming_index(target.to))
         });
         let Some(index) = index else {
+            self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
         };
@@ -704,15 +715,18 @@ where
         if !matches!(self.held_position, Some(SeekPosition::Pending { .. }))
             && Self::holds_position(&active.track, to)
         {
+            self.yield_staged_source(changing, out)?;
             self.held_position = None;
             return Ok(None);
         }
         if matches!(active.load, Some(LoadState::Opening(_))) {
+            self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
         }
         let item = active.item;
         let sent = active.track.seek(to, out)?;
+        self.yield_staged_source(changing, out)?;
         self.withdraw_auto(out)?;
         self.held_position = sent.map(|sent| SeekPosition::Pending {
             item,
@@ -721,6 +735,21 @@ where
             segment: None,
         });
         Ok(sent.map(SeekBatch::seq))
+    }
+
+    /// A staged source change gives way to a seek that reaches the sounding
+    /// track. A seek that sends nothing yields it at once, since nothing can
+    /// refuse it; one that reaches the track yields it only once the track
+    /// took it, so a refusal leaves the change staged.
+    fn yield_staged_source(
+        &mut self,
+        changing: Option<TrackId>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), QueueError> {
+        if changing.is_some() {
+            self.cancel_target(out)?;
+        }
+        Ok(())
     }
 
     pub(super) fn holds_position(track: &F::Track, to: Position) -> bool {

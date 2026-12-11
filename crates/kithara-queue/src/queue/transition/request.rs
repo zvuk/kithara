@@ -217,20 +217,38 @@ where
         if matches!(settings.duration, Bars(_)) && out.pass().is_none() {
             return Err(PlayError::Untimed.into());
         }
+
         let failed = matches!(self.tracks.status(id), Some(TrackStatus::Failed(_)));
         if !auto && !failed && self.can_resume_current(id, reason) {
-            if self.target.is_some_and(|target| !target.auto) {
-                self.cancel_target(out)?;
-            }
-            return self
-                .transport(TrackCommand::Play { at }, out)
-                .map_err(Into::into);
+            return self.resume_current(at, out);
         }
         if !auto && !failed && self.target.is_some_and(|target| target.to == id) {
             return self.retarget_request(request, settings, out);
         }
         let bound = self.transition_bound(request, settings, out)?;
         self.begin_transition(request, settings, bound, output, out)
+    }
+
+    /// Resumes the sounding track when navigation targets the current item
+    /// (`Select`, `Previous`, `Next`), not the `Play`/`Pause` transport path.
+    /// The request fails with `NotReady` while another transition holds the
+    /// deck.
+    fn resume_current(
+        &mut self,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let standing = self.target.filter(|target| !target.auto);
+        if let Some(target) = standing
+            && self.seat_in_flight(target)
+        {
+            return Err(QueueError::NotReady(target.to));
+        }
+        let sent = self.transport(TrackCommand::Play { at }, out)?;
+        if standing.is_some() {
+            self.cancel_target(out)?;
+        }
+        Ok(sent)
     }
 
     fn transition_bound(
@@ -267,47 +285,6 @@ where
             })
     }
 
-    fn retarget_request(
-        &mut self,
-        request: TransitionRequest,
-        settings: CrossfadeSettings,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let TransitionRequest {
-            at,
-            id,
-            transition,
-            reason,
-            playing,
-            ..
-        } = request;
-        if self.target.is_some_and(|target| target.auto) {
-            self.withdraw_transition(out)?;
-        }
-        let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
-        if target.auto {
-            target.auto = false;
-            target.bound = self
-                .clock
-                .map(|(now, delivery)| TargetBound::Flexible(Bound::AtOrAfter(now + delivery)));
-        }
-        if let When::At(frame) = at {
-            target.bound = Some(TargetBound::At(frame));
-        }
-        target.set_playing(playing);
-        target.settings = settings;
-        target.transition = transition;
-        target.reason = reason;
-        let load = self
-            .incoming_index(id)
-            .and_then(|index| self.active.get(index))
-            .and_then(|active| active.load)
-            .map(LoadState::seq);
-        self.transition_loaded(out)
-            .map(|sent| sent.or(load))
-            .map_err(Into::into)
-    }
-
     fn begin_transition(
         &mut self,
         request: TransitionRequest,
@@ -324,18 +301,7 @@ where
             playing,
             ..
         } = request;
-        self.cancel_target(out)?;
-        if !auto {
-            for index in self.active.indices(|active| {
-                active.item != id && active.role == Role::Preloaded && active.load.is_none()
-            }) {
-                let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-                self.release_track(index, out)?;
-                self.tracks.set_status(item, TrackStatus::Consumed);
-            }
-            self.reap_released();
-        }
-        self.target = Some(Target {
+        let target = Target {
             playing,
             to: id,
             bound,
@@ -347,9 +313,19 @@ where
             continued: None,
             repeat: None,
             chained: false,
-        });
+        };
+        // An exact entry is admitted before this request replaces anything:
+        // its refusal leaves the queue as it found it.
+        if matches!(bound, Some(TargetBound::At(_))) {
+            return self.enter_exact(target, auto, output, out);
+        }
+        self.cancel_target(out)?;
+        if !auto {
+            self.release_idle_preloads(id, out)?;
+        }
+        self.target = Some(target);
         match self.load_track(id, Role::Incoming, output, out) {
-            Ok(load) => match self.transition_loaded(out) {
+            Ok(load) => match self.enter_armed(out) {
                 Ok(sent) => Ok(sent.or(load)),
                 Err(error) => {
                     self.cancel_target(out)?;
@@ -394,6 +370,60 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    /// Enters the armed target when its participants take the handover. One
+    /// still holding a published speed refuses with `NotReady` until its
+    /// receipt: an untimed target then waits for the owner's next turn, and
+    /// an exact entry is refused instead of waiting.
+    pub(in crate::queue) fn enter_armed(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let exact = self
+            .target
+            .is_some_and(|target| matches!(target.bound, Some(TargetBound::At(_))));
+        match self.transition_loaded(out) {
+            Err(PlayError::NotReady) if self.target.is_some() && !exact => Ok(None),
+            entered => entered,
+        }
+    }
+
+    /// Admits the entry of a successor that already holds its media on the
+    /// deck. `Ok(None)` means it cannot enter here: an untimed request falls
+    /// back to the ordinary path, an exact one is refused. An error refused
+    /// it while the target and the successor stood as they did.
+    pub(super) fn enter_held(
+        &mut self,
+        target: Target,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let Some(index) = self.active.position(|active| {
+            active.item == target.to && matches!(active.role, Role::Preloaded | Role::Incoming)
+        }) else {
+            return Ok(None);
+        };
+        let held = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.role;
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NoActiveSlot)?
+            .role = Role::Incoming;
+        let standing = self.target;
+        self.target = Some(target);
+        let entered = self.transition_loaded(out);
+        if matches!(entered, Ok(Some(_))) {
+            return entered;
+        }
+        // Nothing entered: the armed transition waits as it did, even when the
+        // attempt cancelled the target it took, and the successor keeps its
+        // place unless the transition released it.
+        self.target = standing;
+        if let Some(active) = self.active.get_mut(index)
+            && active.role == Role::Incoming
+        {
+            active.role = held;
+        }
+        entered
+    }
+
     pub(in crate::queue) fn transition_loaded(
         &mut self,
         out: &mut Outbox<'_>,
@@ -750,7 +780,7 @@ where
             .is_some_and(|target| self.incoming_index(target.to) == Some(index));
         let applied = matches!(settled, Settled::Applied { .. });
         if applied && self.finish_load(index)? {
-            self.transition_loaded(out)?;
+            self.enter_armed(out)?;
         } else if !applied {
             self.reject_load(index, settled, wanted, out)?;
         } else if wanted {
@@ -835,4 +865,10 @@ where
         });
         Ok(())
     }
+}
+
+/// A track loaded ahead of the current one and waiting outside a transition
+/// to `keep`: not that item, preloaded and opened.
+pub(super) fn idle_preload<T>(keep: TrackId) -> impl Fn(&Active<T>) -> bool {
+    move |active| active.item != keep && active.role == Role::Preloaded && active.load.is_none()
 }

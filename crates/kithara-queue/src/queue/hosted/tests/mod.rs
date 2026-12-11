@@ -15,6 +15,8 @@ mod legacy_processor;
 #[cfg(not(target_arch = "wasm32"))]
 mod lifecycle_restore;
 #[cfg(not(target_arch = "wasm32"))]
+mod navigation_admission;
+#[cfg(not(target_arch = "wasm32"))]
 mod playback_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod player_internal;

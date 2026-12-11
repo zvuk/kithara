@@ -719,3 +719,105 @@ fn an_accepted_replacement_supersedes_the_old_tempo_at_its_frame() {
     assert!(settled_ok(&answers, new, target));
     assert_eq!(applied_tempo(&state), 150.0);
 }
+
+/// The credits each lane still offers: one less for every batch it has not
+/// answered.
+fn lane_credits(state: &mut TestState<Member>) -> Vec<usize> {
+    let mut offered = Vec::new();
+    state
+        .owner
+        .each_deck(&mut |_, member, _, _| offered.push(member.lane.available()));
+    offered
+}
+
+#[kithara::test]
+fn an_earlier_replacement_waits_for_the_independent_later_tempo() {
+    let (mut state, mut lanes) = pair();
+    let (first_at, second_at) = (SessionFrame::new(16_384), SessionFrame::new(32_768));
+    let first = tempo(&mut state, 180.0, When::At(first_at)).expect("first root");
+    ready(&mut lanes);
+    state.owner.pass();
+    let second = tempo(&mut state, 150.0, When::At(second_at)).expect("independent root");
+    vote(&mut lanes, false);
+    state.owner.pass();
+    assert_eq!(accepted_target(&state, first_at), 3.0);
+    assert_eq!(accepted_target(&state, second_at), 2.5);
+
+    let capacity = ChannelConfig::builder().build().values().capacity.get();
+    let children = vec![capacity - 2; lanes.len()];
+    assert_eq!(
+        lane_credits(&mut state),
+        children,
+        "each lane holds its two published children and nothing else"
+    );
+    let replacement = tempo(&mut state, 170.0, When::At(first_at)).expect("replacement root");
+    state.owner.pass();
+    assert!(
+        state.owner.session.tempo_admission.is_pending(),
+        "the replacement waits behind the later shared step"
+    );
+    assert_eq!(
+        lane_credits(&mut state),
+        children,
+        "nothing was proposed over either child"
+    );
+    assert_eq!(
+        accepted_target(&state, first_at),
+        3.0,
+        "the waiting replacement revoked nothing"
+    );
+    assert_eq!(
+        accepted_target(&state, second_at),
+        2.5,
+        "the independent later tempo keeps its frame and value"
+    );
+
+    apply(&mut lanes, lane_at(16_384));
+    apply(&mut lanes, lane_at(32_768));
+    through(&mut state, 128, 32_896);
+    let answers = state.owner.pass();
+    assert!(settled_ok(&answers, first, first_at));
+    assert!(settled_ok(&answers, second, second_at));
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Late), .. } if *seq == replacement)));
+    assert_eq!(applied_tempo(&state), 150.0);
+    assert_eq!(accepted_target(&state, first_at), 3.0);
+    assert_eq!(accepted_target(&state, second_at), 2.5);
+    assert!(state.owner.pass().is_empty());
+}
+
+#[kithara::test]
+fn a_refused_replacement_leaves_a_published_predecessor_accepted() {
+    let (mut state, mut lanes) = pair();
+    let target = SessionFrame::new(16_384);
+    let old = tempo(&mut state, 180.0, When::At(target)).expect("published root");
+    let at = ready(&mut lanes);
+    let new = tempo(&mut state, 150.0, When::At(target)).expect("replacement root");
+    assert_eq!(
+        accepted_target(&state, target),
+        3.0,
+        "a vote-published predecessor is accepted, not revoked, by a replacement"
+    );
+    let capacity = ChannelConfig::builder().build().values().capacity.get();
+    assert_eq!(
+        lane_credits(&mut state),
+        vec![capacity - 2; lanes.len()],
+        "each lane holds the published child and the replacement's proposal"
+    );
+
+    vote(&mut lanes, true);
+    let answers = state.owner.pass();
+    assert!(answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq, outcome: Err(Rejection::Aborted), .. } if *seq == new)));
+    assert!(
+        !answers.iter().any(
+            |answer| matches!(answer, crate::HostSettled::Settings { seq, .. } if *seq == old)
+        )
+    );
+    assert_eq!(accepted_target(&state, target), 3.0);
+    assert_eq!(applied_tempo(&state), 120.0);
+
+    apply(&mut lanes, at);
+    through(&mut state, 128, 16_512);
+    let answers = state.owner.pass();
+    assert!(settled_ok(&answers, old, target));
+    assert_eq!(applied_tempo(&state), 180.0);
+}

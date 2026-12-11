@@ -458,8 +458,23 @@ pub(crate) fn answer_loaded(
     rig: &mut DeckRig<TestPools>,
     loaded: kithara_render::Loaded<kithara_play::OpenedTrack>,
 ) {
-    rig.opens.drain();
     let wanted = selected_load_seq(queue);
+    answer_open(queue, rig, wanted, loaded);
+}
+
+/// Settles the owner's load `wanted` with `opened`, after the dispatcher's
+/// maintenance commands queued before it.
+///
+/// # Panics
+/// Panics if a command, fixture, or receipt is missing, unsupported, or stalls.
+#[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+pub(crate) fn answer_open(
+    queue: &mut Queue<TestPools>,
+    rig: &mut DeckRig<TestPools>,
+    wanted: Seq,
+    loaded: kithara_render::Loaded<kithara_play::OpenedTrack>,
+) {
+    rig.opens.drain();
     loop {
         hang_tick!();
         let Some(mut due) = rig.opens.next_due((), 1) else {
@@ -487,13 +502,13 @@ pub(crate) fn answer_loaded(
     }
     rig.opens
         .resume(wanted, (), ())
-        .expect("selected dispatcher command")
+        .expect("owner dispatcher command")
         .apply(Dispatched::Loaded(loaded));
     let receipt = rig
         .dispatcher
         .receipts()
         .next()
-        .expect("selected load receipt");
+        .expect("owner load receipt");
     with_outbox(queue, rig, |queue, out| {
         Player::settle(queue, TrackReceipt::Loaded(receipt), out)
     });

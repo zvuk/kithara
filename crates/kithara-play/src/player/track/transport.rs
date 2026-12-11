@@ -374,6 +374,27 @@ impl PlayerImpl {
             Some(SpeedAdmission::Awaiting(_))
         )
     }
+
+    /// Whether a published tempo child still stands between this track and a
+    /// conflicting command: its lane receipt has not arrived, or its votes
+    /// published it and the track has not taken its owner turn to accept it.
+    pub(super) fn tempo_custody(&self) -> bool {
+        self.speed_unanswered()
+            || matches!(
+                &self.lane_commands.admission,
+                Some(SpeedAdmission::Preparing(candidate))
+                    if candidate.decision.state() == PublicationState::Published
+            )
+    }
+
+    /// Arbitrates that custody against an entry that is about to commit: an
+    /// unpublished candidate yields to it and can no longer publish behind it,
+    /// and a published one stands. One CAS decides the two, so the answer
+    /// holds for whatever the entry does next.
+    pub(super) fn arbitrate_custody(&mut self) -> bool {
+        self.cancel_speed();
+        self.tempo_custody()
+    }
 }
 
 fn submit_lane_batch(

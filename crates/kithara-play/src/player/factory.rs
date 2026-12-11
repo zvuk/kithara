@@ -54,6 +54,22 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         false
     }
 
+    /// Whether a published tempo child still stands between this track and a
+    /// conflicting command: its lane receipt has not arrived, or its votes
+    /// published it and the track has not taken its owner turn yet. Reads the
+    /// admission seam without sending anything.
+    fn holds_tempo_custody(&self) -> bool {
+        false
+    }
+
+    /// Arbitrates that custody against an entry that is about to commit: an
+    /// unpublished candidate yields to it and can no longer publish behind it,
+    /// and a published one stands. Returns whether the custody stands, so the
+    /// caller can refuse before it changes anything else.
+    fn arbitrate_tempo_custody(&mut self) -> bool {
+        self.holds_tempo_custody()
+    }
+
     /// The settings a newly built track inherits, including accepted changes still in flight.
     fn projected(&self) -> TrackSettings;
 
