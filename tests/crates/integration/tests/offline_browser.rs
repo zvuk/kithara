@@ -25,8 +25,6 @@ const CHANNELS: usize = 2;
 const BLOCK_FRAMES: usize = 512;
 const WARMUP_BLOCKS: usize = 8;
 const MEASURE_BLOCKS: usize = 32;
-/// Renders allowed while collecting `MEASURE_BLOCKS` filled blocks.
-const DELIVERY_ATTEMPTS: usize = MEASURE_BLOCKS * 16;
 const TAP_CAPACITY: usize = 65_536;
 const SILENCE_THRESHOLD: f32 = 0.001;
 /// The signal route serves every tone at full scale, so a sine has RMS
@@ -41,16 +39,16 @@ impl OfflineWorkerGuard {
         Self(Some(worker))
     }
 
-    fn worker(&self) -> &OfflineWorker {
-        self.0
-            .as_ref()
-            .expect("offline worker guard stays active until finish")
-    }
-
     async fn finish(mut self) {
         if let Some(worker) = self.0.take() {
             worker.close().await;
         }
+    }
+
+    fn worker(&self) -> &OfflineWorker {
+        self.0
+            .as_ref()
+            .expect("offline worker guard stays active until finish")
     }
 }
 
@@ -162,6 +160,9 @@ fn filled_block(before: &SlotSnapshot, after: &SlotSnapshot) -> bool {
 
 /// Blocks whose consumed lane cursor advanced over every rendered frame.
 async fn render_filled_blocks(worker: &OfflineWorker, blocks: usize) -> Result<Vec<f32>, String> {
+    /// Renders allowed while collecting `MEASURE_BLOCKS` filled blocks.
+    const DELIVERY_ATTEMPTS: usize = MEASURE_BLOCKS * 16;
+
     let wanted = blocks * BLOCK_FRAMES * CHANNELS;
     let mut filled = Vec::with_capacity(wanted);
     let mut renders = 0usize;

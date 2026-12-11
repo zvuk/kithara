@@ -73,16 +73,51 @@ impl<P: Track> Linked<P> {
         Ok(pass.admission_frame() + self.lead(pass.delivery).unwrap_or(pass.deck_delivery))
     }
 
-    pub(super) fn planned(&self, at: SessionFrame) -> Result<(Position, f64), PlayError> {
-        self.inner.planned(at, self.host.sample_rate())
-    }
-
     pub(super) fn jump_frame(&self, out: &Outbox<'_>) -> Result<SessionFrame, PlayError> {
         Ok(self.earliest(out)? + self.inner.snapshot().as_ref().declick)
+    }
+
+    pub(super) fn planned(&self, at: SessionFrame) -> Result<(Position, f64), PlayError> {
+        self.inner.planned(at, self.host.sample_rate())
     }
 }
 
 impl<P> Linked<P> {
+    pub(super) fn curve(
+        &self,
+        grid: &SourceGrid,
+        position: Position,
+        at: SessionFrame,
+        landing: Option<(Position, SessionFrame)>,
+    ) -> Result<(SpeedCurve, Coverage), PlayError> {
+        speed_curve(&self.host, grid, position, at, landing, self.horizon()).ok_or_else(|| {
+            let rate = f64::from(self.host.sample_rate().get());
+            let track = grid.bpm_at_frame(position.as_secs_f64() * rate);
+            let host = self.host.anchor_at(at).tempo_at(at) * 60.0;
+            PlayError::Internal(format!(
+                "no host speed law: track at {track:?} BPM, host at {host} BPM, position {position:?}"
+            ))
+        })
+    }
+
+    /// The configured plan horizon in Host frames, saturating at the largest
+    /// frame count.
+    pub(super) fn horizon(&self) -> u64 {
+        let frames = (self.config.horizon().as_nanos() * u128::from(self.host.sample_rate().get()))
+            .div_ceil(1_000_000_000);
+        u64::try_from(frames).unwrap_or(u64::MAX)
+    }
+
+    /// Records how far the speed plan sent from `start` reaches.
+    pub(super) fn plan_sent(&mut self, start: SessionFrame, coverage: Coverage) {
+        self.plan_end = match coverage {
+            Coverage::Until(frames) => usize::try_from(frames)
+                .ok()
+                .map(|frames| start + FrameCount::new(frames)),
+            Coverage::GridEnd => None,
+        };
+    }
+
     /// The frame a segment cued for `bound` is ready to start on.
     pub(super) fn prepared(&self, bound: SessionFrame) -> Result<SessionFrame, PlayError> {
         let rate = f64::from(self.host.sample_rate().get());
@@ -113,41 +148,6 @@ impl<P> Linked<P> {
             is_final(grid) && extent.is_some(),
         )
         .map_err(|error| PlayError::Internal(error.to_string()))
-    }
-
-    /// The configured plan horizon in Host frames, saturating at the largest
-    /// frame count.
-    pub(super) fn horizon(&self) -> u64 {
-        let frames = (self.config.horizon().as_nanos() * u128::from(self.host.sample_rate().get()))
-            .div_ceil(1_000_000_000);
-        u64::try_from(frames).unwrap_or(u64::MAX)
-    }
-
-    /// Records how far the speed plan sent from `start` reaches.
-    pub(super) fn plan_sent(&mut self, start: SessionFrame, coverage: Coverage) {
-        self.plan_end = match coverage {
-            Coverage::Until(frames) => usize::try_from(frames)
-                .ok()
-                .map(|frames| start + FrameCount::new(frames)),
-            Coverage::GridEnd => None,
-        };
-    }
-
-    pub(super) fn curve(
-        &self,
-        grid: &SourceGrid,
-        position: Position,
-        at: SessionFrame,
-        landing: Option<(Position, SessionFrame)>,
-    ) -> Result<(SpeedCurve, Coverage), PlayError> {
-        speed_curve(&self.host, grid, position, at, landing, self.horizon()).ok_or_else(|| {
-            let rate = f64::from(self.host.sample_rate().get());
-            let track = grid.bpm_at_frame(position.as_secs_f64() * rate);
-            let host = self.host.anchor_at(at).tempo_at(at) * 60.0;
-            PlayError::Internal(format!(
-                "no host speed law: track at {track:?} BPM, host at {host} BPM, position {position:?}"
-            ))
-        })
     }
 }
 

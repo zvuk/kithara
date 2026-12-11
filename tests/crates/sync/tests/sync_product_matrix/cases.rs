@@ -157,6 +157,15 @@ pub(super) enum TempoRide {
 }
 
 impl TempoRide {
+    pub(super) const fn final_bpm(self) -> f64 {
+        match self {
+            Self::Down => 108.0,
+            Self::Hold(bpm) => bpm,
+            Self::Triangle => 120.0,
+            Self::Up => 127.0,
+        }
+    }
+
     pub(super) const fn points(self) -> &'static [f64] {
         match self {
             Self::Down => &[116.0, 112.0, 108.0],
@@ -170,15 +179,6 @@ impl TempoRide {
         match self {
             Self::Hold(bpm) => bpm,
             Self::Down | Self::Triangle | Self::Up => START_BPM,
-        }
-    }
-
-    pub(super) const fn final_bpm(self) -> f64 {
-        match self {
-            Self::Down => 108.0,
-            Self::Hold(bpm) => bpm,
-            Self::Triangle => 120.0,
-            Self::Up => 127.0,
         }
     }
 }
@@ -202,6 +202,51 @@ pub(crate) struct SyncCase {
 }
 
 impl SyncCase {
+    const fn capacity(mut self, lanes: NonZeroUsize) -> Self {
+        self.capacity = Some(lanes);
+        self
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(crate) const fn decks(self) -> usize {
+        self.decks
+    }
+
+    pub(crate) const fn defer_grid(mut self) -> Self {
+        self.defer_grid = true;
+        self
+    }
+
+    pub(super) const fn gridded(mut self) -> Self {
+        self.gridded = true;
+        self
+    }
+
+    const fn hold(mut self, bpm: f64) -> Self {
+        self.ride = TempoRide::Hold(bpm);
+        self
+    }
+
+    pub(crate) const fn id(self) -> &'static str {
+        self.id
+    }
+
+    pub(crate) const fn paused(mut self) -> Self {
+        self.paused = true;
+        self
+    }
+
+    pub(crate) const fn response_budget(mut self, frames: NonZeroUsize) -> Self {
+        self.response_budget = Some(frames);
+        self
+    }
+
+    const fn ride(mut self, ride: TempoRide, updates_hz: u32) -> Self {
+        self.ride = ride;
+        self.updates_hz = updates_hz;
+        self
+    }
+
     const fn running(
         id: &'static str,
         decks: usize,
@@ -221,51 +266,6 @@ impl SyncCase {
             defer_grid: false,
             response_budget: None,
         }
-    }
-
-    pub(crate) const fn response_budget(mut self, frames: NonZeroUsize) -> Self {
-        self.response_budget = Some(frames);
-        self
-    }
-
-    pub(crate) const fn defer_grid(mut self) -> Self {
-        self.defer_grid = true;
-        self
-    }
-
-    pub(super) const fn gridded(mut self) -> Self {
-        self.gridded = true;
-        self
-    }
-
-    const fn capacity(mut self, lanes: NonZeroUsize) -> Self {
-        self.capacity = Some(lanes);
-        self
-    }
-
-    pub(crate) const fn paused(mut self) -> Self {
-        self.paused = true;
-        self
-    }
-
-    const fn ride(mut self, ride: TempoRide, updates_hz: u32) -> Self {
-        self.ride = ride;
-        self.updates_hz = updates_hz;
-        self
-    }
-
-    const fn hold(mut self, bpm: f64) -> Self {
-        self.ride = TempoRide::Hold(bpm);
-        self
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub(crate) const fn decks(self) -> usize {
-        self.decks
-    }
-
-    pub(crate) const fn id(self) -> &'static str {
-        self.id
     }
 
     delegate::delegate! {
