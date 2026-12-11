@@ -295,9 +295,6 @@ impl<P: Track> Linked<P> {
                 });
         match sent {
             Ok(Some(_)) => {
-                if let Some(start) = self.start {
-                    self.start_caller.get_or_insert(start);
-                }
                 self.withdraw_start(required);
             }
             Ok(None) => {}
