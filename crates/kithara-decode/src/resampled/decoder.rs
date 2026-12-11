@@ -8,7 +8,7 @@ use kithara_resampler::{
     ResamplerSettings, create_resampler,
 };
 use kithara_signal::{
-    AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, InterleavedView, PlanarBuffer,
+    AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, InterleavedView, PlanarBuffer, SourceSpan,
     rescale_frame_round,
 };
 use kithara_test_utils::kithara;
@@ -116,60 +116,6 @@ where
         })
     }
 
-    fn seek_selected(
-        &mut self,
-        native_bound: Duration,
-        reanchor: Reanchor,
-        wait: PrepareWait,
-    ) -> DecodeResult<DecoderSeekOutcome> {
-        if !native_bound.is_zero() {
-            self.observing_initial_pcm = false;
-        }
-        let outcome = self.decoder.seek_prefix_with_wait(native_bound, wait)?;
-        self.past_eof = matches!(outcome, DecoderSeekOutcome::PastEof { .. });
-        self.prepared = None;
-        self.reset_resampler_state();
-        self.reanchor = Some(reanchor);
-        Ok(self.map_seek_outcome(outcome))
-    }
-
-    /// Native prefix bound that reaches the native sample nearest to `frame` while
-    /// that sample still rounds to `frame` or earlier on the output grid. Frame
-    /// zero stays at zero so the inner decoder keeps observing its PCM origin.
-    fn nearest_native_bound(&self, frame: u64) -> DecodeResult<Duration> {
-        if frame == 0 {
-            return Ok(Duration::ZERO);
-        }
-        let half_period = self
-            .target_spec
-            .duration_for(1)?
-            .min(self.source_spec.duration_for(1)?)
-            / 2;
-        Ok(self
-            .target_spec
-            .duration_for(frame)?
-            .saturating_add(half_period.saturating_sub(Duration::from_nanos(1))))
-    }
-
-    fn map_seek_outcome(&self, outcome: DecoderSeekOutcome) -> DecoderSeekOutcome {
-        match outcome {
-            DecoderSeekOutcome::Pending(reason) => DecoderSeekOutcome::Pending(reason),
-            DecoderSeekOutcome::Landed {
-                landed_at,
-                landed_byte,
-                preroll,
-                ..
-            } => DecoderSeekOutcome::Landed {
-                landed_at,
-                landed_byte,
-                preroll,
-                landed_frame: self.target_spec.frame_at(landed_at).unwrap_or(u64::MAX),
-                clock: LandingClock::Restarted,
-            },
-            DecoderSeekOutcome::PastEof { duration } => DecoderSeekOutcome::PastEof { duration },
-        }
-    }
-
     fn append_chunk(&mut self, chunk: &AudioChunk) -> DecodeResult<()> {
         let spec = chunk.spec();
         if spec != self.source_spec {
@@ -204,6 +150,47 @@ where
         Ok(())
     }
 
+    fn channels(&self) -> usize {
+        usize::from(self.source_spec.channels())
+    }
+
+    fn map_seek_outcome(&self, outcome: DecoderSeekOutcome) -> DecoderSeekOutcome {
+        match outcome {
+            DecoderSeekOutcome::Pending(reason) => DecoderSeekOutcome::Pending(reason),
+            DecoderSeekOutcome::Landed {
+                landed_at,
+                landed_byte,
+                preroll,
+                ..
+            } => DecoderSeekOutcome::Landed {
+                landed_at,
+                landed_byte,
+                preroll,
+                landed_frame: self.target_spec.frame_at(landed_at).unwrap_or(u64::MAX),
+                clock: LandingClock::Restarted,
+            },
+            DecoderSeekOutcome::PastEof { duration } => DecoderSeekOutcome::PastEof { duration },
+        }
+    }
+
+    /// Native prefix bound that reaches the native sample nearest to `frame` while
+    /// that sample still rounds to `frame` or earlier on the output grid. Frame
+    /// zero stays at zero so the inner decoder keeps observing its PCM origin.
+    fn nearest_native_bound(&self, frame: u64) -> DecodeResult<Duration> {
+        if frame == 0 {
+            return Ok(Duration::ZERO);
+        }
+        let half_period = self
+            .target_spec
+            .duration_for(1)?
+            .min(self.source_spec.duration_for(1)?)
+            / 2;
+        Ok(self
+            .target_spec
+            .duration_for(frame)?
+            .saturating_add(half_period.saturating_sub(Duration::from_nanos(1))))
+    }
+
     fn reanchor_output(&mut self, reanchor: Reanchor, chunk: &AudioChunk) -> DecodeResult<()> {
         let landing = self.target_spec.frame_at(chunk.meta.timestamp)?;
         self.output_frame_offset = reanchor.start(landing);
@@ -231,8 +218,21 @@ where
         Ok(())
     }
 
-    fn channels(&self) -> usize {
-        usize::from(self.source_spec.channels())
+    fn seek_selected(
+        &mut self,
+        native_bound: Duration,
+        reanchor: Reanchor,
+        wait: PrepareWait,
+    ) -> DecodeResult<DecoderSeekOutcome> {
+        if !native_bound.is_zero() {
+            self.observing_initial_pcm = false;
+        }
+        let outcome = self.decoder.seek_prefix_with_wait(native_bound, wait)?;
+        self.past_eof = matches!(outcome, DecoderSeekOutcome::PastEof { .. });
+        self.prepared = None;
+        self.reset_resampler_state();
+        self.reanchor = Some(reanchor);
+        Ok(self.map_seek_outcome(outcome))
     }
 }
 
@@ -259,45 +259,6 @@ where
     B: ResamplerBackend,
     S: HasPool<f32>,
 {
-    fn prepare_chunk(&mut self, wait: PrepareWait) -> DecodeResult<DecoderChunkOutcome> {
-        if let Some(output) = self.drain_ready()? {
-            return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
-        }
-        let outcome = if let Some(chunk) = self.incoming.take() {
-            DecoderChunkOutcome::Chunk(chunk)
-        } else {
-            self.decoder.prepare_next_chunk_with_wait(wait);
-            self.decoder.next_chunk_prepared()?
-        };
-        match outcome {
-            DecoderChunkOutcome::Chunk(chunk) => {
-                if chunk.spec() != self.source_spec
-                    && let Some(output) = self.flush_residual()?
-                {
-                    self.incoming = Some(chunk);
-                    return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
-                }
-                self.append_chunk(&chunk)?;
-                Ok(self
-                    .drain_ready()?
-                    .map_or(DecoderChunkOutcome::Advanced, |output| {
-                        DecoderChunkOutcome::Chunk(Box::new(output))
-                    }))
-            }
-            DecoderChunkOutcome::Pending(reason) => Ok(DecoderChunkOutcome::Pending(reason)),
-            DecoderChunkOutcome::Advanced => Ok(DecoderChunkOutcome::Advanced),
-            DecoderChunkOutcome::Eof => {
-                if !self.eof_flushed {
-                    self.eof_flushed = true;
-                    if let Some(output) = self.flush_residual()? {
-                        return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
-                    }
-                }
-                Ok(DecoderChunkOutcome::Eof)
-            }
-        }
-    }
-
     /// Resamples every whole block the buffered input affords and emits them
     /// as one chunk.
     ///
@@ -373,7 +334,7 @@ where
             .ok_or(DecodeError::InvalidData {
                 detail: "resampled native phase overflow",
             })?;
-        let physical = kithara_signal::SourceSpan::try_from((
+        let physical = SourceSpan::try_from((
             origin,
             native_rate,
             std::num::NonZeroU128::from(self.target_spec.sample_rate),
@@ -442,6 +403,45 @@ where
         samples.ensure_len(sample_count)?;
         interleave_into(self.output.view(), &mut samples)?;
         Ok(samples)
+    }
+
+    fn prepare_chunk(&mut self, wait: PrepareWait) -> DecodeResult<DecoderChunkOutcome> {
+        if let Some(output) = self.drain_ready()? {
+            return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
+        }
+        let outcome = if let Some(chunk) = self.incoming.take() {
+            DecoderChunkOutcome::Chunk(chunk)
+        } else {
+            self.decoder.prepare_next_chunk_with_wait(wait);
+            self.decoder.next_chunk_prepared()?
+        };
+        match outcome {
+            DecoderChunkOutcome::Chunk(chunk) => {
+                if chunk.spec() != self.source_spec
+                    && let Some(output) = self.flush_residual()?
+                {
+                    self.incoming = Some(chunk);
+                    return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
+                }
+                self.append_chunk(&chunk)?;
+                Ok(self
+                    .drain_ready()?
+                    .map_or(DecoderChunkOutcome::Advanced, |output| {
+                        DecoderChunkOutcome::Chunk(Box::new(output))
+                    }))
+            }
+            DecoderChunkOutcome::Pending(reason) => Ok(DecoderChunkOutcome::Pending(reason)),
+            DecoderChunkOutcome::Advanced => Ok(DecoderChunkOutcome::Advanced),
+            DecoderChunkOutcome::Eof => {
+                if !self.eof_flushed {
+                    self.eof_flushed = true;
+                    if let Some(output) = self.flush_residual()? {
+                        return Ok(DecoderChunkOutcome::Chunk(Box::new(output)));
+                    }
+                }
+                Ok(DecoderChunkOutcome::Eof)
+            }
+        }
     }
 
     fn process_block(&mut self, input_frames: usize) -> DecodeResult<ResamplerProcess> {
@@ -563,6 +563,19 @@ where
         })
     }
 
+    fn has_prepared_result(&self) -> bool {
+        self.prepared.as_ref().is_some_and(|result| {
+            !matches!(
+                result,
+                Ok(DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_))
+            )
+        })
+    }
+
+    fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
+        self.initial_pcm_origin
+    }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         self.prepare_next_chunk();
         self.next_chunk_prepared()
@@ -575,15 +588,6 @@ where
         self.prepared.take().ok_or(DecodeError::InvalidData {
             detail: "resampled decoder output was not prepared",
         })?
-    }
-
-    fn has_prepared_result(&self) -> bool {
-        self.prepared.as_ref().is_some_and(|result| {
-            !matches!(
-                result,
-                Ok(DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_))
-            )
-        })
     }
 
     fn prepare_next_chunk(&mut self) {
@@ -599,12 +603,55 @@ where
         }
     }
 
+    fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
+        self.prepare_seek_with_wait(PrepareWait::Wait)
+    }
+
+    fn prepare_seek_with_wait(
+        &mut self,
+        wait: PrepareWait,
+    ) -> DecodeResult<Option<DecoderSeekOutcome>> {
+        Ok(self
+            .decoder
+            .prepare_seek_with_wait(wait)?
+            .map(|outcome| self.map_seek_outcome(outcome)))
+    }
+
     fn prepared_encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
         if matches!(self.prepared, Some(Ok(DecoderChunkOutcome::Chunk(_)))) {
             self.decoder.encoder_delay()
         } else {
             None
         }
+    }
+
+    fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
+        self.seek_with_wait(pos, PrepareWait::Wait)
+    }
+
+    fn seek_prefix(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
+        self.seek_prefix_with_wait(pos, PrepareWait::Wait)
+    }
+
+    fn seek_prefix_with_wait(
+        &mut self,
+        pos: Duration,
+        wait: PrepareWait,
+    ) -> DecodeResult<DecoderSeekOutcome> {
+        self.seek_selected(pos, Reanchor::Landing, wait)
+    }
+
+    fn seek_with_wait(
+        &mut self,
+        pos: Duration,
+        wait: PrepareWait,
+    ) -> DecodeResult<DecoderSeekOutcome> {
+        let frame = self.target_spec.frame_at(pos)?;
+        self.seek_selected(
+            self.nearest_native_bound(frame)?,
+            Reanchor::Frame(frame),
+            wait,
+        )
     }
 
     fn set_encoder_delay(&mut self, delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
@@ -627,65 +674,6 @@ where
             chunk.meta.media_origin = origin;
         }
         Ok(())
-    }
-
-    delegate::delegate! {
-        to self.decoder {
-            fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay>;
-            fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
-            fn flush_reader_signals(&mut self);
-            fn update_byte_len(&self, len: u64);
-            fn media_origin(&self) -> Option<Duration>;
-            fn input_state(&self) -> InputState;
-            fn release_input(&mut self) -> InputState;
-        }
-    }
-
-    fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
-        self.initial_pcm_origin
-    }
-
-    fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
-        self.seek_with_wait(pos, PrepareWait::Wait)
-    }
-
-    fn seek_with_wait(
-        &mut self,
-        pos: Duration,
-        wait: PrepareWait,
-    ) -> DecodeResult<DecoderSeekOutcome> {
-        let frame = self.target_spec.frame_at(pos)?;
-        self.seek_selected(
-            self.nearest_native_bound(frame)?,
-            Reanchor::Frame(frame),
-            wait,
-        )
-    }
-
-    fn seek_prefix(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
-        self.seek_prefix_with_wait(pos, PrepareWait::Wait)
-    }
-
-    fn seek_prefix_with_wait(
-        &mut self,
-        pos: Duration,
-        wait: PrepareWait,
-    ) -> DecodeResult<DecoderSeekOutcome> {
-        self.seek_selected(pos, Reanchor::Landing, wait)
-    }
-
-    fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
-        self.prepare_seek_with_wait(PrepareWait::Wait)
-    }
-
-    fn prepare_seek_with_wait(
-        &mut self,
-        wait: PrepareWait,
-    ) -> DecodeResult<Option<DecoderSeekOutcome>> {
-        Ok(self
-            .decoder
-            .prepare_seek_with_wait(wait)?
-            .map(|outcome| self.map_seek_outcome(outcome)))
     }
 
     fn spec(&self) -> AudioSpec {
@@ -715,6 +703,18 @@ where
                     self.config.target_sample_rate.get(),
                 )
             }),
+        }
+    }
+
+    delegate::delegate! {
+        to self.decoder {
+            fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay>;
+            fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
+            fn flush_reader_signals(&mut self);
+            fn update_byte_len(&self, len: u64);
+            fn media_origin(&self) -> Option<Duration>;
+            fn input_state(&self) -> InputState;
+            fn release_input(&mut self) -> InputState;
         }
     }
 }
@@ -944,26 +944,16 @@ mod origin_tests {
     }
 
     impl Decoder for OffsetDecoder {
-        fn set_encoder_delay(&mut self, delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
-            self.media_origin =
-                Some(AudioSpec::mono(delay.sample_rate).duration_for(delay.frames)?);
-            Ok(())
+        fn duration(&self) -> Option<crate::DecoderDuration> {
+            Some(self.declared)
         }
 
         fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
             self.original
         }
 
-        fn duration(&self) -> Option<crate::DecoderDuration> {
-            Some(self.declared)
-        }
-
         fn media_origin(&self) -> Option<Duration> {
             self.media_origin
-        }
-
-        fn spec(&self) -> AudioSpec {
-            AudioSpec::mono(self.rate)
         }
 
         fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -1004,6 +994,16 @@ mod origin_tests {
 
         fn seek_prefix(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
             self.seek_selected(position, true)
+        }
+
+        fn set_encoder_delay(&mut self, delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
+            self.media_origin =
+                Some(AudioSpec::mono(delay.sample_rate).duration_for(delay.frames)?);
+            Ok(())
+        }
+
+        fn spec(&self) -> AudioSpec {
+            AudioSpec::mono(self.rate)
         }
 
         fn update_byte_len(&self, _len: u64) {}
@@ -1619,6 +1619,10 @@ mod tests {
     struct Hooks(Arc<Mutex<Calls>>);
 
     impl ReaderEventSink for Hooks {
+        fn flush(&mut self) {
+            self.0.lock().expect("calls").flushes += 1;
+        }
+
         fn on_chunk(&mut self, signal: ReaderChunkSignal) {
             let tag = match signal {
                 ReaderChunkSignal::Chunk => "chunk",
@@ -1631,10 +1635,6 @@ mod tests {
 
         fn on_seek(&mut self, _signal: ReaderSeekSignal) {
             self.0.lock().expect("calls").signals.push("seek");
-        }
-
-        fn flush(&mut self) {
-            self.0.lock().expect("calls").flushes += 1;
         }
     }
 
@@ -1674,6 +1674,10 @@ mod tests {
             Some(crate::DecoderDuration::RawLength(Duration::from_secs(2)))
         }
 
+        fn flush_reader_signals(&mut self) {
+            self.hooks.flush();
+        }
+
         fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
             if let Some(reason) = self.seeking {
                 return Ok(DecoderChunkOutcome::Pending(reason));
@@ -1690,6 +1694,20 @@ mod tests {
 
         fn prepare_next_chunk(&mut self) {
             self.calls.lock().expect("calls").prepares += 1;
+        }
+
+        fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
+            if self.seeking.is_none() {
+                return Ok(None);
+            }
+            let outcome = self
+                .calls
+                .lock()
+                .expect("calls")
+                .seek_script
+                .pop_front()
+                .expect("bounded seek continuation script");
+            Ok(Some(self.seek_outcome(outcome)))
         }
 
         fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
@@ -1709,26 +1727,8 @@ mod tests {
             self.seek(pos)
         }
 
-        fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
-            if self.seeking.is_none() {
-                return Ok(None);
-            }
-            let outcome = self
-                .calls
-                .lock()
-                .expect("calls")
-                .seek_script
-                .pop_front()
-                .expect("bounded seek continuation script");
-            Ok(Some(self.seek_outcome(outcome)))
-        }
-
         fn spec(&self) -> AudioSpec {
             source_spec()
-        }
-
-        fn flush_reader_signals(&mut self) {
-            self.hooks.flush();
         }
 
         fn update_byte_len(&self, _len: u64) {}

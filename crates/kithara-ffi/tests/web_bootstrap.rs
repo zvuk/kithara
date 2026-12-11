@@ -149,6 +149,66 @@ mod admission {
     }
 
     impl Admission {
+        pub(super) fn audio_contexts(&self) -> String {
+            let contexts = Array::new();
+            for reference in self.observation.contexts.borrow().iter() {
+                let snapshot = Object::new();
+                if let Some(context) = reference.deref() {
+                    for name in ["state", "currentTime", "sampleRate"] {
+                        Reflect::set(
+                            &snapshot,
+                            &name.into(),
+                            &get(&context, name).expect("audio context property"),
+                        )
+                        .expect("snapshot property");
+                    }
+                } else {
+                    Reflect::set(&snapshot, &"collected".into(), &JsValue::TRUE)
+                        .expect("snapshot collected context");
+                }
+                contexts.push(&snapshot);
+            }
+            let snapshot = js_sys::JSON::stringify(&contexts)
+                .expect("context snapshot JSON")
+                .into();
+            restore(&mut self.observation.hooks.borrow_mut())
+                .expect("restore browser bootstrap hooks");
+            snapshot
+        }
+
+        pub(super) fn bootstrap_events(&self) -> Vec<String> {
+            self.observation.bootstrap.borrow().clone()
+        }
+
+        pub(super) async fn bootstrap_locks(&self) -> Result<JsValue, JsValue> {
+            let snapshot = JsFuture::from(
+                function(&self.locks, "query")?
+                    .call0(&self.locks)?
+                    .dyn_into::<Promise>()?,
+            )
+            .await?;
+            let selected = Object::new();
+            for name in ["held", "pending"] {
+                let locks: Array = get(&snapshot, name)?.dyn_into()?;
+                let ours = Array::new();
+                for lock in locks.iter() {
+                    if get(&lock, "name")?.as_string().as_deref() == Some(KEY) {
+                        ours.push(&lock);
+                    }
+                }
+                Reflect::set(&selected, &name.into(), &ours)?;
+            }
+            Ok(js_sys::JSON::stringify(&selected)?.into())
+        }
+
+        pub(super) fn bootstrap_requests(&self) -> u32 {
+            self.observation.requests.get()
+        }
+
+        pub(super) fn context_count(&self) -> usize {
+            self.observation.contexts.borrow().len()
+        }
+
         pub(super) async fn hold() -> Result<Self, JsValue> {
             let locks = web_sys::window()
                 .expect("browser window")
@@ -269,6 +329,13 @@ mod admission {
             Ok(())
         }
 
+        pub(super) fn processor_started_within_lease(&self) -> bool {
+            let events = self.observation.bootstrap.borrow();
+            let started = events.iter().position(|event| event == "processor-started");
+            let released = events.iter().position(|event| event == "lock-resolved");
+            matches!((started, released), (Some(started), Some(released)) if started < released)
+        }
+
         pub(super) async fn release(&mut self) -> Result<(), JsValue> {
             restore(&mut self.release_hooks)?;
             self.release
@@ -281,73 +348,6 @@ mod admission {
 
         pub(super) fn worklet_imports(&self) -> u32 {
             self.observation.imports.get()
-        }
-
-        pub(super) fn bootstrap_requests(&self) -> u32 {
-            self.observation.requests.get()
-        }
-
-        pub(super) fn processor_started_within_lease(&self) -> bool {
-            let events = self.observation.bootstrap.borrow();
-            let started = events.iter().position(|event| event == "processor-started");
-            let released = events.iter().position(|event| event == "lock-resolved");
-            matches!((started, released), (Some(started), Some(released)) if started < released)
-        }
-
-        pub(super) fn bootstrap_events(&self) -> Vec<String> {
-            self.observation.bootstrap.borrow().clone()
-        }
-
-        pub(super) fn context_count(&self) -> usize {
-            self.observation.contexts.borrow().len()
-        }
-
-        pub(super) fn audio_contexts(&self) -> String {
-            let contexts = Array::new();
-            for reference in self.observation.contexts.borrow().iter() {
-                let snapshot = Object::new();
-                if let Some(context) = reference.deref() {
-                    for name in ["state", "currentTime", "sampleRate"] {
-                        Reflect::set(
-                            &snapshot,
-                            &name.into(),
-                            &get(&context, name).expect("audio context property"),
-                        )
-                        .expect("snapshot property");
-                    }
-                } else {
-                    Reflect::set(&snapshot, &"collected".into(), &JsValue::TRUE)
-                        .expect("snapshot collected context");
-                }
-                contexts.push(&snapshot);
-            }
-            let snapshot = js_sys::JSON::stringify(&contexts)
-                .expect("context snapshot JSON")
-                .into();
-            restore(&mut self.observation.hooks.borrow_mut())
-                .expect("restore browser bootstrap hooks");
-            snapshot
-        }
-
-        pub(super) async fn bootstrap_locks(&self) -> Result<JsValue, JsValue> {
-            let snapshot = JsFuture::from(
-                function(&self.locks, "query")?
-                    .call0(&self.locks)?
-                    .dyn_into::<Promise>()?,
-            )
-            .await?;
-            let selected = Object::new();
-            for name in ["held", "pending"] {
-                let locks: Array = get(&snapshot, name)?.dyn_into()?;
-                let ours = Array::new();
-                for lock in locks.iter() {
-                    if get(&lock, "name")?.as_string().as_deref() == Some(KEY) {
-                        ours.push(&lock);
-                    }
-                }
-                Reflect::set(&selected, &name.into(), &ours)?;
-            }
-            Ok(js_sys::JSON::stringify(&selected)?.into())
         }
     }
 
@@ -416,6 +416,20 @@ mod admission {
     }
 
     impl Property {
+        fn install(object: &JsValue, name: &str, descriptor: &Object) -> Result<Self, JsValue> {
+            let object: Object = object.clone().dyn_into()?;
+            let name = JsValue::from_str(name);
+            let original = Reflect::get_own_property_descriptor(&object, &name)?;
+            if !Reflect::define_property(&object, &name, descriptor)? {
+                return Err(JsValue::from_str("cannot install bootstrap observation"));
+            }
+            Ok(Self {
+                object,
+                name,
+                original,
+            })
+        }
+
         fn value(object: &JsValue, name: &str, value: &JsValue) -> Result<Self, JsValue> {
             let original = Reflect::get_own_property_descriptor(
                 object.unchecked_ref::<Object>(),
@@ -432,20 +446,6 @@ mod admission {
             };
             Reflect::set(&descriptor, &"value".into(), value)?;
             Self::install(object, name, &descriptor)
-        }
-
-        fn install(object: &JsValue, name: &str, descriptor: &Object) -> Result<Self, JsValue> {
-            let object: Object = object.clone().dyn_into()?;
-            let name = JsValue::from_str(name);
-            let original = Reflect::get_own_property_descriptor(&object, &name)?;
-            if !Reflect::define_property(&object, &name, descriptor)? {
-                return Err(JsValue::from_str("cannot install bootstrap observation"));
-            }
-            Ok(Self {
-                object,
-                name,
-                original,
-            })
         }
     }
 

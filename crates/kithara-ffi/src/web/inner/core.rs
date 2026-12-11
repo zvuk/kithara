@@ -51,6 +51,18 @@ impl WasmInner {
         self.bridge.post(command)
     }
 
+    pub(super) fn report(&self, result: Result<(), FfiError>) {
+        if let Err(error) = result {
+            self.routes.error(error.to_string());
+        }
+    }
+
+    pub(super) fn send(&self, command: QueueCommand<FfiPools>) {
+        if let Err(error) = self.submit(command) {
+            self.routes.error(error.to_string());
+        }
+    }
+
     pub(super) fn submit(&self, command: QueueCommand<FfiPools>) -> Result<(), FfiError> {
         let ticket = self.post(command)?;
         let routes = self.routes.clone();
@@ -60,18 +72,6 @@ impl WasmInner {
             }
         });
         Ok(())
-    }
-
-    pub(super) fn send(&self, command: QueueCommand<FfiPools>) {
-        if let Err(error) = self.submit(command) {
-            self.routes.error(error.to_string());
-        }
-    }
-
-    pub(super) fn report(&self, result: Result<(), FfiError>) {
-        if let Err(error) = result {
-            self.routes.error(error.to_string());
-        }
     }
 }
 

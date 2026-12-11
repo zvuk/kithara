@@ -5,7 +5,7 @@ use std::{
 };
 
 use kithara_mpa::MpaReader;
-use kithara_platform::sync::Arc;
+use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::ContainerFormat;
 use symphonia::{
     core::{
@@ -59,7 +59,7 @@ where
     let start_time = if container == ContainerFormat::Adts {
         crate::factory::adts_source_start(config.byte_map.as_deref(), audio_start)?
     } else {
-        kithara_platform::time::Duration::ZERO
+        Duration::ZERO
     };
     let wav_block_align = if container == ContainerFormat::Wav {
         Some(crate::factory::sniff_wav_format(&mut source)?.1)
@@ -178,7 +178,7 @@ fn create_reader_for_container(
     mss: MediaSourceStream<'static>,
     container: ContainerFormat,
     format_opts: FormatOptions,
-    start_time: kithara_platform::time::Duration,
+    start_time: Duration,
     segment_source: Option<(Arc<dyn kithara_stream::ByteMap>, u64)>,
 ) -> DecodeResult<Box<dyn FormatReader>> {
     match container {

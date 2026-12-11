@@ -1,7 +1,7 @@
 use kithara_bufpool::HasPool;
 use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
-use kithara_stream::{AudioCodec, ByteMap, ContainerFormat};
+use kithara_stream::{AudioCodec, ByteMap, ContainerFormat, ReaderControl};
 
 #[cfg(feature = "ape")]
 use super::build::create_ape;
@@ -125,7 +125,7 @@ where
             control: config
                 .reader_control
                 .clone()
-                .unwrap_or_else(|| kithara_stream::ReaderControl::new(None)),
+                .unwrap_or_else(|| ReaderControl::new(None)),
         },
     )?;
     if let Some(declared) = probed_gapless {

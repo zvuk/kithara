@@ -1,5 +1,3 @@
-//! Payload parsers for the MP4 boxes the scanner reads.
-
 use smallvec::SmallVec;
 
 use super::{ItunSmpb, Mp4EditListEntry, Mp4MediaTiming, Mp4MetadataError};

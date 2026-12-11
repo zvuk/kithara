@@ -9,6 +9,7 @@ use kithara_platform::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
+    time::Instant,
 };
 use kithara_play::PlayError;
 
@@ -142,8 +143,7 @@ impl std::task::Wake for OfflineDeckWake {
 fn receive<R>(receipt: &mpsc::Receiver<R>, operation: &str) -> Result<R, mpsc::RecvTimeoutError> {
     loop {
         hang_tick!(format!("offline session has not answered {operation}"));
-        let result = receipt
-            .recv_timeout(kithara_platform::time::Instant::now() + __hang_detector.remaining());
+        let result = receipt.recv_timeout(Instant::now() + __hang_detector.remaining());
         if !matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
             hang_reset!();
             return result;

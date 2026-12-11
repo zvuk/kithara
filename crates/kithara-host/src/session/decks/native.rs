@@ -2,9 +2,12 @@
 use std::task::Wake;
 use std::task::Waker;
 
-use kithara_platform::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use kithara_platform::sync::Weak;
+use kithara_platform::{
+    maybe_send::{MaybeSend, MaybeSync},
+    sync::Arc,
+};
 use kithara_play::{HostedDeck, PlayError};
 
 use crate::{DeckId, HostOwner};
@@ -38,9 +41,7 @@ impl DeckMsg {
     }
 }
 
-pub(crate) trait DeckInbox:
-    kithara_platform::maybe_send::MaybeSend + kithara_platform::maybe_send::MaybeSync + 'static
-{
+pub(crate) trait DeckInbox: MaybeSend + MaybeSync + 'static {
     fn post(&self, message: DeckMsg) -> Result<(), PlayError>;
 
     #[cfg(target_arch = "wasm32")]

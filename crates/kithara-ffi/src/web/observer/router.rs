@@ -56,6 +56,25 @@ impl Routes {
         installed
     }
 
+    pub(in crate::web) fn complete(&self, seq: Seq) {
+        let Some(queue) = self.queue.get() else {
+            return;
+        };
+        let members: HashSet<_> = queue.tracks().into_iter().map(|track| track.id).collect();
+        let (prime, removed, answers) = self.items.lock().complete(seq, &members);
+        for item in prime {
+            item.restart_bridge();
+        }
+        for item in removed {
+            item.cancel_load_waiters();
+        }
+        for sender in answers {
+            if sender.send(()).is_err() {
+                tracing::trace!("analysis admission observer was dropped");
+            }
+        }
+    }
+
     fn dispatch(&self, data: &JsValue) {
         let scope = scope(data);
         if scope.as_deref() == Some("analysis")
@@ -69,6 +88,15 @@ impl Routes {
         match scope.as_deref() {
             Some("item") => self.route_item_message(data),
             _ => self.route_player(data),
+        }
+    }
+
+    pub(in crate::web) fn error(&self, error: String) {
+        let observer = self.sinks.lock().player.clone();
+        if let Some(observer) = observer {
+            observer.on_event(FfiPlayerEvent::Error { error });
+        } else {
+            tracing::warn!(%error, "Web player command refused");
         }
     }
 
@@ -91,6 +119,20 @@ impl Routes {
 
     fn item(&self, id: TrackId) -> Option<Arc<AudioPlayerItem>> {
         self.items.lock().get(id)
+    }
+
+    fn reconcile(&self) {
+        let Some(queue) = self.queue.get() else {
+            return;
+        };
+        let members: HashSet<_> = queue.tracks().into_iter().map(|track| track.id).collect();
+        let (prime, removed) = self.items.lock().reconcile(&members);
+        for item in prime {
+            item.restart_bridge();
+        }
+        for item in removed {
+            item.cancel_load_waiters();
+        }
     }
 
     fn route_item_message(&self, data: &JsValue) {
@@ -119,48 +161,6 @@ impl Routes {
         let observer = self.sinks.lock().player.clone();
         if let Some(observer) = observer {
             observer.on_event(event);
-        }
-    }
-
-    pub(in crate::web) fn complete(&self, seq: Seq) {
-        let Some(queue) = self.queue.get() else {
-            return;
-        };
-        let members: HashSet<_> = queue.tracks().into_iter().map(|track| track.id).collect();
-        let (prime, removed, answers) = self.items.lock().complete(seq, &members);
-        for item in prime {
-            item.restart_bridge();
-        }
-        for item in removed {
-            item.cancel_load_waiters();
-        }
-        for sender in answers {
-            if sender.send(()).is_err() {
-                tracing::trace!("analysis admission observer was dropped");
-            }
-        }
-    }
-
-    pub(in crate::web) fn error(&self, error: String) {
-        let observer = self.sinks.lock().player.clone();
-        if let Some(observer) = observer {
-            observer.on_event(FfiPlayerEvent::Error { error });
-        } else {
-            tracing::warn!(%error, "Web player command refused");
-        }
-    }
-
-    fn reconcile(&self) {
-        let Some(queue) = self.queue.get() else {
-            return;
-        };
-        let members: HashSet<_> = queue.tracks().into_iter().map(|track| track.id).collect();
-        let (prime, removed) = self.items.lock().reconcile(&members);
-        for item in prime {
-            item.restart_bridge();
-        }
-        for item in removed {
-            item.cancel_load_waiters();
         }
     }
 

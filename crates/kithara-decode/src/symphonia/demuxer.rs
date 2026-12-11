@@ -13,7 +13,9 @@ use symphonia_core::codecs::audio::AudioCodecParameters;
 use symphonia_core::{
     codecs::CodecParameters,
     errors::Error as SymphoniaError,
-    formats::{FormatId, FormatReader, SeekMode, SeekTo, TrackType, well_known::FORMAT_ID_MP3},
+    formats::{
+        FormatId, FormatReader, SeekMode, SeekTo, SeekedTo, TrackType, well_known::FORMAT_ID_MP3,
+    },
     units::{Duration as SymphoniaDuration, Time, TimeBase, Timestamp},
 };
 
@@ -73,6 +75,25 @@ impl SymphoniaDemuxer {
             .ok_or(DecodeError::InvalidData {
                 detail: "packet duration is outside the public time range",
             })
+    }
+
+    fn duration_to_native_timestamp(&self, duration: Duration) -> DecodeResult<Timestamp> {
+        let seconds =
+            i64::try_from(duration.as_secs()).map_err(|_| DecodeError::SeekOutOfRange {
+                detail: "seek target is outside the native time range",
+            })?;
+        let time =
+            Time::try_new(seconds, duration.subsec_nanos()).ok_or(DecodeError::SeekOutOfRange {
+                detail: "seek target is outside the native time range",
+            })?;
+        let timestamp = self
+            .time_base
+            .calc_timestamp(time)
+            .and_then(|timestamp| timestamp.get().checked_add(self.timestamp_origin.get()))
+            .ok_or(DecodeError::SeekOutOfRange {
+                detail: "seek timestamp overflows the native time range",
+            })?;
+        Ok(Timestamp::new(timestamp))
     }
 
     /// Build from an already-constructed `FormatReader`.
@@ -155,40 +176,19 @@ impl SymphoniaDemuxer {
             })?;
         self.dur_to_duration(duration)
     }
-
-    fn duration_to_native_timestamp(&self, duration: Duration) -> DecodeResult<Timestamp> {
-        let seconds =
-            i64::try_from(duration.as_secs()).map_err(|_| DecodeError::SeekOutOfRange {
-                detail: "seek target is outside the native time range",
-            })?;
-        let time =
-            Time::try_new(seconds, duration.subsec_nanos()).ok_or(DecodeError::SeekOutOfRange {
-                detail: "seek target is outside the native time range",
-            })?;
-        let timestamp = self
-            .time_base
-            .calc_timestamp(time)
-            .and_then(|timestamp| timestamp.get().checked_add(self.timestamp_origin.get()))
-            .ok_or(DecodeError::SeekOutOfRange {
-                detail: "seek timestamp overflows the native time range",
-            })?;
-        Ok(Timestamp::new(timestamp))
-    }
 }
 
 impl Demuxer for SymphoniaDemuxer {
-    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
-        let (Some(map), Some(byte), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
-            (&self.byte_map, self.current_byte(), &self.prepared)
-        else {
-            return Poll::Ready(PacketMetadata::default());
-        };
-        map.poll_segment_at_byte(byte.saturating_sub(1))
-            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
-    }
-
     fn duration(&self) -> Option<crate::DecoderDuration> {
         self.track_info.duration
+    }
+
+    fn input_state(&self) -> InputState {
+        self.format_reader.input_state()
+    }
+
+    fn media_origin(&self) -> Option<Duration> {
+        self.media_origin
     }
 
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
@@ -213,6 +213,16 @@ impl Demuxer for SymphoniaDemuxer {
         })
     }
 
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        let (Some(map), Some(byte), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
+            (&self.byte_map, self.current_byte(), &self.prepared)
+        else {
+            return Poll::Ready(PacketMetadata::default());
+        };
+        map.poll_segment_at_byte(byte.saturating_sub(1))
+            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
+    }
+
     fn prepare_frame(&mut self) -> DecodeResult<()> {
         self.prepare_frame_with_wait(PrepareWait::Wait)
     }
@@ -227,8 +237,30 @@ impl Demuxer for SymphoniaDemuxer {
         Ok(())
     }
 
-    fn input_state(&self) -> InputState {
-        self.format_reader.input_state()
+    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
+        self.prepare_seek_with_wait(PrepareWait::Wait)
+    }
+
+    fn prepare_seek_with_wait(
+        &mut self,
+        wait: PrepareWait,
+    ) -> DecodeResult<Option<DemuxSeekOutcome>> {
+        let Some(priming) = self.pending_seek else {
+            return Ok(None);
+        };
+        match self
+            .format_reader
+            .prepare_seek(wait)
+            .map_err(|e| classify_seek_err(&e))?
+        {
+            Some(seeked) => {
+                self.pending_seek = None;
+                self.settle_seek(seeked, priming).map(Some)
+            }
+            None => Ok(Some(DemuxSeekOutcome::Pending(
+                self.format_reader.pending_reason(),
+            ))),
+        }
     }
 
     fn release_input(&mut self) -> InputState {
@@ -297,67 +329,12 @@ impl Demuxer for SymphoniaDemuxer {
         }
     }
 
-    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
-        self.prepare_seek_with_wait(PrepareWait::Wait)
-    }
-
-    fn prepare_seek_with_wait(
-        &mut self,
-        wait: PrepareWait,
-    ) -> DecodeResult<Option<DemuxSeekOutcome>> {
-        let Some(priming) = self.pending_seek else {
-            return Ok(None);
-        };
-        match self
-            .format_reader
-            .prepare_seek(wait)
-            .map_err(|e| classify_seek_err(&e))?
-        {
-            Some(seeked) => {
-                self.pending_seek = None;
-                self.settle_seek(seeked, priming).map(Some)
-            }
-            None => Ok(Some(DemuxSeekOutcome::Pending(
-                self.format_reader.pending_reason(),
-            ))),
-        }
-    }
-
-    fn media_origin(&self) -> Option<Duration> {
-        self.media_origin
-    }
-
     fn track_info(&self) -> &TrackInfo {
         &self.track_info
     }
 }
 
 impl SymphoniaDemuxer {
-    fn settle_seek(
-        &mut self,
-        seeked: symphonia_core::formats::SeekedTo,
-        priming: CodecPriming,
-    ) -> DecodeResult<DemuxSeekOutcome> {
-        let landed_at = self.ts_to_duration(seeked.actual_ts)?;
-        if let Some(crate::DecoderDuration::RawLength(duration)) = self.track_info.duration
-            && landed_at >= duration
-        {
-            return Ok(DemuxSeekOutcome::PastEof { duration });
-        }
-        let landed_byte = self.current_byte();
-        let preroll = match landed_byte {
-            Some(lb) if priming.byte_margin > 0 => {
-                PrerollHint::Required(lb.saturating_sub(priming.byte_margin))
-            }
-            _ => PrerollHint::NotNeeded,
-        };
-        Ok(DemuxSeekOutcome::Landed {
-            landed_at,
-            landed_byte,
-            preroll,
-        })
-    }
-
     #[kithara::probe]
     fn read_frame(&mut self, wait: PrepareWait) -> DecodeResult<DemuxOutcome<'_>> {
         loop {
@@ -427,6 +404,31 @@ impl SymphoniaDemuxer {
                 self.track_info.duration = Some(crate::DecoderDuration::MediaEnd(end));
             }
         }
+    }
+
+    fn settle_seek(
+        &mut self,
+        seeked: SeekedTo,
+        priming: CodecPriming,
+    ) -> DecodeResult<DemuxSeekOutcome> {
+        let landed_at = self.ts_to_duration(seeked.actual_ts)?;
+        if let Some(crate::DecoderDuration::RawLength(duration)) = self.track_info.duration
+            && landed_at >= duration
+        {
+            return Ok(DemuxSeekOutcome::PastEof { duration });
+        }
+        let landed_byte = self.current_byte();
+        let preroll = match landed_byte {
+            Some(lb) if priming.byte_margin > 0 => {
+                PrerollHint::Required(lb.saturating_sub(priming.byte_margin))
+            }
+            _ => PrerollHint::NotNeeded,
+        };
+        Ok(DemuxSeekOutcome::Landed {
+            landed_at,
+            landed_byte,
+            preroll,
+        })
     }
 }
 
@@ -952,6 +954,14 @@ mod tests {
                 &self.format
             }
 
+            fn next_packet(&mut self) -> SymphoniaResult<Option<Packet>> {
+                Ok(self.packets.pop_front())
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &self.tracks
+            }
+
             delegate::delegate! {
                 to self.inner {
                     fn media_info(&self) -> &MediaInfo;
@@ -961,14 +971,6 @@ mod tests {
                     where
                         Self: 's,;
                 }
-            }
-
-            fn tracks(&self) -> &[Track] {
-                &self.tracks
-            }
-
-            fn next_packet(&mut self) -> SymphoniaResult<Option<Packet>> {
-                Ok(self.packets.pop_front())
             }
         }
 

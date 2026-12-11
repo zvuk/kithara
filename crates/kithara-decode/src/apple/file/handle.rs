@@ -53,17 +53,39 @@ impl FlacFrontier {
 }
 
 impl AppleAudioFile {
-    pub(crate) fn valid_frames(&self) -> DecodeResult<u64> {
-        let table: AudioFilePacketTableInfo = self
-            .handle
-            .get_property(AUDIO_FILE_PROPERTY_PACKET_TABLE_INFO)
-            .map_err(|status| DecodeError::BackendStatus {
-                code: status,
-                op: "AudioFileGetProperty(PacketTableInfo)",
+    fn init_flac_frontier<S>(
+        handle: &AudioFile<CallbackCtx>,
+        pools: &PoolRegion<S>,
+    ) -> DecodeResult<FlacFrontier>
+    where
+        S: HasPool<u8>,
+    {
+        // A header has four fixed bytes, up to seven counter bytes, four optional size/rate
+        // bytes and a CRC. The native body scan and its next-header probe need this headroom.
+        const MAX_FRAME_HEADER_BYTES: usize = 16;
+        let upper_bound: UInt32 = handle
+            .get_property(AUDIO_FILE_PROPERTY_PACKET_SIZE_UPPER_BOUND)
+            .map_err(|code| DecodeError::BackendStatus {
+                code,
+                op: "AudioFileGetProperty(PacketSizeUpperBound)",
             })?;
-        u64::try_from(table.number_valid_frames).map_err(|_| DecodeError::InvalidData {
-            detail: "negative valid frame count",
-        })
+        let window_size = usize::try_from(upper_bound)
+            .map_err(DecodeError::backend)?
+            .checked_add(MAX_FRAME_HEADER_BYTES)
+            .ok_or(DecodeError::InvalidData {
+                detail: "native FLAC read window size overflow",
+            })?;
+        let offset: SInt64 = handle
+            .get_property(AUDIO_FILE_PROPERTY_DATA_OFFSET)
+            .map_err(|code| DecodeError::BackendStatus {
+                code,
+                op: "AudioFileGetProperty(DataOffset)",
+            })?;
+        let byte = u64::try_from(offset).map_err(DecodeError::backend)?;
+        handle
+            .callbacks()
+            .set_packet_window(pools.get_with_len::<u8>(window_size)?);
+        Ok(FlacFrontier { byte, packet: 0 })
     }
 
     pub(crate) fn magic_cookie(&self) -> Option<Vec<u8>> {
@@ -146,39 +168,19 @@ impl AppleAudioFile {
         })
     }
 
-    fn init_flac_frontier<S>(
-        handle: &AudioFile<CallbackCtx>,
+    /// Open a segmented container within its header-declared extent, without
+    /// resolving segment sizes or scanning its packets before playback.
+    pub(crate) fn open_segmented<S>(
+        source: BoxedSource,
+        hint: Option<u32>,
+        end: u64,
         pools: &PoolRegion<S>,
-    ) -> DecodeResult<FlacFrontier>
+    ) -> DecodeResult<Self>
     where
         S: HasPool<u8>,
     {
-        // A header has four fixed bytes, up to seven counter bytes, four optional size/rate
-        // bytes and a CRC. The native body scan and its next-header probe need this headroom.
-        const MAX_FRAME_HEADER_BYTES: usize = 16;
-        let upper_bound: UInt32 = handle
-            .get_property(AUDIO_FILE_PROPERTY_PACKET_SIZE_UPPER_BOUND)
-            .map_err(|code| DecodeError::BackendStatus {
-                code,
-                op: "AudioFileGetProperty(PacketSizeUpperBound)",
-            })?;
-        let window_size = usize::try_from(upper_bound)
-            .map_err(DecodeError::backend)?
-            .checked_add(MAX_FRAME_HEADER_BYTES)
-            .ok_or(DecodeError::InvalidData {
-                detail: "native FLAC read window size overflow",
-            })?;
-        let offset: SInt64 = handle
-            .get_property(AUDIO_FILE_PROPERTY_DATA_OFFSET)
-            .map_err(|code| DecodeError::BackendStatus {
-                code,
-                op: "AudioFileGetProperty(DataOffset)",
-            })?;
-        let byte = u64::try_from(offset).map_err(DecodeError::backend)?;
-        handle
-            .callbacks()
-            .set_packet_window(pools.get_with_len::<u8>(window_size)?);
-        Ok(FlacFrontier { byte, packet: 0 })
+        let end = i64::try_from(end).map_err(DecodeError::backend)?;
+        Self::open_inner(source, hint, SizeMode::Snapshot(end), false, pools)
     }
 
     /// Open a streamed source without an eager packet-count scan; headers supply its metadata.
@@ -201,21 +203,6 @@ impl AppleAudioFile {
             None => SizeMode::Unknown,
         };
         Self::open_inner(source, hint, size, false, pools)
-    }
-
-    /// Open a segmented container within its header-declared extent, without
-    /// resolving segment sizes or scanning its packets before playback.
-    pub(crate) fn open_segmented<S>(
-        source: BoxedSource,
-        hint: Option<u32>,
-        end: u64,
-        pools: &PoolRegion<S>,
-    ) -> DecodeResult<Self>
-    where
-        S: HasPool<u8>,
-    {
-        let end = i64::try_from(end).map_err(DecodeError::backend)?;
-        Self::open_inner(source, hint, SizeMode::Snapshot(end), false, pools)
     }
 
     /// Translate a packet to an absolute source byte offset.
@@ -371,6 +358,19 @@ impl AppleAudioFile {
             let installed = byte_len.set(handle).is_ok();
             debug_assert!(installed, "byte-length handle is installed once");
         }
+    }
+
+    pub(crate) fn valid_frames(&self) -> DecodeResult<u64> {
+        let table: AudioFilePacketTableInfo = self
+            .handle
+            .get_property(AUDIO_FILE_PROPERTY_PACKET_TABLE_INFO)
+            .map_err(|status| DecodeError::BackendStatus {
+                code: status,
+                op: "AudioFileGetProperty(PacketTableInfo)",
+            })?;
+        u64::try_from(table.number_valid_frames).map_err(|_| DecodeError::InvalidData {
+            detail: "negative valid frame count",
+        })
     }
 }
 

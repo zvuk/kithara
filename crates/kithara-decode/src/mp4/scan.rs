@@ -3,6 +3,7 @@ use std::{io::SeekFrom, ops::ControlFlow};
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_mp4::BoxHeader;
 use kithara_stream::AudioCodec;
+use re_mp4::{FourCC, TrackKind};
 use thiserror::Error;
 
 use super::{
@@ -107,7 +108,7 @@ where
                     return Ok(ControlFlow::Continue(()));
                 }
                 if let Ok(handler) = <[u8; 4]>::try_from(&payload[8..12])
-                    && let Ok(kind) = re_mp4::TrackKind::try_from(&re_mp4::FourCC::from(handler))
+                    && let Ok(kind) = TrackKind::try_from(&FourCC::from(handler))
                 {
                     return Ok((this.visitor)(Mp4Event::TrackKind(kind)));
                 }
@@ -313,7 +314,7 @@ where
                 Mp4Event::TrackCodec(codec) => current_codec = Some(codec),
                 _ => {}
             }
-            if kind == Some(re_mp4::TrackKind::Audio)
+            if kind == Some(TrackKind::Audio)
                 && let Some(codec) = current_codec
             {
                 fourcc = Some(codec);

@@ -361,7 +361,7 @@ pub(super) const fn codec_from_container(container: ContainerFormat) -> Option<A
     feature = "symphonia",
     all(test, feature = "android", feature = "symphonia")
 ))]
-pub(super) fn audio_specific_config(header: [u8; 7]) -> DecodeResult<[u8; 2]> {
+pub(super) const fn audio_specific_config(header: [u8; 7]) -> DecodeResult<[u8; 2]> {
     let sync = u16::from_be_bytes([header[0], header[1]]);
     let frequency = (header[2] >> 2) & 0x0f;
     if sync & 0xfff6 != 0xfff0 || frequency >= 13 {

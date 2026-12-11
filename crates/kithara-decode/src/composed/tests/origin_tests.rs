@@ -142,16 +142,16 @@ impl FrameCodec for TimestampCodec {
         Some(self.output_pts)
     }
 
-    fn timestamp_bias_frames(&self) -> u64 {
-        self.bias
-    }
-
     fn flush(&mut self) -> DecodeResult<()> {
         Ok(())
     }
 
     fn spec(&self) -> AudioSpec {
         self.spec
+    }
+
+    fn timestamp_bias_frames(&self) -> u64 {
+        self.bias
     }
 }
 
