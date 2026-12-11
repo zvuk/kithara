@@ -1,5 +1,21 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+//! Deterministic repro for the production "immediate-seek → silent
+//! auto-advance" bug: start an HLS track and seek into a non-final segment
+//! that is not yet fully known/delivered (the genuinely-immediate-seek
+//! condition), before the next playlist track is ever requested. The queue
+//! must NOT advance to the next track, and no terminal
+//! (`ItemDidPlayToEnd` / `ItemDidFail`) may fire for the seeked track while it
+//! is mid-seek into an in-range region.
+//!
+//! Determinism: no `sleep`, no real-time pacing. The
+//! A packaged-ladder withhold gate controls the seek-target segment's
+//! **body** (GET parked); segment-aware fMP4 deliberately does not use startup
+//! HEAD size probes. The audio graph is pulled one block at a time via the
+//! product offline Host and the queue is ticked synchronously between
+//! blocks.
+//! Auto-advance is observed as a `Queue::current_index()` change against a
+//! multi-track queue.
 use std::num::NonZeroU32;
 
 use kithara::{
@@ -26,12 +42,29 @@ const BLOCK_FRAMES: usize = 512;
 
 /// Packaged plain fixture: 3 variants × 3 segments × 4s = 12s.
 const GATED_VARIANT: usize = 0;
+/// Middle (non-final) segment, time region [4s, 8s).
+const GATED_SEGMENT: usize = 1;
 /// Seek target inside the gated segment's time region.
 const SEEK_TARGET_SECS: f64 = 5.5;
 
 /// Blocks rendered before the seek so segment 0 starts producing PCM and the
 /// track is genuinely "playing" when the seek arrives (~0.46s at 512 frames).
 const WARMUP_BLOCKS: usize = 40;
+/// Blocks rendered while observing the post-seek outcome. Each block is pulled
+/// synchronously (no sleep). A buggy run flips `current_index` within a few
+/// blocks; a healthy run holds on track 0 (or stalls — the 1s hang budget
+/// catches a stall first).
+///
+/// MUST stay strictly below the genuine post-seek remainder. The packaged
+/// track is 537600 frames (12.19s); seeking to 5.5s leaves ~576 blocks of
+/// real audio. In the body-open mode the gated segment is still delivered and
+/// a producer that keeps pace can legitimately reach the track's genuine end.
+/// That correct `ItemDidPlayToEnd` + advance must not be misread as the
+/// premature-terminal cascade. 500 blocks (5.8s, max position 11.3s) keeps the
+/// genuine end unreachable in-window under any scheduling while still being
+/// orders of magnitude above the few blocks a premature byte-EOF needs to
+/// surface.
+const OBSERVE_BLOCKS: usize = 500;
 
 #[derive(Clone, Copy, Debug)]
 struct GateMode {
@@ -64,13 +97,6 @@ impl Harness {
         Self { prep, worker, host }
     }
 
-    async fn close(self) {
-        let Self { prep, worker, host } = self;
-        drop(prep);
-        drop(worker);
-        host.close().await;
-    }
-
     async fn render(&self, frames: usize) -> Vec<f32> {
         self.host.render(frames).await
     }
@@ -86,6 +112,13 @@ impl Harness {
     {
         let queue = queue.clone();
         self.host.run(move || f(&queue)).await
+    }
+
+    async fn close(self) {
+        let Self { prep, worker, host } = self;
+        drop(prep);
+        drop(worker);
+        host.close().await;
     }
 }
 
@@ -173,22 +206,6 @@ async fn warm_up(
 
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode) {
-    /// Blocks rendered while observing the post-seek outcome. Each block is pulled
-    /// synchronously (no sleep). A buggy run flips `current_index` within a few
-    /// blocks; a healthy run holds on track 0 (or stalls — the 1s hang budget
-    /// catches a stall first).
-    ///
-    /// MUST stay strictly below the genuine post-seek remainder. The packaged
-    /// track is 537600 frames (12.19s); seeking to 5.5s leaves ~576 blocks of
-    /// real audio. In the body-open mode the gated segment is still delivered and
-    /// a producer that keeps pace can legitimately reach the track's genuine end.
-    /// That correct `ItemDidPlayToEnd` + advance must not be misread as the
-    /// premature-terminal cascade. 500 blocks (5.8s, max position 11.3s) keeps the
-    /// genuine end unreachable in-window under any scheduling while still being
-    /// orders of magnitude above the few blocks a premature byte-EOF needs to
-    /// surface.
-    const OBSERVE_BLOCKS: usize = 500;
-
     let (hls, gate) = gated_source;
     // A registered gate parks the body by default. Apply the requested mode.
     if mode.withhold_head {
@@ -368,9 +385,6 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
 
 #[kithara::fixture]
 async fn gated_source() -> (CreatedHls, SegmentGateHandle) {
-    /// Middle (non-final) segment, time region [4s, 8s).
-    const GATED_SEGMENT: usize = 1;
-
     let helper = TestServerHelper::new().await;
     let hls = helper
         .create_hls(packaged_ladder())

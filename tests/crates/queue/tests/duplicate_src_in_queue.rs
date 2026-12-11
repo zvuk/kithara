@@ -1,5 +1,12 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+//! Two queue entries may name the same URL: a playlist that repeats a
+//! track, or one asset reachable under a single address. A source failure
+//! or natural EOF must resolve to the entry that actually played. Resolving
+//! it by source alone answers with whichever entry holds that URL first,
+//! which is the wrong track as soon as the second copy is the one
+//! playing.
+
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
@@ -36,6 +43,7 @@ const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
 /// ≈ 0.74 s of rendered audio — far short of the 30 s track.
 const WARMUP_BLOCKS: usize = 64;
+const EOF_BLOCK_BUDGET: usize = 128;
 
 fn is_leading(role: &ItemRole) -> bool {
     matches!(role, ItemRole::Leading(_))
@@ -327,8 +335,6 @@ async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
 
 #[kithara::test(tokio, platform = all)]
 async fn second_entry_with_the_same_source_owns_its_real_eof() {
-    const EOF_BLOCK_BUDGET: usize = 128;
-
     let SecondCopyPlaying {
         harness,
         queue,

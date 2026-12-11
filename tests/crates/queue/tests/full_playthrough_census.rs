@@ -1,5 +1,24 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+//! A three-track queue played from the first frame of the first track to the
+//! last frame of the last, with every output frame attributed to the track
+//! that produced it. The same census runs over both readers a track can arrive
+//! through — segments streamed as HLS, and a whole FLAC file read from disk —
+//! and over a queue that alternates between them at every seam.
+//!
+//! `PlayerTrack::render` names the track, the block-relative span it was asked
+//! for, and the track's own media clock. What a track *actually* contributed
+//! to a block is the clock's increase across it, not the span it was handed,
+//! so the census reads a per-track active window on the session axis. Two
+//! properties follow, and together they are the two halves of a premature
+//! switch: a track must stay active for its whole length, and two tracks may
+//! share output frames only inside a crossfade the queue announced.
+//!
+//! The rendered audio then answers the same question twice more without the
+//! probe: its ramp direction says which track each stretch came from, and
+//! Cochlea says the take never falls silent for longer than the handover's
+//! block quantum and never sums two tracks above the level one plays at.
+
 use std::collections::BTreeMap;
 
 use ::kithara::{
@@ -50,9 +69,23 @@ const CHANNELS: u16 = 2;
 const BLOCK_FRAMES: usize = 512;
 const SEGMENTS: usize = 3;
 const SEGMENT_SECS: f64 = 2.0;
+/// Length every fixture is built to, and the census's ruler.
+///
+/// Measuring a track against the duration the queue reports for it would let
+/// the two agree while both are wrong: the reported duration is what arms the
+/// crossfade, so a short report cuts the track *and* shortens the expectation.
+/// The built length is the one number the playthrough cannot move.
+const NOMINAL_TRACK_SECS: f64 = 6.0;
 const CROSSFADE_SECS: f32 = 1.0;
 /// Three tracks plus slack; the loop leaves early on `QueueEnded`.
 const BLOCK_BUDGET: usize = 3_000;
+/// Provenance classification window and its tolerance, as used by the
+/// neighbouring boundary tests.
+const CLASS_WINDOW: usize = 64;
+const CLASS_TOL: f32 = 0.5;
+/// Windows a class must hold to count as a track rather than a seam artefact:
+/// a quarter second, against tracks that run for seconds.
+const SUSTAINED_WINDOWS: usize = 172;
 /// Level the offline session renders at, below the limiter's knee.
 const CENSUS_LEVEL: f32 = 0.5;
 /// Amplitude a sample counts as silence below, as the seam tests next door
@@ -109,14 +142,6 @@ impl Origin {
     /// nominal segment length asks for; the census has to measure against what
     /// was packaged rather than what was requested.
     fn built_frames(self) -> i64 {
-        /// Length every fixture is built to, and the census's ruler.
-        ///
-        /// Measuring a track against the duration the queue reports for it would let
-        /// the two agree while both are wrong: the reported duration is what arms the
-        /// crossfade, so a short report cuts the track *and* shortens the expectation.
-        /// The built length is the one number the playthrough cannot move.
-        const NOMINAL_TRACK_SECS: f64 = 6.0;
-
         match self {
             Self::LocalFlac | Self::RemoteFlac | Self::RemoteMp3 => {
                 frames_from_secs(NOMINAL_TRACK_SECS)
@@ -702,11 +727,6 @@ fn left_channel(rendered: &[f32]) -> Vec<f32> {
 /// take is undone by it first; classifying the attenuated ramp would leave
 /// every window sitting on the tolerance's edge.
 fn class_runs(rendered: &[f32]) -> Vec<(FrameClass, usize)> {
-    /// Provenance classification window and its tolerance, as used by the
-    /// neighbouring boundary tests.
-    const CLASS_WINDOW: usize = 64;
-    const CLASS_TOL: f32 = 0.5;
-
     let ramp: Vec<f32> = left_channel(rendered)
         .iter()
         .map(|sample| sample / CENSUS_LEVEL)
@@ -967,10 +987,6 @@ async fn census_provenance(
 /// there is no product work left to starve.
 #[kithara::allow_block]
 fn census_acoustics(take: &Take) {
-    /// Windows a class must hold to count as a track rather than a seam artefact:
-    /// a quarter second, against tracks that run for seconds.
-    const SUSTAINED_WINDOWS: usize = 172;
-
     let rendered = take.rendered.as_slice();
     let ordered = take.ordered.as_slice();
     let runs = class_runs(rendered);

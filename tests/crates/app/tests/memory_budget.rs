@@ -1,3 +1,12 @@
+//! What each subsystem of the desktop composition root holds on the heap.
+//!
+//! The application's own footprint is dominated by the GPU renderer and, in a
+//! debug build, by its code and symbols — neither of which a test process can
+//! stand in for. What this pins is the half a test *can* own: the non-GUI
+//! composition root, built exactly the way `kithara-app`'s `main` builds it,
+//! with a budget per subsystem so a regression names the subsystem that grew
+//! rather than a single total that says only "more".
+
 use kithara::{
     assets::StorageBackend,
     download::{Downloader, DownloaderConfig},
@@ -16,9 +25,6 @@ use kithara_test_utils::memory;
 struct Budget;
 
 impl Budget {
-    /// One HTTP client and the downloader in front of it. Measured at 15 `KiB`
-    /// — the TLS stack is built on first use, not here.
-    const DOWNLOADER_KIB: usize = 256;
     /// The pool region preallocates `INITIAL_SAMPLE_BUFFERS` sample buffers,
     /// and is the only subsystem here that costs anything at construction.
     /// Measured at 603 `KiB`.
@@ -26,11 +32,14 @@ impl Budget {
     /// The asset store on its in-memory backend, with no assets yet.
     /// Measured at 84 `KiB`.
     const STORE_KIB: usize = 256;
-    /// Everything above, standing at once. Measured at 707 `KiB`.
-    const TOTAL_KIB: usize = 1_536;
     /// One playback worker and the threads it owns. Measured at 3 `KiB`: a
     /// thread's stack is not heap, and the worker's buffers are the pool's.
     const WORKER_KIB: usize = 256;
+    /// One HTTP client and the downloader in front of it. Measured at 15 `KiB`
+    /// — the TLS stack is built on first use, not here.
+    const DOWNLOADER_KIB: usize = 256;
+    /// Everything above, standing at once. Measured at 707 `KiB`.
+    const TOTAL_KIB: usize = 1_536;
 }
 
 fn pools() -> Pools {
