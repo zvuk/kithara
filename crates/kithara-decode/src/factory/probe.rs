@@ -86,6 +86,8 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
         {
             return Err(DecodeError::ProbeFailed);
         }
+        let channel_mask = u32::from_le_bytes([fmt[20], fmt[21], fmt[22], fmt[23]]);
+        validate_wav_extensible_channel_mask(num_channels, channel_mask)?;
         u16::from_le_bytes([fmt[24], fmt[25]])
     } else {
         tag
@@ -119,6 +121,25 @@ fn validate_wav_fmt_layout(num_channels: u16, bits_per_sample: u16) -> DecodeRes
         .ok_or(DecodeError::InvalidData {
             detail: "WAV fmt frame size overflows",
         })
+}
+
+fn validate_wav_extensible_channel_mask(num_channels: u16, channel_mask: u32) -> DecodeResult<()> {
+    if num_channels > 32 {
+        return Err(DecodeError::InvalidData {
+            detail: "WAV extensible channel count exceeds mask width",
+        });
+    }
+    let channels = u32::from(num_channels);
+    let ones = channel_mask.count_ones();
+    if channels > ones {
+        let channel_diff = channels - ones;
+        if channel_diff >= 32 || channel_mask & 0x8000_0000 != 0 {
+            return Err(DecodeError::InvalidData {
+                detail: "WAV extensible channel mask cannot be repaired",
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_wav_fmt_bits(tag: u16, bits_per_sample: u16) -> DecodeResult<()> {
@@ -532,8 +553,12 @@ mod tests {
     ) {
         let mut fmt = vec![0; 40];
         fmt[..2].copy_from_slice(&0xfffe_u16.to_le_bytes());
-        fmt[12..14].copy_from_slice(&4_u16.to_le_bytes());
+        fmt[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        fmt[12..14].copy_from_slice(&8_u16.to_le_bytes());
+        fmt[14..16].copy_from_slice(&32_u16.to_le_bytes());
         fmt[16..18].copy_from_slice(&22_u16.to_le_bytes());
+        fmt[18..20].copy_from_slice(&32_u16.to_le_bytes());
+        fmt[20..24].copy_from_slice(&3_u32.to_le_bytes());
         fmt[24..28].copy_from_slice(&tag.to_le_bytes());
         fmt[28..].copy_from_slice(&[0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
         if !standard_guid {
@@ -631,7 +656,7 @@ mod tests {
         wav
     }
 
-    fn extensible_pcm_wav(channels: u16, bits_per_sample: u16) -> Vec<u8> {
+    fn extensible_pcm_wav(channels: u16, bits_per_sample: u16, channel_mask: u32) -> Vec<u8> {
         let bytes_per_sample = bits_per_sample / 8;
         let block_align = channels.saturating_mul(bytes_per_sample).max(1);
         let mut fmt = vec![0; 40];
@@ -643,10 +668,11 @@ mod tests {
         fmt[14..16].copy_from_slice(&bits_per_sample.to_le_bytes());
         fmt[16..18].copy_from_slice(&22_u16.to_le_bytes());
         fmt[18..20].copy_from_slice(&bits_per_sample.to_le_bytes());
+        fmt[20..24].copy_from_slice(&channel_mask.to_le_bytes());
         fmt[24..28].copy_from_slice(&1_u32.to_le_bytes());
         fmt[28..].copy_from_slice(&[0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
         let mut wav = b"RIFF".to_vec();
-        wav.extend_from_slice(&60_u32.to_le_bytes());
+        wav.extend_from_slice(&0_u32.to_le_bytes());
         wav.extend_from_slice(b"WAVEfmt ");
         wav.extend_from_slice(&40_u32.to_le_bytes());
         wav.extend_from_slice(&fmt);
@@ -669,7 +695,10 @@ mod tests {
             FUZZ_WAV_FMT_OVERFLOW.to_vec(),
             pcm_fmt_wav(0, 16, 2),
             pcm_fmt_wav(20_000, 32, 2),
-            extensible_pcm_wav(40_000, 16),
+            extensible_pcm_wav(40_000, 16, 0),
+            extensible_pcm_wav(32, 16, 0),
+            extensible_pcm_wav(2, 16, 0x8000_0000),
+            pcm_fmt_wav(2, 40, 8),
         ] {
             let mut source: BoxedSource = Box::new(Cursor::new(bytes));
             assert!(matches!(

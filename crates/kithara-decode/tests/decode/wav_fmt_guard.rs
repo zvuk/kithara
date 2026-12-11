@@ -37,7 +37,7 @@ fn pcm_fmt_wav(channels: u16, bits_per_sample: u16, block_align: u16) -> Vec<u8>
     wav
 }
 
-fn extensible_pcm_wav(channels: u16, bits_per_sample: u16) -> Vec<u8> {
+fn extensible_pcm_wav(channels: u16, bits_per_sample: u16, channel_mask: u32) -> Vec<u8> {
     let bytes_per_sample = bits_per_sample / 8;
     let block_align = channels.saturating_mul(bytes_per_sample).max(1);
     let mut fmt = vec![0; 40];
@@ -49,10 +49,11 @@ fn extensible_pcm_wav(channels: u16, bits_per_sample: u16) -> Vec<u8> {
     fmt[14..16].copy_from_slice(&bits_per_sample.to_le_bytes());
     fmt[16..18].copy_from_slice(&22_u16.to_le_bytes());
     fmt[18..20].copy_from_slice(&bits_per_sample.to_le_bytes());
+    fmt[20..24].copy_from_slice(&channel_mask.to_le_bytes());
     fmt[24..28].copy_from_slice(&1_u32.to_le_bytes());
     fmt[28..].copy_from_slice(&[0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
     let mut wav = b"RIFF".to_vec();
-    wav.extend_from_slice(&60_u32.to_le_bytes());
+    wav.extend_from_slice(&0_u32.to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
     wav.extend_from_slice(&40_u32.to_le_bytes());
     wav.extend_from_slice(&fmt);
@@ -94,7 +95,18 @@ fn create_with_probe_rejects_pcm_bits32_frame_overflow() {
 
 #[kithara::test]
 fn create_with_probe_rejects_extensible_frame_overflow() {
-    assert_invalid_data(extensible_pcm_wav(40_000, 16));
+    assert_invalid_data(extensible_pcm_wav(40_000, 16, 0));
+}
+
+#[kithara::test]
+fn create_with_probe_rejects_extensible_channel_mask_shift_overflow() {
+    assert_invalid_data(extensible_pcm_wav(32, 16, 0));
+    assert_invalid_data(extensible_pcm_wav(2, 16, 0x8000_0000));
+}
+
+#[kithara::test]
+fn create_with_probe_rejects_invalid_pcm_bits() {
+    assert_invalid_data(pcm_fmt_wav(2, 40, 8));
 }
 
 #[kithara::test]
