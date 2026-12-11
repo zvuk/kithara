@@ -98,13 +98,17 @@ mod tests {
             .await
             .expect("rig");
         rig.call(|rig| {
-            assert_eq!(rig.text("mix.crossfade_duration_unit").as_deref(), Some("seconds"));
             assert_eq!(rig.scalar("mix.crossfade_duration_unit_index"), 1.0);
             let before = rig.applied_seq();
-            rig.send("bar/settings/detail/playback/crossfade-unit", ControlAction::SelectIndex(0));
-            rig.send("bar/settings/detail/playback/crossfade-value", ControlAction::SetScalar(2.0));
+            rig.send(
+                "bar/settings/detail/settings-playback/crossfade-unit",
+                ControlAction::SelectIndex(0),
+            );
+            rig.send(
+                "bar/settings/detail/settings-playback/crossfade-value",
+                ControlAction::SetScalar(2.0),
+            );
             assert_eq!(rig.applied_seq(), before);
-            assert_eq!(rig.text("mix.crossfade_duration_unit").as_deref(), Some("bars"));
             assert_eq!(rig.scalar("mix.crossfade_duration_unit_index"), 0.0);
             assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
             assert_eq!(rig.pump().len(), 2);
@@ -112,8 +116,19 @@ mod tests {
             for queue in &rig.queues {
                 assert!(matches!(queue.crossfade_settings().duration, ::kithara::play::CrossfadeLength::Bars(bars) if bars.get() == 2));
             }
+            rig.send(
+                "bar/settings/detail/settings-playback/crossfade-unit",
+                ControlAction::SelectIndex(0),
+            );
+            assert!(
+                rig.pump().is_empty(),
+                "re-selecting the active unit emits no crossfade command"
+            );
             for value in [0.0, -1.0, f64::NAN, 1.5, 65_536.0] {
-                rig.send("bar/settings/detail/playback/crossfade-value", ControlAction::SetScalar(value));
+                rig.send(
+                    "bar/settings/detail/settings-playback/crossfade-value",
+                    ControlAction::SetScalar(value),
+                );
             }
             assert!(rig.pump().is_empty());
             assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);

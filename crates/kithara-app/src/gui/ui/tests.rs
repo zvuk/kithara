@@ -266,15 +266,13 @@ fn the_mixer_is_channels_and_the_crossfader_without_a_fade_row() {
     }
 }
 
-/// The built-in Playback section carries the crossfade value and the unit
-/// segmented control: it reads the unit index and writes the unit command.
 #[kithara::test]
 fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
     let ui = compile_ui(DeckLayout::Dual).unwrap();
     let bindings = controls(&ui);
     let unit = bindings
         .iter()
-        .find(|(path, _)| *path == "bar/settings/detail/playback/crossfade-unit")
+        .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-unit")
         .unwrap_or_else(|| panic!("the playback unit control stands: {bindings:?}"));
     assert_eq!(
         unit.1,
@@ -285,7 +283,7 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
     );
     let value = bindings
         .iter()
-        .find(|(path, _)| *path == "bar/settings/detail/playback/crossfade-value")
+        .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-value")
         .unwrap_or_else(|| panic!("the crossfade value stands: {bindings:?}"));
     assert_eq!(value.1, ["mix.crossfade_duration_value"]);
 }

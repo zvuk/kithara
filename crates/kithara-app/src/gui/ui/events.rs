@@ -176,7 +176,7 @@ fn set_crossfade_unit(current: CrossfadeLength, index: usize) -> Option<Crossfad
         _ => return None,
     };
     if wants_bars == matches!(current, CrossfadeLength::Bars(_)) {
-        Some(current)
+        None
     } else {
         toggle_crossfade_unit(current)
     }

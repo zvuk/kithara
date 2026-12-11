@@ -26,10 +26,6 @@ impl<'a> Node<'a> for MixNode<'a> {
         let value = match segment {
             "crossfade_duration_text" => ReadValue::Text(self.length_label),
             "crossfader" => ReadValue::Scalar(f64::from(self.mix.position)),
-            "crossfade_duration_unit" => ReadValue::Text(match self.mix.crossfade_length {
-                CrossfadeLength::Seconds(_) => "seconds",
-                CrossfadeLength::Bars(_) => "bars",
-            }),
             "crossfade_duration_unit_index" => ReadValue::Scalar(match self.mix.crossfade_length {
                 CrossfadeLength::Bars(_) => 0.0,
                 CrossfadeLength::Seconds(_) => 1.0,
