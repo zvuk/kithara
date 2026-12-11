@@ -6,7 +6,7 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{
         AudioConfig, AudioControl, AudioEvent, AudioRead, AudioSession, ChunkOutcome,
-        DecoderChangeCause, DecoderEvent, ReadOutcome,
+        DecoderBackend, DecoderChangeCause, DecoderEvent, ReadOutcome,
     },
     events::{EventBus, EventReceiver},
     file::{FileConfig, FileSrc},
@@ -24,29 +24,12 @@ use kithara_test_fixtures::{asset::Asset, assets};
 use kithara_test_utils::TestTempDir;
 use tempfile::NamedTempFile;
 
-#[cfg(target_os = "android")]
-mod platform {
-    use kithara::audio::DecoderBackend;
-
-    pub(super) fn expected_backend() -> DecoderBackend {
+fn expected_backend() -> DecoderBackend {
+    if cfg!(target_os = "android") {
         DecoderBackend::Android
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-mod platform {
-    use kithara::audio::DecoderBackend;
-
-    pub(super) fn expected_backend() -> DecoderBackend {
+    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
         DecoderBackend::Apple
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
-mod platform {
-    use kithara::audio::DecoderBackend;
-
-    pub(super) fn expected_backend() -> DecoderBackend {
+    } else {
         DecoderBackend::Symphonia
     }
 }
@@ -136,7 +119,7 @@ async fn test_audio_new_publishes_initial_decoder_changed(wav_1000: NamedTempFil
         kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
             .await
             .unwrap();
-    let expected_backend = platform::expected_backend();
+    let expected_backend = expected_backend();
 
     match events.try_recv().map(|env| env.event) {
         Ok(DecoderEvent::DecoderChanged {

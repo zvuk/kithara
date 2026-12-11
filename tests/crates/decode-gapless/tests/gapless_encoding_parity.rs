@@ -150,21 +150,13 @@ mod native {
 }
 
 #[cfg(target_os = "android")]
-mod platform {
-    use kithara::decode::DecoderBackend;
-
-    pub(super) fn decoder_backend() -> DecoderBackend {
-        DecoderBackend::Android
-    }
+fn decoder_backend() -> kithara::decode::DecoderBackend {
+    kithara::decode::DecoderBackend::Android
 }
 
 #[cfg(not(target_os = "android"))]
-mod platform {
-    use kithara::decode::DecoderBackend;
-
-    pub(super) fn decoder_backend() -> DecoderBackend {
-        DecoderBackend::Symphonia
-    }
+fn decoder_backend() -> kithara::decode::DecoderBackend {
+    kithara::decode::DecoderBackend::Symphonia
 }
 
 #[kithara::test(native, platform = not(android))]
@@ -618,7 +610,7 @@ fn decoder_with_declared_trim(
         resampler::NoResamplerBackend,
     };
 
-    let backend = platform::decoder_backend();
+    let backend = decoder_backend();
 
     DecoderFactory::create_from_media_info(
         Cursor::new(bytes),

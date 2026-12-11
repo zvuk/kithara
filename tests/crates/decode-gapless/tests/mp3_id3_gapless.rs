@@ -41,25 +41,21 @@ fn sync_payload(length: usize) -> Vec<u8> {
 }
 
 #[cfg(target_os = "android")]
-mod platform {
+fn decoder_backend() -> kithara::decode::DecoderBackend {
     use kithara::decode::DecoderBackend;
 
-    pub(super) fn decoder_backend() -> DecoderBackend {
-        DecoderBackend::default()
-    }
+    DecoderBackend::default()
 }
 
 #[cfg(not(target_os = "android"))]
-mod platform {
+fn decoder_backend() -> kithara::decode::DecoderBackend {
     use kithara::decode::DecoderBackend;
 
-    pub(super) fn decoder_backend() -> DecoderBackend {
-        DecoderBackend::Symphonia
-    }
+    DecoderBackend::Symphonia
 }
 
 fn decode_visible(bytes: Vec<u8>) -> Vec<f32> {
-    let backend = platform::decoder_backend();
+    let backend = decoder_backend();
     let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
         .pools(pools())
         .backend(backend)

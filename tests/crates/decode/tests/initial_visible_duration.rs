@@ -202,22 +202,14 @@ mod native {
 }
 
 #[cfg(target_os = "android")]
-mod platform {
-    use kithara::{audio::DecoderBackend as ObservedBackend, decode::DecoderBackend};
-
-    pub(super) fn assert_observed_backend(_backend: DecoderBackend, actual: ObservedBackend) {
-        assert_eq!(actual, ObservedBackend::Android);
-    }
+fn assert_observed_backend(_backend: DecoderBackend, actual: ::kithara::audio::DecoderBackend) {
+    assert_eq!(actual, ::kithara::audio::DecoderBackend::Android);
 }
 
 #[cfg(not(target_os = "android"))]
-mod platform {
-    use kithara::{audio::DecoderBackend as ObservedBackend, decode::DecoderBackend};
-
-    pub(super) fn assert_observed_backend(backend: DecoderBackend, actual: ObservedBackend) {
-        if matches!(backend, DecoderBackend::Symphonia) {
-            assert_eq!(actual, ObservedBackend::Symphonia);
-        }
+fn assert_observed_backend(backend: DecoderBackend, actual: ::kithara::audio::DecoderBackend) {
+    if matches!(backend, DecoderBackend::Symphonia) {
+        assert_eq!(actual, ::kithara::audio::DecoderBackend::Symphonia);
     }
 }
 
@@ -472,7 +464,7 @@ async fn preloaded_original_pcm_preserves_its_origin_through_the_first_raw_seek(
     else {
         panic!("initial decoder must report its backend");
     };
-    platform::assert_observed_backend(backend, actual);
+    assert_observed_backend(backend, actual);
     let mut audio_events = audio.events::<AudioEvent>();
     let reference_file = FileConfig::for_src(server.signal(asset).into())
         .downloader(create_test_downloader())
