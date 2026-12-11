@@ -1408,7 +1408,7 @@ async fn poll_next_respects_max_concurrent() {
 async fn urgent_slot_reserve_bounds_low_occupancy() {
     const MAX_CONCURRENT: usize = 3;
     const URGENT_RESERVE: usize = 1;
-    let (server, in_flight, hold) = spawn_holding_server().await;
+    let (server, in_flight, gate) = spawn_holding_server().await;
     let url = server.url("/data");
 
     let config = DownloaderConfig {
@@ -1433,14 +1433,19 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
     });
 
     // Wait for 2 Low requests to be held in-flight.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while in_flight.now.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
-        tokio::task::yield_now().await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while in_flight.now.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+        yield_now().await;
     }
     assert_eq!(
         in_flight.now.load(Ordering::SeqCst),
         2,
         "exactly 2 speculative Low requests must be in-flight"
+    );
+    assert_eq!(
+        in_flight.peak.load(Ordering::SeqCst),
+        2,
+        "3rd Low must stay blocked until High claims the reserved slot"
     );
 
     // Submit a High request while 2 Low are held.
@@ -1453,8 +1458,8 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
     });
 
     // Wait for the High request to enter.
-    while in_flight.now.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
-        tokio::task::yield_now().await;
+    while in_flight.now.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
+        yield_now().await;
     }
     assert_eq!(
         in_flight.peak.load(Ordering::SeqCst),
@@ -1463,9 +1468,11 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
     );
 
     // Release all held requests.
-    hold.notify_waiters();
-    low_handle.await.expect("low batch completes").len();
-    high_handle.await.expect("high batch completes").len();
+    gate.release();
+    let low_results = low_handle.await.expect("low batch completes");
+    assert_eq!(low_results.len(), 3, "all Low commands must complete");
+    let high_results = high_handle.await.expect("high batch completes");
+    assert_eq!(high_results.len(), 1, "High command must complete");
     assert!(
         in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
         "peak {} exceeds max_concurrent {}",
@@ -1481,7 +1488,7 @@ async fn urgent_slot_reserve_bounds_low_occupancy() {
 async fn mixed_batch_never_oversubscribes_max_concurrent() {
     const MAX_CONCURRENT: usize = 3;
     const URGENT_RESERVE: usize = 1;
-    let (server, in_flight, hold) = spawn_holding_server().await;
+    let (server, in_flight, gate) = spawn_holding_server().await;
     let url = server.url("/data");
 
     let config = DownloaderConfig {
@@ -1510,9 +1517,9 @@ async fn mixed_batch_never_oversubscribes_max_concurrent() {
     });
 
     // Wait for 3 concurrent requests (3 High enter first).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while in_flight.now.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
-        tokio::task::yield_now().await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while in_flight.now.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
+        yield_now().await;
     }
     assert_eq!(
         in_flight.peak.load(Ordering::SeqCst),
@@ -1527,7 +1534,7 @@ async fn mixed_batch_never_oversubscribes_max_concurrent() {
     );
 
     // Release one at a time and verify peak never exceeds max_concurrent.
-    hold.notify_waiters();
+    gate.release();
     let results = batch_handle.await.expect("batch completes");
     assert_eq!(results.len(), 4, "all commands must complete");
     assert!(
@@ -1544,7 +1551,7 @@ async fn mixed_batch_never_oversubscribes_max_concurrent() {
 async fn probe_less_commands_saturate_max_concurrent() {
     const MAX_CONCURRENT: usize = 3;
     const URGENT_RESERVE: usize = 1;
-    let (server, in_flight, hold) = spawn_holding_server().await;
+    let (server, in_flight, gate) = spawn_holding_server().await;
     let url = server.url("/data");
 
     let config = DownloaderConfig {
@@ -1564,11 +1571,9 @@ async fn probe_less_commands_saturate_max_concurrent() {
     });
 
     // All 3 probe-less requests must enter concurrently.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while in_flight.now.load(Ordering::SeqCst) < MAX_CONCURRENT
-        && std::time::Instant::now() < deadline
-    {
-        tokio::task::yield_now().await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while in_flight.now.load(Ordering::SeqCst) < MAX_CONCURRENT && Instant::now() < deadline {
+        yield_now().await;
     }
     assert_eq!(
         in_flight.peak.load(Ordering::SeqCst),
@@ -1576,7 +1581,7 @@ async fn probe_less_commands_saturate_max_concurrent() {
         "probe-less commands must saturate max_concurrent"
     );
 
-    hold.notify_waiters();
+    gate.release();
     let results = batch_handle.await.expect("batch completes");
     assert_eq!(results.len(), MAX_CONCURRENT, "all commands must complete");
     assert!(
@@ -1935,31 +1940,60 @@ async fn spawn_in_flight_server() -> (TestHttpServer, Arc<InFlight>) {
     (TestHttpServer::new(app).await, in_flight)
 }
 
-/// Server that holds requests until explicitly released via `Notify`.
+/// Deterministic latched release gate: once released, all subsequent waiters
+/// proceed immediately. Unlike `Notify::notify_waiters()` which does NOT
+/// latch, this ensures requests arriving after `release()` are not stuck.
+struct HoldGate {
+    released: AtomicBool,
+    notify: Notify,
+}
+
+impl HoldGate {
+    fn new() -> Self {
+        Self {
+            released: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+
+    async fn wait(&self) {
+        let notified = self.notify.notified();
+        if !self.released.load(Ordering::Acquire) {
+            notified.await;
+        }
+    }
+
+    fn release(&self) {
+        self.released.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+}
+
+/// Server that holds requests until explicitly released via `HoldGate`.
 /// Deterministic concurrency: each handler increments `now`, records `peak`,
-/// then blocks on `hold` until notified. Caller controls when to release.
-async fn spawn_holding_server() -> (TestHttpServer, Arc<InFlight>, Arc<tokio::sync::Notify>) {
+/// then blocks on `gate` until released. Caller controls when to release.
+async fn spawn_holding_server() -> (TestHttpServer, Arc<InFlight>, Arc<HoldGate>) {
     let in_flight = Arc::new(InFlight::default());
-    let hold = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(HoldGate::new());
     let app = Router::new().route(
         "/data",
         get({
             let in_flight = Arc::clone(&in_flight);
-            let hold = Arc::clone(&hold);
+            let gate = Arc::clone(&gate);
             move || {
                 let in_flight = Arc::clone(&in_flight);
-                let hold = Arc::clone(&hold);
+                let gate = Arc::clone(&gate);
                 async move {
                     let current = in_flight.now.fetch_add(1, Ordering::SeqCst) + 1;
                     in_flight.peak.fetch_max(current, Ordering::SeqCst);
-                    hold.notified().await;
+                    gate.wait().await;
                     in_flight.now.fetch_sub(1, Ordering::SeqCst);
                     "ok"
                 }
             }
         }),
     );
-    (TestHttpServer::new(app).await, in_flight, hold)
+    (TestHttpServer::new(app).await, in_flight, gate)
 }
 
 async fn spawn_flaky_retry_server() -> TestHttpServer {

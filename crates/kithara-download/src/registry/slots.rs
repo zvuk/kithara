@@ -234,18 +234,27 @@ impl Slots {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU64;
+    use std::{
+        num::NonZeroU64,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     use kithara_abr::AbrPeerId;
-    use kithara_platform::{CancelGroup, CancelToken, sync::mpsc, time::Instant};
+    use kithara_platform::{CancelGroup, CancelToken, time::Instant, tokio::sync::oneshot};
     use url::Url;
 
     use super::*;
-    use crate::{FetchCmd, RequestId, RequestPriority, response::ResponseTarget};
+    use crate::{
+        FetchCmd, RequestId, RequestPriority,
+        peer::{InternalCmd, ResponseTarget},
+    };
 
     fn make_entry(url: &str, priority: RequestPriority) -> SlotEntry {
         let cancel = CancelToken::never();
-        let (response, _receiver) = mpsc::channel();
+        let (response, _receiver) = oneshot::channel();
         SlotEntry {
             peer_cancel: cancel.clone(),
             cmd: InternalCmd {
@@ -267,14 +276,30 @@ mod tests {
     #[test]
     fn requeue_pending_preserves_fifo_order() {
         let mut slots = Slots::default();
+        // Seed one existing entry so the slot deque has a known tail.
+        slots.enqueue(3, make_entry("http://example.test/4", RequestPriority::Low));
         let entries = vec![
             make_entry("http://example.test/1", RequestPriority::Low),
             make_entry("http://example.test/2", RequestPriority::Low),
             make_entry("http://example.test/3", RequestPriority::Low),
         ];
         slots.requeue_pending(entries, |_| None);
-        let batch = slots.take(0..4);
-        assert_eq!(batch.len(), 3, "all entries must be requeued");
+        // All 4 entries must be in slot 3 (LowLow = slot 3 for Low peer + Low cmd).
+        // FIFO: requeue inserts 3,2,1 at front -> 1,2,3,4.
+        let urls: Vec<String> = slots.slots[3]
+            .iter()
+            .map(|q| q.entry.cmd.cmd.url().to_string())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                "http://example.test/1",
+                "http://example.test/2",
+                "http://example.test/3",
+                "http://example.test/4"
+            ],
+            "requeue must preserve FIFO order"
+        );
     }
 
     /// `has_admissible_work` parks on denied speculative Low and wakes when
@@ -283,8 +308,8 @@ mod tests {
     fn has_admissible_work_parks_on_denied_speculative_low() {
         let mut slots = Slots::default();
         let cancel = CancelToken::never();
-        let (response, _receiver) = mpsc::channel();
-        let demand_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (response, _receiver) = oneshot::channel();
+        let demand_flag = Arc::new(AtomicBool::new(false));
         let demand_flag_clone = demand_flag.clone();
         let entry = SlotEntry {
             peer_cancel: cancel.clone(),
@@ -292,9 +317,7 @@ mod tests {
                 peer_id: AbrPeerId::new(NonZeroU64::MIN),
                 cancel: CancelGroup::new(vec![cancel.child()]),
                 cmd: FetchCmd::get(Url::parse("http://example.test/low").expect("valid URL"))
-                    .demand(Box::new(move || {
-                        demand_flag_clone.load(std::sync::atomic::Ordering::Relaxed)
-                    }))
+                    .demand(Box::new(move || demand_flag_clone.load(Ordering::Relaxed)))
                     .build(),
                 enqueued_at: Instant::now(),
                 bus: None,
@@ -315,7 +338,7 @@ mod tests {
             "speculative Low must park when `low_capacity` == 0"
         );
 
-        demand_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        demand_flag.store(true, Ordering::Relaxed);
         assert!(
             slots.has_admissible_work(limits_park),
             "demand flip must wake the scheduler"
