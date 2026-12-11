@@ -78,10 +78,10 @@ struct CommandRun {
     samples: Vec<f32>,
 }
 
-struct AlignedRun {
-    candidate: Vec<f32>,
+struct AlignedRun<'a> {
+    candidate: &'a [f32],
     command_index: usize,
-    control: Vec<f32>,
+    control: &'a [f32],
 }
 
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
@@ -305,7 +305,7 @@ fn wrong_source(prepared: &PreparedSources) -> Audio {
         .expect("independent wrong-source PCM")
 }
 
-fn align_source_runs(candidate: &CommandRun, control: &CommandRun) -> AlignedRun {
+fn align_source_runs<'a>(candidate: &'a CommandRun, control: &'a CommandRun) -> AlignedRun<'a> {
     let candidate_source = candidate.source_anchor.expect("candidate source anchor");
     let control_source = control.source_anchor.expect("control source anchor");
     let denominator = candidate_source
@@ -344,13 +344,13 @@ fn align_source_runs(candidate: &CommandRun, control: &CommandRun) -> AlignedRun
 
 fn command_latency_failures(
     label: &str,
-    aligned: &AlignedRun,
+    aligned: &AlignedRun<'_>,
     lead: usize,
     budget: usize,
 ) -> Vec<String> {
     let admitted = aligned.command_index + lead;
     let mut failures = Vec::new();
-    if let Some(frame) = frame_deltas(&aligned.candidate, &aligned.control)
+    if let Some(frame) = frame_deltas(aligned.candidate, aligned.control)
         .take(admitted)
         .position(|delta| delta != 0.0)
     {
@@ -359,8 +359,8 @@ fn command_latency_failures(
         ));
     }
     let transition = first_sustained_delta(
-        &aligned.candidate,
-        &aligned.control,
+        aligned.candidate,
+        aligned.control,
         admitted..aligned.candidate.len() / usize::from(CHANNELS),
     );
     match transition {
@@ -392,7 +392,7 @@ fn frame_deltas<'a>(candidate: &'a [f32], control: &'a [f32]) -> impl Iterator<I
         })
 }
 
-fn align_runs(candidate: &CommandRun, control: &CommandRun) -> AlignedRun {
+fn align_runs<'a>(candidate: &'a CommandRun, control: &'a CommandRun) -> AlignedRun<'a> {
     const ALIGNMENT_FRAMES: usize = 4_096;
     const SAMPLE_STRIDE: usize = 8;
 
@@ -445,23 +445,21 @@ fn align_runs(candidate: &CommandRun, control: &CommandRun) -> AlignedRun {
     aligned_slices(candidate, control, candidate_start, control_start)
 }
 
-fn aligned_slices(
-    candidate: &CommandRun,
-    control: &CommandRun,
+fn aligned_slices<'a>(
+    candidate: &'a CommandRun,
+    control: &'a CommandRun,
     candidate_start: usize,
     control_start: usize,
-) -> AlignedRun {
+) -> AlignedRun<'a> {
     let candidate_frames = candidate.samples.len() / usize::from(CHANNELS) - candidate_start;
     let control_frames = control.samples.len() / usize::from(CHANNELS) - control_start;
     let frames = candidate_frames.min(control_frames);
     AlignedRun {
-        candidate: candidate.samples[candidate_start * usize::from(CHANNELS)
-            ..(candidate_start + frames) * usize::from(CHANNELS)]
-            .to_vec(),
+        candidate: &candidate.samples[candidate_start * usize::from(CHANNELS)
+            ..(candidate_start + frames) * usize::from(CHANNELS)],
         command_index: candidate.command_index - candidate_start,
-        control: control.samples[control_start * usize::from(CHANNELS)
-            ..(control_start + frames) * usize::from(CHANNELS)]
-            .to_vec(),
+        control: &control.samples[control_start * usize::from(CHANNELS)
+            ..(control_start + frames) * usize::from(CHANNELS)],
     }
 }
 
@@ -474,10 +472,11 @@ fn first_sustained_delta(
     const SUSTAINED_FRAMES: usize = 32;
 
     let mut run = 0;
-    for (frame, delta) in frame_deltas(candidate, control).enumerate() {
-        if !range.contains(&frame) {
-            continue;
-        }
+    for (frame, delta) in frame_deltas(candidate, control)
+        .enumerate()
+        .take(range.end)
+        .skip(range.start)
+    {
         if delta > DELTA_THRESHOLD {
             run += 1;
             if run == SUSTAINED_FRAMES {
@@ -538,8 +537,8 @@ async fn bound_tempo_retarget_reaches_pcm_within_twenty_ms(
     .await;
     hang_reset!();
     let aligned = align_source_runs(&candidate, &control);
-    let control_report = CochleaReport::measure(&aligned.control, CHANNELS, 48_000);
-    let candidate_report = CochleaReport::measure(&aligned.candidate, CHANNELS, 48_000);
+    let control_report = CochleaReport::measure(aligned.control, CHANNELS, 48_000);
+    let candidate_report = CochleaReport::measure(aligned.candidate, CHANNELS, 48_000);
     let mut failures =
         time_stretch_failures("bound tempo retarget", &candidate_report, &control_report);
     append_run_failures("control", &control, &mut failures);
@@ -609,8 +608,8 @@ async fn running_sync_command_changes_audible_pcm_within_one_block(
         let candidate = running_sync_run(driver_frames, true, &synthetic_sources, &wrong).await;
         hang_reset!();
         let aligned = align_source_runs(&candidate, &control);
-        let control_report = CochleaReport::measure(&aligned.control, CHANNELS, 48_000);
-        let candidate_report = CochleaReport::measure(&aligned.candidate, CHANNELS, 48_000);
+        let control_report = CochleaReport::measure(aligned.control, CHANNELS, 48_000);
+        let candidate_report = CochleaReport::measure(aligned.candidate, CHANNELS, 48_000);
         let mut failures =
             time_stretch_failures("running SYNC", &candidate_report, &control_report);
         append_run_failures("control", &control, &mut failures);
@@ -720,8 +719,8 @@ async fn bound_sync_render_is_rtsan_clean(#[future(awt)] sweep_sources: Prepared
     let control = tempo_retarget_run(BLOCK_FRAMES, 16, false, &sweep_sources, None).await;
     let candidate = tempo_retarget_run(BLOCK_FRAMES, 16, true, &sweep_sources, None).await;
     let aligned = align_runs(&candidate, &control);
-    let control_report = CochleaReport::measure(&aligned.control, CHANNELS, 48_000);
-    let candidate_report = CochleaReport::measure(&aligned.candidate, CHANNELS, 48_000);
+    let control_report = CochleaReport::measure(aligned.control, CHANNELS, 48_000);
+    let candidate_report = CochleaReport::measure(aligned.candidate, CHANNELS, 48_000);
     let mut failures =
         time_stretch_failures("RTSan bound render", &candidate_report, &control_report);
     append_run_failures("control", &control, &mut failures);
