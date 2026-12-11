@@ -701,7 +701,7 @@ mod subject {
     const REPORT: &str = "command-junit.xml";
     const STALE_REPORT: &str = "controller report from an earlier run";
 
-    fn subject_fixture(root: &Path) -> (Ctx, RunArgs) {
+    pub(super) fn subject_fixture(root: &Path) -> (Ctx, RunArgs) {
         let controller = root.join("controller");
         let subject = root.join("subject");
         for (checkout, identity) in [(&controller, "controller"), (&subject, "subject")] {
@@ -763,7 +763,7 @@ mod subject {
         (Ctx::new(controller, project), args)
     }
 
-    fn assert_subject_report(paths: &Paths, ctx: &Ctx, args: &RunArgs) {
+    pub(super) fn assert_subject_report(paths: &Paths, ctx: &Ctx, args: &RunArgs) {
         let report = fs::read_to_string(paths.attempt_junit.join("attempt-0.xml"))
             .expect("archive the subject command report");
         let observed: Vec<String> = serde_json::from_str(&report).expect("execution record");
@@ -2424,6 +2424,8 @@ mod tests {
         TestRunner,
     };
 
+    #[cfg(target_os = "linux")]
+    use super::subject::{assert_subject_report, subject_fixture};
     use super::*;
     use crate::selection::{unit_runner, validate_directory_name};
 
