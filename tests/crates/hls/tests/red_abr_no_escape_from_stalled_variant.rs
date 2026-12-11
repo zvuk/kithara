@@ -28,16 +28,24 @@
 //! inflated-estimate shape that makes the controller want a higher variant
 //! immediately. A healthy player escapes to a faster variant and decodes audio.
 //!
-//! Two acceptance gates, both bus-independent (HLS abr/downloader events are
-//! published to a track-scoped child bus, not mirrored to `Audio::events()` in
-//! the direct-`Audio`/no-queue path, so a typed-event assertion cannot observe
+//! Acceptance gates, bus-independent (HLS abr/downloader events ride a
+//! track-scoped child bus and are not mirrored to `Audio::events()` on the
+//! direct-`Audio`/no-queue path, so a typed-event assertion cannot observe
 //! them here):
 //!   1. Functional: variant 0 / segment 0 never arrives, so decoding
-//!      `MIN_CHUNKS` is impossible WITHOUT switching to another variant.
+//!      `MIN_CHUNKS` with non-zero PCM frames is impossible WITHOUT switching
+//!      to another variant.
 //!   2. Mechanism: the live `AbrState` leaves variant 0. With `buffer_ahead`
 //!      pinned at 0, the buffer-too-low gate bars every normal up-switch, so
 //!      the ONLY decision that can move off variant 0 is `EscapeStalled` —
-//!      `current_variant != 0` therefore pins the fix specifically.
+//!      `current_variant != 0` and drained chunk variants therefore pin the
+//!      fix specifically.
+//!   3. Progress: the default two-second downloader soft timeout remains
+//!      load-bearing (virtual elapsed through open ≥ 2 s). Under Flash the
+//!      modeled fixture must finish the whole scenario in under one wall
+//!      second. The rejected readiness-only patch that waited on the first
+//!      `OutputAvailable` after `load()` is not this proof — it left both
+//!      clocks at ~2.1 s wall and is not reintroduced here.
 use std::num::NonZeroUsize;
 
 use kithara::{
@@ -45,7 +53,11 @@ use kithara::{
     audio::{AudioConfig, AudioRead, AudioSession, ChunkOutcome},
     decode::DecoderBackend,
     hls::{Hls, HlsConfig},
-    platform::{time::Duration, tokio::task::spawn_blocking},
+    platform::{
+        flash,
+        time::{Duration, Instant, WallInstant},
+        tokio::task::spawn_blocking,
+    },
     play::{PlayWorker, PlayWorkerConfig, TrackConfig},
 };
 use kithara_integration_tests::{
@@ -69,9 +81,14 @@ mod consts {
     pub(super) const STALL_MS: u64 = 600_000;
     /// Chunks that prove real playback advanced past startup.
     pub(super) const MIN_CHUNKS: usize = 10;
+    /// Default [`DownloaderConfig::soft_timeout`]: the stall detector must
+    /// still wait this virtual interval before `EscapeStalled`.
+    pub(super) const SOFT_TIMEOUT: Duration = Duration::from_secs(2);
     /// Drain budget. A healthy escape fills the ring in well under a second;
     /// the livelock spins on `Pending` for the whole window.
     pub(super) const DRAIN_BUDGET: Duration = Duration::from_secs(10);
+    /// Flash wall bound for the complete modeled scenario.
+    pub(super) const FLASH_WALL_BUDGET: Duration = Duration::from_secs(1);
 }
 
 #[kithara::test(tokio, native, serial, timeout(Duration::from_secs(40)))]
@@ -106,9 +123,15 @@ async fn abr_escapes_stalled_initial_variant(
             .build(),
         TrackConfig::builder().block_on_underrun(true).build(),
     );
+    // Soft-timeout progress is owned by the open/preload receipt: the stalled
+    // variant 0 fetch must cross the default 2 s detector before EscapeStalled
+    // can admit a deliverable variant's decoded preload.
+    let proof_wall = WallInstant::now();
+    let proof_virtual = Instant::now();
     let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)
         .await
         .expect("audio creation");
+    let load_virtual = proof_virtual.elapsed();
 
     // Clone the live ABR handle to read `current_variant` after the drain —
     // the `Arc<AbrState>` it holds outlives `audio` (dropped inside the
@@ -125,24 +148,40 @@ async fn abr_escapes_stalled_initial_variant(
     // starts, but the new variant's bytes never land. The engine-aware park is
     // the canonical offline-consumer contract (pull, never sleep-poll).
     let drained = spawn_blocking(move || {
-        let deadline = kithara::platform::time::Instant::now() + consts::DRAIN_BUDGET;
+        let deadline = Instant::now() + consts::DRAIN_BUDGET;
         let mut chunks = 0usize;
-        while chunks < consts::MIN_CHUNKS && kithara::platform::time::Instant::now() < deadline {
+        let mut frames = 0u64;
+        let mut escaped_chunks = 0usize;
+        while chunks < consts::MIN_CHUNKS && Instant::now() < deadline {
             match AudioRead::next_chunk(&mut audio) {
-                Ok(ChunkOutcome::Chunk(_)) => chunks += 1,
+                Ok(ChunkOutcome::Chunk(chunk)) => {
+                    chunks += 1;
+                    frames += u64::from(chunk.meta.frames);
+                    if chunk.meta.variant_index.is_some_and(|variant| variant != 0) {
+                        escaped_chunks += 1;
+                    }
+                }
                 Ok(ChunkOutcome::Eof { .. } | ChunkOutcome::Pending { .. }) => break,
                 Err(e) => panic!("decode error: {e}"),
             }
         }
-        chunks
+        (chunks, frames, escaped_chunks)
     })
     .await
     .expect("drain join");
+    let (drained, frames, escaped_chunks) = drained;
 
     let final_variant = abr
         .as_ref()
         .and_then(kithara::abr::AbrHandle::current_variant_index);
+    let flash = flash::ambient_snapshot();
+    let wall = proof_wall.elapsed();
 
+    assert!(
+        load_virtual >= consts::SOFT_TIMEOUT,
+        "default two-second soft timeout must remain load-bearing through open: \
+         load_virtual={load_virtual:?}. backend={backend:?}.",
+    );
     assert!(
         drained >= consts::MIN_CHUNKS,
         "variant 0 / segment 0 is withheld and the player could not switch to a \
@@ -153,12 +192,31 @@ async fn abr_escapes_stalled_initial_variant(
         min = consts::MIN_CHUNKS,
     );
     assert!(
+        frames > 0,
+        "EscapeStalled playback must deliver PCM frames, got {frames} across \
+         {drained} chunks. final_variant={final_variant:?}. backend={backend:?}.",
+    );
+    assert!(
         final_variant.is_some_and(|v| v != 0),
         "decoded {drained} chunks but ABR never left variant 0 \
          (final_variant={final_variant:?}) — the chunks must come from a \
          deliverable variant via the EscapeStalled switch, not from reading past \
          the withheld segment on variant 0. backend={backend:?}.",
     );
+    assert!(
+        escaped_chunks >= consts::MIN_CHUNKS,
+        "decoded PCM must name the escaped variant on every retained chunk: \
+         escaped_chunks={escaped_chunks}, drained={drained}, \
+         final_variant={final_variant:?}. backend={backend:?}.",
+    );
+    if flash {
+        assert!(
+            wall < consts::FLASH_WALL_BUDGET,
+            "modeled stalled-ABR open, escape and PCM drain must finish below one \
+             wall second under Flash: wall={wall:?}, load_virtual={load_virtual:?}, \
+             frames={frames}. backend={backend:?}.",
+        );
+    }
 }
 
 #[kithara::fixture]

@@ -1,29 +1,33 @@
 #![cfg(not(target_arch = "wasm32"))]
-use std::io::Read;
+use std::{io::Read, num::NonZeroUsize};
 
 use kithara::{
     abr::AbrMode,
     assets::{AssetStore, StorageBackend},
     hls::{Hls, HlsConfig},
     platform::{
-        CancelToken,
-        time::{Duration, sleep, timeout},
+        time::{sleep, timeout, Duration},
         tokio::task::spawn_blocking,
+        CancelToken,
     },
     stream::Stream,
 };
 use kithara_integration_tests::{
-    CreatedHls, HlsFixtureBuilder, TestServerHelper,
-    bufpool_ext::{TestPools, pools},
+    bufpool_ext::{pools, TestPools},
     fixture_protocol::DelayRule,
-    hls_fixture::create_test_downloader,
-    kithara,
+    kithara, HlsFixtureBuilder, TestServerHelper,
 };
-use kithara_test_utils::{TestTempDir, cancel_token, temp_dir};
+use kithara_test_utils::cancel_token;
+use url::Url;
 
 const STORM_ROUNDS: usize = 10;
 const VARIANT_COUNT: usize = 3;
 const SEGMENTS_PER_VARIANT: usize = 12;
+/// First media segment stays pending for this modeled delay so the ABR
+/// mode/cap storm lands while the stream is still buffering. The delay is
+/// flash-aware through the modeled downloader; it is not a wall readiness
+/// wait and must not be confused with the rejected stalled-ABR
+/// OutputAvailable readiness candidate.
 const FIRST_SEGMENT_DELAY_MS: u64 = 2_000;
 const BANDWIDTHS: [u64; VARIANT_COUNT] = [64_000, 192_000, 512_000];
 const CAPS: [Option<u64>; VARIANT_COUNT] = [Some(96_000), Some(256_000), None];
@@ -34,19 +38,17 @@ const READ_DEADLINE: Duration = Duration::from_secs(30);
 /// still produce bytes.
 #[kithara::test(tokio, timeout(Duration::from_secs(120)))]
 async fn abr_mode_storm_does_not_wedge_loading(
-    temp_dir: TestTempDir,
     cancel_token: CancelToken,
-    #[future(awt)] abr_source: CreatedHls,
+    #[future(awt)] abr_source: (TestServerHelper, Url),
 ) {
-    let server = abr_source;
+    let (helper, url) = abr_source;
     let pools = pools();
     let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
+        .backend(StorageBackend::Memory)
+        .cache_capacity(NonZeroUsize::new(64).expect("nonzero"))
         .build();
-    let config = HlsConfig::for_url(server.master_url())
-        .downloader(create_test_downloader())
+    let config = HlsConfig::for_url(url)
+        .downloader(helper.modeled_downloader())
         .store(store)
         .pools(pools)
         .cancel(cancel_token)
@@ -108,9 +110,9 @@ async fn abr_mode_storm_does_not_wedge_loading(
 }
 
 #[kithara::fixture]
-async fn abr_source() -> CreatedHls {
-    let server = TestServerHelper::new()
-        .await
+async fn abr_source() -> (TestServerHelper, Url) {
+    let helper = TestServerHelper::new().await;
+    let url = helper
         .create_hls(
             HlsFixtureBuilder::new()
                 .variant_count(VARIANT_COUNT)
@@ -123,7 +125,8 @@ async fn abr_source() -> CreatedHls {
                 }]),
         )
         .await
-        .expect("create HLS fixture");
+        .expect("create HLS fixture")
+        .master_url();
 
-    server
+    (helper, url)
 }
