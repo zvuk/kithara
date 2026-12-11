@@ -6,16 +6,17 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     hls::{Hls, HlsConfig},
     platform::{
-        time::{sleep, timeout, Duration},
-        tokio::task::spawn_blocking,
         CancelToken,
+        time::{Duration, sleep, timeout},
+        tokio::task::spawn_blocking,
     },
     stream::Stream,
 };
 use kithara_integration_tests::{
-    bufpool_ext::{pools, TestPools},
+    HlsFixtureBuilder, TestServerHelper,
+    bufpool_ext::{TestPools, pools},
     fixture_protocol::DelayRule,
-    kithara, HlsFixtureBuilder, TestServerHelper,
+    kithara,
 };
 use kithara_test_utils::cancel_token;
 use url::Url;
