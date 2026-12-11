@@ -7300,6 +7300,7 @@ dependencies = [
 name = "kithara-warp-tests"
 version = "0.0.1-alpha5"
 dependencies = [
+ "assert_no_alloc",
  "criterion",
  "delegate",
  "kithara",
