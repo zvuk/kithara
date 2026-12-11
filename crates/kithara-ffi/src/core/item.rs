@@ -1292,7 +1292,7 @@ mod tests {
 
         use super::{
             super::{
-                native::{ActiveProbe, CancelScope, settle_metadata},
+                native::{ActiveProbe, settle_metadata},
                 *,
             },
             CountingObserver, RecordingObserver, item_for,
