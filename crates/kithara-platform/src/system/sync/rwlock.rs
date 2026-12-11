@@ -6,7 +6,7 @@ pub struct RwLock<T>(ParkingLotRwLock<T>);
 
 impl<T> RwLock<T> {
     #[inline]
-    pub fn new(value: T) -> Self {
+    pub const fn new(value: T) -> Self {
         Self(ParkingLotRwLock::new(value))
     }
 

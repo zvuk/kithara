@@ -22,11 +22,12 @@ use crate::{deck_fx::route_to, underrun};
 pub(super) const SAMPLE_RATE: u32 = 44_100;
 pub(super) const BLOCK_FRAMES: usize = 512;
 const BLOCKS: usize = 20;
-/// The level of the constant the effect decks play.
-const LEVEL: f32 = 0.2;
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_eq_processes_the_crossfade_sum() {
+    /// Bands of the deck's default equalizer layout.
+    const DECK_EQ_BANDS: usize = 10;
+
     use std::num::NonZeroU32;
 
     use kithara::effects::{
@@ -70,9 +71,6 @@ async fn deck_eq_processes_the_crossfade_sum() {
         "one deck EQ state processes the gained sum of both faded slots"
     );
 }
-
-/// Bands of the deck's default equalizer layout.
-const DECK_EQ_BANDS: usize = 10;
 
 /// Plays one constant, manually crossfades to a second, and captures everything the
 /// deck sounded from its first block, with `cut` on the deck's lowest band.
@@ -419,6 +417,9 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
 }
 
 fn steady(take: &[f32]) -> bool {
+    /// The level of the constant the effect decks play.
+    const LEVEL: f32 = 0.2;
+
     take.iter()
         .all(|sample| sample.to_bits() == LEVEL.to_bits())
 }

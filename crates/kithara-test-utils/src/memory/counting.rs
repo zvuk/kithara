@@ -162,7 +162,7 @@ impl Heap {
 
     /// Render as whole kilobytes, for a one-line-per-subsystem report.
     #[must_use]
-    pub fn kib(&self) -> (usize, usize) {
+    pub const fn kib(&self) -> (usize, usize) {
         (
             self.held / Self::BYTES_PER_KIB,
             self.peak / Self::BYTES_PER_KIB,

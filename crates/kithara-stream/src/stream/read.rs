@@ -28,6 +28,13 @@ pub(super) enum WaitMode {
 }
 
 impl WaitMode {
+    const fn timeout(self, probe: Duration) -> Option<Duration> {
+        match self {
+            Self::Probe => Some(probe),
+            Self::Block => None,
+        }
+    }
+
     fn unit_end(self, map: Option<&dyn ByteMap>, pos: u64) -> Poll<Option<u64>> {
         let Some(map) = map else {
             return Poll::Ready(None);
@@ -44,13 +51,6 @@ impl WaitMode {
                 map.segment_at_byte(pos)
                     .map(|segment| segment.byte_range.end),
             ),
-        }
-    }
-
-    const fn timeout(self, probe: Duration) -> Option<Duration> {
-        match self {
-            Self::Probe => Some(probe),
-            Self::Block => None,
         }
     }
 }

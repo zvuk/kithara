@@ -236,72 +236,21 @@ impl EventCollector {
         }
     }
 
-    /// How many events the ring dropped before this collector read them.
-    fn dropped_events(&self) -> usize {
-        self.drain();
-        self.dropped_events.load(Ordering::Relaxed)
+    fn applied_targets(&self) -> Vec<usize> {
+        self.applied_transitions()
+            .into_iter()
+            .map(|(target, _)| target)
+            .collect()
     }
 
-    #[kithara::flash(io)]
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(3))]
-    async fn finish_read<A>(&self, (audio, total): (A, u64), bus: &EventBus) -> u64 {
-        let mut rx = bus.subscribe();
+    fn applied_transitions(&self) -> Vec<(usize, AbrReason)> {
         self.drain();
-        let mut pending = self.request_map.lock().len();
-        while pending > 0 {
-            hang_tick!();
-            kithara::platform::time::timeout(
-                __hang_detector.remaining(),
-                wait_for_event(
-                    &mut rx,
-                    "all collected segment GETs reaching a terminal downloader event",
-                    |_| {
-                        self.drain();
-                        self.request_map.lock().len() < pending
-                    },
-                    Duration::from_secs(20),
-                ),
-            )
-            .await
-            .unwrap_or_else(|_| {
-                hang_tick!();
-                panic!(
-                    "segment GET completion stopped: {:?}",
-                    *self.request_map.lock()
-                );
-            })
-            .unwrap_or_else(|error| {
-                panic!(
-                    "GETs must settle before dropping the stream owner: {error}; pending={:?}",
-                    *self.request_map.lock()
-                );
-            });
-            pending = self.request_map.lock().len();
-            hang_reset!();
-        }
-        assert_eq!(
-            self.dropped_events(),
-            0,
-            "final fetch snapshot must not lose events"
-        );
-        drop(audio);
-        self.drain();
-        total
+        self.applied_transitions.lock().clone()
     }
 
-    fn push_audio_trace(&self, entry: String) {
-        let mut trace = self.audio_trace.lock();
-        if trace.len() < 64 {
-            trace.push(entry);
-        }
-    }
-
-    fn push_event_tail(&self, entry: String) {
-        let mut tail = self.event_tail.lock();
-        if tail.len() >= 64 {
-            tail.remove(0);
-        }
-        tail.push(entry);
+    fn audio_trace(&self) -> Vec<String> {
+        self.drain();
+        self.audio_trace.lock().clone()
     }
 
     /// Fold every event published since the last drain into the accumulators.
@@ -393,6 +342,92 @@ impl EventCollector {
         }
     }
 
+    /// How many events the ring dropped before this collector read them.
+    fn dropped_events(&self) -> usize {
+        self.drain();
+        self.dropped_events.load(Ordering::Relaxed)
+    }
+
+    fn event_tail(&self) -> Vec<String> {
+        self.drain();
+        self.event_tail.lock().clone()
+    }
+
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(3))]
+    async fn finish_read<A>(&self, (audio, total): (A, u64), bus: &EventBus) -> u64 {
+        let mut rx = bus.subscribe();
+        self.drain();
+        let mut pending = self.request_map.lock().len();
+        while pending > 0 {
+            hang_tick!();
+            kithara::platform::time::timeout(
+                __hang_detector.remaining(),
+                wait_for_event(
+                    &mut rx,
+                    "all collected segment GETs reaching a terminal downloader event",
+                    |_| {
+                        self.drain();
+                        self.request_map.lock().len() < pending
+                    },
+                    Duration::from_secs(20),
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                hang_tick!();
+                panic!(
+                    "segment GET completion stopped: {:?}",
+                    *self.request_map.lock()
+                );
+            })
+            .unwrap_or_else(|error| {
+                panic!(
+                    "GETs must settle before dropping the stream owner: {error}; pending={:?}",
+                    *self.request_map.lock()
+                );
+            });
+            pending = self.request_map.lock().len();
+            hang_reset!();
+        }
+        assert_eq!(
+            self.dropped_events(),
+            0,
+            "final fetch snapshot must not lose events"
+        );
+        drop(audio);
+        self.drain();
+        total
+    }
+
+    fn push_audio_trace(&self, entry: String) {
+        let mut trace = self.audio_trace.lock();
+        if trace.len() < 64 {
+            trace.push(entry);
+        }
+    }
+
+    fn push_event_tail(&self, entry: String) {
+        let mut tail = self.event_tail.lock();
+        if tail.len() >= 64 {
+            tail.remove(0);
+        }
+        tail.push(entry);
+    }
+
+    fn reader_reached_segment(&self, segment_index: usize) -> bool {
+        self.drain();
+        self.reader_segments
+            .lock()
+            .iter()
+            .any(|(_, s)| *s >= segment_index)
+    }
+
+    fn reader_segments(&self) -> Vec<(usize, usize)> {
+        self.drain();
+        self.reader_segments.lock().clone()
+    }
+
     /// Synthesised view: for every (variant, seg) the reader saw, decide
     /// whether its body came from the network (completed GET) or from
     /// the cache (no Completed event for that pair). Returns one record
@@ -429,41 +464,6 @@ impl EventCollector {
     fn switch_count(&self) -> usize {
         self.drain();
         self.switch_count.load(Ordering::Acquire)
-    }
-
-    fn reader_reached_segment(&self, segment_index: usize) -> bool {
-        self.drain();
-        self.reader_segments
-            .lock()
-            .iter()
-            .any(|(_, s)| *s >= segment_index)
-    }
-
-    fn reader_segments(&self) -> Vec<(usize, usize)> {
-        self.drain();
-        self.reader_segments.lock().clone()
-    }
-
-    fn applied_targets(&self) -> Vec<usize> {
-        self.applied_transitions()
-            .into_iter()
-            .map(|(target, _)| target)
-            .collect()
-    }
-
-    fn applied_transitions(&self) -> Vec<(usize, AbrReason)> {
-        self.drain();
-        self.applied_transitions.lock().clone()
-    }
-
-    fn event_tail(&self) -> Vec<String> {
-        self.drain();
-        self.event_tail.lock().clone()
-    }
-
-    fn audio_trace(&self) -> Vec<String> {
-        self.drain();
-        self.audio_trace.lock().clone()
     }
 }
 

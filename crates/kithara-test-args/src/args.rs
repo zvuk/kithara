@@ -40,7 +40,7 @@ pub enum TestTimeout {
 impl TestTimeout {
     /// Returns the named budget identifier when a `TestBudget` tier was specified.
     #[must_use]
-    pub fn budget(&self) -> Option<&Ident> {
+    pub const fn budget(&self) -> Option<&Ident> {
         match self {
             Self::Budget(ident) => Some(ident),
             Self::Legacy(_) => None,
@@ -49,7 +49,7 @@ impl TestTimeout {
 
     /// Returns the legacy duration expression when an explicit duration was parsed.
     #[must_use]
-    pub fn legacy(&self) -> Option<&Expr> {
+    pub const fn legacy(&self) -> Option<&Expr> {
         match self {
             Self::Budget(_) => None,
             Self::Legacy(expr) => Some(expr),
@@ -75,40 +75,6 @@ pub struct TestArgs {
 }
 
 impl TestArgs {
-    pub(crate) fn parse_budget(input: ParseStream<'_>) -> syn::Result<Ident> {
-        let expected = "timeout requires a TestBudget tier name: Quick, Long, Heavy or Network";
-        let budget: Ident = input.parse().map_err(|_| input.error(expected))?;
-        if !input.is_empty()
-            || !matches!(
-                budget.to_string().as_str(),
-                "Quick" | "Long" | "Heavy" | "Network"
-            )
-        {
-            return Err(Error::new(budget.span(), expected));
-        }
-        Ok(budget)
-    }
-
-    fn parse_timeout(input: ParseStream<'_>) -> syn::Result<TestTimeout> {
-        let fork = input.fork();
-        if fork.parse::<Ident>().is_ok() && fork.is_empty() {
-            return Self::parse_budget(input).map(TestTimeout::Budget);
-        }
-        let expr: Expr = input.parse()?;
-        if !input.is_empty() {
-            return Err(input.error("unexpected tokens after timeout expression"));
-        }
-        Ok(TestTimeout::Legacy(expr))
-    }
-
-    /// The explicit flash setting; absence keeps the expansion's default.
-    #[must_use]
-    pub fn flash(&self) -> Option<bool> {
-        self.flags
-            .contains(TestFlags::FLASH_EXPLICIT)
-            .then_some(self.flags.contains(TestFlags::FLASH_ENABLED))
-    }
-
     fn check_exclusive(
         &self,
         a: TestFlags,
@@ -124,6 +90,115 @@ impl TestArgs {
         } else {
             Ok(())
         }
+    }
+
+    /// The explicit flash setting; absence keeps the expansion's default.
+    #[must_use]
+    pub fn flash(&self) -> Option<bool> {
+        self.flags
+            .contains(TestFlags::FLASH_EXPLICIT)
+            .then_some(self.flags.contains(TestFlags::FLASH_ENABLED))
+    }
+
+    pub(crate) fn parse_budget(input: ParseStream<'_>) -> syn::Result<Ident> {
+        let expected = "timeout requires a TestBudget tier name: Quick, Long, Heavy or Network";
+        let budget: Ident = input.parse().map_err(|_| input.error(expected))?;
+        if !input.is_empty()
+            || !matches!(
+                budget.to_string().as_str(),
+                "Quick" | "Long" | "Heavy" | "Network"
+            )
+        {
+            return Err(Error::new(budget.span(), expected));
+        }
+        Ok(budget)
+    }
+
+    fn parse_parameter(&mut self, ident: &Ident, input: ParseStream<'_>) -> syn::Result<()> {
+        match ident.to_string().as_str() {
+            "timeout" => {
+                let content;
+                syn::parenthesized!(content in input);
+                self.set_timeout(Some(Self::parse_timeout(&content)?));
+            }
+            "flash" => {
+                let content;
+                syn::parenthesized!(content in input);
+                let lit: syn::LitBool = content.parse()?;
+                self.flags.insert(TestFlags::FLASH_EXPLICIT);
+                self.flags.set(TestFlags::FLASH_ENABLED, lit.value);
+            }
+            "hang_timeout_secs" => {
+                let content;
+                syn::parenthesized!(content in input);
+                let secs: syn::LitInt = content.parse()?;
+                self.set_hang_timeout_secs(Some(secs.base10_parse()?));
+            }
+            "soft_fail" => {
+                self.set_soft_fail_patterns(parse_soft_fail(input, ident)?);
+            }
+            "tracing" => {
+                let content;
+                syn::parenthesized!(content in input);
+                let value: syn::LitStr = content.parse()?;
+                self.set_tracing_filter(Some(value.value()));
+            }
+            other => {
+                return Err(Error::new(
+                    ident.span(),
+                    format!("unknown argument: {other}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_timeout(input: ParseStream<'_>) -> syn::Result<TestTimeout> {
+        let fork = input.fork();
+        if fork.parse::<Ident>().is_ok() && fork.is_empty() {
+            return Self::parse_budget(input).map(TestTimeout::Budget);
+        }
+        let expr: Expr = input.parse()?;
+        if !input.is_empty() {
+            return Err(input.error("unexpected tokens after timeout expression"));
+        }
+        Ok(TestTimeout::Legacy(expr))
+    }
+
+    fn validate(&mut self) -> syn::Result<()> {
+        self.validate_exclusive_modes()?;
+        for platform in &self.platform {
+            self.validate_platform(platform.selector)?;
+        }
+
+        if self.flags.contains(TestFlags::LOOM) && !self.soft_fail_patterns.is_empty() {
+            return Err(Error::new(
+                Span::call_site(),
+                "`loom` and `soft_fail` are mutually exclusive",
+            ));
+        }
+
+        if self.flags.contains(TestFlags::SELENIUM) {
+            self.flags.insert(
+                TestFlags::NATIVE_ONLY
+                    | TestFlags::TOKIO
+                    | TestFlags::SERIAL
+                    | TestFlags::MULTI_THREAD,
+            );
+        }
+
+        if self.flags.contains(TestFlags::LOOM) {
+            self.flags.insert(TestFlags::NATIVE_ONLY);
+        }
+
+        if self.flags.contains(TestFlags::MULTI_THREAD) && !self.flags.contains(TestFlags::TOKIO) {
+            return Err(Error::new(
+                Span::call_site(),
+                "`multi_thread` requires `tokio` (or `selenium` which implies it)",
+            ));
+        }
+
+        Ok(())
     }
 
     fn validate_exclusive_modes(&self) -> syn::Result<()> {
@@ -188,81 +263,6 @@ impl TestArgs {
                 return Err(Error::new(
                     Span::call_site(),
                     format!("`platform = {platform}` and `{name}` are mutually exclusive"),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn validate(&mut self) -> syn::Result<()> {
-        self.validate_exclusive_modes()?;
-        for platform in &self.platform {
-            self.validate_platform(platform.selector)?;
-        }
-
-        if self.flags.contains(TestFlags::LOOM) && !self.soft_fail_patterns.is_empty() {
-            return Err(Error::new(
-                Span::call_site(),
-                "`loom` and `soft_fail` are mutually exclusive",
-            ));
-        }
-
-        if self.flags.contains(TestFlags::SELENIUM) {
-            self.flags.insert(
-                TestFlags::NATIVE_ONLY
-                    | TestFlags::TOKIO
-                    | TestFlags::SERIAL
-                    | TestFlags::MULTI_THREAD,
-            );
-        }
-
-        if self.flags.contains(TestFlags::LOOM) {
-            self.flags.insert(TestFlags::NATIVE_ONLY);
-        }
-
-        if self.flags.contains(TestFlags::MULTI_THREAD) && !self.flags.contains(TestFlags::TOKIO) {
-            return Err(Error::new(
-                Span::call_site(),
-                "`multi_thread` requires `tokio` (or `selenium` which implies it)",
-            ));
-        }
-
-        Ok(())
-    }
-
-    fn parse_parameter(&mut self, ident: &Ident, input: ParseStream<'_>) -> syn::Result<()> {
-        match ident.to_string().as_str() {
-            "timeout" => {
-                let content;
-                syn::parenthesized!(content in input);
-                self.set_timeout(Some(Self::parse_timeout(&content)?));
-            }
-            "flash" => {
-                let content;
-                syn::parenthesized!(content in input);
-                let lit: syn::LitBool = content.parse()?;
-                self.flags.insert(TestFlags::FLASH_EXPLICIT);
-                self.flags.set(TestFlags::FLASH_ENABLED, lit.value);
-            }
-            "hang_timeout_secs" => {
-                let content;
-                syn::parenthesized!(content in input);
-                let secs: syn::LitInt = content.parse()?;
-                self.set_hang_timeout_secs(Some(secs.base10_parse()?));
-            }
-            "soft_fail" => {
-                self.set_soft_fail_patterns(parse_soft_fail(input, ident)?);
-            }
-            "tracing" => {
-                let content;
-                syn::parenthesized!(content in input);
-                let value: syn::LitStr = content.parse()?;
-                self.set_tracing_filter(Some(value.value()));
-            }
-            other => {
-                return Err(Error::new(
-                    ident.span(),
-                    format!("unknown argument: {other}"),
                 ));
             }
         }

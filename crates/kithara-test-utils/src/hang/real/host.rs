@@ -1,22 +1,9 @@
-//! Host and cgroup v2 pressure snapshot captured beside a hang dump.
-//!
-//! Per-thread `schedstat` only counts time spent waiting in the kernel's
-//! runqueue. A process frozen by hypervisor steal time, cgroup CPU quota
-//! throttling, or cgroup `memory.high` reclaim sleep shows near-zero runqueue
-//! wait while wall-clock jumps by seconds. Reading `/proc/stat`,
-//! `/proc/pressure/*`, and the process's cgroup v2 counters distinguishes a
-//! host-side stall from a code deadlock.
-
 use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
 
 use serde::Serialize;
-
-const MAX_FIELD_BYTES: usize = 512;
-const CPU_STAT_KEYS: &[&str] = &["usage_usec", "nr_periods", "nr_throttled", "throttled_usec"];
-const MEMORY_EVENT_KEYS: &[&str] = &["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const UNAVAILABLE_REASON: &str = "procfs and cgroup v2 counters unavailable";
@@ -51,7 +38,7 @@ pub(crate) struct HostCounters {
 }
 
 impl HostCounters {
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.cpu_ticks.is_none()
             && self.psi_cpu.is_none()
             && self.psi_memory.is_none()
@@ -77,6 +64,9 @@ pub(crate) fn snapshot() -> HostSnapshot {
 }
 
 fn snapshot_from(proc_root: &Path, cgroup_root: &Path) -> HostSnapshot {
+    const CPU_STAT_KEYS: &[&str] = &["usage_usec", "nr_periods", "nr_throttled", "throttled_usec"];
+    const MEMORY_EVENT_KEYS: &[&str] = &["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];
+
     let cpu_ticks = fs::read_to_string(proc_root.join("stat"))
         .ok()
         .and_then(|text| parse_proc_stat(&text));
@@ -208,6 +198,8 @@ fn read_trimmed(path: &Path) -> Option<String> {
 }
 
 fn clamp(value: &str) -> String {
+    const MAX_FIELD_BYTES: usize = 512;
+
     if value.len() <= MAX_FIELD_BYTES {
         return value.to_owned();
     }

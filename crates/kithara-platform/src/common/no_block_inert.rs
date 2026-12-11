@@ -21,12 +21,12 @@ pub struct PanicMode;
 
 /// See `no_block::force_panic_mode` in a watched build.
 #[inline(always)]
-pub fn force_panic_mode() -> PanicMode {
+pub const fn force_panic_mode() -> PanicMode {
     PanicMode
 }
 
 #[inline]
-pub fn permit() -> Permit {
+pub const fn permit() -> Permit {
     Permit {
         _not_send: PhantomData,
     }
@@ -34,7 +34,7 @@ pub fn permit() -> Permit {
 
 #[doc(hidden)]
 #[inline]
-pub fn pause() -> Pause {
+pub const fn pause() -> Pause {
     Pause {
         _not_send: PhantomData,
     }
@@ -43,30 +43,30 @@ pub fn pause() -> Pause {
 #[inline(always)]
 #[track_caller]
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn forbid(_what: &'static str) {}
+pub(crate) const fn forbid(_what: &'static str) {}
 
 #[doc(hidden)]
 #[inline(always)]
-pub fn forbid_bridged(_spawn_loc: Option<&'static Location<'static>>) {}
+pub const fn forbid_bridged(_spawn_loc: Option<&'static Location<'static>>) {}
 
 #[doc(hidden)]
 #[inline]
 #[must_use]
-pub fn permit_poll<F: Future>(fut: F) -> PermitPoll<F> {
+pub const fn permit_poll<F: Future>(fut: F) -> PermitPoll<F> {
     fut
 }
 
 #[inline]
 #[must_use]
 #[track_caller]
-pub fn watch_blanket<F: Future>(_name: &'static str, fut: F) -> Watched<F> {
+pub const fn watch_blanket<F: Future>(_name: &'static str, fut: F) -> Watched<F> {
     fut
 }
 
 #[doc(hidden)]
 #[inline]
 #[must_use]
-pub fn watch_blanket_at<F: Future>(
+pub const fn watch_blanket_at<F: Future>(
     _name: &'static str,
     _loc: &'static Location<'static>,
     fut: F,
@@ -78,7 +78,7 @@ pub fn watch_blanket_at<F: Future>(
 #[inline]
 #[must_use]
 #[track_caller]
-pub fn watch_budget<F: Future>(_name: &'static str, _budget_ms: u64, fut: F) -> Watched<F> {
+pub const fn watch_budget<F: Future>(_name: &'static str, _budget_ms: u64, fut: F) -> Watched<F> {
     fut
 }
 
@@ -86,6 +86,10 @@ pub fn watch_budget<F: Future>(_name: &'static str, _budget_ms: u64, fut: F) -> 
 #[inline]
 #[must_use]
 #[track_caller]
-pub fn watch_cpu_budget<F: Future>(_name: &'static str, _budget_ms: u64, fut: F) -> Watched<F> {
+pub const fn watch_cpu_budget<F: Future>(
+    _name: &'static str,
+    _budget_ms: u64,
+    fut: F,
+) -> Watched<F> {
     fut
 }

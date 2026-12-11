@@ -29,13 +29,13 @@ static ADMISSION_LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 struct AdmissionLog;
 
 impl io::Write for AdmissionLog {
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         ADMISSION_LOG.lock().unwrap().extend_from_slice(bytes);
         Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

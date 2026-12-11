@@ -24,6 +24,58 @@ impl<P: Protocol> Docket<P> {
         }
     }
 
+    pub(super) fn committed(&self, seq: Seq) -> Option<&[P::Command]> {
+        self.committed
+            .iter()
+            .find_map(|(_, sent)| (sent.seq == seq).then_some(sent.batch.commands.as_slice()))
+    }
+
+    pub(super) fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]> {
+        self.committed
+            .iter_mut()
+            .find_map(|(_, sent)| (sent.seq == seq).then_some(sent.batch.commands.as_mut_slice()))
+    }
+
+    pub(super) fn frames_until_due(&self, start: P::Clock) -> Option<u64> {
+        match self.schedule.peek()? {
+            When::Next => Some(0),
+            When::At(at) => Some(P::frames_since(at, start).unwrap_or(0)),
+            When::Deferred => None,
+        }
+    }
+
+    pub(super) fn has_committed(&self) -> bool {
+        !self.committed.is_empty()
+    }
+
+    pub(super) fn has_deferred(&self) -> bool {
+        !self.arrived.is_empty()
+    }
+
+    pub(super) fn insert(&mut self, sent: Sent<P>) {
+        if matches!(sent.when, When::Deferred) {
+            debug_assert!(
+                self.arrived.len() < self.arrived.capacity(),
+                "credits bound arrivals"
+            );
+            self.arrived.push(sent);
+        } else {
+            self.schedule.insert(sent);
+        }
+    }
+
+    pub(super) fn is_parked(&self, seq: Seq) -> bool {
+        self.parked.iter().any(|sent| sent.seq == seq)
+    }
+
+    pub(super) fn park(&mut self, sent: Sent<P>) {
+        debug_assert!(
+            self.parked.len() < self.parked.capacity(),
+            "credits bound parked batches"
+        );
+        self.parked.push(sent);
+    }
+
     pub(super) fn preparation_is_current(
         &mut self,
         basis: &[(P::Target, Option<Seq>)],
@@ -42,58 +94,6 @@ impl<P: Protocol> Docket<P> {
             }
         }
         self.preparation.is_current(basis)
-    }
-
-    pub(super) fn insert(&mut self, sent: Sent<P>) {
-        if matches!(sent.when, When::Deferred) {
-            debug_assert!(
-                self.arrived.len() < self.arrived.capacity(),
-                "credits bound arrivals"
-            );
-            self.arrived.push(sent);
-        } else {
-            self.schedule.insert(sent);
-        }
-    }
-
-    pub(super) fn park(&mut self, sent: Sent<P>) {
-        debug_assert!(
-            self.parked.len() < self.parked.capacity(),
-            "credits bound parked batches"
-        );
-        self.parked.push(sent);
-    }
-
-    pub(super) fn frames_until_due(&self, start: P::Clock) -> Option<u64> {
-        match self.schedule.peek()? {
-            When::Next => Some(0),
-            When::At(at) => Some(P::frames_since(at, start).unwrap_or(0)),
-            When::Deferred => None,
-        }
-    }
-
-    pub(super) fn has_deferred(&self) -> bool {
-        !self.arrived.is_empty()
-    }
-
-    pub(super) fn has_committed(&self) -> bool {
-        !self.committed.is_empty()
-    }
-
-    pub(super) fn is_parked(&self, seq: Seq) -> bool {
-        self.parked.iter().any(|sent| sent.seq == seq)
-    }
-
-    pub(super) fn committed(&self, seq: Seq) -> Option<&[P::Command]> {
-        self.committed
-            .iter()
-            .find_map(|(_, sent)| (sent.seq == seq).then_some(sent.batch.commands.as_slice()))
-    }
-
-    pub(super) fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]> {
-        self.committed
-            .iter_mut()
-            .find_map(|(_, sent)| (sent.seq == seq).then_some(sent.batch.commands.as_mut_slice()))
     }
 
     pub(super) fn take_outdated(&mut self) -> Option<Sent<P>> {

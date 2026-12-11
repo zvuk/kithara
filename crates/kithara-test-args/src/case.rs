@@ -48,6 +48,16 @@ impl Parse for CaseArgs {
 }
 
 impl CaseArgs {
+    fn parse_cfg_option(&mut self, input: ParseStream<'_>) -> syn::Result<bool> {
+        let content;
+        syn::parenthesized!(content in input);
+        let condition = predicate(&content.parse()?)?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected tokens after `cfg` predicate"));
+        }
+        Ok(self.cfg.replace(condition).is_some())
+    }
+
     /// Read declaration prefixes without interpreting a macro template's input values.
     ///
     /// # Errors
@@ -57,6 +67,56 @@ impl CaseArgs {
         args.parse_prefixes(input)?;
         let _ = input.parse::<TokenStream>()?;
         Ok(args)
+    }
+
+    fn parse_ignore_option(&mut self, input: ParseStream<'_>) -> syn::Result<bool> {
+        let content;
+        syn::parenthesized!(content in input);
+        let condition = predicate(&content.parse()?)?;
+        content.parse::<Token![,]>()?;
+        let reason = content.parse()?;
+        if !content.is_empty() {
+            return Err(
+                content.error("unexpected tokens after `ignore(<predicate>, \"<reason>\")`")
+            );
+        }
+        Ok(self.ignore.replace((condition, reason)).is_some())
+    }
+
+    fn parse_option(&mut self, option: &Ident, input: ParseStream<'_>) -> syn::Result<bool> {
+        match option.to_string().as_str() {
+            "cfg" => self.parse_cfg_option(input),
+            "ignore" => self.parse_ignore_option(input),
+            "timeout" => {
+                let content;
+                syn::parenthesized!(content in input);
+                Ok(self
+                    .timeout
+                    .replace(TestArgs::parse_budget(&content)?)
+                    .is_some())
+            }
+            "miri" => Ok(std::mem::replace(&mut self.miri, true)),
+            other => Err(Error::new(
+                option.span(),
+                format!("unknown case option: {other}"),
+            )),
+        }
+    }
+
+    fn parse_options(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        while !input.is_empty() {
+            let option: Ident = input.parse()?;
+            if self.parse_option(&option, input)? {
+                return Err(Error::new(
+                    option.span(),
+                    format!("case option `{option}` is repeated"),
+                ));
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(())
     }
 
     fn parse_prefixes(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
@@ -94,66 +154,6 @@ impl CaseArgs {
             input.parse::<Token![,]>()?;
         }
         Ok(())
-    }
-
-    fn parse_options(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
-        while !input.is_empty() {
-            let option: Ident = input.parse()?;
-            if self.parse_option(&option, input)? {
-                return Err(Error::new(
-                    option.span(),
-                    format!("case option `{option}` is repeated"),
-                ));
-            }
-            if !input.is_empty() {
-                input.parse::<Token![,]>()?;
-            }
-        }
-        Ok(())
-    }
-
-    fn parse_option(&mut self, option: &Ident, input: ParseStream<'_>) -> syn::Result<bool> {
-        match option.to_string().as_str() {
-            "cfg" => self.parse_cfg_option(input),
-            "ignore" => self.parse_ignore_option(input),
-            "timeout" => {
-                let content;
-                syn::parenthesized!(content in input);
-                Ok(self
-                    .timeout
-                    .replace(TestArgs::parse_budget(&content)?)
-                    .is_some())
-            }
-            "miri" => Ok(std::mem::replace(&mut self.miri, true)),
-            other => Err(Error::new(
-                option.span(),
-                format!("unknown case option: {other}"),
-            )),
-        }
-    }
-
-    fn parse_cfg_option(&mut self, input: ParseStream<'_>) -> syn::Result<bool> {
-        let content;
-        syn::parenthesized!(content in input);
-        let condition = predicate(&content.parse()?)?;
-        if !content.is_empty() {
-            return Err(content.error("unexpected tokens after `cfg` predicate"));
-        }
-        Ok(self.cfg.replace(condition).is_some())
-    }
-
-    fn parse_ignore_option(&mut self, input: ParseStream<'_>) -> syn::Result<bool> {
-        let content;
-        syn::parenthesized!(content in input);
-        let condition = predicate(&content.parse()?)?;
-        content.parse::<Token![,]>()?;
-        let reason = content.parse()?;
-        if !content.is_empty() {
-            return Err(
-                content.error("unexpected tokens after `ignore(<predicate>, \"<reason>\")`")
-            );
-        }
-        Ok(self.ignore.replace((condition, reason)).is_some())
     }
 }
 

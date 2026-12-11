@@ -590,15 +590,15 @@ impl Protocol for Independent {
     type Refusal = &'static str;
     type Target = Slot;
 
-    fn frames_since(at: Frame, start: Frame) -> Option<u64> {
-        at.0.checked_sub(start.0)
-    }
-
     fn conflicts(
         _proposal: (Seq, When<Frame>, &Batch<Self>),
         _retained: (Seq, When<Frame>, &Batch<Self>),
     ) -> bool {
         false
+    }
+
+    fn frames_since(at: Frame, start: Frame) -> Option<u64> {
+        at.0.checked_sub(start.0)
     }
 }
 

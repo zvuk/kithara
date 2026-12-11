@@ -26,6 +26,10 @@ pub(crate) struct WorkspaceCommands {
 }
 
 impl WorkspaceCommands {
+    pub(crate) fn checks_readme(&self, package: &Package) -> bool {
+        self.doc_packages.contains(package.name.as_str())
+    }
+
     pub(crate) fn load(workspace_root: &Path, metadata: &Metadata) -> Result<Self> {
         let mut packages = BTreeSet::new();
         let mut package_bins: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -59,10 +63,6 @@ impl WorkspaceCommands {
             package_bins,
             packages,
         })
-    }
-
-    pub(crate) fn checks_readme(&self, package: &Package) -> bool {
-        self.doc_packages.contains(package.name.as_str())
     }
 }
 
@@ -256,128 +256,64 @@ fn load_lanes(
 }
 
 impl WorkspaceCommands {
-    pub(crate) fn validate_shell_fences(
-        &self,
-        rel: &str,
-        pkg: &Package,
-        fences: &[&CodeFence<'_>],
-        violations: &mut Vec<Violation>,
-    ) -> (usize, bool, bool, bool) {
-        let mut valid = 0usize;
-        let mut had_error = false;
-        let mut native = false;
-        let mut binary = false;
-        for fence in fences {
-            for tokens in split_shell_commands(&fence.body) {
-                let outcome = self.validate_command(rel, pkg, &tokens, violations);
-                match outcome {
-                    CommandOutcome::Valid | CommandOutcome::Binary => {
-                        valid += 1;
-                        native |= is_shell_doctest(fence.info)
-                            && matches!(outcome, CommandOutcome::Binary);
-                        binary |= matches!(outcome, CommandOutcome::Binary);
-                    }
-                    CommandOutcome::Invalid => had_error = true,
-                    CommandOutcome::Ignored => {}
-                }
-            }
+    fn allowed_bins(&self, pkg: &Package, selected_pkg: Option<&str>) -> &BTreeSet<String> {
+        match selected_pkg {
+            Some(sel) if self.packages.contains(sel) => self.package_bins.get(sel),
+            Some(_) => None,
+            None => self
+                .package_bins
+                .get(pkg.name.as_str())
+                .filter(|b| !b.is_empty()),
         }
-        (valid, had_error, native, binary)
+        .unwrap_or(&self.all_bins)
     }
 
-    fn validate_command(
-        &self,
-        rel: &str,
-        pkg: &Package,
-        tokens: &[String],
-        violations: &mut Vec<Violation>,
-    ) -> CommandOutcome {
-        let Some((prog, rest)) = tokens.split_first() else {
-            return CommandOutcome::Ignored;
-        };
-        match prog.as_str() {
-            "just" => self.validate_just_cmd(rel, rest, violations),
-            "cargo" => self.validate_cargo_cmd(rel, pkg, rest, violations),
-            _ => CommandOutcome::Ignored,
+    fn check_lane(&self, rel: &str, lane: &str, violations: &mut Vec<Violation>) -> bool {
+        if is_placeholder(lane) || self.lanes.contains(lane) {
+            return false;
         }
+        deny(
+            violations,
+            rel,
+            "unknown-lane",
+            &format!("unknown test/CI lane `{lane}`"),
+        );
+        true
     }
 
-    fn validate_just_cmd(
-        &self,
-        rel: &str,
-        args: &[String],
-        violations: &mut Vec<Violation>,
-    ) -> CommandOutcome {
-        let Some((first, after_first)) = args.split_first() else {
-            deny(
-                violations,
-                rel,
-                "unknown-just-recipe",
-                "missing recipe after `just`",
-            );
-            return CommandOutcome::Invalid;
-        };
-        let (mut bad, tail) = if let Some(mod_recipes) = self.just_modules.get(first.as_str()) {
-            if let Some((second, after_second)) = after_first.split_first()
-                && !second.starts_with('-')
-                && !is_placeholder(second)
-            {
-                let mut invalid = false;
-                if !mod_recipes.contains(second.as_str()) {
-                    deny(
-                        violations,
-                        rel,
-                        "unknown-just-recipe",
-                        &format!("unknown just recipe `just {first} {second}`"),
-                    );
-                    invalid = true;
-                }
-                (invalid, after_second)
-            } else {
-                (false, after_first)
-            }
-        } else {
-            let mut invalid = false;
-            if !is_placeholder(first) && !self.just_top.contains(first.as_str()) {
-                deny(
-                    violations,
-                    rel,
-                    "unknown-just-recipe",
-                    &format!("unknown just recipe `just {first}`"),
-                );
-                invalid = true;
-            }
-            (invalid, after_first)
-        };
-
-        bad |= self.validate_just_args(rel, tail, violations);
-        if bad {
-            CommandOutcome::Invalid
-        } else {
-            CommandOutcome::Valid
+    fn check_package(&self, rel: &str, pkg_name: &str, violations: &mut Vec<Violation>) -> bool {
+        if is_placeholder(pkg_name) || self.packages.contains(pkg_name) {
+            return false;
         }
+        deny(
+            violations,
+            rel,
+            "unknown-package",
+            &format!("unknown workspace package `{pkg_name}`"),
+        );
+        true
     }
 
-    fn validate_just_args(
-        &self,
+    fn check_requested_bins(
         rel: &str,
-        tail: &[String],
+        allowed: &BTreeSet<String>,
+        requested_bins: &[&str],
         violations: &mut Vec<Violation>,
     ) -> bool {
         let mut bad = false;
-        let mut i = 0;
-        while i < tail.len() {
-            let arg = tail[i].as_str();
-            if let Some(lane) = consume_flag_value(tail, &mut i, "--lane", None) {
-                bad |= self.check_lane(rel, lane, violations);
-            } else if let Some(pkg_name) = consume_flag_value(tail, &mut i, "--package", Some("-p"))
-            {
-                bad |= self.check_package(rel, pkg_name, violations);
+        for &bin in requested_bins {
+            if is_placeholder(bin) {
+                continue;
             }
-            for name in extract_package_predicates(arg) {
-                bad |= self.check_package(rel, name, violations);
+            if !allowed.contains(bin) {
+                deny(
+                    violations,
+                    rel,
+                    "unknown-bin-target",
+                    &format!("unknown binary target `{bin}`"),
+                );
+                bad = true;
             }
-            i += 1;
         }
         bad
     }
@@ -449,6 +385,23 @@ impl WorkspaceCommands {
         }
     }
 
+    fn validate_command(
+        &self,
+        rel: &str,
+        pkg: &Package,
+        tokens: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> CommandOutcome {
+        let Some((prog, rest)) = tokens.split_first() else {
+            return CommandOutcome::Ignored;
+        };
+        match prog.as_str() {
+            "just" => self.validate_just_cmd(rel, rest, violations),
+            "cargo" => self.validate_cargo_cmd(rel, pkg, rest, violations),
+            _ => CommandOutcome::Ignored,
+        }
+    }
+
     fn validate_fuzz_cmd(
         &self,
         rel: &str,
@@ -486,6 +439,86 @@ impl WorkspaceCommands {
         CommandOutcome::Valid
     }
 
+    fn validate_just_args(
+        &self,
+        rel: &str,
+        tail: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> bool {
+        let mut bad = false;
+        let mut i = 0;
+        while i < tail.len() {
+            let arg = tail[i].as_str();
+            if let Some(lane) = consume_flag_value(tail, &mut i, "--lane", None) {
+                bad |= self.check_lane(rel, lane, violations);
+            } else if let Some(pkg_name) = consume_flag_value(tail, &mut i, "--package", Some("-p"))
+            {
+                bad |= self.check_package(rel, pkg_name, violations);
+            }
+            for name in extract_package_predicates(arg) {
+                bad |= self.check_package(rel, name, violations);
+            }
+            i += 1;
+        }
+        bad
+    }
+
+    fn validate_just_cmd(
+        &self,
+        rel: &str,
+        args: &[String],
+        violations: &mut Vec<Violation>,
+    ) -> CommandOutcome {
+        let Some((first, after_first)) = args.split_first() else {
+            deny(
+                violations,
+                rel,
+                "unknown-just-recipe",
+                "missing recipe after `just`",
+            );
+            return CommandOutcome::Invalid;
+        };
+        let (mut bad, tail) = if let Some(mod_recipes) = self.just_modules.get(first.as_str()) {
+            if let Some((second, after_second)) = after_first.split_first()
+                && !second.starts_with('-')
+                && !is_placeholder(second)
+            {
+                let mut invalid = false;
+                if !mod_recipes.contains(second.as_str()) {
+                    deny(
+                        violations,
+                        rel,
+                        "unknown-just-recipe",
+                        &format!("unknown just recipe `just {first} {second}`"),
+                    );
+                    invalid = true;
+                }
+                (invalid, after_second)
+            } else {
+                (false, after_first)
+            }
+        } else {
+            let mut invalid = false;
+            if !is_placeholder(first) && !self.just_top.contains(first.as_str()) {
+                deny(
+                    violations,
+                    rel,
+                    "unknown-just-recipe",
+                    &format!("unknown just recipe `just {first}`"),
+                );
+                invalid = true;
+            }
+            (invalid, after_first)
+        };
+
+        bad |= self.validate_just_args(rel, tail, violations);
+        if bad {
+            CommandOutcome::Invalid
+        } else {
+            CommandOutcome::Valid
+        }
+    }
+
     fn validate_other_cargo_cmd(
         &self,
         rel: &str,
@@ -514,66 +547,33 @@ impl WorkspaceCommands {
         CommandOutcome::Valid
     }
 
-    fn allowed_bins(&self, pkg: &Package, selected_pkg: Option<&str>) -> &BTreeSet<String> {
-        match selected_pkg {
-            Some(sel) if self.packages.contains(sel) => self.package_bins.get(sel),
-            Some(_) => None,
-            None => self
-                .package_bins
-                .get(pkg.name.as_str())
-                .filter(|b| !b.is_empty()),
-        }
-        .unwrap_or(&self.all_bins)
-    }
-
-    fn check_requested_bins(
+    pub(crate) fn validate_shell_fences(
+        &self,
         rel: &str,
-        allowed: &BTreeSet<String>,
-        requested_bins: &[&str],
+        pkg: &Package,
+        fences: &[&CodeFence<'_>],
         violations: &mut Vec<Violation>,
-    ) -> bool {
-        let mut bad = false;
-        for &bin in requested_bins {
-            if is_placeholder(bin) {
-                continue;
+    ) -> (usize, bool, bool, bool) {
+        let mut valid = 0usize;
+        let mut had_error = false;
+        let mut native = false;
+        let mut binary = false;
+        for fence in fences {
+            for tokens in split_shell_commands(&fence.body) {
+                let outcome = self.validate_command(rel, pkg, &tokens, violations);
+                match outcome {
+                    CommandOutcome::Valid | CommandOutcome::Binary => {
+                        valid += 1;
+                        native |= is_shell_doctest(fence.info)
+                            && matches!(outcome, CommandOutcome::Binary);
+                        binary |= matches!(outcome, CommandOutcome::Binary);
+                    }
+                    CommandOutcome::Invalid => had_error = true,
+                    CommandOutcome::Ignored => {}
+                }
             }
-            if !allowed.contains(bin) {
-                deny(
-                    violations,
-                    rel,
-                    "unknown-bin-target",
-                    &format!("unknown binary target `{bin}`"),
-                );
-                bad = true;
-            }
         }
-        bad
-    }
-
-    fn check_lane(&self, rel: &str, lane: &str, violations: &mut Vec<Violation>) -> bool {
-        if is_placeholder(lane) || self.lanes.contains(lane) {
-            return false;
-        }
-        deny(
-            violations,
-            rel,
-            "unknown-lane",
-            &format!("unknown test/CI lane `{lane}`"),
-        );
-        true
-    }
-
-    fn check_package(&self, rel: &str, pkg_name: &str, violations: &mut Vec<Violation>) -> bool {
-        if is_placeholder(pkg_name) || self.packages.contains(pkg_name) {
-            return false;
-        }
-        deny(
-            violations,
-            rel,
-            "unknown-package",
-            &format!("unknown workspace package `{pkg_name}`"),
-        );
-        true
+        (valid, had_error, native, binary)
     }
 }
 

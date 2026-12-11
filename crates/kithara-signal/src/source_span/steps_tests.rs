@@ -69,10 +69,6 @@ impl OracleSteps {
 }
 
 impl OracleRationalSteps {
-    fn u128_to_f64(value: u128) -> Option<f64> {
-        u64::try_from(value).map_or_else(|_| value.to_f64(), |small| small.to_f64())
-    }
-
     fn new(
         Rational {
             numerator,
@@ -95,6 +91,19 @@ impl OracleRationalSteps {
             advance,
             change: step_change,
         })
+    }
+
+    fn accelerate(&mut self) -> Option<()> {
+        let change = self.change.unsigned_abs();
+        self.step = if self.change < 0 {
+            self.step.checked_sub(change)?
+        } else {
+            self.step.checked_add(change)?
+        };
+        self.step_whole = self.step / self.denominator;
+        self.step_rest = self.step % self.denominator;
+        self.advance = Self::u128_to_f64(self.step)? / self.scale;
+        Some(())
     }
 
     fn next_step(&mut self) -> Option<SourceStep> {
@@ -120,17 +129,8 @@ impl OracleRationalSteps {
         Some(item)
     }
 
-    fn accelerate(&mut self) -> Option<()> {
-        let change = self.change.unsigned_abs();
-        self.step = if self.change < 0 {
-            self.step.checked_sub(change)?
-        } else {
-            self.step.checked_add(change)?
-        };
-        self.step_whole = self.step / self.denominator;
-        self.step_rest = self.step % self.denominator;
-        self.advance = Self::u128_to_f64(self.step)? / self.scale;
-        Some(())
+    fn u128_to_f64(value: u128) -> Option<f64> {
+        u64::try_from(value).map_or_else(|_| value.to_f64(), |small| small.to_f64())
     }
 }
 
@@ -573,18 +573,18 @@ impl Rng {
         Self { state: seed }
     }
 
+    fn next_u128(&mut self) -> u128 {
+        let hi = u128::from(self.next_u64());
+        let lo = u128::from(self.next_u64());
+        (hi << 64) | lo
+    }
+
     fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
-    }
-
-    fn next_u128(&mut self) -> u128 {
-        let hi = u128::from(self.next_u64());
-        let lo = u128::from(self.next_u64());
-        (hi << 64) | lo
     }
 
     fn range(&mut self, upper: u64) -> u64 {

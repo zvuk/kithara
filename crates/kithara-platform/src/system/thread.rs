@@ -33,9 +33,9 @@ pub(crate) enum GateBackend {
 
 impl GateBackend {
     #[inline]
-    pub(crate) const fn posts(&self) -> u64 {
+    pub(crate) fn park_timeout(&self, duration: Duration, _poll_posts: Option<u64>) {
         match self {
-            Self::System => 0,
+            Self::System => park_timeout(duration),
         }
     }
 
@@ -47,9 +47,9 @@ impl GateBackend {
     }
 
     #[inline]
-    pub(crate) fn park_timeout(&self, duration: Duration, _poll_posts: Option<u64>) {
+    pub(crate) const fn posts(&self) -> u64 {
         match self {
-            Self::System => park_timeout(duration),
+            Self::System => 0,
         }
     }
 
@@ -88,24 +88,24 @@ pub fn yield_runnable() {
 /// Returns `false` on native targets.
 #[inline]
 #[must_use]
-pub fn is_worker_thread() -> bool {
+pub const fn is_worker_thread() -> bool {
     false
 }
 
 /// Returns `true` on native targets.
 #[inline]
 #[must_use]
-pub fn is_main_thread() -> bool {
+pub const fn is_main_thread() -> bool {
     true
 }
 
 /// Panic if called from a non-main thread on wasm32.
 #[inline]
-pub fn assert_main_thread(_label: &str) {}
+pub const fn assert_main_thread(_label: &str) {}
 
 /// Panic if called from the wasm main thread.
 #[inline]
-pub fn assert_not_main_thread(_label: &str) {}
+pub const fn assert_not_main_thread(_label: &str) {}
 
 pub type JoinHandle<T> = std::thread::JoinHandle<T>;
 

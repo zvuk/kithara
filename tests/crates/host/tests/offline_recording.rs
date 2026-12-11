@@ -24,16 +24,16 @@ impl RecordingSink for FailingPartSink {
     type Error = io::Error;
     type Output = ();
 
-    fn write_at(&mut self, _offset: u64, _bytes: &[u8]) -> Result<(), Self::Error> {
-        Err(io::Error::other("injected recording sink failure"))
+    fn abort(&mut self) {
+        self.0.abort();
     }
 
     fn commit(&mut self, _final_len: u64) -> Result<Self::Output, Self::Error> {
         Err(io::Error::other("injected recording sink commit"))
     }
 
-    fn abort(&mut self) {
-        self.0.abort();
+    fn write_at(&mut self, _offset: u64, _bytes: &[u8]) -> Result<(), Self::Error> {
+        Err(io::Error::other("injected recording sink failure"))
     }
 }
 

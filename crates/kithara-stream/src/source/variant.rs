@@ -14,11 +14,31 @@ use crate::{
 /// mutability, so callers hold an `Arc<dyn VariantControl>` and never
 /// need `&mut`.
 pub trait VariantControl: Send + Sync + 'static {
+    /// Cancel one exact incoming session without disturbing the authoritative
+    /// outgoing variant or a newer ABR intent.
+    #[must_use]
+    fn abort_variant(&self, transition: VariantTransition) -> bool;
+
+    /// Bind an unopened decoder input to the exact active source session.
+    /// Preserve its independent cancellation and construction gate, and capture
+    /// bytes, byte map and reader events before the first decoder read.
+    #[must_use]
+    fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader;
+
     /// Ordered manifest facts for independent header discovery. `None` means
     /// this source cannot provide complete candidate discovery.
     fn delay_candidates(&self) -> Option<Vec<crate::MediaInfo>> {
         None
     }
+
+    /// Byte range of the header the decoder must re-read after a format
+    /// change (HLS ABR cross-codec switch).
+    ///
+    /// # Errors
+    /// `Err(SourceError::FormatChangeNotApplicable)` when the active variant
+    /// was served with a non-zero `served_from` so the init prefix lives
+    /// outside the virtual range.
+    fn format_change_segment_range(&self) -> StreamResult<Range<u64>>;
 
     /// Open byte zero of one variant without changing playback, its seek
     /// projection or ABR intent. The reader derives its lifetime from the caller;
@@ -37,26 +57,6 @@ pub trait VariantControl: Send + Sync + 'static {
     ) -> StreamResult<Option<OpenedReader>> {
         Ok(None)
     }
-
-    /// Bind an unopened decoder input to the exact active source session.
-    /// Preserve its independent cancellation and construction gate, and capture
-    /// bytes, byte map and reader events before the first decoder read.
-    #[must_use]
-    fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader;
-
-    /// Cancel one exact incoming session without disturbing the authoritative
-    /// outgoing variant or a newer ABR intent.
-    #[must_use]
-    fn abort_variant(&self, transition: VariantTransition) -> bool;
-
-    /// Byte range of the header the decoder must re-read after a format
-    /// change (HLS ABR cross-codec switch).
-    ///
-    /// # Errors
-    /// `Err(SourceError::FormatChangeNotApplicable)` when the active variant
-    /// was served with a non-zero `served_from` so the init prefix lives
-    /// outside the virtual range.
-    fn format_change_segment_range(&self) -> StreamResult<Range<u64>>;
 
     /// Capture the exact target media facts needed to select a decoder and
     /// compute its reader profile before an incoming session is opened.

@@ -22,6 +22,54 @@ pub struct Configuration {
 }
 
 impl Configuration {
+    /// Renders a locked native Cargo build with the lane's environment.
+    #[must_use]
+    pub fn cargo_build(&self, root: &Path, cargo: &Path, targets: &[String]) -> Command {
+        let options;
+        let arguments = if targets.is_empty() {
+            self.cargo_args.as_slice()
+        } else {
+            options = without_narrowing_flags(&self.cargo_args);
+            &options
+        };
+        let mut command = cargo_test_command(&self.lane, root, cargo);
+        command.arg("--locked").args(arguments).args(targets);
+        command
+    }
+
+    /// The native command, optionally narrowed by the owner to a set of targets.
+    ///
+    /// # Errors
+    /// Returns an error if the runner cannot express the requested selection.
+    pub fn command(&self, narrowed: Option<(&[String], &str)>, root: &Path) -> Result<Command> {
+        let mut args = self.runner_args.clone();
+        let mut lane = self.lane.clone();
+        if let Some((targets, filter)) = narrowed {
+            let at = args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(args.len());
+            let mut runner_args = without_narrowing_flags(&args[..at]);
+            runner_args.extend(targets.iter().cloned());
+            runner_args.push("--no-tests=fail".to_owned());
+            runner_args.extend_from_slice(&args[at..]);
+            args = runner_args;
+            lane.cargo.lib = false;
+            lane.cargo.bins.clear();
+            lane.cargo.tests.clear();
+            lane = lane.filtered(filter.to_owned())?;
+        }
+        let mut command = lane.command(NextestAction::Run, &args)?;
+        command.current_dir(root);
+        Ok(command)
+    }
+
+    /// The lane environment before its runner-specific additions.
+    #[must_use]
+    pub fn lane(&self) -> &ResolvedLane {
+        &self.lane
+    }
+
     /// Resolves typed test options from the request owned by the test harness.
     ///
     /// # Errors
@@ -53,39 +101,6 @@ impl Configuration {
         })
     }
 
-    /// The lane environment before its runner-specific additions.
-    #[must_use]
-    pub fn lane(&self) -> &ResolvedLane {
-        &self.lane
-    }
-
-    /// The native command, optionally narrowed by the owner to a set of targets.
-    ///
-    /// # Errors
-    /// Returns an error if the runner cannot express the requested selection.
-    pub fn command(&self, narrowed: Option<(&[String], &str)>, root: &Path) -> Result<Command> {
-        let mut args = self.runner_args.clone();
-        let mut lane = self.lane.clone();
-        if let Some((targets, filter)) = narrowed {
-            let at = args
-                .iter()
-                .position(|arg| arg == "--")
-                .unwrap_or(args.len());
-            let mut runner_args = without_narrowing_flags(&args[..at]);
-            runner_args.extend(targets.iter().cloned());
-            runner_args.push("--no-tests=fail".to_owned());
-            runner_args.extend_from_slice(&args[at..]);
-            args = runner_args;
-            lane.cargo.lib = false;
-            lane.cargo.bins.clear();
-            lane.cargo.tests.clear();
-            lane = lane.filtered(filter.to_owned())?;
-        }
-        let mut command = lane.command(NextestAction::Run, &args)?;
-        command.current_dir(root);
-        Ok(command)
-    }
-
     delegate::delegate! {
         to self {
             /// Resolve the Cargo graph for the same runner request and optional target flags.
@@ -103,21 +118,6 @@ impl Configuration {
             #[call(cargo_build)]
             pub fn graph_command(&self, root: &Path, cargo: &Path, targets: &[String]) -> Command;
         }
-    }
-
-    /// Renders a locked native Cargo build with the lane's environment.
-    #[must_use]
-    pub fn cargo_build(&self, root: &Path, cargo: &Path, targets: &[String]) -> Command {
-        let options;
-        let arguments = if targets.is_empty() {
-            self.cargo_args.as_slice()
-        } else {
-            options = without_narrowing_flags(&self.cargo_args);
-            &options
-        };
-        let mut command = cargo_test_command(&self.lane, root, cargo);
-        command.arg("--locked").args(arguments).args(targets);
-        command
     }
 }
 

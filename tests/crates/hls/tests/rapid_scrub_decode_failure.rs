@@ -33,12 +33,6 @@ const VARIANT_COUNT: usize = 4;
 const SEGMENT_COUNT_U32: u32 = 30;
 const SEGMENT_COUNT: usize = SEGMENT_COUNT_U32 as usize;
 const SEGMENT_DURATION_S: f64 = 4.0;
-/// Per-segment delay applied to every fetch. Mirrors a realistic
-/// CDN RTT — comfortably above the audio worker's 10 ms
-/// `WAIT_RANGE_TIMEOUT` so the scheduler cannot transparently
-/// satisfy a sudden seek.
-const CDN_DELAY_MS: u64 = 120;
-
 /// Playback between sequential scrubs. Long enough that the audio
 /// worker actually exits the post-first-seek `WaitingForSource`
 /// state and renders real PCM.
@@ -50,7 +44,6 @@ const PLAY_BETWEEN_SCRUBS: Duration = Duration::from_secs(2);
 // const context, unlike `f64::from(u32)` which is not yet const.
 const TRACK_DURATION_S: f64 = SEGMENT_COUNT_U32 as f64 * SEGMENT_DURATION_S;
 
-const LOAD_BUDGET: Duration = Duration::from_secs(30);
 const SEEK_OBSERVE_BUDGET: Duration = Duration::from_secs(15);
 
 #[kithara::flash(true)]
@@ -185,7 +178,65 @@ struct Harness {
 }
 
 impl Harness {
+    async fn close(self) {
+        let Self {
+            queue,
+            rx,
+            master_url,
+            mut tick,
+        } = self;
+        tick.stop().await;
+        drop(rx);
+        drop(master_url);
+        queue.close().await;
+    }
+
+    /// Simulate a real slider drag: emit a burst of intermediate
+    /// seeks racing toward `final_target` over `drag_duration`. Each
+    /// intermediate seek lands in a cold range and starts a new
+    /// epoch before the previous one's `decoder.seek` could possibly
+    /// have completed — this is what causes the prod cascade where
+    /// a stale `decoder.seek` partially read an atom header, the
+    /// new epoch arrived mid-atom, and `next_chunk` then saw the
+    /// torn cursor as "isomp4: no atom pending read".
+    #[kithara::flash(true)]
+    async fn drag(&mut self, final_target: f64, drag_duration: Duration, steps: usize, tag: &str) {
+        let start_pos = self.queue.position_seconds().unwrap_or(0.0);
+        let steps_u32 = u32::try_from(steps).unwrap_or(u32::MAX);
+        let step_delay = drag_duration / steps_u32;
+        for step in 1..=steps_u32 {
+            let frac = f64::from(step) / f64::from(steps_u32);
+            let target = start_pos + (final_target - start_pos) * frac;
+            self.queue
+                .run(move |q| q.seek(target))
+                .await
+                .expect("drag seek accepted");
+            eprintln!("[{tag}] drag step {step}/{steps_u32} → {target:.2}s");
+            sleep(step_delay).await;
+        }
+    }
+
+    /// Issue a seek and observe outcome — returns the outcome so
+    /// each scenario can pattern-match its own acceptance criteria.
+    async fn scrub(&mut self, target: f64, tag: &str) -> ScrubOutcome {
+        self.queue
+            .run(move |q| q.seek(target))
+            .await
+            .expect("seek accepted");
+        eprintln!("[{tag}] seek issued target={target:.2}s");
+        observe_scrub_outcome(
+            &self.queue,
+            &mut self.rx,
+            &self.master_url,
+            target,
+            SEEK_OBSERVE_BUDGET,
+        )
+        .await
+    }
+
     async fn setup(helper: &TestServerHelper, _temp_dir: &TestTempDir, master_url: String) -> Self {
+        const LOAD_BUDGET: Duration = Duration::from_secs(30);
+
         let pools = pools();
         let downloader = helper.modeled_downloader();
         let store = AssetStore::builder(pools.clone())
@@ -238,62 +289,6 @@ impl Harness {
             master_url,
             tick,
         }
-    }
-
-    /// Issue a seek and observe outcome — returns the outcome so
-    /// each scenario can pattern-match its own acceptance criteria.
-    async fn scrub(&mut self, target: f64, tag: &str) -> ScrubOutcome {
-        self.queue
-            .run(move |q| q.seek(target))
-            .await
-            .expect("seek accepted");
-        eprintln!("[{tag}] seek issued target={target:.2}s");
-        observe_scrub_outcome(
-            &self.queue,
-            &mut self.rx,
-            &self.master_url,
-            target,
-            SEEK_OBSERVE_BUDGET,
-        )
-        .await
-    }
-
-    /// Simulate a real slider drag: emit a burst of intermediate
-    /// seeks racing toward `final_target` over `drag_duration`. Each
-    /// intermediate seek lands in a cold range and starts a new
-    /// epoch before the previous one's `decoder.seek` could possibly
-    /// have completed — this is what causes the prod cascade where
-    /// a stale `decoder.seek` partially read an atom header, the
-    /// new epoch arrived mid-atom, and `next_chunk` then saw the
-    /// torn cursor as "isomp4: no atom pending read".
-    #[kithara::flash(true)]
-    async fn drag(&mut self, final_target: f64, drag_duration: Duration, steps: usize, tag: &str) {
-        let start_pos = self.queue.position_seconds().unwrap_or(0.0);
-        let steps_u32 = u32::try_from(steps).unwrap_or(u32::MAX);
-        let step_delay = drag_duration / steps_u32;
-        for step in 1..=steps_u32 {
-            let frac = f64::from(step) / f64::from(steps_u32);
-            let target = start_pos + (final_target - start_pos) * frac;
-            self.queue
-                .run(move |q| q.seek(target))
-                .await
-                .expect("drag seek accepted");
-            eprintln!("[{tag}] drag step {step}/{steps_u32} → {target:.2}s");
-            sleep(step_delay).await;
-        }
-    }
-
-    async fn close(self) {
-        let Self {
-            queue,
-            rx,
-            master_url,
-            mut tick,
-        } = self;
-        tick.stop().await;
-        drop(rx);
-        drop(master_url);
-        queue.close().await;
     }
 }
 
@@ -437,6 +432,12 @@ async fn seek_drag_into_cold_range_does_not_fail(
 
 #[kithara::fixture]
 async fn scrub_source() -> (TestServerHelper, String) {
+    /// Per-segment delay applied to every fetch. Mirrors a realistic
+    /// CDN RTT — comfortably above the audio worker's 10 ms
+    /// `WAIT_RANGE_TIMEOUT` so the scheduler cannot transparently
+    /// satisfy a sudden seek.
+    const CDN_DELAY_MS: u64 = 120;
+
     let helper = TestServerHelper::new().await;
     // Mirror prod zvuk DRM shape: 4 variants (slq / smq / shq /
     // slossless analogue), AES-128 CBC, ABR=Auto, per-segment

@@ -83,6 +83,44 @@ impl SourceGrid {
         })
     }
 
+    pub(super) fn beat_at(&self, seconds: f64) -> Option<f64> {
+        self.beat_at_frame(seconds * f64::from(self.rate.get()))
+    }
+
+    fn beat_index(&self, beat: f64) -> Option<usize> {
+        if !beat.is_finite() {
+            return None;
+        }
+        let index = self
+            .intervals
+            .partition_point(|interval| *interval.beats.start() <= beat)
+            .checked_sub(1)?;
+        self.intervals
+            .get(index)
+            .filter(|interval| interval.beats.contains(&beat))
+            .map(|_| index)
+    }
+
+    /// Returns the exact local interval tempo on the native decoded clock.
+    #[must_use]
+    pub fn bpm_at_frame(&self, frame: f64) -> Option<f64> {
+        self.by_frame(frame)?.bpm(self.rate)
+    }
+
+    fn by_beat(&self, beat: f64) -> Option<&Interval> {
+        self.intervals.get(self.beat_index(beat)?)
+    }
+
+    fn by_frame(&self, frame: f64) -> Option<&Interval> {
+        self.intervals.get(self.frame_index(frame)?)
+    }
+
+    pub(super) fn covers(&self, position: Duration) -> bool {
+        self.observed
+            .as_ref()
+            .is_some_and(|span| span.contains(&position))
+    }
+
     fn frame_index(&self, frame: f64) -> Option<usize> {
         if !frame.is_finite()
             || frame < 0.0
@@ -103,57 +141,22 @@ impl SourceGrid {
             .map(|_| index)
     }
 
-    fn by_frame(&self, frame: f64) -> Option<&Interval> {
-        self.intervals.get(self.frame_index(frame)?)
-    }
-
-    fn beat_index(&self, beat: f64) -> Option<usize> {
-        if !beat.is_finite() {
-            return None;
+    fn interval_at(&self, beat: f64) -> Option<(f64, Option<f64>)> {
+        let mut intervals = self.intervals.get(self.beat_index(beat)?..)?.iter();
+        let mut interval = intervals.next()?;
+        let slope = 60.0 / interval.bpm(self.rate)?;
+        loop {
+            let Some(next) = intervals
+                .next()
+                .filter(|next| next.frames.start() == interval.frames.end())
+            else {
+                return Some((slope, None));
+            };
+            if 60.0 / next.bpm(self.rate)? != slope {
+                return Some((slope, Some(next.beat_at(*interval.frames.end())?)));
+            }
+            interval = next;
         }
-        let index = self
-            .intervals
-            .partition_point(|interval| *interval.beats.start() <= beat)
-            .checked_sub(1)?;
-        self.intervals
-            .get(index)
-            .filter(|interval| interval.beats.contains(&beat))
-            .map(|_| index)
-    }
-
-    fn by_beat(&self, beat: f64) -> Option<&Interval> {
-        self.intervals.get(self.beat_index(beat)?)
-    }
-
-    delegate::delegate! {
-        to self.by_frame(frame)? {
-            /// Resolves a native decoded frame through the selected affine interval.
-            #[must_use]
-            #[call(beat_at)]
-            pub fn beat_at_frame(&self, frame: f64) -> Option<f64>;
-        }
-        to self.by_beat(beat)? {
-            /// Resolves a musical beat to its native decoded frame.
-            #[must_use]
-            #[call(frame_at)]
-            pub fn frame_at_beat(&self, beat: f64) -> Option<f64>;
-        }
-    }
-
-    /// Returns the exact local interval tempo on the native decoded clock.
-    #[must_use]
-    pub fn bpm_at_frame(&self, frame: f64) -> Option<f64> {
-        self.by_frame(frame)?.bpm(self.rate)
-    }
-
-    /// Returns native-frame and musical bounds, selecting the following interval at a seam.
-    #[must_use]
-    pub fn interval_at_frame(
-        &self,
-        frame: f64,
-    ) -> Option<(RangeInclusive<f64>, RangeInclusive<f64>)> {
-        let interval = self.by_frame(frame)?;
-        Some((interval.frames.clone(), interval.beats.clone()))
     }
 
     /// Returns the interval bounds selected by the musical coordinate.
@@ -166,51 +169,14 @@ impl SourceGrid {
         Some((interval.frames.clone(), interval.beats.clone()))
     }
 
-    /// Native boundary a missing musical coordinate requires, or asset origin without geometry.
+    /// Returns native-frame and musical bounds, selecting the following interval at a seam.
     #[must_use]
-    pub fn uncovered_frame_at_beat(&self, beat: f64) -> f64 {
-        let upper = self
-            .intervals
-            .partition_point(|interval| *interval.beats.start() <= beat);
-        upper
-            .checked_sub(1)
-            .and_then(|index| self.intervals.get(index))
-            .map_or_else(
-                || {
-                    self.intervals
-                        .first()
-                        .map_or(0.0, |interval| *interval.frames.start())
-                },
-                |previous| *previous.frames.end(),
-            )
-    }
-
-    pub(super) fn covers(&self, position: Duration) -> bool {
-        self.observed
-            .as_ref()
-            .is_some_and(|span| span.contains(&position))
-    }
-
-    pub(super) fn phase_axes(&self, seconds: f64) -> Option<(f64, Option<NonZeroU16>)> {
-        self.beat_at(seconds)?;
-        self.meter.map_or(Some((0.0, None)), |meter| {
-            Some((
-                meter.origin_beat_ordinal.to_f64()?,
-                Some(meter.beats_per_bar),
-            ))
-        })
-    }
-
-    pub(super) fn beat_at(&self, seconds: f64) -> Option<f64> {
-        self.beat_at_frame(seconds * f64::from(self.rate.get()))
-    }
-
-    pub(super) fn media_at(&self, beat: f64) -> Option<f64> {
-        Some(self.frame_at_beat(beat)? / f64::from(self.rate.get()))
-    }
-
-    pub(super) fn slope_at(&self, seconds: f64) -> Option<f64> {
-        Some(60.0 / self.bpm_at_frame(seconds * f64::from(self.rate.get()))?)
+    pub fn interval_at_frame(
+        &self,
+        frame: f64,
+    ) -> Option<(RangeInclusive<f64>, RangeInclusive<f64>)> {
+        let interval = self.by_frame(frame)?;
+        Some((interval.frames.clone(), interval.beats.clone()))
     }
 
     pub(super) fn maximum_slope(&self) -> Option<f64> {
@@ -228,6 +194,10 @@ impl SourceGrid {
             };
             interval = next;
         }
+    }
+
+    pub(super) fn media_at(&self, beat: f64) -> Option<f64> {
+        Some(self.frame_at_beat(beat)? / f64::from(self.rate.get()))
     }
 
     pub(super) fn nearest_media(&self, beats: [f64; 2], requested: Duration) -> Option<Duration> {
@@ -256,21 +226,51 @@ impl SourceGrid {
             .min_by_key(|candidate| requested.abs_diff(*candidate))
     }
 
-    fn interval_at(&self, beat: f64) -> Option<(f64, Option<f64>)> {
-        let mut intervals = self.intervals.get(self.beat_index(beat)?..)?.iter();
-        let mut interval = intervals.next()?;
-        let slope = 60.0 / interval.bpm(self.rate)?;
-        loop {
-            let Some(next) = intervals
-                .next()
-                .filter(|next| next.frames.start() == interval.frames.end())
-            else {
-                return Some((slope, None));
-            };
-            if 60.0 / next.bpm(self.rate)? != slope {
-                return Some((slope, Some(next.beat_at(*interval.frames.end())?)));
-            }
-            interval = next;
+    pub(super) fn phase_axes(&self, seconds: f64) -> Option<(f64, Option<NonZeroU16>)> {
+        self.beat_at(seconds)?;
+        self.meter.map_or(Some((0.0, None)), |meter| {
+            Some((
+                meter.origin_beat_ordinal.to_f64()?,
+                Some(meter.beats_per_bar),
+            ))
+        })
+    }
+
+    pub(super) fn slope_at(&self, seconds: f64) -> Option<f64> {
+        Some(60.0 / self.bpm_at_frame(seconds * f64::from(self.rate.get()))?)
+    }
+
+    /// Native boundary a missing musical coordinate requires, or asset origin without geometry.
+    #[must_use]
+    pub fn uncovered_frame_at_beat(&self, beat: f64) -> f64 {
+        let upper = self
+            .intervals
+            .partition_point(|interval| *interval.beats.start() <= beat);
+        upper
+            .checked_sub(1)
+            .and_then(|index| self.intervals.get(index))
+            .map_or_else(
+                || {
+                    self.intervals
+                        .first()
+                        .map_or(0.0, |interval| *interval.frames.start())
+                },
+                |previous| *previous.frames.end(),
+            )
+    }
+
+    delegate::delegate! {
+        to self.by_frame(frame)? {
+            /// Resolves a native decoded frame through the selected affine interval.
+            #[must_use]
+            #[call(beat_at)]
+            pub fn beat_at_frame(&self, frame: f64) -> Option<f64>;
+        }
+        to self.by_beat(beat)? {
+            /// Resolves a musical beat to its native decoded frame.
+            #[must_use]
+            #[call(frame_at)]
+            pub fn frame_at_beat(&self, beat: f64) -> Option<f64>;
         }
     }
 }

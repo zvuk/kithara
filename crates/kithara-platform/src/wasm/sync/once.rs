@@ -42,6 +42,27 @@ impl<T> OnceLock<T> {
         }
     }
 
+    /// Returns the stored value, initializing it once with `f` if empty.
+    pub fn get_or_init<F>(&self, f: F) -> &T
+    where
+        F: FnOnce() -> T,
+    {
+        if let Some(value) = self.get() {
+            return value;
+        }
+        let guard = self.init.lock();
+        if !self.initialized.load(Ordering::Acquire) {
+            let value = f();
+            // SAFETY: `self.init` serializes writers and `initialized` is false,
+            // so no shared reference to `value` exists yet.
+            unsafe { (*self.value.get()).write(value) };
+            self.initialized.store(true, Ordering::Release);
+        }
+        drop(guard);
+        // SAFETY: `value` was written either before acquiring `guard` or inside it.
+        unsafe { (*self.value.get()).assume_init_ref() }
+    }
+
     /// Stores `value` if empty, returning it back inside `Err` if already initialized.
     ///
     /// # Errors
@@ -62,27 +83,6 @@ impl<T> OnceLock<T> {
         self.initialized.store(true, Ordering::Release);
         drop(guard);
         Ok(())
-    }
-
-    /// Returns the stored value, initializing it once with `f` if empty.
-    pub fn get_or_init<F>(&self, f: F) -> &T
-    where
-        F: FnOnce() -> T,
-    {
-        if let Some(value) = self.get() {
-            return value;
-        }
-        let guard = self.init.lock();
-        if !self.initialized.load(Ordering::Acquire) {
-            let value = f();
-            // SAFETY: `self.init` serializes writers and `initialized` is false,
-            // so no shared reference to `value` exists yet.
-            unsafe { (*self.value.get()).write(value) };
-            self.initialized.store(true, Ordering::Release);
-        }
-        drop(guard);
-        // SAFETY: `value` was written either before acquiring `guard` or inside it.
-        unsafe { (*self.value.get()).assume_init_ref() }
     }
 }
 
