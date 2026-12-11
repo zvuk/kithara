@@ -1057,9 +1057,6 @@ mod native {
         command
     }
 
-    /// A red lane blames only what this run recorded: the report a previous
-    /// run left in a shared build directory must not name tests this one
-    /// never reached.
     #[test]
     fn a_lane_that_fails_before_its_tests_does_not_inherit_the_previous_report() {
         let temp = TempDir::new().expect("temp root");
@@ -1088,8 +1085,6 @@ mod native {
         assert!(!error.contains("stalled_target"), "{error}");
     }
 
-    /// Removing the previous report only keeps the verdict honest: a report
-    /// the lane cannot remove must not stop the lane from running.
     #[test]
     fn a_lane_whose_previous_report_cannot_be_removed_still_runs() {
         let temp = TempDir::new().expect("temp root");

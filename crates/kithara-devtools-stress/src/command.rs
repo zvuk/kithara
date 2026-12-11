@@ -701,7 +701,7 @@ mod subject {
     const REPORT: &str = "command-junit.xml";
     const STALE_REPORT: &str = "controller report from an earlier run";
 
-    pub(super) fn subject_fixture(root: &Path) -> (Ctx, RunArgs) {
+    fn subject_fixture(root: &Path) -> (Ctx, RunArgs) {
         let controller = root.join("controller");
         let subject = root.join("subject");
         for (checkout, identity) in [(&controller, "controller"), (&subject, "subject")] {
@@ -763,7 +763,7 @@ mod subject {
         (Ctx::new(controller, project), args)
     }
 
-    pub(super) fn assert_subject_report(paths: &Paths, ctx: &Ctx, args: &RunArgs) {
+    fn assert_subject_report(paths: &Paths, ctx: &Ctx, args: &RunArgs) {
         let report = fs::read_to_string(paths.attempt_junit.join("attempt-0.xml"))
             .expect("archive the subject command report");
         let observed: Vec<String> = serde_json::from_str(&report).expect("execution record");
@@ -931,6 +931,60 @@ mod subject {
         let record = serde_json::to_string(&[cwd.to_string_lossy().into_owned(), target, identity])
             .expect("serialize execution record");
         fs::write(cwd.join(REPORT), record).expect("write child command report");
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::{assert_subject_report, subject_fixture, *};
+
+        #[test]
+        fn command_mode_lifecycle_records_the_subject_build_and_revision() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let (ctx, args) = subject_fixture(temp.path());
+            for root in [&ctx.root, &args.subject_root] {
+                for arguments in [
+                    vec!["init"],
+                    vec!["add", "identity"],
+                    vec![
+                        "-c",
+                        "user.name=Stress Test",
+                        "-c",
+                        "user.email=stress@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                        "commit",
+                        "-m",
+                        "checkout identity",
+                    ],
+                ] {
+                    let output = Command::new("git")
+                        .args(arguments)
+                        .current_dir(root)
+                        .output()
+                        .expect("prepare checkout revision");
+                    assert!(output.status.success(), "{output:?}");
+                }
+            }
+            let config = &ctx.config.stress;
+            let paths = Paths::new(
+                args.output.clone().expect("raw path").join("command"),
+                &config.artifacts,
+            );
+
+            execute_run(&args, &ctx, &|_| Ok(())).expect("run command mode lifecycle");
+
+            assert_subject_report(&paths, &ctx, &args);
+            let manifest = Manifest::read(&paths.manifest).expect("read command manifest");
+            assert_eq!(
+                Path::new(&manifest.build.target_dir),
+                args.subject_root.join(&config.build_dir)
+            );
+            assert_eq!(
+                manifest.subject.sha,
+                revision(&args.subject_root, None, "subject").expect("subject revision")
+            );
+            assert_ne!(manifest.subject.sha, manifest.controller.sha);
+        }
     }
 }
 
@@ -2417,15 +2471,12 @@ fn markdown_cell(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-
     use kithara_devtools_context::common::project::{
         ProjectConfig, StressTierConfig, TestCargoOptions, TestCargoRunner, TestCommandConfig,
         TestFlashConfig, TestLaneConfig, TestLoadConfig, TestNetBackendConfig, TestNoBlockConfig,
         TestRunner,
     };
 
-    #[cfg(target_os = "linux")]
-    use super::subject::{assert_subject_report, subject_fixture};
     use super::*;
     use crate::selection::{unit_runner, validate_directory_name};
 
@@ -3446,60 +3497,6 @@ mod tests {
             let error = ensure_raw_outside_subject_evidence(&raw, &junit)
                 .expect_err("subject evidence overlap must be rejected");
             assert!(error.to_string().contains("must not overlap"));
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    mod linux {
-        use super::*;
-
-        #[test]
-        fn command_mode_lifecycle_records_the_subject_build_and_revision() {
-            let temp = tempfile::tempdir().expect("tempdir");
-            let (ctx, args) = subject_fixture(temp.path());
-            for root in [&ctx.root, &args.subject_root] {
-                for arguments in [
-                    vec!["init"],
-                    vec!["add", "identity"],
-                    vec![
-                        "-c",
-                        "user.name=Stress Test",
-                        "-c",
-                        "user.email=stress@example.invalid",
-                        "-c",
-                        "commit.gpgsign=false",
-                        "commit",
-                        "-m",
-                        "checkout identity",
-                    ],
-                ] {
-                    let output = Command::new("git")
-                        .args(arguments)
-                        .current_dir(root)
-                        .output()
-                        .expect("prepare checkout revision");
-                    assert!(output.status.success(), "{output:?}");
-                }
-            }
-            let config = &ctx.config.stress;
-            let paths = Paths::new(
-                args.output.clone().expect("raw path").join("command"),
-                &config.artifacts,
-            );
-
-            execute_run(&args, &ctx, &|_| Ok(())).expect("run command mode lifecycle");
-
-            assert_subject_report(&paths, &ctx, &args);
-            let manifest = Manifest::read(&paths.manifest).expect("read command manifest");
-            assert_eq!(
-                Path::new(&manifest.build.target_dir),
-                args.subject_root.join(&config.build_dir)
-            );
-            assert_eq!(
-                manifest.subject.sha,
-                revision(&args.subject_root, None, "subject").expect("subject revision")
-            );
-            assert_ne!(manifest.subject.sha, manifest.controller.sha);
         }
     }
 

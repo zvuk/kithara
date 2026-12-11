@@ -469,8 +469,6 @@ mod tests {
 
         use super::*;
 
-        /// A waiter reads the holder's record from the file, which another
-        /// process's exclusive lock keeps unreadable on Windows.
         #[test]
         fn a_contended_lock_names_its_holder_and_reports_the_take() {
             let directory = TempDir::new().expect("temporary directory");

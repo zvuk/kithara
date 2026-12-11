@@ -188,7 +188,7 @@ impl Journal {
                     path.display()
                 )
             })?;
-            sync_directory(path)
+            sync::directory(path)
         })();
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
@@ -250,10 +250,6 @@ mod sync {
     pub(super) fn directory(_path: &Path) -> Result<()> {
         Ok(())
     }
-}
-
-fn sync_directory(path: &Path) -> Result<()> {
-    sync::directory(path)
 }
 
 /// A test's identity across runs and lanes.

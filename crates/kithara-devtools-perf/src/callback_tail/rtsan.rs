@@ -773,7 +773,7 @@ fn tool_path(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     env::split_paths(&path)
         .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file() && is_executable(candidate))
+        .find(|candidate| candidate.is_file() && platform::is_executable(candidate))
 }
 
 #[cfg(unix)]
@@ -793,8 +793,6 @@ mod platform {
         path.is_file()
     }
 }
-
-use platform::is_executable;
 
 /// True when some line of `log` reports `test` as a passing case.
 pub(super) fn executed_pass(log: &str, test: &str) -> bool {

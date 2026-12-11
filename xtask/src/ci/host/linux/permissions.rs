@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 /// Off Unix there is no mode to give: the provisioning this serves never runs
 /// there, and a file the check-only lane never creates has nothing to protect.
 pub(super) fn set_mode(path: &Path, mode: u32) -> Result<()> {
-    apply(path, mode).with_context(|| format!("restricting {}", path.display()))
+    platform::apply(path, mode).with_context(|| format!("restricting {}", path.display()))
 }
 
 #[cfg(unix)]
@@ -39,8 +39,4 @@ mod platform {
     pub(super) fn apply(_path: &Path, _mode: u32) -> Result<()> {
         Ok(())
     }
-}
-
-fn apply(path: &Path, mode: u32) -> Result<()> {
-    platform::apply(path, mode)
 }

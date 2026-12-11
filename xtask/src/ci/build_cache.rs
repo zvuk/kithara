@@ -716,7 +716,7 @@ fn directory_sizes(path: &Path) -> Result<(u64, u64)> {
     else {
         return Ok((0, 0));
     };
-    let mut physical = allocated_bytes(&metadata);
+    let mut physical = allocated::bytes(&metadata);
     let mut logical = metadata.len();
     if !metadata.file_type().is_dir() {
         return Ok((physical, logical));
@@ -752,10 +752,6 @@ mod allocated {
     pub(super) fn bytes(metadata: &fs::Metadata) -> u64 {
         metadata.len()
     }
-}
-
-fn allocated_bytes(metadata: &fs::Metadata) -> u64 {
-    allocated::bytes(metadata)
 }
 
 /// Whether a live job holds the lock file at `path`: a lease, a lane slot's

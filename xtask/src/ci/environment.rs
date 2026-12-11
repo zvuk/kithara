@@ -152,7 +152,7 @@ impl CiEnvironment {
         lane: LaneTarget<'_>,
     ) -> Result<Self> {
         config.validate()?;
-        raise_open_file_limit()?;
+        open_files::raise_limit()?;
         let project_root =
             env::var_os("CI_PROJECT_DIR").map_or_else(|| ctx.root.clone(), PathBuf::from);
         let home = env::var_os("HOME")
@@ -356,20 +356,16 @@ mod open_files {
     }
 }
 
-/// Windows hands out handles from a pool and has no per-process ceiling to
-/// lift, so the suite already gets the budget the Unix executors have to ask
-/// for.
 #[cfg(not(unix))]
 mod open_files {
     use anyhow::Result;
 
+    /// Windows hands out handles from a pool and has no per-process ceiling to
+    /// lift, so the suite already gets the budget the Unix executors have to ask
+    /// for.
     pub(super) fn raise_limit() -> Result<()> {
         Ok(())
     }
-}
-
-fn raise_open_file_limit() -> Result<()> {
-    open_files::raise_limit()
 }
 
 fn shared_root(config: &CiConfig, cache_group: CacheGroup) -> PathBuf {

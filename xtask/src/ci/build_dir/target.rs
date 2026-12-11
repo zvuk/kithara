@@ -120,7 +120,7 @@ fn expose_build_target(checkout: &Path, build: &Path) -> Result<()> {
                 .with_context(|| format!("reading CI target link {}", target.display()));
         }
     }
-    create_target_link(build, &target)
+    target_link::create(build, &target)
 }
 
 #[cfg(unix)]
@@ -149,10 +149,6 @@ mod target_link {
     pub(super) fn create(_backing: &Path, _target: &Path) -> Result<()> {
         unreachable!("Windows keeps its build target in the checkout")
     }
-}
-
-fn create_target_link(backing: &Path, target: &Path) -> Result<()> {
-    target_link::create(backing, target)
 }
 
 #[cfg(test)]

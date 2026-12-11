@@ -34,21 +34,17 @@ mod platform {
         unistd::Pid,
     };
 
-    #[cfg(target_os = "macos")]
-    use super::super::macos::group_has_exited;
-
     /// Children of a run get their own process group, including commands they spawn.
     pub(crate) fn isolate(command: &mut Command) {
         command.process_group(0);
     }
 
-    /// Stop the owned group even when its leader has already exited.
     pub(super) fn kill_owned(child: &mut Child) -> Result<()> {
         let pid = i32::try_from(child.id()).context("child process group id")?;
         match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
             #[cfg(target_os = "macos")]
-            Err(Errno::EPERM) if group_has_exited(pid)? => Ok(()),
+            Err(Errno::EPERM) if super::super::macos::group_has_exited(pid)? => Ok(()),
             Err(error) => Err(error).context("stopping owned process group"),
         }
     }
@@ -107,11 +103,25 @@ mod platform {
 pub(crate) use platform::{isolate, terminate};
 
 #[cfg(target_os = "macos")]
-use super::macos::has_exited;
+mod exit_probe {
+    use std::process::Child;
+
+    use anyhow::Result;
+
+    pub(super) fn has_exited(child: &mut Child) -> Result<bool> {
+        super::super::macos::has_exited(child)
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
-fn has_exited(child: &mut Child) -> Result<bool> {
-    Ok(child.try_wait()?.is_some())
+mod exit_probe {
+    use std::process::Child;
+
+    use anyhow::Result;
+
+    pub(super) fn has_exited(child: &mut Child) -> Result<bool> {
+        Ok(child.try_wait()?.is_some())
+    }
 }
 
 pub(crate) fn spawn(command: &mut Command) -> Result<Child> {
@@ -169,7 +179,7 @@ pub(crate) fn supervise_observed(
                 Err(stop_error) => error.context(stop_error),
             });
         }
-        match has_exited(child).context("waiting on owned command") {
+        match exit_probe::has_exited(child).context("waiting on owned command") {
             Ok(true) => {
                 platform::kill_owned(child)?;
                 return child.wait().context("reaping owned command");
@@ -184,6 +194,7 @@ pub(crate) fn supervise_observed(
         }
     }
 }
+
 /// Limit stdout while the owned command runs; diagnostic stderr is discarded.
 pub(crate) fn bounded_output(
     command: &mut Command,
