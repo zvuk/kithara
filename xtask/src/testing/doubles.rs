@@ -67,7 +67,7 @@ mod publish_platform {
 }
 
 fn publish(source: &Path, destination: &Path) {
-    publish_platform::publish(source, destination)
+    publish_platform::publish(source, destination);
 }
 
 /// Install the workspace's `fake-tool` at `bin/<role>` running `body`, for a
