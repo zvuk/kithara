@@ -449,7 +449,13 @@ fn mean_source_rate(capture: &Capture, range: Range<usize>) -> f64 {
     (positions[positions.len() - 1] - positions[0]) / (positions.len() - 1) as f64
 }
 
-fn assert_lane_tempo_phase(control: &Capture, actual: &Capture, onset: usize) {
+fn assert_lane_tempo_phase(
+    control: &Capture,
+    actual: &Capture,
+    onset: usize,
+    from_bpm: f64,
+    to_bpm: f64,
+) {
     let pre = onset.max(WARM)..TEMPO_AT;
     let post = TEMPO_AT..(TEMPO_AT + 1_024).min(END);
     if pre.end > pre.start + 8 {
@@ -466,10 +472,17 @@ fn assert_lane_tempo_phase(control: &Capture, actual: &Capture, onset: usize) {
         (actual_post - control_post).abs() > RATE_TOLERANCE,
         "post-T lane source rate must change with the shared tempo: control={control_post} actual={actual_post}"
     );
-    assert!(
-        actual_post < control_post,
-        "60 BPM after 120 BPM slows the lane source advance: control={control_post} actual={actual_post}"
-    );
+    if to_bpm < from_bpm {
+        assert!(
+            actual_post < control_post,
+            "{to_bpm} BPM after {from_bpm} BPM slows the lane source advance: control={control_post} actual={actual_post}"
+        );
+    } else if to_bpm > from_bpm {
+        assert!(
+            actual_post > control_post,
+            "{to_bpm} BPM after {from_bpm} BPM speeds the lane source advance: control={control_post} actual={actual_post}"
+        );
+    }
 }
 
 async fn two_sounding_take(
@@ -501,7 +514,7 @@ async fn two_sounding_tracks_share_one_tempo_frontier(#[case] block: usize) {
         control.lanes.iter().zip(actual.lanes.iter()).enumerate()
     {
         let onset = actual.onsets[lane].expect("sounding onset");
-        assert_lane_tempo_phase(control_lane, actual_lane, onset);
+        assert_lane_tempo_phase(control_lane, actual_lane, onset, 120.0, 60.0);
     }
 }
 
@@ -593,13 +606,14 @@ async fn an_exact_late_tempo_is_refused_on_two_sounding_lanes() {
         let grid = fixture.host.session_grid().await;
         let expected: f64 = default_trajectory().beat_at(frame(END)).into();
         let start_baseline = fixture.start_baseline;
+        let starts = stream_starts();
         Fixture::close(fixture).await;
         assert!(
             matches!(refused, PlayError::Late),
             "exact deadline stays exact: {refused:?}"
         );
         assert_beat(&grid, END, expected);
-        assert_eq!(stream_starts() - start_baseline, 1);
+        assert_eq!(starts - start_baseline, 1);
         refused
     };
     assert!(matches!(refused, PlayError::Late));
@@ -634,12 +648,13 @@ async fn a_late_exact_start_leaves_the_peer_sounding() {
     fixture.render_to(END, 512).await;
     let samples = fixture.tap.drain();
     let start_baseline = fixture.start_baseline;
+    let starts = stream_starts();
     Fixture::close(fixture).await;
     assert!(
         samples.iter().any(|sample| *sample != 0.0),
         "peer lane keeps sounding after the refused exact start"
     );
-    assert_eq!(stream_starts() - start_baseline, 1);
+    assert_eq!(starts - start_baseline, 1);
 }
 
 #[kithara::test(native, tokio, multi_thread)]
@@ -663,11 +678,8 @@ async fn a_second_lane_refusal_preserves_the_first_sounding_tempo() {
         .await
         .expect_err("second participant withdrawal aborts the shared tempo");
     assert!(
-        matches!(
-            refused,
-            PlayError::Late | PlayError::NotReady | PlayError::Closed | PlayError::Superseded
-        ),
-        "participant refusal is an explicit terminal outcome: {refused:?}"
+        matches!(refused, PlayError::SessionGone { .. }),
+        "participant mailbox drop refuses as SessionGone: {refused:?}"
     );
     fixture.render_to(END, 512).await;
     let grid = fixture.host.session_grid().await;
@@ -753,7 +765,7 @@ async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
         control.lanes.iter().zip(delayed.lanes.iter()).enumerate()
     {
         let onset = delayed.onsets[lane].expect("sounding onset");
-        assert_lane_tempo_phase(control_lane, actual_lane, onset);
+        assert_lane_tempo_phase(control_lane, actual_lane, onset, 120.0, 60.0);
     }
 }
 
@@ -780,6 +792,7 @@ async fn a_commit_racing_expiry_keeps_one_shared_outcome() {
             )
         })
         .collect();
+    let starts = stream_starts();
     Fixture::close(fixture).await;
     match outcome {
         Ok(()) => {
@@ -806,7 +819,7 @@ async fn a_commit_racing_expiry_keeps_one_shared_outcome() {
         }
         Err(other) => panic!("unexpected tight-deadline outcome: {other:?}"),
     }
-    assert_eq!(stream_starts() - start_baseline, 1);
+    assert_eq!(starts - start_baseline, 1);
 }
 
 #[kithara::test(native, tokio, multi_thread)]
@@ -908,95 +921,91 @@ async fn replacing_a_far_future_start_does_not_resurrect_the_old_start() {
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn replacing_a_far_future_fade_keeps_independent_tempo() {
-    let cut = {
-        let mut fixture = Fixture::new(1, 0..FAR_FADE + 4_096, 512).await;
-        let prepared = usize::try_from(fixture.host.position()).expect("prepared cursor");
-        let silent = fixture.host.render(SEATED.saturating_sub(prepared)).await;
-        assert!(silent.iter().all(|sample| *sample == 0.0));
-        fixture.play(0, When::At(frame(FIRST))).await;
-        fixture.render_to(WARM, 512).await;
-        let candidate = fixture.decks[0].control().clone();
-        let asset = assets::fixed_constant_wav_cd_three_tenths_1323000();
-        let source = source_config(
-            ResourceSrc::parse(asset_source(&asset)).expect("incoming PCM"),
-            FAR_FADE,
-        );
-        let next = fixture
-            .host
-            .run(move || candidate.append(source))
-            .await
-            .expect("append fade successor");
-        wait_for_loader_done(fixture.decks[0].control(), next, Duration::from_secs(30))
-            .await
-            .expect("fade successor prepared");
-        let settings = CrossfadeSettings {
-            duration: CrossfadeLength::Bars(NonZeroU16::new(2).expect("two bars")),
-            curve: CrossfadeCurve::Linear,
-            depth: 1.0,
-            position: 0.5,
-        };
-        let control = fixture.decks[0].control().clone();
-        fixture
-            .host
-            .run(move || {
-                control
-                    .set_crossfade_settings(settings)
-                    .expect("arm far-future fade profile");
-            })
-            .await;
-        fixture
-            .post(
-                0,
-                QueueCommand::Next {
-                    transition: Transition::Crossfade,
-                    at: When::At(frame(FAR_FADE)),
-                },
-            )
-            .await
-            .expect("far-future fade accepted");
-        fixture
-            .configure_tempo(60.0, TEMPO_AT)
-            .await
-            .expect("independent earlier tempo stays while the fade waits");
-        fixture
-            .post(
-                0,
-                QueueCommand::Next {
-                    transition: Transition::None,
-                    at: When::At(frame(FAR_FADE)),
-                },
-            )
-            .await
-            .expect("hard-cut replacement supersedes the far-future fade");
-        fixture.render_to(FAR_FADE + 1_024, 512).await;
-        let samples = fixture.tap.drain();
-        let onset = Capture::for_track(u64::from(next), RATE)
-            .expect("successor geometry")
-            .first_frame()
-            .map(|value| usize::try_from(value).expect("onset"));
-        let grid = fixture.host.session_grid().await;
-        let expected: f64 = trajectory_with(&[(TEMPO_AT, 60.0)])
-            .beat_at(frame(TEMPO_AT + 256))
-            .into();
-        Fixture::close(fixture).await;
-        assert_eq!(onset, Some(FAR_FADE));
-        assert_beat(&grid, TEMPO_AT + 256, expected);
-        let offset = (FAR_FADE - WARM) * 2;
-        let after = &samples[offset..offset + 256];
-        assert!(
-            after
-                .iter()
-                .all(|sample| (sample.to_bits() == 0.3_f32.to_bits()) || *sample == 0.0),
-            "hard-cut replacement must not leave a Bars(2) crossfade ramp"
-        );
-        assert!(
-            after
-                .iter()
-                .any(|sample| sample.to_bits() == 0.3_f32.to_bits())
-        );
-        true
+    let mut fixture = Fixture::new(1, 0..FAR_FADE + 4_096, 512).await;
+    let prepared = usize::try_from(fixture.host.position()).expect("prepared cursor");
+    let silent = fixture.host.render(SEATED.saturating_sub(prepared)).await;
+    assert!(silent.iter().all(|sample| *sample == 0.0));
+    fixture.play(0, When::At(frame(FIRST))).await;
+    fixture.render_to(WARM, 512).await;
+    let candidate = fixture.decks[0].control().clone();
+    let asset = assets::fixed_constant_wav_cd_three_tenths_1323000();
+    let source = source_config(
+        ResourceSrc::parse(asset_source(&asset)).expect("incoming PCM"),
+        FAR_FADE,
+    );
+    let next = fixture
+        .host
+        .run(move || candidate.append(source))
+        .await
+        .expect("append fade successor");
+    wait_for_loader_done(fixture.decks[0].control(), next, Duration::from_secs(30))
+        .await
+        .expect("fade successor prepared");
+    let settings = CrossfadeSettings {
+        duration: CrossfadeLength::Bars(NonZeroU16::new(2).expect("two bars")),
+        curve: CrossfadeCurve::Linear,
+        depth: 1.0,
+        position: 0.5,
     };
-    assert!(cut);
+    let control = fixture.decks[0].control().clone();
+    fixture
+        .host
+        .run(move || {
+            control
+                .set_crossfade_settings(settings)
+                .expect("arm far-future fade profile");
+        })
+        .await;
+    fixture
+        .post(
+            0,
+            QueueCommand::Next {
+                transition: Transition::Crossfade,
+                at: When::At(frame(FAR_FADE)),
+            },
+        )
+        .await
+        .expect("far-future fade accepted");
+    fixture
+        .configure_tempo(60.0, TEMPO_AT)
+        .await
+        .expect("independent earlier tempo stays while the fade waits");
+    fixture
+        .post(
+            0,
+            QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame(FAR_FADE)),
+            },
+        )
+        .await
+        .expect("hard-cut replacement supersedes the far-future fade");
+    fixture.render_to(FAR_FADE + 1_024, 512).await;
+    let samples = fixture.tap.drain();
+    let onset = Capture::for_track(u64::from(next), RATE)
+        .expect("successor geometry")
+        .first_frame()
+        .map(|value| usize::try_from(value).expect("onset"));
+    let grid = fixture.host.session_grid().await;
+    let expected: f64 = trajectory_with(&[(TEMPO_AT, 60.0)])
+        .beat_at(frame(TEMPO_AT + 256))
+        .into();
+    Fixture::close(fixture).await;
+    assert_eq!(onset, Some(FAR_FADE));
+    assert_beat(&grid, TEMPO_AT + 256, expected);
+    let offset = (FAR_FADE - WARM) * 2;
+    let after = &samples[offset..offset + 256];
+    assert!(
+        after
+            .iter()
+            .all(|sample| (sample.to_bits() == 0.3_f32.to_bits()) || *sample == 0.0),
+        "hard-cut replacement must not leave a Bars(2) crossfade ramp"
+    );
+    assert!(
+        after
+            .iter()
+            .any(|sample| sample.to_bits() == 0.3_f32.to_bits())
+    );
 }
 
 #[kithara::test(native, tokio, multi_thread)]
@@ -1018,9 +1027,6 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
         .await
         .expect("independent later tempo stays accepted");
     fixture.render_to(seek_at.max(WARM + 512), 512).await;
-    let before = Capture::for_track(u64::from(fixture.items[0]), RATE)
-        .expect("pre-seek geometry")
-        .first_frame();
     let control = fixture.decks[0].control().clone();
     fixture
         .host
@@ -1032,26 +1038,31 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
         .await;
     fixture.render_to(FAR_TEMPO + 512, 512).await;
     let after = Capture::for_track(u64::from(fixture.items[0]), RATE).expect("post-seek geometry");
-    let positions = source_positions(
-        &after,
-        (seek_at.max(WARM + 512))..(seek_at.max(WARM + 512) + 64),
-    );
+    let seek_frontier = seek_at.max(WARM + 512);
+    let post_seek = seek_frontier..(seek_frontier + 64);
+    let positions = source_positions(&after, post_seek.clone());
     let expected_source = seek_seconds * f64::from(RATE);
-    let after_onset = after.first_frame().or(before);
+    let covered = after
+        .covered(i64::from(frame(post_seek.start))..i64::from(frame(post_seek.end)))
+        .expect("newly consumed intervals past the seek frontier");
     let grid = fixture.host.session_grid().await;
     let expected: f64 = trajectory_with(&[(TEMPO_AT, 60.0), (FAR_TEMPO, 90.0)])
         .beat_at(frame(FAR_TEMPO + 256))
         .into();
     let start_baseline = fixture.start_baseline;
+    let starts = stream_starts();
     Fixture::close(fixture).await;
+    assert!(
+        !covered.is_empty(),
+        "seek must publish fresh consumption past the seek frontier"
+    );
     assert!(
         (positions[0] - expected_source).abs() < f64::from(RATE) * 0.25,
         "seek target {seek_seconds}s must move source geometry: got {} want ~{expected_source}",
         positions[0]
     );
-    assert_ne!(before, after_onset);
     assert_beat(&grid, FAR_TEMPO + 256, expected);
-    assert_eq!(stream_starts() - start_baseline, 1);
+    assert_eq!(starts - start_baseline, 1);
 }
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(180)))]
