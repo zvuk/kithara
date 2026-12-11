@@ -31,7 +31,7 @@
                     Segmented(
                         id: "crossfade-unit",
                         items: ["@settings.crossfade.bars", "@settings.crossfade.seconds"],
-                        read: Model(id: "mix.crossfade_duration_unit_index"),
+                        read: Telemetry(id: "mix.crossfade_duration_unit_index"),
                         write: Command(id: "mix.crossfade_duration_unit"),
                         size: (w: Fixed(128.0), h: Fixed(26.0)),
                     ),

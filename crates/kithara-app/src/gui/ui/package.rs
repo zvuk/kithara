@@ -54,9 +54,7 @@ pub(crate) struct Package {
 impl Package {
     /// The manifest naming everything this application asks a package for.
     const MANIFEST: &'static str = "package.kpackage.ron";
-    /// The settings section this application ships itself, behind the sources'
-    /// own: crossfade duration and its unit.
-    const PLAYBACK_SECTION: &'static str = "playback";
+    const PLAYBACK_SECTION: &'static str = "settings-playback";
     /// The writes every screen must declare.
     pub(crate) const REQUIRED: &'static [&'static str] = &[
         "deck.transport.toggle_play@deck=a",

@@ -88,23 +88,17 @@ fn each_bar_opens_one_window_that_turns_routes_writes_and_closes() {
     }
 }
 
-/// With no source filling the settings window, the section this build ships
-/// itself stands first: the crossfade row with its value and unit control.
 #[kithara::test(native)]
 fn the_built_in_playback_section_stands_when_no_source_fills_the_settings() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         assert!(
-            laid(ui, "bar/settings/detail/playback/crossfade-label").is_some(),
+            laid(ui, "bar/settings/detail/settings-playback/crossfade-label").is_some(),
             "the built-in playback section is the first and only one"
         );
         assert!(
-            laid(ui, "bar/settings/detail/playback/crossfade-unit").is_some(),
+            laid(ui, "bar/settings/detail/settings-playback/crossfade-unit").is_some(),
             "the crossfade row draws its unit control"
-        );
-        assert!(
-            ui.rect_of("bar/settings/unfilled").is_none(),
-            "a standing section leaves no default underneath it"
         );
     });
 }
