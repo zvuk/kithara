@@ -138,8 +138,8 @@ pub(crate) fn run(
         .collect();
     let findings = text
         .lines()
-        .filter_map(|l| l.trim().strip_prefix(consts::ARTIFACT_NOTE))
-        .map(|s| s.trim().to_owned())
+        .filter_map(|l| l.split_once(consts::ARTIFACT_NOTE))
+        .map(|(_, path)| path.trim().to_owned())
         .collect();
     let outcome_path = receipts.join(format!("outcome-{stamp}.json"));
     let outcome = OutcomeRecord {

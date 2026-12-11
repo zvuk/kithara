@@ -20,10 +20,14 @@ enum Mutation {
     InjectRecordKey,
 }
 
-/// Proves custody end to end on the deliberate failing fixture: the producer
+/// Proves custody end to end on a deliberate failing fixture: the producer
 /// leaves, a fresh consumer verifies the retrieved envelope, the retained
 /// finding replays through the canonical resolver, and every state that must
 /// not become a clean verdict is refused.
+///
+/// The fixture stalls inside an open step, so libFuzzer's own timeout handler
+/// retains the input. A fixture that ends the process itself fails without
+/// leaving an artifact, and custody then has nothing to retain.
 pub(crate) fn run(root: &Path) -> Result<()> {
     let inventory = Inventory::load(root)?;
     let target = inventory.target(consts::ACCEPTANCE_TARGET)?;
@@ -33,8 +37,8 @@ pub(crate) fn run(root: &Path) -> Result<()> {
 
     let outcome = invoke::run(root, &inventory, target, &Scope::Replay { input: &fixture })?;
     ensure!(
-        outcome.classification == Classification::Crash,
-        "the deliberate fixture ended as {:?}, not a crash",
+        outcome.classification == Classification::Timeout,
+        "the deliberate fixture ended as {:?}, not a timeout",
         outcome.classification
     );
     let custody = manifest::collect(root, target, &outcome)?;
@@ -267,7 +271,7 @@ fn refuse_dual_failure(
     );
     let sealed = manifest::read(&collected.path)?;
     ensure!(
-        sealed.manifest.outcome.classification == Classification::Crash,
+        sealed.manifest.outcome.classification == outcome.classification,
         "the collection failure replaced the target's own status"
     );
     ensure!(

@@ -68,9 +68,11 @@ A deliberate failing fixture needs no product hook:
 
 ```sh
 input=$(mktemp)
-printf 'kithara-fuzz-custody-failure' > "$input"
+printf 'kithara-fuzz-stalled-open' > "$input"
 just test fuzz --input "$input" invocation_control
 ```
+
+That input stalls inside an open step, so libFuzzer's own timeout handler retains it and custody has a finding to carry. `kithara-fuzz-custody-failure` ends the process itself: the target still fails, but no artifact is written, so collection reports a failure next to the target's own status rather than retaining an input.
 
 `invocation_control` stays out of the campaign, so an ordinary night never fails on that fixture. The `deep-fuzz` lane proves custody on it in a second step:
 
