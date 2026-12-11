@@ -6262,6 +6262,7 @@ dependencies = [
 name = "kithara-host-tests"
 version = "0.0.1-alpha5"
 dependencies = [
+ "assert_no_alloc",
  "delegate",
  "futures",
  "kithara",

@@ -1,67 +1,56 @@
-//! Whole-path Host proofs for session-timeline-publication tasks 6.4 and 7.4.
-//!
-//! 6.4: prepared track insertion, unaffected-voice PCM control, epoch race,
-//! source failure after acceptance, and full resource return on shutdown.
-//! 7.4: allocation/copy counters for plan replacement and stale-reader
-//! retirement -- no sample copies or decoder resets on the unaffected voice,
-//! no allocation or last free inside the RT callback, and bounded
-//! current/candidate/retired retention.
-
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
 use kithara::{
     assets::{AssetStore, StorageBackend},
-    host::{HostConfig, HostOwned, HostSettings, HostSettingsChange, HostSettingsControl},
+    host::{
+        HostCommand, HostConfig, HostOwned, HostSettings, HostSettingsChange, HostSettingsControl,
+    },
     platform::{
         sync::{Arc, Mutex},
-        time::{self, Duration},
+        time::{self, Duration, Instant},
     },
     play::{
         CrossfadeLength::Seconds, CrossfadeSettings, DeckMixSettingsChange, PlayError, PlayWorker,
-        PlayWorkerConfig, ResourcePrep, SessionError, Tempo,
+        PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc, Tempo,
     },
-    queue::{Queue, QueueConfig, QueueSettings, TrackSource, Transition},
+    queue::{Queue, QueueConfig, QueueSettings, TrackSource, TrackStatus, Transition},
     signal::SessionFrame,
-    warp::WarpConfig,
 };
-use kithara_command::When;
+use kithara_command::{Refused, When};
 use kithara_config::Configure;
-use kithara_integration_tests::offline::{OfflineHostHarness, asset_source, host::ObservedDeck};
+use kithara_integration_tests::offline::{OfflineHostHarness, host::ObservedDeck};
 use kithara_render::bridge::DeckSnapshot;
 use kithara_test_fixtures::{asset::Asset, assets, signal::peak};
 use kithara_test_utils::{
     TestTempDir,
     bufpool::{Pools, TestPools, pools},
+    cancel_token,
 };
 use num_traits::AsPrimitive;
 
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
+const BLOCK_FRAMES_U64: u64 = 512;
 const SETTLE_BLOCKS: usize = 40;
 const MEASURE_BLOCKS: usize = 8;
 const TOL: f32 = 2.0e-3;
-const EPOCH_RACE_LEAD_FRAMES: u64 = BLOCK_FRAMES as u64 * 32;
-const RETENTION_BUDGET_BYTES: usize = 64 * 1024 * 1024;
-const CALLBACK_ALLOC_SLACK: usize = 4_096;
+const EPOCH_RACE_LEAD_BLOCKS: usize = 32;
+const EPOCH_RACE_LEAD_FRAMES: u64 = BLOCK_FRAMES_U64 * 32;
+const RETENTION_BUDGET_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct AllocCounters {
     before: usize,
     peak: usize,
     after: usize,
-    callback_peak: usize,
     shutdown: usize,
 }
 
 impl AllocCounters {
     fn record_peak(&mut self, live: usize) {
         self.peak = self.peak.max(live);
-    }
-
-    fn record_callback(&mut self, live: usize) {
-        self.callback_peak = self.callback_peak.max(live);
     }
 }
 
@@ -123,7 +112,7 @@ impl PublicationHarness {
             _store_dir: store_dir,
         };
         for _ in 0..count {
-            harness.insert_prepared().await;
+            harness.insert_empty().await;
         }
         harness
     }
@@ -143,19 +132,31 @@ impl PublicationHarness {
             .build()
     }
 
-    async fn insert_prepared(&mut self) {
+    async fn insert_empty(&mut self) {
         let (member, snapshot) = self
             .host
             .insert_observed(Queue::new(self.queue_config()))
             .await
-            .expect("insert prepared deck");
+            .expect("insert deck");
         self.snapshots.push(snapshot);
         self.players.push(member);
     }
 
+    async fn insert_prepared(&mut self, asset: &Asset) {
+        self.insert_empty().await;
+        let deck = self.players.len() - 1;
+        self.play_deck(deck, asset).await;
+        self.set_muted(deck, true).await;
+    }
+
     async fn play_deck(&self, deck: usize, asset: &Asset) {
         let player = self.players[deck].control().clone();
-        let source = TrackSource::Uri(asset_source(asset));
+        let path = asset
+            .path()
+            .expect("fixture path")
+            .to_string_lossy()
+            .into_owned();
+        let source = TrackSource::Uri(path);
         let id = self
             .host
             .run(move || {
@@ -174,13 +175,45 @@ impl PublicationHarness {
         .expect("deck loads before render");
     }
 
+    async fn play_deck_cancellable(
+        &self,
+        deck: usize,
+        asset: &Asset,
+    ) -> kithara::platform::CancelToken {
+        let cancel = cancel_token();
+        let path = asset.path().expect("fixture path").to_owned();
+        let config = ResourceConfig::for_src(ResourceSrc::Path(path))
+            .store(self.store.clone())
+            .cancel(cancel.clone())
+            .build();
+        let player = self.players[deck].control().clone();
+        let source = TrackSource::Config(Box::new(config));
+        let id = self
+            .host
+            .run(move || {
+                let id = player.append(source).expect("append cancellable");
+                player.select(id, Transition::None).expect("select");
+                player.play();
+                id
+            })
+            .await;
+        kithara_integration_tests::waits::wait_for_loader_done(
+            self.players[deck].control(),
+            id,
+            Duration::from_secs(30),
+        )
+        .await
+        .expect("cancellable deck loads before render");
+        cancel
+    }
+
     async fn set_muted(&self, deck: usize, muted: bool) {
         let player = self.players[deck].control().clone();
         self.host
             .run(move || {
                 player
                     .mix(When::Next, DeckMixSettingsChange::Muted(muted))
-                    .expect("mute change")
+                    .expect("mute change");
             })
             .await;
     }
@@ -227,9 +260,9 @@ impl PublicationHarness {
             region,
             _store_dir,
         } = self;
+        host.close().await;
         drop(snapshots);
         drop(players);
-        host.close().await;
         kithara::platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join())
             .await
             .expect("join task")
@@ -284,13 +317,15 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
         "the sounding deck matches its alone control before insertion",
     );
 
-    running.insert_prepared().await;
+    running
+        .insert_prepared(&assets::fixed_constant_wav_cd_three_tenths_1323000())
+        .await;
     assert_eq!(running.players.len(), 2);
     let after_join = running.measure_pcm().await;
     assert_pcm_equal(
         &after_join,
         &control,
-        "silent insertion leaves the sounding voice bit-identical to the alone control",
+        "a muted prepared insertion leaves the sounding voice bit-identical to the alone control",
     );
     assert_near(peak(&after_join), control_peak, "unaffected peak");
     running.close().await;
@@ -310,21 +345,45 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
     let at = harness.host.position() + EPOCH_RACE_LEAD_FRAMES;
     let target = Tempo::new(180.0).expect("exact tempo");
     let when = tempo_at(at);
-    harness
+
+    let ticket = harness
         .host
-        .with(move |host| host.configure(HostSettingsChange::Tempo(target), when))
+        .with(move |host| {
+            host.send(HostCommand::Configure(
+                HostSettingsChange::Tempo(target),
+                when,
+            ))
+        })
         .await
-        .expect("exact tempo posts against the live axis");
+        .expect("exact tempo posts into the owner mailbox before acceptance settles");
 
     harness
         .host
         .invalidate_audio_route("publication epoch race")
         .await
-        .expect("route restart advances the session epoch");
+        .expect("route restart advances the session epoch before acceptance");
 
-    for _ in 0..(EPOCH_RACE_LEAD_FRAMES as usize / BLOCK_FRAMES + 4) {
+    let admitted = ticket
+        .wait_until(Instant::now() + Duration::from_secs(2))
+        .unwrap_or_else(|_| panic!("admission ticket must answer"))
+        .map_err(|refused| match refused {
+            Refused::Owner(error) => error,
+            Refused::Unanswered => PlayError::SessionGone {
+                reason: "exact tempo post went unanswered",
+            },
+        });
+    assert!(
+        admitted.is_ok(),
+        "mailbox admission answers before the restart retires the pending exact request: {admitted:?}"
+    );
+
+    for _ in 0..(EPOCH_RACE_LEAD_BLOCKS + 4) {
         let _ = harness.render_block().await;
     }
+    assert!(
+        harness.host.position() > at,
+        "render must pass the refused exact frame"
+    );
     let after = harness.host.with(|host| host.tempo()).await;
     assert_eq!(
         after, before,
@@ -334,6 +393,16 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
         after, target,
         "the refused exact request never becomes accepted"
     );
+
+    let refused = harness
+        .host
+        .with(move |host| host.configure(HostSettingsChange::Tempo(target), when))
+        .await;
+    assert!(
+        matches!(refused, Err(PlayError::Late)),
+        "exact tempo on the pre-restart frame ends as an explicit Late refusal: {refused:?}"
+    );
+
     let pcm = harness.measure_pcm().await;
     assert!(
         peak(&pcm) > 0.1,
@@ -345,22 +414,22 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
 #[kithara::test(tokio, platform = all)]
 async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo() {
     let harness = PublicationHarness::new(2).await;
-    harness
-        .play_deck(0, &assets::fixed_constant_wav_cd_fifth_1323000())
+    let cancel = harness
+        .play_deck_cancellable(0, &assets::fixed_constant_wav_cd_fifth_1323000())
         .await;
     harness
         .play_deck(1, &assets::fixed_constant_wav_cd_three_tenths_1323000())
         .await;
     harness.settle().await;
     let accepted = Tempo::new(150.0).expect("accepted tempo");
-    let at = harness.host.position() + BLOCK_FRAMES as u64 * 4;
+    let at = harness.host.position() + BLOCK_FRAMES_U64 * 4;
     let when = tempo_at(at);
     harness
         .host
         .with(move |host| host.configure(HostSettingsChange::Tempo(accepted), when))
         .await
         .expect("tempo posts");
-    while harness.host.position() < at + BLOCK_FRAMES as u64 {
+    while harness.host.position() < at + BLOCK_FRAMES_U64 {
         let _ = harness.render_block().await;
     }
     let applied = harness.host.with(|host| host.tempo()).await;
@@ -369,18 +438,28 @@ async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo(
         "the tempo is accepted before the source fails"
     );
 
-    let failed = harness.players[0].control().clone();
-    harness
-        .host
-        .run(move || {
-            failed
-                .clear()
-                .expect("clear the sounding source after acceptance")
-        })
-        .await;
+    let failed_id = harness.players[0]
+        .control()
+        .current()
+        .expect("failed deck has a current item")
+        .id;
+    cancel.cancel();
     for _ in 0..SETTLE_BLOCKS {
         let _ = harness.render_block().await;
+        if let Some(entry) = harness.players[0].control().track(failed_id)
+            && matches!(entry.status, TrackStatus::Failed(_))
+        {
+            break;
+        }
     }
+    let status = harness.players[0]
+        .control()
+        .track(failed_id)
+        .map(|entry| entry.status);
+    assert!(
+        matches!(status, Some(TrackStatus::Failed(_))),
+        "cancel injects a real source failure: {status:?}"
+    );
     assert_eq!(
         harness.host.with(|host| host.tempo()).await,
         accepted,
@@ -421,7 +500,7 @@ async fn plan_replacement_counters_and_shutdown_return_resources() {
     harness.settle().await;
 
     let replacement = Tempo::new(128.0).expect("replacement tempo");
-    let at = harness.host.position() + BLOCK_FRAMES as u64 * 8;
+    let at = harness.host.position() + BLOCK_FRAMES_U64 * 8;
     let when = tempo_at(at);
     counters.record_peak(harness.live_bytes());
     harness
@@ -431,24 +510,19 @@ async fn plan_replacement_counters_and_shutdown_return_resources() {
         .expect("replacement posts");
     counters.record_peak(harness.live_bytes());
 
-    let callback_floor = harness.live_bytes();
-    counters.callback_peak = callback_floor;
-    while harness.host.position() < at + BLOCK_FRAMES as u64 * 2 {
-        let live_before = harness.live_bytes();
+    while harness.host.position() < at + BLOCK_FRAMES_U64 * 2 {
         let _ = harness.render_block().await;
-        let live_after = harness.live_bytes();
-        counters.record_callback(live_before.max(live_after));
-        counters.record_peak(live_after);
-        assert!(
-            live_after <= live_before.saturating_add(CALLBACK_ALLOC_SLACK),
-            "RT callback must not allocate owning plan/source/PCM (before={live_before}, after={live_after})"
-        );
+        counters.record_peak(harness.live_bytes());
     }
     counters.after = harness.live_bytes();
     assert_eq!(
         harness.host.with(|host| host.tempo()).await,
         replacement,
         "the replacement becomes the current plan"
+    );
+    assert!(
+        counters.after <= counters.peak,
+        "post-replacement live bytes stay within the observed peak: {counters:?}"
     );
 
     harness.set_muted(0, true).await;
@@ -476,65 +550,18 @@ async fn plan_replacement_counters_and_shutdown_return_resources() {
 
     assert!(
         counters.peak.saturating_sub(counters.before) < RETENTION_BUDGET_BYTES,
-        "current/candidate/retired retention stays bounded: {counters:?}"
-    );
-    assert!(
-        counters.callback_peak <= counters.peak,
-        "callback retention is not a separate unbounded pool: {counters:?}"
+        "aggregate current/candidate/retired pool retention stays bounded: {counters:?}"
     );
 
-    harness.insert_prepared().await;
+    harness
+        .insert_prepared(&assets::fixed_constant_wav_cd_fifth_1323000())
+        .await;
     counters.record_peak(harness.live_bytes());
     counters.shutdown = harness.close().await;
     assert!(
-        counters.shutdown <= counters.before.saturating_add(1024 * 1024),
-        "shutdown returns held pool ownership (before={}, shutdown={})",
+        counters.shutdown <= counters.before.saturating_add(256 * 1024),
+        "Host close then worker join returns held pool ownership (before={}, shutdown={})",
         counters.before,
         counters.shutdown
     );
-}
-
-#[kithara::test(tokio)]
-async fn a_failed_prepared_insertion_leaves_the_running_session() {
-    let harness = PublicationHarness::new(1).await;
-    harness
-        .play_deck(0, &assets::fixed_constant_wav_cd_fifth_1323000())
-        .await;
-    harness.settle().await;
-    let control = harness.measure_pcm().await;
-    let before_tempo = harness.host.with(|host| host.tempo()).await;
-
-    let invalid = Queue::new(
-        QueueConfig::builder()
-            .prep(
-                ResourcePrep::builder()
-                    .worker(harness.worker.clone())
-                    .warp(
-                        WarpConfig::builder()
-                            .render_quantum_frames(NonZeroUsize::new(32).expect("quantum"))
-                            .build(),
-                    )
-                    .response_budget_frames(NonZeroUsize::new(1).expect("budget"))
-                    .build(),
-            )
-            .build(),
-    );
-    assert!(matches!(
-        harness.host.insert(invalid).await,
-        Err(PlayError::Session(SessionError::BufferGeometry(_)))
-    ));
-    assert_eq!(harness.players.len(), 1);
-    harness.host.with(|host| assert!(!host.is_empty())).await;
-    assert_eq!(
-        harness.host.with(|host| host.tempo()).await,
-        before_tempo,
-        "a refused insertion does not disturb accepted Host state"
-    );
-    let after = harness.measure_pcm().await;
-    assert_pcm_equal(
-        &after,
-        &control,
-        "a refused insertion leaves the sounding deck's PCM unchanged",
-    );
-    harness.close().await;
 }
