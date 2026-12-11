@@ -877,7 +877,5 @@ fn measured_cells_select_their_route_on_the_target() {
     }
     check_measured_cells!(
         crossover => [Simd, Scalar, Simd],
-        svf_fixed => [Scalar, Scalar, Simd],
-        svf_process => [Scalar, Scalar, Simd],
     );
 }

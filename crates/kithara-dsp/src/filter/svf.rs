@@ -215,6 +215,9 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         Ok(ranges)
     }
 
+    /// Inline-always, as `fearless_simd` requires of the code between
+    /// `dispatch!` and its ops, so they compile in the target-feature context.
+    #[inline(always)]
     pub(crate) fn process_simd<S: Simd, P: DerefMut<Target = [f32]>>(
         simd: S,
         filter: &mut Self,
@@ -296,6 +299,9 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         route!(table::svf_fixed => (self, planes, range, design))
     }
 
+    /// Inline-always, as `fearless_simd` requires of the code between
+    /// `dispatch!` and its ops, so they compile in the target-feature context.
+    #[inline(always)]
     pub(crate) fn process_fixed_simd<S: Simd, P: DerefMut<Target = [f32]>>(
         simd: S,
         filter: &mut Self,
