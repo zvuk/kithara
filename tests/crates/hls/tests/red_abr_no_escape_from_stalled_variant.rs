@@ -1,51 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Regression: the on-device "track doesn't start" livelock.
-//!
-//! Field signature (two HE-AAC-v2 zvuk tracks): the reader parks right after
-//! the init segment, `current_variant` stays pinned at 0, and the bandwidth
-//! controller re-emits `Stay { BufferTooLowForUpSwitch }` on every tick while
-//! the switch never lands — a livelock.
-//!
-//! Root (codec-agnostic, upstream of the decoder): the active variant's first
-//! media segment is withheld, so `download_head` never advances and
-//! `buffer_ahead` is pinned at `0`. The ABR up-switch buffer-too-low gate then
-//! returns `Stay` on every tick even though the throughput estimate trivially
-//! justifies a faster variant — no decision, no pending switch, no escape. The
-//! gate's premise ("staying grows the buffer") is false for a variant that
-//! delivers nothing.
-//!
-//! Fix: the HLS stall detector (`on_slow` → slot SLOW flag →
-//! `segment_stalled_at_boundary`) flags the variant non-viable in `AbrState`
-//! (`mark_escape`); `evaluate()` then excludes it from candidacy and skips the
-//! buffer gate, producing an `EscapeStalled` up-switch that commits off the
-//! existing boundary path.
-//!
-//! Deterministic trigger: variant 0 (the `auto(0)` start variant) has its
-//! first media segment withheld far longer than the test budget while variants
-//! 1/2 stay instant and the playlists/init fetch fast — the cached-playlist /
-//! inflated-estimate shape that makes the controller want a higher variant
-//! immediately. A healthy player escapes to a faster variant and decodes audio.
-//!
-//! Acceptance gates, bus-independent (HLS abr/downloader events ride a
-//! track-scoped child bus and are not mirrored to `Audio::events()` on the
-//! direct-`Audio`/no-queue path, so a typed-event assertion cannot observe
-//! them here):
-//!   1. Functional: variant 0 / segment 0 never arrives, so decoding
-//!      `MIN_CHUNKS` with non-zero PCM frames is impossible WITHOUT switching
-//!      to another variant.
-//!   2. Mechanism: the live `AbrState` leaves variant 0. With `buffer_ahead`
-//!      pinned at 0, the buffer-too-low gate bars every normal up-switch, so
-//!      the ONLY decision that can move off variant 0 is `EscapeStalled` —
-//!      `current_variant != 0` and drained chunk variants therefore pin the
-//!      fix specifically.
-//!   3. Progress: the default two-second downloader soft timeout remains
-//!      load-bearing (virtual elapsed through open >= 2 s). Under Flash the
-//!      modeled fixture must finish the whole scenario in under one wall
-//!      second. The rejected readiness-only patch that waited on the first
-//!      `OutputAvailable` after `load()` is not this proof — it left both
-//!      clocks at ~2.1 s wall and is not reintroduced here.
 use std::num::NonZeroUsize;
 
 use kithara::{
@@ -85,11 +40,9 @@ mod consts {
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
-async fn abr_escapes_stalled_initial_variant(
-    #[case] backend: DecoderBackend,
-    #[future(awt)] stalled_hls: (TestServerHelper, Url),
-) {
-    let (helper, url) = stalled_hls;
+async fn abr_escapes_stalled_initial_variant(#[case] backend: DecoderBackend) {
+    let proof_wall = WallInstant::now();
+    let (helper, url) = stalled_hls().await;
     let pools = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
     let store = AssetStore::builder(pools.clone())
@@ -113,7 +66,6 @@ async fn abr_escapes_stalled_initial_variant(
             .build(),
         TrackConfig::builder().block_on_underrun(true).build(),
     );
-    let proof_wall = WallInstant::now();
     let proof_virtual = Instant::now();
     let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)
         .await
@@ -160,7 +112,7 @@ async fn abr_escapes_stalled_initial_variant(
     assert!(
         drained >= consts::MIN_CHUNKS,
         "variant 0 / segment 0 is withheld and the player could not switch to a \
-         deliverable variant — decoded only {drained} chunks (expected >= {min}). \
+         deliverable variant - decoded only {drained} chunks (expected >= {min}). \
          The buffer-too-low up-switch gate blocks every tick (buffer_ahead pinned \
          at 0 on the non-delivering variant) so no EscapeStalled decision is \
          produced. final_variant={final_variant:?}. backend={backend:?}.",
@@ -174,7 +126,7 @@ async fn abr_escapes_stalled_initial_variant(
     assert!(
         final_variant.is_some_and(|v| v != 0),
         "decoded {drained} chunks but ABR never left variant 0 \
-         (final_variant={final_variant:?}) — the chunks must come from a \
+         (final_variant={final_variant:?}) - the chunks must come from a \
          deliverable variant via the EscapeStalled switch, not from reading past \
          the withheld segment on variant 0. backend={backend:?}.",
     );
