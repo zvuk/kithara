@@ -18,7 +18,7 @@ use super::{
         publish_cancelled,
     },
 };
-use crate::{DownloaderEvent, RequestId, RequestPriority};
+use crate::{DownloaderEvent, FetchCmd, RequestId, RequestPriority};
 
 /// Collects slot entries and executes them via fire-and-forget spawn.
 pub(super) struct BatchGroup {
@@ -97,11 +97,11 @@ impl BatchGroup {
             }
             let is_low = is_speculative_low(&entry.cmd.cmd, entry.cmd.effective_priority());
             let allowed = if is_low {
-                dispatched < limits.capacity && low_dispatched < limits.low_capacity
+                low_dispatched < limits.low_capacity
             } else {
                 dispatched < limits.capacity
             };
-            if allowed {
+            if allowed && limits.can_admit(is_low) {
                 spawn_fetch(inner, entry.cmd, entry.peer_cancel, is_low);
                 dispatched += 1;
                 if is_low {

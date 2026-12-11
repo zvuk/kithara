@@ -11,7 +11,7 @@ use tracing::trace;
 
 use crate::{
     DownloaderEvent, RequestPriority,
-    batch::{AdmissionLimits, BatchGroup, CancelledBatch},
+    batch::{AdmissionLimits, BatchGroup, CancelledBatch, is_speculative_low},
     consts,
     peer::SlotEntry,
 };
@@ -73,20 +73,25 @@ impl Slots {
     /// Whether any queued entry can be admitted under the given limits.
     /// Used by `Registry::tick` to decide if the scheduler should park
     /// instead of busy-spinning when the reserve blocks all Low work.
+    /// Shares the exact `can_admit` predicate with `BatchGroup::process`.
     pub(super) fn has_admissible_work(&self, limits: AdmissionLimits) -> bool {
-        self.slots.iter().enumerate().any(|(idx, slot)| {
-            if slot.is_empty() {
-                return false;
-            }
-            // Slots 0,2 = High-cmd (always admissible). Slots 1,3 = Low-cmd
-            // (admissible only if speculative Low room exists).
-            let is_high_cmd = idx == 0 || idx == 2;
-            if is_high_cmd {
-                limits.capacity > 0
-            } else {
-                limits.capacity > 0 && limits.low_capacity > 0
-            }
-        })
+        if limits.capacity == 0 {
+            return false;
+        }
+        if limits.low_capacity > 0 {
+            return self.has_work();
+        }
+        // Low room is exhausted: High-cmd slots (0,2) are always admissible;
+        // Low-cmd slots (1,3) need per-entry check for probe-less commands
+        // that bypass the reserve.
+        !self.slots[0].is_empty()
+            || !self.slots[2].is_empty()
+            || self.slots[1].iter().chain(&self.slots[3]).any(|q| {
+                limits.can_admit(is_speculative_low(
+                    &q.entry.cmd.cmd,
+                    q.entry.cmd.effective_priority(),
+                ))
+            })
     }
 
     delegate::delegate! {
