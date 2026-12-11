@@ -11,6 +11,8 @@ mod imports;
 mod launch;
 mod providers;
 #[cfg(not(target_os = "android"))]
+mod publication;
+#[cfg(not(target_os = "android"))]
 mod qualification;
 mod queue;
 mod rows;
