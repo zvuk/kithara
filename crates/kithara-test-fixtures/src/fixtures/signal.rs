@@ -12,7 +12,6 @@ pub fn tone_mp3() -> &'static [u8] {
 }
 
 /// Prepared bytes of the build-time generated one-second stereo WAV tone.
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 #[must_use]
 pub fn tone_wav() -> &'static [u8] {

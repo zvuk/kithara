@@ -1,7 +1,10 @@
 use kithara_platform::time::Duration;
 
 use super::HangDump;
-use crate::{consts, kithara};
+use crate::kithara;
+
+const LOOP_BREAK_COUNT_2: i32 = 2;
+const LOOP_BREAK_COUNT_3: i32 = 3;
 
 #[kithara::test]
 fn no_context_serializes_to_null() {
@@ -61,7 +64,7 @@ mod detector_tests {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod native_detector_tests {
+mod native {
     use std::{
         env,
         panic::{AssertUnwindSafe, catch_unwind},
@@ -69,8 +72,12 @@ mod native_detector_tests {
     };
 
     use kithara_platform::{thread::sleep, time::Duration};
+    use tracing_subscriber::layer::SubscriberExt;
 
-    use super::super::{HangDetector, parse_timeout_secs};
+    use super::super::{
+        HangDetector, HangDump, install_panic_dump, parse_timeout_secs, resolve_dump_dir,
+        sanitize_label, suppress_expected_panic_dumps, write_dump,
+    };
     use crate::kithara;
 
     #[kithara::test]
@@ -96,7 +103,7 @@ mod native_detector_tests {
             first_dump: &'a Cell<Option<Duration>>,
         }
 
-        impl super::HangDump for SlowContext<'_> {
+        impl HangDump for SlowContext<'_> {
             fn dump_json(&self) -> String {
                 if self.first_dump.get().is_none() {
                     self.first_dump.set(Some(self.started.elapsed()));
@@ -393,31 +400,6 @@ mod native_detector_tests {
         assert!(msg.contains("HangDetector"), "msg: {msg}");
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-#[kithara::test]
-fn blanket_impl_serializes_serde_type() {
-    #[derive(serde::Serialize)]
-    struct Ctx {
-        value: i32,
-        name: &'static str,
-    }
-    let json = Ctx {
-        value: 7,
-        name: "x",
-    }
-    .dump_json();
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed["value"], 7);
-    assert_eq!(parsed["name"], "x");
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod dump_tests {
-    use std::path::PathBuf;
-
-    use super::super::{HangDump, resolve_dump_dir, sanitize_label, write_dump};
-    use crate::kithara;
 
     #[kithara::test]
     fn sanitize_label_preserves_safe_chars() {
@@ -457,7 +439,7 @@ mod dump_tests {
 
         // Per-process subdir (nextest is process-per-test) so concurrent tests
         // and stale runs never share this scratch path.
-        let dir: PathBuf = std::env::temp_dir().join(format!(
+        let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-detector-dump-test-{}",
             std::process::id()
         ));
@@ -507,9 +489,7 @@ mod dump_tests {
             ("stress_current", "NEXTEST_STRESS_CURRENT"),
             ("stress_total", "NEXTEST_STRESS_TOTAL"),
         ] {
-            let expected = std::env::var(env_name)
-                .ok()
-                .filter(|value| !value.is_empty());
+            let expected = env::var(env_name).ok().filter(|value| !value.is_empty());
             assert_eq!(
                 parsed["nextest"][field].as_str(),
                 expected.as_deref(),
@@ -522,7 +502,7 @@ mod dump_tests {
 
     #[kithara::test]
     fn write_dump_uses_collision_resistant_names() {
-        let dir: PathBuf = std::env::temp_dir().join(format!(
+        let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-detector-collision-test-{}",
             std::process::id()
         ));
@@ -554,7 +534,7 @@ mod dump_tests {
             }
         }
 
-        let dir: PathBuf = std::env::temp_dir().join(format!(
+        let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-detector-invalid-json-test-{}",
             std::process::id()
         ));
@@ -574,22 +554,6 @@ mod dump_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod panic_dump_tests {
-    use std::{
-        panic::{AssertUnwindSafe, catch_unwind},
-        path::PathBuf,
-    };
-
-    use kithara_platform::{thread::sleep, time::Duration};
-    use tracing_subscriber::layer::SubscriberExt;
-
-    use super::super::{
-        HangDetector, install_panic_dump, resolve_dump_dir, suppress_expected_panic_dumps,
-    };
-    use crate::kithara;
 
     /// Panic dumps land where `resolve_dump_dir` sends them. Filenames carry
     /// the pid, and each test filters by its own unique panic message.
@@ -659,7 +623,7 @@ mod panic_dump_tests {
     #[kithara::test(native, flash(false))]
     fn watchdog_panic_is_not_duplicated_as_a_panic_dump() {
         install_panic_dump();
-        let dir: PathBuf = std::env::temp_dir().join(format!(
+        let dir: PathBuf = env::temp_dir().join(format!(
             "kithara-hang-panic-suppress-test-{}",
             std::process::id()
         ));
@@ -743,6 +707,23 @@ mod panic_dump_tests {
 }
 
 #[kithara::test]
+fn blanket_impl_serializes_serde_type() {
+    #[derive(serde::Serialize)]
+    struct Ctx {
+        value: i32,
+        name: &'static str,
+    }
+    let json = Ctx {
+        value: 7,
+        name: "x",
+    }
+    .dump_json();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["value"], 7);
+    assert_eq!(parsed["name"], "x");
+}
+
+#[kithara::test]
 fn attr_macro_loop_compiles_and_runs() {
     let mut count = 0;
 
@@ -750,7 +731,7 @@ fn attr_macro_loop_compiles_and_runs() {
     fn run_loop(count: &mut i32) {
         loop {
             *count += 1;
-            if *count >= consts::LOOP_BREAK_COUNT_3 {
+            if *count >= LOOP_BREAK_COUNT_3 {
                 break;
             }
             hang_reset!();
@@ -759,7 +740,7 @@ fn attr_macro_loop_compiles_and_runs() {
     }
 
     run_loop(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_3);
+    assert_eq!(count, LOOP_BREAK_COUNT_3);
 }
 
 #[kithara::test]
@@ -768,7 +749,7 @@ fn attr_macro_while_compiles_and_runs() {
 
     #[kithara::hang_watchdog]
     fn run_while(count: &mut i32) {
-        while *count < consts::LOOP_BREAK_COUNT_3 {
+        while *count < LOOP_BREAK_COUNT_3 {
             *count += 1;
             hang_reset!();
             hang_tick!();
@@ -776,7 +757,7 @@ fn attr_macro_while_compiles_and_runs() {
     }
 
     run_while(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_3);
+    assert_eq!(count, LOOP_BREAK_COUNT_3);
 }
 
 #[kithara::test]
@@ -787,7 +768,7 @@ fn attr_macro_with_thread_compiles_and_runs() {
     fn run_loop(count: &mut i32) {
         loop {
             *count += 1;
-            if *count >= consts::LOOP_BREAK_COUNT_2 {
+            if *count >= LOOP_BREAK_COUNT_2 {
                 break;
             }
             hang_reset!();
@@ -796,7 +777,7 @@ fn attr_macro_with_thread_compiles_and_runs() {
     }
 
     run_loop(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_2);
+    assert_eq!(count, LOOP_BREAK_COUNT_2);
 }
 
 #[kithara::test]
@@ -807,7 +788,7 @@ fn attr_macro_with_timeout_compiles_and_runs() {
     fn run_loop(count: &mut i32) {
         loop {
             *count += 1;
-            if *count >= consts::LOOP_BREAK_COUNT_2 {
+            if *count >= LOOP_BREAK_COUNT_2 {
                 break;
             }
             hang_reset!();
@@ -816,7 +797,7 @@ fn attr_macro_with_timeout_compiles_and_runs() {
     }
 
     run_loop(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_2);
+    assert_eq!(count, LOOP_BREAK_COUNT_2);
 }
 
 #[kithara::test]
@@ -830,7 +811,7 @@ fn attr_macro_with_thread_and_timeout_compiles_and_runs() {
     fn run_loop(count: &mut i32) {
         loop {
             *count += 1;
-            if *count >= consts::LOOP_BREAK_COUNT_2 {
+            if *count >= LOOP_BREAK_COUNT_2 {
                 break;
             }
             hang_reset!();
@@ -839,5 +820,5 @@ fn attr_macro_with_thread_and_timeout_compiles_and_runs() {
     }
 
     run_loop(&mut count);
-    assert_eq!(count, consts::LOOP_BREAK_COUNT_2);
+    assert_eq!(count, LOOP_BREAK_COUNT_2);
 }

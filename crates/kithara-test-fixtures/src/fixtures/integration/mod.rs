@@ -1,5 +1,4 @@
 mod encoded;
-#[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod oracles;
 mod pcm;
@@ -9,7 +8,6 @@ pub use encoded::{
     audio_wav_1323000, concurrent_wav, drain_tone, encoder_saw_aac, encoder_saw_flac,
     encoder_saw_he, encoder_second, flac_config, perf_wav, saw_segments,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     benchmark_half, constant_four, constant_half, constant_loud, constant_quarter, constant_quiet,
     constant_three, constant_two, constant_unity, deadline_tracks,

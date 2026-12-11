@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use kithara_stream::ContainerFormat;
 
-use crate::consts::{SEED_ENCODED_ORIGIN, SEED_LICENSE, SEED_WAV_ORIGIN};
+use crate::consts::seeds::{SEED_ENCODED_ORIGIN, SEED_LICENSE, SEED_WAV_ORIGIN};
 
 /// Why a seed exists.
 #[non_exhaustive]

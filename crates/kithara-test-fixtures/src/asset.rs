@@ -1,6 +1,4 @@
-use std::path::PathBuf;
-#[cfg(not(target_arch = "wasm32"))]
-use std::{fs::File, sync::OnceLock};
+use std::{fs::File, path::PathBuf, sync::OnceLock};
 
 use thiserror::Error;
 
@@ -56,7 +54,6 @@ pub struct Asset {
 
 enum Source {
     Embedded(&'static [u8]),
-    #[cfg(not(target_arch = "wasm32"))]
     OnDisk(&'static OnceLock<Vec<u8>>),
 }
 
@@ -88,7 +85,6 @@ impl Asset {
     }
 
     /// Asset read from the store on first use.
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub const fn on_disk(entry: &'static AssetEntry, cell: &'static OnceLock<Vec<u8>>) -> Self {
         Self {
@@ -105,7 +101,6 @@ impl Asset {
     pub fn path(&self) -> Option<PathBuf> {
         match self.source {
             Source::Embedded(_) => None,
-            #[cfg(not(target_arch = "wasm32"))]
             Source::OnDisk(_) => Some(self.store_path().unwrap_or_else(|error| panic!("{error}"))),
         }
     }
@@ -122,7 +117,6 @@ impl Asset {
         self.ensure_available()?;
         match self.source {
             Source::Embedded(_) => Ok(None),
-            #[cfg(not(target_arch = "wasm32"))]
             Source::OnDisk(_) => {
                 let path = self.store_path()?;
                 File::open(&path)
@@ -157,7 +151,6 @@ impl Asset {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn store_path(&self) -> Result<PathBuf, AssetError> {
         crate::store::file(std::path::Path::new(self.entry.path)).map_err(|source| {
             if source.kind() == std::io::ErrorKind::InvalidInput {
@@ -184,7 +177,6 @@ impl Asset {
         self.ensure_available()?;
         match self.source {
             Source::Embedded(bytes) => Ok(bytes),
-            #[cfg(not(target_arch = "wasm32"))]
             Source::OnDisk(cell) => {
                 if let Some(bytes) = cell.get() {
                     return Ok(bytes);
@@ -201,7 +193,7 @@ impl Asset {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
 
