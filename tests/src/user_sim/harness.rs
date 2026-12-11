@@ -1142,7 +1142,7 @@ where
 }
 
 /// [`wait_for_loaded`] with an explicit idle budget: the longest the awaited
-/// track may go without a status change or a completed source response.
+/// track may go without a status change or source-loading progress.
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = idle, ctx = String)]
 pub async fn wait_for_loaded_within_idle<S>(
@@ -1169,8 +1169,6 @@ where
     let wait = async {
         loop {
             hang_tick!(format!("track {id:?} awaits loading: {previous:?}"));
-            // Re-check on every event: status may have flipped between
-            // the pre-subscribe snapshot and the first delivered event.
             if let Some(entry) = queue.track(id) {
                 if previous.as_ref() != Some(&entry.status) {
                     previous = Some(entry.status.clone());
@@ -1185,8 +1183,14 @@ where
                     | TrackStatus::Cancelled => {}
                 }
             }
-            let Some(ev) = recv_event(&mut rx).await? else {
-                continue;
+            let budget = __hang_detector.remaining();
+            let answer = timeout(budget, rx.recv()).await;
+            hang_tick!(format!("track {id:?} awaits loading: {previous:?}"));
+            let ev = match answer {
+                Ok(Ok(env)) => env,
+                Ok(Err(RecvError::Lagged(_))) => continue,
+                Ok(Err(RecvError::Closed)) => return Err("event bus closed".to_string()),
+                Err(_) => continue,
             };
             if is_track_source_progress(&ev, id) {
                 hang_reset!();
@@ -1218,10 +1222,18 @@ fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> bool {
     event.meta.track == Some(id)
         && matches!(
             &event.event,
-            TestEvent::Downloader(DownloaderEvent::RequestCompleted {
-                bytes_transferred: 1..,
-                ..
-            })
+            TestEvent::Downloader(
+                DownloaderEvent::RequestStarted { .. }
+                    | DownloaderEvent::FirstByte {
+                        status: 200..=299,
+                        ..
+                    }
+                    | DownloaderEvent::BodyResumed { .. }
+                    | DownloaderEvent::RequestCompleted {
+                        bytes_transferred: 1..,
+                        ..
+                    }
+            )
         )
 }
 
@@ -1289,7 +1301,40 @@ mod capture_tests {
     }
 
     #[kithara::test(native)]
-    fn source_progress_rejects_noncompletion_events() {
+    fn source_progress_accepts_live_download_edges_for_awaited_track() {
+        let id = TrackId(7);
+        let request_id = RequestId::new(NonZeroU64::MIN);
+        let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
+            track: Some(id),
+            ..ScopeLabel::default()
+        });
+        let mut receiver = bus.subscribe::<TestEvent>();
+        for event in [
+            DownloaderEvent::RequestStarted {
+                request_id,
+                wait_in_queue: Duration::ZERO,
+            },
+            DownloaderEvent::FirstByte {
+                request_id,
+                ttfb: Duration::ZERO,
+                status: 200,
+                partial: false,
+            },
+            DownloaderEvent::BodyResumed {
+                request_id,
+                resume_number: 1,
+                from_offset: 0,
+                honoured_range: true,
+            },
+        ] {
+            bus.publish(event);
+            let envelope = receiver.try_recv().expect("source envelope");
+            assert!(is_track_source_progress(&envelope, id), "{envelope:?}");
+        }
+    }
+
+    #[kithara::test(native)]
+    fn source_progress_rejects_terminal_failures_and_retries() {
         let id = TrackId(7);
         let request_id = RequestId::new(NonZeroU64::MIN);
         let bus = EventBus::new(1).scoped_labeled(ScopeLabel {
@@ -1318,7 +1363,7 @@ mod capture_tests {
             DownloaderEvent::FirstByte {
                 request_id,
                 ttfb: Duration::ZERO,
-                status: 200,
+                status: 503,
                 partial: false,
             },
         ] {
