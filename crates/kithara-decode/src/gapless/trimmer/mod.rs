@@ -2,8 +2,7 @@
 
 mod buffer;
 mod core;
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 pub use core::{GaplessOutput, GaplessTrimmer};

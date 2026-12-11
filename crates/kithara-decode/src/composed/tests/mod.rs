@@ -4,8 +4,6 @@ use fixtures::{
 };
 use kithara_platform::time::Duration;
 use kithara_signal::AudioSpec;
-#[cfg(any(feature = "symphonia", android_backend))]
-use kithara_stream::PendingReason;
 use kithara_stream::{AudioCodec, NotReadyCause};
 use kithara_test_utils::kithara;
 use test_frame::write_silent_test_frame;
@@ -18,8 +16,6 @@ use crate::{
     test_pools::TestPools,
     traits::{DecoderChunkOutcome, DecoderSeekOutcome},
 };
-#[cfg(any(feature = "symphonia", android_backend))]
-use crate::{error::DecodeError, traits::Decoder};
 
 #[macro_use]
 mod fixtures;
