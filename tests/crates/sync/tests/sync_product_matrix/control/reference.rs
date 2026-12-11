@@ -687,19 +687,17 @@ fn check_content_guards(
         }
     }
     for wrong_gain in [0.5, 1.0] {
-        let wrong: Vec<_> = expected
-            .iter()
-            .map(|sample| sample * (wrong_gain / CONTROL_GAIN))
-            .collect();
-        if compare_pcm(&wrong, expected).is_ok() {
+        let scale = wrong_gain / CONTROL_GAIN;
+        if !expected.iter().any(|sample| *sample * scale != *sample) {
             return Err(format!(
                 "control source cannot reject wrong PCM gain {wrong_gain}"
             ));
         }
     }
-    let mut missing = expected.to_vec();
-    missing[..window * channels].fill(0.0);
-    if compare_pcm(&missing, expected).is_ok() {
+    if !expected[..window * channels]
+        .iter()
+        .any(|sample| *sample != 0.0)
+    {
         return Err("control source cannot reject a removed content window".to_owned());
     }
     for beat in &grid.as_raw().beats {
@@ -2367,11 +2365,6 @@ impl PhysicalReference {
                 return Err("physical capture cannot reject a one-frame PCM shift".to_owned());
             }
         }
-        // Every negative below is compared against `expected` sample for
-        // sample, and `compare_pcm` rejects as soon as one pair differs. The
-        // reference was already proven finite and the right length, so the
-        // difference can be sought in place instead of by materialising a
-        // full wrong buffer first: the verdicts are unchanged.
         for gain in [0.5, 1.0] {
             let scale = gain / CONTROL_GAIN;
             if !expected.iter().any(|sample| *sample * scale != *sample) {
@@ -2392,23 +2385,26 @@ impl PhysicalReference {
                 ));
             }
         }
-        // `compare_pcm(pcm, &expected)` proved the two are the same finite,
-        // equally long sequence, so rotating one of them is rotating the
-        // other: a one-frame rotation is rejectable exactly when the
-        // reference is not already periodic over one interleaved frame.
-        let rotated = expected[channels..]
-            .iter()
-            .eq(&expected[..expected.len() - channels])
-            && expected[..channels]
-                .iter()
-                .eq(&expected[expected.len() - channels..]);
-        if rotated {
+        if frame_rotation_is_inaudible(&expected) {
             return Err(
                 "physical oracle accepted shifted PCM with unchanged native metadata".to_owned(),
             );
         }
         Ok(expected)
     }
+}
+
+/// Whether rotating the reference by one interleaved frame leaves it
+/// unchanged — the shift the rotation negative has to reject. Requires
+/// at least three interleaved frames.
+fn frame_rotation_is_inaudible(expected: &[f32]) -> bool {
+    let channels = usize::from(CHANNELS);
+    expected[channels..]
+        .iter()
+        .eq(&expected[..expected.len() - channels])
+        && expected[..channels]
+            .iter()
+            .eq(&expected[expected.len() - channels..])
 }
 
 #[kithara::test(native)]
