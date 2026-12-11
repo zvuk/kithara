@@ -233,12 +233,24 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
+[[profile.ci.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::publication::/)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
 [[profile.flash.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::publication::/)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
 [[profile.fast.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
+[[profile.fast.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::publication::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
 [[profile.stress.overrides]]
