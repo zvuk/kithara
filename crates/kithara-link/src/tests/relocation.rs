@@ -738,7 +738,7 @@ fn a_capacity_rejection_drops_the_relocation_and_keeps_the_applied_map() {
 }
 
 #[kithara::test]
-fn retime_owns_the_replacement_start_and_ignores_the_withdrawn_receipt() {
+fn retime_reports_the_withdrawn_start_and_owns_the_replacement_start() {
     let (mut deck, control, mut rig, _) = synced(grid(24_000, 0, Some((4, 0)), 960_000));
     let old_start = rig
         .run(|out| deck.apply(TrackCommand::Play { at: When::Next }, out))
@@ -768,7 +768,10 @@ fn retime_owns_the_replacement_start_and_ignores_the_withdrawn_receipt() {
     );
     assert!(matches!(
         rig.apply(&mut deck, old_start, 96_000),
-        Settled::Pending
+        Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
     rig.apply(&mut deck, commands[0].0, 0);

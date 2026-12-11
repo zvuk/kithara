@@ -1,5 +1,5 @@
 use kithara_beat::{BeatGridModel, BeatGridState};
-use kithara_command::{Rejection, Seq, When};
+use kithara_command::{Seq, When};
 use kithara_play::{
     Bound, Outbox, PlayError, Player, Position, SeekBatch, Settled, Track, TrackCommand,
     TrackReceipt, TrackSettings, TrackSettingsChange, TrackStatus,
@@ -181,8 +181,7 @@ impl<P: Track> Linked<P> {
     }
 
     pub(super) fn withdraw_start(&mut self, required: Position) {
-        if let Some(start) = self.start.take() {
-            self.withdrawn.push(start);
+        if self.start.take().is_some() {
             self.waiting = Some(Waiting::Play {
                 required,
                 at: When::Next,
@@ -380,35 +379,18 @@ impl<P: Track> Player for Linked<P> {
                 _ => None,
             }))
         });
-        let mut settled = self.inner.settle(receipt, out);
+        let settled = self.inner.settle(receipt, out);
         if let Some(cut) = continuation
             && let Some(entry) = self.continuation.take()
         {
             self.settle_continuation(&entry, &settled, cut);
         }
         self.answer_reissued(&settled);
-        if let Settled::Rejected {
-            seq,
-            reason: Rejection::Stale,
-        } = &settled
-            && let Some(index) = self.withdrawn.iter().position(|withdrawn| withdrawn == seq)
-        {
-            self.withdrawn.remove(index);
-            return Settled::Pending;
-        }
         if matches!(&settled,
             Settled::Applied { seq, .. } | Settled::Rejected { seq, .. }
                 if self.start == Some(*seq)
         ) {
             self.start = None;
-            if let Some(caller) = self.start_caller.take() {
-                match &mut settled {
-                    Settled::Applied { seq, .. } | Settled::Rejected { seq, .. } => {
-                        *seq = caller;
-                    }
-                    Settled::Pending => {}
-                }
-            }
         }
         if self.cue.is_none() && matches!(self.waiting, Some(Waiting::Load { .. })) {
             self.resume_wait(out);

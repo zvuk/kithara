@@ -1,4 +1,4 @@
-use kithara_command::When;
+use kithara_command::{Rejection, When};
 use kithara_host::api::Tempo;
 use kithara_play::{Bound, HostedDeck, Player, Track, TrackCommand, TrackStatus};
 use kithara_signal::{ExponentialApproach, FrameCount, SessionFrame};
@@ -940,7 +940,10 @@ fn the_launch_window_starts_at_the_first_frame_the_caller_reaches() {
     assert_eq!(preparation[1].1, Command::Seek(position(0)));
     assert!(matches!(
         rig.apply(&mut deck, start, 48_000),
-        kithara_play::Settled::Pending
+        kithara_play::Settled::Rejected {
+            reason: Rejection::Stale,
+            ..
+        }
     ));
     rig.apply(&mut deck, preparation[0].0, 48_001);
     control.clear();

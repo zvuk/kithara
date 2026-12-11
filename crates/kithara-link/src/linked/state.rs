@@ -184,8 +184,6 @@ pub struct Linked<P> {
     pub(super) tempo: Option<super::tempo::PendingTempo>,
     pub(super) start: Option<Seq>,
     pub(super) continuation: Option<SourceContinuation>,
-    pub(super) start_caller: Option<Seq>,
-    pub(super) withdrawn: Vec<Seq>,
     pub(super) cue: Option<Cue>,
     pub(super) relocation: Option<Relocation>,
     /// A pause holds a deck that sounded since its Load, and no Seek has moved it since.
@@ -315,10 +313,8 @@ impl<P> Linked<P> {
             tempo: None,
             start: None,
             continuation: None,
-            start_caller: None,
-            relocation: None,
-            withdrawn: Vec::new(),
             cue: None,
+            relocation: None,
             paused_in_place: false,
         }
     }

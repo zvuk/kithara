@@ -106,8 +106,6 @@ impl<P: Track> Linked<P> {
         self.paused_in_place = false;
         self.start = None;
         self.continuation = None;
-        self.start_caller = None;
-        self.withdrawn.clear();
         self.cue = self.synced().then_some(Cue::Beat(position));
         self.waiting = self
             .synced()
@@ -132,9 +130,6 @@ impl<P: Track> Linked<P> {
         }
         if !matches!(status, TrackStatus::Playing { .. }) {
             let sent = self.inner.seek(to, out)?;
-            if let Some(start) = self.start {
-                self.start_caller.get_or_insert(start);
-            }
             self.withdraw_start(to);
             if self.cue.is_some() {
                 self.cue = Some(Cue::Beat(to));
