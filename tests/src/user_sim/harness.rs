@@ -1188,9 +1188,8 @@ where
             hang_tick!(format!("track {id:?} awaits loading: {previous:?}"));
             let ev = match answer {
                 Ok(Ok(env)) => env,
-                Ok(Err(RecvError::Lagged(_))) => continue,
+                Ok(Err(RecvError::Lagged(_))) | Err(_) => continue,
                 Ok(Err(RecvError::Closed)) => return Err("event bus closed".to_string()),
-                Err(_) => continue,
             };
             if is_track_source_progress(&ev, id) {
                 hang_reset!();
