@@ -21,8 +21,6 @@ use kithara_integration_tests::{
     hls_fixture::create_test_downloader, memory_asset_store, offline::OfflineHostHarness,
     usdt_trace,
 };
-#[cfg(not(target_os = "android"))]
-use kithara_integration_tests::{audio_artifact::write_audio_artifact, cochlea::CochleaReport};
 use kithara_render::bridge::SlotState;
 use kithara_test_fixtures::{SignalAsset, assets::by_name};
 use kithara_test_utils::{
@@ -30,12 +28,8 @@ use kithara_test_utils::{
     bufpool::{TestPools, pools},
 };
 use num_traits::AsPrimitive;
-#[cfg(not(target_os = "android"))]
-use serde::Serialize;
 use url::Url;
 
-#[cfg(not(target_os = "android"))]
-use super::oracle::{AudioLevelReport, MatchedMixReport, SampleContinuityReport};
 use super::{
     oracle,
     oracle::AudioRole,
@@ -165,27 +159,93 @@ const CASES: &[Case] = &[
 ];
 
 #[cfg(not(target_os = "android"))]
-#[derive(Serialize)]
-struct ArtifactManifest<'a> {
-    case: &'a str,
-    media: Vec<&'static str>,
-    deck_count: usize,
-    host_sample_rate: u32,
-    channels: u16,
-    requested_frames: usize,
-    captured_frames: usize,
-    capture_start_positions_secs: &'a [f64],
-    reference_path: &'static str,
-    direct_reference_gain: f32,
-    runtime_deck_gain: f32,
-    mix_tap_drops: u64,
-    mix_tap_matches_output: bool,
-    sample_continuity: Option<&'a SampleContinuityReport>,
-    cochlea: Option<&'a CochleaReport>,
-    audio_levels: &'a [AudioLevelReport],
-    matched_mix: Option<&'a MatchedMixReport>,
-    decks: &'a [DeckObservation],
-    failures: &'a [String],
+mod native {
+    use kithara_integration_tests::{audio_artifact::write_audio_artifact, cochlea::CochleaReport};
+    use serde::Serialize;
+
+    use super::{
+        CHANNELS, CapturedAudio, Case,
+        oracle::{
+            AudioLevelReport, AudioRole, MatchedMixAudio, MatchedMixReport, OracleReports,
+            SampleContinuityReport,
+        },
+        runtime::{Deck, DeckObservation},
+    };
+
+    #[derive(Serialize)]
+    struct ArtifactManifest<'a> {
+        case: &'a str,
+        media: Vec<&'static str>,
+        deck_count: usize,
+        host_sample_rate: u32,
+        channels: u16,
+        requested_frames: usize,
+        captured_frames: usize,
+        capture_start_positions_secs: &'a [f64],
+        reference_path: &'static str,
+        direct_reference_gain: f32,
+        runtime_deck_gain: f32,
+        mix_tap_drops: u64,
+        mix_tap_matches_output: bool,
+        sample_continuity: Option<&'a SampleContinuityReport>,
+        cochlea: Option<&'a CochleaReport>,
+        audio_levels: &'a [AudioLevelReport],
+        matched_mix: Option<&'a MatchedMixReport>,
+        decks: &'a [DeckObservation],
+        failures: &'a [String],
+    }
+
+    pub(super) fn write_listening_artifacts(
+        case: &Case,
+        decks: Vec<Deck>,
+        final_mix: &CapturedAudio,
+        mix_level: f32,
+        oracles: &OracleReports,
+        audio_levels: &[AudioLevelReport],
+        matched_mix: &MatchedMixAudio,
+        signals: &[(String, AudioRole, &[f32])],
+        failures: &[String],
+    ) {
+        let observations: Vec<DeckObservation> =
+            decks.into_iter().map(|deck| deck.observation).collect();
+        let manifest = ArtifactManifest {
+            case: case.label,
+            media: case.media.iter().map(|media| media.label()).collect(),
+            deck_count: case.media.len(),
+            host_sample_rate: case.host_rate,
+            channels: CHANNELS,
+            requested_frames: final_mix.requested_frames,
+            captured_frames: final_mix.pcm.len() / usize::from(CHANNELS),
+            capture_start_positions_secs: &final_mix.start_positions_secs,
+            reference_path: "independent resource decoder and host resampler",
+            direct_reference_gain: 1.0,
+            runtime_deck_gain: mix_level,
+            mix_tap_drops: final_mix.tap_drops,
+            mix_tap_matches_output: final_mix.tap_matches_output,
+            sample_continuity: oracles.sample_continuity.as_ref(),
+            cochlea: oracles.cochlea.as_ref(),
+            audio_levels,
+            matched_mix: matched_mix.report.as_ref(),
+            decks: &observations,
+            failures,
+        };
+        let audio_slices = signals
+            .iter()
+            .map(|(label, _, pcm)| (label.as_str(), *pcm))
+            .collect::<Vec<_>>();
+        let written = write_audio_artifact(
+            case.label,
+            case.host_rate,
+            CHANNELS,
+            &audio_slices,
+            &manifest,
+        )
+        .unwrap_or_else(|error| panic!("{}: write audio artifact: {error}", case.label));
+        assert!(
+            written.is_some(),
+            "KITHARA_AUDIO_ARTIFACT_DIR must be set for the artifact recorder"
+        );
+    }
 }
 
 pub(super) struct CapturedAudio {
@@ -414,44 +474,16 @@ async fn run_case(
     );
     #[cfg(not(target_os = "android"))]
     if record_artifacts {
-        let observations: Vec<DeckObservation> =
-            decks.into_iter().map(|deck| deck.observation).collect();
-        let manifest = ArtifactManifest {
-            case: case.label,
-            media: case.media.iter().map(|media| media.label()).collect(),
-            deck_count: case.media.len(),
-            host_sample_rate: case.host_rate,
-            channels: CHANNELS,
-            requested_frames: final_mix.requested_frames,
-            captured_frames: final_mix.pcm.len() / usize::from(CHANNELS),
-            capture_start_positions_secs: &final_mix.start_positions_secs,
-            reference_path: "independent resource decoder and host resampler",
-            direct_reference_gain: 1.0,
-            runtime_deck_gain: mix_level,
-            mix_tap_drops: final_mix.tap_drops,
-            mix_tap_matches_output: final_mix.tap_matches_output,
-            sample_continuity: oracles.sample_continuity.as_ref(),
-            cochlea: oracles.cochlea.as_ref(),
-            audio_levels: &audio_levels,
-            matched_mix: matched_mix.report.as_ref(),
-            decks: &observations,
-            failures: &failures,
-        };
-        let audio_slices = signals
-            .iter()
-            .map(|(label, _, pcm)| (label.as_str(), *pcm))
-            .collect::<Vec<_>>();
-        let written = write_audio_artifact(
-            case.label,
-            case.host_rate,
-            CHANNELS,
-            &audio_slices,
-            &manifest,
-        )
-        .unwrap_or_else(|error| panic!("{}: write audio artifact: {error}", case.label));
-        assert!(
-            written.is_some(),
-            "KITHARA_AUDIO_ARTIFACT_DIR must be set for the artifact recorder"
+        native::write_listening_artifacts(
+            case,
+            decks,
+            &final_mix,
+            mix_level,
+            &oracles,
+            &audio_levels,
+            &matched_mix,
+            &signals,
+            &failures,
         );
     }
     host.close().await;

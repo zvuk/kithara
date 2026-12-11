@@ -9,11 +9,6 @@ use kithara::{
     play::{LoadRefusal, PlayWorker, PlayWorkerConfig, TrackConfig},
     stream::Stream,
 };
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-use kithara_integration_tests::phase_continuity::FREQ_HZ;
 use kithara_integration_tests::{
     TestServerHelper,
     bufpool_ext::{Pools, TestPools, pools},
@@ -39,7 +34,105 @@ use url::Url;
     feature = "apple-fused-src",
     any(target_os = "macos", target_os = "ios")
 ))]
-const APPLE_FUSED_HOST_RATE: u32 = 48_000;
+mod apple_fused {
+    use std::path::PathBuf;
+
+    use kithara::{
+        assets::{AssetStore, StorageBackend},
+        audio::{AudioConfig, AudioRead},
+        decode::DecoderBackend,
+        file::{File, FileConfig, FileSrc},
+        platform::{time::Duration, tokio::task::spawn_blocking},
+        play::TrackConfig,
+    };
+    use kithara_integration_tests::{
+        bufpool_ext::{TestPools, pools},
+        phase_continuity::{
+            CHANNELS, FREQ_HZ, PhaseDrift, SAMPLE_RATE, SinePhaseSpec, e2e_phase_scan,
+        },
+    };
+    use kithara_test_fixtures::SignalAsset;
+    use kithara_test_utils::TestTempDir;
+    use tracing::info;
+
+    use super::open_audio;
+
+    const APPLE_FUSED_HOST_RATE: u32 = 48_000;
+
+    fn frames_for_duration_rounded(sample_rate: u32, duration: Duration) -> u64 {
+        let frames = duration
+            .as_nanos()
+            .saturating_mul(u128::from(sample_rate))
+            .saturating_add(500_000_000)
+            .saturating_div(1_000_000_000);
+        u64::try_from(frames).unwrap_or(u64::MAX)
+    }
+
+    pub(super) async fn local_apple_fused_run_case(source: (SignalAsset, TestTempDir, PathBuf)) {
+        kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple);
+
+        let (_asset, temp_dir, fixture_path) = source;
+        let pools = pools();
+
+        let file_config = FileConfig::for_src(FileSrc::Local(fixture_path))
+            .store(
+                AssetStore::builder(pools.clone())
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
+            .build();
+        let audio_config = AudioConfig::<File<TestPools>>::for_stream(file_config)
+            .decoder(
+                kithara::audio::AudioDecoderConfig::builder()
+                    .backend(DecoderBackend::Apple)
+                    .build(),
+            )
+            .host_sample_rate(
+                std::num::NonZeroU32::new(APPLE_FUSED_HOST_RATE).expect("nonzero host rate"),
+            )
+            .maybe_hint(Some("m4a".to_owned()))
+            .build();
+        let mut audio = open_audio((audio_config, TrackConfig::default()), &pools)
+            .await
+            .expect("create fused local Audio<Stream<File>>");
+
+        let total_duration = audio
+            .duration()
+            .expect("local fused fixture should report duration");
+        let total_secs = total_duration.as_secs_f64();
+        info!(
+            source_rate = SAMPLE_RATE,
+            host_rate = APPLE_FUSED_HOST_RATE,
+            total_secs,
+            "Apple fused local fixture ready"
+        );
+
+        let aspec = audio.spec();
+        assert_eq!(aspec.sample_rate.get(), APPLE_FUSED_HOST_RATE);
+        assert_eq!(u32::from(aspec.channels()), u32::from(CHANNELS));
+
+        let total_frames_truth = frames_for_duration_rounded(APPLE_FUSED_HOST_RATE, total_duration);
+        let sine = SinePhaseSpec {
+            freq_hz: FREQ_HZ,
+            sample_rate: APPLE_FUSED_HOST_RATE,
+            channels: CHANNELS,
+        };
+
+        let drifts = spawn_blocking(move || -> Vec<PhaseDrift> {
+            let drifts = e2e_phase_scan(&mut audio, sine, total_frames_truth);
+            drop(audio);
+            drifts
+        })
+        .await
+        .expect("fused local scan joined");
+        drop(temp_dir);
+
+        assert!(
+            drifts.is_empty(),
+            "phase continuity broken on Apple fused local file scan: {drifts:?}",
+        );
+    }
+}
 
 type ServedSignal = (SignalAsset, TestServerHelper, Url);
 
@@ -251,88 +344,6 @@ async fn local_run_case(source: (SignalAsset, TestTempDir, PathBuf), backend: De
     );
 }
 
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-async fn local_apple_fused_run_case(source: (SignalAsset, TestTempDir, PathBuf)) {
-    kithara_integration_tests::apple_warmup::warm_if_apple(DecoderBackend::Apple);
-
-    let (_asset, temp_dir, fixture_path) = source;
-    let pools = pools();
-
-    let file_config = FileConfig::for_src(FileSrc::Local(fixture_path))
-        .store(
-            AssetStore::builder(pools.clone())
-                .backend(StorageBackend::Memory)
-                .build(),
-        )
-        .build();
-    let audio_config = AudioConfig::<File<TestPools>>::for_stream(file_config)
-        .decoder(
-            kithara::audio::AudioDecoderConfig::builder()
-                .backend(DecoderBackend::Apple)
-                .build(),
-        )
-        .host_sample_rate(
-            std::num::NonZeroU32::new(APPLE_FUSED_HOST_RATE).expect("nonzero host rate"),
-        )
-        .maybe_hint(Some("m4a".to_owned()))
-        .build();
-    let mut audio = open_audio((audio_config, TrackConfig::default()), &pools)
-        .await
-        .expect("create fused local Audio<Stream<File>>");
-
-    let total_duration = audio
-        .duration()
-        .expect("local fused fixture should report duration");
-    let total_secs = total_duration.as_secs_f64();
-    info!(
-        source_rate = SAMPLE_RATE,
-        host_rate = APPLE_FUSED_HOST_RATE,
-        total_secs,
-        "Apple fused local fixture ready"
-    );
-
-    let aspec = audio.spec();
-    assert_eq!(aspec.sample_rate.get(), APPLE_FUSED_HOST_RATE);
-    assert_eq!(u32::from(aspec.channels()), u32::from(CHANNELS));
-
-    let total_frames_truth = frames_for_duration_rounded(APPLE_FUSED_HOST_RATE, total_duration);
-    let sine = SinePhaseSpec {
-        freq_hz: FREQ_HZ,
-        sample_rate: APPLE_FUSED_HOST_RATE,
-        channels: CHANNELS,
-    };
-
-    let drifts = spawn_blocking(move || -> Vec<PhaseDrift> {
-        let drifts = e2e_phase_scan(&mut audio, sine, total_frames_truth);
-        drop(audio);
-        drifts
-    })
-    .await
-    .expect("fused local scan joined");
-    drop(temp_dir);
-
-    assert!(
-        drifts.is_empty(),
-        "phase continuity broken on Apple fused local file scan: {drifts:?}",
-    );
-}
-
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-fn frames_for_duration_rounded(sample_rate: u32, duration: Duration) -> u64 {
-    let frames = duration
-        .as_nanos()
-        .saturating_mul(u128::from(sample_rate))
-        .saturating_add(500_000_000)
-        .saturating_div(1_000_000_000);
-    u64::try_from(frames).unwrap_or(u64::MAX)
-}
-
 /// First flash equivalence proof on a socket-free pipeline.
 ///
 /// Reads a sine MP3 fixture straight from disk through `FileSrc::Local` and
@@ -379,7 +390,7 @@ async fn phase_continuity_file_local_socket_free(
 async fn phase_continuity_file_apple_fused_src_44k_to_host_48k(
     local_m4a: (SignalAsset, TestTempDir, PathBuf),
 ) {
-    local_apple_fused_run_case(local_m4a).await;
+    apple_fused::local_apple_fused_run_case(local_m4a).await;
 }
 
 async fn decode_pcm_seconds(source: ServedSignal, backend: DecoderBackend, secs: f64) -> Vec<f32> {

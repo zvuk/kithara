@@ -8,14 +8,171 @@ use kithara_integration_tests::{
         GaplessEncoding, PackagedAudioRequest, PackagedAudioSource, PackagedSignal,
     },
 };
-#[cfg(not(target_os = "android"))]
-use kithara_test_fixtures::fmp4::GaplessEncoding as NativeGaplessEncoding;
 use reqwest::Client;
 
 use crate::gapless_common::{
     AAC_FRAME_SAMPLES, AAC_GAPLESS_ENCODER_DELAY, AAC_GAPLESS_SEGMENT_SECS, AAC_GAPLESS_SEGMENTS,
     AAC_GAPLESS_TRAILING_DELAY, GAPLESS_CHANNELS, GAPLESS_SAMPLE_RATE,
 };
+
+#[cfg(not(target_os = "android"))]
+mod native {
+    use std::num::NonZeroU32;
+
+    pub(super) use NativeGaplessEncoding;
+    use kithara::stream::AudioCodec;
+    use kithara_integration_tests::bufpool_ext::pools;
+    use kithara_test_fixtures::fmp4::GaplessEncoding as NativeGaplessEncoding;
+
+    pub(super) fn encoded_clock_domain_track(
+        codec: AudioCodec,
+        bit_rate: u64,
+        region: &kithara::bufpool::PoolRegion<kithara_integration_tests::bufpool_ext::TestPools>,
+    ) -> kithara::encode::EncodedTrack {
+        use kithara::{
+            encode::{EncoderFactory, PackagedEncodeRequest},
+            stream::{ContainerFormat, MediaInfo},
+        };
+        use kithara_test_fixtures::signal::{Pcm, Wave};
+
+        let pcm = Pcm::new(48_000, 2, 16_384, Wave::Sawtooth);
+        let info = MediaInfo::builder()
+            .codec(codec)
+            .container(ContainerFormat::Fmp4)
+            .sample_rate(48_000)
+            .channels(2)
+            .build();
+        EncoderFactory::encode_packaged(
+            region,
+            &PackagedEncodeRequest::builder()
+                .pcm(&pcm)
+                .media_info(info.clone())
+                .timescale(24_000)
+                .bit_rate(bit_rate)
+                .packets_per_segment(32)
+                .encoder_delay(0)
+                .trailing_delay(64)
+                .build(),
+        )
+        .expect("encode a real track with an independent media timescale")
+    }
+
+    pub(super) fn implicit_sbr_media(
+        region: &kithara::bufpool::PoolRegion<kithara_integration_tests::bufpool_ext::TestPools>,
+        gapless: NativeGaplessEncoding,
+    ) -> (Vec<u8>, kithara::stream::MediaInfo, u64) {
+        use kithara::signal::rescale_frame_round;
+        use kithara_test_fixtures::fmp4::mux_audio_track;
+
+        let mut track = encoded_clock_domain_track(AudioCodec::AacHe, 64_000, region);
+        let output_rate = NonZeroU32::new(48_000).expect("output rate");
+        let core_rate = NonZeroU32::new(24_000).expect("core rate");
+        let leading = u64::from(track.codec_delay);
+        track.codec_delay = u32::try_from(
+            rescale_frame_round(leading, output_rate, core_rate).expect("core delay"),
+        )
+        .expect("core delay fits u32");
+        track.trailing_delay = u32::try_from(
+            rescale_frame_round(u64::from(track.trailing_delay), output_rate, core_rate)
+                .expect("core trailing frames"),
+        )
+        .expect("core trailing frames fit u32");
+        track.media_info.sample_rate = Some(core_rate.get());
+        track.codec_config = vec![0x13, 0x10];
+        let bytes = Vec::<u8>::from(mux_audio_track(&track, gapless).expect("core-clock package"));
+        (bytes, track.media_info, leading)
+    }
+
+    pub(super) async fn open_implicit_audio(
+        path: &std::path::Path,
+    ) -> kithara::audio::Audio<
+        kithara::stream::Stream<
+            kithara::file::File<kithara_integration_tests::bufpool_ext::TestPools>,
+        >,
+    > {
+        use kithara::{
+            assets::{AssetStore, StorageBackend},
+            audio::{Audio, AudioConfig, AudioDecoderConfig},
+            decode::{DecoderBackend, GaplessMode},
+            file::{File, FileConfig, FileSrc},
+            platform::sync::Arc,
+            resampler::NoResamplerBackend,
+            stream::mock::NoopWorkerWake,
+        };
+        use kithara_integration_tests::bufpool_ext::TestPools;
+
+        let region = pools();
+        let file = FileConfig::for_src(FileSrc::Local(path.to_path_buf()))
+            .store(
+                AssetStore::builder(region.clone())
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
+            .build();
+        let config = AudioConfig::<File<TestPools>, NoResamplerBackend>::for_stream(file)
+            .hint("mp4".to_owned())
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(DecoderBackend::Symphonia)
+                    .gapless_mode(GaplessMode::MediaOnly)
+                    .build(),
+            )
+            .build();
+        Audio::prepare(config, Arc::new(NoopWorkerWake), region)
+            .await
+            .expect("actual Audio preparation")
+    }
+
+    pub(super) async fn remaining_implicit_pcm(
+        audio: &mut kithara::audio::Audio<
+            kithara::stream::Stream<
+                kithara::file::File<kithara_integration_tests::bufpool_ext::TestPools>,
+            >,
+        >,
+    ) -> Result<(Option<kithara::signal::AudioChunkInfo>, Vec<f32>), kithara::audio::AudioReadError>
+    {
+        use kithara::{audio::ChunkOutcome, platform::tokio::task::yield_now};
+        let mut first = None;
+        let mut pcm = Vec::new();
+        loop {
+            match audio.next_chunk()? {
+                ChunkOutcome::Chunk(chunk) => {
+                    assert_eq!(chunk.meta.spec.sample_rate.get(), 48_000);
+                    if first.is_none() {
+                        first = Some(chunk.meta);
+                    }
+                    pcm.extend_from_slice(&chunk.samples);
+                }
+                ChunkOutcome::Pending { .. } => yield_now().await,
+                ChunkOutcome::Eof { .. } => return Ok((first, pcm)),
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+use native::{
+    NativeGaplessEncoding, encoded_clock_domain_track, implicit_sbr_media, open_implicit_audio,
+    remaining_implicit_pcm,
+};
+
+#[cfg(target_os = "android")]
+mod platform {
+    use kithara::decode::DecoderBackend;
+
+    pub(super) fn decoder_backend() -> DecoderBackend {
+        DecoderBackend::Android
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+mod platform {
+    use kithara::decode::DecoderBackend;
+
+    pub(super) fn decoder_backend() -> DecoderBackend {
+        DecoderBackend::Symphonia
+    }
+}
 
 #[kithara::test(native, platform = not(android))]
 #[case::lc(AudioCodec::AacLc, 128_000)]
@@ -123,40 +280,6 @@ fn edts_mux_roundtrip_preserves_pcm_counts(#[case] codec: AudioCodec, #[case] bi
     assert_eq!(decoder.track_info().gapless, Some(expected));
 }
 
-#[cfg(not(target_os = "android"))]
-fn encoded_clock_domain_track(
-    codec: AudioCodec,
-    bit_rate: u64,
-    region: &kithara::bufpool::PoolRegion<kithara_integration_tests::bufpool_ext::TestPools>,
-) -> kithara::encode::EncodedTrack {
-    use kithara::{
-        encode::{EncoderFactory, PackagedEncodeRequest},
-        stream::{ContainerFormat, MediaInfo},
-    };
-    use kithara_test_fixtures::signal::{Pcm, Wave};
-
-    let pcm = Pcm::new(48_000, 2, 16_384, Wave::Sawtooth);
-    let info = MediaInfo::builder()
-        .codec(codec)
-        .container(ContainerFormat::Fmp4)
-        .sample_rate(48_000)
-        .channels(2)
-        .build();
-    EncoderFactory::encode_packaged(
-        region,
-        &PackagedEncodeRequest::builder()
-            .pcm(&pcm)
-            .media_info(info.clone())
-            .timescale(24_000)
-            .bit_rate(bit_rate)
-            .packets_per_segment(32)
-            .encoder_delay(0)
-            .trailing_delay(64)
-            .build(),
-    )
-    .expect("encode a real track with an independent media timescale")
-}
-
 #[kithara::test(native, tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(1), platform = not(android))]
 async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
     use std::io::Write;
@@ -250,32 +373,6 @@ async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
     );
 }
 
-#[cfg(not(target_os = "android"))]
-fn implicit_sbr_media(
-    region: &kithara::bufpool::PoolRegion<kithara_integration_tests::bufpool_ext::TestPools>,
-    gapless: NativeGaplessEncoding,
-) -> (Vec<u8>, kithara::stream::MediaInfo, u64) {
-    use kithara::signal::rescale_frame_round;
-    use kithara_test_fixtures::fmp4::mux_audio_track;
-
-    let mut track = encoded_clock_domain_track(AudioCodec::AacHe, 64_000, region);
-    let output_rate = NonZeroU32::new(48_000).expect("output rate");
-    let core_rate = NonZeroU32::new(24_000).expect("core rate");
-    let leading = u64::from(track.codec_delay);
-    track.codec_delay =
-        u32::try_from(rescale_frame_round(leading, output_rate, core_rate).expect("core delay"))
-            .expect("core delay fits u32");
-    track.trailing_delay = u32::try_from(
-        rescale_frame_round(u64::from(track.trailing_delay), output_rate, core_rate)
-            .expect("core trailing frames"),
-    )
-    .expect("core trailing frames fit u32");
-    track.media_info.sample_rate = Some(core_rate.get());
-    track.codec_config = vec![0x13, 0x10];
-    let bytes = Vec::<u8>::from(mux_audio_track(&track, gapless).expect("core-clock package"));
-    (bytes, track.media_info, leading)
-}
-
 #[kithara::test(native, platform = not(android))]
 #[case::declared(true)]
 #[case::profile(false)]
@@ -359,71 +456,6 @@ fn encoder_delay_resampled_sbr_settles_geometry_and_prepared_origin(#[case] decl
         panic!("next output PCM");
     };
     assert_eq!(next.meta.media_origin, expected_origin);
-}
-
-#[cfg(not(target_os = "android"))]
-async fn open_implicit_audio(
-    path: &std::path::Path,
-) -> kithara::audio::Audio<
-    kithara::stream::Stream<kithara::file::File<kithara_integration_tests::bufpool_ext::TestPools>>,
-> {
-    use kithara::{
-        assets::{AssetStore, StorageBackend},
-        audio::{Audio, AudioConfig, AudioDecoderConfig},
-        decode::{DecoderBackend, GaplessMode},
-        file::{File, FileConfig, FileSrc},
-        platform::sync::Arc,
-        resampler::NoResamplerBackend,
-        stream::mock::NoopWorkerWake,
-    };
-    use kithara_integration_tests::bufpool_ext::TestPools;
-
-    let region = pools();
-    let file = FileConfig::for_src(FileSrc::Local(path.to_path_buf()))
-        .store(
-            AssetStore::builder(region.clone())
-                .backend(StorageBackend::Memory)
-                .build(),
-        )
-        .build();
-    let config = AudioConfig::<File<TestPools>, NoResamplerBackend>::for_stream(file)
-        .hint("mp4".to_owned())
-        .decoder(
-            AudioDecoderConfig::builder()
-                .backend(DecoderBackend::Symphonia)
-                .gapless_mode(GaplessMode::MediaOnly)
-                .build(),
-        )
-        .build();
-    Audio::prepare(config, Arc::new(NoopWorkerWake), region)
-        .await
-        .expect("actual Audio preparation")
-}
-
-#[cfg(not(target_os = "android"))]
-async fn remaining_implicit_pcm(
-    audio: &mut kithara::audio::Audio<
-        kithara::stream::Stream<
-            kithara::file::File<kithara_integration_tests::bufpool_ext::TestPools>,
-        >,
-    >,
-) -> Result<(Option<kithara::signal::AudioChunkInfo>, Vec<f32>), kithara::audio::AudioReadError> {
-    use kithara::{audio::ChunkOutcome, platform::tokio::task::yield_now};
-    let mut first = None;
-    let mut pcm = Vec::new();
-    loop {
-        match audio.next_chunk()? {
-            ChunkOutcome::Chunk(chunk) => {
-                assert_eq!(chunk.meta.spec.sample_rate.get(), 48_000);
-                if first.is_none() {
-                    first = Some(chunk.meta);
-                }
-                pcm.extend_from_slice(&chunk.samples);
-            }
-            ChunkOutcome::Pending { .. } => yield_now().await,
-            ChunkOutcome::Eof { .. } => return Ok((first, pcm)),
-        }
-    }
 }
 
 #[kithara::test(native, tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(1), platform = not(android))]
@@ -592,10 +624,7 @@ fn decoder_with_declared_trim(
         resampler::NoResamplerBackend,
     };
 
-    #[cfg(target_os = "android")]
-    let backend = DecoderBackend::Android;
-    #[cfg(not(target_os = "android"))]
-    let backend = DecoderBackend::Symphonia;
+    let backend = platform::decoder_backend();
 
     DecoderFactory::create_from_media_info(
         Cursor::new(bytes),

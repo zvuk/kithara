@@ -24,6 +24,33 @@ use kithara_test_fixtures::{asset::Asset, assets};
 use kithara_test_utils::TestTempDir;
 use tempfile::NamedTempFile;
 
+#[cfg(target_os = "android")]
+mod platform {
+    use kithara::audio::DecoderBackend;
+
+    pub(super) fn expected_backend() -> DecoderBackend {
+        DecoderBackend::Android
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod platform {
+    use kithara::audio::DecoderBackend;
+
+    pub(super) fn expected_backend() -> DecoderBackend {
+        DecoderBackend::Apple
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
+mod platform {
+    use kithara::audio::DecoderBackend;
+
+    pub(super) fn expected_backend() -> DecoderBackend {
+        DecoderBackend::Symphonia
+    }
+}
+
 /// Polls `audio.read()` until it returns `Frames`, an unrelated `Eof`,
 /// or the deadline expires. Returns the number of frames read on
 /// success.
@@ -109,12 +136,7 @@ async fn test_audio_new_publishes_initial_decoder_changed(wav_1000: NamedTempFil
         kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
             .await
             .unwrap();
-    #[cfg(target_os = "android")]
-    let expected_backend = DecoderBackend::Android;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    let expected_backend = DecoderBackend::Apple;
-    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
-    let expected_backend = DecoderBackend::Symphonia;
+    let expected_backend = platform::expected_backend();
 
     match events.try_recv().map(|env| env.event) {
         Ok(DecoderEvent::DecoderChanged {
