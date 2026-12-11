@@ -49,7 +49,6 @@ pub(crate) struct Registry {
     slots: Slots,
     cancelled: CancelledBatch,
     lane: SerialLane,
-    // Keep ownership across the downloader's cancellation select.
     settling_cancellations: Option<LaneTask<()>>,
 }
 
@@ -157,10 +156,6 @@ impl Registry {
 
         let mut dispatched: usize = 0;
 
-        // Take urgent slots (0..2 = High peer) first. Only early-return when
-        // work was actually dispatched; otherwise fall through to demand_throttle
-        // and the demand batch (2..4 = Low peer) so denied Low in slot 1 cannot
-        // starve dispatchable High in slot 2.
         let urgent_batch = self.slots.take(0..2);
         if !urgent_batch.is_empty() {
             dispatched += self.process_batch(urgent_batch, inner).await;

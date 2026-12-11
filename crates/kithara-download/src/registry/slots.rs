@@ -81,9 +81,6 @@ impl Slots {
         if limits.low_capacity > 0 {
             return self.has_work();
         }
-        // Low room is exhausted: High-cmd slots (0,2) are always admissible;
-        // Low-cmd slots (1,3) need per-entry check for probe-less commands
-        // that bypass the reserve.
         !self.slots[0].is_empty()
             || !self.slots[2].is_empty()
             || self.slots[1].iter().chain(&self.slots[3]).any(|q| {
@@ -120,7 +117,7 @@ impl Slots {
         }
     }
 
-    /// Push a fetch command onto its priority slot — the moment a request
+    /// Push a fetch command onto its priority slot -- the moment a request
     /// becomes eligible for dispatch. Wakes the urgent slot (`High`/`High`
     /// or `High`/`Low`) consumer so it doesn't sit on the queue until the
     /// next periodic poll, and fans the descriptor out to bus subscribers.
@@ -154,8 +151,6 @@ impl Slots {
         pending: Vec<SlotEntry>,
         peer_priority: impl Fn(Index) -> Option<RequestPriority>,
     ) {
-        // .rev() + push_front preserves FIFO order. Never mix .rev() with
-        // push_back — that reverses the queue.
         for entry in pending.into_iter().rev() {
             let cmd_priority = entry.cmd.effective_priority();
             let peer_priority = entry
@@ -271,12 +266,9 @@ mod tests {
         }
     }
 
-    /// `requeue_pending` preserves FIFO order: pending entries re-enter their
-    /// slot in original order (`.rev()` + `push_front`).
-    #[test]
+    #[kithara::test]
     fn requeue_pending_preserves_fifo_order() {
         let mut slots = Slots::default();
-        // Seed one existing entry so the slot deque has a known tail.
         slots.enqueue(3, make_entry("http://example.test/4", RequestPriority::Low));
         let entries = vec![
             make_entry("http://example.test/1", RequestPriority::Low),
@@ -284,8 +276,6 @@ mod tests {
             make_entry("http://example.test/3", RequestPriority::Low),
         ];
         slots.requeue_pending(entries, |_| None);
-        // All 4 entries must be in slot 3 (LowLow = slot 3 for Low peer + Low cmd).
-        // FIFO: requeue inserts 3,2,1 at front -> 1,2,3,4.
         let urls: Vec<String> = slots.slots[3]
             .iter()
             .map(|q| q.entry.cmd.cmd.url().to_string())
@@ -302,9 +292,7 @@ mod tests {
         );
     }
 
-    /// `has_admissible_work` parks on denied speculative Low and wakes when
-    /// a demand probe flips to `true`.
-    #[test]
+    #[kithara::test]
     fn has_admissible_work_parks_on_denied_speculative_low() {
         let mut slots = Slots::default();
         let cancel = CancelToken::never();
@@ -345,8 +333,7 @@ mod tests {
         );
     }
 
-    /// `try_admit` decrements `capacity` and `low_capacity` correctly.
-    #[test]
+    #[kithara::test]
     fn try_admit_decrements_correctly() {
         let mut limits = AdmissionLimits {
             capacity: 3,

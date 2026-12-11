@@ -110,7 +110,7 @@ impl BatchGroup {
 }
 
 /// Canonical admission limits shared by `Registry::tick` and `BatchGroup::process`.
-/// The reserve is proactive — always bounded for speculative Low prefetches —
+/// The reserve is proactive -- always bounded for speculative Low prefetches --
 /// so the urgent slot stays free before an urgent seek arrives. Probe-less
 /// commands (`demand.is_none() && priority.is_none()`) are NOT subject to the
 /// reserve: the peer cannot tell if a reader blocks on them.
@@ -164,11 +164,12 @@ impl AdmissionLimits {
 
 /// Whether a command is a speculative Low prefetch subject to the reserve.
 /// Probe-less commands (`demand.is_none() && priority.is_none()`) are NOT
-/// speculative — the peer cannot tell if a reader blocks on them.
+/// speculative -- the peer cannot tell if a reader blocks on them.
 pub(crate) fn is_speculative_low(cmd: &FetchCmd, effective: RequestPriority) -> bool {
     !matches!(effective, RequestPriority::High)
         && (cmd.demand.is_some() || cmd.priority == Some(RequestPriority::Low))
 }
+
 fn spawn_fetch(
     inner: &DownloaderInner,
     internal: InternalCmd,
@@ -291,7 +292,7 @@ where
 
 /// Cancel an [`InternalCmd`] before it ever spawned a task. Publishes
 /// `RequestCancelled { reason: BeforeStart }` (or whichever token is
-/// already cancelled — the classifier takes care of that) on the
+/// already cancelled -- the classifier takes care of that) on the
 /// command's bus.
 ///
 /// Streaming commands reach this only from the blocking pool.
