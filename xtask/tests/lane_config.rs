@@ -916,3 +916,146 @@ fn deep_fuzz_artifact_declaration_matrix() {
         "retained evidence never enters a commit"
     );
 }
+
+/// The indented body of a top-level justfile recipe, without its header.
+fn recipe_body<'a>(text: &'a str, name: &str) -> &'a str {
+    let header = format!("{name}:");
+    let mut offset = 0;
+    let mut body_start = None;
+    for line in text.split_inclusive('\n') {
+        if let Some(start) = body_start {
+            let content = line.trim_end_matches(['\n', '\r']);
+            if !content.is_empty() && !content.starts_with(char::is_whitespace) {
+                return &text[start..offset];
+            }
+        } else if line.trim_end() == header {
+            body_start = Some(offset + line.len());
+        }
+        offset += line.len();
+    }
+    body_start.map_or_else(
+        || panic!("recipe `{name}` is declared"),
+        |start| &text[start..],
+    )
+}
+
+#[test]
+fn the_static_lint_chain_holds_every_scan_and_full_adds_only_the_tooling_tests() {
+    let text = fs::read_to_string(workspace_root().join(".config/just/lint.just"))
+        .expect("the lint recipes are readable");
+
+    let static_body = recipe_body(&text, "static");
+    for scan in [
+        "just lint _shared",
+        "just quality unimock-check",
+        "just quality rstest-audit",
+        "just quality trait-mock-audit",
+        "just quality trait-mock-exceptions",
+        "just lint idioms",
+        "just lint similarity --gate",
+    ] {
+        assert!(static_body.contains(scan), "the static chain lost `{scan}`");
+    }
+    assert!(
+        !static_body.contains("test run"),
+        "the CI static chain must not execute tests"
+    );
+
+    let full_body = recipe_body(&text, "full");
+    assert!(full_body.contains("just lint static"));
+    assert_eq!(
+        full_body.matches("test run --lane=tooling").count(),
+        1,
+        "`full` runs the tooling test phase exactly once"
+    );
+
+    let gate_body = recipe_body(&text, "gate");
+    assert!(gate_body.contains("just lint fast"));
+    assert_eq!(
+        gate_body.matches("test run --lane=tooling").count(),
+        1,
+        "`gate` stays a complete standalone entrypoint"
+    );
+}
+
+#[test]
+fn the_lint_lane_runs_static_scans_while_the_tooling_lane_owns_its_tests() {
+    let config = xtask_config();
+    let lanes = ci_lanes(&config);
+
+    let lint = &lanes["linux-lint"];
+    let steps = lint["steps"].as_array().expect("linux-lint steps");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(strings(&steps[0]["args"]), ["lint", "static"]);
+    assert!(github_membership(lint).contains(&"main"));
+    assert_eq!(lint["publishes_sources"].as_bool(), Some(true));
+    let mut lint_kinds = strings(&lint["kinds_gitlab"]);
+    lint_kinds.sort_unstable();
+    assert_eq!(
+        lint_kinds,
+        [
+            "branch",
+            "main",
+            "merge-request",
+            "nightly",
+            "platforms",
+            "quarantine",
+            "release",
+        ]
+    );
+
+    let tooling = &lanes["linux-tooling"];
+    let steps = tooling["steps"].as_array().expect("linux-tooling steps");
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|step| {
+                step.get("program").and_then(toml::Value::as_str) == Some("cargo")
+                    && strings(&step["args"]).starts_with(&[
+                        "check",
+                        "--locked",
+                        "-p",
+                        "kithara-devtools",
+                    ])
+            })
+            .count(),
+        2,
+        "both facade checks stay with the tooling lane"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|step| strings(&step["args"]).contains(&"--lane=tooling")),
+        "linux-tooling owns the tooling test execution"
+    );
+    assert!(
+        github_membership(tooling).contains(&"main"),
+        "GitHub main keeps the tooling tests after linux-lint stops running them"
+    );
+    let mut tooling_kinds = strings(&tooling["kinds_gitlab"]);
+    tooling_kinds.sort_unstable();
+    assert_eq!(
+        tooling_kinds,
+        [
+            "branch",
+            "main",
+            "merge-request",
+            "nightly",
+            "platforms",
+            "quarantine",
+            "release",
+        ]
+    );
+
+    for (name, lane) in lanes {
+        for step in lane["steps"].as_array().into_iter().flatten() {
+            assert!(
+                !matches!(
+                    strings(&step["args"]).as_slice(),
+                    ["lint", "full"] | ["lint", "gate"]
+                ),
+                "`{name}` runs a local lint chain that also executes the tooling tests"
+            );
+        }
+    }
+}

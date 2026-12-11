@@ -5420,7 +5420,9 @@ kinds_gitlab = [
   "platforms",
   "release",
 ]
-kinds_github = []
+# `linux-lint` runs the static chain only, so GitHub's main push keeps the
+# tooling tests here rather than losing them with the duplicate.
+kinds_github = ["main"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-harness]
@@ -5609,7 +5611,7 @@ os = "linux"
 tools = ["cargo", "cargo-nextest", "just"]
 program = "just"
 publishes_sources = true
-steps = [{ args = ["lint", "full"], label = "workspace lint gate" }]
+steps = [{ args = ["lint", "static"], label = "workspace lint gate" }]
 role = "gate"
 kinds_gitlab = [
   "branch",
