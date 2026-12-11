@@ -557,10 +557,20 @@ mod native {
 
     /// Panic dumps land where `resolve_dump_dir` sends them. Filenames carry
     /// the pid, and each test filters by its own unique panic message.
+    ///
+    /// A directory no dump ever created is an empty result: an expected or
+    /// control-flow unwind writes nothing, so its run has no evidence to look
+    /// at. Only an absent path may mean that; a permission or read error would
+    /// hide real dumps and must still fail the probe.
     fn panic_dumps_containing(needle: &str) -> Vec<PathBuf> {
         let pid = format!("-{}-", std::process::id());
-        std::fs::read_dir(resolve_dump_dir(None))
-            .unwrap()
+        let dir = resolve_dump_dir(None);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("read panic dump directory {}: {error}", dir.display()),
+        };
+        entries
             .filter_map(Result::ok)
             .filter(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();

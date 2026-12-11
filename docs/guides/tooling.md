@@ -105,9 +105,11 @@ plus the xtask self-tests; those read the live package graph and lane
 configuration, so they answer a diff. They stay out of `fast`, which a git hook
 runs: the hook hands its own repository down the environment, and a test driving
 a temporary one inherits it. `just lint full` adds the quality scans, `style`,
-and every idiom check. Audit and health consume one canonical argv source for
-their shared stages, and each xtask command shape is validated in the
-`kithara-devtools` unit tests.
+and every idiom check, then the xtask tooling tests. CI runs the scan half as
+`just lint static` in `linux-lint` and the tests once in `linux-tooling`, so a
+test failure cannot hide a scan result and the suite is not built twice. Audit
+and health consume one canonical argv source for their shared stages, and each
+xtask command shape is validated in the `kithara-devtools` unit tests.
 
 ## Decision-Oriented Assessment
 
@@ -146,7 +148,8 @@ it. Native artifacts live under `target/similarity/<revision>/`.
 - `.config/similarity.toml` owns the project exclusions and the optional type
   dictionaries that give a pair its similarity, substitution safety, direction, and
   caveats.
-- `just lint similarity --gate` is the one blocking slice, run by `lint full`:
+- `just lint similarity --gate` is the one blocking slice, run by `lint static`
+  (and therefore `lint full`):
   struct pairs the analysis would merge with behavior at or above
   `[gate].min_behavior`. It has no baseline, so a twin is fixed by folding it into
   one generic type. Pairs never compiled together (exclusive `cfg`), test code, and

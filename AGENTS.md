@@ -95,7 +95,8 @@ flags, lanes, and virtual-clock defaults stay consistent.
 - Compile and Clippy: `just check` / `just check clippy`
 - Lint: `just lint fast` (includes `fmt check`, `clippy`, `ast-grep`, `typos`,
   `arch`, `style`, and fast `idioms`); `just lint gate` (adds `xtask` tests for
-  reviews); `just lint full` (CI); `--fix` autofixers live in
+  reviews); `just lint static` (the scan chain CI runs); `just lint full`
+  (static scans plus the `xtask` tooling tests); `--fix` autofixers live in
   `docs/guides/tooling.md`.
 - Tests: `just test`, `just test run <args>`, `just test all` (adds doc-tests);
   UI: `just test ui` / `just test ui-window`. Raw `cargo test` and

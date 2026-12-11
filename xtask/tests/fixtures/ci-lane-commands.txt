@@ -3104,47 +3104,47 @@
 # linux-lint / bench
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / branch
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / platforms
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / merge-request
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / quarantine
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / main
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / nightly
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / weekly
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-lint / release
   <require os> linux
   <require tools> cargo just
-  just lint full
+  just lint static
     RUSTUP_TOOLCHAIN=1.100.0
 # linux-loom / bench
   <require os> linux
