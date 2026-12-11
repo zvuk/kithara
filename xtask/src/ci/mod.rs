@@ -2,6 +2,7 @@ mod bridge;
 mod build_cache;
 mod build_dir;
 mod cache;
+mod capacity;
 mod command;
 mod config;
 mod cycle;

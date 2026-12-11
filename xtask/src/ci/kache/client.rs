@@ -8,11 +8,17 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use kithara_devtools::common::tools::ToolsConfig;
+use serde_json::Value;
 use tracing::{info, warn};
 use xtask::ci::bootstrap;
 
 use crate::{
-    ci::{config::CiConfig, environment::CacheTrust, process::Process},
+    ci::{
+        capacity::{self, Accounting, StoreAccounting},
+        config::CiConfig,
+        environment::CacheTrust,
+        process::Process,
+    },
     consts,
 };
 
@@ -149,13 +155,19 @@ pub(crate) fn require_remote(stats: &str) -> Result<()> {
     bootstrap::require_remote(stats).map_err(Into::into)
 }
 
-pub(crate) fn reclaim_local_stores(config: &CiConfig, process: &Process) -> Result<()> {
+/// Collect every local compiler store of the host, and account for what each
+/// one holds beside the target it is configured with.
+pub(crate) fn reclaim_local_stores(
+    config: &CiConfig,
+    process: &Process,
+) -> Result<Vec<StoreAccounting>> {
     let cache = config.host.host_root.join("cache");
     if !cache.is_dir() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let cache = cache.canonicalize().context("resolving host cache root")?;
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let mut accounted = Vec::new();
     for scope in CacheTrust::ALL
         .into_iter()
         .map(CacheTrust::as_str)
@@ -188,12 +200,20 @@ pub(crate) fn reclaim_local_stores(config: &CiConfig, process: &Process) -> Resu
             "compiler store is outside its owned cache path: {}",
             store.display()
         );
-        reclaim_store(process, &store, &config.host.sccache_size)?;
+        let name = scope
+            .file_name()
+            .unwrap_or(scope.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        accounted.push(StoreAccounting {
+            scope: name,
+            accounting: reclaim_store(process, &store, &config.host.sccache_size)?,
+        });
     }
-    Ok(())
+    Ok(accounted)
 }
 
-fn reclaim_store(process: &Process, store: &Path, max_size: &str) -> Result<()> {
+fn reclaim_store(process: &Process, store: &Path, max_size: &str) -> Result<Accounting> {
     let directory = tempfile::tempdir().context("creating compiler-cache maintenance runtime")?;
     let job = KacheJob::prepare(
         &directory.path().join("kache"),
@@ -220,6 +240,17 @@ fn reclaim_store(process: &Process, store: &Path, max_size: &str) -> Result<()> 
         Duration::from_secs(60),
         65_536,
     );
+    // What the collection left is measured from the store's own statistics
+    // rather than read out of its report: the numbers this accounts with are
+    // typed, and a value the store does not report stays unknown.
+    let statistics = result.as_ref().ok().map(|_| {
+        process.capture_bounded_command(
+            &mut command(&["stats", "--json"]),
+            "read the local compiler store accounting",
+            Duration::from_secs(60),
+            65_536,
+        )
+    });
     let stopped = process.capture_bounded_command(
         &mut command(&["daemon", "stop"]),
         "stop the maintenance kache daemon",
@@ -232,7 +263,31 @@ fn reclaim_store(process: &Process, store: &Path, max_size: &str) -> Result<()> 
     let report =
         result.with_context(|| format!("collecting compiler store {}", store.display()))?;
     info!(path = %store.display(), %report, "local compiler store collected");
-    Ok(())
+    Ok(accounted(statistics))
+}
+
+/// The store's own accounting, or all-unknown when it could not be read.
+///
+/// An observation that fails is not a collection that failed, and it never
+/// turns one into the other: the values it would have reported stay unknown.
+fn accounted(statistics: Option<Result<String>>) -> Accounting {
+    let Some(statistics) = statistics else {
+        return Accounting::default();
+    };
+    let observed = match statistics {
+        Ok(observed) => observed,
+        Err(error) => {
+            warn!(%error, "compiler store accounting could not be read; keeping its values unknown");
+            return Accounting::default();
+        }
+    };
+    match serde_json::from_str::<Value>(&observed) {
+        Ok(stats) => capacity::store_accounting(&stats),
+        Err(error) => {
+            warn!(%error, "compiler store accounting is not the JSON it was asked for; keeping its values unknown");
+            Accounting::default()
+        }
+    }
 }
 
 /// The kache host layer a runner gives every compile of its jobs, named by
@@ -290,11 +345,11 @@ mod tests {
         let ready = serde_json::json!({"remote":"s3://scope/kache", "daemon_connected":true, "daemon_remote_readonly":false});
         assert!(require_remote(&ready.to_string()).is_ok());
         for (field, value) in [
-            ("remote", serde_json::Value::Null),
+            ("remote", Value::Null),
             ("remote", serde_json::json!("filesystem://local")),
             ("daemon_connected", serde_json::json!(false)),
             ("daemon_remote_readonly", serde_json::json!(true)),
-            ("daemon_remote_readonly", serde_json::Value::Null),
+            ("daemon_remote_readonly", Value::Null),
         ] {
             let mut invalid = ready.clone();
             invalid[field] = value;
@@ -374,6 +429,113 @@ mod tests {
             assert!(stopped.is_file());
             fs::remove_file(&stopped).unwrap();
         }
+    }
+
+    /// The collection accounts for what the store reports in the numbers the
+    /// host records beside its configured target, and derives what eviction
+    /// may free only from measured bytes.
+    #[cfg(unix)]
+    #[test]
+    fn collection_accounts_what_the_store_reports() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("store");
+        fs::create_dir_all(&store).unwrap();
+        let stopped = directory.path().join("stopped");
+        let program = directory.path().join("kache");
+        crate::testing::install_script(
+            &program,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 'gc') printf '%s' '{{\"success\":true}}' ;;\n\
+                 'stats --json') printf '%s' '{{\"disk\":{{\"store_bytes\":100,\"store_limit_bytes\":500}},\
+                 \"gc\":{{\"bytes_held\":30}},\
+                 \"stores\":[{{\"blob_stats\":{{\"total_logical_size\":130}}}}]}}' ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                stopped.display(),
+            ),
+        );
+        let process = maintenance_process(directory.path());
+
+        let accounting = reclaim_store(&process, &store, "2G").unwrap();
+
+        assert_eq!(
+            accounting,
+            Accounting {
+                configured_target_bytes: Some(500),
+                physical_bytes: Some(100),
+                logical_bytes: Some(130),
+                protected_bytes: Some(30),
+                reclaimable_bytes: Some(70),
+            }
+        );
+    }
+
+    /// A store whose accounting cannot be read keeps every value unknown: an
+    /// observation that failed is not a collection that failed, and none of
+    /// its values may be recorded as measured.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_reporting_no_accounting_keeps_its_values_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("store");
+        fs::create_dir_all(&store).unwrap();
+        let stopped = directory.path().join("stopped");
+        let program = directory.path().join("kache");
+        crate::testing::install_script(
+            &program,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 'gc') printf '%s' '{{\"success\":true}}' ;;\n\
+                 'stats --json') printf '%s' 'not the JSON it was asked for' ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                stopped.display(),
+            ),
+        );
+        let process = maintenance_process(directory.path());
+
+        let accounting = reclaim_store(&process, &store, "2G").unwrap();
+
+        assert_eq!(accounting, Accounting::default());
+    }
+
+    /// Every store is accounted under the cache scope it keeps, so a reading
+    /// of the record says which trust's store it is looking at.
+    #[cfg(unix)]
+    #[test]
+    fn collection_accounts_every_store_under_its_cache_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory
+            .path()
+            .join("cache")
+            .join("trusted")
+            .join(format!(
+                "{}-{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ))
+            .join(consts::KACHE_DIR);
+        fs::create_dir_all(&store).unwrap();
+        fs::write(store.join("index.db"), "keep").unwrap();
+        let stopped = directory.path().join("stopped");
+        let program = directory.path().join("kache");
+        crate::testing::install_script(
+            &program,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 'gc') printf '%s' '{{\"success\":true}}' ;;\n\
+                 'stats --json') printf '%s' '{{\"disk\":{{}}}}' ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                stopped.display(),
+            ),
+        );
+        let mut config = crate::ci::config::fixture();
+        config.host.host_root = directory.path().to_path_buf();
+        let process = maintenance_process(directory.path());
+
+        let accounted = reclaim_local_stores(&config, &process).unwrap();
+
+        assert_eq!(accounted.len(), 1);
+        assert_eq!(accounted[0].scope, "trusted");
     }
 
     #[cfg(unix)]
