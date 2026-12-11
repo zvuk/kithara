@@ -28,7 +28,6 @@ impl QueueFixture {
     }
 
     pub(super) async fn finish(self) {
-        #[cfg(not(target_arch = "wasm32"))]
         kithara_platform::tokio::task::spawn_blocking(move || {
             let result = self.worker.shutdown_and_join();
             drop(self);
@@ -36,8 +35,5 @@ impl QueueFixture {
         })
         .await
         .expect("queue fixture completion task");
-
-        #[cfg(target_arch = "wasm32")]
-        drop(self);
     }
 }
