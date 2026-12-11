@@ -11,7 +11,7 @@ use ::kithara::{
     sync::{SessionAnchor, SessionBeat},
     warp::RenderContext,
 };
-use assert_no_alloc::{assert_no_alloc, AllocDisabler};
+use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_test_utils::kithara;
 
 #[global_allocator]
