@@ -61,61 +61,29 @@ pub(crate) const FREEFORM_MAX_BYTES: usize = 64 * 1024;
 pub(crate) const ITUNES_MEAN: &str = "com.apple.iTunes";
 pub(crate) const ITUNSMPB_NAME: &str = "iTunSMPB";
 
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const ALT_RATE: u32 = 48_000;
+#[cfg(all(test, apple_backend))]
+mod apple_test {
+    pub(crate) const ALT_RATE: u32 = 48_000;
+    pub(crate) const DOWNSAMPLE_CAPACITY: u32 = 942;
+    pub(crate) const INPUT_FRAMES: u32 = 1024;
+    pub(crate) const SOURCE_RATE: u32 = 44_100;
+    pub(crate) const TEST_CHANNELS: u16 = 2;
+    pub(crate) const UPSAMPLE_CAPACITY: u32 = 1116;
+    pub(crate) const COMMON_TARGET_RATE: u32 = 48_000;
+    pub(crate) const HIGH_TARGET_RATE: u32 = 96_000;
+    pub(crate) const MAX_EOF_DRAIN_CALLS: usize = 8;
+    pub(crate) const MAX_SRC_DELAY_FRAMES: u32 = 1024;
+    pub(crate) const OUTPUT_LENGTH_TOLERANCE_FRAMES: u64 = 1;
+    pub(crate) const RESAMPLED_TEST_PACKETS: usize = 16;
+}
 
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const DOWNSAMPLE_CAPACITY: u32 = 942;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const INPUT_FRAMES: u32 = 1024;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const SOURCE_RATE: u32 = 44_100;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const TEST_CHANNELS: u16 = 2;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const UPSAMPLE_CAPACITY: u32 = 1116;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const COMMON_TARGET_RATE: u32 = 48_000;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const HIGH_TARGET_RATE: u32 = 96_000;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const MAX_EOF_DRAIN_CALLS: usize = 8;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const MAX_SRC_DELAY_FRAMES: u32 = 1024;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const OUTPUT_LENGTH_TOLERANCE_FRAMES: u64 = 1;
-
-#[cfg(all(feature = "apple", any(target_os = "macos", target_os = "ios")))]
-#[cfg(test)]
-pub(crate) const RESAMPLED_TEST_PACKETS: usize = 16;
-
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, apple_backend))]
+pub(crate) use apple_test::*;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use native_test::*;
 
 /// Constants of the test modules that read native-only fixtures.
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod native_test {
     pub(crate) const OUTPUT_SAMPLE_RATE: u32 = 48_000;
     pub(crate) const PACKET_COUNT: u64 = 6;
