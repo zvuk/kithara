@@ -108,7 +108,7 @@ impl<S> Audio<S> {
     }
 
     /// Transfer the sole loader-priority writer to the owning lane.
-    pub const fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
+    pub fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
         self.activity_writer.take()
     }
 
