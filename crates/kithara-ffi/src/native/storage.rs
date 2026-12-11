@@ -1,17 +1,25 @@
-use kithara::assets::StorageBackend;
-
 #[cfg(target_os = "ios")]
-pub(super) fn default_backend() -> StorageBackend {
-    kithara_apple::foundation::filesystem::prepare_documents_directory("Files/Kithara")
-        .map_or_else(StorageBackend::default, |root| StorageBackend::Disk {
-            root,
-        })
+mod platform {
+    use kithara::assets::StorageBackend;
+
+    pub(crate) fn default_backend() -> StorageBackend {
+        kithara_apple::foundation::filesystem::prepare_documents_directory("Files/Kithara")
+            .map_or_else(StorageBackend::default, |root| StorageBackend::Disk {
+                root,
+            })
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
-pub(super) fn default_backend() -> StorageBackend {
-    StorageBackend::default()
+mod platform {
+    use kithara::assets::StorageBackend;
+
+    pub(crate) fn default_backend() -> StorageBackend {
+        StorageBackend::default()
+    }
 }
+
+pub(super) use platform::default_backend;
 
 #[cfg(all(test, target_os = "ios"))]
 mod ios_tests {
@@ -31,7 +39,8 @@ mod ios_tests {
 
 #[cfg(all(test, not(target_os = "ios")))]
 mod tests {
-    use super::*;
+    use kithara::assets::StorageBackend;
+
     use crate::asset::FfiAssetStore;
 
     #[kithara::test]

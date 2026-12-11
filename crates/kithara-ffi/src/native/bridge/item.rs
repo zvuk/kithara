@@ -13,7 +13,7 @@ use super::pump::spawn_event_pump;
 use crate::{
     consts,
     core::event_set::ItemBusEvent,
-    item::{ItemView, deliver_event, settle_failed, settle_metadata},
+    item::{ItemView, deliver_event, native::settle_metadata, settle_failed},
     observer::ItemObserver,
     types::{FfiError, FfiItemEvent, FfiVariant},
 };
