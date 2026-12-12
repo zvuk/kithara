@@ -207,12 +207,14 @@
 .measured:
   resource_group: kithara-suite-$CI_JOB_NAME_SLUG
 
-# Every runner on the Mac mini shares one host, and the Apple suites measured
-# there freeze one another across runners: on 2026-12-09 seven processes of
-# `apple:test` hit their one-second watchdogs within 52 ms while the only other
-# job on the host was `apple:ios-test`. Those suites take one group, so they
-# wait only for each other; builds, lint and every Linux job still run beside
-# them. That trades back part of the 2026-11-04 queue for reports that
-# describe the commit rather than the neighbour.
+# Every runner on the Mac mini shares one host. Suites that play audio, drive
+# the simulator, or hold Safari freeze one another across runners: on
+# 2026-12-09 seven `apple:test` processes hit their one-second watchdogs
+# within 52 ms while `apple:ios-test` was the only other job on the host.
+# `apple:test`, `apple:test-flash-off`, `apple:ios-test`, and `apple:safari`
+# take this group for the whole job, compile included. `apple:net-units`
+# keeps `.measured`: it is not one of those suites. The lane runner has no
+# fail-closed test bundle, so these four cannot compile in another job and
+# only then take the lease.
 .measured-on-mac:
   resource_group: kithara-mac-measured
