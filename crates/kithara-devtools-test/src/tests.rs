@@ -1212,6 +1212,87 @@ fn a_nextest_lane_renders_its_typed_options_in_one_order() {
     );
 }
 
+#[test]
+fn archive_and_replay_separate_build_options_from_runtime_selection() {
+    let mut project = synthetic_project();
+    project.test.lanes.insert("typed".to_owned(), typed_lane());
+    let lane = resolve(
+        &project.test,
+        &requested(&project.test, "typed", None).unwrap(),
+    )
+    .unwrap();
+    let build = lane
+        .command(
+            NextestAction::Archive,
+            &[
+                "--target".into(),
+                "aarch64-apple-ios-sim".into(),
+                "--profile".into(),
+                "ios".into(),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        args_of(&build),
+        [
+            "nextest",
+            "archive",
+            "-p",
+            "demo",
+            "--cargo-profile",
+            "test-release",
+            "--lib",
+            "--test",
+            "suite",
+            "--features",
+            "base-feature",
+            "--target",
+            "aarch64-apple-ios-sim",
+            "--profile",
+            "ios"
+        ]
+    );
+    let replay = lane
+        .command_from_archive(
+            NextestAction::Run,
+            Path::new("suite.tar.zst"),
+            &["--profile".into(), "ios".into(), "--no-tests=fail".into()],
+        )
+        .unwrap();
+    assert_eq!(
+        args_of(&replay),
+        [
+            "nextest",
+            "run",
+            "--test-threads",
+            "1",
+            "--ignore-default-filter",
+            "-E",
+            "test(fast)",
+            "--profile",
+            "ios",
+            "--no-tests=fail",
+            "--archive-file",
+            "suite.tar.zst"
+        ]
+    );
+    let clock = |command: &Command| {
+        envs_of(command)
+            .into_iter()
+            .find(|(name, _)| name == "NEXTEST_PROFILE")
+            .unwrap()
+    };
+    assert_eq!(clock(&build), clock(&replay));
+    assert!(
+        lane.command_from_archive(NextestAction::Archive, Path::new("suite.tar.zst"), &[])
+            .is_err()
+    );
+    let list = lane
+        .command_from_archive(NextestAction::List, Path::new("suite.tar.zst"), &[])
+        .unwrap();
+    assert!(!args_of(&list).iter().any(|arg| arg == "--test-threads"));
+}
+
 /// `nextest list` refuses `--test-threads`; a thread count only shapes a
 /// run.
 #[test]
