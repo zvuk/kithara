@@ -406,14 +406,6 @@ where
             .move_to(surface.position())
     }
 
-    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        if let Some(content) = layout.children().next() {
-            self.content
-                .as_widget_mut()
-                .operate(self.tree, content, renderer, operation);
-        }
-    }
-
     fn mouse_interaction(
         &self,
         layout: Layout<'_>,
@@ -430,6 +422,14 @@ where
                     .mouse_interaction(self.tree, content, cursor, &surface, renderer)
             });
         claims(content, surface, cursor)
+    }
+
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        if let Some(content) = layout.children().next() {
+            self.content
+                .as_widget_mut()
+                .operate(self.tree, content, renderer, operation);
+        }
     }
 
     fn update(

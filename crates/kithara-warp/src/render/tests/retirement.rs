@@ -18,9 +18,6 @@ const PRESSES: [usize; 2] = [22_050, 66_150];
 /// Output quantum the lane renders with.
 const PRESS_BUDGET: usize = 128;
 
-/// Chunk size used to render steady reference twins cleanly up to `frames`.
-const STEADY_BUDGET: usize = 4_096;
-
 /// Output frames a script plays after its last press.
 const PRESS_TAIL: usize = 22_050;
 
@@ -143,6 +140,9 @@ fn twin_step(
     frames: usize,
     tone: &[f32],
 ) -> f32 {
+    /// Chunk size used to render steady reference twins cleanly up to `frames`.
+    const STEADY_BUDGET: usize = 4_096;
+
     let required = frames.next_multiple_of(PRESS_BUDGET);
     let key = (backend, keylock, speed.to_bits());
     let index = twins

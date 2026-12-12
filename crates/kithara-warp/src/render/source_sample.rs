@@ -1,4 +1,7 @@
-use kithara_dsp::interp::{sinc_hann_weights, weighted_frames, weighted_run};
+use kithara_dsp::{
+    interp,
+    interp::{sinc_hann_weights, weighted_frames, weighted_run},
+};
 use kithara_stretch::ElasticError;
 use num_traits::{AsPrimitive, ToPrimitive};
 
@@ -76,7 +79,7 @@ fn interpolate_source_frame(
         let next = sample_offset(1)?;
         &resident.samples[next..next + channels]
     };
-    kithara_dsp::interp::interpolate_frame(current, next, fraction, output);
+    interp::interpolate_frame(current, next, fraction, output);
     Ok(())
 }
 
@@ -364,7 +367,7 @@ mod tests {
             .to_f32()
             .expect("quadratic value");
         assert_eq!(
-            kithara_dsp::interp::quadratic([1.0, 1.0, -1.0], fraction),
+            interp::quadratic([1.0, 1.0, -1.0], fraction),
             expected_quadratic,
         );
         let expected = (1.0 - 2.0 * fraction)

@@ -44,6 +44,10 @@ impl PartialEq for Pictures {
 impl Eq for Pictures {}
 
 impl Pictures {
+    pub(crate) fn artwork(&self, name: &str) -> Option<&Arc<Artwork>> {
+        self.artworks.get(name)
+    }
+
     /// Reads every picture the skin names and cuts it on the grid it declares.
     ///
     /// A picture the skin names and the resolver cannot answer is an error
@@ -105,10 +109,6 @@ impl Pictures {
     pub fn sheet(&self, name: &str) -> Option<&Arc<Sheet>> {
         self.sheets.get(name)
     }
-
-    pub(crate) fn artwork(&self, name: &str) -> Option<&Arc<Artwork>> {
-        self.artworks.get(name)
-    }
 }
 
 #[cfg(test)]
@@ -118,10 +118,11 @@ mod tests {
     use super::*;
     use crate::{ids::SourceUri, source::MemResolver};
 
-    const PULSE: &[u8] = include_bytes!("../../../../kithara-ui-lottie/assets/lottie/pulse.json");
-
     #[kithara::test]
     fn a_skin_owns_its_artworks_and_clones_share_the_parsed_resource() {
+        const PULSE: &[u8] =
+            include_bytes!("../../../../kithara-ui-lottie/assets/lottie/pulse.json");
+
         let mut resolver = MemResolver::default();
         resolver.insert_bytes("party.json", PULSE);
         let declared = BTreeMap::from([("party".into(), "party.json".into())]);

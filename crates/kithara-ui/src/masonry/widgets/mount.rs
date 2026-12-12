@@ -34,6 +34,11 @@ use crate::{
     },
     module::{MeasureAxis, TextAlign},
     mount,
+    mount::{
+        label::text::host::Text,
+        panel::{context_bar::host::ContextBar, custom::host::Custom, shader::host::Shader},
+        window::title_bar::host::TitleBar,
+    },
     render::{InputOwner, ReadValue, Skin, document::Measured},
     size::{Dim, SizeSpec, control_size},
 };
@@ -85,7 +90,7 @@ impl NodeControl for mount::Drag {
     }
 }
 
-impl NodeControl for mount::window::title_bar::host::TitleBar {
+impl NodeControl for TitleBar {
     fn wire<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>, output: &mut MasonryNode<A>)
     where
         A: std::fmt::Debug + Send + 'static,
@@ -120,7 +125,7 @@ impl NodeControl for mount::Vis {
     }
 }
 
-impl NodeControl for mount::panel::shader::host::Shader<'_> {
+impl NodeControl for Shader<'_> {
     fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
     where
         A: std::fmt::Debug + Send + 'static,
@@ -131,7 +136,7 @@ impl NodeControl for mount::panel::shader::host::Shader<'_> {
     }
 }
 
-impl NodeControl for mount::panel::custom::host::Custom {
+impl NodeControl for Custom {
     fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
     where
         A: std::fmt::Debug + Send + 'static,
@@ -179,7 +184,7 @@ hosted_controls!(
     mount::panel::tree::host::Tree<'_> => Tree, TreeLeaf, "Tree mount is incomplete";
 );
 
-impl NodeControl for mount::label::text::host::Text<'_> {
+impl NodeControl for Text<'_> {
     fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
     where
         A: std::fmt::Debug + Send + 'static,
@@ -596,7 +601,7 @@ where
     output
 }
 
-impl NodeControl for mount::panel::context_bar::host::ContextBar<'_> {
+impl NodeControl for ContextBar<'_> {
     fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
     where
         A: std::fmt::Debug + Send + 'static,

@@ -1,12 +1,12 @@
 use crate::{
     draw::{Pt, Rect, Rgba},
-    hosts::solve,
+    hosts::solve::Size,
     render::Skin,
 };
 
 /// The two corner ticks a framed box carries, top-left and bottom-right, as
 /// the four bars that draw them, in the box's own coordinates.
-pub(crate) fn tick_marks(bounds: solve::Size, size: f32, width: f32, offset: f32) -> [Rect; 4] {
+pub(crate) fn tick_marks(bounds: Size, size: f32, width: f32, offset: f32) -> [Rect; 4] {
     let far_x = (bounds.width - offset - width).max(0.0);
     let far_y = (bounds.height - offset - width).max(0.0);
     let tail_x = (bounds.width - offset - size).max(0.0);
@@ -66,19 +66,27 @@ impl ModalChrome {
         }
     }
 
+    /// Where content stands inside its surface.
+    pub(crate) fn content(self, surface: Rect) -> Pt {
+        Pt {
+            x: surface.x + self.border_width,
+            y: surface.y + self.border_width,
+        }
+    }
+
     /// The largest content the window holds: the window less the frame and
     /// the reach of the shadow on every side, so the whole shadow stays in it.
-    pub(crate) fn room(self, viewport: solve::Size) -> solve::Size {
+    pub(crate) fn room(self, viewport: Size) -> Size {
         let reach_x = self.blur + self.shadow_offset.x.abs() + self.border_width;
         let reach_y = self.blur + self.shadow_offset.y.abs() + self.border_width;
-        solve::Size::new(
+        Size::new(
             (viewport.width - reach_x * 2.0).max(0.0),
             (viewport.height - reach_y * 2.0).max(0.0),
         )
     }
 
     /// The framed surface around content of this size, centred on the window.
-    pub(crate) fn surface(self, content: solve::Size, viewport: solve::Size) -> Rect {
+    pub(crate) fn surface(self, content: Size, viewport: Size) -> Rect {
         let w = content.width + self.border_width * 2.0;
         let h = content.height + self.border_width * 2.0;
         Rect {
@@ -89,18 +97,10 @@ impl ModalChrome {
         }
     }
 
-    /// Where content stands inside its surface.
-    pub(crate) fn content(self, surface: Rect) -> Pt {
-        Pt {
-            x: surface.x + self.border_width,
-            y: surface.y + self.border_width,
-        }
-    }
-
     /// The bars of the surface's corner ticks, in window coordinates.
     pub(crate) fn ticks(self, surface: Rect) -> [Rect; 4] {
         tick_marks(
-            solve::Size::new(surface.w, surface.h),
+            Size::new(surface.w, surface.h),
             self.tick_size,
             self.tick_width,
             self.tick_offset,
@@ -123,10 +123,7 @@ mod tests {
     #[kithara::test]
     fn a_surface_centres_on_whole_pixels_in_an_odd_window() {
         let chrome = ModalChrome::new(builtin::skin());
-        let surface = chrome.surface(
-            solve::Size::new(100.0, 60.0),
-            solve::Size::new(481.0, 320.0),
-        );
+        let surface = chrome.surface(Size::new(100.0, 60.0), Size::new(481.0, 320.0));
 
         assert_eq!(
             surface,

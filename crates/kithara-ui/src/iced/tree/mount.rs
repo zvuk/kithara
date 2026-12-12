@@ -18,6 +18,15 @@ use crate::{
     },
     module::TextAlign,
     mount,
+    mount::{
+        deck::{summary::host::Summary, wave::host::Wave},
+        label::glyph::host::Glyph,
+        panel::{
+            context_bar::host::ContextBar, lottie::host::Lottie, shader::host::Shader,
+            sprite::host::Sprite, table::host::Table, tree::host::Tree,
+        },
+        window::title_bar::host::TitleBar,
+    },
     render::{InputOwner, ReadValue, Skin, document::Ctx},
 };
 
@@ -50,7 +59,7 @@ impl ViewControl for mount::Drag {
     }
 }
 
-impl ViewControl for mount::window::title_bar::host::TitleBar {
+impl ViewControl for TitleBar {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::leading(titlebar(self.label, cx.ctx.ui, cx.skin))
     }
@@ -82,7 +91,7 @@ impl ViewControl for mount::label::text::host::Text<'_> {
     }
 }
 
-impl ViewControl for mount::label::glyph::host::Glyph<'_> {
+impl ViewControl for Glyph<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }
@@ -92,7 +101,7 @@ impl ViewControl for mount::label::glyph::host::Glyph<'_> {
 /// the loop and zoom gestures itself, and only where the document left it the
 /// pointer. Reconciling that with the retained host's plan is the gesture
 /// census, not this.
-impl ViewControl for mount::deck::wave::host::Wave<'_> {
+impl ViewControl for Wave<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         if cx.owner == InputOwner::Engine {
             return painted(self, cx);
@@ -118,7 +127,7 @@ impl ViewControl for mount::Vis {
     }
 }
 
-impl ViewControl for mount::panel::shader::host::Shader<'_> {
+impl ViewControl for Shader<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::leading(shader::view(self.spec, cx.path, cx.ctx))
     }
@@ -130,7 +139,7 @@ impl ViewControl for mount::panel::custom::host::Custom {
     }
 }
 
-impl ViewControl for mount::panel::table::host::Table<'_> {
+impl ViewControl for Table<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::leading(table(cx, self))
     }
@@ -148,13 +157,13 @@ impl ViewControl for mount::Search {
     }
 }
 
-impl ViewControl for mount::panel::tree::host::Tree<'_> {
+impl ViewControl for Tree<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::leading(tree(cx.path, self, cx.value, cx.ctx, cx.skin, cx.owner))
     }
 }
 
-impl ViewControl for mount::panel::context_bar::host::ContextBar<'_> {
+impl ViewControl for ContextBar<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         let Some(data) = self.data(reading(cx)) else {
             return Rendered::leading(Space::new().into());
@@ -224,19 +233,19 @@ impl ViewControl for mount::Preset {
     }
 }
 
-impl ViewControl for mount::deck::summary::host::Summary {
+impl ViewControl for Summary {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }
 }
 
-impl ViewControl for mount::panel::lottie::host::Lottie<'_> {
+impl ViewControl for Lottie<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }
 }
 
-impl ViewControl for mount::panel::sprite::host::Sprite {
+impl ViewControl for Sprite {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }

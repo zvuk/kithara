@@ -42,6 +42,34 @@ pub(crate) struct Drawn {
 }
 
 impl TableFace {
+    pub(crate) fn new(
+        rows: Vec<TableRowData>,
+        columns: Vec<ColumnLayout>,
+        skin: &Skin,
+        frame: TableFrame,
+    ) -> Self {
+        let rows = rows
+            .into_iter()
+            .map(|row| {
+                TableRow::new(
+                    columns
+                        .iter()
+                        .map(|column| row.cell(column.column.id()))
+                        .collect(),
+                    row.selected,
+                )
+                .with_drag(row.drag)
+                .with_muted(row.muted)
+            })
+            .collect();
+        Self {
+            table: Table::new(columns, rows),
+            frame,
+            skin: skin.clone(),
+            status: String::new(),
+        }
+    }
+
     /// The icon cells of the row under `point` whose column writes: the row,
     /// the column, the visible bounds and the text each one publishes.
     pub(crate) fn actions_under<'a>(
@@ -85,48 +113,6 @@ impl TableFace {
         Some(Carried { data, label })
     }
 
-    pub(crate) fn new(
-        rows: Vec<TableRowData>,
-        columns: Vec<ColumnLayout>,
-        skin: &Skin,
-        frame: TableFrame,
-    ) -> Self {
-        let rows = rows
-            .into_iter()
-            .map(|row| {
-                TableRow::new(
-                    columns
-                        .iter()
-                        .map(|column| row.cell(column.column.id()))
-                        .collect(),
-                    row.selected,
-                )
-                .with_drag(row.drag)
-                .with_muted(row.muted)
-            })
-            .collect();
-        Self {
-            table: Table::new(columns, rows),
-            frame,
-            skin: skin.clone(),
-            status: String::new(),
-        }
-    }
-
-    pub(crate) fn with_status(mut self, status: Option<ReadValue<'_>>) -> Self {
-        if let Some(ReadValue::Text(status)) = status {
-            status.clone_into(&mut self.status);
-        }
-        self
-    }
-
-    pub(crate) fn metrics(&self) -> TableMetrics<'_> {
-        TableMetrics {
-            skin: &self.skin.table,
-            frame: self.frame,
-        }
-    }
-
     pub(crate) fn commands(&self, text: &mut TextContext, bounds: Rect, drawn: &Drawn) -> DrawList {
         let overflowing = table_overflows(&drawn.columns, bounds.w, self.metrics());
         let horizontal = if overflowing { drawn.horizontal } else { 0.0 };
@@ -167,6 +153,13 @@ impl TableFace {
             clipped.finish()
         } else {
             content.finish()
+        }
+    }
+
+    pub(crate) fn metrics(&self) -> TableMetrics<'_> {
+        TableMetrics {
+            skin: &self.skin.table,
+            frame: self.frame,
         }
     }
 
@@ -383,6 +376,13 @@ impl TableFace {
                 (column.column.style(), column_index, cell),
             );
         }
+    }
+
+    pub(crate) fn with_status(mut self, status: Option<ReadValue<'_>>) -> Self {
+        if let Some(ReadValue::Text(status)) = status {
+            status.clone_into(&mut self.status);
+        }
+        self
     }
 
     delegate::delegate! {

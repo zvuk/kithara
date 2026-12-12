@@ -12,7 +12,9 @@ use super::{
     node::Node,
 };
 use crate::{
-    hosts::solve::{self, Alignment, Distribution, Input, Item, Limits, Measure, Padding, Size},
+    hosts::solve::{
+        self, Alignment, Distribution, Input, Item, Length, Limits, Measure, Padding, Size,
+    },
     layout::Axis,
     module::MeasureAxis,
     render::document::Band,
@@ -23,8 +25,8 @@ pub(crate) struct Flex {
     alignment: Alignment,
     main_alignment: Alignment,
     axis: Axis,
-    height: solve::Length,
-    width: solve::Length,
+    height: Length,
+    width: Length,
     /// The axis whose room decides which children stand, when they come and go
     /// with the room at all.
     measure: Option<MeasureAxis>,
@@ -50,7 +52,7 @@ pub(crate) struct ChildLayout {
     block: Option<Rc<BlockState>>,
     /// Whether the child stands above the flow, taking no slot in it.
     floats: bool,
-    declared: Option<Size<solve::Length>>,
+    declared: Option<Size<Length>>,
     main_minimum: Option<f32>,
     main_weight: Option<f32>,
     natural: Natural,
@@ -63,22 +65,10 @@ impl ChildLayout {
         self
     }
 
-    pub(crate) fn natural(natural: &Natural, main_minimum: Option<f32>) -> Self {
-        Self {
-            natural: natural.clone(),
-            main_minimum,
-            band: Band::ALWAYS,
-            block: None,
-            floats: false,
-            declared: None,
-            main_weight: None,
-        }
-    }
-
     pub(crate) const fn cell(axis: Axis, size: SizeSpec, main_weight: f32) -> Self {
         let declared = match axis {
-            Axis::Horizontal => Size::new(main_length(size.w), solve::Length::Fill),
-            Axis::Vertical => Size::new(solve::Length::Fill, main_length(size.h)),
+            Axis::Horizontal => Size::new(main_length(size.w), Length::Fill),
+            Axis::Vertical => Size::new(Length::Fill, main_length(size.h)),
         };
         Self {
             natural: Natural::Fixed(declared),
@@ -97,6 +87,18 @@ impl ChildLayout {
         self
     }
 
+    pub(crate) fn natural(natural: &Natural, main_minimum: Option<f32>) -> Self {
+        Self {
+            natural: natural.clone(),
+            main_minimum,
+            band: Band::ALWAYS,
+            block: None,
+            floats: false,
+            declared: None,
+            main_weight: None,
+        }
+    }
+
     /// The band of room this child stands in.
     pub(crate) const fn within(mut self, band: Band) -> Self {
         self.band = band;
@@ -105,22 +107,10 @@ impl ChildLayout {
 }
 
 impl Flex {
-    pub(crate) fn split(axis: Axis, children: Vec<ChildLayout>) -> Self {
-        Self::new(
-            axis,
-            solve::Length::Fill,
-            solve::Length::Fill,
-            Padding::default(),
-            0.0,
-            Alignment::Start,
-            children,
-        )
-    }
-
     pub(crate) const fn new(
         axis: Axis,
-        width: solve::Length,
-        height: solve::Length,
+        width: Length,
+        height: Length,
         padding: Padding,
         spacing: f32,
         alignment: Alignment,
@@ -259,6 +249,18 @@ impl Flex {
     pub(crate) const fn measure(mut self, axis: Option<MeasureAxis>) -> Self {
         self.measure = axis;
         self
+    }
+
+    pub(crate) fn split(axis: Axis, children: Vec<ChildLayout>) -> Self {
+        Self::new(
+            axis,
+            Length::Fill,
+            Length::Fill,
+            Padding::default(),
+            0.0,
+            Alignment::Start,
+            children,
+        )
     }
 
     /// Records which children stand: the ones the room reached and the

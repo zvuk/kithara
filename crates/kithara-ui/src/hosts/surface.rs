@@ -36,17 +36,6 @@ impl NumberField {
     /// The name of the one text input the private engine drives.
     const FIELD: &str = "entry";
 
-    /// Opens focused with the whole value selected, so typing replaces it.
-    fn open(entry: Entry<'_>) -> Self {
-        let mut field = Self {
-            engine: Engine::default(),
-            draft: entry.value.to_owned(),
-        };
-        field.reconcile(entry.skin);
-        field.engine.open_text_input(Self::FIELD);
-        field
-    }
-
     fn edit(&mut self, input: Input<'_>, hit: &Hit, now: Instant, skin: &Skin) {
         let emission = self
             .engine
@@ -63,6 +52,17 @@ impl NumberField {
             .parse()
             .ok()
             .filter(|number: &f64| number.is_finite())
+    }
+
+    /// Opens focused with the whole value selected, so typing replaces it.
+    fn open(entry: Entry<'_>) -> Self {
+        let mut field = Self {
+            engine: Engine::default(),
+            draft: entry.value.to_owned(),
+        };
+        field.reconcile(entry.skin);
+        field.engine.open_text_input(Self::FIELD);
+        field
     }
 
     fn reconcile(&mut self, skin: &Skin) {
@@ -154,6 +154,18 @@ impl SteppingSurface {
         }
     }
 
+    /// Draws the open field over `bounds`.
+    pub(crate) fn paint(&self, list: &mut DrawListBuilder, bounds: Rect, skin: &Skin) {
+        let Some(field) = &self.field else {
+            return;
+        };
+        if let Some(snapshot) = field.engine.text_input_snapshot(NumberField::FIELD) {
+            TextInputPaint::new(&field.draft, skin)
+                .without_placeholder()
+                .paint(list, &snapshot, bounds);
+        }
+    }
+
     fn step(
         &mut self,
         input: Input<'_>,
@@ -170,17 +182,5 @@ impl SteppingSurface {
             StepEvent::By(steps) => ControlAction::StepScalar(steps),
             StepEvent::Activate => ControlAction::Activate,
         })
-    }
-
-    /// Draws the open field over `bounds`.
-    pub(crate) fn paint(&self, list: &mut DrawListBuilder, bounds: Rect, skin: &Skin) {
-        let Some(field) = &self.field else {
-            return;
-        };
-        if let Some(snapshot) = field.engine.text_input_snapshot(NumberField::FIELD) {
-            TextInputPaint::new(&field.draft, skin)
-                .without_placeholder()
-                .paint(list, &snapshot, bounds);
-        }
     }
 }

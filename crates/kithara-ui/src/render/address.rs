@@ -16,19 +16,19 @@ pub trait Node<'a> {
 pub struct Scope<'s>(&'s str);
 
 impl<'s> Scope<'s> {
-    /// Splits a scoped endpoint key into its endpoint id and scope.
-    #[must_use]
-    pub fn split(key: &'s str) -> (&'s str, Self) {
-        key.split_once('@')
-            .map_or_else(|| (key, Self::default()), |(id, scope)| (id, Self(scope)))
-    }
-
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&'s str> {
         self.0.split(',').find_map(|pair| {
             let (name, value) = pair.split_once('=')?;
             (name == key).then_some(value)
         })
+    }
+
+    /// Splits a scoped endpoint key into its endpoint id and scope.
+    #[must_use]
+    pub fn split(key: &'s str) -> (&'s str, Self) {
+        key.split_once('@')
+            .map_or_else(|| (key, Self::default()), |(id, scope)| (id, Self(scope)))
     }
 }
 
