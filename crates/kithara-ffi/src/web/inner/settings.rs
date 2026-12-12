@@ -15,64 +15,6 @@ use crate::{
 };
 
 impl WasmInner {
-    pub(crate) fn reset_eq(&self) -> Result<(), FfiError> {
-        self.submit(QueueCommand::ResetEq)
-    }
-
-    pub(crate) fn set_action_at_item_end(
-        &self,
-        action: FfiActionAtItemEnd,
-    ) -> Result<(), FfiError> {
-        self.submit(QueueCommand::SetActionAtItemEnd(action.try_into()?))
-    }
-
-    pub(crate) fn set_crossfade_settings(
-        &self,
-        settings: FfiCrossfadeSettings,
-    ) -> Result<(), FfiError> {
-        let settings: CrossfadeSettings = settings.try_into()?;
-        self.submit(QueueCommand::ConfigureQueue(
-            QueueSettingsChange::Crossfade(settings),
-            When::Next,
-        ))
-    }
-
-    pub(crate) fn set_eq_gain(&self, band: u32, gain_db: f32) -> Result<(), FfiError> {
-        self.submit(QueueCommand::SetEqGain {
-            band: band as usize,
-            gain_db,
-        })
-    }
-
-    pub(crate) fn set_muted(&self, muted: bool) -> Result<(), FfiError> {
-        self.submit(QueueCommand::Mix(
-            DeckMixSettingsChange::Muted(muted),
-            When::Next,
-        ))
-    }
-
-    pub(crate) fn set_playback_order(&self, order: FfiPlaybackOrder) -> Result<(), FfiError> {
-        self.submit(QueueCommand::SetPlaybackOrder(order.try_into()?))
-    }
-
-    pub(crate) fn configure_track(&self, change: TrackSettingsChange) -> Result<(), FfiError> {
-        self.submit(QueueCommand::ConfigureTrack(change, When::Next))
-    }
-
-    pub(crate) fn set_repeat_mode(&self, mode: FfiRepeatMode) -> Result<(), FfiError> {
-        let mode = RepeatMode::try_from(mode).map_err(|rejected| FfiError::InvalidArgument {
-            reason: format!("repeat mode {rejected:?} is not supported"),
-        })?;
-        self.submit(QueueCommand::SetRepeat(mode))
-    }
-
-    pub(crate) fn set_volume(&self, volume: f32) -> Result<(), FfiError> {
-        self.submit(QueueCommand::Mix(
-            DeckMixSettingsChange::Volume(volume.into()),
-            When::Next,
-        ))
-    }
-
     pub(crate) fn action_at_item_end(&self) -> FfiActionAtItemEnd {
         self.bridge
             .queue()
@@ -81,6 +23,10 @@ impl WasmInner {
                 FfiQueueControl::action_at_item_end,
             )
             .into()
+    }
+
+    pub(crate) fn configure_track(&self, change: TrackSettingsChange) -> Result<(), FfiError> {
+        self.submit(QueueCommand::ConfigureTrack(change, When::Next))
     }
 
     pub(crate) fn crossfade_settings(&self) -> FfiCrossfadeSettings {
@@ -136,6 +82,60 @@ impl WasmInner {
             .queue()
             .map_or_else(RepeatMode::default, FfiQueueControl::repeat_mode)
             .into()
+    }
+
+    pub(crate) fn reset_eq(&self) -> Result<(), FfiError> {
+        self.submit(QueueCommand::ResetEq)
+    }
+
+    pub(crate) fn set_action_at_item_end(
+        &self,
+        action: FfiActionAtItemEnd,
+    ) -> Result<(), FfiError> {
+        self.submit(QueueCommand::SetActionAtItemEnd(action.try_into()?))
+    }
+
+    pub(crate) fn set_crossfade_settings(
+        &self,
+        settings: FfiCrossfadeSettings,
+    ) -> Result<(), FfiError> {
+        let settings: CrossfadeSettings = settings.try_into()?;
+        self.submit(QueueCommand::ConfigureQueue(
+            QueueSettingsChange::Crossfade(settings),
+            When::Next,
+        ))
+    }
+
+    pub(crate) fn set_eq_gain(&self, band: u32, gain_db: f32) -> Result<(), FfiError> {
+        self.submit(QueueCommand::SetEqGain {
+            band: band as usize,
+            gain_db,
+        })
+    }
+
+    pub(crate) fn set_muted(&self, muted: bool) -> Result<(), FfiError> {
+        self.submit(QueueCommand::Mix(
+            DeckMixSettingsChange::Muted(muted),
+            When::Next,
+        ))
+    }
+
+    pub(crate) fn set_playback_order(&self, order: FfiPlaybackOrder) -> Result<(), FfiError> {
+        self.submit(QueueCommand::SetPlaybackOrder(order.try_into()?))
+    }
+
+    pub(crate) fn set_repeat_mode(&self, mode: FfiRepeatMode) -> Result<(), FfiError> {
+        let mode = RepeatMode::try_from(mode).map_err(|rejected| FfiError::InvalidArgument {
+            reason: format!("repeat mode {rejected:?} is not supported"),
+        })?;
+        self.submit(QueueCommand::SetRepeat(mode))
+    }
+
+    pub(crate) fn set_volume(&self, volume: f32) -> Result<(), FfiError> {
+        self.submit(QueueCommand::Mix(
+            DeckMixSettingsChange::Volume(volume.into()),
+            When::Next,
+        ))
     }
 
     pub(crate) fn volume(&self) -> f32 {

@@ -230,7 +230,7 @@ fn slice_fixed<const N: usize>(
     Ok((array, end))
 }
 
-fn bounds_error() -> DecodeError {
+const fn bounds_error() -> DecodeError {
     DecodeError::InvalidData {
         detail: "sample entry box extends past parent",
     }

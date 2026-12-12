@@ -271,24 +271,6 @@ struct SourceControl {
 }
 
 impl SourceControl {
-    fn make_seekable(&self) {
-        lock(&self.state).seekable = true;
-    }
-
-    fn block_after(&self, offset: usize) {
-        self.arm_after(offset, usize::MAX);
-        lock(&self.state).interrupt_kind = ErrorKind::WouldBlock;
-    }
-
-    fn release(&self) {
-        lock(&self.state).interrupts_remaining = 0;
-        self.input.notify();
-    }
-
-    fn seek_attempts(&self) -> Vec<(SeekFrom, Option<ErrorKind>)> {
-        lock(&self.state).seeks.clone()
-    }
-
     fn arm_after(&self, offset: usize, count: usize) {
         let mut state = lock(&self.state);
         let interrupt_at = state.pos.saturating_add(offset);
@@ -305,6 +287,24 @@ impl SourceControl {
         );
         state.interrupt_at = Some(pos);
         state.interrupts_remaining = count;
+    }
+
+    fn block_after(&self, offset: usize) {
+        self.arm_after(offset, usize::MAX);
+        lock(&self.state).interrupt_kind = ErrorKind::WouldBlock;
+    }
+
+    fn make_seekable(&self) {
+        lock(&self.state).seekable = true;
+    }
+
+    fn release(&self) {
+        lock(&self.state).interrupts_remaining = 0;
+        self.input.notify();
+    }
+
+    fn seek_attempts(&self) -> Vec<(SeekFrom, Option<ErrorKind>)> {
+        lock(&self.state).seeks.clone()
     }
 }
 

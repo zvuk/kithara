@@ -51,15 +51,15 @@ pub(crate) struct Taps {
 }
 
 impl Taps {
+    pub(crate) const fn has_any(&self) -> bool {
+        self.master.is_some() || self.output.is_some()
+    }
+
     pub(crate) fn slot(&mut self, tap: Tap) -> &mut Option<TapSlot> {
         match tap {
             Tap::Master => &mut self.master,
             Tap::Output => &mut self.output,
         }
-    }
-
-    pub(crate) const fn has_any(&self) -> bool {
-        self.master.is_some() || self.output.is_some()
     }
 }
 
@@ -140,6 +140,16 @@ impl RootView {
         }
     }
 
+    /// Whether the deck `grid_id` is in the session.
+    pub(crate) fn holds(&self, grid_id: BeatGridId) -> bool {
+        self.root.load().decks.contains(&grid_id)
+    }
+
+    /// Whether the session holds no deck.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.root.load().decks.is_empty()
+    }
+
     fn publish(
         &self,
         root: &HostRoot,
@@ -176,16 +186,6 @@ impl RootView {
         };
         drop(snapshot);
         self.root.store(Arc::new(next));
-    }
-
-    /// Whether the deck `grid_id` is in the session.
-    pub(crate) fn holds(&self, grid_id: BeatGridId) -> bool {
-        self.root.load().decks.contains(&grid_id)
-    }
-
-    /// Whether the session holds no deck.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.root.load().decks.is_empty()
     }
 
     delegate::delegate! {
@@ -383,15 +383,6 @@ impl<T, S> SessionState<T, S> {
         self.iteration_clock = now.map(|now| self.clock_at(now));
     }
 
-    /// The pass clock at `now`, with the delivery leads the session has now.
-    pub(crate) fn clock_at(&self, now: SessionFrame) -> crate::PassClock {
-        crate::PassClock {
-            now,
-            delivery: self.delivery(),
-            deck_delivery: self.deck_delivery(),
-        }
-    }
-
     /// Rejects a timed change that cannot reach the render executor in this pass.
     pub(crate) fn check_when(&self, when: When<SessionFrame>) -> Result<(), PlayError> {
         match when {
@@ -410,9 +401,13 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
-    /// The configured owner pump and worker wake allowances, plus one output block.
-    pub(crate) fn delivery(&self) -> FrameCount {
-        self.delivery_within(self.delivery_delay.unwrap_or_default())
+    /// The pass clock at `now`, with the delivery leads the session has now.
+    pub(crate) fn clock_at(&self, now: SessionFrame) -> crate::PassClock {
+        crate::PassClock {
+            now,
+            delivery: self.delivery(),
+            deck_delivery: self.deck_delivery(),
+        }
     }
 
     /// The owner pump allowance plus one output block: deck parts wake no worker.
@@ -422,6 +417,11 @@ impl<T, S> SessionState<T, S> {
                 .unwrap_or_default()
                 .min(crate::consts::SESSION_PUMP_INTERVAL),
         )
+    }
+
+    /// The configured owner pump and worker wake allowances, plus one output block.
+    pub(crate) fn delivery(&self) -> FrameCount {
+        self.delivery_within(self.delivery_delay.unwrap_or_default())
     }
 
     fn delivery_within(&self, duration: Duration) -> FrameCount {

@@ -16,6 +16,15 @@ pub struct DelayProfile {
 }
 
 impl DelayProfile {
+    /// Whether this decoded profile is an exact zero-delay anchor.
+    #[must_use]
+    pub const fn is_lossless(self) -> bool {
+        matches!(
+            self.codec,
+            AudioCodec::Flac | AudioCodec::Alac | AudioCodec::Pcm | AudioCodec::Ape
+        )
+    }
+
     /// Reference encoder bound in this profile's decoded clock.
     #[must_use]
     pub const fn table_frames(self) -> Option<u64> {
@@ -29,15 +38,6 @@ impl DelayProfile {
             _ => return None,
         };
         Some(encoder.saturating_add(self.decoder_frames))
-    }
-
-    /// Whether this decoded profile is an exact zero-delay anchor.
-    #[must_use]
-    pub const fn is_lossless(self) -> bool {
-        matches!(
-            self.codec,
-            AudioCodec::Flac | AudioCodec::Alac | AudioCodec::Pcm | AudioCodec::Ape
-        )
     }
 }
 
@@ -102,6 +102,21 @@ enum Resolution {
 }
 
 impl EncoderDelays {
+    pub(super) fn defer_profile(
+        &self,
+        variant: usize,
+        reason: DelayReason,
+    ) -> Option<EncoderDelay> {
+        let mut variants = self.variants.lock();
+        match variants
+            .entry(variant)
+            .or_insert(Resolution::PendingProfile(reason))
+        {
+            Resolution::Settled(delay) => Some(*delay),
+            Resolution::PendingProfile(_) => None,
+        }
+    }
+
     #[must_use]
     pub fn get(&self, variant: usize) -> Option<EncoderDelay> {
         self.variants
@@ -110,6 +125,16 @@ impl EncoderDelays {
             .and_then(|state| match state {
                 Resolution::Settled(delay) => Some(*delay),
                 Resolution::PendingProfile(_) => None,
+            })
+    }
+
+    pub(super) fn pending_profile(&self, variant: usize) -> Option<DelayReason> {
+        self.variants
+            .lock()
+            .get(&variant)
+            .and_then(|state| match state {
+                Resolution::PendingProfile(reason) => Some(*reason),
+                Resolution::Settled(_) => None,
             })
     }
 
@@ -126,31 +151,6 @@ impl EncoderDelays {
                 *state = Resolution::Settled(delay);
                 delay
             }
-        }
-    }
-
-    pub(super) fn pending_profile(&self, variant: usize) -> Option<DelayReason> {
-        self.variants
-            .lock()
-            .get(&variant)
-            .and_then(|state| match state {
-                Resolution::PendingProfile(reason) => Some(*reason),
-                Resolution::Settled(_) => None,
-            })
-    }
-
-    pub(super) fn defer_profile(
-        &self,
-        variant: usize,
-        reason: DelayReason,
-    ) -> Option<EncoderDelay> {
-        let mut variants = self.variants.lock();
-        match variants
-            .entry(variant)
-            .or_insert(Resolution::PendingProfile(reason))
-        {
-            Resolution::Settled(delay) => Some(*delay),
-            Resolution::PendingProfile(_) => None,
         }
     }
 

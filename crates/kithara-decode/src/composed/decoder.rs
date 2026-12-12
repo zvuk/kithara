@@ -83,6 +83,45 @@ where
         }
     }
 
+    fn apply_seek_outcome(&mut self, outcome: DemuxSeekOutcome) -> DecoderSeekOutcome {
+        self.past_eof = matches!(outcome, DemuxSeekOutcome::PastEof { .. });
+        self.prefill = match outcome {
+            DemuxSeekOutcome::Pending(reason) => Prefill::Seeking(reason),
+            DemuxSeekOutcome::Landed { .. } | DemuxSeekOutcome::PastEof { .. } => Prefill::Needed,
+        };
+        let outcome = match outcome {
+            DemuxSeekOutcome::Pending(reason) => DecoderSeekOutcome::Pending(reason),
+            DemuxSeekOutcome::Landed {
+                landed_at,
+                landed_byte,
+                preroll,
+            } => {
+                self.frame_offset = self.spec.frame_at(landed_at).unwrap_or(u64::MAX);
+                self.timeline = None;
+                self.timeline_gap_frames = 0;
+                DecoderSeekOutcome::Landed {
+                    landed_byte,
+                    landed_at,
+                    preroll,
+                    landed_frame: self.frame_offset,
+                    clock: if self.codec.spec().sample_rate.get()
+                        == self.demuxer.track_info().sample_rate
+                    {
+                        crate::LandingClock::Kept
+                    } else {
+                        crate::LandingClock::Restarted
+                    },
+                }
+            }
+            DemuxSeekOutcome::PastEof { duration } => {
+                self.pending_seek_target = None;
+                DecoderSeekOutcome::PastEof { duration }
+            }
+        };
+        self.emit_seek_signal(&outcome);
+        outcome
+    }
+
     /// Build the output `AudioChunk` from a just-filled pool buffer plus
     /// the demuxed frame's metadata. Inlined fields (rather than taking
     /// `&Frame<'_>`) so the caller can release the demuxer borrow before
@@ -157,6 +196,28 @@ where
             ..AudioChunkInfo::default()
         };
         AudioChunk::new(meta, buf)
+    }
+
+    fn chunk_pts(
+        &self,
+        frame_pts: Duration,
+        frames: u32,
+        decoded_pts: Option<Duration>,
+        prior_head_strip: u64,
+    ) -> Duration {
+        if frames == 0 {
+            frame_pts
+        } else if let Some(decoded_pts) = decoded_pts {
+            decoded_pts
+        } else {
+            let stripped = self.head_strip.frames().saturating_sub(prior_head_strip);
+            frame_pts.saturating_add(
+                self.codec
+                    .spec()
+                    .duration_for(stripped)
+                    .unwrap_or(Duration::MAX),
+            )
+        }
     }
 
     fn decode_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -307,28 +368,6 @@ where
         }
     }
 
-    fn chunk_pts(
-        &self,
-        frame_pts: Duration,
-        frames: u32,
-        decoded_pts: Option<Duration>,
-        prior_head_strip: u64,
-    ) -> Duration {
-        if frames == 0 {
-            frame_pts
-        } else if let Some(decoded_pts) = decoded_pts {
-            decoded_pts
-        } else {
-            let stripped = self.head_strip.frames().saturating_sub(prior_head_strip);
-            frame_pts.saturating_add(
-                self.codec
-                    .spec()
-                    .duration_for(stripped)
-                    .unwrap_or(Duration::MAX),
-            )
-        }
-    }
-
     fn seek_selected(
         &mut self,
         pos: Duration,
@@ -353,45 +392,6 @@ where
         }
         Ok(self.apply_seek_outcome(outcome))
     }
-
-    fn apply_seek_outcome(&mut self, outcome: DemuxSeekOutcome) -> DecoderSeekOutcome {
-        self.past_eof = matches!(outcome, DemuxSeekOutcome::PastEof { .. });
-        self.prefill = match outcome {
-            DemuxSeekOutcome::Pending(reason) => Prefill::Seeking(reason),
-            DemuxSeekOutcome::Landed { .. } | DemuxSeekOutcome::PastEof { .. } => Prefill::Needed,
-        };
-        let outcome = match outcome {
-            DemuxSeekOutcome::Pending(reason) => DecoderSeekOutcome::Pending(reason),
-            DemuxSeekOutcome::Landed {
-                landed_at,
-                landed_byte,
-                preroll,
-            } => {
-                self.frame_offset = self.spec.frame_at(landed_at).unwrap_or(u64::MAX);
-                self.timeline = None;
-                self.timeline_gap_frames = 0;
-                DecoderSeekOutcome::Landed {
-                    landed_byte,
-                    landed_at,
-                    preroll,
-                    landed_frame: self.frame_offset,
-                    clock: if self.codec.spec().sample_rate.get()
-                        == self.demuxer.track_info().sample_rate
-                    {
-                        crate::LandingClock::Kept
-                    } else {
-                        crate::LandingClock::Restarted
-                    },
-                }
-            }
-            DemuxSeekOutcome::PastEof { duration } => {
-                self.pending_seek_target = None;
-                DecoderSeekOutcome::PastEof { duration }
-            }
-        };
-        self.emit_seek_signal(&outcome);
-        outcome
-    }
 }
 
 impl<D, C, S> Decoder for ComposedDecoder<D, C, S>
@@ -400,16 +400,37 @@ where
     C: FrameCodec,
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
-        match self.origin {
-            PcmOriginState::Captured(origin) => Some(origin),
-            PcmOriginState::Observing(_) | PcmOriginState::Sealed => None,
+    fn duration(&self) -> Option<crate::DecoderDuration> {
+        match self.demuxer.duration()? {
+            crate::DecoderDuration::MediaEnd(end) => {
+                let (previous, resolved) = self.edit_projection()?;
+                Some(crate::DecoderDuration::MediaEnd(
+                    end.checked_add(previous)?.checked_sub(resolved)?,
+                ))
+            }
+            raw @ crate::DecoderDuration::RawLength(_) => Some(raw),
         }
     }
 
     fn flush_reader_signals(&mut self) {
         if let Some(hooks) = self.hooks.as_mut() {
             hooks.flush();
+        }
+    }
+
+    fn has_prepared_result(&self) -> bool {
+        matches!(
+            self.prefill,
+            Prefill::Buffered(
+                Ok(DecoderChunkOutcome::Chunk(_) | DecoderChunkOutcome::Eof) | Err(_)
+            )
+        ) || matches!(self.output, Some(Err(_)))
+    }
+
+    fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
+        match self.origin {
+            PcmOriginState::Captured(origin) => Some(origin),
+            PcmOriginState::Observing(_) | PcmOriginState::Sealed => None,
         }
     }
 
@@ -465,15 +486,6 @@ where
         Ok(outcome)
     }
 
-    fn has_prepared_result(&self) -> bool {
-        matches!(
-            self.prefill,
-            Prefill::Buffered(
-                Ok(DecoderChunkOutcome::Chunk(_) | DecoderChunkOutcome::Eof) | Err(_)
-            )
-        ) || matches!(self.output, Some(Err(_)))
-    }
-
     fn prepare_next_chunk(&mut self) {
         self.prepare_next_chunk_with_wait(PrepareWait::Wait);
     }
@@ -503,16 +515,31 @@ where
         }
     }
 
-    fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
-        self.seek_selected(pos, false, PrepareWait::Wait)
+    fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
+        self.prepare_seek_with_wait(PrepareWait::Wait)
     }
 
-    fn seek_with_wait(
+    fn prepare_seek_with_wait(
         &mut self,
-        pos: Duration,
         wait: PrepareWait,
-    ) -> DecodeResult<DecoderSeekOutcome> {
-        self.seek_selected(pos, false, wait)
+    ) -> DecodeResult<Option<DecoderSeekOutcome>> {
+        Ok(self
+            .demuxer
+            .prepare_seek_with_wait(wait)?
+            .map(|outcome| self.apply_seek_outcome(outcome)))
+    }
+
+    fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {
+        matches!(
+            self.prefill,
+            Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(_)))
+        )
+        .then(|| self.resolved_delay())
+        .flatten()
+    }
+
+    fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
+        self.seek_selected(pos, false, PrepareWait::Wait)
     }
 
     fn seek_prefix(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome> {
@@ -527,18 +554,21 @@ where
         self.seek_selected(pos, true, wait)
     }
 
-    fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
-        self.prepare_seek_with_wait(PrepareWait::Wait)
+    fn seek_with_wait(
+        &mut self,
+        pos: Duration,
+        wait: PrepareWait,
+    ) -> DecodeResult<DecoderSeekOutcome> {
+        self.seek_selected(pos, false, wait)
     }
 
-    fn prepare_seek_with_wait(
-        &mut self,
-        wait: PrepareWait,
-    ) -> DecodeResult<Option<DecoderSeekOutcome>> {
-        Ok(self
-            .demuxer
-            .prepare_seek_with_wait(wait)?
-            .map(|outcome| self.apply_seek_outcome(outcome)))
+    fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
+        self.encoder_delay = Some(delay);
+        let origin = self.source_media_origin();
+        if let Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(chunk))) = &mut self.prefill {
+            chunk.meta.media_origin = origin;
+        }
+        Ok(())
     }
 
     fn spec(&self) -> AudioSpec {
@@ -560,57 +590,6 @@ where
         self.head_strip.frames().max(modelled)
     }
 
-    fn update_byte_len(&self, len: u64) {
-        if let Some(handle) = &self.byte_len_handle {
-            handle.store(len, Ordering::Release);
-        }
-    }
-
-    fn duration(&self) -> Option<crate::DecoderDuration> {
-        match self.demuxer.duration()? {
-            crate::DecoderDuration::MediaEnd(end) => {
-                let (previous, resolved) = self.edit_projection()?;
-                Some(crate::DecoderDuration::MediaEnd(
-                    end.checked_add(previous)?.checked_sub(resolved)?,
-                ))
-            }
-            raw @ crate::DecoderDuration::RawLength(_) => Some(raw),
-        }
-    }
-
-    delegate::delegate! {
-        to self {
-            #[call(source_media_origin)]
-            fn media_origin(&self) -> Option<Duration>;
-            #[call(resolved_delay)]
-            fn encoder_delay(&self) -> Option<EncoderDelay>;
-            #[call(codec_delay_profile)]
-            fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
-        }
-        to self.demuxer {
-            fn input_state(&self) -> InputState;
-            fn release_input(&mut self) -> InputState;
-        }
-    }
-
-    fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {
-        matches!(
-            self.prefill,
-            Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(_)))
-        )
-        .then(|| self.resolved_delay())
-        .flatten()
-    }
-
-    fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
-        self.encoder_delay = Some(delay);
-        let origin = self.source_media_origin();
-        if let Prefill::Buffered(Ok(DecoderChunkOutcome::Chunk(chunk))) = &mut self.prefill {
-            chunk.meta.media_origin = origin;
-        }
-        Ok(())
-    }
-
     fn track_info(&self) -> crate::DecoderTrackInfo {
         let mut info = self.codec.track_info();
         if let Some((edit, media)) = self.resolved_edit() {
@@ -629,5 +608,26 @@ where
                 .then_some(crate::GaplessInfo::new(leading, trailing));
         }
         info
+    }
+
+    fn update_byte_len(&self, len: u64) {
+        if let Some(handle) = &self.byte_len_handle {
+            handle.store(len, Ordering::Release);
+        }
+    }
+
+    delegate::delegate! {
+        to self {
+            #[call(source_media_origin)]
+            fn media_origin(&self) -> Option<Duration>;
+            #[call(resolved_delay)]
+            fn encoder_delay(&self) -> Option<EncoderDelay>;
+            #[call(codec_delay_profile)]
+            fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
+        }
+        to self.demuxer {
+            fn input_state(&self) -> InputState;
+            fn release_input(&mut self) -> InputState;
+        }
     }
 }

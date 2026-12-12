@@ -5,7 +5,7 @@ use kithara::{
     platform::{
         CancelToken,
         sync::{Arc, Mutex},
-        tokio::{runtime::Handle, task::spawn_blocking_on},
+        tokio::{runtime::Handle, sync::watch::Receiver, task::spawn_blocking_on},
     },
     play::{DeckMixerConfig, ResourcePrep, TrackSettings, WarpControls},
     queue::{QueueConfig, QueueSettings, TrackStatus},
@@ -65,7 +65,7 @@ pub(crate) struct NativeInner {
     pub(super) queue: FfiQueueControl,
     /// The queue's seat in the process Host; taken only by `Drop`.
     pub(super) queue_owner: Option<HostOwned<PreparedQueue>>,
-    pub(super) sync: kithara::platform::tokio::sync::watch::Receiver<crate::types::FfiSyncSnapshot>,
+    pub(super) sync: Receiver<crate::types::FfiSyncSnapshot>,
     pub(super) event_bridge: Mutex<Option<EventBridge>>,
     pub(super) observer: Mutex<Option<Arc<dyn PlayerObserver>>>,
 }

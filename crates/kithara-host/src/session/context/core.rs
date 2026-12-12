@@ -6,6 +6,7 @@ use firewheel::{
     graph::{Edge, EdgeID, PortIdx},
     node::{AudioNode, NodeID, ProcStore},
 };
+use kithara_render::rt::StreamShape;
 use ringbuf::{
     HeapProd, HeapRb,
     traits::{Producer, Split},
@@ -42,26 +43,29 @@ impl SessionGraph {
         }
     }
 
-    fn observe(&mut self) {
-        if self.is_active() {
-            self.credits.observe(self.heartbeat());
-        } else {
-            self.credits.returned();
+    /// Settles returned SDK schedule storage before activation at the admitted geometry.
+    pub(crate) fn activate(&mut self, info: ActivateInfo) -> Result<SessionProcessor, GraphError> {
+        if !self.is_active() {
+            self.inner
+                .as_mut()
+                .expect("context is owned until drop")
+                .update()?;
         }
-    }
-
-    pub(crate) fn quiescent(&mut self) -> bool {
-        self.observe();
-        !self.reserved && self.credits.empty()
-    }
-
-    fn reserve(&mut self) -> Result<(), GraphError> {
-        self.observe();
-        if !self.reserved && !self.credits.available() {
-            return Err(GraphError::Full);
-        }
-        self.reserved = true;
-        Ok(())
+        self.reserve()?;
+        let processor = self
+            .inner
+            .as_mut()
+            .expect("context is owned until drop")
+            .activate(info)?;
+        self.credits.sent(self.heartbeat());
+        self.reserved = false;
+        let (stop, stopped) = HeapRb::new(1).split();
+        self.stop = Some(stop);
+        Ok(SessionProcessor::new(
+            processor,
+            usize::try_from(info.num_stream_out_channels).expect("output channels fit usize"),
+            stopped,
+        ))
     }
 
     pub(crate) fn add_node<T: AudioNode + 'static>(
@@ -92,6 +96,39 @@ impl SessionGraph {
             .map_err(GraphError::from)
     }
 
+    pub(crate) fn has_session_clock(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(clock) = &self.clock {
+            if self.output_starting {
+                return clock.initial();
+            }
+        }
+        self.stream_info().is_some()
+    }
+
+    pub(crate) fn negotiated_shape(&self) -> Option<StreamShape> {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(clock) = &self.clock {
+            let info = clock.info();
+            return Some(StreamShape::new(info.max_block_frames, info.sample_rate));
+        }
+        self.stream_info()
+            .map(|info| StreamShape::new(info.max_block_frames, info.sample_rate))
+    }
+
+    fn observe(&mut self) {
+        if self.is_active() {
+            self.credits.observe(self.heartbeat());
+        } else {
+            self.credits.returned();
+        }
+    }
+
+    pub(crate) fn quiescent(&mut self) -> bool {
+        self.observe();
+        !self.reserved && self.credits.empty()
+    }
+
     pub(crate) fn remove_node(&mut self, node: NodeID) -> Result<SmallVec<[Edge; 4]>, GraphError> {
         self.reserve()?;
         self.inner
@@ -99,6 +136,21 @@ impl SessionGraph {
             .expect("context is owned until drop")
             .remove_node(node)
             .map_err(GraphError::from)
+    }
+
+    pub(crate) fn request_deactivate(&mut self) {
+        if let Some(stop) = &mut self.stop {
+            let _ = stop.try_push(());
+        }
+    }
+
+    fn reserve(&mut self) -> Result<(), GraphError> {
+        self.observe();
+        if !self.reserved && !self.credits.available() {
+            return Err(GraphError::Full);
+        }
+        self.reserved = true;
+        Ok(())
     }
 
     /// Compiles reserved structural edits; Host settings use their scoped command channel.
@@ -116,61 +168,6 @@ impl SessionGraph {
             self.reserved = false;
         }
         Ok(())
-    }
-
-    /// Settles returned SDK schedule storage before activation at the admitted geometry.
-    pub(crate) fn activate(&mut self, info: ActivateInfo) -> Result<SessionProcessor, GraphError> {
-        if !self.is_active() {
-            self.inner
-                .as_mut()
-                .expect("context is owned until drop")
-                .update()?;
-        }
-        self.reserve()?;
-        let processor = self
-            .inner
-            .as_mut()
-            .expect("context is owned until drop")
-            .activate(info)?;
-        self.credits.sent(self.heartbeat());
-        self.reserved = false;
-        let (stop, stopped) = HeapRb::new(1).split();
-        self.stop = Some(stop);
-        Ok(SessionProcessor::new(
-            processor,
-            usize::try_from(info.num_stream_out_channels).expect("output channels fit usize"),
-            stopped,
-        ))
-    }
-
-    pub(crate) fn request_deactivate(&mut self) {
-        if let Some(stop) = &mut self.stop {
-            let _ = stop.try_push(());
-        }
-    }
-
-    pub(crate) fn has_session_clock(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(clock) = &self.clock {
-            if self.output_starting {
-                return clock.initial();
-            }
-        }
-        self.stream_info().is_some()
-    }
-
-    pub(crate) fn negotiated_shape(&self) -> Option<kithara_render::rt::StreamShape> {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(clock) = &self.clock {
-            let info = clock.info();
-            return Some(kithara_render::rt::StreamShape::new(
-                info.max_block_frames,
-                info.sample_rate,
-            ));
-        }
-        self.stream_info().map(|info| {
-            kithara_render::rt::StreamShape::new(info.max_block_frames, info.sample_rate)
-        })
     }
 
     delegate::delegate! {

@@ -32,6 +32,21 @@ pub(super) struct Timing {
 }
 
 impl Timing {
+    pub(super) fn clear(&mut self) {
+        self.intervals.clear();
+        self.decoded_at = None;
+        self.rate = None;
+    }
+
+    pub(super) fn decoded_pts(&self) -> Option<Duration> {
+        self.decoded_at
+            .or_else(|| self.intervals.front().map(|interval| interval.pts))
+    }
+
+    pub(super) fn is_complete(&self) -> bool {
+        self.intervals.is_empty()
+    }
+
     pub(super) fn push(
         &mut self,
         frame: Frame<'_>,
@@ -116,21 +131,6 @@ impl Timing {
             self.intervals.pop_front();
         }
         Ok(step)
-    }
-
-    pub(super) fn decoded_pts(&self) -> Option<Duration> {
-        self.decoded_at
-            .or_else(|| self.intervals.front().map(|interval| interval.pts))
-    }
-
-    pub(super) fn is_complete(&self) -> bool {
-        self.intervals.is_empty()
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.intervals.clear();
-        self.decoded_at = None;
-        self.rate = None;
     }
 }
 

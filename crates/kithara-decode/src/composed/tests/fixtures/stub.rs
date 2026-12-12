@@ -67,10 +67,6 @@ impl FrameCodec for ConstFrameCodec {
 }
 
 impl FrameCodec for LaggedQueueCodec {
-    fn needs_eof_drain(&self, _source_rate: u32) -> bool {
-        true
-    }
-
     fn decode_frame(
         &mut self,
         frame: crate::demuxer::Frame<'_>,
@@ -104,6 +100,10 @@ impl FrameCodec for LaggedQueueCodec {
     fn flush(&mut self) -> DecodeResult<()> {
         self.pending_pts = None;
         Ok(())
+    }
+
+    fn needs_eof_drain(&self, _source_rate: u32) -> bool {
+        true
     }
 
     fn spec(&self) -> AudioSpec {

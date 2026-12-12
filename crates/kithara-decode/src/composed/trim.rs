@@ -79,41 +79,6 @@ where
     C: FrameCodec,
     S: HasPool<f32>,
 {
-    pub(super) fn trim_seek_chunk(
-        &mut self,
-        buf: &mut SampleBuffer,
-        frames: &mut u32,
-        chunk_pts: &mut Duration,
-        frame_end: Duration,
-    ) -> DecodeResult<bool> {
-        if let Some(intent) = self.pending_seek_target {
-            let target = match intent {
-                SeekTrim::Nearest(target) | SeekTrim::Prefix(target) => target,
-            };
-            let decoded_end = chunk_pts.saturating_add(
-                self.codec
-                    .spec()
-                    .duration_for(u64::from(*frames))
-                    .unwrap_or(Duration::from_nanos(u64::MAX)),
-            );
-            if (*frames == 0 && frame_end <= target)
-                || (*frames > 0 && matches!(intent, SeekTrim::Nearest(_)) && decoded_end <= target)
-            {
-                return Ok(true);
-            }
-            if *frames > 0
-                && *chunk_pts < target
-                && self.trim_pcm_prefix(buf, frames, chunk_pts, intent, target)?
-            {
-                return Ok(true);
-            }
-            if *frames > 0 {
-                self.pending_seek_target = None;
-            }
-        }
-        Ok(false)
-    }
-
     fn trim_pcm_prefix(
         &mut self,
         buf: &mut SampleBuffer,
@@ -169,6 +134,41 @@ where
             }
         }
 
+        Ok(false)
+    }
+
+    pub(super) fn trim_seek_chunk(
+        &mut self,
+        buf: &mut SampleBuffer,
+        frames: &mut u32,
+        chunk_pts: &mut Duration,
+        frame_end: Duration,
+    ) -> DecodeResult<bool> {
+        if let Some(intent) = self.pending_seek_target {
+            let target = match intent {
+                SeekTrim::Nearest(target) | SeekTrim::Prefix(target) => target,
+            };
+            let decoded_end = chunk_pts.saturating_add(
+                self.codec
+                    .spec()
+                    .duration_for(u64::from(*frames))
+                    .unwrap_or(Duration::from_nanos(u64::MAX)),
+            );
+            if (*frames == 0 && frame_end <= target)
+                || (*frames > 0 && matches!(intent, SeekTrim::Nearest(_)) && decoded_end <= target)
+            {
+                return Ok(true);
+            }
+            if *frames > 0
+                && *chunk_pts < target
+                && self.trim_pcm_prefix(buf, frames, chunk_pts, intent, target)?
+            {
+                return Ok(true);
+            }
+            if *frames > 0 {
+                self.pending_seek_target = None;
+            }
+        }
         Ok(false)
     }
 }

@@ -100,7 +100,7 @@ pub(super) enum Prefill {
 }
 
 impl PcmOriginState {
-    pub(super) fn observe_packet(&mut self, frame: Option<Frame<'_>>, at_eof: bool) {
+    pub(super) const fn observe_packet(&mut self, frame: Option<Frame<'_>>, at_eof: bool) {
         if !at_eof
             && let Some(frame) = frame
             && let Self::Observing(packet) = self

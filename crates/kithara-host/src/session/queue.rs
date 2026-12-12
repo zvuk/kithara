@@ -1,9 +1,8 @@
-//! The Host queue: Host settings changes the session transport applies on
-//! its render clock, and the receipts that settle them on the session owner.
-
 use std::{convert::Infallible, num::NonZeroU32};
 
-use kithara_command::{LiveError, Outcome, Protocol, Receipt, Rejection, SendError, Seq, When};
+use kithara_command::{
+    LiveError, Outcome, Protocol, Receipt, Rejection, ScopedSender, SendError, Seq, When,
+};
 use kithara_config::ConfigOwner;
 use kithara_play::PlayError;
 use kithara_signal::{SessionEpoch, SessionFrame};
@@ -90,6 +89,27 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
     type At = When<SessionFrame>;
     type Output = Result<Option<Seq>, PlayError>;
 
+    /// Without a render graph a change applies at once, since no clock runs
+    /// to place a frame on. With one, the Host accepts it and the transport
+    /// applies it on its frame.
+    fn exec_live(
+        &mut self,
+        change: HostSettingsChange,
+        at: Self::At,
+        _cx: &mut (),
+    ) -> Self::Output {
+        self.check_when(at)?;
+        if self.channel.is_none() {
+            self.settings.apply(change)?;
+            if let HostSettingsChange::Tempo(tempo) = change {
+                self.timeline.initial_tempo(tempo);
+            }
+            self.publish_root();
+            return Ok(None);
+        }
+        self.place(None, change, at)
+    }
+
     /// The owner restarts the output route at the new rate; the render graph
     /// never sees it, so no frame can carry a rate change. A restart that
     /// fails keeps the rate, and the next restart starts the output at it.
@@ -111,27 +131,6 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
     /// changes on.
     fn exec_tempo(&mut self, value: Tempo, at: Self::At, cx: &mut ()) -> Self::Output {
         self.exec_live(HostSettingsChange::Tempo(value), at, cx)
-    }
-
-    /// Without a render graph a change applies at once, since no clock runs
-    /// to place a frame on. With one, the Host accepts it and the transport
-    /// applies it on its frame.
-    fn exec_live(
-        &mut self,
-        change: HostSettingsChange,
-        at: Self::At,
-        _cx: &mut (),
-    ) -> Self::Output {
-        self.check_when(at)?;
-        if self.channel.is_none() {
-            self.settings.apply(change)?;
-            if let HostSettingsChange::Tempo(tempo) = change {
-                self.timeline.initial_tempo(tempo);
-            }
-            self.publish_root();
-            return Ok(None);
-        }
-        self.place(None, change, at)
     }
 }
 
@@ -197,11 +196,7 @@ pub(crate) struct Moved {
 
 pub(crate) fn settle_root_receipts<T, S>(state: &mut SessionState<T, S>) {
     let mut moved = Vec::new();
-    while let Some(receipt) = state
-        .channel
-        .as_mut()
-        .and_then(kithara_command::ScopedSender::root_receipt)
-    {
+    while let Some(receipt) = state.channel.as_mut().and_then(ScopedSender::root_receipt) {
         settle_receipt(state, &receipt, &mut moved);
     }
     place_moved(state, moved);

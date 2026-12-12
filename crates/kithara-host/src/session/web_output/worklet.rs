@@ -42,6 +42,34 @@ impl HostOutput {
         }
     }
 
+    fn copy_chunk(
+        &self,
+        left: &Float32Array,
+        right: &Float32Array,
+        cursor: u32,
+        count: usize,
+    ) -> Result<u32, JsValue> {
+        let end = cursor
+            .checked_add(u32::try_from(count).map_err(|_| JsValue::from_str("web chunk overflow"))?)
+            .ok_or_else(|| JsValue::from_str("web chunk overflow"))?;
+        let left_prefix = self
+            .left
+            .get(..count)
+            .ok_or_else(|| JsValue::from_str("web left prefix overflow"))?;
+        let right_prefix = self
+            .right
+            .get(..count)
+            .ok_or_else(|| JsValue::from_str("web right prefix overflow"))?;
+        if cursor == 0 && end == left.length() {
+            left.copy_from(left_prefix);
+            right.copy_from(right_prefix);
+        } else {
+            left.subarray(cursor, end).copy_from(left_prefix);
+            right.subarray(cursor, end).copy_from(right_prefix);
+        }
+        Ok(end)
+    }
+
     fn render_chunk(&mut self, count: usize, now: f64) -> Result<(), JsValue> {
         let samples = count
             .checked_mul(2)
@@ -83,34 +111,6 @@ impl HostOutput {
             *right = *sample.get(1).expect("a stereo chunk has its right sample");
         }
         Ok(())
-    }
-
-    fn copy_chunk(
-        &self,
-        left: &Float32Array,
-        right: &Float32Array,
-        cursor: u32,
-        count: usize,
-    ) -> Result<u32, JsValue> {
-        let end = cursor
-            .checked_add(u32::try_from(count).map_err(|_| JsValue::from_str("web chunk overflow"))?)
-            .ok_or_else(|| JsValue::from_str("web chunk overflow"))?;
-        let left_prefix = self
-            .left
-            .get(..count)
-            .ok_or_else(|| JsValue::from_str("web left prefix overflow"))?;
-        let right_prefix = self
-            .right
-            .get(..count)
-            .ok_or_else(|| JsValue::from_str("web right prefix overflow"))?;
-        if cursor == 0 && end == left.length() {
-            left.copy_from(left_prefix);
-            right.copy_from(right_prefix);
-        } else {
-            left.subarray(cursor, end).copy_from(left_prefix);
-            right.subarray(cursor, end).copy_from(right_prefix);
-        }
-        Ok(end)
     }
 }
 

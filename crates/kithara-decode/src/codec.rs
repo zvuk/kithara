@@ -128,18 +128,9 @@ pub(crate) trait FrameCodec: Send + 'static {
         out: &mut SampleBuffer,
     ) -> DecodeResult<DecodedPacket>;
 
-    /// Whether one decoded buffer still contains presentation intervals to emit.
-    fn has_output(&self) -> bool {
-        false
-    }
-
-    /// Emit the next buffered interval before another encoded frame is consumed.
-    fn take_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
-        out.clear();
-        Ok(DecodedPacket::new(
-            0,
-            crate::demuxer::PacketMetadata::default(),
-        ))
+    /// Profile established by the actual decoder.
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        None
     }
 
     /// Codec-owned presentation time of the most recent non-empty PCM output.
@@ -147,16 +138,6 @@ pub(crate) trait FrameCodec: Send + 'static {
     /// use that value as a chunk position only when output is non-empty.
     /// `None` uses synchronous packet timing and infers leading strip from its duration.
     fn decoded_pts(&self) -> Option<Duration> {
-        None
-    }
-
-    /// Decoded sample clock before codec-embedded output resampling.
-    fn native_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
-
-    /// Profile established by the actual decoder.
-    fn decoded_codec(&self) -> Option<AudioCodec> {
         None
     }
 
@@ -174,6 +155,21 @@ pub(crate) trait FrameCodec: Send + 'static {
     /// Returns [`crate::DecodeError`] when the codec rejects the
     /// reset.
     fn flush(&mut self) -> DecodeResult<()>;
+
+    /// Whether one decoded buffer still contains presentation intervals to emit.
+    fn has_output(&self) -> bool {
+        false
+    }
+
+    /// Translation from raw packet coordinates to the emitted PCM clock.
+    fn media_time_rebase(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+
+    /// Decoded sample clock before codec-embedded output resampling.
+    fn native_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
 
     /// Whether demux EOF must drive empty-frame decode calls until the codec
     /// returns zero frames. The default preserves the fused sample-rate
@@ -201,9 +197,13 @@ pub(crate) trait FrameCodec: Send + 'static {
     /// PCM output specification.
     fn spec(&self) -> AudioSpec;
 
-    /// Translation from raw packet coordinates to the emitted PCM clock.
-    fn media_time_rebase(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
+    /// Emit the next buffered interval before another encoded frame is consumed.
+    fn take_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
+        out.clear();
+        Ok(DecodedPacket::new(
+            0,
+            crate::demuxer::PacketMetadata::default(),
+        ))
     }
 
     /// Decoder-owned packet-time bias removed before the first PCM frame.

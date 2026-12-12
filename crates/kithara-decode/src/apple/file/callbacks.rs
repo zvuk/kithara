@@ -63,8 +63,60 @@ impl CallbackCtx {
         }
     }
 
-    pub(super) fn size_mode(&self) -> SizeMode {
-        self.size.get()
+    pub(super) fn finish_packet(&self) -> DecodeResult<()> {
+        let position = self
+            .packet_window
+            .borrow_mut()
+            .as_mut()
+            .and_then(|window| window.active.take())
+            .map(|range| range.position);
+        if let Some(position) = position {
+            self.source
+                .borrow_mut()
+                .seek(SeekFrom::Start(position))
+                .map_err(DecodeError::backend)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_read(
+        &self,
+        read: Result<AudioFilePacketRead, OSStatus>,
+        operation: &str,
+    ) -> DecodeResult<AudioFilePacketRead> {
+        let staged = self
+            .packet_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|window| window.active.is_some());
+        if let Some(error) = self.last_error.take() {
+            let error = DecodeError::backend(error);
+            if staged
+                || read.is_err()
+                || error.pending_reason().is_some()
+                || error.classify() == ErrorClass::VariantChange
+            {
+                return Err(error);
+            }
+        }
+        read.map_err(|status| {
+            DecodeError::backend(Error::other(format!(
+                "{operation} failed: {}",
+                os_status_to_string(status)
+            )))
+        })
+    }
+
+    fn read_full(source: &mut BoxedSource, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let mut filled = 0;
+        while filled < bytes.len() {
+            let count = source.read(&mut bytes[filled..])?;
+            if count == 0 {
+                break;
+            }
+            filled += count;
+        }
+        Ok(filled)
     }
 
     pub(super) fn set_packet_window(&self, bytes: ByteBuffer) {
@@ -72,6 +124,10 @@ impl CallbackCtx {
             bytes,
             active: None,
         });
+    }
+
+    pub(super) const fn size_mode(&self) -> SizeMode {
+        self.size.get()
     }
 
     pub(super) fn stage_packet(&self, start: u64) -> DecodeResult<()> {
@@ -138,62 +194,6 @@ impl CallbackCtx {
             at_eof: len < window.bytes.len(),
             position: previous,
         });
-        Ok(())
-    }
-
-    fn read_full(source: &mut BoxedSource, bytes: &mut [u8]) -> std::io::Result<usize> {
-        let mut filled = 0;
-        while filled < bytes.len() {
-            let count = source.read(&mut bytes[filled..])?;
-            if count == 0 {
-                break;
-            }
-            filled += count;
-        }
-        Ok(filled)
-    }
-
-    pub(super) fn finish_read(
-        &self,
-        read: Result<AudioFilePacketRead, OSStatus>,
-        operation: &str,
-    ) -> DecodeResult<AudioFilePacketRead> {
-        let staged = self
-            .packet_window
-            .borrow()
-            .as_ref()
-            .is_some_and(|window| window.active.is_some());
-        if let Some(error) = self.last_error.take() {
-            let error = DecodeError::backend(error);
-            if staged
-                || read.is_err()
-                || error.pending_reason().is_some()
-                || error.classify() == ErrorClass::VariantChange
-            {
-                return Err(error);
-            }
-        }
-        read.map_err(|status| {
-            DecodeError::backend(Error::other(format!(
-                "{operation} failed: {}",
-                os_status_to_string(status)
-            )))
-        })
-    }
-
-    pub(super) fn finish_packet(&self) -> DecodeResult<()> {
-        let position = self
-            .packet_window
-            .borrow_mut()
-            .as_mut()
-            .and_then(|window| window.active.take())
-            .map(|range| range.position);
-        if let Some(position) = position {
-            self.source
-                .borrow_mut()
-                .seek(SeekFrom::Start(position))
-                .map_err(DecodeError::backend)?;
-        }
         Ok(())
     }
 }

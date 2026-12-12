@@ -68,11 +68,6 @@ impl OfflineTaskRoute {
         })
     }
 
-    pub(super) fn wake(&self) {
-        self.notify.notify_one();
-        self.tick();
-    }
-
     fn tick(&self) -> bool {
         let Some(mut task) = self.task.lock().take() else {
             return false;
@@ -97,6 +92,11 @@ impl OfflineTaskRoute {
                 false
             }
         }
+    }
+
+    pub(super) fn wake(&self) {
+        self.notify.notify_one();
+        self.tick();
     }
 }
 
@@ -148,13 +148,13 @@ mod tests {
     }
 
     impl Task for LocalTask {
+        fn on_cancel(&mut self) {
+            self.cancelled.set(true);
+        }
+
         fn tick(&mut self) -> TickResult {
             self.ticks.set(self.ticks.get() + 1);
             TickResult::Waiting
-        }
-
-        fn on_cancel(&mut self) {
-            self.cancelled.set(true);
         }
     }
 

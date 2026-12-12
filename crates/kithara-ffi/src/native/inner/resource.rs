@@ -54,47 +54,6 @@ impl ResourceFactory {
         }
     }
 
-    pub(super) fn setup_hls_aes(&self, processor: Arc<dyn FfiKeyProcessor>) {
-        let salt = salt::drm_lowercase_hex_salt();
-        let mut rule_headers = HashMap::new();
-        rule_headers.insert(SALT_HEADER.to_string(), salt.clone());
-        let rule = FfiKeyRule {
-            processor,
-            headers: Some(rule_headers),
-            query_params: None,
-            domains: vec!["*".to_string()],
-            salt: Some(salt),
-        };
-        self.setup_hls_aes_with_rule(rule);
-    }
-
-    pub(super) fn setup_hls_aes_with_rule(&self, rule: FfiKeyRule) {
-        if let Some(headers) = rule.headers.as_ref() {
-            for (k, v) in headers {
-                self.player_headers.insert(k.clone(), v.clone());
-            }
-        }
-        if let Some(salt) = rule.salt.as_ref() {
-            self.player_headers
-                .insert(SALT_HEADER.to_string(), salt.clone());
-        }
-
-        let processor_rule = build_processor_rule(rule);
-        let mut opts = self.key_options.lock();
-        let mut registry = opts.key_registry.take().unwrap_or_default();
-        registry.register(Arc::new(DomainKeyPolicy::new([processor_rule])));
-        *opts = KeyOptions::builder().key_registry(registry).build();
-    }
-
-    pub(super) fn setup_network(&self, auth_token: String) {
-        if auth_token.is_empty() {
-            self.player_headers.remove(AUTH_TOKEN_HEADER);
-        } else {
-            self.player_headers
-                .insert(AUTH_TOKEN_HEADER.to_string(), auth_token);
-        }
-    }
-
     fn build_resource_config(
         &self,
         item: &AudioPlayerItem,
@@ -180,6 +139,47 @@ impl ResourceFactory {
             None
         } else {
             Some(merged)
+        }
+    }
+
+    pub(super) fn setup_hls_aes(&self, processor: Arc<dyn FfiKeyProcessor>) {
+        let salt = salt::drm_lowercase_hex_salt();
+        let mut rule_headers = HashMap::new();
+        rule_headers.insert(SALT_HEADER.to_string(), salt.clone());
+        let rule = FfiKeyRule {
+            processor,
+            headers: Some(rule_headers),
+            query_params: None,
+            domains: vec!["*".to_string()],
+            salt: Some(salt),
+        };
+        self.setup_hls_aes_with_rule(rule);
+    }
+
+    pub(super) fn setup_hls_aes_with_rule(&self, rule: FfiKeyRule) {
+        if let Some(headers) = rule.headers.as_ref() {
+            for (k, v) in headers {
+                self.player_headers.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(salt) = rule.salt.as_ref() {
+            self.player_headers
+                .insert(SALT_HEADER.to_string(), salt.clone());
+        }
+
+        let processor_rule = build_processor_rule(rule);
+        let mut opts = self.key_options.lock();
+        let mut registry = opts.key_registry.take().unwrap_or_default();
+        registry.register(Arc::new(DomainKeyPolicy::new([processor_rule])));
+        *opts = KeyOptions::builder().key_registry(registry).build();
+    }
+
+    pub(super) fn setup_network(&self, auth_token: String) {
+        if auth_token.is_empty() {
+            self.player_headers.remove(AUTH_TOKEN_HEADER);
+        } else {
+            self.player_headers
+                .insert(AUTH_TOKEN_HEADER.to_string(), auth_token);
         }
     }
 

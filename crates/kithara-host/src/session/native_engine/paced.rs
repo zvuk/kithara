@@ -1,9 +1,11 @@
 use std::num::NonZeroU32;
 
 use bevy_platform::time::Instant as ProcessInstant;
-use firewheel::{ActivateInfo, backend::BackendProcessInfo, node::StreamStatus};
+use firewheel::{
+    ActivateInfo, backend::BackendProcessInfo, error::ActivateError, node::StreamStatus,
+};
 use kithara_platform::{
-    sync::mpsc,
+    sync::{mpsc, mpsc::RecvTimeoutError},
     thread::{JoinHandle, spawn_named},
     time::{Duration, Instant as ClockInstant},
 };
@@ -35,7 +37,7 @@ impl PacedStream {
         );
         ctx.cycle_detected().map_err(|error| error.to_string())?;
         if ctx.is_active() {
-            return Err(firewheel::error::ActivateError::AlreadyActive.to_string());
+            return Err(ActivateError::AlreadyActive.to_string());
         }
         let num_stream_out_channels =
             u32::try_from(consts::PACED_OUTPUT_CHANNELS).map_err(|error| error.to_string())?;
@@ -88,8 +90,8 @@ fn pace_loop(
             break;
         }
         match stop_rx.recv_timeout(next_due) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
         }
 
         processor.render(

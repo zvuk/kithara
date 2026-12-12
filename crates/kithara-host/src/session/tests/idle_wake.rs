@@ -65,14 +65,21 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
         session
     }
 
-    fn visit<F>(&mut self, mut visit: F)
-    where
-        F: FnMut(&mut D, &mut Outbox<'_>, DeckPass<'_>),
-    {
-        self.state
-            .owner
-            .with_deck(self.id, &mut |deck, out, pass| visit(deck, out, pass))
-            .expect("deck");
+    fn assert_stays_suspended(&mut self) {
+        self.state.owner.pass();
+        assert_eq!(self.state.output_phase, OutputPhase::Suspended);
+        assert!(self.state.stream.is_none());
+    }
+
+    fn assert_woken(&mut self) {
+        self.state.owner.pass();
+        assert_eq!(self.state.output_phase, OutputPhase::Running);
+        assert!(self.state.stream.is_some());
+    }
+
+    fn audible(&mut self) {
+        wait_until_blocking(Duration::from_secs(2), "resumed audio", || self.step())
+            .expect("output resumes");
     }
 
     fn pass(&mut self) {
@@ -88,6 +95,20 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
             }
         });
         self.state.owner.pass();
+    }
+
+    fn settle_idle(&mut self) {
+        let dispatcher_capacity = ChannelConfig::builder().build().values().capacity.get();
+        let settled = wait_until_blocking(Duration::from_secs(2), "deck releases output", || {
+            self.step();
+            let mut idle = false;
+            self.visit(|deck, out, _| {
+                // A settled deck can still owe the host a dispatcher receipt.
+                idle = !deck.wants_output() && out.dispatcher_available() == dispatcher_capacity;
+            });
+            idle
+        });
+        assert!(settled.is_ok(), "deck did not release output: {settled:?}");
     }
 
     fn step(&mut self) -> bool {
@@ -119,67 +140,38 @@ impl<D: HostedDeck<TestPools>> HostedIdle<D> {
         assert!(self.state.stream.is_none());
     }
 
+    fn visit<F>(&mut self, mut visit: F)
+    where
+        F: FnMut(&mut D, &mut Outbox<'_>, DeckPass<'_>),
+    {
+        self.state
+            .owner
+            .with_deck(self.id, &mut |deck, out, pass| visit(deck, out, pass))
+            .expect("deck");
+    }
+
     fn wants_output(&mut self) -> bool {
         let mut wants = false;
         self.visit(|deck, _, _| wants = deck.wants_output());
         wants
     }
-
-    fn settle_idle(&mut self) {
-        let dispatcher_capacity = ChannelConfig::builder().build().values().capacity.get();
-        let settled = wait_until_blocking(Duration::from_secs(2), "deck releases output", || {
-            self.step();
-            let mut idle = false;
-            self.visit(|deck, out, _| {
-                // A settled deck can still owe the host a dispatcher receipt.
-                idle = !deck.wants_output() && out.dispatcher_available() == dispatcher_capacity;
-            });
-            idle
-        });
-        assert!(settled.is_ok(), "deck did not release output: {settled:?}");
-    }
-
-    fn assert_stays_suspended(&mut self) {
-        self.state.owner.pass();
-        assert_eq!(self.state.output_phase, OutputPhase::Suspended);
-        assert!(self.state.stream.is_none());
-    }
-
-    fn assert_woken(&mut self) {
-        self.state.owner.pass();
-        assert_eq!(self.state.output_phase, OutputPhase::Running);
-        assert!(self.state.stream.is_some());
-    }
-
-    fn audible(&mut self) {
-        wait_until_blocking(Duration::from_secs(2), "resumed audio", || self.step())
-            .expect("output resumes");
-    }
 }
 
 impl HostedIdle<Queue<TestPools>> {
-    fn queue(autoplay: bool) -> Self {
-        Self::queue_with_load_cap(autoplay, 3)
-    }
-
-    fn queue_with_load_cap(autoplay: bool, max_concurrent_loads: usize) -> Self {
-        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
-        Self::new(Queue::new(
-            QueueConfig::builder()
-                .prep(
-                    ResourcePrep::builder()
-                        .worker(worker)
-                        .block_on_underrun(true)
-                        .build(),
-                )
-                .max_concurrent_loads(
-                    NonZeroUsize::new(max_concurrent_loads).expect("non-zero cap"),
-                )
-                .should_autoplay(autoplay)
-                .preload_lead(Duration::ZERO)
-                .action_at_item_end(ActionAtItemEnd::None)
-                .build(),
-        ))
+    fn append(&mut self) -> TrackId {
+        let id = TrackId::allocate();
+        self.command(QueueCommand::Append {
+            id,
+            position: Position::ZERO,
+            source: TrackSource::Uri(
+                self.source
+                    .path()
+                    .join("wake.wav")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        });
+        id
     }
 
     fn command(&mut self, command: QueueCommand<TestPools>) {
@@ -202,28 +194,36 @@ impl HostedIdle<Queue<TestPools>> {
         answer.expect("queue command");
     }
 
-    fn append(&mut self) -> TrackId {
-        let id = TrackId::allocate();
-        self.command(QueueCommand::Append {
-            id,
-            position: Position::ZERO,
-            source: TrackSource::Uri(
-                self.source
-                    .path()
-                    .join("wake.wav")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        });
-        id
-    }
-
     fn current(&mut self, id: TrackId) -> bool {
         let mut current = false;
         self.visit(|deck, _, _| {
             current = deck.control().current().is_some_and(|entry| entry.id == id);
         });
         current
+    }
+
+    fn queue(autoplay: bool) -> Self {
+        Self::queue_with_load_cap(autoplay, 3)
+    }
+
+    fn queue_with_load_cap(autoplay: bool, max_concurrent_loads: usize) -> Self {
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+        Self::new(Queue::new(
+            QueueConfig::builder()
+                .prep(
+                    ResourcePrep::builder()
+                        .worker(worker)
+                        .block_on_underrun(true)
+                        .build(),
+                )
+                .max_concurrent_loads(
+                    NonZeroUsize::new(max_concurrent_loads).expect("non-zero cap"),
+                )
+                .should_autoplay(autoplay)
+                .preload_lead(Duration::ZERO)
+                .action_at_item_end(ActionAtItemEnd::None)
+                .build(),
+        ))
     }
 
     fn track_status(&mut self, id: TrackId) -> Option<QueueTrackStatus> {
@@ -376,19 +376,19 @@ struct ReceiptStagerDeck {
 }
 
 impl HostedDeck<TestPools> for ReceiptStagerDeck {
-    fn wants_output(&self) -> bool {
-        false
+    fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        Ok(())
     }
 
-    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
-        Some(&self.worker)
-    }
+    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
+    fn hold(&mut self, _waker: std::task::Waker) {}
 
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
 
-    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+    fn release(&mut self) {}
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         if matches!(receipt, TrackReceipt::Deck { .. }) && !self.restaged {
@@ -400,12 +400,13 @@ impl HostedDeck<TestPools> for ReceiptStagerDeck {
 
     fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
 
-    fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        Ok(())
+    fn wants_output(&self) -> bool {
+        false
     }
 
-    fn hold(&mut self, _waker: std::task::Waker) {}
-    fn release(&mut self) {}
+    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
+        Some(&self.worker)
+    }
 }
 
 #[kithara::test(tokio)]
@@ -479,25 +480,23 @@ impl TrackDeck {
 }
 
 impl HostedDeck<TestPools> for TrackDeck {
-    delegate::delegate! {
-        to self.track {
-            fn wants_output(&self) -> bool;
-        }
+    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        self.track.apply(TrackCommand::Release, out).map(|_| ())
     }
 
-    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
-        Some(&self.prep.worker)
-    }
+    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
 
-    fn resource_prep(&self) -> Option<&ResourcePrep<TestPools>> {
-        Some(&self.prep)
-    }
+    fn hold(&mut self, _waker: std::task::Waker) {}
 
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::default()
     }
 
-    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+    fn release(&mut self) {}
+
+    fn resource_prep(&self) -> Option<&ResourcePrep<TestPools>> {
+        Some(&self.prep)
+    }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         self.track.settle(receipt, out);
@@ -507,12 +506,15 @@ impl HostedDeck<TestPools> for TrackDeck {
         self.track.tick(pass.now, out);
     }
 
-    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        self.track.apply(TrackCommand::Release, out).map(|_| ())
+    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
+        Some(&self.prep.worker)
     }
 
-    fn hold(&mut self, _waker: std::task::Waker) {}
-    fn release(&mut self) {}
+    delegate::delegate! {
+        to self.track {
+            fn wants_output(&self) -> bool;
+        }
+    }
 }
 
 impl HostedIdle<TrackDeck> {

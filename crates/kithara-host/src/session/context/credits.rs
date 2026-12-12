@@ -14,9 +14,12 @@ impl Credits {
         }
     }
 
-    pub(super) fn returned(&mut self) {
-        self.sent = 0;
-        self.progress = None;
+    pub(super) fn available(&self) -> bool {
+        self.sent < self.capacity
+    }
+
+    pub(super) fn empty(&self) -> bool {
+        self.sent == 0
     }
 
     /// Poll precedes publication: two observed advances prove a poll after the latest push.
@@ -33,12 +36,9 @@ impl Credits {
         }
     }
 
-    pub(super) fn available(&self) -> bool {
-        self.sent < self.capacity
-    }
-
-    pub(super) fn empty(&self) -> bool {
-        self.sent == 0
+    pub(super) fn returned(&mut self) {
+        self.sent = 0;
+        self.progress = None;
     }
 
     pub(super) fn sent(&mut self, frame: i64) {

@@ -162,6 +162,12 @@ pub(crate) struct ManualRingSession {
 }
 
 impl ManualRingSession {
+    /// What a deck joins this session with. The ring backend drives the
+    /// device callback's processor.
+    pub(crate) fn binding(&self) -> SessionOutputView {
+        self.view().output.clone()
+    }
+
     pub(crate) fn clock_samples(&self) -> Result<u64, RingSessionError> {
         self.ensure_available()?;
         Ok(self.snapshot.lock().clock_samples)
@@ -170,6 +176,18 @@ impl ManualRingSession {
     pub(crate) fn committed_frames(&self) -> Result<u64, RingSessionError> {
         self.ensure_available()?;
         Ok(self.snapshot.lock().committed_frames)
+    }
+
+    pub(crate) fn configure(
+        &self,
+        change: HostSettingsChange,
+        at: When<SessionFrame>,
+    ) -> Result<Result<(), PlayError>, RingSessionError> {
+        self.post(|reply_tx| RingMsg::Configure {
+            change,
+            at,
+            reply_tx,
+        })
     }
 
     /// `no_block`: sync credit-reply bridge to the dedicated ring-session worker.
@@ -219,21 +237,6 @@ impl ManualRingSession {
         Ok(())
     }
 
-    /// Pumps the session once, as its owner does on its interval; call from a
-    /// blocking control thread.
-    pub(crate) fn tick(&self) -> Result<Result<(), SessionError>, RingSessionError> {
-        self.ensure_available()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let Some(cmd_tx) = self.cmd_tx.lock().clone() else {
-            return self.worker_failure();
-        };
-        let sent = cmd_tx.send(RingMsg::Tick { reply_tx });
-        if sent.is_err() {
-            return self.worker_failure();
-        }
-        reply_rx.recv().map_or_else(|_| self.worker_failure(), Ok)
-    }
-
     /// Runs `cmd` and waits for whether it applied; call from a blocking
     /// control thread.
     pub(crate) fn install(
@@ -244,20 +247,15 @@ impl ManualRingSession {
         self.post(|reply_tx| RingMsg::Install { id, bus, reply_tx })
     }
 
-    pub(crate) fn remove(&self, id: BeatGridId) -> Result<Result<(), PlayError>, RingSessionError> {
-        self.post(|reply_tx| RingMsg::Remove { id, reply_tx })
-    }
-
-    pub(crate) fn configure(
-        &self,
-        change: HostSettingsChange,
-        at: When<SessionFrame>,
-    ) -> Result<Result<(), PlayError>, RingSessionError> {
-        self.post(|reply_tx| RingMsg::Configure {
-            change,
-            at,
-            reply_tx,
-        })
+    fn join_worker(&self) -> Result<(), RingSessionError> {
+        let Some(worker) = self.worker.lock().take() else {
+            return Ok(());
+        };
+        worker
+            .join()
+            .map_err(|payload| RingSessionError::WorkerPanicked {
+                message: panic_message(payload.as_ref()),
+            })
     }
 
     fn post(
@@ -275,46 +273,13 @@ impl ManualRingSession {
         reply_rx.recv().map_or_else(|_| self.worker_failure(), Ok)
     }
 
-    /// What the transport last committed; `None` while a route restart holds
-    /// the session grid.
-    pub(crate) fn transport(&self) -> Result<Option<SessionTransportSnapshot>, RingSessionError> {
-        self.ensure_available()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let Some(cmd_tx) = self.cmd_tx.lock().clone() else {
-            return self.worker_failure();
-        };
-        if cmd_tx.send(RingMsg::Transport { reply_tx }).is_err() {
-            return self.worker_failure();
-        }
-        reply_rx.recv().map_or_else(|_| self.worker_failure(), Ok)
-    }
-
-    /// What a deck joins this session with. The ring backend drives the
-    /// device callback's processor.
-    pub(crate) fn binding(&self) -> SessionOutputView {
-        self.view().output.clone()
-    }
-
-    fn view(&self) -> &RootView {
-        self.view
-            .get()
-            .expect("invariant: a started ring session holds its view")
-    }
-
-    fn join_worker(&self) -> Result<(), RingSessionError> {
-        let Some(worker) = self.worker.lock().take() else {
-            return Ok(());
-        };
-        worker
-            .join()
-            .map_err(|payload| RingSessionError::WorkerPanicked {
-                message: panic_message(payload.as_ref()),
-            })
-    }
-
     pub(crate) fn pre_arm_error(&self) -> Result<Option<RingRenderError>, RingSessionError> {
         self.ensure_available()?;
         Ok(self.probe.pre_arm_error())
+    }
+
+    pub(crate) fn remove(&self, id: BeatGridId) -> Result<Result<(), PlayError>, RingSessionError> {
+        self.post(|reply_tx| RingMsg::Remove { id, reply_tx })
     }
 
     /// `no_block`: explicit shutdown joins the dedicated ring-session worker.
@@ -401,6 +366,41 @@ impl ManualRingSession {
             }
             Err(_) => session.worker_failure(),
         }
+    }
+
+    /// Pumps the session once, as its owner does on its interval; call from a
+    /// blocking control thread.
+    pub(crate) fn tick(&self) -> Result<Result<(), SessionError>, RingSessionError> {
+        self.ensure_available()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let Some(cmd_tx) = self.cmd_tx.lock().clone() else {
+            return self.worker_failure();
+        };
+        let sent = cmd_tx.send(RingMsg::Tick { reply_tx });
+        if sent.is_err() {
+            return self.worker_failure();
+        }
+        reply_rx.recv().map_or_else(|_| self.worker_failure(), Ok)
+    }
+
+    /// What the transport last committed; `None` while a route restart holds
+    /// the session grid.
+    pub(crate) fn transport(&self) -> Result<Option<SessionTransportSnapshot>, RingSessionError> {
+        self.ensure_available()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let Some(cmd_tx) = self.cmd_tx.lock().clone() else {
+            return self.worker_failure();
+        };
+        if cmd_tx.send(RingMsg::Transport { reply_tx }).is_err() {
+            return self.worker_failure();
+        }
+        reply_rx.recv().map_or_else(|_| self.worker_failure(), Ok)
+    }
+
+    fn view(&self) -> &RootView {
+        self.view
+            .get()
+            .expect("invariant: a started ring session holds its view")
     }
 
     fn worker_failure<T>(&self) -> Result<T, RingSessionError> {

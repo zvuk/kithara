@@ -58,6 +58,11 @@ impl FrameCodec for PcmCodec {
         ))
     }
 
+    fn flush(&mut self) -> DecodeResult<()> {
+        self.inner.reset();
+        Ok(())
+    }
+
     fn prepare_output(&self, out: &mut SampleBuffer) -> DecodeResult<()> {
         let frames =
             self.inner
@@ -73,11 +78,6 @@ impl FrameCodec for PcmCodec {
             })?;
         out.ensure_len(samples)?;
         out.clear();
-        Ok(())
-    }
-
-    fn flush(&mut self) -> DecodeResult<()> {
-        self.inner.reset();
         Ok(())
     }
 

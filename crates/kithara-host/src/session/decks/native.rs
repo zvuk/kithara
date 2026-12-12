@@ -1,3 +1,4 @@
+use kithara_platform::maybe_send::{MaybeSend, MaybeSync};
 use kithara_play::{HostedDeck, PlayError};
 
 use crate::{DeckId, HostOwner};
@@ -31,9 +32,7 @@ impl DeckMsg {
     }
 }
 
-pub(crate) trait DeckInbox:
-    kithara_platform::maybe_send::MaybeSend + kithara_platform::maybe_send::MaybeSync + 'static
-{
+pub(crate) trait DeckInbox: MaybeSend + MaybeSync + 'static {
     fn post(&self, message: DeckMsg) -> Result<(), PlayError>;
 
     #[cfg(target_arch = "wasm32")]

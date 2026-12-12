@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Error, ErrorKind, Read, Seek, SeekFrom},
     ops::Range,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
@@ -33,7 +33,7 @@ pub(crate) struct ReadSeekAdapter<R> {
     refill_limit: usize,
     range: Option<Range<u64>>,
     /// The source error follows the consumed prefix already returned by this adapter.
-    read_error: Option<io::Error>,
+    read_error: Option<Error>,
     #[field(with, option_set_some, vis = "pub(crate)")]
     control: Option<ReaderControl>,
 }
@@ -68,26 +68,19 @@ impl<R: Seek> ReadSeekAdapter<R> {
         }
     }
 
-    pub(crate) fn with_range(mut self, range: Range<u64>) -> io::Result<Self> {
-        if range.start > range.end {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid input range",
-            ));
-        }
-        self.inner.seek(SeekFrom::Start(range.start))?;
-        self.read_error = None;
-        self.byte_pos.store(range.start, Ordering::Release);
-        self.range = Some(range);
-        Ok(self)
-    }
-
     pub(crate) fn byte_len_handle(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.byte_len)
     }
 
     pub(crate) fn byte_pos_handle(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.byte_pos)
+    }
+
+    fn probe_byte_len(reader: &mut R) -> Option<u64> {
+        let current = reader.stream_position().ok()?;
+        let end = reader.seek(SeekFrom::End(0)).ok()?;
+        reader.seek(SeekFrom::Start(current)).ok()?;
+        Some(end)
     }
 
     #[cfg(feature = "symphonia")]
@@ -99,15 +92,19 @@ impl<R: Seek> ReadSeekAdapter<R> {
         }
     }
 
-    fn probe_byte_len(reader: &mut R) -> Option<u64> {
-        let current = reader.stream_position().ok()?;
-        let end = reader.seek(SeekFrom::End(0)).ok()?;
-        reader.seek(SeekFrom::Start(current)).ok()?;
-        Some(end)
-    }
-
     pub(crate) fn seek_enabled_handle(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.seek_enabled)
+    }
+
+    pub(crate) fn with_range(mut self, range: Range<u64>) -> io::Result<Self> {
+        if range.start > range.end {
+            return Err(Error::new(ErrorKind::InvalidInput, "invalid input range"));
+        }
+        self.inner.seek(SeekFrom::Start(range.start))?;
+        self.read_error = None;
+        self.byte_pos.store(range.start, Ordering::Release);
+        self.range = Some(range);
+        Ok(self)
     }
 }
 
@@ -156,8 +153,8 @@ impl<R: Read> Read for ReadSeekAdapter<R> {
                 .as_ref()
                 .is_some_and(ReaderControl::is_cancelled)
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::ConnectionAborted,
+                return Err(Error::new(
+                    ErrorKind::ConnectionAborted,
                     PendingReason::SessionRetired,
                 ));
             }
@@ -199,20 +196,20 @@ impl<R: Read> Read for ReadSeekAdapter<R> {
 
 fn resume_pending_read(
     readiness: Option<(&ReaderControl, u64)>,
-    error: &io::Error,
+    error: &Error,
 ) -> io::Result<bool> {
     if let Some((control, revision)) = readiness {
         if let Some(reason) = pending_input(error) {
             control.set_pending(reason);
             if !control.wait(revision) {
-                return Err(io::Error::new(
-                    io::ErrorKind::ConnectionAborted,
+                return Err(Error::new(
+                    ErrorKind::ConnectionAborted,
                     PendingReason::SessionRetired,
                 ));
             }
             return Ok(true);
         }
-        if error.kind() == io::ErrorKind::Interrupted
+        if error.kind() == ErrorKind::Interrupted
             && error
                 .get_ref()
                 .is_none_or(|inner| !inner.is::<PendingReason>())
@@ -223,11 +220,8 @@ fn resume_pending_read(
     Ok(false)
 }
 
-fn pending_input(error: &io::Error) -> Option<PendingReason> {
-    if !matches!(
-        error.kind(),
-        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-    ) {
+fn pending_input(error: &Error) -> Option<PendingReason> {
+    if !matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) {
         return None;
     }
     let reason = error.get_ref().and_then(|inner| {
@@ -238,7 +232,7 @@ fn pending_input(error: &io::Error) -> Option<PendingReason> {
     });
     match reason {
         Some(reason @ (PendingReason::NotReady(_) | PendingReason::Retry)) => Some(reason),
-        None if error.kind() == io::ErrorKind::WouldBlock => {
+        None if error.kind() == ErrorKind::WouldBlock => {
             Some(PendingReason::NotReady(NotReadyCause::SourcePending))
         }
         _ => None,
@@ -252,7 +246,7 @@ impl<R: Seek> Seek for ReadSeekAdapter<R> {
         let validate = |target: Option<u64>| {
             target
                 .filter(|pos| *pos >= origin && range.is_none_or(|range| *pos <= range.end))
-                .ok_or(io::ErrorKind::InvalidInput)
+                .ok_or(ErrorKind::InvalidInput)
         };
         let new_pos = match pos {
             SeekFrom::Current(_) | SeekFrom::End(_) if range.is_none() && origin == 0 => {
@@ -273,15 +267,13 @@ impl<R: Seek> Seek for ReadSeekAdapter<R> {
             SeekFrom::End(offset) => {
                 let end = range.map_or_else(|| self.byte_len.load(Ordering::Acquire), |r| r.end);
                 if end == 0 && range.is_none() {
-                    return Err(io::ErrorKind::Unsupported.into());
+                    return Err(ErrorKind::Unsupported.into());
                 }
                 self.inner
                     .seek(SeekFrom::Start(validate(end.checked_add_signed(offset))?))
             }
         }?;
-        let logical = new_pos
-            .checked_sub(origin)
-            .ok_or(io::ErrorKind::InvalidInput)?;
+        let logical = new_pos.checked_sub(origin).ok_or(ErrorKind::InvalidInput)?;
         if !matches!(pos, SeekFrom::Current(0)) {
             self.read_error = None;
         }
@@ -331,9 +323,9 @@ mod tests {
         let mut adapter = ReadSeekAdapter::new(source, None, true);
         adapter.inner.set_position(inner);
         adapter.byte_pos.store(cached, Ordering::Release);
-        adapter.read_error = Some(io::ErrorKind::WouldBlock.into());
+        adapter.read_error = Some(ErrorKind::WouldBlock.into());
         let actual = adapter.seek(seek).map_err(|error| error.kind());
-        let expected = expected.ok_or(io::ErrorKind::InvalidInput);
+        let expected = expected.ok_or(ErrorKind::InvalidInput);
         assert_eq!(actual, expected.map(|pos| pos - origin));
         let (physical, published) = expected.map_or((inner, cached), |pos| (pos, pos));
         assert_eq!(adapter.inner.position(), physical);
@@ -344,8 +336,8 @@ mod tests {
 
     struct PrefixErrorSource {
         cursor: Cursor<Vec<u8>>,
-        error: Option<io::Error>,
-        pending_read: Option<mpsc::Sender<Result<usize, io::ErrorKind>>>,
+        error: Option<Error>,
+        pending_read: Option<mpsc::Sender<Result<usize, ErrorKind>>>,
     }
 
     impl Read for PrefixErrorSource {
@@ -376,12 +368,9 @@ mod tests {
         terminal: bool,
     ) -> ReadSeekAdapter<PrefixErrorSource> {
         let error = if terminal {
-            io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                io::Error::from_raw_os_error(5),
-            )
+            Error::new(ErrorKind::UnexpectedEof, Error::from_raw_os_error(5))
         } else {
-            io::Error::new(io::ErrorKind::WouldBlock, PendingReason::Retry)
+            Error::new(ErrorKind::WouldBlock, PendingReason::Retry)
         };
         let source = PrefixErrorSource {
             cursor: Cursor::new(vec![1, 2, 3, 4, 5, 6]),
@@ -406,7 +395,7 @@ mod tests {
             let mut bytes = [0; 6];
             let result = adapter.read(&mut bytes);
             observed_tx
-                .send(result.as_ref().copied().map_err(io::Error::kind))
+                .send(result.as_ref().copied().map_err(Error::kind))
                 .expect("report returned prefix");
             (adapter, bytes, result)
         });
@@ -581,7 +570,7 @@ mod tests {
             ReadSeekAdapter::new(Cursor::new(vec![1, 2]), None, true).with_control(control.clone());
         control.cancel();
         let error = adapter.read(&mut [0; 1]).expect_err("cancelled reader");
-        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(error.kind(), ErrorKind::ConnectionAborted);
         assert_eq!(
             error
                 .get_ref()
@@ -589,18 +578,18 @@ mod tests {
             Some(&PendingReason::SessionRetired)
         );
         assert_eq!(adapter.byte_pos_handle().load(Ordering::Acquire), 0);
-        let interrupted = io::Error::new(io::ErrorKind::Interrupted, "temporary signal");
+        let interrupted = Error::new(ErrorKind::Interrupted, "temporary signal");
         let active = ReaderControl::new(None);
         assert!(
             resume_pending_read(Some((&active, active.revision())), &interrupted)
                 .expect("ordinary interruption resumes")
         );
-        let pending = io::Error::new(io::ErrorKind::WouldBlock, PendingReason::Retry);
+        let pending = Error::new(ErrorKind::WouldBlock, PendingReason::Retry);
         assert_eq!(
             resume_pending_read(Some((&control, control.revision())), &pending)
                 .expect_err("retired pending read")
                 .kind(),
-            io::ErrorKind::ConnectionAborted
+            ErrorKind::ConnectionAborted
         );
     }
 
@@ -678,7 +667,7 @@ mod tests {
         let error = error_adapter
             .read(&mut [0; 4])
             .expect_err("terminal read error");
-        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
         assert_eq!(error_control.pending_reason(), None);
     }
 
