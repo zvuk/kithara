@@ -7,18 +7,22 @@ use std::{
 
 use kithara::{
     dsp::param::SmootherConfig,
+    effects::reverb::{Decay, ReverbConfig},
     events::TrackId,
     host::{HostCommand, HostOwned, HostSettingsChange},
     platform::tokio::task::spawn_blocking,
     play::{
-        CrossfadeCurve, CrossfadeLength, CrossfadeSettings, DeckMixerConfig, PlayError,
-        TrackSettings, TrackSettingsChange, WarpControls,
+        CrossfadeCurve, CrossfadeLength, CrossfadeSettings, DeckFxChange, DeckMixerConfig,
+        PlayError, RouteKnob, TrackSettings, TrackSettingsChange, WarpControls,
     },
     queue::{Queue, QueueCommand, QueueSettings, Transition},
     warp::{MapPosition, Pitch, WarpConfig, WarpControlsChange},
 };
 use kithara_command::{Refused, Ticket, When};
-use kithara_integration_tests::{offline::asset_source, waits::wait_for_loader_done};
+use kithara_integration_tests::{
+    offline::{asset_source, effect_reference::capture_slot},
+    waits::wait_for_loader_done,
+};
 use kithara_test_fixtures::assets;
 use kithara_test_utils::wait_until;
 use num_traits::ToPrimitive;
@@ -532,17 +536,45 @@ async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
         ..SEQUENTIAL_SYNC
     }
     .gridded();
+    let warm = case.sample_rate as usize;
+    let capture_frames = warm * 3;
+    let (input_tx, input_rx) = kithara::platform::sync::mpsc::channel();
     let mut rig = ProductHarness::new_with_track(
         case,
         &sources,
         CUE,
         Audible::Mix,
         keylock_settings(),
-        vec![],
+        vec![capture_slot(
+            Arc::new(ReverbConfig::builder().decay(Decay::MIN).build()),
+            capture_frames * usize::from(CHANNELS),
+            input_tx,
+        )],
     )
     .await;
+    let mut inputs: Vec<TapProbe> = input_rx.try_iter().collect();
+    assert_eq!(
+        inputs.len(),
+        case.decks,
+        "the session rack prepares one capture per deck"
+    );
     rig.request_sync(case).await;
-    let warm = case.sample_rate as usize;
+    for deck in &rig.decks {
+        let control = deck.control().clone();
+        rig.host
+            .run(move || {
+                control
+                    .fx(
+                        When::Next,
+                        vec![DeckFxChange::Route {
+                            unit: 0,
+                            value: RouteKnob::MAX,
+                        }],
+                    )
+                    .expect("pre-effect capture opens on each sounding lane");
+            })
+            .await;
+    }
     let before = rig.capture_paced(case, warm).await;
     assert!(before.iter().any(|sample| sample.abs() > 1e-4));
     for deck in 0..case.decks {
@@ -565,7 +597,7 @@ async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
     for deck in 0..case.decks {
         hang_tick!(format!("key-lock reference deck {deck}"));
         let reference = rig
-            .keylock_reference(case, deck, warm, keylock_settings().controls())
+            .keylock_reference(case, deck, warm * 2, keylock_settings().controls())
             .expect("complete key-lock replay snapshot");
         references.push(reference);
         hang_reset!();
@@ -583,8 +615,19 @@ async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
     .await
     .expect("key-lock replay joins");
     assert_eq!(expected.len(), case.decks);
-    for (deck, expected) in expected.iter().enumerate() {
-        let retained = &after[after.len().saturating_sub(expected.len())..];
+    for (deck, (expected, input)) in expected.iter().zip(inputs.iter_mut()).enumerate() {
+        let pcm = input.drain();
+        assert_eq!(
+            input.drops(),
+            0,
+            "deck {deck} pre-effect capture must not lose PCM"
+        );
+        assert_eq!(
+            pcm.len(),
+            capture_frames * usize::from(CHANNELS),
+            "deck {deck} pre-effect input covers the shared tempo change"
+        );
+        let retained = &pcm[pcm.len().saturating_sub(expected.len())..];
         KeylockReference::check(retained, expected, case.sample_rate, 150.0)
             .unwrap_or_else(|error| panic!("deck {deck} key-lock check: {error}"));
     }
