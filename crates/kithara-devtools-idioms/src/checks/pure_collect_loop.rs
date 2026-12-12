@@ -1420,8 +1420,7 @@ impl ModuleIndex {
         match self.owners.get(&path) {
             Some(existing) if existing == &owned => false,
             Some(_) => {
-                self.owners.remove(&path);
-                self.unresolved.insert(path);
+                self.mark_unresolved(path);
                 false
             }
             None => {
@@ -1432,7 +1431,16 @@ impl ModuleIndex {
     }
 
     fn mark_unresolved(&mut self, path: PathBuf) {
-        self.owners.remove(&path);
+        if let Some(owner) = self.owners.remove(&path) {
+            self.owners.retain(|file, candidate| {
+                let descendant = candidate.target == owner.target
+                    && candidate.modules.starts_with(&owner.modules);
+                if descendant {
+                    self.unresolved.insert(file.clone());
+                }
+                !descendant
+            });
+        }
         self.unresolved.insert(path);
     }
 }
@@ -1456,9 +1464,9 @@ fn place_for(
     FilePlace::from_path(path, workspace, index)
 }
 
-/// Files reached from `src/lib.rs`, `src/main.rs`, and `src/bin`. A `#[path]`
-/// target is unresolved. Its path is relative to the enclosing module directory,
-/// so an inline `mod outer` resolves `#[path = "batch.rs"]` under `outer/`.
+/// Files reached from `src/lib.rs`, `src/main.rs`, and `src/bin`. External
+/// `#[path]` files stay unresolved; an inline attribute supplies the directory
+/// of its descendants. Paths are relative to the enclosing module directory.
 fn index_package(crate_root: &Path) -> ModuleIndex {
     let mut index = ModuleIndex::default();
     let src = crate_root.join("src");
@@ -1528,16 +1536,18 @@ fn walk_items(
             continue;
         };
         let name = module.ident.to_string();
-        if let Some(relative) = path_attribute(&module.attrs) {
-            index.mark_unresolved(canonical_file(&mod_dir.join(relative)));
-        }
+        let relative = path_attribute(&module.attrs);
         if let Some((_, content)) = &module.content {
+            let child_dir = relative
+                .as_ref()
+                .map_or_else(|| mod_dir.join(&name), |relative| mod_dir.join(relative));
             let mut child_modules = modules.to_vec();
-            child_modules.push(name.clone());
-            walk_items(content, &mod_dir.join(&name), target, &child_modules, index);
+            child_modules.push(name);
+            walk_items(content, &child_dir, target, &child_modules, index);
             continue;
         }
-        if path_attribute(&module.attrs).is_some() {
+        if let Some(relative) = relative {
+            index.mark_unresolved(canonical_file(&mod_dir.join(relative)));
             continue;
         }
         let Some(child) = resolve_mod_file(mod_dir, &name) else {
@@ -2295,6 +2305,133 @@ fn f(xs: &[u8], out: &mut Batch) {
             let clean = judge(&worker_place, &[(worker_place.clone(), delivery)], delivery);
             assert!(clean.is_empty(), "{clean:?}");
         }
+    }
+
+    #[test]
+    fn ambiguous_module_descendants_do_not_keep_the_first_target() {
+        let workspace = temp_workspace("shared-descendants");
+        let src = workspace.0.join("demo/src");
+        fs::create_dir_all(src.join("shared")).expect("temp crate");
+        fs::write(
+            workspace.0.join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let lib = "\
+mod shared;
+mod separate;
+mod batch {
+    pub struct Batch;
+    impl Batch {
+        pub fn push(&mut self, entry: u8) { deliver(entry); }
+    }
+    fn deliver(_: u8) {}
+}
+";
+        let bin = "\
+mod shared;
+mod batch { pub type Batch = Vec<u8>; }
+fn main() {}
+";
+        let worker = "\
+use crate::batch::Batch;
+pub fn f(xs: &[u8], out: &mut Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        let lib_path = src.join("lib.rs");
+        let bin_path = src.join("main.rs");
+        let worker_path = src.join("shared/worker.rs");
+        let separate_path = src.join("separate.rs");
+        fs::write(&lib_path, lib).unwrap();
+        fs::write(&bin_path, bin).unwrap();
+        fs::write(src.join("shared.rs"), "pub mod worker;\n").unwrap();
+        fs::write(&worker_path, worker).unwrap();
+        fs::write(&separate_path, worker).unwrap();
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let worker_place = FilePlace::from_path(&worker_path, &workspace.0, &index);
+        let separate_place = FilePlace::from_path(&separate_path, &workspace.0, &index);
+        let indexed = [(lib_place, lib), (worker_place.clone(), worker)];
+        let flagged = judge(&worker_place, &indexed, worker);
+        assert_eq!(flagged.len(), 1, "{flagged:?}");
+        assert!(worker_place.path_attributed);
+        assert!(!separate_place.path_attributed);
+        assert!(judge(&separate_place, &indexed, worker).is_empty());
+
+        fs::write(&bin_path, "fn main() {}\n").unwrap();
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let worker_place = FilePlace::from_path(&worker_path, &workspace.0, &index);
+        let clean = judge(
+            &worker_place,
+            &[(lib_place, lib), (worker_place.clone(), worker)],
+            worker,
+        );
+        assert!(!worker_place.path_attributed);
+        assert!(clean.is_empty(), "{clean:?}");
+    }
+
+    #[test]
+    fn inline_path_directory_does_not_claim_a_conventional_decoy() {
+        let workspace = temp_workspace("inline-path");
+        let src = workspace.0.join("demo/src");
+        fs::create_dir_all(src.join("alternate")).expect("temp crate");
+        fs::create_dir_all(src.join("outer")).expect("decoy directory");
+        fs::write(
+            workspace.0.join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let lib = "\
+#[path = \"alternate\"]
+mod outer { pub mod batch; }
+fn f(xs: &[u8], out: &mut outer::batch::Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        let delivery = "\
+pub struct Batch;
+impl Batch {
+    pub fn push(&mut self, entry: u8) { deliver(entry); }
+}
+fn deliver(_: u8) {}
+";
+        let actual = "pub type Batch = Vec<u8>;\n";
+        let lib_path = src.join("lib.rs");
+        let actual_path = src.join("alternate/batch.rs");
+        let decoy_path = src.join("outer/batch.rs");
+        fs::write(&lib_path, lib).unwrap();
+        fs::write(&actual_path, actual).unwrap();
+        fs::write(&decoy_path, delivery).unwrap();
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let actual_place = FilePlace::from_path(&actual_path, &workspace.0, &index);
+        let decoy_place = FilePlace::from_path(&decoy_path, &workspace.0, &index);
+        let flagged = judge(
+            &lib_place,
+            &[
+                (lib_place.clone(), lib),
+                (actual_place, actual),
+                (decoy_place, delivery),
+            ],
+            lib,
+        );
+        assert_eq!(flagged.len(), 1, "{flagged:?}");
+
+        fs::write(&actual_path, delivery).unwrap();
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let actual_place = FilePlace::from_path(&actual_path, &workspace.0, &index);
+        let decoy_place = FilePlace::from_path(&decoy_path, &workspace.0, &index);
+        assert!(!actual_place.path_attributed);
+        assert!(decoy_place.path_attributed);
+        let clean = judge(
+            &lib_place,
+            &[(lib_place.clone(), lib), (actual_place, delivery)],
+            lib,
+        );
+        assert!(clean.is_empty(), "{clean:?}");
     }
 
     #[test]
