@@ -813,6 +813,7 @@ pub(crate) const APPLE_DERIVED_DATA_DIR: &str = "apple-derived-data";
 pub(crate) const APPLE_DERIVED_DATA_ROOT_MARKER: &str = ".kithara-derived-data-root";
 pub(crate) const IOS_RESULT_BUNDLE: &str = "ios-test.xcresult";
 pub(crate) const IOS_SWIFT_JUNIT: &str = "target/xcresult/ios-test.junit.xml";
+pub(crate) const IOS_NEXTEST_PROFILE: &str = "ios";
 pub(crate) const IOS_RUST_JUNIT: &str = "target/nextest/ios/junit.xml";
 pub(crate) const IOS_RUST_REPORT: &str = "apple-ios-test-rust";
 pub(crate) const XCBEAUTIFY_DOWNLOAD_TIMEOUT_SECS: &str = "120";

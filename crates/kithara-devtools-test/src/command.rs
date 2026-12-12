@@ -330,11 +330,13 @@ fn rest_command(lane: ResolvedLane, scope: &DraftScope, request: &TestRequest) -
         .command(NextestAction::Run, &extra)
 }
 
-/// Operation on the same configured nextest selection.
+/// Operation on configured binaries. Archive creation keeps build selection;
+/// test predicates belong to Run and List.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NextestAction {
     Run,
     List,
+    Archive,
 }
 
 /// Build the command for a configured test lane.
