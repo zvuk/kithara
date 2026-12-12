@@ -556,8 +556,7 @@ enum CargoOpt {
 fn cargo_opt(argument: &str) -> CargoOpt {
     let (name, attached) = argument
         .split_once('=')
-        .map(|(name, _)| (name, true))
-        .unwrap_or((argument, false));
+        .map_or((argument, false), |(name, _)| (name, true));
     if matches!(
         name,
         "--package"
@@ -1534,6 +1533,7 @@ exit 1
             Path::new("formatter"),
             None,
             &cancel,
+            false,
         )
         .err()
         .context("failure fixture unexpectedly passed")?;

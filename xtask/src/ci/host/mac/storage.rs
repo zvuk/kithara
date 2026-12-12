@@ -179,10 +179,10 @@ fn admit_clone_path(process: &Process) -> Result<()> {
     let mut cursor = builds_path.to_path_buf();
     for component in relative.components() {
         cursor.push(component);
-        if let Ok(metadata) = fs::symlink_metadata(&cursor) {
-            if metadata.file_type().is_symlink() {
-                bail!("GIT_CLONE_PATH traverses symlink {}", cursor.display());
-            }
+        if let Ok(metadata) = fs::symlink_metadata(&cursor)
+            && metadata.file_type().is_symlink()
+        {
+            bail!("GIT_CLONE_PATH traverses symlink {}", cursor.display());
         }
     }
     let rest = relative
