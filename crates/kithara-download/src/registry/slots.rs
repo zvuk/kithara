@@ -49,66 +49,6 @@ struct Queued {
 }
 
 impl Slots {
-    pub(super) fn register_waker(&self, waker: &std::task::Waker) {
-        self.cancel_waker.register(waker);
-    }
-
-    fn queued(&self, entry: SlotEntry) -> Queued {
-        let waker = Arc::clone(&self.cancel_waker);
-        let guards = entry.cmd.cancel.on_cancel(move || waker.wake());
-        Queued {
-            entry,
-            _cancel_wakes: guards,
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.slots.iter().map(VecDeque::len).sum()
-    }
-
-    pub(super) fn has_work(&self) -> bool {
-        self.slots.iter().any(|slot| !slot.is_empty())
-    }
-
-    /// Whether any queued entry can be admitted under the given limits.
-    /// Used by `Registry::tick` to decide if the scheduler should park
-    /// instead of busy-spinning when the reserve blocks all Low work.
-    /// Shares the exact `can_admit` predicate with `BatchGroup::process`.
-    pub(super) fn has_admissible_work(&self, limits: AdmissionLimits) -> bool {
-        if limits.capacity == 0 {
-            return false;
-        }
-        if limits.low_capacity > 0 {
-            return self.has_work();
-        }
-        !self.slots[0].is_empty()
-            || !self.slots[2].is_empty()
-            || self.slots[1].iter().chain(&self.slots[3]).any(|q| {
-                limits.can_admit(is_speculative_low(
-                    &q.entry.cmd.cmd,
-                    q.entry.cmd.effective_priority(),
-                ))
-            })
-    }
-
-    delegate::delegate! {
-        to self.urgent_notify {
-            #[call(notify_one)]
-            pub(super) fn notify_urgent(&self);
-            #[call(notified)]
-            pub(super) fn urgent_notified(&self) -> impl Future<Output = ()> + '_;
-        }
-    }
-
-    pub(super) fn take(&mut self, range: Range<usize>) -> BatchGroup {
-        BatchGroup::from_iter(
-            self.slots[range]
-                .iter_mut()
-                .flat_map(|slot| slot.drain(..))
-                .map(|queued| queued.entry),
-        )
-    }
-
     pub(super) fn cancel_all(&mut self, cancelled: &mut CancelledBatch) {
         for slot in &mut self.slots {
             for entry in slot.drain(..) {
@@ -144,6 +84,48 @@ impl Slots {
                 priority,
             });
         }
+    }
+
+    /// Whether any queued entry can be admitted under the given limits.
+    /// Used by `Registry::tick` to decide if the scheduler should park
+    /// instead of busy-spinning when the reserve blocks all Low work.
+    /// Shares the exact `can_admit` predicate with `BatchGroup::process`.
+    pub(super) fn has_admissible_work(&self, limits: AdmissionLimits) -> bool {
+        if limits.capacity == 0 {
+            return false;
+        }
+        if limits.low_capacity > 0 {
+            return self.has_work();
+        }
+        !self.slots[0].is_empty()
+            || !self.slots[2].is_empty()
+            || self.slots[1].iter().chain(&self.slots[3]).any(|q| {
+                limits.can_admit(is_speculative_low(
+                    &q.entry.cmd.cmd,
+                    q.entry.cmd.effective_priority(),
+                ))
+            })
+    }
+
+    pub(super) fn has_work(&self) -> bool {
+        self.slots.iter().any(|slot| !slot.is_empty())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.slots.iter().map(VecDeque::len).sum()
+    }
+
+    fn queued(&self, entry: SlotEntry) -> Queued {
+        let waker = Arc::clone(&self.cancel_waker);
+        let guards = entry.cmd.cancel.on_cancel(move || waker.wake());
+        Queued {
+            entry,
+            _cancel_wakes: guards,
+        }
+    }
+
+    pub(super) fn register_waker(&self, waker: &std::task::Waker) {
+        self.cancel_waker.register(waker);
     }
 
     pub(super) fn requeue_pending(
@@ -223,6 +205,24 @@ impl Slots {
             if slot <= 1 {
                 self.urgent_notify.notify_one();
             }
+        }
+    }
+
+    pub(super) fn take(&mut self, range: Range<usize>) -> BatchGroup {
+        BatchGroup::from_iter(
+            self.slots[range]
+                .iter_mut()
+                .flat_map(|slot| slot.drain(..))
+                .map(|queued| queued.entry),
+        )
+    }
+
+    delegate::delegate! {
+        to self.urgent_notify {
+            #[call(notify_one)]
+            pub(super) fn notify_urgent(&self);
+            #[call(notified)]
+            pub(super) fn urgent_notified(&self) -> impl Future<Output = ()> + '_;
         }
     }
 }

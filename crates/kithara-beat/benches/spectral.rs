@@ -5,7 +5,7 @@ use std::path::Path;
 use criterion::{Criterion, Throughput};
 use kithara_beat::{SpectralBeats, Tempo};
 use kithara_test_utils::{
-    bufpool::pools,
+    bufpool::{TestPools, pools},
     kithara_platform::time::{Duration, Instant},
 };
 
@@ -17,7 +17,7 @@ mod consts {
 }
 
 struct Prepared {
-    detector: SpectralBeats<kithara_test_utils::bufpool::TestPools>,
+    detector: SpectralBeats<TestPools>,
     pcm: Vec<f32>,
     case: usize,
 }

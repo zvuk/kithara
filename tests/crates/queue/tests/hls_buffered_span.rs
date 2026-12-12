@@ -25,8 +25,6 @@ use kithara_test_utils::{TestTempDir, temp_dir};
 
 use crate::bufpool_ext::{TestPools, pools};
 
-const LOOK_AHEAD_BYTES: u64 = 8 * 1024 * 1024;
-const MIN_SETTLED_DURATION_SECS: f64 = 7.5;
 const MIN_BUFFERED_FRACTION: f64 = 0.95;
 const FORWARD_SEEK_SECS: f64 = 6.0;
 const BACKWARD_SEEK_MAX_POS_SECS: f64 = 1.0;
@@ -36,6 +34,8 @@ async fn wait_for_playing_view(
     deadline: Duration,
     max_position_secs: Option<f64>,
 ) -> Result<PlaybackView, String> {
+    const MIN_SETTLED_DURATION_SECS: f64 = 7.5;
+
     time::timeout(deadline, async {
         loop {
             let view = queue.playback_view();
@@ -61,6 +61,8 @@ async fn wait_for_playing_view(
 
 #[kithara::test(tokio, multi_thread, timeout(Long))]
 async fn hls_download_fills_the_buffer_bar_and_survives_backward_seek(temp_dir: TestTempDir) {
+    const LOOK_AHEAD_BYTES: u64 = 8 * 1024 * 1024;
+
     let helper = TestServerHelper::new().await;
     let fixture = helper
         .create_hls(

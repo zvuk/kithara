@@ -18,7 +18,7 @@ pub struct ElasticCapabilities {
 }
 
 impl ElasticCapabilities {
-    pub(crate) fn new(
+    pub(crate) const fn new(
         shape: ElasticShape,
         latency: ElasticLatency,
         functions: BackendCapabilities,

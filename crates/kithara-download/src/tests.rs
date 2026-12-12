@@ -38,8 +38,6 @@ use crate::DownloaderEvent;
 
 const FLOOD_BATCH_SIZE: usize = 10;
 const PORT_STRESS_TIMEOUT_SECS: u64 = 60;
-const SLOW_DEADLINE_SECS: u64 = 5;
-const SLOW_POLL_TIMEOUT_MS: u64 = 200;
 
 struct MockPeer {
     cancel: CancelToken,
@@ -1726,6 +1724,9 @@ async fn shared_client_keepalive_bounds_connection_count() {
 
 /// Whether the peer bus publishes `LoadSlow` within the slow deadline.
 async fn load_slow_seen(rx: &mut EventReceiver<TestEvent>) -> bool {
+    const SLOW_DEADLINE_SECS: u64 = 5;
+    const SLOW_POLL_TIMEOUT_MS: u64 = 200;
+
     let deadline = Instant::now() + Duration::from_secs(SLOW_DEADLINE_SECS);
     while Instant::now() < deadline {
         match time::timeout(Duration::from_millis(SLOW_POLL_TIMEOUT_MS), rx.recv()).await {

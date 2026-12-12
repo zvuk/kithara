@@ -27,7 +27,7 @@ struct Shares {
 
 impl Shares {
     /// The number a budget is judged by: whichever of the two is worse.
-    fn worst(self) -> f64 {
+    const fn worst(self) -> f64 {
         self.differing.max(self.ink)
     }
 }

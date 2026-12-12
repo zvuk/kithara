@@ -35,8 +35,6 @@ use kithara_integration_tests::{
 };
 
 const TOTAL: usize = 4096;
-/// Bytes the stalled head fetch delivers before it goes quiet forever.
-const HEAD_PREFIX: usize = 64;
 const SEEK_TO: u64 = 3072;
 
 fn body() -> Vec<u8> {
@@ -72,6 +70,9 @@ fn range_bounds(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
 /// request is served exactly as bounded: the backfill of the skipped span asks
 /// for a closed range, and the client rejects a `206` that overshoots it.
 async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response {
+    /// Bytes the stalled head fetch delivers before it goes quiet forever.
+    const HEAD_PREFIX: usize = 64;
+
     let bytes = body();
     let Some((start, end)) = range_bounds(&headers).filter(|(start, _)| *start > 0) else {
         let prefix = Bytes::copy_from_slice(&bytes[..HEAD_PREFIX]);

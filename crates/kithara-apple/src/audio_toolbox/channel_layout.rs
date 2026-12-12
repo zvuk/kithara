@@ -7,6 +7,41 @@ use super::{
 };
 
 impl AudioConverter {
+    fn expand_output_layout(&mut self, channels: u16) -> Result<bool, AudioToolboxError> {
+        let tag = self.layout_buffer[0];
+        if tag != 0 && tag != 0x10000 && tag & 0xffff != u32::from(channels) {
+            return Err(invalid_layout());
+        }
+        if tag >> 16 == 0xffff {
+            return Ok(false);
+        }
+        if tag != 0 {
+            let (property, specifier) = if tag == 0x10000 {
+                (u32::from_be_bytes(*b"cmpb"), self.layout_buffer[1])
+            } else {
+                (u32::from_be_bytes(*b"cmpl"), tag)
+            };
+            let size = audio_format_get_property_info(property, &specifier).map_err(|status| {
+                AudioToolboxError::status("ChannelLayoutForTag/Bitmap", status)
+            })?;
+            self.layout_buffer.resize(
+                usize::try_from(size)
+                    .map_err(|_| invalid_layout())?
+                    .div_ceil(4),
+                0,
+            );
+            let written =
+                audio_format_get_property(property, &specifier, &mut self.layout_buffer, size)
+                    .map_err(|status| {
+                        AudioToolboxError::status("ChannelLayoutForTag/Bitmap", status)
+                    })?;
+            if written != size {
+                return Err(invalid_layout());
+            }
+        }
+        Ok(true)
+    }
+
     /// Reads the negotiated PCM output labels in native sample order.
     /// `None` denotes an unsupported property, an empty property, or an explicit unknown tag.
     /// Storage belongs to the converter and is reused across output queries.
@@ -78,41 +113,6 @@ impl AudioConverter {
             return Err(invalid_layout());
         }
         self.layout_buffer.truncate(bytes / 4);
-        Ok(true)
-    }
-
-    fn expand_output_layout(&mut self, channels: u16) -> Result<bool, AudioToolboxError> {
-        let tag = self.layout_buffer[0];
-        if tag != 0 && tag != 0x10000 && tag & 0xffff != u32::from(channels) {
-            return Err(invalid_layout());
-        }
-        if tag >> 16 == 0xffff {
-            return Ok(false);
-        }
-        if tag != 0 {
-            let (property, specifier) = if tag == 0x10000 {
-                (u32::from_be_bytes(*b"cmpb"), self.layout_buffer[1])
-            } else {
-                (u32::from_be_bytes(*b"cmpl"), tag)
-            };
-            let size = audio_format_get_property_info(property, &specifier).map_err(|status| {
-                AudioToolboxError::status("ChannelLayoutForTag/Bitmap", status)
-            })?;
-            self.layout_buffer.resize(
-                usize::try_from(size)
-                    .map_err(|_| invalid_layout())?
-                    .div_ceil(4),
-                0,
-            );
-            let written =
-                audio_format_get_property(property, &specifier, &mut self.layout_buffer, size)
-                    .map_err(|status| {
-                        AudioToolboxError::status("ChannelLayoutForTag/Bitmap", status)
-                    })?;
-            if written != size {
-                return Err(invalid_layout());
-            }
-        }
         Ok(true)
     }
 
@@ -207,7 +207,7 @@ fn read_labels(
     Ok(())
 }
 
-fn invalid_layout() -> AudioToolboxError {
+const fn invalid_layout() -> AudioToolboxError {
     AudioToolboxError::InvalidChannelLayout
 }
 

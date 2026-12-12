@@ -123,49 +123,6 @@ impl Scope {
         }
     }
 
-    /// Bind package selection to Cargo identity without widening explicit paths.
-    #[must_use]
-    pub fn with_metadata(mut self, metadata: &Metadata) -> Self {
-        let root = metadata.workspace_root.as_std_path();
-        let members = metadata
-            .workspace_packages()
-            .into_iter()
-            .filter_map(|package| {
-                let directory = package.manifest_path.as_std_path().parent()?;
-                let mut sources = package
-                    .targets
-                    .iter()
-                    .map(|target| {
-                        let source = target.src_path.as_std_path();
-                        source.strip_prefix(root).unwrap_or(source).to_path_buf()
-                    })
-                    .collect::<Vec<_>>();
-                sources.sort();
-                sources.dedup();
-                Some(Member {
-                    name: package.name.to_string(),
-                    directory: directory
-                        .strip_prefix(root)
-                        .unwrap_or(directory)
-                        .to_path_buf(),
-                    sources,
-                    readme: package.readme.as_ref().and_then(|readme| {
-                        directory
-                            .join(readme)
-                            .canonicalize()
-                            .ok()
-                            .map(|path| path.strip_prefix(root).unwrap_or(&path).to_path_buf())
-                    }),
-                })
-            })
-            .collect();
-        self.cargo = Some(CargoScope {
-            root: root.to_path_buf(),
-            members,
-        });
-        self
-    }
-
     /// Crate names extracted from `crates/<name>[/...]` paths. Used by
     /// clippy/fmt flag emission to convert path scope to `-p NAME`.
     fn crate_names_from_paths(&self) -> Vec<String> {
@@ -390,6 +347,21 @@ impl Scope {
         Ok(scope)
     }
 
+    #[must_use]
+    pub fn root_targets(&self) -> Vec<PathBuf> {
+        self.cargo
+            .iter()
+            .flat_map(|cargo| {
+                cargo
+                    .members
+                    .iter()
+                    .filter(|member| self.is_empty() || self.crates.contains(&member.name))
+                    .flat_map(|member| member.sources.iter().map(|source| cargo.root.join(source)))
+                    .filter(|source| source.is_file())
+            })
+            .collect()
+    }
+
     /// Cargo-bound scopes walk declared target roots; explicit paths remain exact.
     /// An unbound scope uses the standalone `crates/` layout.
     #[must_use]
@@ -449,19 +421,47 @@ impl Scope {
         out
     }
 
+    /// Bind package selection to Cargo identity without widening explicit paths.
     #[must_use]
-    pub fn root_targets(&self) -> Vec<PathBuf> {
-        self.cargo
-            .iter()
-            .flat_map(|cargo| {
-                cargo
-                    .members
+    pub fn with_metadata(mut self, metadata: &Metadata) -> Self {
+        let root = metadata.workspace_root.as_std_path();
+        let members = metadata
+            .workspace_packages()
+            .into_iter()
+            .filter_map(|package| {
+                let directory = package.manifest_path.as_std_path().parent()?;
+                let mut sources = package
+                    .targets
                     .iter()
-                    .filter(|member| self.is_empty() || self.crates.contains(&member.name))
-                    .flat_map(|member| member.sources.iter().map(|source| cargo.root.join(source)))
-                    .filter(|source| source.is_file())
+                    .map(|target| {
+                        let source = target.src_path.as_std_path();
+                        source.strip_prefix(root).unwrap_or(source).to_path_buf()
+                    })
+                    .collect::<Vec<_>>();
+                sources.sort();
+                sources.dedup();
+                Some(Member {
+                    name: package.name.to_string(),
+                    directory: directory
+                        .strip_prefix(root)
+                        .unwrap_or(directory)
+                        .to_path_buf(),
+                    sources,
+                    readme: package.readme.as_ref().and_then(|readme| {
+                        directory
+                            .join(readme)
+                            .canonicalize()
+                            .ok()
+                            .map(|path| path.strip_prefix(root).unwrap_or(&path).to_path_buf())
+                    }),
+                })
             })
-            .collect()
+            .collect();
+        self.cargo = Some(CargoScope {
+            root: root.to_path_buf(),
+            members,
+        });
+        self
     }
 
     /// Extend an otherwise empty scope with workspace test and build-tool

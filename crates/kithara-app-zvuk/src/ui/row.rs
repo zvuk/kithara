@@ -255,7 +255,6 @@ mod tests {
     const HLS: &str = "https://media.example/master.m3u8";
     const HIGH: &str = "https://media.example/high.mp3";
     const MID: &str = "https://media.example/mid.mp3";
-    const FLAC: &str = "https://media.example/audio.flac";
 
     #[kithara::test]
     fn the_source_default_selects_a_real_progressive_or_hls_url() {
@@ -287,6 +286,8 @@ mod tests {
 
     #[kithara::test]
     fn startup_uses_only_available_sources_of_the_requested_protocol() {
+        const FLAC: &str = "https://media.example/audio.flac";
+
         for (hls, high, mid, flac, adaptive, expected) in [
             (None, None, Some(MID), Some(FLAC), false, Some(MID)),
             (None, None, None, Some(FLAC), false, Some(FLAC)),
