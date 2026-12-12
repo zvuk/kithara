@@ -1190,6 +1190,11 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
         step_position(execute, "Checkout subject")
             < step_position(execute, "Execute the stress run")
     );
+    assert!(
+        step_position(execute, "Upload the raw stress evidence")
+            < step_position(execute, "Upload test audio"),
+        "raw stress evidence uploads before test audio"
+    );
 
     let run = named_step(execute, "Execute the stress run");
     assert_eq!(mapping_field(run, "working-directory").as_str(), Some("."));
