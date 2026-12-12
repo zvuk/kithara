@@ -137,6 +137,10 @@ pub(super) struct DownloaderInner {
     /// Global in-flight fetch counter. Limits total concurrent HTTP
     /// connections across all peers and command types.
     pub(super) inflight: Arc<AtomicUsize>,
+    /// Live Low-priority in-flight fetch counter. Tracks total Low occupancy
+    /// across all `process()` calls so the urgent-slot reserve is enforced
+    /// against cumulative Low dispatches, not per-batch.
+    pub(super) inflight_low: Arc<AtomicUsize>,
     /// Streaming completions and queued cancellations settle on this lane, so
     /// fetches that finish together share one blocking-pool thread.
     pub(super) lane: SerialLane,
@@ -192,6 +196,7 @@ impl Downloader {
                 abr,
                 cancel,
                 inflight: Arc::new(AtomicUsize::new(0)),
+                inflight_low: Arc::new(AtomicUsize::new(0)),
                 lane,
                 fetch_waker: Arc::new(AtomicWaker::new()),
                 register_tx: tx,
@@ -285,11 +290,38 @@ impl Downloader {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use kithara_net::{HttpClient, NetOptions};
     use kithara_platform::tokio::task;
     use kithara_test_utils::{bufpool::pools, cancel_token, kithara};
 
     use super::*;
+    use crate::batch::AdmissionLimits;
+
+    #[kithara::test(tokio)]
+    async fn admission_limits_from_seeds_capacity_and_low_capacity() {
+        let downloader = Downloader::new(
+            crate::DownloaderConfig::for_client(HttpClient::new(
+                NetOptions::default(),
+                pools(),
+                cancel_token(),
+            ))
+            .runtime(tokio::runtime::Handle::current())
+            .max_concurrent(3)
+            .urgent_slot_reserve(1)
+            .build(),
+        );
+        downloader.inner.inflight.store(2, Ordering::Relaxed);
+        downloader.inner.inflight_low.store(2, Ordering::Relaxed);
+
+        let limits = AdmissionLimits::from(&*downloader.inner);
+        assert_eq!(limits.capacity, 1, "max 3 - inflight 2");
+        assert_eq!(
+            limits.low_capacity, 0,
+            "max 3 - reserve 1 - inflight_low 2 leaves no Low room"
+        );
+    }
 
     #[kithara::test(tokio, native, timeout(Long))]
     async fn an_unused_registry_closes_outside_its_runtime() {

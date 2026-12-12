@@ -18,7 +18,7 @@ use super::{
         publish_cancelled,
     },
 };
-use crate::{DownloaderEvent, RequestId};
+use crate::{DownloaderEvent, FetchCmd, RequestId, RequestPriority};
 
 /// Collects slot entries and executes them via fire-and-forget spawn.
 pub(super) struct BatchGroup {
@@ -86,17 +86,17 @@ impl BatchGroup {
         inner: &DownloaderInner,
         cancelled: &mut CancelledBatch,
     ) -> BatchResult {
-        let capacity = inner
-            .config
-            .max_concurrent
-            .saturating_sub(inner.inflight.load(Ordering::Relaxed));
+        let mut limits = AdmissionLimits::from(inner);
         let mut dispatched = 0;
         let mut pending: Vec<SlotEntry> = Vec::new();
         for entry in self.entries {
             if entry.cmd.cancel.is_cancelled() {
                 cancelled.push(entry);
-            } else if dispatched < capacity {
-                spawn_fetch(inner, entry.cmd, entry.peer_cancel);
+                continue;
+            }
+            let is_low = is_speculative_low(&entry.cmd.cmd, entry.cmd.effective_priority());
+            if limits.try_admit(is_low) {
+                spawn_fetch(inner, entry.cmd, entry.peer_cancel, is_low);
                 dispatched += 1;
             } else {
                 pending.push(entry);
@@ -109,11 +109,77 @@ impl BatchGroup {
     }
 }
 
-/// Spawn an HTTP fetch task for one command.
-fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: CancelToken) {
+/// Canonical admission limits shared by `Registry::tick` and `BatchGroup::process`.
+/// The reserve is proactive -- always bounded for speculative Low prefetches --
+/// so the urgent slot stays free before an urgent seek arrives. Probe-less
+/// commands (`demand.is_none() && priority.is_none()`) are NOT subject to the
+/// reserve: the peer cannot tell if a reader blocks on them.
+#[derive(Clone, Copy)]
+pub(crate) struct AdmissionLimits {
+    pub(crate) capacity: usize,
+    pub(crate) low_capacity: usize,
+}
+
+impl From<&DownloaderInner> for AdmissionLimits {
+    fn from(inner: &DownloaderInner) -> Self {
+        let max = inner.config.max_concurrent;
+        let inflight = inner.inflight.load(Ordering::Relaxed);
+        let capacity = max.saturating_sub(inflight);
+        let reserve = inner.config.urgent_slot_reserve.min(max.saturating_sub(1));
+        let low_room = max
+            .saturating_sub(reserve)
+            .saturating_sub(inner.inflight_low.load(Ordering::Relaxed));
+        Self {
+            capacity,
+            low_capacity: capacity.min(low_room),
+        }
+    }
+}
+
+impl AdmissionLimits {
+    pub(crate) fn can_admit(self, is_speculative_low: bool) -> bool {
+        if is_speculative_low {
+            self.low_capacity > 0
+        } else {
+            self.capacity > 0
+        }
+    }
+
+    /// Try to admit one command. Decrements `capacity` and, for speculative
+    /// Low, `low_capacity`. For High, clamps `low_capacity` to the new `capacity`
+    /// so a mixed batch never oversubscribes `max_concurrent`.
+    pub(crate) fn try_admit(&mut self, is_speculative_low: bool) -> bool {
+        if !self.can_admit(is_speculative_low) {
+            return false;
+        }
+        self.capacity -= 1;
+        if is_speculative_low {
+            self.low_capacity -= 1;
+        } else {
+            self.low_capacity = self.low_capacity.min(self.capacity);
+        }
+        true
+    }
+}
+
+/// Whether a command is a speculative Low prefetch subject to the reserve.
+/// Probe-less commands (`demand.is_none() && priority.is_none()`) are NOT
+/// speculative -- the peer cannot tell if a reader blocks on them.
+pub(crate) fn is_speculative_low(cmd: &FetchCmd, effective: RequestPriority) -> bool {
+    !matches!(effective, RequestPriority::High)
+        && (cmd.demand.is_some() || cmd.priority == Some(RequestPriority::Low))
+}
+
+fn spawn_fetch(
+    inner: &DownloaderInner,
+    internal: InternalCmd,
+    peer_cancel: CancelToken,
+    is_low: bool,
+) {
     let client = inner.config.client.clone();
     let soft_timeout = inner.config.soft_timeout;
     let inflight = inner.inflight.clone();
+    let inflight_low = inner.inflight_low.clone();
     let lane = inner.lane.clone();
     let fetch_waker = inner.fetch_waker.clone();
     let abr = Arc::clone(&inner.abr);
@@ -133,6 +199,9 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
 
     kithara::probe_event!(start_request, request_id, wait_in_queue);
     inflight.fetch_add(1, Ordering::Relaxed);
+    if is_low {
+        inflight_low.fetch_add(1, Ordering::Relaxed);
+    }
     if let Some(bus) = bus.as_ref() {
         bus.publish(DownloaderEvent::RequestStarted {
             request_id,
@@ -181,6 +250,9 @@ fn spawn_fetch(inner: &DownloaderInner, internal: InternalCmd, peer_cancel: Canc
             tracing::error!(?request_id, %error, "streaming completion failed");
         }
         inflight.fetch_sub(1, Ordering::Relaxed);
+        if is_low {
+            inflight_low.fetch_sub(1, Ordering::Relaxed);
+        }
         fetch_waker.wake();
     });
 }
@@ -220,7 +292,7 @@ where
 
 /// Cancel an [`InternalCmd`] before it ever spawned a task. Publishes
 /// `RequestCancelled { reason: BeforeStart }` (or whichever token is
-/// already cancelled — the classifier takes care of that) on the
+/// already cancelled -- the classifier takes care of that) on the
 /// command's bus.
 ///
 /// Streaming commands reach this only from the blocking pool.
