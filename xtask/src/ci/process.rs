@@ -198,6 +198,16 @@ impl Process {
             .or_else(|| env::var_os(name))
     }
 
+    /// A variable this job was given. A recording stays inside the variables
+    /// it was given; a host job also sees the runner environment.
+    pub(crate) fn job_var(&self, name: &str) -> Option<OsString> {
+        if self.is_recording() {
+            self.vars.get(OsStr::new(name)).cloned()
+        } else {
+            self.environment_var(name)
+        }
+    }
+
     pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
         self.environment_var(name).map(PathBuf::from)
     }
@@ -760,6 +770,37 @@ mod tests {
         let home = cargo_home(|name| environment.get(name).map(PathBuf::from));
 
         assert_eq!(home, Some(PathBuf::from("/cache/cargo")));
+    }
+
+    #[test]
+    fn recordings_isolate_job_context_from_executor() {
+        const CHILD: &str = "KITHARA_RECORDING_ENV_CHILD";
+        if env::var_os(CHILD).is_some() {
+            let recording = Process::recording(FsPath::new("."), Recording::default());
+            assert_eq!(recording.job_var("GIT_CLONE_PATH"), None);
+            let explicit = Process::recording(
+                FsPath::new("."),
+                Recording::default().with_env("GIT_CLONE_PATH", "owned"),
+            );
+            assert_eq!(explicit.job_var("GIT_CLONE_PATH"), Some("owned".into()));
+            let live = Process::new(FsPath::new("."), BTreeMap::new());
+            assert_eq!(
+                live.job_var("GIT_CLONE_PATH"),
+                Some("executor-checkout".into())
+            );
+            return;
+        }
+        let status = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ci::process::tests::recordings_isolate_job_context_from_executor",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CLONE_PATH", "executor-checkout")
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     /// One tool asked two questions needs two answers: `xcrun` both creates a

@@ -138,7 +138,7 @@ impl Volume {
 
 fn env_text(process: &Process, name: &str) -> Option<String> {
     process
-        .environment_var(name)
+        .job_var(name)
         .and_then(|value| value.into_string().ok())
         .filter(|value| !value.is_empty())
 }
@@ -147,6 +147,8 @@ fn env_text(process: &Process, name: &str) -> Option<String> {
 ///
 /// Unset is every job except the iOS producer and its consumer. A set path
 /// has to be `$CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/<job>`.
+/// A recording reads only the variables it was given, so the executor's
+/// checkout is not this job's path.
 fn admit_clone_path(process: &Process) -> Result<()> {
     let Some(raw) = env_text(process, "GIT_CLONE_PATH") else {
         return Ok(());
@@ -1645,6 +1647,41 @@ mod tests {
             )
             .with_reply(&["rustup", "component", "list"], &components)
             .with_reply(&["rustup", "target", "list"], &targets)
+    }
+
+    #[test]
+    fn admit_clone_path_rejects_a_checkout_that_is_not_the_ios_attempt() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_env("GIT_CLONE_PATH", "/tmp/ci/group/project/side")
+                .with_env("CI_BUILDS_DIR", "/tmp/ci")
+                .with_env("CI_PROJECT_PATH", "group/project")
+                .with_env("CI_PIPELINE_ID", "99")
+                .with_env("CI_JOB_ID", "7"),
+        );
+        let error = admit_clone_path(&process).unwrap_err();
+        assert!(error.to_string().contains("apple-ios-test"), "{error:#}");
+    }
+
+    #[test]
+    fn admit_clone_path_accepts_the_ios_attempt() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = Process::recording(
+            directory.path(),
+            Recording::default()
+                .with_env(
+                    "GIT_CLONE_PATH",
+                    "/tmp/ci/group/project/99/apple-ios-test/7",
+                )
+                .with_env("CI_BUILDS_DIR", "/tmp/ci")
+                .with_env("CI_PROJECT_PATH", "group/project")
+                .with_env("CI_PIPELINE_ID", "99")
+                .with_env("CI_JOB_ID", "7")
+                .with_env("KITHARA_CI_PHASE", "produce"),
+        );
+        admit_clone_path(&process).unwrap();
     }
 
     #[test]

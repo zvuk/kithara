@@ -3196,7 +3196,27 @@ fn quarantine_runs_only_gitlab_owned_checks_automatically_and_exposes_remaining_
         .collect();
     assert_eq!(
         repeated,
-        BTreeSet::from(["apple:lint", "apple:xcframework"])
+        BTreeSet::from(["apple:ios-test-build", "apple:lint", "apple:xcframework"])
+    );
+
+    let suite_env = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "quarantine"),
+        ("KITHARA_QUARANTINE_SHA", "head"),
+        ("KITHARA_QUARANTINE_BASE_SHA", "base"),
+        ("KITHARA_QUARANTINE_JOBS", "^(apple:ios-test)$"),
+    ]);
+    for job in [
+        "apple:ios-test-build",
+        "apple:ios-test",
+        "apple:xcframework",
+    ] {
+        assert!(
+            effective_rule_decision(&config, job, &suite_env, Some(&["README.md"])).is_some(),
+            "{job} must be available to repeat the simulator suite"
+        );
+    }
+    assert!(
+        effective_rule_decision(&config, "apple:lint", &suite_env, Some(&["README.md"])).is_none()
     );
 }
 
