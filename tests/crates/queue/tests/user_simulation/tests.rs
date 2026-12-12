@@ -797,9 +797,9 @@ async fn user_sim_three_track_bounce_with_seeks(#[case] kinds: PreparedTracks) {
     run_multi(kinds, actions).await;
 }
 
-// ─── Apple decoder backend (macOS/iOS) ─────────────────────────────────────
-// Hardware-decoder path. Production users on Mac/iOS see the
-// AudioToolbox path — repro the seek bugs on this backend too.
+/// ─── Apple decoder backend (`macOS`/`iOS`) ─────────────────────────────────────
+/// Hardware-decoder path. Production users on Mac/`iOS` see the
+/// `AudioToolbox` path — repro the seek bugs on this backend too.
 #[kithara::test(tokio, multi_thread, platform = apple, timeout(Duration::from_secs(60)))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_drm_auto(track_hls_aac_lc_drm_abr4().await, AbrMode::Auto(None))]

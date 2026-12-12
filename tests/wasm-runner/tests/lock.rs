@@ -1,9 +1,3 @@
-//! The bindings the runner generates must match what the test binaries link.
-//!
-//! `wasm-bindgen` refuses glue whose schema differs from the runtime's, and
-//! `wasm-bindgen-test` pins its harness to one bindgen release. One version of
-//! each, all equal, keeps the generator, the runtime and the harness in step.
-
 use std::{collections::BTreeMap, fs, path::Path};
 
 use kithara_test_utils::kithara;

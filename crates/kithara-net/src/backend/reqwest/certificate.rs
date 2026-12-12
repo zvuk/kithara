@@ -1,5 +1,3 @@
-// Extracted and adapted by Kithara from Apache-2.0 wreq-util 3.0.0-rc.14.
-
 use std::io::{self, Write};
 
 use brotli::{CompressorWriter as BrotliEncoder, Decompressor as BrotliDecoder};

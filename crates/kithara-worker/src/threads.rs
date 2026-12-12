@@ -40,7 +40,6 @@ mod platform {
             let handles = self.state.lock().handles.clone();
             for thread in handles {
                 hang_tick!();
-                // A panicked or current thread has nothing left to wait for.
                 thread.join().ok();
                 hang_reset!();
             }

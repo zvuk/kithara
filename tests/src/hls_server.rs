@@ -1,10 +1,3 @@
-//! Named HLS fixture presets.
-//!
-//! Every synthetic HLS stream is served through
-//! [`TestServerHelper::create_hls`]; a preset is only the
-//! [`HlsFixtureBuilder`] a family of tests shares. The returned
-//! [`CreatedHls`] hands out typed URLs and the expected-byte oracle.
-
 use kithara::{platform::time::Duration, stream::AudioCodec};
 use url::Url;
 

@@ -1,10 +1,3 @@
-//! `kithara-stream`
-//!
-//! Core streaming orchestration primitives for Kithara.
-//!
-//! ## Design goals
-//! - `Reader`: sync `Read + Seek` via direct Source calls
-
 #![forbid(unsafe_code)]
 
 mod activity;

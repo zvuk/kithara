@@ -408,7 +408,6 @@ impl AppleCodec {
         {
             let supplied = self.spec.frame_at(packet_duration)?;
             let stripped = supplied.saturating_sub(u64::from(frames));
-            // The first output keeps packet timing so its caller records the leading strip.
             self.output_origin = Some(pts.checked_add(self.spec.duration_for(stripped)?).ok_or(
                 DecodeError::InvalidData {
                     detail: "Apple PCM output origin overflows",

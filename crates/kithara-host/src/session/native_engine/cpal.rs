@@ -94,7 +94,6 @@ impl CpalStream {
             drop(processor);
             return Err("native processor installation is still occupied".into());
         }
-        // Register native USDT probes off the realtime callback path before audio starts.
         probe::register_probes();
         self.stream.play().map_err(|error| error.to_string())?;
         Ok(self.into())
@@ -257,9 +256,6 @@ impl ConvertedOutput {
             for (dst, sample) in chunk.iter_mut().zip(scratch.iter()) {
                 *dst = T::from_sample_(*sample);
             }
-            // Counted after the conversion, so the published count is evidence
-            // that this chunk's samples reached the device buffer before the
-            // end record closed the invocation.
             subchunks = subchunks.saturating_add(1);
         }
         self.scope.emit_end(
@@ -454,9 +450,9 @@ mod tests {
         );
     }
 
-    // A sentinel buffer proves the trailing 116-frame chunk was converted before
-    // the invocation closed; the end record counts converted chunks, so an early
-    // end record would publish 3 instead of 4 (`rtsan-admit` reads that count).
+    /// A sentinel buffer proves the trailing 116-frame chunk was converted before
+    /// the invocation closed; the end record counts converted chunks, so an early
+    /// end record would publish 3 instead of 4 (`rtsan-admit` reads that count).
     #[kithara::test]
     fn converted_output_converts_a_trailing_partial_chunk_before_its_end_record() {
         probe::register_probes();
@@ -483,8 +479,8 @@ mod tests {
         );
     }
 
-    // A registered emitter that runs no device invocation publishes no begin or
-    // end record, so an enabled-emitter admission has nothing to admit.
+    /// A registered emitter that runs no device invocation publishes no begin or
+    /// end record, so an enabled-emitter admission has nothing to admit.
     #[kithara::test]
     fn a_registered_emitter_publishes_no_record_without_an_invocation() {
         probe::register_probes();

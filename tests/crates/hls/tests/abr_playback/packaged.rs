@@ -857,10 +857,10 @@ pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
     // The post-switch read owns this receiver and drains it inline.
     let mut hls_rx = bus.subscribe();
 
-    // Phase 1 — AAC warmup. Read until we have at least 200 ms of audio
-    // (44_100 × 2 × 0.2 = 17_640 frames) so AAC decoder is fully primed. The
-    // blocking read must run off the test runtime thread: parking it here would
-    // starve the HLS drive/fetch tasks that feed the worker.
+    /// Phase 1 — AAC warmup. Read until we have at least 200 ms of audio
+    /// (`44_100` × 2 × 0.2 = `17_640` frames) so AAC decoder is fully primed. The
+    /// blocking read must run off the test runtime thread: parking it here would
+    /// starve the HLS drive/fetch tasks that feed the worker.
     #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     fn warm_cross_codec_audio(
         mut audio: LaneAudio<Stream<Hls<TestPools>>, TestPools>,

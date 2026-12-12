@@ -1,10 +1,3 @@
-//! Finds private fields whose struct literals always use the same expression.
-//!
-//! Direct and compound assignments suppress a finding by crate and field name.
-//! A same-named field assigned on another struct in that crate can therefore
-//! cause a false negative, which is safer for this warning than suggesting
-//! removal of a live field. Mutations through calls such as `mem::take` and
-//! `mem::replace` are not tracked.
 use anyhow::Result;
 use kithara_devtools_ratchet::{
     suppress::Suppressions, violation::Violation, walker::compile_globs,

@@ -1,16 +1,3 @@
-//! One walk of the workspace and one read of each file, shared by every check
-//! in a ratchet run.
-//!
-//! Each check used to walk the tree itself, so a 46-check `idioms` run walked
-//! it 46 times and read the same 18 MB of source 42 times. The driver owns
-//! that work now: the first asker pays and the rest read the answer.
-//!
-//! The parsed AST is deliberately not shared. `syn::File` holds `proc_macro2`
-//! spans, which are neither `Send` nor `Sync`, so it belongs to the one check
-//! that asked for it. Sharing the source text means that parse no longer waits
-//! on disk. Entries fill on demand, because `--check` runs only a subset. An
-//! unreadable file is remembered as absent, as each check already treated it.
-
 use std::{
     borrow::Borrow,
     collections::HashMap,

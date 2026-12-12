@@ -1,12 +1,3 @@
-//! The one state-wait primitive, in an async and a blocking form.
-//!
-//! Its virtual poll-tick sleep is the only timer sleep in the test surface.
-//! Under the flash virtual clock that tick advances time between
-//! predicate checks, so a wait resolves the instant the program reaches the
-//! asserted state — never on a wall-clock guess. The `deadline` argument bounds
-//! only a non-progress watchdog that returns `Err` (callers `.expect()` it); it
-//! is never an early-success path that lets a later assertion pass on timeout.
-
 use kithara_platform::{
     thread,
     time::{Duration, Instant, sleep},

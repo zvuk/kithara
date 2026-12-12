@@ -35,7 +35,7 @@ fn make_pools() -> Pools {
     eager_pools(0, 0)
 }
 
-// The flight recorder every test carries keeps each probe event in a heap line.
+/// The flight recorder every test carries keeps each probe event in a heap line.
 fn detach_recorder() -> DefaultGuard {
     dispatcher::set_default(&Dispatch::new(NoSubscriber::default()))
 }

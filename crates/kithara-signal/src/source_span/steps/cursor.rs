@@ -247,13 +247,11 @@ impl ApproachSteps {
     #[inline(always)]
     fn next_q<const UNIT_TARGET: bool>(&mut self, transients: &mut Transients) -> Option<u128> {
         self.frame = self.frame.checked_add(1)?;
-        // Consumed before any failure so the block stays aligned with `frame`.
         let transient = if self.has_transient {
             transients.take(self.curve, self.elapsed_base, NonZeroU64::new(self.frame)?)
         } else {
             Some(0.0)
         };
-        // The frame's elapsed time stays representable, as in `ratio_at`.
         let elapsed = self.elapsed_base.checked_add(self.frame)?;
         self.linear_num = if UNIT_TARGET {
             u128::from(elapsed)

@@ -1,12 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Two queue entries may name the same URL: a playlist that repeats a
-//! track, or one asset reachable under a single address. A source failure
-//! or natural EOF must resolve to the entry that actually played. Resolving
-//! it by source alone answers with whichever entry holds that URL first,
-//! which is the wrong track as soon as the second copy is the one
-//! playing.
-
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{

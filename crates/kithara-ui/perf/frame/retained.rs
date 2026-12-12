@@ -20,8 +20,8 @@ use crate::{
 pub(crate) struct Retained {
     published: Rc<Cell<usize>>,
     reads: Rc<CensusReads>,
-    // Ui borrows the fixture's resolver and registry. Declare it first so it
-    // is dropped before the owner of those references.
+    /// Ui borrows the fixture's resolver and registry. Declare it first so it
+    /// is dropped before the owner of those references.
     ui: Ui<'static, CensusApp>,
     _fixture: Rc<Fixture>,
     scheduled: bool,

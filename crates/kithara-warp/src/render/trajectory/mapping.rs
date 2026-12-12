@@ -335,9 +335,6 @@ impl Trajectory {
             },
             Ok,
         )?;
-        // The origin is recorded inside the segment's course: the course resumes
-        // there, so its rounded advance stays on the lattice of the segment
-        // start that every other rendering of the same law shares.
         let resumed = basis
             .checked_sub(segment)
             .and_then(|entered| curve.resumed(entered))

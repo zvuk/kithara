@@ -46,7 +46,7 @@ use kithara_test_fixtures::assets::{rhythm_wav_house_124_aligned, rhythm_wav_tec
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 512;
-// Cover three 140 BPM bars, including the phase-aligned entry.
+/// Cover three 140 BPM bars, including the phase-aligned entry.
 const FRAMES: usize = BLOCK * 512;
 const IDENTITY: &str = "allocator_sync_fx/offline_sync2_keylock_delay";
 const TRACKS: [&str; 2] = [

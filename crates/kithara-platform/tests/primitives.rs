@@ -1,9 +1,3 @@
-//! Public-surface tests for the blocking `sync::mpsc` channel and the
-//! `thread` primitives. Moved from the W1 facade files (`src/sync/mpsc.rs`,
-//! `src/thread.rs`) when the facades died in 1.11b — they exercise the public
-//! surface, so they live against it. Every primitive here needs joinable
-//! threads, which wasm has none of.
-
 #![cfg(not(target_arch = "wasm32"))]
 
 mod mutex_bounds {

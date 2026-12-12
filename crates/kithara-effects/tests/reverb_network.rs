@@ -209,7 +209,7 @@ fn shape_refusal_preserves_wet_buffers_and_network_history() {
     }
 }
 
-// Independent unbounded f64 histories for the declared 44.1 kHz layout.
+/// Independent unbounded f64 histories for the declared 44.1 kHz layout.
 fn scalar_network(input: [&[f32]; 2], rate: u32, config: ReverbConfig) -> [Vec<f64>; 2] {
     let mut output: [Vec<f64>; 2] = std::array::from_fn(|channel| {
         let spread = if channel == 0 { 0 } else { 13 };

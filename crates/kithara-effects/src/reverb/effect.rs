@@ -167,7 +167,6 @@ impl Bank {
             diffuser.retime(length)?;
             diffusers.push(diffuser);
         }
-        // The normalized control never reaches a frozen damping pole.
         let coefficient =
             damping_coefficient(config.damping()).ok_or(ReverbError::Geometry(rate))?;
         Ok(Self {
@@ -424,7 +423,6 @@ impl Reverb {
             bank.process_span(input, output)?;
         }
         mix_width(output, self.width)?;
-        // A Decay command's origin is its first processed frame, like an input event.
         let event = last.or_else(|| self.is_decay_epoch_pending.then_some(0));
         self.is_decay_epoch_pending = false;
         let silent = event

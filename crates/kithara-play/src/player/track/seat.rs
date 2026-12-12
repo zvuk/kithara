@@ -140,7 +140,6 @@ impl PlayerImpl {
         let replacement = attaching.is_some_and(|attach| attach.replacement);
         self.seat.vacate();
         let returned = self.restore_attachment(&mut batch.commands);
-        // A refused replacement still owns its prepared PCM and pending start.
         if replacement && returned && !releasing && !self.preparation_closed() {
             self.seat = Seat::Unseated;
             if self.play.is_none() {

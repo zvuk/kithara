@@ -1,10 +1,3 @@
-//! Registry of idiom checks (constructions that hint at a better Rust pattern).
-//!
-//! `idioms` is the third static-analysis namespace alongside `arch` (topology)
-//! and `style` (intra-file organisation). It flags constructions that compile
-//! and pass clippy but are worth reconsidering for performance, readability,
-//! or expressivity.
-
 pub(crate) mod accumulator_loops;
 pub(crate) mod arc_mutex_collection;
 pub(crate) mod await_under_guard;

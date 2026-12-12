@@ -157,7 +157,6 @@ fn materialize_one(
     let reuse = hydration_off || !refresh.contains(name);
     let report_cache = |phase: &str, decision: &str| {
         if fetches {
-            // A diagnostic write failure must not change cache reuse.
             let _ = writeln!(
                 std::io::stdout().lock(),
                 "cargo:warning=fixture_cache pid={} asset={name} entry={id}.{} \

@@ -463,7 +463,6 @@ impl LaneCommands {
         at: LaneFrame,
         segment: SegmentId,
     ) -> impl Iterator<Item = (When<LaneFrame>, &LaneOperation)> {
-        // One Seq names one batch, so its commands share the request clock.
         let mut requested = None;
         for operation in self
             .commands

@@ -211,7 +211,6 @@ where
         self.output_skip_frames += usize::try_from(trim).map_err(|_| DecodeError::InvalidData {
             detail: "resampled seek trim overflow",
         })?;
-        // The trimmed head is source content, so it counts toward the expected output.
         self.emitted_frames = trim;
 
         if self.observing_initial_pcm {

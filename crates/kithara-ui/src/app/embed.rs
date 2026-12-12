@@ -542,8 +542,6 @@ where
     /// application moved on, or because another skin measures it differently -
     /// reaches the screen only by being built again.
     fn remount(&mut self) -> Result<(), RunError> {
-        // Taken before compiling, so a document that fails reports once per turn
-        // rather than once per frame.
         self.built_from = (
             self.app.document().to_owned(),
             self.app.skin().id().to_owned(),

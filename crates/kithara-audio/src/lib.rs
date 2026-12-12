@@ -1,13 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(rtsan, not(rtsan_standalone)), feature(sanitize))]
 
-//! Audio pipeline library with decoding and resampling.
-//!
-//! - [`Audio`] - decoded-audio reader prepared for an external playback scheduler
-//! - [`AudioConfig`] - pipeline configuration
-//! - [`ResamplerQuality`] - sample rate conversion quality
-//! - `Audio` implements [`AudioReader`] for pull-based audio consumers
-
 mod audio;
 mod event;
 #[cfg(any(test, feature = "mock"))]

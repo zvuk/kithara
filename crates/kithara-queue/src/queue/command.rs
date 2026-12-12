@@ -404,8 +404,6 @@ where
                 .set_playing(false);
             return self.enter_armed(out).map_err(Into::into);
         }
-        // The sounding track takes its stop before the queue drops what it
-        // armed: a refusal leaves everything armed.
         let sent = self.transport(TrackCommand::Pause { at }, out)?;
         if changing {
             self.cancel_target(out)?;
@@ -453,8 +451,6 @@ where
             );
         }
         if self.active_current_index().is_some() {
-            // The sounding track takes its start before the armed transition
-            // is told to play: a refusal leaves the transition as it was.
             let sent = self.transport(TrackCommand::Play { at }, out)?;
             if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
                 target.set_playing(true);

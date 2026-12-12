@@ -160,14 +160,14 @@ mod tests {
 
     use super::{CodecDescriptor, aac_esds, aac_esds_with_asc};
 
-    // AAC-LC at 44.1 kHz, stereo: object type 2, sample rate index 4, channels 2.
+    /// AAC-LC at 44.1 kHz, stereo: object type 2, sample rate index 4, channels 2.
     const LC_44K1_STEREO_ASC: [u8; 2] = [0x12, 0x10];
 
-    // AAC-LC at 48 kHz, stereo: object type 2, sample rate index 3, channels 2.
+    /// AAC-LC at 48 kHz, stereo: object type 2, sample rate index 3, channels 2.
     const LC_48K_STEREO_ASC: [u8; 2] = [0x11, 0x90];
 
-    // HE-AAC v1 with explicit hierarchical SBR at 44.1 kHz, stereo: a 22.05 kHz
-    // AAC-LC core upsampled to 44.1 kHz.
+    /// HE-AAC v1 with explicit hierarchical SBR at 44.1 kHz, stereo: a 22.05 kHz
+    /// AAC-LC core upsampled to 44.1 kHz.
     const HE_44K1_STEREO_ASC: [u8; 4] = [0x2b, 0x92, 0x08, 0x00];
 
     struct PinnedDescriptor {

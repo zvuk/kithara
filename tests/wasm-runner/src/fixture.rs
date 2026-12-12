@@ -1,8 +1,3 @@
-//! The fixture HTTP server the browser tests fetch media from.
-//!
-//! `test_server` is built by `kithara-integration-tests` next to this binary.
-//! It is reused when one already answers on the port, else started for the run.
-
 use std::{
     env,
     process::{Child, Command, Stdio},

@@ -120,8 +120,6 @@ impl TrackFade {
         let output_r = &mut output_r_slice[0][range.clone()];
         let input_l = &scratch_bufs[0][range.clone()];
         let input_r = &scratch_bufs[1][range];
-        // From the fade's last frame on, every frame holds the final gain:
-        // unity or silence.
         let last = if self.envelope.beats().is_some() {
             self.frames
         } else {
@@ -229,7 +227,7 @@ impl TrackFade {
         kithara_dsp::affine(falling, 1.0, 0.5);
     }
 
-    // Advance in integers so rounding above 2^24 does not depend on block boundaries.
+    /// Advance in integers so rounding above 2^24 does not depend on block boundaries.
     fn frame_indices(mut frame: u64, output: &mut [f32]) {
         for value in output {
             *value = cast::<u64, f32>(frame).unwrap_or(f32::MAX);
