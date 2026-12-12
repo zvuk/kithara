@@ -76,9 +76,13 @@ impl StreamActivity {
     }
 }
 
+/// Suspends or resumes the output as the session's work asks. A running
+/// session no deck `held` any more that has shared sends idles once its
+/// output has fallen quiet, so the sends ring out what they hold first.
 pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     state: &mut SessionState<T, S>,
     deck_demand: bool,
+    held: bool,
 ) -> Result<(), super::SessionError> {
     if !matches!(
         state.output_phase,
@@ -86,18 +90,22 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     ) {
         return Ok(());
     }
+    if !held
+        && !state.session_send_node_ids.is_empty()
+        && state.output_phase == OutputPhase::Running
+    {
+        let observed = observed_activity(state);
+        if state.stream_activity.update(deck_demand, observed, false) == Some(true) {
+            idle(state)?;
+        }
+        return Ok(());
+    }
     #[cfg(feature = "offline")]
     if matches!(state.stream, Some(SessionStream::Offline(_))) {
         return Ok(());
     }
     let busy = deck_demand || output_required(state);
-    let observed = state
-        .transport_observation
-        .as_mut()
-        .and_then(|observation| {
-            let observation = observation.read();
-            Some((observation.session_grid().epoch(), observation.activity()?))
-        });
+    let observed = observed_activity(state);
     let Some(suspended) =
         state
             .stream_activity
@@ -123,6 +131,19 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
         }
     }
     Ok(())
+}
+
+/// The output activity the transport last published, on its session epoch.
+fn observed_activity<T, S>(
+    state: &mut SessionState<T, S>,
+) -> Option<(SessionEpoch, OutputActivity)> {
+    state
+        .transport_observation
+        .as_mut()
+        .and_then(|observation| {
+            let observation = observation.read();
+            Some((observation.session_grid().epoch(), observation.activity()?))
+        })
 }
 
 fn output_required<T, S>(state: &mut SessionState<T, S>) -> bool {

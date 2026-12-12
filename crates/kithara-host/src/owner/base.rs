@@ -113,7 +113,11 @@ where
             .close(record.scope)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         record.releasing = true;
-        if self.decks.0.iter().all(|(_, record)| record.releasing) {
+        // Shared sends ring out first: the session then idles once its output
+        // falls quiet.
+        if self.session.session_send_node_ids.is_empty()
+            && self.decks.0.iter().all(|(_, record)| record.releasing)
+        {
             graph::idle(&mut self.session)?;
         }
         Ok(())
@@ -449,13 +453,6 @@ where
         self.session.publish_staged();
         let root_pending =
             self.session.tempo_admission.is_pending() || self.session.timeline.has_shared_pending();
-        if self.session.stream.is_none()
-            && self.decks.0.is_empty()
-            && !root_pending
-            && let Err(error) = graph::drop_idle_context(&mut self.session)
-        {
-            tracing::warn!(%error, "empty stopped host context could not retire");
-        }
         let deck_demand = root_pending
             || !self.retired_dispatches.is_empty()
             || !self.retired_lanes.is_empty()
@@ -464,10 +461,19 @@ where
                 .0
                 .iter()
                 .any(|(_, record)| !record.dispatches.is_empty() || record.deck.wants_output());
-        if let Err(error) =
-            crate::session::activity::sync_stream_activity(&mut self.session, deck_demand)
-        {
+        if let Err(error) = crate::session::activity::sync_stream_activity(
+            &mut self.session,
+            deck_demand,
+            !self.decks.0.is_empty(),
+        ) {
             tracing::warn!(%error, "host stream activity sync failed");
+        }
+        if self.session.stream.is_none()
+            && self.decks.0.is_empty()
+            && !root_pending
+            && let Err(error) = graph::drop_idle_context(&mut self.session)
+        {
+            tracing::warn!(%error, "empty stopped host context could not retire");
         }
         self.publish_root();
         std::mem::take(&mut self.session.settled)

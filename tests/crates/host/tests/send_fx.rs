@@ -1,13 +1,25 @@
 #![cfg(not(target_arch = "wasm32"))]
 //! The shared SEND of an FX slot as the session output hears it.
 
-use std::num::NonZeroU32;
+use std::{
+    num::NonZeroU32,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use kithara::{
     effects::{DeckEffect, FxParamChange, FxParamDescriptor},
-    host::{HostConfig, HostSettings},
-    play::{DeckFxChange, RouteKnob, SessionDuckingMode},
+    host::{Host, HostConfig, HostSettings, RealtimeOutput, Tap},
+    output::{LiveOutput, OutputGroup},
+    platform::time::{Duration, WallInstant},
+    play::{
+        DeckFxChange, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, RouteKnob,
+        SessionDuckingMode,
+    },
     queue::{Queue, QueueConfig, QueueControl, Transition},
+    signal::AudioSpec,
 };
 use kithara_command::When;
 use kithara_integration_tests::{
@@ -18,6 +30,7 @@ use kithara_integration_tests::{
     },
 };
 use kithara_test_fixtures::assets;
+use kithara_test_utils::{bufpool::pools, off_thread::OffThread};
 
 use crate::deck_fx::route_to;
 
@@ -143,7 +156,7 @@ async fn ducked_deck(rack: Vec<FxSlot>, ducking: SessionDuckingMode) -> OfflineP
             OfflinePlayerOptions::builder()
                 .block_on_underrun(true)
                 .build(),
-            HostConfig::offline(kithara_test_utils::bufpool::pools())
+            HostConfig::offline(pools())
                 .fx_rack(rack)
                 .settings(settings)
                 .build(),
@@ -328,4 +341,89 @@ async fn one_deck_leaving_the_shared_send_keeps_it_running_for_the_other() {
             "frame {frame}: the shared count moves {slope} against one tick"
         );
     }
+}
+
+/// Its wet signal is a level it holds for the frames it was given, whatever it
+/// hears; its tail is spent once they have run.
+struct Ring(usize);
+
+/// The level a [`Ring`] holds.
+const RING: f32 = 0.25;
+
+impl DeckEffect for Ring {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
+    fn process(&mut self, _: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
+        for (left, right) in wet_left.iter_mut().zip(wet_right) {
+            let level = if self.0 == 0 { 0.0 } else { RING };
+            self.0 = self.0.saturating_sub(1);
+            (*left, *right) = (level, level);
+        }
+    }
+
+    fn set(&mut self, _: FxParamChange) {}
+
+    fn tail_exhausted(&self) -> bool {
+        self.0 == 0
+    }
+
+    fn update_sample_rate(&mut self, _: NonZeroU32) {}
+}
+
+/// Counts the frames it plays at the level a [`Ring`] holds.
+struct Ringing(Arc<AtomicUsize>);
+
+impl LiveOutput for Ringing {
+    fn reconfigure(&mut self, _: AudioSpec) {}
+
+    fn write_stereo(&mut self, _: usize, left: &[f32], _: &[f32]) {
+        let ringing = left
+            .iter()
+            .filter(|sample| (*sample - RING).abs() <= 1e-3)
+            .count();
+        self.0.fetch_add(ringing, Ordering::SeqCst);
+    }
+}
+
+/// Closing the last deck does not stop the output while a shared send still
+/// holds a tail: a device keeps playing it out.
+#[kithara::test(native, tokio)]
+async fn the_shared_send_rings_out_after_the_last_deck_leaves() {
+    const HELD: usize = 16_384;
+    let ringing = Arc::new(AtomicUsize::new(0));
+    let heard = Arc::clone(&ringing);
+    let host = OffThread::spawn("send-ring-out", move || {
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+        let mut host = Host::<TestPools>::new(
+            HostConfig::builder(worker.pools().clone())
+                .output(RealtimeOutput::Null)
+                .fx_rack(vec![fx_slot(|| Box::new(Ring(HELD)))])
+                .build(),
+        )?;
+        let mut outputs = OutputGroup::new();
+        outputs.push(Ringing(heard));
+        host.attach_outputs(Tap::Output, outputs)?;
+        let deck = host.insert(Queue::new(
+            QueueConfig::builder()
+                .prep(ResourcePrep::builder().worker(worker).build())
+                .build(),
+        ))?;
+        host.remove(&deck)?;
+        Ok::<_, PlayError>(host)
+    })
+    .await
+    .expect("a null realtime host takes and hands back the deck");
+    let started = WallInstant::now();
+    // The limiter's lookahead holds back the first frames of the ring.
+    while ringing.load(Ordering::SeqCst) < HELD / 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the output plays the send out once the last deck has left, heard {}",
+            ringing.load(Ordering::SeqCst)
+        );
+        kithara::platform::time::sleep(Duration::from_millis(5)).await;
+    }
+    host.close().await;
 }
