@@ -89,11 +89,6 @@ impl Waveform {
         &self.buckets
     }
 
-    /// Append the versioned waveform encoding to caller-owned storage.
-    pub fn write_to(&self, out: &mut Vec<u8>) {
-        kithara_blob::write_to(self, out);
-    }
-
     /// The checked way in for a waveform a caller already holds: one served by
     /// a backend, or one restored from a store outside this crate. It admits
     /// exactly what the byte codec admits, so a structure and a blob cannot
@@ -122,6 +117,11 @@ impl Waveform {
             quantized.push(bytes);
         }
         Ok(Self::analysed(quantized, span_frames))
+    }
+
+    /// Append the versioned waveform encoding to caller-owned storage.
+    pub fn write_to(&self, out: &mut Vec<u8>) {
+        kithara_blob::write_to(self, out);
     }
 
     delegate::delegate! {

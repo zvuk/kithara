@@ -1,8 +1,6 @@
 use kithara::signal::sanitize_sample;
 
-const BLOCK: u32 = 1 << 16;
 const BLOCK_LEN: usize = 1 << 16;
-const BLOCKS: u32 = 1 << 16;
 
 #[kithara::test(native)]
 #[case(0)]
@@ -26,6 +24,9 @@ fn platform_sanitize_matches_signal_on_every_bit_pattern(#[case] first: u32) {
 }
 
 fn check_blocks(first: u32) {
+    const BLOCK: u32 = 1 << 16;
+    const BLOCKS: u32 = 1 << 16;
+
     let mut samples = vec![0.0_f32; BLOCK_LEN];
     let mut expected = vec![0_u32; BLOCK_LEN];
     for block in (first..BLOCKS).step_by(16) {

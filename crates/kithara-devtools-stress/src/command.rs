@@ -1371,6 +1371,25 @@ struct RunInputs {
 }
 
 impl RunInputs {
+    fn spec(&self, unit: &Unit<'_>, paths: &Paths, config: &StressConfig) -> Option<StressRunSpec> {
+        match &unit.runner {
+            StressRunner::Lane(lane) => Some(StressRunSpec {
+                count: self.count,
+                inventory: paths.inventory.clone(),
+                junit: self.subject_junit.clone(),
+                config_file: self.config_file.clone(),
+                filter: self.filter.clone(),
+                test_threads: unit.test_threads.to_owned(),
+                profile: config.nextest_profile.clone(),
+                max_count: config.max_count,
+                max_test_threads: config.max_test_threads,
+                runner: lane.as_ref().clone(),
+                render: config.render.clone(),
+            }),
+            StressRunner::Command(_) => None,
+        }
+    }
+
     fn validate(args: &RunArgs, ctx: &Ctx, units: &[Unit<'_>], raw: &Path) -> Result<Self> {
         let config = &ctx.config.stress;
         let count = args.count.unwrap_or(config.default_count);
@@ -1423,25 +1442,6 @@ impl RunInputs {
             RunEnvironment::new(&paths.raw, &inputs.build, config, unit.mode)?;
         }
         Ok(inputs)
-    }
-
-    fn spec(&self, unit: &Unit<'_>, paths: &Paths, config: &StressConfig) -> Option<StressRunSpec> {
-        match &unit.runner {
-            StressRunner::Lane(lane) => Some(StressRunSpec {
-                count: self.count,
-                inventory: paths.inventory.clone(),
-                junit: self.subject_junit.clone(),
-                config_file: self.config_file.clone(),
-                filter: self.filter.clone(),
-                test_threads: unit.test_threads.to_owned(),
-                profile: config.nextest_profile.clone(),
-                max_count: config.max_count,
-                max_test_threads: config.max_test_threads,
-                runner: lane.as_ref().clone(),
-                render: config.render.clone(),
-            }),
-            StressRunner::Command(_) => None,
-        }
     }
 }
 

@@ -45,37 +45,6 @@ struct Trajectory {
     seconds: usize,
 }
 
-const TRAJECTORIES: &[Trajectory] = &[
-    Trajectory {
-        name: "fixed-96",
-        start_bpm: 96.0,
-        retargets: &[],
-        smooth_seconds: 0.0,
-        seconds: 10,
-    },
-    Trajectory {
-        name: "fixed-160",
-        start_bpm: 160.0,
-        retargets: &[],
-        smooth_seconds: 0.0,
-        seconds: 10,
-    },
-    Trajectory {
-        name: "rise-96-to-150",
-        start_bpm: 96.0,
-        retargets: &[(0, 150.0)],
-        smooth_seconds: 3.0,
-        seconds: 12,
-    },
-    Trajectory {
-        name: "ride-96-150-110-160-100",
-        start_bpm: 96.0,
-        retargets: &[(0, 150.0), (8, 110.0), (16, 160.0), (24, 100.0)],
-        smooth_seconds: 2.5,
-        seconds: 32,
-    },
-];
-
 const FIXED: std::ops::Range<usize> = 0..2;
 const RISE: std::ops::Range<usize> = 2..3;
 const STEADY_AND_RISE: std::ops::Range<usize> = 0..3;
@@ -101,6 +70,10 @@ struct Track {
 }
 
 impl Track {
+    fn frames(&self) -> usize {
+        self.pcm.len() / CH
+    }
+
     fn load(library: Library, start: Start, trajectories: &[Trajectory]) -> Self {
         let Library { name } = library;
         let analysed = analysed_grid(name);
@@ -193,10 +166,6 @@ impl Track {
             return end;
         }
         start + (end - start) * (frame - from) / (to - from)
-    }
-
-    fn frames(&self) -> usize {
-        self.pcm.len() / CH
     }
 
     fn source_grid(&self) -> BeatGridSnapshot {
@@ -495,6 +464,37 @@ fn analysed_beats_land_on_the_host_beats_they_project_to(
     #[case] backend: StretchKind,
     #[case] trajectories: std::ops::Range<usize>,
 ) {
+    const TRAJECTORIES: &[Trajectory] = &[
+        Trajectory {
+            name: "fixed-96",
+            start_bpm: 96.0,
+            retargets: &[],
+            smooth_seconds: 0.0,
+            seconds: 10,
+        },
+        Trajectory {
+            name: "fixed-160",
+            start_bpm: 160.0,
+            retargets: &[],
+            smooth_seconds: 0.0,
+            seconds: 10,
+        },
+        Trajectory {
+            name: "rise-96-to-150",
+            start_bpm: 96.0,
+            retargets: &[(0, 150.0)],
+            smooth_seconds: 3.0,
+            seconds: 12,
+        },
+        Trajectory {
+            name: "ride-96-150-110-160-100",
+            start_bpm: 96.0,
+            retargets: &[(0, 150.0), (8, 110.0), (16, 160.0), (24, 100.0)],
+            smooth_seconds: 2.5,
+            seconds: 32,
+        },
+    ];
+
     let trajectories = &TRAJECTORIES[trajectories];
     let name = library.name;
     let track = Track::load(library, start, trajectories);

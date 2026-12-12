@@ -201,14 +201,14 @@ async fn tempo_oracle_preserves_the_live_rate_boundary(#[case] sample_rate: u32)
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
 const BLOCK_FRAMES: usize = 512;
-const CAPTURE_FRAMES: usize = SAMPLE_RATE as usize * 2;
 const SEAM_FRAME: usize = SAMPLE_RATE as usize;
 const PAUSE_FRAMES: usize = SAMPLE_RATE as usize * 3 / 50;
-const SEGMENT_WINDOW_MS: f64 = 20.0;
 const SAMPLE_SILENCE_THRESHOLD: f32 = 1.0e-4;
 
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn render_no_switch_control() -> Vec<f32> {
+    const CAPTURE_FRAMES: usize = SAMPLE_RATE as usize * 2;
+
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
@@ -276,6 +276,8 @@ fn longest_silent_run(samples: &[f32], start_frame: usize, end_frame: usize) -> 
 }
 
 fn cochlea_silent_segments(samples: &[f32], start_frame: usize, end_frame: usize) -> usize {
+    const SEGMENT_WINDOW_MS: f64 = 20.0;
+
     let audio = CochleaAudio {
         samples: samples.to_vec(),
         channels: CHANNELS,

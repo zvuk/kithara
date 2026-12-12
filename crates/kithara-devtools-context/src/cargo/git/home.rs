@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use rustc_stable_hash::StableSipHasher128;
+use tempfile::Builder;
 use url::{Position, Url};
 
 use crate::lock::FileLock;
@@ -95,7 +96,7 @@ where
     let shared = std::path::absolute(shared).context("resolve Cargo home")?;
     let parent = shared.parent().context("Cargo home has no parent")?;
     fs::create_dir_all(shared.join("registry")).context("create shared Cargo registry")?;
-    let directory = tempfile::Builder::new()
+    let directory = Builder::new()
         .prefix(".kithara-cargo-")
         .tempdir_in(parent)
         .context("create temporary Cargo home beside shared home")?;

@@ -14,14 +14,14 @@ use crate::gapless_common::{
     AAC_GAPLESS_ENCODER_DELAY, AAC_GAPLESS_TRAILING_DELAY, GAPLESS_CHANNELS, GAPLESS_SAMPLE_RATE,
 };
 
-const TRACK_FRAMES: usize = 48_000;
-
 #[kithara::test(timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
 fn synthetic_gapless_tracks_have_no_boundary_energy_dip(
     gapless_sine_first: Vec<f32>,
     gapless_sine_second: Vec<f32>,
     gapless_sine_whole: Vec<f32>,
 ) {
+    const TRACK_FRAMES: usize = 48_000;
+
     let pools = pools();
     let spec = AudioSpec::stereo(NonZeroU32::new(GAPLESS_SAMPLE_RATE).expect("test rate"));
     let leading_frames = usize::try_from(AAC_GAPLESS_ENCODER_DELAY).expect("AAC delay fits usize");

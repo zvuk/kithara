@@ -82,12 +82,6 @@ async fn collect_stats<E: Event>(
 }
 
 impl LiveStats {
-    fn record_file(&mut self, event: &FileEvent) {
-        if matches!(event, FileEvent::Error { .. }) {
-            self.errors = self.errors.saturating_add(1);
-        }
-    }
-
     fn record_download(&mut self, event: &DownloaderEvent) {
         match event {
             DownloaderEvent::RequestStarted { .. } => {
@@ -98,6 +92,12 @@ impl LiveStats {
             }
             DownloaderEvent::RequestFailed { .. } => self.errors = self.errors.saturating_add(1),
             _ => {}
+        }
+    }
+
+    fn record_file(&mut self, event: &FileEvent) {
+        if matches!(event, FileEvent::Error { .. }) {
+            self.errors = self.errors.saturating_add(1);
         }
     }
 }

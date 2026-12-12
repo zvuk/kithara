@@ -28,6 +28,14 @@ struct ReadyProbe {
 }
 
 impl SourceProbe for ReadyProbe {
+    fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
+        None
+    }
+
+    fn len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+
     fn phase(&self) -> SourcePhase {
         SourcePhase::Ready
     }
@@ -42,14 +50,6 @@ impl SourceProbe for ReadyProbe {
 
     fn set_position(&self, pos: u64) {
         self.position.store(pos, Ordering::Release);
-    }
-
-    fn len(&self) -> Option<u64> {
-        Some(self.len)
-    }
-
-    fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
-        None
     }
 }
 
@@ -144,6 +144,22 @@ struct ScriptSource {
 }
 
 impl Source for ScriptSource {
+    fn activity(&self) -> Activity {
+        self.activity.clone()
+    }
+
+    fn advance(&self, n: u64) {
+        self.position.fetch_add(n, Ordering::AcqRel);
+    }
+
+    fn len(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
+
+    fn phase_at(&self, _range: Range<u64>) -> SourcePhase {
+        SourcePhase::Ready
+    }
+
     fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
         Arc::clone(&self.playhead) as Arc<dyn PlayheadRead>
     }
@@ -152,33 +168,15 @@ impl Source for ScriptSource {
         Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite>
     }
 
-    fn activity(&self) -> Activity {
-        self.activity.clone()
-    }
-
-    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
-        self.activity_writer.take()
-    }
-
     fn position(&self) -> u64 {
         self.position.load(Ordering::Acquire)
     }
 
-    fn advance(&self, n: u64) {
-        self.position.fetch_add(n, Ordering::AcqRel);
-    }
-
-    fn set_position(&self, pos: u64) {
-        self.position.store(pos, Ordering::Release);
-    }
-
-    fn wait_range(
-        &mut self,
-        _range: Range<u64>,
-        _timeout: Option<Duration>,
-        _cancel: Option<&kithara::stream::ReaderControl>,
-    ) -> StreamResult<WaitOutcome> {
-        Ok(self.waits.pop_front().unwrap_or(WaitOutcome::Ready))
+    fn probe(&self) -> Arc<dyn SourceProbe> {
+        Arc::new(ReadyProbe {
+            len: self.data.len() as u64,
+            position: Arc::clone(&self.position),
+        })
     }
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
@@ -200,19 +198,21 @@ impl Source for ScriptSource {
         }
     }
 
-    fn phase_at(&self, _range: Range<u64>) -> SourcePhase {
-        SourcePhase::Ready
+    fn set_position(&self, pos: u64) {
+        self.position.store(pos, Ordering::Release);
     }
 
-    fn probe(&self) -> Arc<dyn SourceProbe> {
-        Arc::new(ReadyProbe {
-            len: self.data.len() as u64,
-            position: Arc::clone(&self.position),
-        })
+    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
+        self.activity_writer.take()
     }
 
-    fn len(&self) -> Option<u64> {
-        Some(self.data.len() as u64)
+    fn wait_range(
+        &mut self,
+        _range: Range<u64>,
+        _timeout: Option<Duration>,
+        _cancel: Option<&kithara::stream::ReaderControl>,
+    ) -> StreamResult<WaitOutcome> {
+        Ok(self.waits.pop_front().unwrap_or(WaitOutcome::Ready))
     }
 }
 

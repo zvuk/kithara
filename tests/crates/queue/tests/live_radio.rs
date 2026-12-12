@@ -24,9 +24,9 @@ use kithara_test_fixtures::signal::rms;
 use kithara_test_utils::{TestTempDir, kithara};
 use num_traits::ToPrimitive;
 
-const FRAMES: usize = 1024;
-
 async fn block(player: &OfflinePlayer) -> Vec<f32> {
+    const FRAMES: usize = 1024;
+
     let started = Instant::now();
     let pcm = player.render(FRAMES).await;
     time::sleep(

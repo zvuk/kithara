@@ -725,8 +725,8 @@ mod initial_hls {
     }
 
     impl Open for ObservedLoad {
-        type Opened = <ResourceLoad as Open>::Opened;
         type Lane = <ResourceLoad as Open>::Lane;
+        type Opened = <ResourceLoad as Open>::Opened;
 
         async fn open(
             self,

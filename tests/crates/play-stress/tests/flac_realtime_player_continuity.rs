@@ -27,23 +27,11 @@ use url::Url;
 
 use crate::bufpool_ext::{TestPools, pools};
 
-const SEGMENT_DURATION_SECS: f64 = 2.0;
-const SEGMENTS_PER_VARIANT: usize = 30;
 const VARIANT_COUNT: usize = 3;
 const TOP_VARIANT: usize = VARIANT_COUNT - 1;
-const BLOCK_FRAMES: usize = 512;
 /// Render this many seconds of sustained playback — long enough to cover the
 /// "10–30 s after switching to FLAC" window where the production skip recurs.
 const PLAY_SECS: f64 = 40.0;
-/// In the switch scenario: play the AAC lower variant this long before
-/// switching to the FLAC top variant.
-const SWITCH_AT_SECS: f64 = 4.0;
-/// Skip this much post-switch output before scanning, so the one-time
-/// cross-codec recreate seam (a separate, already-pinned ~1024-sample warmup
-/// drift) does not mask the periodic sustained-playback skip we are hunting.
-const SWITCH_SETTLE_SECS: f64 = 2.5;
-/// Scan window cadence: one phase check every 1/8 s of rendered output.
-const SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
 
 #[derive(Debug, Clone, Copy)]
 enum Scenario {
@@ -58,6 +46,9 @@ enum Scenario {
 /// (mirrors zvuk masters). The same 440 Hz full-scale sine is encoded into
 /// every variant, phase-aligned across them.
 fn build_fixture(delay_ms: Option<u64>) -> HlsFixtureBuilder {
+    const SEGMENT_DURATION_SECS: f64 = 2.0;
+    const SEGMENTS_PER_VARIANT: usize = 30;
+
     let mut b = HlsFixtureBuilder::new()
         .variant_count(VARIANT_COUNT)
         .segments_per_variant(SEGMENTS_PER_VARIANT)
@@ -87,6 +78,8 @@ async fn render_into(
     out_rate: u32,
     wall_budget_ms: u64,
 ) {
+    const BLOCK_FRAMES: usize = 512;
+
     const BATCH: u32 = 8;
     const TICK_MS: u64 = 10;
     let block_frames: f64 = BLOCK_FRAMES.as_();
@@ -113,6 +106,16 @@ async fn run_case(
     source: (TestServerHelper, Url, Option<u64>),
     out_rate: u32,
 ) {
+    /// In the switch scenario: play the AAC lower variant this long before
+    /// switching to the FLAC top variant.
+    const SWITCH_AT_SECS: f64 = 4.0;
+    /// Skip this much post-switch output before scanning, so the one-time
+    /// cross-codec recreate seam (a separate, already-pinned ~1024-sample warmup
+    /// drift) does not mask the periodic sustained-playback skip we are hunting.
+    const SWITCH_SETTLE_SECS: f64 = 2.5;
+    /// Scan window cadence: one phase check every 1/8 s of rendered output.
+    const SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
+
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 

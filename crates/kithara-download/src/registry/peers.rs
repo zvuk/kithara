@@ -43,10 +43,6 @@ pub(super) struct Peers {
 }
 
 impl Peers {
-    pub(super) fn priority(&self, peer: Index) -> Option<RequestPriority> {
-        self.entries.get(peer).map(|entry| entry.peer.priority())
-    }
-
     /// Register a new peer.
     ///
     /// The peer's `peer_cancel` is the [`crate::peer::PeerHandle`]'s own cancel token
@@ -167,5 +163,9 @@ impl Peers {
         }
 
         stats
+    }
+
+    pub(super) fn priority(&self, peer: Index) -> Option<RequestPriority> {
+        self.entries.get(peer).map(|entry| entry.peer.priority())
     }
 }

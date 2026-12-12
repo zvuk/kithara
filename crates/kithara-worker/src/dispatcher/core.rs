@@ -305,7 +305,7 @@ pub(super) const fn is_slow_tick(elapsed: Duration, threshold: Duration) -> bool
     elapsed.as_nanos() > threshold.as_nanos()
 }
 
-fn best_result(current: TickResult, next: TickResult) -> TickResult {
+const fn best_result(current: TickResult, next: TickResult) -> TickResult {
     match (current, next) {
         (TickResult::Progress, _) | (_, TickResult::Progress) => TickResult::Progress,
         (TickResult::Waiting, _) | (_, TickResult::Waiting) => TickResult::Waiting,

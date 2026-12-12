@@ -3,11 +3,11 @@ use kithara_ui_draw::{DrawCmd, DrawListBuilder, Geom, Paint};
 use kithara_ui_lottie::{builtin_artwork, emit};
 use velato::Composition;
 
-/// One square, filled, under one group transform: the smallest artwork that
-/// exercises the whole walk — layer, group, contour, draw.
-const PROBE: &str = include_str!("probe.json");
-
 fn read() -> Composition {
+    /// One square, filled, under one group transform: the smallest artwork that
+    /// exercises the whole walk — layer, group, contour, draw.
+    const PROBE: &str = include_str!("probe.json");
+
     Composition::from_slice(PROBE.as_bytes())
         .unwrap_or_else(|error| panic!("the probe artwork must read: {error}"))
 }

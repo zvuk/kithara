@@ -65,7 +65,7 @@ impl PoolPath {
         self
     }
 
-    pub(super) fn pooled(rule: FillRule, guard: VecGuard<Verb>) -> Self {
+    pub(super) const fn pooled(rule: FillRule, guard: VecGuard<Verb>) -> Self {
         Self {
             rule,
             verbs: Buffer::pooled(guard),

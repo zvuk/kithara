@@ -78,6 +78,13 @@ struct Stretch {
 }
 
 impl Stretch {
+    fn beat_at(self, frame: f64) -> f64 {
+        let seconds = self.seconds(frame);
+        let eased =
+            -consts::TEMPO_SMOOTH_SECONDS * (-seconds / consts::TEMPO_SMOOTH_SECONDS).exp_m1();
+        self.beat + self.to * seconds + (self.from - self.to) * eased
+    }
+
     /// The first tempo, set on `frame` with no tempo before it: beat 0.
     fn first(frame: u64, bpm: u32) -> Self {
         let tempo = beats_per_second(bpm);
@@ -87,34 +94,6 @@ impl Stretch {
             from: tempo,
             to: tempo,
         }
-    }
-
-    /// The stretch a change to `bpm` committed on `frame` starts: it goes on
-    /// from the beat and the tempo this one reached there.
-    fn then(self, frame: u64, bpm: u32) -> Self {
-        let frame = exact(frame);
-        Self {
-            frame,
-            beat: self.beat_at(frame),
-            from: self.tempo_at(frame),
-            to: beats_per_second(bpm),
-        }
-    }
-
-    fn seconds(self, frame: f64) -> f64 {
-        (frame - self.frame) / f64::from(consts::SAMPLE_RATE)
-    }
-
-    fn tempo_at(self, frame: f64) -> f64 {
-        let eased = (-self.seconds(frame) / consts::TEMPO_SMOOTH_SECONDS).exp();
-        self.to + (self.from - self.to) * eased
-    }
-
-    fn beat_at(self, frame: f64) -> f64 {
-        let seconds = self.seconds(frame);
-        let eased =
-            -consts::TEMPO_SMOOTH_SECONDS * (-seconds / consts::TEMPO_SMOOTH_SECONDS).exp_m1();
-        self.beat + self.to * seconds + (self.from - self.to) * eased
     }
 
     /// The exact, fractional frame this stretch reaches `beat` on. The beat
@@ -134,6 +113,27 @@ impl Stretch {
             }
         }
         lower.midpoint(upper)
+    }
+
+    fn seconds(self, frame: f64) -> f64 {
+        (frame - self.frame) / f64::from(consts::SAMPLE_RATE)
+    }
+
+    fn tempo_at(self, frame: f64) -> f64 {
+        let eased = (-self.seconds(frame) / consts::TEMPO_SMOOTH_SECONDS).exp();
+        self.to + (self.from - self.to) * eased
+    }
+
+    /// The stretch a change to `bpm` committed on `frame` starts: it goes on
+    /// from the beat and the tempo this one reached there.
+    fn then(self, frame: u64, bpm: u32) -> Self {
+        let frame = exact(frame);
+        Self {
+            frame,
+            beat: self.beat_at(frame),
+            from: self.tempo_at(frame),
+            to: beats_per_second(bpm),
+        }
     }
 }
 

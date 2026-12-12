@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use kithara_devtools_ratchet::thresholds::Thresholds;
+use kithara_devtools_ratchet::{ScanPolicy, thresholds::Thresholds};
 use serde::Deserialize;
 
 #[derive(Debug, Default, Clone)]
@@ -12,11 +12,11 @@ pub(crate) struct IdiomsConfig {
 impl kithara_devtools_ratchet::CheckConfig for IdiomsConfig {
     const CACHES_BY_FILE: bool = true;
 
-    fn policy(id: &str) -> kithara_devtools_ratchet::ScanPolicy {
+    fn policy(id: &str) -> ScanPolicy {
         if id.starts_with("derivable_") {
-            kithara_devtools_ratchet::ScanPolicy::WorkspaceSources
+            ScanPolicy::WorkspaceSources
         } else {
-            kithara_devtools_ratchet::ScanPolicy::Default
+            ScanPolicy::Default
         }
     }
 }

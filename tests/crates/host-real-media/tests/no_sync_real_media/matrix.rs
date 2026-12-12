@@ -51,22 +51,15 @@ const CAPTURE_SECS: u32 = 2;
 const CAPTURE_START_SECS: f64 = 10.0;
 const CAPTURE_START_STEP_SECS: f64 = 4.0;
 const MAX_SEEK_SECS: u32 = 8;
-const CONTROL_SETTLE_BLOCKS: usize = 4;
 pub(super) const MIX_HEADROOM: f32 = 0.5;
 pub(super) const MIN_FIXED_STEM_RMS_DBFS: f64 = -50.0;
 pub(super) const MIN_DECK_CONTRIBUTION_RATIO: f64 = 0.02;
 pub(super) const MAX_DECK_GAIN_DELTA: f64 = 0.02;
 pub(super) const MAX_MATCHED_RMS_DELTA_DB: f64 = 0.1;
-const POSITION_TOLERANCE_SECS: f64 = 0.15;
-const SEEK_POSITION_TOLERANCE_SECS: f64 = 513.0 / 44_100.0;
 pub(super) const EXACT_ZERO_RUN_LIMIT_FRAMES: usize = 8;
 pub(super) const MIN_BOUNDARY_JUMP: f32 = 0.05;
 pub(super) const BOUNDARY_OUTLIER_RATIO: f32 = 6.0;
 pub(super) const PRELOAD_TIMEOUT: Duration = Duration::from_secs(30);
-const HLS_LADDER_SEGMENTS: usize = 12;
-const HLS_LADDER_SEGMENT_SECS: f64 = 4.0;
-const HLS_SWEEP_START_HZ: f64 = 1_000.0;
-const HLS_SWEEP_END_HZ: f64 = 5_000.0;
 
 #[derive(Clone, Copy)]
 enum Media {
@@ -227,6 +220,11 @@ async fn record_no_sync_real_media_artifacts() {
 /// continuously across segments, so the two windows land in different bands,
 /// and its range clears the 440 Hz and 880 Hz tones the MP3 decks carry.
 async fn hls_ladder_url(server: &TestServerHelper) -> Url {
+    const HLS_LADDER_SEGMENTS: usize = 12;
+    const HLS_LADDER_SEGMENT_SECS: f64 = 4.0;
+    const HLS_SWEEP_START_HZ: f64 = 1_000.0;
+    const HLS_SWEEP_END_HZ: f64 = 5_000.0;
+
     let most_decks: f64 = CASES
         .iter()
         .map(|case| case.media.len())
@@ -895,6 +893,8 @@ fn seek_positions_within_budget(
     seek_blocks: u32,
     failures: &mut Vec<String>,
 ) -> bool {
+    const SEEK_POSITION_TOLERANCE_SECS: f64 = 513.0 / 44_100.0;
+
     let block_frames: f64 = BLOCK_FRAMES.as_();
     let rendered_secs = f64::from(seek_blocks) * block_frames / f64::from(case.host_rate);
     let mut positions_valid = true;
@@ -982,6 +982,8 @@ async fn settle_controls(
     policy: EventPolicy,
     failures: &mut Vec<String>,
 ) {
+    const CONTROL_SETTLE_BLOCKS: usize = 4;
+
     for block_index in 0..CONTROL_SETTLE_BLOCKS {
         let block = render_paced(host, case.host_rate).await;
         if block.len() != BLOCK_FRAMES * usize::from(CHANNELS) {
@@ -1048,6 +1050,8 @@ fn assess_position_advance(
     requested_frames: usize,
     failures: &mut Vec<String>,
 ) {
+    const POSITION_TOLERANCE_SECS: f64 = 0.15;
+
     let duration = f64::from(u32::try_from(requested_frames).expect("capture frames fit u32"))
         / f64::from(case.host_rate);
     for (deck_index, (deck, before)) in decks

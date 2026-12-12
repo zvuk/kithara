@@ -151,21 +151,6 @@ where
         invalidated
     }
 
-    /// Finishes an insertion whose cache guard the caller has already dropped:
-    /// notify the invalidation callback for each displaced key, then run
-    /// capacity enforcement. The guard stays in the caller so the lock
-    /// boundary and the callback's reentrant access remain visible.
-    fn complete_insertion(&self, displaced: Vec<ResourceKey>) {
-        if let Some(cb) = &self.on_invalidated {
-            for displaced_key in displaced {
-                cb(&displaced_key);
-            }
-        }
-        if let Some(enforce) = &self.enforce_capacity {
-            enforce();
-        }
-    }
-
     fn cached_state(&self, key: &ResourceKey) -> Option<AssetResourceState> {
         let (committed, has_active) = {
             let mut cache = self.cache.lock();
@@ -213,6 +198,21 @@ where
             return None;
         };
         Some(final_len.or_else(|| entry.reader.len()).unwrap_or(u64::MAX))
+    }
+
+    /// Finishes an insertion whose cache guard the caller has already dropped:
+    /// notify the invalidation callback for each displaced key, then run
+    /// capacity enforcement. The guard stays in the caller so the lock
+    /// boundary and the callback's reentrant access remain visible.
+    fn complete_insertion(&self, displaced: Vec<ResourceKey>) {
+        if let Some(cb) = &self.on_invalidated {
+            for displaced_key in displaced {
+                cb(&displaced_key);
+            }
+        }
+        if let Some(enforce) = &self.enforce_capacity {
+            enforce();
+        }
     }
 
     fn is_pinned(pinned: &DashSet<ResourceKey>, key: &CacheKey) -> bool {
@@ -333,10 +333,6 @@ where
         }
     }
 
-    fn wrap_reader(&self, key: &ResourceKey, inner: A::ReadyRes) -> CachedReader<A::ReadyRes> {
-        self.wrap_joined(key, inner, WriterWatch::none())
-    }
-
     /// Wrap a reader of the generation `writer` watches.
     fn wrap_joined(
         &self,
@@ -351,6 +347,10 @@ where
             self.enforce_capacity.clone(),
             writer,
         )
+    }
+
+    fn wrap_reader(&self, key: &ResourceKey, inner: A::ReadyRes) -> CachedReader<A::ReadyRes> {
+        self.wrap_joined(key, inner, WriterWatch::none())
     }
 
     fn wrap_writer(

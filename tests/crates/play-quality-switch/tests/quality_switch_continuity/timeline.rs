@@ -11,24 +11,11 @@ use super::{
     observation_frames, render_no_switch_control, render_switch, switch::MAX_SWITCH_FRAMES,
 };
 
-const SWEEP_START_HZ: f64 = 80.0;
-const SWEEP_END_HZ: f64 = 8_000.0;
 const MAX_LAG_FRAMES: isize = 2_048;
 const MAX_ACCEPTED_LAG_FRAMES: isize = 4;
 const CORRELATION_FRAMES: usize = 8_192;
 const POST_BOUNDARY_GUARD_FRAMES: usize = 44_100 + BLOCK_FRAMES * 8;
 const MIN_CORRELATION: f64 = 0.85;
-const CONTROL_CORRELATION_SLACK: f64 = 0.01;
-
-/// Every ordered pair of the fixture's variants — see `TRANSITIONS`.
-const PROVENANCE_TRANSITIONS: [Transition; 6] = [
-    Transition::new("aac-low-to-aac-high-sweep", AAC_LOW, AAC_HIGH),
-    Transition::new("aac-high-to-flac-sweep", AAC_HIGH, FLAC),
-    Transition::new("flac-to-aac-high-sweep", FLAC, AAC_HIGH),
-    Transition::new("aac-high-to-aac-low-sweep", AAC_HIGH, AAC_LOW),
-    Transition::new("aac-low-to-flac-sweep", AAC_LOW, FLAC),
-    Transition::new("flac-to-aac-low-sweep", FLAC, AAC_LOW),
-];
 
 #[derive(Clone, Copy, Debug)]
 struct LagCorrelation {
@@ -222,6 +209,17 @@ async fn decoder_recreation_preserves_sweep_timeline_against_no_switch_control(
     #[case] transitions: std::ops::Range<usize>,
     #[future(awt)] sweep_source: (TestServerHelper, CreatedHls),
 ) {
+    const CONTROL_CORRELATION_SLACK: f64 = 0.01;
+    /// Every ordered pair of the fixture's variants — see `TRANSITIONS`.
+    const PROVENANCE_TRANSITIONS: [Transition; 6] = [
+        Transition::new("aac-low-to-aac-high-sweep", AAC_LOW, AAC_HIGH),
+        Transition::new("aac-high-to-flac-sweep", AAC_HIGH, FLAC),
+        Transition::new("flac-to-aac-high-sweep", FLAC, AAC_HIGH),
+        Transition::new("aac-high-to-aac-low-sweep", AAC_HIGH, AAC_LOW),
+        Transition::new("aac-low-to-flac-sweep", AAC_LOW, FLAC),
+        Transition::new("flac-to-aac-low-sweep", FLAC, AAC_LOW),
+    ];
+
     let (_server, created) = sweep_source;
     let master_url = created.master_url();
 
@@ -339,6 +337,9 @@ fn the_latest_accepted_switch_leaves_room_for_the_full_correlation_window() {
 
 #[kithara::fixture]
 async fn sweep_source() -> (TestServerHelper, CreatedHls) {
+    const SWEEP_START_HZ: f64 = 80.0;
+    const SWEEP_END_HZ: f64 = 8_000.0;
+
     let server = TestServerHelper::new().await;
     let created = server
         .create_hls(fixture_with_signal(PackagedSignal::Sweep {

@@ -10,7 +10,8 @@ use super::lint;
 use super::viz;
 use super::{
     Ctx, ast_grep, audit_clippy, ci_report, clippy, format, health, init, manifest, orphans, perf,
-    perf_compare, powerset, quality, scope, semver, similarity, stress, test, typos,
+    perf::callback_tail, perf_compare, powerset, quality, scope, semver, similarity, stress, test,
+    typos,
 };
 
 #[derive(Debug, clap::Subcommand)]
@@ -131,9 +132,9 @@ fn run_callback_tail_profile(
     rev: &str,
     timeout: Duration,
 ) -> anyhow::Result<(quality::lab::LabProfileOutcome, FileLock)> {
-    let (outcome, publish_lock) = perf::callback_tail::run_lab_profile(root, out, rev, timeout)?;
+    let (outcome, publish_lock) = callback_tail::run_lab_profile(root, out, rev, timeout)?;
     let mapped = match outcome {
-        perf::callback_tail::LabProfileOutcome::Pass {
+        callback_tail::LabProfileOutcome::Pass {
             attempt_id,
             duration_ms,
             note,
@@ -142,7 +143,7 @@ fn run_callback_tail_profile(
             duration_ms,
             note,
         },
-        perf::callback_tail::LabProfileOutcome::Fail {
+        callback_tail::LabProfileOutcome::Fail {
             attempt_id,
             duration_ms,
             note,
@@ -151,7 +152,7 @@ fn run_callback_tail_profile(
             duration_ms,
             note,
         },
-        perf::callback_tail::LabProfileOutcome::Unavailable {
+        callback_tail::LabProfileOutcome::Unavailable {
             attempt_id,
             duration_ms,
             note,

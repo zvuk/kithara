@@ -36,7 +36,7 @@ fn frames_between(begin: i32, end: i32) -> Result<usize, ElasticError> {
     usize::try_from(frames).map_err(|_| ElasticError::SampleCountOverflow)
 }
 
-pub(super) fn signal_error(error: SignalError) -> ElasticError {
+pub(super) const fn signal_error(error: SignalError) -> ElasticError {
     match error {
         SignalError::ChannelCountZero => ElasticError::InvalidChannelCount,
         SignalError::SampleCountOverflow { .. } => ElasticError::SampleCountOverflow,
@@ -296,7 +296,7 @@ impl InputBuffer {
         Ok(discard)
     }
 
-    pub(super) fn set_position(&mut self, position: i32) {
+    pub(super) const fn set_position(&mut self, position: i32) {
         self.begin = position;
         self.end = position;
         self.requested = InputChunk {

@@ -5,6 +5,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use clap::Args;
+use kithara_devtools_context::consts::PROJECT_CONFIG_REL;
 use serde::Serialize;
 
 use crate::{Ctx, common::baseline::Baseline, consts};
@@ -76,7 +77,7 @@ fn target_files(root: &Path) -> TargetFiles {
         .collect();
     TargetFiles {
         baselines,
-        config: root.join(kithara_devtools_context::consts::PROJECT_CONFIG_REL),
+        config: root.join(PROJECT_CONFIG_REL),
     }
 }
 

@@ -10,12 +10,6 @@ fn package_root() -> PathBuf {
     PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
 }
 
-const CONSUMER_RULES: [&str; 3] = [
-    "perf.no-collect-iter-roundtrip",
-    "rust.no-debug-prints",
-    "rust.no-inherent-to-string",
-];
-
 fn rule_sources(directory: &Path) -> BTreeMap<String, String> {
     let mut rules = BTreeMap::new();
     for entry in fs::read_dir(directory).expect("read rule directory") {
@@ -47,6 +41,12 @@ fn rule_sources(directory: &Path) -> BTreeMap<String, String> {
 
 #[test]
 fn every_rule_has_one_canonical_repository_owner() {
+    const CONSUMER_RULES: [&str; 3] = [
+        "perf.no-collect-iter-roundtrip",
+        "rust.no-debug-prints",
+        "rust.no-inherent-to-string",
+    ];
+
     let package = package_root();
     assert!(
         !package.join("rules").exists(),

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
 };
 
@@ -260,7 +260,7 @@ impl MmapDriver {
             })?;
         let generation = tempfile::tempdir_in(parent)?;
         let empty = generation.path().join("empty");
-        fs::File::create(&empty)?;
+        File::create(&empty)?;
         fs::rename(&empty, &self.config.path)?;
         let displaced = self.committed.swap(None);
         *mmap = MmapState::Empty;
