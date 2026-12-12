@@ -132,6 +132,37 @@ mod tests {
             }
             assert!(rig.pump().is_empty());
             assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
+            rig.send(
+                "bar/settings/detail/settings-playback/crossfade-unit",
+                ControlAction::SelectIndex(1),
+            );
+            assert_eq!(rig.pump().len(), 1);
+            rig.frame();
+            assert_eq!(rig.scalar("mix.crossfade_duration_unit_index"), 1.0);
+            assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
+            for queue in &rig.queues {
+                assert!(matches!(
+                    queue.crossfade_settings().duration,
+                    ::kithara::play::CrossfadeLength::Seconds(seconds) if seconds == 2.0
+                ));
+            }
+            rig.send(
+                "bar/settings/detail/settings-playback/crossfade-unit",
+                ControlAction::SelectIndex(1),
+            );
+            assert!(
+                rig.pump().is_empty(),
+                "re-selecting seconds emits no crossfade command"
+            );
+            rig.send(
+                "bar/settings/detail/settings-playback/crossfade-unit",
+                ControlAction::SelectIndex(2),
+            );
+            assert!(
+                rig.pump().is_empty(),
+                "an out-of-range unit index emits no crossfade command"
+            );
+            assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
         }).await;
         rig.close().await;
     }
