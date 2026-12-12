@@ -18,12 +18,15 @@ apple:pr-tests:
   script:
     - just ci pr-tests
 
-# A separate job preserves both suites' JUnit reports.
+# A separate job preserves both suites' JUnit reports. Network units use the
+# Apple HTTP backend and do not play audio, drive the simulator, or hold
+# Safari, so they take `.measured` (one group per job name) and stay off
+# `.measured-on-mac`.
 apple:net-units:
   extends:
     - .apple-job
     - .judged
-    - .measured-on-mac
+    - .measured
     - .rules-verify-and-branch
   needs:
     - job: apple:pr-tests
