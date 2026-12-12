@@ -35,20 +35,6 @@ impl<'a> SearchPaint<'a> {
         }
     }
 
-    pub(super) fn layout(&self) -> TextInputLayout {
-        self.input.layout()
-    }
-
-    pub(super) fn input_bounds(&self, bounds: Rectangle) -> Rectangle {
-        let input = input_bounds(bounds.into(), self.skin);
-        Rectangle {
-            x: input.x,
-            y: input.y,
-            width: input.w,
-            height: input.h,
-        }
-    }
-
     pub(super) fn geometry(
         &self,
         snapshot: &TextInputSnapshot,
@@ -76,5 +62,19 @@ impl<'a> SearchPaint<'a> {
             self.skin.text_resources.as_ref(),
         );
         vec![finish(frame.into_geometry())]
+    }
+
+    pub(super) fn input_bounds(&self, bounds: Rectangle) -> Rectangle {
+        let input = input_bounds(bounds.into(), self.skin);
+        Rectangle {
+            x: input.x,
+            y: input.y,
+            width: input.w,
+            height: input.h,
+        }
+    }
+
+    pub(super) fn layout(&self) -> TextInputLayout {
+        self.input.layout()
     }
 }

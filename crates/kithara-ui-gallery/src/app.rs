@@ -129,6 +129,18 @@ impl Gallery {
         self.compiled().animates || self.reads.feeds()
     }
 
+    /// Turns to the page a shot names, as freshly as the retained host mounts
+    /// one: that host builds a page its own, so a page opens here at nothing
+    /// on the clock and nothing behind it. Carrying the page before it over
+    /// would photograph the two hosts at two different moments, and a film of
+    /// a page would open wherever the page before it left off.
+    pub fn select(&mut self, shot: Shot) {
+        self.clock = Clock::default();
+        self.reads = DemoReads::default();
+        self.view = shot.standing();
+        self.turn();
+    }
+
     /// Settles what the page published: the screen's own state turns, and the
     /// write the page declares reaches the demo model.
     fn settle(&mut self, published: Published) -> Task<Message> {
@@ -152,28 +164,6 @@ impl Gallery {
             Some(UiEvent::Window(command)) => self.window(command),
             _ => Task::none(),
         }
-    }
-
-    fn window(&self, command: WindowCommand) -> Task<Message> {
-        match command {
-            WindowCommand::Drag => window::drag(self.window_id),
-            WindowCommand::Minimize => window::minimize(self.window_id, true),
-            WindowCommand::ToggleMaximize => window::toggle_maximize(self.window_id),
-            WindowCommand::Close => iced::exit(),
-            _ => Task::none(),
-        }
-    }
-
-    /// Turns to the page a shot names, as freshly as the retained host mounts
-    /// one: that host builds a page its own, so a page opens here at nothing
-    /// on the clock and nothing behind it. Carrying the page before it over
-    /// would photograph the two hosts at two different moments, and a film of
-    /// a page would open wherever the page before it left off.
-    pub fn select(&mut self, shot: Shot) {
-        self.clock = Clock::default();
-        self.reads = DemoReads::default();
-        self.view = shot.standing();
-        self.turn();
     }
 
     /// The skin the gallery is dressed in, read off the same state every page
@@ -210,6 +200,16 @@ impl Gallery {
         let page = screens.shown().views().standing(view, sections::PAGE);
         if let Some(page) = page.and_then(sections::named) {
             reads.show(page);
+        }
+    }
+
+    fn window(&self, command: WindowCommand) -> Task<Message> {
+        match command {
+            WindowCommand::Drag => window::drag(self.window_id),
+            WindowCommand::Minimize => window::minimize(self.window_id, true),
+            WindowCommand::ToggleMaximize => window::toggle_maximize(self.window_id),
+            WindowCommand::Close => iced::exit(),
+            _ => Task::none(),
         }
     }
 }

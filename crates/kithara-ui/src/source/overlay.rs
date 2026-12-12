@@ -26,19 +26,6 @@ impl<Over, Under> OverlayResolver<Over, Under> {
 }
 
 impl<Over: SourceResolver, Under: SourceResolver> SourceResolver for OverlayResolver<Over, Under> {
-    fn fills(&self) -> Vec<&Fill> {
-        let mut fills = self.over.fills();
-        fills.extend(self.under.fills());
-        fills
-    }
-
-    fn module(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedModule, UiDocError> {
-        match self.over.module(base, rel) {
-            Err(UiDocError::NotFound { .. }) => self.under.module(base, rel),
-            answer => answer,
-        }
-    }
-
     fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError> {
         match self.over.bytes(base, rel) {
             Err(UiDocError::NotFound { .. }) => self.under.bytes(base, rel),
@@ -46,9 +33,22 @@ impl<Over: SourceResolver, Under: SourceResolver> SourceResolver for OverlayReso
         }
     }
 
+    fn fills(&self) -> Vec<&Fill> {
+        let mut fills = self.over.fills();
+        fills.extend(self.under.fills());
+        fills
+    }
+
     fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {
         match self.over.load(base, rel) {
             Err(UiDocError::NotFound { .. }) => self.under.load(base, rel),
+            answer => answer,
+        }
+    }
+
+    fn module(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedModule, UiDocError> {
+        match self.over.module(base, rel) {
+            Err(UiDocError::NotFound { .. }) => self.under.module(base, rel),
             answer => answer,
         }
     }

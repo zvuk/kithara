@@ -7,7 +7,7 @@ use crate::PoolError;
 pub struct PooledString<const SHARDS: usize>(pub(super) OwnedBuffer<SHARDS, String, true>);
 
 impl<const SHARDS: usize> PooledString<SHARDS> {
-    pub(crate) fn new(inner: OwnedBuffer<SHARDS, String, true>) -> Self {
+    pub(crate) const fn new(inner: OwnedBuffer<SHARDS, String, true>) -> Self {
         Self(inner)
     }
 

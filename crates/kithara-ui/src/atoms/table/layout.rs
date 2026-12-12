@@ -10,16 +10,16 @@ pub(crate) struct TableMetrics<'a> {
 }
 
 impl TableMetrics<'_> {
-    pub(crate) fn width(self, columns: &[ColumnLayout]) -> f32 {
-        minimum_table_width(columns) + self.frame.padding_left + self.frame.padding_right
-    }
-
     pub(crate) fn footer_height(self) -> f32 {
         if self.frame.footer {
             self.skin.footer_height
         } else {
             0.0
         }
+    }
+
+    pub(crate) fn width(self, columns: &[ColumnLayout]) -> f32 {
+        minimum_table_width(columns) + self.frame.padding_left + self.frame.padding_right
     }
 }
 

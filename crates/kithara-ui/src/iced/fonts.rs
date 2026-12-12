@@ -1,4 +1,4 @@
-use iced::Font;
+use iced::{Font, advanced::graphics::text};
 
 use crate::{
     backends::font,
@@ -50,7 +50,7 @@ pub const fn display(weight: FontWeight) -> Font {
 /// Returns an error if the global font system lock is poisoned.
 pub fn load_once() -> Result<(), String> {
     static LOADED: std::sync::Once = std::sync::Once::new();
-    let mut fonts = iced::advanced::graphics::text::font_system()
+    let mut fonts = text::font_system()
         .write()
         .map_err(|error| format!("iced font system lock: {error}"))?;
     LOADED.call_once(|| {

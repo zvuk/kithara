@@ -1,22 +1,17 @@
-use std::ops::{Deref, Range};
+use std::ops::Range;
 
 use kithara_signal::{OutputContext, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
 
 /// One output block and the borrowed, ordered tempo laws covering its frames.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, derive_more::Deref)]
 pub struct RenderContext<'spans> {
+    #[deref]
     output: OutputContext,
     tempos: &'spans [SessionAnchor],
 }
 
 impl<'spans> RenderContext<'spans> {
-    /// The pure tempo anchors borrowed by this slice.
-    #[must_use]
-    pub const fn tempos(&self) -> &'spans [SessionAnchor] {
-        self.tempos
-    }
-
     /// Borrows pure tempo spans. An empty slice supplies physical time only.
     #[must_use]
     pub fn new(output: OutputContext, tempos: &'spans [SessionAnchor]) -> Option<Self> {
@@ -33,23 +28,6 @@ impl<'spans> RenderContext<'spans> {
             return None;
         }
         Some(Self { output, tempos })
-    }
-
-    /// Slices output and tempo spans together, retaining the law active at the start.
-    #[must_use]
-    pub fn for_output_range(&self, range: Range<usize>) -> Option<Self> {
-        let output = self.output.for_output_range(range)?;
-        let first = self
-            .tempos
-            .partition_point(|anchor| anchor.frame() <= output.output_frames().start)
-            .saturating_sub(1);
-        let end = self
-            .tempos
-            .partition_point(|anchor| anchor.frame() < output.output_frames().end);
-        Self::new(
-            output,
-            &self.tempos[first..end.max((first + 1).min(self.tempos.len()))],
-        )
     }
 
     /// The accepted law active on `frame`, never a later span's extrapolation.
@@ -71,6 +49,23 @@ impl<'spans> RenderContext<'spans> {
         self.anchor_at(frame)?.beat_at(frame).ok()
     }
 
+    /// Slices output and tempo spans together, retaining the law active at the start.
+    #[must_use]
+    pub fn for_output_range(&self, range: Range<usize>) -> Option<Self> {
+        let output = self.output.for_output_range(range)?;
+        let first = self
+            .tempos
+            .partition_point(|anchor| anchor.frame() <= output.output_frames().start)
+            .saturating_sub(1);
+        let end = self
+            .tempos
+            .partition_point(|anchor| anchor.frame() < output.output_frames().end);
+        Self::new(
+            output,
+            &self.tempos[first..end.max((first + 1).min(self.tempos.len()))],
+        )
+    }
+
     /// The next tempo boundary strictly after `frame` inside this block.
     #[must_use]
     pub fn next_tempo(&self, frame: SessionFrame) -> Option<SessionFrame> {
@@ -79,12 +74,10 @@ impl<'spans> RenderContext<'spans> {
             .find(|anchor| anchor.frame() > frame)
             .map(SessionAnchor::frame)
     }
-}
 
-impl Deref for RenderContext<'_> {
-    type Target = OutputContext;
-
-    fn deref(&self) -> &Self::Target {
-        &self.output
+    /// The pure tempo anchors borrowed by this slice.
+    #[must_use]
+    pub const fn tempos(&self) -> &'spans [SessionAnchor] {
+        self.tempos
     }
 }

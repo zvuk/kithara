@@ -332,6 +332,45 @@ impl Leaf {
         widget.repaint()
     }
 
+    /// Takes what this leaf's endpoint now reads. This is the one way a mounted
+    /// leaf learns a new value without the tree being rebuilt around it.
+    pub(crate) fn set_read(&mut self, value: &ReadValue<'_>) -> bool {
+        match self {
+            Self::Control(control) => control.set_read(value),
+            Self::Text { content, role, .. } => match value {
+                ReadValue::Text(text) => {
+                    let cased = role.cased(text);
+                    *cased != **content && {
+                        *content = cased.into_owned();
+                        true
+                    }
+                }
+                _ => false,
+            },
+            Self::Custom { .. } | Self::Empty | Self::Shader(_) | Self::Vis(_) => false,
+        }
+    }
+
+    pub(crate) fn shader_declaration(&self) -> Option<ShaderDeclaration> {
+        let Self::Shader(shader) = self else {
+            return None;
+        };
+        shader.declaration()
+    }
+
+    /// The size this text takes in the room the last layout gave it, so that
+    /// words which wrap to another line ask for a layout even where their one
+    /// line is no wider than before.
+    pub(crate) fn text_size(&mut self) -> Option<Size> {
+        let &mut Self::Text { room, .. } = self else {
+            return None;
+        };
+        Some(self.measure(crate::hosts::solve::Limits::new(
+            Size::ZERO,
+            Size::new(room, f32::INFINITY),
+        )))
+    }
+
     pub(crate) fn tint_text(
         &mut self,
         token: ColorRole,
@@ -356,45 +395,6 @@ impl Leaf {
         }
         role.color = token;
         std::mem::replace(color, rgba) != rgba
-    }
-
-    /// Takes what this leaf's endpoint now reads. This is the one way a mounted
-    /// leaf learns a new value without the tree being rebuilt around it.
-    pub(crate) fn set_read(&mut self, value: &ReadValue<'_>) -> bool {
-        match self {
-            Self::Control(control) => control.set_read(value),
-            Self::Text { content, role, .. } => match value {
-                ReadValue::Text(text) => {
-                    let cased = role.cased(text);
-                    *cased != **content && {
-                        *content = cased.into_owned();
-                        true
-                    }
-                }
-                _ => false,
-            },
-            Self::Custom { .. } | Self::Empty | Self::Shader(_) | Self::Vis(_) => false,
-        }
-    }
-
-    /// The size this text takes in the room the last layout gave it, so that
-    /// words which wrap to another line ask for a layout even where their one
-    /// line is no wider than before.
-    pub(crate) fn text_size(&mut self) -> Option<Size> {
-        let &mut Self::Text { room, .. } = self else {
-            return None;
-        };
-        Some(self.measure(crate::hosts::solve::Limits::new(
-            Size::ZERO,
-            Size::new(room, f32::INFINITY),
-        )))
-    }
-
-    pub(crate) fn shader_declaration(&self) -> Option<ShaderDeclaration> {
-        let Self::Shader(shader) = self else {
-            return None;
-        };
-        shader.declaration()
     }
 }
 

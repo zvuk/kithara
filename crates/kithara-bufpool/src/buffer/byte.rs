@@ -23,7 +23,7 @@ impl std::ops::DerefMut for ByteBuffer {
 }
 
 impl ByteBuffer {
-    pub(crate) fn new(inner: OwnedBuffer<32, Vec<u8>, false>) -> Self {
+    pub(crate) const fn new(inner: OwnedBuffer<32, Vec<u8>, false>) -> Self {
         Self(inner)
     }
 

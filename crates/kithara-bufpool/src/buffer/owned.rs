@@ -23,7 +23,11 @@ impl<const SHARDS: usize, B, const OBSERVE: bool> OwnedBuffer<SHARDS, B, OBSERVE
 where
     B: Storage,
 {
-    pub(crate) fn new(core: Arc<Core<SHARDS, B, OBSERVE>>, value: B, shard_idx: usize) -> Self {
+    pub(crate) const fn new(
+        core: Arc<Core<SHARDS, B, OBSERVE>>,
+        value: B,
+        shard_idx: usize,
+    ) -> Self {
         Self {
             value,
             core,

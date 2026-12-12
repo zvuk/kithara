@@ -1,4 +1,7 @@
-use kithara_ui::render::{ReadValue, Scope, WriteValue};
+use kithara_ui::{
+    builtin::MINOR_KEY_COLORS,
+    render::{ReadValue, Scope, WriteValue},
+};
 
 mod consts {
     use kithara_key::{Mode, MusicalKey, PitchClass};
@@ -97,21 +100,6 @@ impl ClockState {
             .or_else(|| self.read_deck_key(id))
     }
 
-    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
-        if let ("clock.tempo", WriteValue::Step(steps)) = (id, value) {
-            self.step(f64::from(*steps) * 0.01);
-            return;
-        }
-        let WriteValue::Trigger = value else {
-            return;
-        };
-        if id == "clock.source.select" {
-            self.select_source(scope);
-        } else if !self.write_clock(id) && !self.write_grid_and_sync(id) {
-            self.write_deck_key(id);
-        }
-    }
-
     fn read_clock(&self, id: &str) -> Option<ReadValue<'_>> {
         let value = match id {
             "clock.bpm" => ReadValue::Text(&self.bpm_label),
@@ -129,14 +117,14 @@ impl ClockState {
     fn read_deck_key(&self, id: &str) -> Option<ReadValue<'_>> {
         let value = match id {
             "deck.track.key" => ReadValue::Text(consts::TRACK_KEY.open_key()),
-            "deck.track.key_color" => ReadValue::Color(
-                kithara_ui::builtin::MINOR_KEY_COLORS[consts::TRACK_KEY.open_key_index()],
-            ),
+            "deck.track.key_color" => {
+                ReadValue::Color(MINOR_KEY_COLORS[consts::TRACK_KEY.open_key_index()])
+            }
             "deck.key.sounding" => {
                 ReadValue::Text(consts::TRACK_KEY.transposed(self.transpose).open_key())
             }
             "deck.key.color" => ReadValue::Color(
-                kithara_ui::builtin::MINOR_KEY_COLORS[consts::TRACK_KEY
+                MINOR_KEY_COLORS[consts::TRACK_KEY
                     .transposed(self.transpose)
                     .open_key_index()],
             ),
@@ -218,6 +206,21 @@ impl ClockState {
             up if up > 0 => format!("+{up}"),
             down => format!("{MINUS_SIGN}{}", down.unsigned_abs()),
         };
+    }
+
+    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+        if let ("clock.tempo", WriteValue::Step(steps)) = (id, value) {
+            self.step(f64::from(*steps) * 0.01);
+            return;
+        }
+        let WriteValue::Trigger = value else {
+            return;
+        };
+        if id == "clock.source.select" {
+            self.select_source(scope);
+        } else if !self.write_clock(id) && !self.write_grid_and_sync(id) {
+            self.write_deck_key(id);
+        }
     }
 
     fn write_clock(&mut self, id: &str) -> bool {

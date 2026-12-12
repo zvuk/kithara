@@ -74,8 +74,24 @@ pub struct Fill {
 }
 
 pub trait SourceResolver {
+    /// Loads `rel` as bytes, resolved against `base` on the same terms.
+    ///
+    /// A picture is not a document: a skin that names one reads it through
+    /// this door rather than the one every text source comes through, because
+    /// PNG bytes are not valid UTF-8 and would be refused on the way in.
+    ///
+    /// # Errors
+    /// Returns [`UiDocError`] when the path escapes the root or is unavailable.
+    fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError>;
+
     /// Registered fills in insertion order.
     fn fills(&self) -> Vec<&Fill>;
+
+    /// Loads `rel`, resolved against the directory containing `base`.
+    ///
+    /// # Errors
+    /// Returns [`UiDocError`] when the path escapes the root or is unavailable.
+    fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError>;
 
     /// Loads a module's text or a ready document at the same resolved path.
     ///
@@ -88,22 +104,6 @@ pub trait SourceResolver {
             source: ModuleSource::Text(loaded.text),
         })
     }
-
-    /// Loads `rel` as bytes, resolved against `base` on the same terms.
-    ///
-    /// A picture is not a document: a skin that names one reads it through
-    /// this door rather than the one every text source comes through, because
-    /// PNG bytes are not valid UTF-8 and would be refused on the way in.
-    ///
-    /// # Errors
-    /// Returns [`UiDocError`] when the path escapes the root or is unavailable.
-    fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError>;
-
-    /// Loads `rel`, resolved against the directory containing `base`.
-    ///
-    /// # Errors
-    /// Returns [`UiDocError`] when the path escapes the root or is unavailable.
-    fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError>;
 }
 
 pub(crate) fn base_dir(base: Option<&SourceUri>) -> &str {

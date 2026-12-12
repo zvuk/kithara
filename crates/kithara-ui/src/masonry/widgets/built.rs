@@ -61,8 +61,9 @@ impl BlockState {
 }
 
 /// A node's box: fixed at mount, or its stage's box at layout.
-#[derive(Clone)]
+#[derive(Clone, derive_more::From)]
 pub(crate) enum Natural {
+    #[from]
     Fixed(solve::Size<solve::Length>),
     Stage(Rc<StageSize>),
 }
@@ -73,12 +74,6 @@ impl Natural {
             Self::Fixed(size) => *size,
             Self::Stage(stage) => stage.now(),
         }
-    }
-}
-
-impl From<solve::Size<solve::Length>> for Natural {
-    fn from(size: solve::Size<solve::Length>) -> Self {
-        Self::Fixed(size)
     }
 }
 
@@ -94,12 +89,6 @@ pub(crate) struct StageSize {
 impl StageSize {
     pub(crate) const fn new(size: Option<SizeSpec>, children: Vec<StageChild>) -> Self {
         Self { size, children }
-    }
-
-    pub(crate) fn shown(&self) -> impl Iterator<Item = bool> + '_ {
-        self.children
-            .iter()
-            .map(|(block, _, _)| !block.as_ref().is_some_and(|block| block.is_hidden()))
     }
 
     /// Whether each child is shown and takes room in the stage.
@@ -120,6 +109,12 @@ impl StageSize {
             .map(declared)
             .or(first)
             .unwrap_or(declared(SizeSpec::FILL))
+    }
+
+    pub(crate) fn shown(&self) -> impl Iterator<Item = bool> + '_ {
+        self.children
+            .iter()
+            .map(|(block, _, _)| !block.as_ref().is_some_and(|block| block.is_hidden()))
     }
 }
 
@@ -167,6 +162,18 @@ impl Registrations {
         self.engine_targets.extend(other.engine_targets);
     }
 
+    fn hides(&mut self, flow: WidgetId, blocks: Vec<(Binding, Rc<BlockState>)>) {
+        self.blocks
+            .extend(blocks.into_iter().map(|(hidden, state)| {
+                BlockRegistration {
+                    hidden,
+                    state,
+                    flow,
+                }
+                .into()
+            }));
+    }
+
     fn stands_in(&mut self, block: &Rc<BlockState>) {
         let within = self
             .watched
@@ -183,18 +190,6 @@ impl Registrations {
         for enclosing in within {
             enclosing.0.push(Rc::clone(block));
         }
-    }
-
-    fn hides(&mut self, flow: WidgetId, blocks: Vec<(Binding, Rc<BlockState>)>) {
-        self.blocks
-            .extend(blocks.into_iter().map(|(hidden, state)| {
-                BlockRegistration {
-                    hidden,
-                    state,
-                    flow,
-                }
-                .into()
-            }));
     }
 
     fn watch(&mut self, watched: Watched) {
@@ -567,6 +562,10 @@ impl<Action> MasonryNode<Action> {
         Self::assemble(layout, declared.into(), children, background, frame)
     }
 
+    pub(crate) fn declared(&self) -> solve::Size<solve::Length> {
+        self.natural.now()
+    }
+
     /// A node standing for one node of the document.
     ///
     /// Announced as it is built, with whether the nodes it holds stand for
@@ -587,6 +586,10 @@ impl<Action> MasonryNode<Action> {
             widget = node.widget.id().to_raw()
         );
         node
+    }
+
+    pub(crate) fn drops(&self) -> bool {
+        self.window.as_ref().is_some_and(|window| window.drops)
     }
 
     pub(crate) fn furniture(
@@ -623,24 +626,9 @@ impl<Action> MasonryNode<Action> {
         area
     }
 
-    pub(crate) fn stage(size: Option<SizeSpec>, children: Vec<StageChild<Self>>) -> Self {
-        let (sized, nodes) = children
-            .into_iter()
-            .map(|(block, floats, node)| ((block, floats, node.natural.clone()), node))
-            .unzip();
-        let size = Rc::new(StageSize::new(size, sized));
-        Self::document(
-            NodeLayout::Stage(Rc::clone(&size)),
-            Natural::Stage(size),
-            nodes,
-            true,
-            None,
-            None,
-        )
-    }
-
-    pub(crate) fn declared(&self) -> solve::Size<solve::Length> {
-        self.natural.now()
+    pub(crate) fn hidden_by(&mut self, hidden: Binding, state: &Rc<BlockState>) {
+        self.registrations.stands_in(state);
+        self.block = Some((hidden, Rc::clone(state)));
     }
 
     pub(crate) fn host_engine(
@@ -665,36 +653,26 @@ impl<Action> MasonryNode<Action> {
         self.widget.widget.set_engine(engine);
     }
 
-    pub(crate) fn takes_drops(
-        &mut self,
-        path: String,
-        frame: (FrameSides, Rgba, f32),
-        pointer: Rc<Cell<Option<Pt>>>,
-    ) {
-        let node = &mut self.widget.widget;
-        let idle = node.face();
-        node.set_faces(Faces {
-            idle,
-            lit: Face {
-                frame: Some(frame),
-                ..idle
-            },
-        });
+    pub(crate) fn lights(&mut self, flag: Binding, faces: Option<Faces>) {
+        if let Some(faces) = faces {
+            self.widget.widget.set_faces(faces);
+        }
         let id = self.widget.id();
-        self.registrations.watch(Watched::Zone { path, id });
-        self.window = merge_window(
-            self.window.take(),
-            Some(WindowTracker {
-                pointer,
-                layer: None,
-                carrying: false,
-                drops: true,
-            }),
-        );
+        self.registrations.watch(Watched::Lit { flag, id });
     }
 
-    pub(crate) fn drops(&self) -> bool {
-        self.window.as_ref().is_some_and(|window| window.drops)
+    /// Stands the mounted leaf in every enclosing object's pose. The pose is
+    /// the node's Masonry transform, so what the leaf draws and the region
+    /// that answers the pointer move as one, and a press lands in the leaf's
+    /// own space through the inverse of the very transform it was painted
+    /// with. A pose with no inverse is reported here: such a leaf still
+    /// paints, but the node refuses every pointer it is offered.
+    pub(crate) fn place(&mut self, path: &str, transform: Transform) {
+        if !transform.is_invertible() {
+            tracing::warn!(%path, "`{path}` will not take the pointer: its pose has no inverse");
+        }
+        self.widget.options.transform = affine(transform);
+        self.widget.widget.place(transform);
     }
 
     /// Rounds the corners of this node's own box that the layout says are the
@@ -740,22 +718,98 @@ impl<Action> MasonryNode<Action> {
         self.window = Some(tracker);
     }
 
-    pub(crate) fn widget_id(&self) -> WidgetId {
-        self.widget.id()
+    pub(crate) fn stage(size: Option<SizeSpec>, children: Vec<StageChild<Self>>) -> Self {
+        let (sized, nodes) = children
+            .into_iter()
+            .map(|(block, floats, node)| ((block, floats, node.natural.clone()), node))
+            .unzip();
+        let size = Rc::new(StageSize::new(size, sized));
+        Self::document(
+            NodeLayout::Stage(Rc::clone(&size)),
+            Natural::Stage(size),
+            nodes,
+            true,
+            None,
+            None,
+        )
     }
 
-    /// Stands the mounted leaf in every enclosing object's pose. The pose is
-    /// the node's Masonry transform, so what the leaf draws and the region
-    /// that answers the pointer move as one, and a press lands in the leaf's
-    /// own space through the inverse of the very transform it was painted
-    /// with. A pose with no inverse is reported here: such a leaf still
-    /// paints, but the node refuses every pointer it is offered.
-    pub(crate) fn place(&mut self, path: &str, transform: Transform) {
-        if !transform.is_invertible() {
-            tracing::warn!(%path, "`{path}` will not take the pointer: its pose has no inverse");
-        }
-        self.widget.options.transform = affine(transform);
-        self.widget.widget.place(transform);
+    pub(crate) fn takes_drops(
+        &mut self,
+        path: String,
+        frame: (FrameSides, Rgba, f32),
+        pointer: Rc<Cell<Option<Pt>>>,
+    ) {
+        let node = &mut self.widget.widget;
+        let idle = node.face();
+        node.set_faces(Faces {
+            idle,
+            lit: Face {
+                frame: Some(frame),
+                ..idle
+            },
+        });
+        let id = self.widget.id();
+        self.registrations.watch(Watched::Zone { path, id });
+        self.window = merge_window(
+            self.window.take(),
+            Some(WindowTracker {
+                pointer,
+                layer: None,
+                carrying: false,
+                drops: true,
+            }),
+        );
+    }
+
+    pub(crate) fn watch(&mut self, binding: &Binding) {
+        let id = self.widget.id();
+        let binding = binding.clone();
+        self.registrations.watch(Watched::Read { id, binding });
+    }
+
+    pub(crate) fn watch_color(
+        &mut self,
+        source: &ColorSpec,
+        flag: Option<&Binding>,
+        skin: &Skin,
+        target: ColorTarget,
+    ) {
+        self.registrations.watch(Watched::Color {
+            id: self.widget.id(),
+            appearance: Box::new(BoundColor {
+                source: source.clone(),
+                flag: flag.cloned(),
+                palette: Arc::clone(&skin.palette),
+                target,
+            }),
+        });
+    }
+
+    pub(crate) fn watch_custom(&mut self, path: &str) {
+        let id = self.widget.id();
+        let path = path.to_owned();
+        self.registrations.watch(Watched::Custom { id, path });
+    }
+
+    pub(crate) fn watch_placement(&mut self, path: InternId) {
+        let id = self.widget.id();
+        self.registrations.watch(Watched::Placed { path, id });
+    }
+
+    pub(crate) fn watch_snapshot(&mut self) {
+        let id = self.widget.id();
+        self.registrations.watch(Watched::Snapshot { id });
+    }
+
+    pub(crate) fn watch_spot(&mut self, binding: &Binding) {
+        let id = self.widget.id();
+        let binding = binding.clone();
+        self.registrations.watch(Watched::Spot { id, binding });
+    }
+
+    pub(crate) fn widget_id(&self) -> WidgetId {
+        self.widget.id()
     }
 
     delegate::delegate! {
@@ -786,65 +840,6 @@ impl<Action> MasonryNode<Action> {
             #[call(extend)]
             pub(crate) fn append_native(&mut self, native: Vec<WidgetId>);
         }
-    }
-
-    pub(crate) fn hidden_by(&mut self, hidden: Binding, state: &Rc<BlockState>) {
-        self.registrations.stands_in(state);
-        self.block = Some((hidden, Rc::clone(state)));
-    }
-
-    pub(crate) fn watch_color(
-        &mut self,
-        source: &ColorSpec,
-        flag: Option<&Binding>,
-        skin: &Skin,
-        target: ColorTarget,
-    ) {
-        self.registrations.watch(Watched::Color {
-            id: self.widget.id(),
-            appearance: Box::new(BoundColor {
-                source: source.clone(),
-                flag: flag.cloned(),
-                palette: Arc::clone(&skin.palette),
-                target,
-            }),
-        });
-    }
-
-    pub(crate) fn lights(&mut self, flag: Binding, faces: Option<Faces>) {
-        if let Some(faces) = faces {
-            self.widget.widget.set_faces(faces);
-        }
-        let id = self.widget.id();
-        self.registrations.watch(Watched::Lit { flag, id });
-    }
-
-    pub(crate) fn watch(&mut self, binding: &Binding) {
-        let id = self.widget.id();
-        let binding = binding.clone();
-        self.registrations.watch(Watched::Read { id, binding });
-    }
-
-    pub(crate) fn watch_custom(&mut self, path: &str) {
-        let id = self.widget.id();
-        let path = path.to_owned();
-        self.registrations.watch(Watched::Custom { id, path });
-    }
-
-    pub(crate) fn watch_placement(&mut self, path: InternId) {
-        let id = self.widget.id();
-        self.registrations.watch(Watched::Placed { path, id });
-    }
-
-    pub(crate) fn watch_snapshot(&mut self) {
-        let id = self.widget.id();
-        self.registrations.watch(Watched::Snapshot { id });
-    }
-
-    pub(crate) fn watch_spot(&mut self, binding: &Binding) {
-        let id = self.widget.id();
-        let binding = binding.clone();
-        self.registrations.watch(Watched::Spot { id, binding });
     }
 }
 

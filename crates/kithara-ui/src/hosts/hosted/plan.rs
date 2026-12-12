@@ -38,16 +38,11 @@ pub(crate) struct Resolving<'a> {
 }
 
 pub(crate) trait HostedState: Clone {
-    type Tree: Clone + Default;
-    type Table: Clone + Default;
     type Search: Clone + Default;
+    type Table: Clone + Default;
+    type Tree: Clone + Default;
 
-    fn bind_tree(
-        state: &Self::Tree,
-        tree: &TreeControl<'_>,
-        read: Option<&Binding>,
-        cx: Resolving<'_>,
-    );
+    fn bind_search(state: &Self::Search, read: Option<&Binding>, cx: Resolving<'_>);
 
     fn bind_table(
         state: &Self::Table,
@@ -56,7 +51,12 @@ pub(crate) trait HostedState: Clone {
         cx: Resolving<'_>,
     );
 
-    fn bind_search(state: &Self::Search, read: Option<&Binding>, cx: Resolving<'_>);
+    fn bind_tree(
+        state: &Self::Tree,
+        tree: &TreeControl<'_>,
+        read: Option<&Binding>,
+        cx: Resolving<'_>,
+    );
 }
 
 #[derive(Clone)]
@@ -563,36 +563,6 @@ fn wave_plan<S: HostedState>(
 }
 
 impl<S: HostedState> TreePlan<S> {
-    pub(crate) fn picture(&self) -> Ref<'_, Tree> {
-        self.picture.borrow()
-    }
-
-    fn descriptor_count(&self) -> usize {
-        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
-    }
-
-    pub(crate) fn append_toggle_targets<'a>(
-        &'a self,
-        rows: Rect,
-        point: Option<Pt>,
-        offset: f32,
-        targets: &mut Vec<Target<'a>>,
-    ) {
-        let Some(path) = &self.toggle_path else {
-            return;
-        };
-        let under = self
-            .picture
-            .borrow()
-            .toggle_regions(rows, offset)
-            .into_iter()
-            .find(|(_, chevron)| Hit::new(point, *chevron).over());
-        targets.push(match under {
-            Some((index, chevron)) => Target::item(path, Hit::new(point, chevron), index),
-            None => Target::new(path, Hit::new(point, empty_bounds(rows))),
-        });
-    }
-
     fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
         let picture = self.picture.borrow();
         if let (Some(path), Some(query)) = (&self.search_path, picture.query()) {
@@ -618,6 +588,36 @@ impl<S: HostedState> TreePlan<S> {
             ),
         ));
     }
+
+    pub(crate) fn append_toggle_targets<'a>(
+        &'a self,
+        rows: Rect,
+        point: Option<Pt>,
+        offset: f32,
+        targets: &mut Vec<Target<'a>>,
+    ) {
+        let Some(path) = &self.toggle_path else {
+            return;
+        };
+        let under = self
+            .picture
+            .borrow()
+            .toggle_regions(rows, offset)
+            .into_iter()
+            .find(|(_, chevron)| Hit::new(point, *chevron).over());
+        targets.push(match under {
+            Some((index, chevron)) => Target::item(path, Hit::new(point, chevron), index),
+            None => Target::new(path, Hit::new(point, empty_bounds(rows))),
+        });
+    }
+
+    fn descriptor_count(&self) -> usize {
+        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
+    }
+
+    pub(crate) fn picture(&self) -> Ref<'_, Tree> {
+        self.picture.borrow()
+    }
 }
 
 impl<S: HostedState> TablePlan<S> {
@@ -641,6 +641,23 @@ impl<S: HostedState> TablePlan<S> {
             viewport_width: Rc::new(Cell::new(0.0)),
             picture: Rc::new(RefCell::new(picture)),
             state: S::Table::default(),
+        }
+    }
+
+    pub(crate) fn append_action_targets<'a>(
+        &'a self,
+        bounds: Rect,
+        point: Option<Pt>,
+        columns: &[ColumnLayout],
+        offsets: (f32, f32),
+        targets: &mut Vec<Target<'a>>,
+    ) {
+        let picture = self.picture.borrow();
+        for (index, column, cell, _) in picture.actions_under(point, bounds, offsets, columns) {
+            let id = columns[column].column.id();
+            if let Some((_, path)) = self.action_paths.iter().find(|(action, _)| action == id) {
+                targets.push(Target::item(path, Hit::new(point, cell), index));
+            }
         }
     }
 
@@ -689,23 +706,6 @@ impl<S: HostedState> TablePlan<S> {
                 column.width,
                 column_resize_track(columns, index, self.viewport_width.get(), picture.metrics()),
             ));
-        }
-    }
-
-    pub(crate) fn append_action_targets<'a>(
-        &'a self,
-        bounds: Rect,
-        point: Option<Pt>,
-        columns: &[ColumnLayout],
-        offsets: (f32, f32),
-        targets: &mut Vec<Target<'a>>,
-    ) {
-        let picture = self.picture.borrow();
-        for (index, column, cell, _) in picture.actions_under(point, bounds, offsets, columns) {
-            let id = columns[column].column.id();
-            if let Some((_, path)) = self.action_paths.iter().find(|(action, _)| action == id) {
-                targets.push(Target::item(path, Hit::new(point, cell), index));
-            }
         }
     }
 

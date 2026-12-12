@@ -219,6 +219,77 @@ where
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
+    /// Whether the renderer can accept another source chunk without dropping it.
+    #[must_use]
+    pub fn accepts_input(&self) -> bool {
+        self.terminal_error.is_none()
+            && !self.transition_pending()
+            && (self.unity_passthrough(self.rate.speed())
+                || (self.engine.is_some()
+                    && self.pending_source.is_some()
+                    && self.scratch.is_some()))
+    }
+
+    /// Push each distinct pitch to the backend without rounding curve steps.
+    pub(in crate::render) fn apply_pitch(&mut self, pitch: f64) -> Result<(), ElasticError> {
+        if pitch.to_bits() == self.applied_pitch.to_bits() {
+            return Ok(());
+        }
+        let engine = self
+            .engine
+            .as_mut()
+            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?;
+        engine.set_pitch(pitch)?;
+        self.applied_pitch = pitch;
+        Ok(())
+    }
+
+    pub(in crate::render) fn clear_pending_source(&mut self) {
+        if let Some(source) = self.pending_source.as_mut() {
+            source.clear();
+        }
+        self.pending_unity_meta = None;
+    }
+
+    pub(in crate::render) fn clear_render_state(&mut self) {
+        if let Some(residency) = self.residency.as_mut() {
+            residency.clear();
+        }
+        if let Some(scratch) = self.scratch.as_mut() {
+            scratch.clear();
+        }
+        if let Some(scratch) = self.activation_scratch.as_mut() {
+            scratch.clear();
+        }
+        self.clear_pending_source();
+        if let Some(projection) = self.projection.as_mut() {
+            projection.feed = None;
+            projection.audible = None;
+            projection.cached_span = None;
+        }
+        self.last_input_meta = None;
+        self.output_start_meta = None;
+        self.applied_pitch = f64::NAN;
+        self.prepared_quantum = None;
+        self.rendered_source_end = None;
+        self.active = false;
+        self.reprime_pending = false;
+        self.trajectory.reset();
+        self.mapped_render = false;
+        self.terminal_source_end = None;
+        if let Some(retired) = self.stateless_tail_owed.take() {
+            debug_assert!(self.deferred_trajectory.is_none());
+            self.deferred_trajectory = Some(retired);
+        }
+    }
+
+    pub(in crate::render) fn defer_scratch(&mut self, replacement: Option<SampleBuffer>) {
+        if let Some(replacement) = replacement {
+            debug_assert!(self.deferred_scratch.is_none());
+            self.deferred_scratch = Some(replacement);
+        }
+    }
+
     /// Output latency of the installed engine, or zero for unity passthrough.
     ///
     /// Returns zero when no engine is installed. During a transition this is
@@ -240,6 +311,14 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                 .second()
                 .saturating_mul(stages)
         }))
+    }
+
+    /// Whether the next quantum would engage an engine other than the one
+    /// the lane asks for, so the scheduler shell must prepare that one first.
+    pub(in crate::render) fn engine_outdated(&self) -> bool {
+        !self.active
+            && (!self.requires_staging() || !self.unity_passthrough(self.rate.speed()))
+            && self.stretch_target() != (self.current_kind, self.current_pitch_engine)
     }
 
     /// Prepare the requested engine and report its output latency.
@@ -288,50 +367,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(self.engine_latency())
     }
 
-    pub(in crate::render) fn unity_retirement_pending(&self) -> bool {
-        self.active
-            && !self.trajectory.requires_quanta()
-            && self.mapped_render
-            && self.current_pitch_engine
-            && self.keylocked_unity()
-            && self.stretch_target() == (self.current_kind, self.current_pitch_engine)
-            && !self.backend_transition_pending
-            && !self.reset_pending
-            && !self.rebuild_pending
-    }
-
-    /// Whether the renderer can accept another source chunk without dropping it.
-    #[must_use]
-    pub fn accepts_input(&self) -> bool {
-        self.terminal_error.is_none()
-            && !self.transition_pending()
-            && (self.unity_passthrough(self.rate.speed())
-                || (self.engine.is_some()
-                    && self.pending_source.is_some()
-                    && self.scratch.is_some()))
-    }
-
-    /// Push each distinct pitch to the backend without rounding curve steps.
-    pub(in crate::render) fn apply_pitch(&mut self, pitch: f64) -> Result<(), ElasticError> {
-        if pitch.to_bits() == self.applied_pitch.to_bits() {
-            return Ok(());
-        }
-        let engine = self
-            .engine
-            .as_mut()
-            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?;
-        engine.set_pitch(pitch)?;
-        self.applied_pitch = pitch;
-        Ok(())
-    }
-
-    pub(in crate::render) fn clear_pending_source(&mut self) {
-        if let Some(source) = self.pending_source.as_mut() {
-            source.clear();
-        }
-        self.pending_unity_meta = None;
-    }
-
     /// Returns the current trajectory entry in the input's published source clock.
     #[must_use]
     pub fn published_source_entry(&self, meta: AudioChunkInfo) -> Option<(u128, NonZeroU128)> {
@@ -373,38 +408,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         gap
     }
 
-    pub(in crate::render) fn clear_render_state(&mut self) {
-        if let Some(residency) = self.residency.as_mut() {
-            residency.clear();
-        }
-        if let Some(scratch) = self.scratch.as_mut() {
-            scratch.clear();
-        }
-        if let Some(scratch) = self.activation_scratch.as_mut() {
-            scratch.clear();
-        }
-        self.clear_pending_source();
-        if let Some(projection) = self.projection.as_mut() {
-            projection.feed = None;
-            projection.audible = None;
-            projection.cached_span = None;
-        }
-        self.last_input_meta = None;
-        self.output_start_meta = None;
-        self.applied_pitch = f64::NAN;
-        self.prepared_quantum = None;
-        self.rendered_source_end = None;
-        self.active = false;
-        self.reprime_pending = false;
-        self.trajectory.reset();
-        self.mapped_render = false;
-        self.terminal_source_end = None;
-        if let Some(retired) = self.stateless_tail_owed.take() {
-            debug_assert!(self.deferred_trajectory.is_none());
-            self.deferred_trajectory = Some(retired);
-        }
-    }
-
     /// Reports the rate a rendered chunk applied, measured from its source
     /// mapping when it has one.
     pub(in crate::render) fn report_rate_render(&self, output: &AudioChunk, applied_rate: f32) {
@@ -444,63 +447,47 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         );
     }
 
-    pub(in crate::render) fn defer_scratch(&mut self, replacement: Option<SampleBuffer>) {
-        if let Some(replacement) = replacement {
-            debug_assert!(self.deferred_scratch.is_none());
-            self.deferred_scratch = Some(replacement);
-        }
-    }
-
-    /// Whether the next quantum would engage an engine other than the one
-    /// the lane asks for, so the scheduler shell must prepare that one first.
-    pub(in crate::render) fn engine_outdated(&self) -> bool {
-        !self.active
-            && (!self.requires_staging() || !self.unity_passthrough(self.rate.speed()))
-            && self.stretch_target() != (self.current_kind, self.current_pitch_engine)
+    pub(in crate::render) fn unity_retirement_pending(&self) -> bool {
+        self.active
+            && !self.trajectory.requires_quanta()
+            && self.mapped_render
+            && self.current_pitch_engine
+            && self.keylocked_unity()
+            && self.stretch_target() == (self.current_kind, self.current_pitch_engine)
+            && !self.backend_transition_pending
+            && !self.reset_pending
+            && !self.rebuild_pending
     }
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
-    pub(in crate::render) fn meta_at_frame(
-        meta: AudioChunkInfo,
-        frame_offset: u64,
-    ) -> Result<AudioChunkInfo, ElasticError> {
-        let mut start = meta;
-        let delta = frame_offset.abs_diff(meta.frame_offset);
-        let span = meta
-            .spec
-            .duration_for(delta)
-            .unwrap_or(Duration::from_nanos(u64::MAX));
-        start.frame_offset = frame_offset;
-        start.timestamp = if frame_offset < meta.frame_offset {
-            meta.timestamp.saturating_sub(span)
-        } else {
-            meta.timestamp.saturating_add(span)
-        };
-        if let Some(basis) = meta.source_span {
-            let basis = basis.rebase_output(meta.frame_offset, frame_offset).ok_or(
-                ElasticError::EnginePreparation("input source geometry cannot be rebased"),
-            )?;
-            start.timestamp = basis
-                .position_at(0)
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            start.end_timestamp = basis
-                .position_at(basis.output_frames())
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            start.source_span = Some(basis);
+    /// Applies renderer controls from the next prepared quantum. A change of engine retires the running one's tail
+    /// into a crossfade and the new engine re-primes from the source history on
+    /// this frame.
+    pub fn apply(&mut self, change: WarpControlsChange) {
+        match change {
+            WarpControlsChange::Pitch(pitch) => self.set_pitch(pitch),
         }
-        if delta > 0 {
-            start.source_byte_offset = None;
-            start.source_bytes = 0;
-        }
-        Ok(start)
     }
 
-    pub(in crate::render) fn record_rendered_source_end(&mut self, meta: AudioChunkInfo) {
-        self.rendered_source_end = Some((
-            meta.frame_offset.saturating_add(u64::from(meta.frames)),
-            meta.spec.sample_rate,
-        ));
+    /// Cached native output and active backend latency, excluding numeric planning.
+    ///
+    /// # Errors
+    /// Returns an error when the committed output bound is not representable.
+    fn committed_output_frontier(&self) -> Result<FrameCount, WarpRenderError> {
+        self.output_frontier(0)
+    }
+
+    /// Releases an unrendered numeric window so a changed boundary can be planned
+    /// again. Decoded input, the active law, and backend output remain retained.
+    pub fn discard_quantum(&mut self) {
+        self.prepared_quantum = None;
+    }
+
+    pub(in crate::render) fn keylocked_unity(&self) -> bool {
+        self.current_pitch_engine
+            && self.pitch_controls().shift() == Semitones::DEFAULT
+            && self.trajectory.constant_unity()
     }
 
     pub(in crate::render) fn map_output(
@@ -535,185 +522,43 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         self.record_mapping(span)
     }
 
-    pub(in crate::render) fn record_mapping(
-        &mut self,
-        span: SourceSpan,
-    ) -> Result<(), ElasticError> {
-        self.residency
-            .as_mut()
-            .ok_or(ElasticError::PoolCapacity)?
-            .remember_mapping(span)?;
-        self.trajectory.advance(span)?;
-        self.rendered_source_end = Some((span.end(), span.sample_rate()));
-        self.rate = RateTarget::new(self.trajectory.speed()?, self.rate.revision());
-        Ok(())
-    }
-
-    /// Exact decoded-source boundary represented by the latest emitted samples.
-    #[must_use]
-    pub const fn rendered_source_end(&self) -> Option<(u64, NonZeroU32)> {
-        self.rendered_source_end
-    }
-
-    /// Whether the applied backend changes rate and needs worker staging.
-    #[must_use]
-    pub const fn requires_staging(&self) -> bool {
-        self.current_kind
-            .capabilities()
-            .contains(BackendCapabilities::RATE)
-    }
-
-    /// Retires the audible side on this frame when the requested engine
-    /// differs from the current one, and drops a quantum prepared before.
-    pub(super) fn retarget_engine(&mut self) {
-        let target = self.stretch_target();
-        let changed = target != (self.current_kind, self.current_pitch_engine);
-        let retire = changed && (self.active || self.mapped_render);
-        if target.0.capabilities().contains(BackendCapabilities::RATE) {
-            self.reprime_pending |= retire;
-        } else {
-            self.reprime_pending = false;
-            self.backend_transition_pending |= retire;
-        }
-        self.prepared_quantum = None;
-    }
-
-    pub(in crate::render) fn retire_engine(&mut self) {
-        debug_assert!(self.retired_engine.is_none());
-        self.retired_engine = self.engine.take();
-        self.rebuild_pending = true;
-    }
-
-    /// Applies renderer controls from the next prepared quantum. A change of engine retires the running one's tail
-    /// into a crossfade and the new engine re-primes from the source history on
-    /// this frame.
-    pub fn apply(&mut self, change: WarpControlsChange) {
-        match change {
-            WarpControlsChange::Pitch(pitch) => self.set_pitch(pitch),
-        }
-    }
-
-    fn set_pitch(&mut self, pitch: Pitch) {
-        let layout = self.pitch_layout();
-        self.requested_pitch = pitch;
-        self.retarget_pitch(layout);
-    }
-
     fn mapped_unity(&self) -> bool {
         self.mapped_render && self.keylocked_unity()
     }
 
-    fn pitch_layout(&self) -> PitchLayout {
-        PitchLayout {
-            stages: self.projection_stages().ok(),
-            native: self.engine.as_ref().is_some_and(|engine| {
-                matches!(
-                    self.native_projection_rates(
-                        engine.capabilities(),
-                        self.pitch_controls().keylock()
-                    ),
-                    Ok(Some(_))
-                )
-            }),
-            keylocked_unity: self.keylocked_unity(),
-            passthrough: self.unity_passthrough(self.rate.speed()),
+    pub(in crate::render) fn meta_at_frame(
+        meta: AudioChunkInfo,
+        frame_offset: u64,
+    ) -> Result<AudioChunkInfo, ElasticError> {
+        let mut start = meta;
+        let delta = frame_offset.abs_diff(meta.frame_offset);
+        let span = meta
+            .spec
+            .duration_for(delta)
+            .unwrap_or(Duration::from_nanos(u64::MAX));
+        start.frame_offset = frame_offset;
+        start.timestamp = if frame_offset < meta.frame_offset {
+            meta.timestamp.saturating_sub(span)
+        } else {
+            meta.timestamp.saturating_add(span)
+        };
+        if let Some(basis) = meta.source_span {
+            let basis = basis.rebase_output(meta.frame_offset, frame_offset).ok_or(
+                ElasticError::EnginePreparation("input source geometry cannot be rebased"),
+            )?;
+            start.timestamp = basis
+                .position_at(0)
+                .ok_or(ElasticError::SampleCountOverflow)?;
+            start.end_timestamp = basis
+                .position_at(basis.output_frames())
+                .ok_or(ElasticError::SampleCountOverflow)?;
+            start.source_span = Some(basis);
         }
-    }
-
-    fn retarget_pitch(&mut self, layout: PitchLayout) {
-        self.retarget_engine();
-        if self.pitch_layout() != layout {
-            let leaves_unity =
-                self.mapped_render && layout.keylocked_unity && !self.keylocked_unity();
-            self.reprime_pending |= self.reprimes(leaves_unity, self.rate.speed());
+        if delta > 0 {
+            start.source_byte_offset = None;
+            start.source_bytes = 0;
         }
-    }
-
-    fn reprimes(&self, leaves_unity: bool, speed: f32) -> bool {
-        (self.active || leaves_unity)
-            && (self.mapped_render || !self.unity_passthrough(speed))
-            && self
-                .stretch_target()
-                .0
-                .capabilities()
-                .contains(BackendCapabilities::RATE)
-            && self
-                .engine
-                .as_ref()
-                .is_some_and(|engine| engine.capabilities().latency().first() > 0)
-    }
-
-    /// Render from the next prepared quantum on at the speed `curve` holds,
-    /// stamping `revision` on every chunk rendered toward it. A quantum
-    /// prepared before is dropped, so the next one is planned at this speed.
-    /// Replaces the remaining curve at the next output frame, preserving phase.
-    ///
-    /// # Errors
-    /// Rejects nonfinite or unsupported speeds, unordered steps, and mappings
-    /// that exceed the checked rational representation. Rejection changes no state.
-    pub fn set_speed(&mut self, curve: SpeedCurve, revision: u64) -> Result<(), WarpRenderError> {
-        let was_unity = self.mapped_unity();
-        let mut trajectory = self.trajectory.clone();
-        let target = RateTarget::new(trajectory.replace(curve)?, revision);
-        let continues_native = self.can_continue_native(&trajectory)?;
-        if was_unity && !self.active && !trajectory.constant_unity() {
-            self.stateless_tail_owed
-                .get_or_insert_with(|| self.trajectory.clone());
-        }
-        self.trajectory = trajectory;
-        self.speed_ahead = None;
-        let leaves_unity = was_unity && !self.keylocked_unity();
-        let needs_reprime = self.reprimes(leaves_unity, target.speed());
-        self.reprime_pending = !continues_native && (self.reprime_pending || needs_reprime);
-        self.rate = target;
-        self.prepared_quantum = None;
-        Ok(())
-    }
-
-    /// Validates replacement at a future output boundary without changing the
-    /// current law, prepared quantum, or native cache. The caller protects that
-    /// boundary and keeps the source basis and intervening controls unchanged.
-    ///
-    /// # Errors
-    /// Rejects a protected output prefix or an invalid numeric law.
-    pub fn validate_speed_at(&self, curve: &SpeedCurve, lead: u64) -> Result<(), WarpRenderError> {
-        if self.terminal_error.is_some() {
-            return Err(WarpRenderError::Terminated);
-        }
-        if lead
-            < u64::try_from(self.committed_output_frontier()?.get())
-                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?
-        {
-            return Err(WarpRenderError::OutstandingQuantum);
-        }
-        let mut trajectory = self.trajectory.clone();
-        let start = self.rendered_source_end.map_or(0, |(frame, _)| frame);
-        trajectory.advance_by(start, self.spec.sample_rate, lead)?;
-        trajectory.replace(curve.clone())?;
-        Ok(())
-    }
-
-    /// Output frames protected by cached PCM or the next prepared quantum,
-    /// including backend latency and the native packet beyond its emitted slice.
-    ///
-    /// # Errors
-    /// Returns an error when the prepared output bound is not representable.
-    pub fn prepared_output_frontier(&self) -> Result<FrameCount, WarpRenderError> {
-        let frames = self
-            .prepared_quantum
-            .map_or(Ok(0), |quantum| {
-                usize::try_from(quantum.source_span.output_frames())
-            })
-            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
-        self.output_frontier(frames)
-    }
-
-    /// Cached native output and active backend latency, excluding numeric planning.
-    ///
-    /// # Errors
-    /// Returns an error when the committed output bound is not representable.
-    fn committed_output_frontier(&self) -> Result<FrameCount, WarpRenderError> {
-        self.output_frontier(0)
+        Ok(start)
     }
 
     fn output_frontier(&self, frames: usize) -> Result<FrameCount, WarpRenderError> {
@@ -757,25 +602,160 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         ))
     }
 
-    /// Releases an unrendered numeric window so a changed boundary can be planned
-    /// again. Decoded input, the active law, and backend output remain retained.
-    pub fn discard_quantum(&mut self) {
-        self.prepared_quantum = None;
+    /// The pitch controls the lane last asked for, as the built backend
+    /// honours them.
+    pub(in crate::render) fn pitch_controls(&self) -> Pitch {
+        self.requested_pitch.honoured_by(self.current_kind)
     }
 
-    /// Returns the law to the speed it held before a step taken ahead of its
-    /// lane frame; the batch that brings the step applies it there.
-    pub(super) fn withdraw_speed_ahead(&mut self) {
-        if let Some(held) = self.speed_ahead.take() {
-            self.trajectory = Trajectory::new(held);
-            self.rate = RateTarget::new(held, self.rate.revision());
+    fn pitch_layout(&self) -> PitchLayout {
+        PitchLayout {
+            stages: self.projection_stages().ok(),
+            native: self.engine.as_ref().is_some_and(|engine| {
+                matches!(
+                    self.native_projection_rates(
+                        engine.capabilities(),
+                        self.pitch_controls().keylock()
+                    ),
+                    Ok(Some(_))
+                )
+            }),
+            keylocked_unity: self.keylocked_unity(),
+            passthrough: self.unity_passthrough(self.rate.speed()),
         }
+    }
+
+    /// Output frames protected by cached PCM or the next prepared quantum,
+    /// including backend latency and the native packet beyond its emitted slice.
+    ///
+    /// # Errors
+    /// Returns an error when the prepared output bound is not representable.
+    pub fn prepared_output_frontier(&self) -> Result<FrameCount, WarpRenderError> {
+        let frames = self
+            .prepared_quantum
+            .map_or(Ok(0), |quantum| {
+                usize::try_from(quantum.source_span.output_frames())
+            })
+            .map_err(|_| WarpRenderError::InvalidSourceGeometry)?;
+        self.output_frontier(frames)
+    }
+
+    pub(in crate::render) fn record_mapping(
+        &mut self,
+        span: SourceSpan,
+    ) -> Result<(), ElasticError> {
+        self.residency
+            .as_mut()
+            .ok_or(ElasticError::PoolCapacity)?
+            .remember_mapping(span)?;
+        self.trajectory.advance(span)?;
+        self.rendered_source_end = Some((span.end(), span.sample_rate()));
+        self.rate = RateTarget::new(self.trajectory.speed()?, self.rate.revision());
+        Ok(())
+    }
+
+    pub(in crate::render) fn record_rendered_source_end(&mut self, meta: AudioChunkInfo) {
+        self.rendered_source_end = Some((
+            meta.frame_offset.saturating_add(u64::from(meta.frames)),
+            meta.spec.sample_rate,
+        ));
     }
 
     /// Revision of the current speed law stamped on produced output.
     #[must_use]
     pub const fn render_revision(&self) -> u64 {
         self.rate.revision()
+    }
+
+    /// Exact decoded-source boundary represented by the latest emitted samples.
+    #[must_use]
+    pub const fn rendered_source_end(&self) -> Option<(u64, NonZeroU32)> {
+        self.rendered_source_end
+    }
+
+    fn reprimes(&self, leaves_unity: bool, speed: f32) -> bool {
+        (self.active || leaves_unity)
+            && (self.mapped_render || !self.unity_passthrough(speed))
+            && self
+                .stretch_target()
+                .0
+                .capabilities()
+                .contains(BackendCapabilities::RATE)
+            && self
+                .engine
+                .as_ref()
+                .is_some_and(|engine| engine.capabilities().latency().first() > 0)
+    }
+
+    /// Whether the applied backend changes rate and needs worker staging.
+    #[must_use]
+    pub const fn requires_staging(&self) -> bool {
+        self.current_kind
+            .capabilities()
+            .contains(BackendCapabilities::RATE)
+    }
+
+    /// Retires the audible side on this frame when the requested engine
+    /// differs from the current one, and drops a quantum prepared before.
+    pub(super) fn retarget_engine(&mut self) {
+        let target = self.stretch_target();
+        let changed = target != (self.current_kind, self.current_pitch_engine);
+        let retire = changed && (self.active || self.mapped_render);
+        if target.0.capabilities().contains(BackendCapabilities::RATE) {
+            self.reprime_pending |= retire;
+        } else {
+            self.reprime_pending = false;
+            self.backend_transition_pending |= retire;
+        }
+        self.prepared_quantum = None;
+    }
+
+    fn retarget_pitch(&mut self, layout: PitchLayout) {
+        self.retarget_engine();
+        if self.pitch_layout() != layout {
+            let leaves_unity =
+                self.mapped_render && layout.keylocked_unity && !self.keylocked_unity();
+            self.reprime_pending |= self.reprimes(leaves_unity, self.rate.speed());
+        }
+    }
+
+    pub(in crate::render) fn retire_engine(&mut self) {
+        debug_assert!(self.retired_engine.is_none());
+        self.retired_engine = self.engine.take();
+        self.rebuild_pending = true;
+    }
+
+    fn set_pitch(&mut self, pitch: Pitch) {
+        let layout = self.pitch_layout();
+        self.requested_pitch = pitch;
+        self.retarget_pitch(layout);
+    }
+
+    /// Render from the next prepared quantum on at the speed `curve` holds,
+    /// stamping `revision` on every chunk rendered toward it. A quantum
+    /// prepared before is dropped, so the next one is planned at this speed.
+    /// Replaces the remaining curve at the next output frame, preserving phase.
+    ///
+    /// # Errors
+    /// Rejects nonfinite or unsupported speeds, unordered steps, and mappings
+    /// that exceed the checked rational representation. Rejection changes no state.
+    pub fn set_speed(&mut self, curve: SpeedCurve, revision: u64) -> Result<(), WarpRenderError> {
+        let was_unity = self.mapped_unity();
+        let mut trajectory = self.trajectory.clone();
+        let target = RateTarget::new(trajectory.replace(curve)?, revision);
+        let continues_native = self.can_continue_native(&trajectory)?;
+        if was_unity && !self.active && !trajectory.constant_unity() {
+            self.stateless_tail_owed
+                .get_or_insert_with(|| self.trajectory.clone());
+        }
+        self.trajectory = trajectory;
+        self.speed_ahead = None;
+        let leaves_unity = was_unity && !self.keylocked_unity();
+        let needs_reprime = self.reprimes(leaves_unity, target.speed());
+        self.reprime_pending = !continues_native && (self.reprime_pending || needs_reprime);
+        self.rate = target;
+        self.prepared_quantum = None;
+        Ok(())
     }
 
     /// The engine `kind` asks for under `controls`: one that shifts pitch
@@ -787,12 +767,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     /// The engine the lane last asked for on the built backend.
     pub(in crate::render) fn stretch_target(&self) -> (StretchKind, bool) {
         Self::stretch_for(self.current_kind, self.requested_pitch)
-    }
-
-    /// The pitch controls the lane last asked for, as the built backend
-    /// honours them.
-    pub(in crate::render) fn pitch_controls(&self) -> Pitch {
-        self.requested_pitch.honoured_by(self.current_kind)
     }
 
     /// Pitch factor for source advancing `speed` frames per output frame.
@@ -812,9 +786,35 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                 && self.trajectory.passthrough_speed(speed))
     }
 
-    pub(in crate::render) fn keylocked_unity(&self) -> bool {
-        self.current_pitch_engine
-            && self.pitch_controls().shift() == Semitones::DEFAULT
-            && self.trajectory.constant_unity()
+    /// Validates replacement at a future output boundary without changing the
+    /// current law, prepared quantum, or native cache. The caller protects that
+    /// boundary and keeps the source basis and intervening controls unchanged.
+    ///
+    /// # Errors
+    /// Rejects a protected output prefix or an invalid numeric law.
+    pub fn validate_speed_at(&self, curve: &SpeedCurve, lead: u64) -> Result<(), WarpRenderError> {
+        if self.terminal_error.is_some() {
+            return Err(WarpRenderError::Terminated);
+        }
+        if lead
+            < u64::try_from(self.committed_output_frontier()?.get())
+                .map_err(|_| WarpRenderError::InvalidSourceGeometry)?
+        {
+            return Err(WarpRenderError::OutstandingQuantum);
+        }
+        let mut trajectory = self.trajectory.clone();
+        let start = self.rendered_source_end.map_or(0, |(frame, _)| frame);
+        trajectory.advance_by(start, self.spec.sample_rate, lead)?;
+        trajectory.replace(curve.clone())?;
+        Ok(())
+    }
+
+    /// Returns the law to the speed it held before a step taken ahead of its
+    /// lane frame; the batch that brings the step applies it there.
+    pub(super) fn withdraw_speed_ahead(&mut self) {
+        if let Some(held) = self.speed_ahead.take() {
+            self.trajectory = Trajectory::new(held);
+            self.rate = RateTarget::new(held, self.rate.revision());
+        }
     }
 }

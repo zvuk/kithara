@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use kithara_platform::sync::Arc;
 use num_traits::cast::AsPrimitive;
 
 use super::{
@@ -21,7 +22,7 @@ use crate::{
 /// The waveform a deck shows: the track's shape, where the playhead is in it,
 /// and — on the hero wave — the panel naming what is loaded.
 pub(crate) struct Wave {
-    render_palette: kithara_platform::sync::Arc<RenderPalette>,
+    render_palette: Arc<RenderPalette>,
     overlay_palette: OverlayPalette,
     background: Rgba,
     border: Rgba,
@@ -37,7 +38,7 @@ pub(crate) struct Wave {
 impl Clone for Wave {
     fn clone(&self) -> Self {
         Self {
-            render_palette: kithara_platform::sync::Arc::clone(&self.render_palette),
+            render_palette: Arc::clone(&self.render_palette),
             overlay_palette: self.overlay_palette,
             background: self.background,
             border: self.border,
@@ -82,7 +83,7 @@ impl Wave {
     pub(crate) fn new(style: WaveStyle, skin: &Skin) -> Self {
         Self {
             style,
-            render_palette: kithara_platform::sync::Arc::clone(&skin.palette),
+            render_palette: Arc::clone(&skin.palette),
             background: skin.rgba(skin.wave.background),
             border: skin.rgba(skin.wave.frame.border),
             cache_strip: Rgba {

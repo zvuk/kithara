@@ -1,5 +1,3 @@
-//! Finalize native geometry before it enters Iced's cache.
-
 use iced::{
     Renderer, advanced::graphics::geometry::Renderer as GeometryRenderer, widget::canvas::Geometry,
 };

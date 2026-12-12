@@ -176,6 +176,31 @@ where
         animation || self.animates || std::mem::take(&mut self.moved)
     }
 
+    /// Whether the widget holding the keyboard takes text input, so a paste
+    /// the window reads belongs to it.
+    pub(crate) fn editing_text(&self) -> bool {
+        self.root
+            .focused_widget()
+            .and_then(|id| self.read_widget(id, |node: &Node| Some(node.accepts_text_input())))
+            == Some(true)
+    }
+
+    /// The device pictures the shown custom widgets drew into the scene, each
+    /// once. A stashed widget's last paint is not part of the scene.
+    pub(crate) fn external_images(&self) -> Vec<ExternalImageDeclaration> {
+        let shown = self.native.iter().filter_map(|id| {
+            let widget = self.root.get_widget(*id)?.downcast::<Node>()?;
+            (!widget.ctx().is_stashed()).then(|| widget.external_images().to_vec())
+        });
+        let mut images: Vec<ExternalImageDeclaration> = Vec::new();
+        for image in shown.flatten() {
+            if !images.contains(&image) {
+                images.push(image);
+            }
+        }
+        images
+    }
+
     /// Dispatches one keyboard or input-method event.
     ///
     /// # Errors
@@ -212,22 +237,6 @@ where
         Ok(if kept { Handled::Yes } else { handled })
     }
 
-    /// Whether a modal stands while the keyboard focus is outside it, so a
-    /// key pressed there is the modal's.
-    fn modal_keeps_keys(&self) -> bool {
-        let Some(modal) = self.popovers.iter().rev().find(|popover| {
-            matches!(popover.item.state.kind(), SurfaceKind::Modal)
-                && popover.item.state.standing().is_some()
-        }) else {
-            return false;
-        };
-        !self.root.focused_widget().is_some_and(|focused| {
-            self.root
-                .get_widget(modal.item.layer)
-                .is_some_and(|layer| layer.find_widget_by_id(focused).is_some())
-        })
-    }
-
     /// Dispatches a window event and reflows positioned layers after resize.
     ///
     /// # Errors
@@ -243,43 +252,26 @@ where
         Ok(handled)
     }
 
-    fn read_widget<W: Widget, T>(
-        &self,
-        id: WidgetId,
-        read: impl FnOnce(&W) -> Option<T>,
-    ) -> Option<T> {
-        read(self.root.get_widget(id)?.downcast::<W>()?.inner())
-    }
-
-    /// Whether the widget holding the keyboard takes text input, so a paste
-    /// the window reads belongs to it.
-    pub(crate) fn editing_text(&self) -> bool {
-        self.root
-            .focused_widget()
-            .and_then(|id| self.read_widget(id, |node: &Node| Some(node.accepts_text_input())))
-            == Some(true)
-    }
-
-    /// The device pictures the shown custom widgets drew into the scene, each
-    /// once. A stashed widget's last paint is not part of the scene.
-    pub(crate) fn external_images(&self) -> Vec<ExternalImageDeclaration> {
-        let shown = self.native.iter().filter_map(|id| {
-            let widget = self.root.get_widget(*id)?.downcast::<Node>()?;
-            (!widget.ctx().is_stashed()).then(|| widget.external_images().to_vec())
-        });
-        let mut images: Vec<ExternalImageDeclaration> = Vec::new();
-        for image in shown.flatten() {
-            if !images.contains(&image) {
-                images.push(image);
-            }
-        }
-        images
-    }
-
     /// The colour the node `id` writes its text in right now.
     #[cfg(feature = "capture")]
     pub(crate) fn ink_of(&self, id: WidgetId) -> Option<Rgba> {
         self.read_widget(id, Node::ink)
+    }
+
+    /// Whether a modal stands while the keyboard focus is outside it, so a
+    /// key pressed there is the modal's.
+    fn modal_keeps_keys(&self) -> bool {
+        let Some(modal) = self.popovers.iter().rev().find(|popover| {
+            matches!(popover.item.state.kind(), SurfaceKind::Modal)
+                && popover.item.state.standing().is_some()
+        }) else {
+            return false;
+        };
+        !self.root.focused_widget().is_some_and(|focused| {
+            self.root
+                .get_widget(modal.item.layer)
+                .is_some_and(|layer| layer.find_widget_by_id(focused).is_some())
+        })
     }
 
     /// Reports whether Masonry requested another paint or animation frame.
@@ -301,6 +293,14 @@ where
             })?;
         self.actions.push(action);
         Ok(())
+    }
+
+    fn read_widget<W: Widget, T>(
+        &self,
+        id: WidgetId,
+        read: impl FnOnce(&W) -> Option<T>,
+    ) -> Option<T> {
+        read(self.root.get_widget(id)?.downcast::<W>()?.inner())
     }
 
     /// Renders the current tree and applies signals emitted during paint.
@@ -520,6 +520,36 @@ where
         Ok(true)
     }
 
+    fn follow_drag(
+        &mut self,
+        engine: &HostedEngine,
+        event: &Published,
+    ) -> Result<(), MasonryRootError> {
+        if !self.window.as_ref().is_some_and(|window| window.drops) {
+            return Ok(());
+        }
+        let hovered = self.drag.hovered().map(str::to_owned);
+        let label = self.drag.label().map(str::to_owned);
+        let engines = &self.engines;
+        let dropped = self.drag.follow(event, |table, index| {
+            engines
+                .iter()
+                .find_map(|engine| engine.item.carried(table, index))
+        });
+        if self.drag.hovered() != hovered.as_deref() {
+            let hovered = self.drag.hovered().map(str::to_owned);
+            self.light_zones(hovered.as_deref());
+        }
+        if self.drag.label() != label.as_deref() {
+            let label = self.drag.label().map(str::to_owned);
+            self.show_carried(label.as_deref());
+        }
+        if let Some(dropped) = dropped {
+            self.push_action(Box::new(engine.action(dropped)))?;
+        }
+        Ok(())
+    }
+
     /// Dispatches one pointer event, including origin banking and layer updates.
     ///
     /// # Errors
@@ -554,6 +584,34 @@ where
         Ok(handled)
     }
 
+    /// A press an engine took never reaches the tree, where a press elsewhere
+    /// ends the keyboard focus, so it ends here.
+    fn leave_focus(&mut self, owner: WidgetId) {
+        if self
+            .root
+            .focused_widget()
+            .is_some_and(|focused| focused != owner)
+        {
+            self.root.focus_on(None);
+        }
+    }
+
+    fn light_zones(&mut self, hovered: Option<&str>) {
+        for watched in &self.watched {
+            let Watched::Zone { id, path } = &watched.item else {
+                continue;
+            };
+            let on = hovered == Some(path.as_str());
+            self.root.edit_widget(*id, |mut widget| {
+                let mut node = widget.downcast::<Node>();
+                if node.widget.light(on) {
+                    node.ctx.request_paint_only();
+                    node.ctx.request_post_paint();
+                }
+            });
+        }
+    }
+
     fn observe_pointer(&mut self, event: &PointerEvent) {
         if let Some(point) = picker::at(event)
             && let Some(window) = &self.window
@@ -568,6 +626,15 @@ where
                 });
             }
         }
+    }
+
+    /// Whether the pointer reaches this engine past the surface that covers
+    /// the point, if one does: an engine holding the pointer keeps it, and
+    /// otherwise only the controls the surface answers for are reached.
+    fn reaches(&self, engine: &HostedEngine, covered: Option<usize>) -> bool {
+        engine.captures_pointer()
+            || covered
+                .is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
     }
 
     /// Routes topmost-first and reports whether a router took the event outright.
@@ -612,71 +679,20 @@ where
         Ok(false)
     }
 
-    /// A press an engine took never reaches the tree, where a press elsewhere
-    /// ends the keyboard focus, so it ends here.
-    fn leave_focus(&mut self, owner: WidgetId) {
-        if self
-            .root
-            .focused_widget()
-            .is_some_and(|focused| focused != owner)
-        {
-            self.root.focus_on(None);
-        }
+    fn route_root_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
+        let handled = self.root.handle_pointer_event(event);
+        self.sync_popovers();
+        self.sync()?;
+        Ok(handled)
     }
 
-    /// Whether the pointer reaches this engine past the surface that covers
-    /// the point, if one does: an engine holding the pointer keeps it, and
-    /// otherwise only the controls the surface answers for are reached.
-    fn reaches(&self, engine: &HostedEngine, covered: Option<usize>) -> bool {
-        engine.captures_pointer()
-            || covered
-                .is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
-    }
-
-    fn follow_drag(
-        &mut self,
-        engine: &HostedEngine,
-        event: &Published,
-    ) -> Result<(), MasonryRootError> {
-        if !self.window.as_ref().is_some_and(|window| window.drops) {
-            return Ok(());
-        }
-        let hovered = self.drag.hovered().map(str::to_owned);
-        let label = self.drag.label().map(str::to_owned);
-        let engines = &self.engines;
-        let dropped = self.drag.follow(event, |table, index| {
-            engines
-                .iter()
-                .find_map(|engine| engine.item.carried(table, index))
-        });
-        if self.drag.hovered() != hovered.as_deref() {
-            let hovered = self.drag.hovered().map(str::to_owned);
-            self.light_zones(hovered.as_deref());
-        }
-        if self.drag.label() != label.as_deref() {
-            let label = self.drag.label().map(str::to_owned);
-            self.show_carried(label.as_deref());
-        }
-        if let Some(dropped) = dropped {
-            self.push_action(Box::new(engine.action(dropped)))?;
-        }
-        Ok(())
-    }
-
-    fn light_zones(&mut self, hovered: Option<&str>) {
-        for watched in &self.watched {
-            let Watched::Zone { id, path } = &watched.item else {
-                continue;
-            };
-            let on = hovered == Some(path.as_str());
-            self.root.edit_widget(*id, |mut widget| {
-                let mut node = widget.downcast::<Node>();
-                if node.widget.light(on) {
-                    node.ctx.request_paint_only();
-                    node.ctx.request_post_paint();
-                }
-            });
-        }
+    fn routers(&self) -> Vec<Rc<HostedEngine>> {
+        self.engines
+            .iter()
+            .rev()
+            .filter(|engine| engine.within.shown())
+            .map(|engine| Rc::clone(&engine.item))
+            .collect()
     }
 
     fn show_carried(&mut self, label: Option<&str>) {
@@ -693,22 +709,6 @@ where
                 window.ctx.request_paint_only();
             }
         });
-    }
-
-    fn route_root_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
-        let handled = self.root.handle_pointer_event(event);
-        self.sync_popovers();
-        self.sync()?;
-        Ok(handled)
-    }
-
-    fn routers(&self) -> Vec<Rc<HostedEngine>> {
-        self.engines
-            .iter()
-            .rev()
-            .filter(|engine| engine.within.shown())
-            .map(|engine| Rc::clone(&engine.item))
-            .collect()
     }
 
     /// Says what the hand is doing, from the router that owns it.
@@ -785,6 +785,24 @@ where
         })
     }
 
+    /// Repaints what the application installed at `path` with
+    /// [`MasonryHost::with_custom`](super::MasonryHost::with_custom) after it
+    /// changed state the host cannot see, which such a widget otherwise idles
+    /// on. One redraw follows, and frames only while its `repaint` asks for
+    /// them; it is not measured again. Returns whether anything is installed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
+    pub fn invalidate(&mut self, path: &str) -> Result<bool, MasonryRootError> {
+        let installed = installed_at(&self.watched, path);
+        for id in &installed {
+            self.root.edit_widget(*id, Node::invalidate);
+        }
+        self.sync()?;
+        Ok(!installed.is_empty())
+    }
+
     fn open_surfaces(&mut self, ctx: Ctx<'_, '_>) {
         let changed: Vec<WidgetId> = self
             .popovers
@@ -837,24 +855,6 @@ where
             moved |= placed;
         }
         moved
-    }
-
-    /// Repaints what the application installed at `path` with
-    /// [`MasonryHost::with_custom`](super::MasonryHost::with_custom) after it
-    /// changed state the host cannot see, which such a widget otherwise idles
-    /// on. One redraw follows, and frames only while its `repaint` asks for
-    /// them; it is not measured again. Returns whether anything is installed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
-    pub fn invalidate(&mut self, path: &str) -> Result<bool, MasonryRootError> {
-        let installed = installed_at(&self.watched, path);
-        for id in &installed {
-            self.root.edit_widget(*id, Node::invalidate);
-        }
-        self.sync()?;
-        Ok(!installed.is_empty())
     }
 
     /// Refreshes mounted values and poses without rebuilding, preserving in-flight

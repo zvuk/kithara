@@ -10,7 +10,6 @@ use crate::{
 };
 
 const SAMPLE_RATE: u32 = 8_000;
-const WARMUP_FRAMES: usize = 4_096;
 const CAPTURE_FRAMES: usize = 2_000;
 
 #[kithara::test]
@@ -18,6 +17,8 @@ const CAPTURE_FRAMES: usize = 2_000;
 #[case::single_frame(1)]
 #[case::block(128)]
 fn native_keylock_preserves_the_physical_source_frequency(#[case] quantum: usize) {
+    const WARMUP_FRAMES: usize = 4_096;
+
     let spec = AudioSpec::stereo(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"));
     let config = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)

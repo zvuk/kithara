@@ -19,10 +19,6 @@ pub struct MemResolver {
 }
 
 impl MemResolver {
-    pub fn insert(&mut self, path: &str, text: &str) {
-        self.files.insert(path.to_owned(), text.to_owned());
-    }
-
     /// Appends a fill to `<module id>/<collection>` in registration order.
     pub fn fill(&mut self, address: &str, key: &str, document: FillDocument) {
         self.fills.push(Fill {
@@ -32,6 +28,10 @@ impl MemResolver {
         });
     }
 
+    pub fn insert(&mut self, path: &str, text: &str) {
+        self.files.insert(path.to_owned(), text.to_owned());
+    }
+
     /// Adds a source that is not text, such as a picture a skin names.
     pub fn insert_bytes(&mut self, path: &str, bytes: &[u8]) {
         self.blobs.insert(path.to_owned(), Arc::from(bytes));
@@ -39,10 +39,6 @@ impl MemResolver {
 }
 
 impl SourceResolver for MemResolver {
-    fn fills(&self) -> Vec<&Fill> {
-        self.fills.iter().collect()
-    }
-
     fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError> {
         let uri = resolve_uri(base, rel)?;
         let origin = base.cloned().unwrap_or_else(|| uri.clone());
@@ -56,6 +52,10 @@ impl SourceResolver for MemResolver {
                 origin,
                 rel: rel.to_owned(),
             })
+    }
+
+    fn fills(&self) -> Vec<&Fill> {
+        self.fills.iter().collect()
     }
 
     fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {

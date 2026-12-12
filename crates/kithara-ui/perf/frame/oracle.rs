@@ -5,8 +5,10 @@ use kithara_ui::expand::ControlSpec;
 
 mod scenarios;
 mod types;
+use kithara_ui::draw::Rect;
 use types::{Interaction, Scenario};
 
+use self::types::Step;
 use crate::scenarios::consts;
 
 #[kithara::test]
@@ -15,13 +17,13 @@ fn every_document_control_has_a_frame_scenario() {
     assert!(!consts::LAYOUT.is_empty());
     for scenario in consts::SCENARIOS {
         assert!(!scenario.control.is_empty());
-        for step in scenario.interaction.steps(kithara_ui::draw::Rect {
+        for step in scenario.interaction.steps(Rect {
             x: 0.0,
             y: 0.0,
             w: 100.0,
             h: 100.0,
         }) {
-            if let types::Step::Move(at) = step {
+            if let Step::Move(at) = step {
                 assert!(at.x.is_finite() && at.y.is_finite());
             }
         }
@@ -42,13 +44,13 @@ fn every_document_control_has_a_frame_scenario() {
 fn every_frame_scenario_is_a_document_control() {
     for scenario in consts::SCENARIOS {
         assert!(!scenario.control.is_empty());
-        for step in scenario.interaction.steps(kithara_ui::draw::Rect {
+        for step in scenario.interaction.steps(Rect {
             x: 0.0,
             y: 0.0,
             w: 100.0,
             h: 100.0,
         }) {
-            if let types::Step::Move(at) = step {
+            if let Step::Move(at) = step {
                 assert!(at.x.is_finite() && at.y.is_finite());
             }
         }

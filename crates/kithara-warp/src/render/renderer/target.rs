@@ -34,6 +34,54 @@ impl<S> WarpRenderer<S>
 where
     S: HasPool<f32>,
 {
+    fn accumulate_residency_bounds(
+        bounds: &mut ResidencyBounds,
+        capabilities: ElasticCapabilities,
+        source_block_frames: NonZeroUsize,
+    ) -> Result<(), ElasticError> {
+        let latency = capabilities.latency();
+        bounds.history_frames = bounds
+            .history_frames
+            .max(latency.first().saturating_mul(12));
+        let source_tail = Self::latency_source_tail(capabilities);
+        bounds.replacement_frames = bounds
+            .replacement_frames
+            .max(latency.second().saturating_add(source_tail));
+        let warm = Self::latency_warm_source(capabilities);
+        bounds.resident_frames = bounds.resident_frames.max(
+            latency
+                .first()
+                .saturating_mul(2)
+                .saturating_add(warm)
+                .saturating_add(source_block_frames.get().saturating_mul(2)),
+        );
+        let source_frames = SourceResidency::required_frames(
+            bounds.history_frames,
+            latency,
+            source_block_frames
+                .get()
+                .checked_mul(4)
+                .ok_or(ElasticError::SampleCountOverflow)?,
+        )?;
+        bounds.resident_frames = bounds.resident_frames.max(source_frames);
+        Ok(())
+    }
+
+    fn build_target_engine(
+        kind: StretchKind,
+        pitch_engine: bool,
+        config: &crate::WarpConfig,
+        spec: AudioSpec,
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn ElasticEngine>, ElasticError> {
+        let elastic = Self::config_for(kind, config, spec, pools)?;
+        if pitch_engine || !kind.capabilities().contains(BackendCapabilities::RATE) {
+            build_engine(elastic)
+        } else {
+            build_varispeed_engine(elastic)
+        }
+    }
+
     pub(in crate::render) fn config_for(
         backend: StretchKind,
         config: &crate::WarpConfig,
@@ -67,6 +115,114 @@ where
             .to_usize()
             .ok_or(ElasticError::SampleCountOverflow)?;
         build(quantum.get().max(minimum).min(Self::MAX_OUTPUT_FRAMES))
+    }
+
+    fn latency_source_tail(capabilities: ElasticCapabilities) -> usize {
+        (capabilities.latency().first().to_f64().unwrap_or(f64::MAX)
+            / capabilities.rate_envelope().min_source_frames_per_output())
+        .ceil()
+        .to_usize()
+        .unwrap_or(usize::MAX)
+    }
+
+    fn latency_warm_source(capabilities: ElasticCapabilities) -> usize {
+        (capabilities.latency().second().to_f64().unwrap_or(f64::MAX)
+            * capabilities.rate_envelope().max_source_frames_per_output())
+        .ceil()
+        .to_usize()
+        .unwrap_or(usize::MAX)
+    }
+
+    pub(in crate::render) fn prepare_buffer(
+        pools: &PoolRegion<S>,
+        reusable: Option<SampleBuffer>,
+        samples: usize,
+    ) -> Result<SampleBuffer, ElasticError> {
+        let mut buffer = reusable.unwrap_or_else(|| pools.get::<f32>());
+        buffer.clear();
+        buffer
+            .try_reserve(samples)
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        buffer.shrink_to(samples);
+        Ok(buffer)
+    }
+
+    fn prepare_projection(
+        kind: StretchKind,
+        config: &crate::WarpConfig,
+        spec: AudioSpec,
+        pools: &PoolRegion<S>,
+        projection_frames: usize,
+    ) -> Result<super::projected::Projection, ElasticError> {
+        let first = Self::config_for(kind, config, spec, pools).and_then(build_engine)?;
+        let second = Self::config_for(kind, config, spec, pools).and_then(build_engine)?;
+        let samples = projection_frames
+            .max(config.source_block_frames().get())
+            .checked_mul(usize::from(spec.channels().max(1)))
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let mut first_buffer = Self::prepare_buffer(pools, None, samples)?;
+        let mut second_buffer = Self::prepare_buffer(pools, None, samples)?;
+        first_buffer
+            .ensure_len(samples)
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        second_buffer
+            .ensure_len(samples)
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        Ok(super::projected::Projection {
+            engines: [first, second],
+            buffers: [first_buffer, second_buffer],
+            stages: 1,
+            feed: None,
+            audible: None,
+            cached_span: None,
+            offset: 0,
+        })
+    }
+
+    fn prepare_residency_bounds(
+        config: &crate::WarpConfig,
+        spec: AudioSpec,
+        pools: &PoolRegion<S>,
+        engine_capabilities: ElasticCapabilities,
+        reusable_residency: Option<&SourceResidency>,
+        measure_capabilities: bool,
+    ) -> Result<ResidencyBounds, ElasticError> {
+        let (kind, pitch_engine) = Self::stretch_for(config.backend(), config.controls().pitch());
+        let channels = usize::from(spec.channels().max(1));
+        let source_block_frames = config.source_block_frames();
+        let mut bounds = ResidencyBounds {
+            history_frames: reusable_residency
+                .map_or(0, |resident| resident.history_frames)
+                .max(32),
+            resident_frames: reusable_residency.map_or_else(
+                || source_block_frames.get(),
+                |resident| resident.samples.capacity() / channels,
+            ),
+            replacement_frames: reusable_residency
+                .map_or(0, |resident| resident.replacement.capacity() / channels),
+        };
+        if measure_capabilities {
+            Self::accumulate_residency_bounds(
+                &mut bounds,
+                engine_capabilities,
+                source_block_frames,
+            )?;
+            if !pitch_engine && kind.capabilities().contains(BackendCapabilities::KEYLOCK) {
+                let capabilities =
+                    backend_capabilities(&Self::config_for(kind, config, spec, pools)?)?;
+                Self::accumulate_residency_bounds(&mut bounds, capabilities, source_block_frames)?;
+            }
+        }
+        let source_frames = SourceResidency::required_frames(
+            bounds.history_frames,
+            engine_capabilities.latency(),
+            source_block_frames
+                .get()
+                .checked_mul(2)
+                .ok_or(ElasticError::SampleCountOverflow)?,
+        )?;
+        bounds.resident_frames = bounds.resident_frames.max(source_frames);
+        Ok(bounds)
     }
 
     pub(in crate::render) fn prepare_target(
@@ -143,67 +299,6 @@ where
         })
     }
 
-    fn build_target_engine(
-        kind: StretchKind,
-        pitch_engine: bool,
-        config: &crate::WarpConfig,
-        spec: AudioSpec,
-        pools: &PoolRegion<S>,
-    ) -> Result<Box<dyn ElasticEngine>, ElasticError> {
-        let elastic = Self::config_for(kind, config, spec, pools)?;
-        if pitch_engine || !kind.capabilities().contains(BackendCapabilities::RATE) {
-            build_engine(elastic)
-        } else {
-            build_varispeed_engine(elastic)
-        }
-    }
-
-    fn prepare_residency_bounds(
-        config: &crate::WarpConfig,
-        spec: AudioSpec,
-        pools: &PoolRegion<S>,
-        engine_capabilities: ElasticCapabilities,
-        reusable_residency: Option<&SourceResidency>,
-        measure_capabilities: bool,
-    ) -> Result<ResidencyBounds, ElasticError> {
-        let (kind, pitch_engine) = Self::stretch_for(config.backend(), config.controls().pitch());
-        let channels = usize::from(spec.channels().max(1));
-        let source_block_frames = config.source_block_frames();
-        let mut bounds = ResidencyBounds {
-            history_frames: reusable_residency
-                .map_or(0, |resident| resident.history_frames)
-                .max(32),
-            resident_frames: reusable_residency.map_or_else(
-                || source_block_frames.get(),
-                |resident| resident.samples.capacity() / channels,
-            ),
-            replacement_frames: reusable_residency
-                .map_or(0, |resident| resident.replacement.capacity() / channels),
-        };
-        if measure_capabilities {
-            Self::accumulate_residency_bounds(
-                &mut bounds,
-                engine_capabilities,
-                source_block_frames,
-            )?;
-            if !pitch_engine && kind.capabilities().contains(BackendCapabilities::KEYLOCK) {
-                let capabilities =
-                    backend_capabilities(&Self::config_for(kind, config, spec, pools)?)?;
-                Self::accumulate_residency_bounds(&mut bounds, capabilities, source_block_frames)?;
-            }
-        }
-        let source_frames = SourceResidency::required_frames(
-            bounds.history_frames,
-            engine_capabilities.latency(),
-            source_block_frames
-                .get()
-                .checked_mul(2)
-                .ok_or(ElasticError::SampleCountOverflow)?,
-        )?;
-        bounds.resident_frames = bounds.resident_frames.max(source_frames);
-        Ok(bounds)
-    }
-
     fn projection_window_frames(capabilities: ElasticCapabilities) -> Result<usize, ElasticError> {
         let latency = capabilities.latency();
         latency
@@ -216,101 +311,6 @@ where
                     .and_then(|future| history.checked_add(future))
             })
             .ok_or(ElasticError::SampleCountOverflow)
-    }
-
-    fn accumulate_residency_bounds(
-        bounds: &mut ResidencyBounds,
-        capabilities: ElasticCapabilities,
-        source_block_frames: NonZeroUsize,
-    ) -> Result<(), ElasticError> {
-        let latency = capabilities.latency();
-        bounds.history_frames = bounds
-            .history_frames
-            .max(latency.first().saturating_mul(12));
-        let source_tail = Self::latency_source_tail(capabilities);
-        bounds.replacement_frames = bounds
-            .replacement_frames
-            .max(latency.second().saturating_add(source_tail));
-        let warm = Self::latency_warm_source(capabilities);
-        bounds.resident_frames = bounds.resident_frames.max(
-            latency
-                .first()
-                .saturating_mul(2)
-                .saturating_add(warm)
-                .saturating_add(source_block_frames.get().saturating_mul(2)),
-        );
-        let source_frames = SourceResidency::required_frames(
-            bounds.history_frames,
-            latency,
-            source_block_frames
-                .get()
-                .checked_mul(4)
-                .ok_or(ElasticError::SampleCountOverflow)?,
-        )?;
-        bounds.resident_frames = bounds.resident_frames.max(source_frames);
-        Ok(())
-    }
-
-    pub(in crate::render) fn prepare_buffer(
-        pools: &PoolRegion<S>,
-        reusable: Option<SampleBuffer>,
-        samples: usize,
-    ) -> Result<SampleBuffer, ElasticError> {
-        let mut buffer = reusable.unwrap_or_else(|| pools.get::<f32>());
-        buffer.clear();
-        buffer
-            .try_reserve(samples)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        buffer.shrink_to(samples);
-        Ok(buffer)
-    }
-
-    fn latency_source_tail(capabilities: ElasticCapabilities) -> usize {
-        (capabilities.latency().first().to_f64().unwrap_or(f64::MAX)
-            / capabilities.rate_envelope().min_source_frames_per_output())
-        .ceil()
-        .to_usize()
-        .unwrap_or(usize::MAX)
-    }
-
-    fn latency_warm_source(capabilities: ElasticCapabilities) -> usize {
-        (capabilities.latency().second().to_f64().unwrap_or(f64::MAX)
-            * capabilities.rate_envelope().max_source_frames_per_output())
-        .ceil()
-        .to_usize()
-        .unwrap_or(usize::MAX)
-    }
-
-    fn prepare_projection(
-        kind: StretchKind,
-        config: &crate::WarpConfig,
-        spec: AudioSpec,
-        pools: &PoolRegion<S>,
-        projection_frames: usize,
-    ) -> Result<super::projected::Projection, ElasticError> {
-        let first = Self::config_for(kind, config, spec, pools).and_then(build_engine)?;
-        let second = Self::config_for(kind, config, spec, pools).and_then(build_engine)?;
-        let samples = projection_frames
-            .max(config.source_block_frames().get())
-            .checked_mul(usize::from(spec.channels().max(1)))
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let mut first_buffer = Self::prepare_buffer(pools, None, samples)?;
-        let mut second_buffer = Self::prepare_buffer(pools, None, samples)?;
-        first_buffer
-            .ensure_len(samples)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        second_buffer
-            .ensure_len(samples)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        Ok(super::projected::Projection {
-            engines: [first, second],
-            buffers: [first_buffer, second_buffer],
-            stages: 1,
-            feed: None,
-            audible: None,
-            cached_span: None,
-            offset: 0,
-        })
     }
 
     fn scratch_samples(

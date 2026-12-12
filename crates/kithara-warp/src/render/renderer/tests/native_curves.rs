@@ -20,11 +20,6 @@ const INITIAL_SPEED: f32 = 0.6;
 const TARGET_SPEED: f32 = 1.6;
 const CURVE_FRAMES: u64 = 96_000;
 const CAPTURE_FRAMES: usize = 180_000;
-const KICKS: usize = 8;
-const KICK_LEAD: usize = 4_800;
-const KICK_SPACING: usize = 24_000;
-const ONSET_WINDOW: usize = 6_000;
-const ENVELOPE_FRAMES: usize = 32;
 const ONSET_TOLERANCE: f64 = 240.0;
 const TONE_HZ: f64 = 440.0;
 const PITCH_WINDOW: usize = 12_000;
@@ -481,6 +476,9 @@ fn output_at(source: f64, approaching: bool) -> f64 {
 }
 
 fn kick_onset(samples: &[f32], expected: f64) -> f64 {
+    const ONSET_WINDOW: usize = 6_000;
+    const ENVELOPE_FRAMES: usize = 32;
+
     let frame = expected.round().to_usize().expect("kick frame");
     let start = frame.saturating_sub(ONSET_WINDOW);
     let window = &samples[start..frame + ONSET_WINDOW];
@@ -631,6 +629,10 @@ fn render_controls(
 }
 
 fn physical_source() -> (Vec<f32>, Vec<f64>) {
+    const KICKS: usize = 8;
+    const KICK_LEAD: usize = 4_800;
+    const KICK_SPACING: usize = 24_000;
+
     let mut source = kithara_test_fixtures::unit_fixtures::stretch_kick_body();
     source.resize((CAPTURE_FRAMES * 2 + 65_536) * 2, 0.0);
     let tone = Wave::sine(TONE_HZ);
@@ -701,17 +703,17 @@ struct GestureStep {
 impl GestureStep {
     const TIME_CONSTANT: f64 = 2_400.0;
 
+    fn rate_at(&self, frame: f64) -> f64 {
+        let elapsed = frame - self.frame.to_f64().expect("gesture frame");
+        self.target + (self.initial - self.target) * (-elapsed / Self::TIME_CONSTANT).exp()
+    }
+
     fn source_at(&self, frame: f64) -> f64 {
         let elapsed = frame - self.frame.to_f64().expect("gesture frame");
         self.source + self.target * elapsed
             - (self.initial - self.target)
                 * Self::TIME_CONSTANT
                 * (-elapsed / Self::TIME_CONSTANT).exp_m1()
-    }
-
-    fn rate_at(&self, frame: f64) -> f64 {
-        let elapsed = frame - self.frame.to_f64().expect("gesture frame");
-        self.target + (self.initial - self.target) * (-elapsed / Self::TIME_CONSTANT).exp()
     }
 }
 

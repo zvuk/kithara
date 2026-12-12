@@ -78,27 +78,6 @@ impl<'config, A: App> Scenario<'config, A> {
         self.click(path);
     }
 
-    /// One key with nothing typed by it.
-    pub(crate) fn key(&mut self, key: Key<'_>) {
-        self.ui.input(Input::KeyPressed {
-            key,
-            modifiers: Modifiers::default(),
-            text: None,
-        });
-    }
-
-    /// Each character of `text`, typed in turn.
-    pub(crate) fn type_text(&mut self, text: &str) {
-        for (at, typed) in text.char_indices() {
-            let typed = &text[at..at + typed.len_utf8()];
-            self.ui.input(Input::KeyPressed {
-                key: Key::character(typed, None),
-                modifiers: Modifiers::default(),
-                text: Some(typed),
-            });
-        }
-    }
-
     /// Drags from one point in the control's rect to another. `from` and
     /// `to` are fractions of the rect on each axis (0.0..=1.0), so a test
     /// never computes a pixel itself.
@@ -120,6 +99,22 @@ impl<'config, A: App> Scenario<'config, A> {
             self.ui.input(pointer(at, PointerPhase::Move));
         }
         self.ui.input(pointer(end, PointerPhase::Up));
+    }
+
+    /// The frame the document draws now, shaders and meters included.
+    pub(crate) fn frame(&mut self) -> Frame {
+        self.ui
+            .render()
+            .unwrap_or_else(|error| panic!("the scenario must draw: {error}"))
+    }
+
+    /// One key with nothing typed by it.
+    pub(crate) fn key(&mut self, key: Key<'_>) {
+        self.ui.input(Input::KeyPressed {
+            key,
+            modifiers: Modifiers::default(),
+            text: None,
+        });
     }
 
     /// Mounts the document and settles its first frame, so every control's
@@ -152,18 +147,23 @@ impl<'config, A: App> Scenario<'config, A> {
         self.ui.input(pointer(at, PointerPhase::Up));
     }
 
-    /// The frame the document draws now, shaders and meters included.
-    pub(crate) fn frame(&mut self) -> Frame {
-        self.ui
-            .render()
-            .unwrap_or_else(|error| panic!("the scenario must draw: {error}"))
-    }
-
     /// Draws the current document.
     pub(crate) fn scene(&mut self) -> Scene {
         self.ui
             .scene()
             .unwrap_or_else(|error| panic!("the scenario must draw: {error}"))
+    }
+
+    /// Each character of `text`, typed in turn.
+    pub(crate) fn type_text(&mut self, text: &str) {
+        for (at, typed) in text.char_indices() {
+            let typed = &text[at..at + typed.len_utf8()];
+            self.ui.input(Input::KeyPressed {
+                key: Key::character(typed, None),
+                modifiers: Modifiers::default(),
+                text: Some(typed),
+            });
+        }
     }
 
     /// A wheel notch over the control's centre.

@@ -79,31 +79,45 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
-    fn load(
-        &mut self,
-        base: Option<&SourceUri>,
-        rel: &str,
-        depth: usize,
-    ) -> Result<SourceUri, UiDocError> {
-        let loaded = self.resolver.module(base, rel)?;
-        self.enter(loaded, depth)
-    }
-
-    fn mount(&self, uri: &SourceUri) -> Result<(), UiDocError> {
-        validate::check_module_root(self.set.def(uri)?, uri)
-    }
-
-    fn parsed(
+    fn collection(
         &mut self,
         origin: &SourceUri,
-        document: &ModuleDoc,
+        address: String,
+        each: Option<&Include>,
         depth: usize,
-    ) -> Result<SourceUri, UiDocError> {
-        let loaded = LoadedModule {
-            uri: origin.clone(),
-            source: ModuleSource::Document(Box::new(document.clone())),
-        };
-        self.enter(loaded, depth)
+    ) -> Result<(), UiDocError> {
+        let template = each
+            .map(|each| self.load(Some(origin), &each.source, depth + 1))
+            .transpose()?;
+        let undrawn = self
+            .listed
+            .entry(address.clone())
+            .or_insert_with(|| Some(origin.clone()));
+        if template.is_none_or(|template| self.set.holders.contains(&template)) {
+            *undrawn = None;
+        }
+        if self.set.collections.contains_key(&address) {
+            return Ok(());
+        }
+        let resolver = self.resolver;
+        let mut filled: Vec<Filled> = Vec::new();
+        for fill in resolver.fills() {
+            if fill.address == address {
+                let uri = match &fill.document {
+                    FillDocument::Parsed { document, origin } => {
+                        self.parsed(origin, document, depth + 1)?
+                    }
+                    FillDocument::Path(path) => self.load(None, path, depth + 1)?,
+                };
+                self.mount(&uri)?;
+                filled.push(Filled {
+                    uri,
+                    key: fill.key.clone(),
+                });
+            }
+        }
+        self.set.collections.insert(address, filled);
+        Ok(())
     }
 
     fn enter(&mut self, loaded: LoadedModule, depth: usize) -> Result<SourceUri, UiDocError> {
@@ -148,45 +162,31 @@ impl Loader<'_> {
         Ok(loaded.uri)
     }
 
-    fn collection(
+    fn load(
+        &mut self,
+        base: Option<&SourceUri>,
+        rel: &str,
+        depth: usize,
+    ) -> Result<SourceUri, UiDocError> {
+        let loaded = self.resolver.module(base, rel)?;
+        self.enter(loaded, depth)
+    }
+
+    fn mount(&self, uri: &SourceUri) -> Result<(), UiDocError> {
+        validate::check_module_root(self.set.def(uri)?, uri)
+    }
+
+    fn parsed(
         &mut self,
         origin: &SourceUri,
-        address: String,
-        each: Option<&Include>,
+        document: &ModuleDoc,
         depth: usize,
-    ) -> Result<(), UiDocError> {
-        let template = each
-            .map(|each| self.load(Some(origin), &each.source, depth + 1))
-            .transpose()?;
-        let undrawn = self
-            .listed
-            .entry(address.clone())
-            .or_insert_with(|| Some(origin.clone()));
-        if template.is_none_or(|template| self.set.holders.contains(&template)) {
-            *undrawn = None;
-        }
-        if self.set.collections.contains_key(&address) {
-            return Ok(());
-        }
-        let resolver = self.resolver;
-        let mut filled: Vec<Filled> = Vec::new();
-        for fill in resolver.fills() {
-            if fill.address == address {
-                let uri = match &fill.document {
-                    FillDocument::Parsed { document, origin } => {
-                        self.parsed(origin, document, depth + 1)?
-                    }
-                    FillDocument::Path(path) => self.load(None, path, depth + 1)?,
-                };
-                self.mount(&uri)?;
-                filled.push(Filled {
-                    uri,
-                    key: fill.key.clone(),
-                });
-            }
-        }
-        self.set.collections.insert(address, filled);
-        Ok(())
+    ) -> Result<SourceUri, UiDocError> {
+        let loaded = LoadedModule {
+            uri: origin.clone(),
+            source: ModuleSource::Document(Box::new(document.clone())),
+        };
+        self.enter(loaded, depth)
     }
 
     fn walk(
@@ -260,6 +260,23 @@ impl Loader<'_> {
         }
     }
 
+    fn walk_adaptive(
+        &mut self,
+        origin: &SourceUri,
+        module: &str,
+        node: &ControlNode,
+        depth: usize,
+    ) -> Result<(), UiDocError> {
+        let ControlNode::Adaptive { base, steps, .. } = node else {
+            unreachable!("walk_adaptive is called only for an adaptive node")
+        };
+        self.walk(origin, module, base, depth)?;
+        for step in steps {
+            self.walk(origin, module, &step.node, depth)?;
+        }
+        Ok(())
+    }
+
     fn walk_children(
         &mut self,
         origin: &SourceUri,
@@ -269,6 +286,45 @@ impl Loader<'_> {
     ) -> Result<(), UiDocError> {
         for child in children {
             self.walk(origin, module, child, depth)?;
+        }
+        Ok(())
+    }
+
+    fn walk_include(
+        &mut self,
+        origin: &SourceUri,
+        source: &str,
+        depth: usize,
+    ) -> Result<(), UiDocError> {
+        let uri = self.load(Some(origin), source, depth + 1)?;
+        self.mount(&uri)
+    }
+
+    fn walk_popover(
+        &mut self,
+        origin: &SourceUri,
+        module: &str,
+        node: &ControlNode,
+        depth: usize,
+    ) -> Result<(), UiDocError> {
+        let ControlNode::Popover {
+            anchor, content, ..
+        } = node
+        else {
+            unreachable!("walk_popover is called only for a popover")
+        };
+        self.walk(origin, module, anchor, depth)?;
+        self.walk(origin, module, content, depth)
+    }
+
+    fn walk_shader(&mut self, origin: &SourceUri, source: &str) -> Result<(), UiDocError> {
+        if self.set.shader(origin, source).is_none() {
+            let loaded = load_source(self.resolver, Some(origin), source, self.limits)?;
+            self.set
+                .shaders
+                .entry(origin.clone())
+                .or_default()
+                .insert(source.to_owned(), loaded);
         }
         Ok(())
     }
@@ -308,62 +364,6 @@ impl Loader<'_> {
             }
         }
         self.walk_children(origin, module, default, depth)
-    }
-
-    fn walk_adaptive(
-        &mut self,
-        origin: &SourceUri,
-        module: &str,
-        node: &ControlNode,
-        depth: usize,
-    ) -> Result<(), UiDocError> {
-        let ControlNode::Adaptive { base, steps, .. } = node else {
-            unreachable!("walk_adaptive is called only for an adaptive node")
-        };
-        self.walk(origin, module, base, depth)?;
-        for step in steps {
-            self.walk(origin, module, &step.node, depth)?;
-        }
-        Ok(())
-    }
-
-    fn walk_popover(
-        &mut self,
-        origin: &SourceUri,
-        module: &str,
-        node: &ControlNode,
-        depth: usize,
-    ) -> Result<(), UiDocError> {
-        let ControlNode::Popover {
-            anchor, content, ..
-        } = node
-        else {
-            unreachable!("walk_popover is called only for a popover")
-        };
-        self.walk(origin, module, anchor, depth)?;
-        self.walk(origin, module, content, depth)
-    }
-
-    fn walk_include(
-        &mut self,
-        origin: &SourceUri,
-        source: &str,
-        depth: usize,
-    ) -> Result<(), UiDocError> {
-        let uri = self.load(Some(origin), source, depth + 1)?;
-        self.mount(&uri)
-    }
-
-    fn walk_shader(&mut self, origin: &SourceUri, source: &str) -> Result<(), UiDocError> {
-        if self.set.shader(origin, source).is_none() {
-            let loaded = load_source(self.resolver, Some(origin), source, self.limits)?;
-            self.set
-                .shaders
-                .entry(origin.clone())
-                .or_default()
-                .insert(source.to_owned(), loaded);
-        }
-        Ok(())
     }
 }
 

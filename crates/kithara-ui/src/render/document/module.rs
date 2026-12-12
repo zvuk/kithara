@@ -60,12 +60,6 @@ impl Module<'_> {
         self.corners
     }
 
-    /// Whether the module takes dropped rows.
-    #[must_use]
-    pub const fn takes_drops(&self) -> bool {
-        self.drop
-    }
-
     /// Module frame sides.
     #[must_use]
     pub const fn frame(&self) -> FrameSides {
@@ -95,6 +89,12 @@ impl Module<'_> {
     #[must_use]
     pub fn take_footer(&mut self) -> Option<String> {
         self.footer.take()
+    }
+
+    /// Whether the module takes dropped rows.
+    #[must_use]
+    pub const fn takes_drops(&self) -> bool {
+        self.drop
     }
 
     /// Optional title identifier.

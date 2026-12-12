@@ -136,6 +136,14 @@ impl Row {
         }
     }
 
+    fn chevron_x(&self, left: f32, skin: &Skin) -> f32 {
+        let indent = skin
+            .tree
+            .indent_step
+            .mul_add(f32::from(self.depth), skin.tree.indent_base);
+        left + skin.tree.marker_width + indent
+    }
+
     fn paint(
         &self,
         list: &mut DrawListBuilder,
@@ -180,14 +188,6 @@ impl Row {
         self.paint_icon(list, text, bounds, icon_x, color, skin);
         let label_x = icon_x + skin.tree.icon_size + skin.tree.content_gap;
         self.paint_labels(list, text, bounds, label_x, color, skin);
-    }
-
-    fn chevron_x(&self, left: f32, skin: &Skin) -> f32 {
-        let indent = skin
-            .tree
-            .indent_step
-            .mul_add(f32::from(self.depth), skin.tree.indent_base);
-        left + skin.tree.marker_width + indent
     }
 
     fn paint_chevron(

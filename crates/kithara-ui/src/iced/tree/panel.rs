@@ -11,6 +11,7 @@ use crate::{
     iced::{controls::Paint, immediate::Tree, picker::scope_picker, tree::Widget, vis},
     ids::InternId,
     mount,
+    mount::panel::table::host::Table,
     render::{InputOwner, Published, ReadValue, Skin, document::Ctx},
     shaping::TextContext,
 };
@@ -60,10 +61,7 @@ pub(super) fn vis<'a>(value: Option<&ReadValue<'_>>, ctx: Ctx<'_, '_>) -> Elemen
     vis::view(value, ctx)
 }
 
-pub(super) fn table<'a>(
-    cx: &Cx<'a, '_, '_>,
-    table: &mount::panel::table::host::Table<'_>,
-) -> Element<'a, Published> {
+pub(super) fn table<'a>(cx: &Cx<'a, '_, '_>, table: &Table<'_>) -> Element<'a, Published> {
     let rows = match cx.value {
         Some(ReadValue::Table(rows)) => *rows,
         _ => &[],

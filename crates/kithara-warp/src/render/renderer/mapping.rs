@@ -62,15 +62,6 @@ fn correction_stages(low: f64, high: f64) -> Result<usize, ElasticError> {
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
-    pub(in crate::render) fn projection_stages(&self) -> Result<usize, ElasticError> {
-        let (slowest, fastest) = self.trajectory.speed_bounds();
-        let correction = |speed: f64| self.target_pitch(speed) / speed;
-        correction_stages(
-            correction(f64::from(fastest)),
-            correction(f64::from(slowest)),
-        )
-    }
-
     pub(in crate::render) fn mapped_frame_speed(
         &self,
         start: u64,
@@ -90,6 +81,27 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         next.sub(first)
             .and_then(Fraction::as_f64)
             .ok_or(ElasticError::SampleCountOverflow)
+    }
+
+    pub(in crate::render) fn mapping_span(
+        &self,
+        start: u64,
+        rate: NonZeroU32,
+        frames: usize,
+    ) -> Result<SourceSpan, ElasticError> {
+        if !self.requires_staging() {
+            return self.trajectory.unity_span(start, rate, frames);
+        }
+        self.trajectory.span(start, rate, frames)
+    }
+
+    pub(in crate::render) fn projection_stages(&self) -> Result<usize, ElasticError> {
+        let (slowest, fastest) = self.trajectory.speed_bounds();
+        let correction = |speed: f64| self.target_pitch(speed) / speed;
+        correction_stages(
+            correction(f64::from(fastest)),
+            correction(f64::from(slowest)),
+        )
     }
 
     pub(super) fn span_until(
@@ -124,17 +136,5 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                 .ok_or(ElasticError::SampleCountOverflow);
         }
         Ok(None)
-    }
-
-    pub(in crate::render) fn mapping_span(
-        &self,
-        start: u64,
-        rate: NonZeroU32,
-        frames: usize,
-    ) -> Result<SourceSpan, ElasticError> {
-        if !self.requires_staging() {
-            return self.trajectory.unity_span(start, rate, frames);
-        }
-        self.trajectory.span(start, rate, frames)
     }
 }

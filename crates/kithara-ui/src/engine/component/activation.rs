@@ -28,12 +28,6 @@ impl ActivationComponent {
         }
     }
 
-    pub(super) fn reconcile(mut self, next: Self) -> Self {
-        self.path = next.path;
-        self.press = next.press;
-        self
-    }
-
     fn press(
         &mut self,
         button: Option<PointerButton>,
@@ -72,6 +66,12 @@ impl ActivationComponent {
                 | PointerButton::Other(_),
             ) => Outcome::IGNORED,
         }
+    }
+
+    pub(super) fn reconcile(mut self, next: Self) -> Self {
+        self.path = next.path;
+        self.press = next.press;
+        self
     }
 }
 
