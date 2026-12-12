@@ -11,7 +11,6 @@ use serde::Deserialize;
 use tracing::info;
 
 use super::{
-    ledger::Ledger,
     model::{regular_file, simple_branch, simple_repository, validate_sha},
     reconcile::Bridge,
 };
@@ -52,6 +51,18 @@ enum BridgeCommand {
         #[arg(long)]
         github_sha: String,
         /// Exact synchronized base SHA used by the verification.
+        #[arg(long)]
+        base_sha: String,
+    },
+    /// Re-admit a settled head on the current synchronized default-branch base.
+    Readmit {
+        /// Bridge configuration file.
+        #[arg(long, env = "KITHARA_BRIDGE_CONFIG")]
+        config: PathBuf,
+        /// Exact GitHub pull-request head SHA.
+        #[arg(long)]
+        github_sha: String,
+        /// Expected synchronized base, checked against both default branches.
         #[arg(long)]
         base_sha: String,
     },
@@ -291,13 +302,32 @@ pub(crate) fn run(args: &BridgeArgs) -> Result<()> {
                 bail!("github-sha and base-sha must be full 40-character commit SHAs");
             }
             let config = BridgeConfig::load(config)?;
-            let entry = Ledger::new(&config.state_dir)?.retry(github_sha, base_sha)?;
+            let entry = Bridge::new(config)?.retry(github_sha, base_sha)?;
             info!(
                 %github_sha,
                 %base_sha,
                 attempt = entry.attempt,
                 pipeline_id = ?entry.pipeline_id,
                 "terminal verification reserved for exact-key retry"
+            );
+            Ok(())
+        }
+        BridgeCommand::Readmit {
+            config,
+            github_sha,
+            base_sha,
+        } => {
+            if !validate_sha(github_sha) || !validate_sha(base_sha) {
+                bail!("github-sha and base-sha must be full 40-character commit SHAs");
+            }
+            let entry = Bridge::new(BridgeConfig::load(config)?)?.readmit(github_sha, base_sha)?;
+            info!(
+                %github_sha,
+                %base_sha,
+                attempt = entry.attempt,
+                state = ?entry.state,
+                pipeline_id = ?entry.pipeline_id,
+                "verification admitted on the synchronized current base"
             );
             Ok(())
         }
@@ -558,6 +588,28 @@ mod tests {
                 "--base-sha",
                 "89abcdef0123456789abcdef0123456789abcdef",
             ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn readmit_requires_a_head_and_an_expected_base() {
+        let args = [
+            "xtask",
+            "ci",
+            "bridge",
+            "readmit",
+            "--config",
+            "bridge.toml",
+            "--github-sha",
+            "0123456789abcdef0123456789abcdef01234567",
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+        assert!(
+            Cli::try_parse_from(
+                args.into_iter()
+                    .chain(["--base-sha", "89abcdef0123456789abcdef0123456789abcdef"])
+            )
             .is_ok()
         );
     }

@@ -300,6 +300,17 @@ fn open_reconcile_lock(state_dir: &Path) -> Result<File> {
 }
 
 impl Bridge {
+    pub(super) fn retry(&self, head: &str, base: &str) -> Result<LedgerEntry> {
+        let _lock = ReconcileLock::acquire(&self.config.state_dir)?;
+        Ledger::new(&self.config.state_dir)?.retry(head, base)
+    }
+
+    pub(super) fn readmit(&self, head: &str, expected_base: &str) -> Result<LedgerEntry> {
+        readmit_on_current_base(&self.config.state_dir, head, expected_base, || {
+            Ok((self.github.head()?, self.gitlab.head()?))
+        })
+    }
+
     pub(super) fn new(config: BridgeConfig) -> Result<Self> {
         fs::create_dir_all(&config.state_dir)
             .with_context(|| format!("creating bridge state {}", config.state_dir.display()))?;
@@ -404,6 +415,31 @@ impl Bridge {
         let ledger = Ledger::new(&self.config.state_dir)?;
         verify_open_pulls_with(self, &ledger, base_sha)
     }
+}
+
+/// A synchronized default branch is the base accepted by normal reconciliation.
+/// This operator action never imports a GitHub update around the import trust check.
+fn readmit_on_current_base(
+    state_dir: &Path,
+    head: &str,
+    expected_base: &str,
+    heads: impl FnOnce() -> Result<(String, String)>,
+) -> Result<LedgerEntry> {
+    let _lock = ReconcileLock::acquire(state_dir)?;
+    require_sha("GitHub pull request", head)?;
+    require_sha("expected base", expected_base)?;
+    let (github, gitlab) = heads()?;
+    require_sha("GitHub", &github)?;
+    require_sha("GitLab", &gitlab)?;
+    if github != gitlab {
+        bail!(
+            "default branches are not synchronized; normal bridge synchronization must admit the base first"
+        );
+    }
+    if github != expected_base {
+        bail!("base {expected_base} is not the current synchronized base {github}");
+    }
+    Ledger::new(state_dir)?.readmit(head, expected_base)
 }
 
 fn run_with_log_rotation(
@@ -2360,6 +2396,93 @@ mod tests {
     }
 
     #[test]
+    fn operator_readmission_locks_before_resolving_the_synchronized_base() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        ledger
+            .reserve(consts::PULL_HEAD, consts::OLDER_BASE, Scope::Full)
+            .unwrap();
+        ledger
+            .attach(consts::PULL_HEAD, consts::OLDER_BASE, 1, 42)
+            .unwrap();
+        ledger
+            .finish(
+                consts::PULL_HEAD,
+                consts::OLDER_BASE,
+                1,
+                42,
+                VerificationState::Cancelled,
+                None,
+            )
+            .unwrap();
+        let admitted = readmit_on_current_base(
+            directory.path(),
+            consts::PULL_HEAD,
+            consts::CURRENT_BASE,
+            || {
+                assert!(ReconcileLock::try_acquire(directory.path())?.is_none());
+                Ok((consts::CURRENT_BASE.into(), consts::CURRENT_BASE.into()))
+            },
+        )
+        .unwrap();
+        assert_eq!(admitted.state, VerificationState::Testing);
+        assert_eq!(admitted.pipeline_id, None);
+        assert!(
+            ReconcileLock::try_acquire(directory.path())
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn operator_readmission_rejects_stale_unsynchronized_and_unreadable_bases_without_writing() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        ledger
+            .reserve(consts::PULL_HEAD, consts::OLDER_BASE, Scope::Full)
+            .unwrap();
+        let before = fs::read(directory.path().join("verification-ledger.json")).unwrap();
+        for (expected, github, gitlab) in [
+            (
+                consts::OLDER_BASE,
+                consts::CURRENT_BASE,
+                consts::CURRENT_BASE,
+            ),
+            (
+                consts::CURRENT_BASE,
+                consts::CURRENT_BASE,
+                consts::OLDER_BASE,
+            ),
+            (consts::CURRENT_BASE, "invalid", "invalid"),
+        ] {
+            assert!(
+                readmit_on_current_base(directory.path(), consts::PULL_HEAD, expected, || Ok((
+                    github.into(),
+                    gitlab.into()
+                )))
+                .is_err()
+            );
+            assert_eq!(
+                fs::read(directory.path().join("verification-ledger.json")).unwrap(),
+                before
+            );
+        }
+        assert!(
+            readmit_on_current_base(
+                directory.path(),
+                consts::PULL_HEAD,
+                consts::CURRENT_BASE,
+                || bail!("HTTP 403")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read(directory.path().join("verification-ledger.json")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
     fn a_new_verification_attaches_then_posts_to_exact_head_without_observing() {
         let head = "0123456789abcdef0123456789abcdef01234567";
         let actions = RefCell::new(Vec::new());
@@ -2701,6 +2824,71 @@ mod tests {
         assert_eq!(retried.state, VerificationState::Testing);
         assert_eq!(retried.attempt, 2);
         assert_eq!(retried.pipeline_id, None);
+    }
+
+    #[test]
+    fn a_readmitted_head_stays_blocked_while_github_ci_is_failed() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let head = consts::PULL_HEAD;
+        ledger
+            .reserve(head, consts::OLDER_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach(head, consts::OLDER_BASE, 1, 42).unwrap();
+        ledger
+            .finish(
+                head,
+                consts::OLDER_BASE,
+                1,
+                42,
+                VerificationState::Cancelled,
+                Some("stopped".into()),
+            )
+            .unwrap();
+        ledger.readmit(head, consts::CURRENT_BASE).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        *bridge.pulls.borrow_mut() = vec![pull_with(
+            1,
+            head,
+            1001,
+            "trusted",
+            Some("trusted/kithara"),
+            Some(1001),
+            false,
+        )];
+        bridge.source_failed.set(true);
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        assert!(bridge.created_pipelines.borrow().is_empty());
+        let waiting = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(waiting.state, VerificationState::Testing);
+        assert_eq!(waiting.pipeline_id, None);
+        let receipt = ledger.get(head, consts::OLDER_BASE).unwrap().unwrap();
+        assert_eq!(receipt.state, VerificationState::Cancelled);
+        assert_eq!(receipt.pipeline_id, Some(42));
+        let (state, detail, _) = bridge.statuses.borrow()[head].clone();
+        assert_eq!(state, "pending");
+        assert!(detail.contains("GitHub CI failed"), "{detail}");
+
+        bridge.source_failed.set(false);
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(
+            bridge.created_pipelines.borrow().as_slice(),
+            [(
+                quarantine_ref(head, consts::CURRENT_BASE, 1, Scope::Full),
+                head.to_owned(),
+                consts::CURRENT_BASE.to_owned(),
+            )]
+            .as_slice()
+        );
+        let started = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(started.state, VerificationState::Testing);
+        assert_ne!(started.state, VerificationState::Verified);
+        assert_eq!(
+            ledger.get(head, consts::OLDER_BASE).unwrap().unwrap().state,
+            VerificationState::Cancelled
+        );
     }
 
     fn held(

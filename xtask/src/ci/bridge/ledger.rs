@@ -426,10 +426,11 @@ impl Ledger {
             if !change(data, &key)? {
                 return Ok(());
             }
-            data.verifications
+            let entry = data
+                .verifications
                 .get_mut(&key)
-                .ok_or_else(|| anyhow::anyhow!("verification {key} has not been reserved"))?
-                .updated_at = unix_time()?;
+                .ok_or_else(|| anyhow::anyhow!("verification {key} has not been reserved"))?;
+            entry.updated_at = entry.updated_at.max(unix_time()?);
             self.write(data)
         })
     }
@@ -451,7 +452,7 @@ impl Ledger {
             }
             entry.state = state;
             entry.detail = detail;
-            entry.updated_at = unix_time()?;
+            entry.updated_at = entry.updated_at.max(unix_time()?);
             self.write(data)
         })
     }
@@ -474,11 +475,12 @@ impl Ledger {
             }
             entry.state = VerificationState::Rejected;
             entry.detail = Some(detail);
-            entry.updated_at = unix_time()?;
+            entry.updated_at = entry.updated_at.max(unix_time()?);
             self.write(data)
         })
     }
 
+    /// Reopen an exact terminal key at the operator's request.
     pub(super) fn retry(&self, head_sha: &str, base_sha: &str) -> Result<LedgerEntry> {
         self.with_locked_data(|data| {
             let key = ledger_key(head_sha, base_sha);
@@ -492,6 +494,58 @@ impl Ledger {
             let retry = entry.clone();
             self.write(data)?;
             Ok(retry)
+        })
+    }
+
+    /// Reserve a fresh key on the base admitted by the bridge owner.
+    ///
+    /// Old receipts and existing current keys stay unchanged. An open lease,
+    /// including one not yet attached to a pipeline, cannot be moved. A prior
+    /// draft's proof and selection do not answer for this new merge.
+    pub(super) fn readmit(&self, head_sha: &str, base_sha: &str) -> Result<LedgerEntry> {
+        self.with_locked_data(|data| {
+            let entries = data
+                .verifications
+                .iter()
+                .filter_map(|(key, entry)| {
+                    let (head, base) = key.split_once(':')?;
+                    (head == head_sha).then_some((base.to_owned(), entry.clone()))
+                })
+                .collect::<Vec<_>>();
+            if entries.is_empty() {
+                bail!("no verification recorded for {head_sha}");
+            }
+            if let Some((base, _)) = entries
+                .iter()
+                .find(|(base, entry)| entry.state == VerificationState::Testing && base != base_sha)
+            {
+                bail!("verification {head_sha}:{base} is still testing; refusing to rebase it");
+            }
+            let key = ledger_key(head_sha, base_sha);
+            if let Some(entry) = data.verifications.get(&key) {
+                return Ok(entry.clone());
+            }
+            let latest = entries
+                .iter()
+                .max_by(|left, right| {
+                    left.1.updated_at.cmp(&right.1.updated_at).then_with(|| {
+                        ledger_key(head_sha, &left.0).cmp(&ledger_key(head_sha, &right.0))
+                    })
+                })
+                .context("a recorded head has no latest verification")?;
+            let mut entry = fresh(latest.1.scope)?;
+            // Later updates must retain this ordering while the clock catches up.
+            entry.updated_at = unix_time()?.max(
+                latest
+                    .1
+                    .updated_at
+                    .checked_add(1)
+                    .context("verification timestamp overflowed")?,
+            );
+            let admitted = entry.clone();
+            data.verifications.insert(key, entry);
+            self.write(data)?;
+            Ok(admitted)
         })
     }
 
@@ -631,7 +685,7 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.tree = None;
     entry.tests = None;
     entry.carried_from = None;
-    entry.updated_at = unix_time()?;
+    entry.updated_at = entry.updated_at.max(unix_time()?);
     Ok(())
 }
 
@@ -1296,6 +1350,199 @@ mod tests {
         assert_eq!(retry.attempt, 2);
         assert_eq!(retry.pipeline_id, None);
         assert_eq!(ledger.get("head", "base").unwrap().unwrap().attempt, 2);
+    }
+
+    #[test]
+    fn a_cancelled_head_is_readmitted_on_the_current_base_without_rewriting_its_receipt() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        finish_entry(&ledger, "head", "old-base", VerificationState::Cancelled);
+        ledger
+            .finish(
+                "head",
+                "old-base",
+                1,
+                42,
+                VerificationState::Cancelled,
+                Some("stopped".into()),
+            )
+            .unwrap();
+        let receipt = ledger.get("head", "old-base").unwrap().unwrap();
+
+        let admitted = ledger.readmit("head", "current-base").unwrap();
+
+        assert_eq!(ledger.get("head", "old-base").unwrap().unwrap(), receipt);
+        assert_eq!(receipt.state, VerificationState::Cancelled);
+        assert_eq!(receipt.pipeline_id, Some(42));
+        assert_eq!(admitted.state, VerificationState::Testing);
+        assert_eq!(admitted.attempt, 1);
+        assert_eq!(admitted.pipeline_id, None);
+        assert_eq!(admitted.scope, Scope::Full);
+        assert_eq!(admitted.detail, None);
+        assert_eq!(admitted.carried_from, None);
+        assert_eq!(
+            ledger.latest_base("head").unwrap().unwrap().base,
+            "current-base"
+        );
+    }
+
+    #[test]
+    fn readmission_is_idempotent_and_refuses_an_open_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        finish_entry(&ledger, "head", "old-base", VerificationState::Cancelled);
+        let first = ledger.readmit("head", "current-base").unwrap();
+        let second = ledger.readmit("head", "current-base").unwrap();
+        assert_eq!(first.attempt, second.attempt);
+        assert_eq!(second.state, VerificationState::Testing);
+        assert_eq!(
+            ledger.get("head", "old-base").unwrap().unwrap().state,
+            VerificationState::Cancelled
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        ledger.reserve("head", "old-base", Scope::Full).unwrap();
+        ledger.attach("head", "old-base", 1, 9).unwrap();
+        let error = ledger
+            .readmit("head", "current-base")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("still testing"), "{error}");
+        let leased = ledger.get("head", "old-base").unwrap().unwrap();
+        assert_eq!(leased.state, VerificationState::Testing);
+        assert_eq!(leased.pipeline_id, Some(9));
+        assert_eq!(leased.attempt, 1);
+        assert!(ledger.get("head", "current-base").unwrap().is_none());
+
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        finish_entry(&ledger, "head", "old-base", VerificationState::Cancelled);
+        ledger.reserve("head", "current-base", Scope::Full).unwrap();
+        ledger.attach("head", "current-base", 1, 11).unwrap();
+        let active = ledger.readmit("head", "current-base").unwrap();
+        assert_eq!(active.attempt, 1);
+        assert_eq!(active.pipeline_id, Some(11));
+        assert_eq!(active.state, VerificationState::Testing);
+        assert_eq!(
+            ledger.get("head", "old-base").unwrap().unwrap().state,
+            VerificationState::Cancelled
+        );
+    }
+
+    #[test]
+    fn a_verified_draft_is_not_a_full_proof_on_the_new_base() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let draft = ledger.reserve("head", "draft-base", Scope::Draft).unwrap();
+        ledger
+            .attach("head", "draft-base", draft.attempt, 7)
+            .unwrap();
+        ledger
+            .finish(
+                "head",
+                "draft-base",
+                draft.attempt,
+                7,
+                VerificationState::Verified,
+                Some("draft passed".into()),
+            )
+            .unwrap();
+        let old = ledger.get("head", "draft-base").unwrap().unwrap();
+        let admitted = ledger.readmit("head", "current-base").unwrap();
+        assert_eq!(ledger.get("head", "draft-base").unwrap().unwrap(), old);
+        assert_eq!(ledger.last_pass("head", "current-base").unwrap(), None);
+        assert_eq!(admitted.tree, None);
+        assert_eq!(admitted.tests, None);
+        assert_eq!(admitted.state, VerificationState::Testing);
+        assert_eq!(admitted.scope, Scope::Draft);
+        assert_eq!(admitted.carried_from, None);
+        assert_eq!(admitted.repeats, None);
+        let promoted = ledger.reserve("head", "current-base", Scope::Full).unwrap();
+        assert_eq!(promoted.scope, Scope::Full);
+        assert_eq!(promoted.state, VerificationState::Testing);
+        assert_eq!(promoted.repeats, None);
+        assert_eq!(promoted.carried_from, None);
+        assert_eq!(
+            ledger.get("head", "draft-base").unwrap().unwrap().state,
+            VerificationState::Verified
+        );
+    }
+
+    #[test]
+    fn readmission_never_reopens_a_current_verdict_or_moves_an_unattached_attempt() {
+        for state in [
+            VerificationState::Verified,
+            VerificationState::Rejected,
+            VerificationState::Cancelled,
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            finish_entry(&ledger, "head", "current", state);
+            let before = ledger.get("head", "current").unwrap().unwrap();
+            assert_eq!(ledger.readmit("head", "current").unwrap(), before);
+            assert_eq!(ledger.get("head", "current").unwrap().unwrap(), before);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let before = ledger.reserve("head", "old", Scope::Full).unwrap();
+        assert!(ledger.readmit("head", "current").is_err());
+        assert_eq!(ledger.get("head", "old").unwrap().unwrap(), before);
+        assert!(ledger.get("head", "current").unwrap().is_none());
+    }
+
+    #[test]
+    fn readmission_selects_current_even_when_the_clock_has_not_advanced() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        finish_entry(&ledger, "head", "zz-old", VerificationState::Cancelled);
+        ledger
+            .with_locked_data(|data| {
+                data.verifications
+                    .get_mut("head:zz-old")
+                    .unwrap()
+                    .updated_at = unix_time()? + 60;
+                ledger.write(data)
+            })
+            .unwrap();
+        let old = ledger.get("head", "zz-old").unwrap().unwrap();
+        ledger.readmit("head", "aa-current").unwrap();
+        assert_eq!(
+            ledger.latest_base("head").unwrap().unwrap().base,
+            "aa-current"
+        );
+        ledger
+            .record_tree("head", "aa-current", 1, "merge-tree")
+            .unwrap();
+        ledger.attach("head", "aa-current", 1, 43).unwrap();
+        ledger.announce("head", "aa-current", 1, 43).unwrap();
+        assert_eq!(
+            ledger.latest_base("head").unwrap().unwrap().base,
+            "aa-current"
+        );
+        ledger
+            .finish(
+                "head",
+                "aa-current",
+                1,
+                43,
+                VerificationState::Rejected,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            ledger.latest_base("head").unwrap().unwrap().base,
+            "aa-current"
+        );
+        ledger.retry("head", "aa-current").unwrap();
+        ledger
+            .reject("head", "aa-current", 2, "merge conflict".into())
+            .unwrap();
+        assert_eq!(
+            ledger.latest_base("head").unwrap().unwrap().base,
+            "aa-current"
+        );
+        assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), old);
     }
 
     /// A run someone stopped is released, not recorded. The verification stays
