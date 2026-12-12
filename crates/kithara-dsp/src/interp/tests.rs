@@ -13,7 +13,6 @@ const METHODS: [Interpolation; 4] = [
 const UNWRITTEN: f32 = -1.0;
 /// One frame past the largest window an `f32` position addresses exactly.
 const OVERSIZED: usize = 16_777_217;
-const SMALL: [f32; 6] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
 /// No `−0.0` and no zero: at `x = 0` the formulas return `y0` bit for bit
 /// only for other values.
 const WINDOW: [f32; 8] = [0.1, -0.7, 0.3, 0.9, -0.2, 0.5, -0.4, 0.8];
@@ -32,6 +31,8 @@ fn padding_names_the_frames_each_method_reads() {
 
 #[kithara::test]
 fn out_of_window_positions_fail_without_writing() {
+    const SMALL: [f32; 6] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+
     let oversized = vec![0.0_f32; OVERSIZED];
     let len = u8::try_from(SMALL.len()).expect("six frames");
     for method in METHODS {

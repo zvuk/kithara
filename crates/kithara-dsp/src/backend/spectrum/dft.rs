@@ -1,5 +1,6 @@
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 use realfft::{RealToComplex, RealToComplexEven, num_complex::Complex};
+use rustfft::FftPlanner;
 
 use crate::spectrum::{FftLen, SpectrumError};
 
@@ -24,7 +25,7 @@ impl TryFrom<FftLen> for Dft {
     fn try_from(len: FftLen) -> Result<Self, Self::Error> {
         Ok(Self(RealToComplexEven::new(
             len.get(),
-            &mut rustfft::FftPlanner::new(),
+            &mut FftPlanner::new(),
         )))
     }
 }
@@ -32,19 +33,6 @@ impl TryFrom<FftLen> for Dft {
 impl Dft {
     /// realfft leaves its output unscaled, so the window keeps unit gain.
     pub(crate) const WINDOW_SCALE: f32 = 1.0;
-
-    /// The frame plane comes from `pools`; the complex planes are realfft's
-    /// own.
-    pub(crate) fn work<S>(&self, pools: &PoolRegion<S>) -> Result<Work, PoolError>
-    where
-        S: HasPool<f32>,
-    {
-        Ok(Work {
-            input: pools.get_with_len::<f32>(self.0.len())?,
-            output: self.0.make_output_vec().into_boxed_slice(),
-            scratch: self.0.make_scratch_vec().into_boxed_slice(),
-        })
-    }
 
     /// Bins `0..=N/2` of the work's frame into `re` and `im`; realfft uses
     /// the frame as scratch and leaves it unspecified.
@@ -66,5 +54,18 @@ impl Dft {
             *im = bin.im;
         }
         Ok(())
+    }
+
+    /// The frame plane comes from `pools`; the complex planes are realfft's
+    /// own.
+    pub(crate) fn work<S>(&self, pools: &PoolRegion<S>) -> Result<Work, PoolError>
+    where
+        S: HasPool<f32>,
+    {
+        Ok(Work {
+            input: pools.get_with_len::<f32>(self.0.len())?,
+            output: self.0.make_output_vec().into_boxed_slice(),
+            scratch: self.0.make_scratch_vec().into_boxed_slice(),
+        })
     }
 }

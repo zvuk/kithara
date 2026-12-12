@@ -1,11 +1,3 @@
-//! File modes, stated once for a module that compiles everywhere.
-//!
-//! This module provisions a Linux machine and refuses to run anywhere else,
-//! the way [`super::host`]'s macOS half does. Compiling is the other half:
-//! `just check` checks the whole workspace on every platform the project has a
-//! lane for, and `std::os::unix` is not there on Windows, so naming it inline
-//! stopped that lane at this crate before it reached a test.
-
 use std::path::Path;
 
 use anyhow::{Context, Result};

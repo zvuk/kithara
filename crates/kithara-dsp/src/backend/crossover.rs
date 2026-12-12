@@ -733,11 +733,6 @@ mod tests {
         }
     }
 
-    /// `tan(π/8)`: constant DC converges to exact steady states within a warmup.
-    const DC_GAIN: f64 = 0.414_213_562_373_095_1;
-    /// `tan(π·1000/48000)`: constant `e` locks a two-sample state cycle.
-    const CYCLE_GAIN: f64 = 0.065_543_462_815_238_22;
-
     /// Script block: `(frames, per-lane input, per-lane state cycle at entry)`.
     /// `None` inputs vary per frame; `Some(period)` cycles are asserted on the
     /// one-frame reference before the block runs.
@@ -927,6 +922,11 @@ mod tests {
     /// immediately after shortcutted blocks.
     #[kithara::test]
     fn settled_constant_cycles_match_scalar_simd_and_fallback_state() {
+        /// `tan(π/8)`: constant DC converges to exact steady states within a warmup.
+        const DC_GAIN: f64 = 0.414_213_562_373_095_1;
+        /// `tan(π·1000/48000)`: constant `e` locks a two-sample state cycle.
+        const CYCLE_GAIN: f64 = 0.065_543_462_815_238_22;
+
         for response in [Response::LowPass, Response::HighPass, Response::AllPass] {
             settled_block::<2>(DC_GAIN, response, &silence_script());
             settled_block::<2>(DC_GAIN, response, &dc_script());

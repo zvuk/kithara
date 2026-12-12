@@ -6,16 +6,6 @@ pub(crate) enum Route {
 }
 
 impl Route {
-    pub(super) const fn for_target(apple: Self, x86: Self, other: Self) -> Self {
-        if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
-            apple
-        } else if cfg!(target_arch = "x86_64") {
-            x86
-        } else {
-            other
-        }
-    }
-
     pub(super) const fn for_apple_os(apple: Self, x86: Self, other: Self) -> Self {
         if cfg!(any(target_os = "macos", target_os = "ios")) {
             apple
@@ -26,19 +16,14 @@ impl Route {
         }
     }
 
-    pub(super) const fn select<F: Copy>(self, mut forms: &[(Self, Option<F>)]) -> Option<F> {
-        while let Some((&(route, form), remaining)) = forms.split_first() {
-            if matches!(
-                (self, route),
-                (Self::Platform, Self::Platform)
-                    | (Self::Simd, Self::Simd)
-                    | (Self::Scalar, Self::Scalar)
-            ) {
-                return form;
-            }
-            forms = remaining;
+    pub(super) const fn for_target(apple: Self, x86: Self, other: Self) -> Self {
+        if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+            apple
+        } else if cfg!(target_arch = "x86_64") {
+            x86
+        } else {
+            other
         }
-        None
     }
 
     pub(super) const fn form_available(
@@ -61,6 +46,21 @@ impl Route {
             Self::Simd => "simd",
             Self::Scalar => "scalar",
         }
+    }
+
+    pub(super) const fn select<F: Copy>(self, mut forms: &[(Self, Option<F>)]) -> Option<F> {
+        while let Some((&(route, form), remaining)) = forms.split_first() {
+            if matches!(
+                (self, route),
+                (Self::Platform, Self::Platform)
+                    | (Self::Simd, Self::Simd)
+                    | (Self::Scalar, Self::Scalar)
+            ) {
+                return form;
+            }
+            forms = remaining;
+        }
+        None
     }
 }
 

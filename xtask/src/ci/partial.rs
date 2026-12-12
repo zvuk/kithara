@@ -1,8 +1,3 @@
-//! A verification that runs part of a merge's checks: what a passed draft of
-//! the same merge left, or the jobs a rejected run of the same head failed.
-//! The bridge starts it with a pipeline variable; the lanes and the verdict
-//! read what it asks of them here.
-
 use std::{collections::BTreeSet, env, ffi::OsString};
 
 use anyhow::{Result, anyhow, bail};

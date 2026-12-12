@@ -5,7 +5,10 @@ use num_traits::ToPrimitive;
 
 use super::{FftLen, SpectrumError};
 use crate::{
-    backend::route::{route, table},
+    backend::route::{
+        route, table,
+        table::fft_dft::{Dft, Work},
+    },
     consts,
 };
 
@@ -18,7 +21,7 @@ use crate::{
 pub struct Fft {
     len: FftLen,
     window: Box<[f32]>,
-    dft: table::fft_dft::Dft,
+    dft: Dft,
 }
 
 /// One frame's spectrum: bins `0..=N/2` as real and imaginary planes, and
@@ -28,7 +31,7 @@ pub struct Spectrum {
     len: FftLen,
     re: SampleBuffer,
     im: SampleBuffer,
-    work: table::fft_dft::Work,
+    work: Work,
 }
 
 impl Fft {
@@ -37,9 +40,30 @@ impl Fft {
     pub fn new(len: FftLen) -> Result<Self, SpectrumError> {
         Ok(Self {
             len,
-            window: hann(len, table::fft_dft::Dft::WINDOW_SCALE),
-            dft: table::fft_dft::Dft::try_from(len)?,
+            window: hann(len, Dft::WINDOW_SCALE),
+            dft: Dft::try_from(len)?,
         })
+    }
+
+    /// Windows `frame`, fills it out with zeros to the FFT length and
+    /// writes its spectrum into `spectrum`, without allocating.
+    ///
+    /// # Errors
+    /// [`SpectrumError::Shape`] when `frame` is longer than the FFT or
+    /// `spectrum` belongs to a transform of another length.
+    pub fn forward(&self, frame: &[f32], spectrum: &mut Spectrum) -> Result<(), SpectrumError> {
+        let Spectrum { len, re, im, work } = spectrum;
+        if *len != self.len {
+            return Err(SpectrumError::Shape);
+        }
+        let (signal, padding) = work
+            .input_mut()
+            .split_at_mut_checked(frame.len())
+            .ok_or(SpectrumError::Shape)?;
+        let _ = route!(table::multiply => (frame, &self.window, signal));
+        padding.fill(0.0);
+        let (re, im): (&mut [f32], &mut [f32]) = (re, im);
+        self.dft.forward(work, [re, im])
     }
 
     #[must_use]
@@ -64,41 +88,20 @@ impl Fft {
             work: self.dft.work(pools)?,
         })
     }
-
-    /// Windows `frame`, fills it out with zeros to the FFT length and
-    /// writes its spectrum into `spectrum`, without allocating.
-    ///
-    /// # Errors
-    /// [`SpectrumError::Shape`] when `frame` is longer than the FFT or
-    /// `spectrum` belongs to a transform of another length.
-    pub fn forward(&self, frame: &[f32], spectrum: &mut Spectrum) -> Result<(), SpectrumError> {
-        let Spectrum { len, re, im, work } = spectrum;
-        if *len != self.len {
-            return Err(SpectrumError::Shape);
-        }
-        let (signal, padding) = work
-            .input_mut()
-            .split_at_mut_checked(frame.len())
-            .ok_or(SpectrumError::Shape)?;
-        let _ = route!(table::multiply => (frame, &self.window, signal));
-        padding.fill(0.0);
-        let (re, im): (&mut [f32], &mut [f32]) = (re, im);
-        self.dft.forward(work, [re, im])
-    }
 }
 
 impl Spectrum {
-    /// Real parts of bins `0..=N/2`.
-    #[must_use]
-    pub fn re(&self) -> &[f32] {
-        &self.re
-    }
-
     /// Imaginary parts of bins `0..=N/2`; bins `0` and `N/2` are exactly
     /// zero.
     #[must_use]
     pub fn im(&self) -> &[f32] {
         &self.im
+    }
+
+    /// Real parts of bins `0..=N/2`.
+    #[must_use]
+    pub fn re(&self) -> &[f32] {
+        &self.re
     }
 }
 

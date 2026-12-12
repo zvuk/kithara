@@ -130,7 +130,7 @@ fn sample_pair(plane: &[f32], capacity: usize, write_pos: usize, delay: f64) -> 
     (newer, older, fraction)
 }
 
-fn advance_cursor(write_pos: usize, capacity: usize) -> usize {
+const fn advance_cursor(write_pos: usize, capacity: usize) -> usize {
     let next = write_pos.wrapping_add(1);
     if next >= capacity { 0 } else { next }
 }
