@@ -212,15 +212,15 @@ fn ols_slope(prefix: &[GridBeat], span_f64: f64) -> Option<f64> {
     let mut den = 0.0_f64;
     for (index, beat) in prefix.iter().enumerate() {
         let dx = u16::try_from(index).ok().map(f64::from)? - mean_x;
-        num = dx.mul_add(beat.at - mean_y, num);
-        den = dx.mul_add(dx, den);
+        num += dx * (beat.at - mean_y);
+        den += dx * dx;
     }
     (num.is_finite() && den.is_finite() && den > 0.0).then_some(num / den)
 }
 
 fn fit_with_step(prefix: &[GridBeat], step: f64) -> Option<f64> {
     let (lower, upper) = start_band(prefix, step)?;
-    let start = f64::mul_add(upper - lower, 0.5, lower) / consts::NANOS_PER_SECOND;
+    let start = (lower + (upper - lower) * 0.5) / consts::NANOS_PER_SECOND;
     (start.is_finite() && reproduces(prefix, start, step)).then_some(start)
 }
 
@@ -266,7 +266,7 @@ fn positive_period(bpm: f64) -> Option<f64> {
 }
 
 fn rounded(start: f64, step: f64, offset: f64) -> f64 {
-    let nanos = (offset.mul_add(step, start) * consts::NANOS_PER_SECOND).round();
+    let nanos = ((start + offset * step) * consts::NANOS_PER_SECOND).round();
     if nanos == 0.0 {
         0.0
     } else {

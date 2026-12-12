@@ -87,8 +87,8 @@ struct Fit {
 impl Fit {
     fn point(self, point: Point) -> Option<Pt> {
         Some(Pt {
-            x: (point.x.to_f32()? - self.origin.x).mul_add(self.scale, self.offset.x),
-            y: (point.y.to_f32()? - self.origin.y).mul_add(self.scale, self.offset.y),
+            x: self.offset.x + (point.x.to_f32()? - self.origin.x) * self.scale,
+            y: self.offset.y + (point.y.to_f32()? - self.origin.y) * self.scale,
         })
     }
 

@@ -11,11 +11,11 @@ pub fn goertzel_magnitude(samples: &[f32], freq_hz: f64, sample_rate: u32) -> f6
     let mut previous = 0.0f64;
     let mut before_previous = 0.0f64;
     for sample in samples {
-        let current = coeff.mul_add(previous, -before_previous) + f64::from(*sample);
+        let current = coeff * previous - before_previous + f64::from(*sample);
         before_previous = previous;
         previous = current;
     }
-    let real = before_previous.mul_add(-omega.cos(), previous);
+    let real = previous - before_previous * omega.cos();
     let imag = before_previous * omega.sin();
     real.hypot(imag)
 }

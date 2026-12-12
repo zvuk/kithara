@@ -61,7 +61,7 @@ impl Report {
     /// Whether every page stayed within its budget. A run given no budget
     /// decided nothing and passes.
     #[must_use]
-    pub const fn passed(&self) -> bool {
+    pub fn passed(&self) -> bool {
         self.over.is_empty()
     }
 }

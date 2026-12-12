@@ -131,7 +131,7 @@ impl OutputCursor {
             .to_f64()
             .zip(chunk.frames.to_f64())
             .map(|(consumed, frames)| consumed / frames)?;
-        Some(f64::mul_add(consumed, chunk.end - chunk.begin, chunk.begin))
+        Some(chunk.begin + consumed * (chunk.end - chunk.begin))
     }
 
     fn source_bound(&self, source_position: f64) -> Result<usize, ElasticError> {

@@ -103,7 +103,7 @@ impl Tempo {
 
     /// The band, in BPM.
     #[must_use]
-    pub const fn band(&self) -> RangeInclusive<f32> {
+    pub fn band(&self) -> RangeInclusive<f32> {
         self.low..=self.high
     }
 

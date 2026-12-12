@@ -70,15 +70,11 @@ where
         pools,
         values.len(),
         (0..values.len()).map(|at| {
-            values[last].mul_add(
-                (at + half).saturating_sub(last).to_f32().unwrap_or(0.0),
-                values[0].mul_add(
-                    half.saturating_sub(at).to_f32().unwrap_or(0.0),
-                    (at.saturating_sub(half)..=(at + half).min(last))
-                        .map(|index| values[index])
-                        .sum::<f32>(),
-                ),
-            )
+            (at.saturating_sub(half)..=(at + half).min(last))
+                .map(|index| values[index])
+                .sum::<f32>()
+                + values[0] * half.saturating_sub(at).to_f32().unwrap_or(0.0)
+                + values[last] * (at + half).saturating_sub(last).to_f32().unwrap_or(0.0)
         }),
     )?;
     for (value, mean) in values.iter_mut().zip(smoothed.iter()) {

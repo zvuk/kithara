@@ -21,7 +21,7 @@ pub fn reconstructed_peak(samples: &[f32]) -> f32 {
                 else {
                     continue;
                 };
-                value = f32::mul_add(sample * sinc, window, value);
+                value += (sample * sinc) * window;
             }
             peak = peak.max(value.abs());
         }

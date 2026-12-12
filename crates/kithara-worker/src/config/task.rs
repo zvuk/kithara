@@ -32,7 +32,7 @@ impl TaskConfig {
         to self {
             #[expr({ self.priority = priority; self })]
             #[must_use]
-            pub const fn with_priority(mut self, priority: Priority) -> Self;
+            pub fn with_priority(mut self, priority: Priority) -> Self;
         }
     }
 }

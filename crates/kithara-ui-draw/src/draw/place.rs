@@ -172,8 +172,8 @@ fn span(first: Pt, second: Pt) -> Rect {
 
 fn grown(rect: Rect, by: f32) -> Rect {
     Rect {
-        h: by.mul_add(2.0, rect.h),
-        w: by.mul_add(2.0, rect.w),
+        h: rect.h + by * 2.0,
+        w: rect.w + by * 2.0,
         x: rect.x - by,
         y: rect.y - by,
     }

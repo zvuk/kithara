@@ -47,7 +47,7 @@ pub struct PoolPath {
 
 impl PoolPath {
     #[must_use]
-    pub const fn new(rule: FillRule, verbs: Vec<Verb>) -> Self {
+    pub fn new(rule: FillRule, verbs: Vec<Verb>) -> Self {
         Self {
             rule,
             verbs: Buffer::owned(verbs),
@@ -110,8 +110,8 @@ impl Outline {
     #[must_use]
     pub fn placed_with(&self, list: &crate::draw::DrawListBuilder, into: Rect) -> Path {
         let place = |point: Pt| Pt {
-            x: point.x.mul_add(into.w, into.x),
-            y: point.y.mul_add(into.h, into.y),
+            x: into.x + point.x * into.w,
+            y: into.y + point.y * into.h,
         };
         list.path(
             self.0.rule,

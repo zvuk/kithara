@@ -37,7 +37,7 @@ impl<Page> Film<Page> {
 
     /// Every page once, which is what a capture with no film asked for takes.
     #[must_use]
-    pub const fn stills(pages: Vec<Page>) -> Self {
+    pub fn stills(pages: Vec<Page>) -> Self {
         Self {
             pages,
             photos: 1,
