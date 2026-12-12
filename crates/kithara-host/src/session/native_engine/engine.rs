@@ -1,7 +1,7 @@
 use std::task::Wake;
 
 use kithara_platform::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc, mpsc::RecvTimeoutError},
     time::{Duration, Instant},
 };
 use kithara_test_utils::{hang, kithara};
@@ -41,7 +41,7 @@ pub(crate) fn receive_message<M>(
     cmd_rx: &mpsc::Receiver<M>,
     active: bool,
     deadline: Instant,
-) -> Result<Option<M>, mpsc::RecvTimeoutError> {
+) -> Result<Option<M>, RecvTimeoutError> {
     loop {
         hang_tick!(format!("native session message: active={active}"));
         let budget = Instant::now() + __hang_detector.remaining();
@@ -50,7 +50,7 @@ pub(crate) fn receive_message<M>(
                 hang_reset!();
                 return Ok(Some(message));
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+            Err(RecvTimeoutError::Timeout) => {
                 hang_tick!(format!("native session message: active={active}"));
                 if active {
                     return Ok(None);

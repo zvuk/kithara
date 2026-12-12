@@ -261,75 +261,6 @@ impl AppleAudioFileDemuxer {
         })
     }
 
-    fn validate_codec(codec: AudioCodec, format_id: u32) -> DecodeResult<()> {
-        let matches_codec = match codec {
-            AudioCodec::Pcm => format_id == consts::FORMAT_LINEAR_PCM,
-            AudioCodec::Flac => format_id == consts::FORMAT_FLAC,
-            AudioCodec::Alac => format_id == consts::FORMAT_APPLE_LOSSLESS,
-            AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2 => matches!(
-                format_id,
-                consts::FORMAT_MPEG4_AAC | AUDIO_FORMAT_MPEG4_AAC_HE | AUDIO_FORMAT_MPEG4_AAC_HE_V2
-            ),
-            _ => false,
-        };
-        if !matches_codec {
-            return Err(DecodeError::InvalidData {
-                detail: "apple.audio_file: codec does not match supplied metadata",
-            });
-        }
-        Ok(())
-    }
-
-    fn pcm_data_bytes(
-        source: &mut BoxedSource,
-        hint: Option<u32>,
-        codec: AudioCodec,
-        open_mode: SourceOpenMode,
-    ) -> DecodeResult<Option<u64>> {
-        if codec == AudioCodec::Pcm
-            && hint == Some(consts::FILE_WAVE_TYPE)
-            && open_mode != SourceOpenMode::Complete
-        {
-            let data = crate::factory::wav_data_range(source)?;
-            if let SourceOpenMode::Segmented(end) = open_mode
-                && data.end > end
-            {
-                return Err(DecodeError::InvalidData {
-                    detail: "apple.audio_file: WAV data exceeds the declared source extent",
-                });
-            }
-            Ok(Some(data.end - data.start))
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn packet_count(
-        file: &AppleAudioFile,
-        pcm_data_bytes: Option<u64>,
-    ) -> DecodeResult<Option<u64>> {
-        let asbd = file.data_format;
-        Ok(match pcm_data_bytes {
-            Some(bytes) => {
-                let packet_bytes = u64::from(asbd.bytes_per_packet);
-                let packet_frames = u64::from(asbd.frames_per_packet);
-                let frame_bytes = u64::from(asbd.bytes_per_frame);
-                if packet_bytes == 0
-                    || packet_frames == 0
-                    || frame_bytes == 0
-                    || frame_bytes.checked_mul(packet_frames) != Some(packet_bytes)
-                    || !bytes.is_multiple_of(packet_bytes)
-                {
-                    return Err(DecodeError::InvalidData {
-                        detail: "apple.audio_file: WAV data does not match native PCM packet geometry",
-                    });
-                }
-                Some(bytes / packet_bytes)
-            }
-            None => file.packet_count,
-        })
-    }
-
     /// [`Self::open_for_with_mode_and_pool`] on the test pools.
     #[cfg(test)]
     pub(crate) fn open_for_with_mode(
@@ -362,6 +293,56 @@ impl AppleAudioFileDemuxer {
         Self::open(source, Some(hint), codec, open_mode, pools)
     }
 
+    fn packet_count(
+        file: &AppleAudioFile,
+        pcm_data_bytes: Option<u64>,
+    ) -> DecodeResult<Option<u64>> {
+        let asbd = file.data_format;
+        Ok(match pcm_data_bytes {
+            Some(bytes) => {
+                let packet_bytes = u64::from(asbd.bytes_per_packet);
+                let packet_frames = u64::from(asbd.frames_per_packet);
+                let frame_bytes = u64::from(asbd.bytes_per_frame);
+                if packet_bytes == 0
+                    || packet_frames == 0
+                    || frame_bytes == 0
+                    || frame_bytes.checked_mul(packet_frames) != Some(packet_bytes)
+                    || !bytes.is_multiple_of(packet_bytes)
+                {
+                    return Err(DecodeError::InvalidData {
+                        detail: "apple.audio_file: WAV data does not match native PCM packet geometry",
+                    });
+                }
+                Some(bytes / packet_bytes)
+            }
+            None => file.packet_count,
+        })
+    }
+
+    fn pcm_data_bytes(
+        source: &mut BoxedSource,
+        hint: Option<u32>,
+        codec: AudioCodec,
+        open_mode: SourceOpenMode,
+    ) -> DecodeResult<Option<u64>> {
+        if codec == AudioCodec::Pcm
+            && hint == Some(consts::FILE_WAVE_TYPE)
+            && open_mode != SourceOpenMode::Complete
+        {
+            let data = crate::factory::wav_data_range(source)?;
+            if let SourceOpenMode::Segmented(end) = open_mode
+                && data.end > end
+            {
+                return Err(DecodeError::InvalidData {
+                    detail: "apple.audio_file: WAV data exceeds the declared source extent",
+                });
+            }
+            Ok(Some(data.end - data.start))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Attach the shared live byte-length handle so a size-less seek can
     /// report an estimated `landed_byte` (see the `byte_len` field).
     pub(crate) fn set_byte_len_handle(&mut self, handle: Option<Arc<AtomicU64>>) {
@@ -389,24 +370,34 @@ impl AppleAudioFileDemuxer {
     pub(crate) fn supports(codec: AudioCodec, container: Option<ContainerFormat>) -> bool {
         container.is_some_and(|c| Self::file_type_id(codec, c).is_some())
     }
+
+    const fn validate_codec(codec: AudioCodec, format_id: u32) -> DecodeResult<()> {
+        let matches_codec = match codec {
+            AudioCodec::Pcm => format_id == consts::FORMAT_LINEAR_PCM,
+            AudioCodec::Flac => format_id == consts::FORMAT_FLAC,
+            AudioCodec::Alac => format_id == consts::FORMAT_APPLE_LOSSLESS,
+            AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2 => matches!(
+                format_id,
+                consts::FORMAT_MPEG4_AAC | AUDIO_FORMAT_MPEG4_AAC_HE | AUDIO_FORMAT_MPEG4_AAC_HE_V2
+            ),
+            _ => false,
+        };
+        if !matches_codec {
+            return Err(DecodeError::InvalidData {
+                detail: "apple.audio_file: codec does not match supplied metadata",
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Demuxer for AppleAudioFileDemuxer {
-    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
-        let (Some(map), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
-            (&self.byte_map, &self.prepared)
-        else {
-            return Poll::Ready(PacketMetadata::default());
-        };
-        let Some(byte) = self.file.packet_to_byte(self.next_packet.saturating_sub(1)) else {
-            return Poll::Ready(PacketMetadata::default());
-        };
-        map.poll_segment_at_byte(byte)
-            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
-    }
-
     fn duration(&self) -> Option<crate::DecoderDuration> {
         self.track_info.duration
+    }
+
+    fn media_origin(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
     }
 
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
@@ -430,6 +421,19 @@ impl Demuxer for AppleAudioFileDemuxer {
             Some(PreparedPacket::Eof) => DemuxOutcome::Eof,
             None => DemuxOutcome::Pending(PendingReason::Retry),
         })
+    }
+
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        let (Some(map), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
+            (&self.byte_map, &self.prepared)
+        else {
+            return Poll::Ready(PacketMetadata::default());
+        };
+        let Some(byte) = self.file.packet_to_byte(self.next_packet.saturating_sub(1)) else {
+            return Poll::Ready(PacketMetadata::default());
+        };
+        map.poll_segment_at_byte(byte)
+            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
     }
 
     fn prepare_frame(&mut self) -> DecodeResult<()> {
@@ -486,10 +490,6 @@ impl Demuxer for AppleAudioFileDemuxer {
         })
     }
 
-    fn media_origin(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
-    }
-
     fn track_info(&self) -> &TrackInfo {
         &self.track_info
     }
@@ -503,53 +503,6 @@ struct PacketChunk {
 }
 
 impl AppleAudioFileDemuxer {
-    fn read_next_packets(&mut self, start_packet: u64) -> DecodeResult<Option<PacketChunk>> {
-        if let Some(batch_packets) = self.cbr_batch_packets {
-            let want = self
-                .total_packets
-                .map_or(Ok(batch_packets), |total_packets| {
-                    let remaining = total_packets.saturating_sub(start_packet);
-                    if remaining >= u64::from(batch_packets) {
-                        Ok(batch_packets)
-                    } else {
-                        u32::try_from(remaining).map_err(DecodeError::backend)
-                    }
-                })?;
-            let (bytes, packets_read) =
-                self.file
-                    .read_packets_cbr(start_packet, want, &mut self.read_buf)?;
-            if packets_read == 0 {
-                return Ok(None);
-            }
-            return Ok(Some(PacketChunk {
-                bytes,
-                frames: u64::from(packets_read).saturating_mul(u64::from(self.frames_per_packet)),
-                packets: u64::from(packets_read),
-                has_desc: false,
-            }));
-        }
-
-        let Some((bytes, desc)) = self.file.read_packet(start_packet, &mut self.read_buf)? else {
-            return Ok(None);
-        };
-        if !pod_write_to_slice(&desc, &mut self.last_packet_desc_blob) {
-            return Err(DecodeError::InvalidData {
-                detail: "packet descriptor buffer has invalid Apple ABI size",
-            });
-        }
-        let frames = if desc.variable_frames_in_packet > 0 {
-            u64::from(desc.variable_frames_in_packet)
-        } else {
-            u64::from(self.frames_per_packet)
-        };
-        Ok(Some(PacketChunk {
-            bytes,
-            frames,
-            packets: 1,
-            has_desc: true,
-        }))
-    }
-
     /// Data not ready surfaces as `Pending`, never `Err`, since an `Err` is classified as
     /// `Interrupted` upstream and retried hot instead of parking the worker; the packet cursor is
     /// left unadvanced.
@@ -594,6 +547,53 @@ impl AppleAudioFileDemuxer {
             data: &self.read_buf[..self.last_read_len],
             duration: dur,
             packet_desc,
+        }))
+    }
+
+    fn read_next_packets(&mut self, start_packet: u64) -> DecodeResult<Option<PacketChunk>> {
+        if let Some(batch_packets) = self.cbr_batch_packets {
+            let want = self
+                .total_packets
+                .map_or(Ok(batch_packets), |total_packets| {
+                    let remaining = total_packets.saturating_sub(start_packet);
+                    if remaining >= u64::from(batch_packets) {
+                        Ok(batch_packets)
+                    } else {
+                        u32::try_from(remaining).map_err(DecodeError::backend)
+                    }
+                })?;
+            let (bytes, packets_read) =
+                self.file
+                    .read_packets_cbr(start_packet, want, &mut self.read_buf)?;
+            if packets_read == 0 {
+                return Ok(None);
+            }
+            return Ok(Some(PacketChunk {
+                bytes,
+                frames: u64::from(packets_read).saturating_mul(u64::from(self.frames_per_packet)),
+                packets: u64::from(packets_read),
+                has_desc: false,
+            }));
+        }
+
+        let Some((bytes, desc)) = self.file.read_packet(start_packet, &mut self.read_buf)? else {
+            return Ok(None);
+        };
+        if !pod_write_to_slice(&desc, &mut self.last_packet_desc_blob) {
+            return Err(DecodeError::InvalidData {
+                detail: "packet descriptor buffer has invalid Apple ABI size",
+            });
+        }
+        let frames = if desc.variable_frames_in_packet > 0 {
+            u64::from(desc.variable_frames_in_packet)
+        } else {
+            u64::from(self.frames_per_packet)
+        };
+        Ok(Some(PacketChunk {
+            bytes,
+            frames,
+            packets: 1,
+            has_desc: true,
         }))
     }
 }

@@ -34,7 +34,7 @@ pub(crate) fn output_order(channels: &Channels) -> DecodeResult<ChannelOrder> {
     }
 }
 
-fn role(position: Position) -> Option<Speakers> {
+const fn role(position: Position) -> Option<Speakers> {
     Some(match position {
         Position::FRONT_LEFT => Speakers::FRONT_LEFT,
         Position::FRONT_RIGHT => Speakers::FRONT_RIGHT,

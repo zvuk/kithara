@@ -5,10 +5,11 @@ use firewheel::{
     cpal::{
         CpalConfig,
         cpal::{
-            self,
+            self, BufferSize,
             traits::{DeviceTrait, HostTrait},
         },
     },
+    error::ActivateError,
 };
 use tracing::debug;
 
@@ -37,7 +38,7 @@ impl AcquiredOutput {
             && let cpal::SupportedBufferSize::Range { min, max } = *selected.buffer_size()
             && (min..=max).contains(&frames)
         {
-            config.buffer_size = cpal::BufferSize::Fixed(frames);
+            config.buffer_size = BufferSize::Fixed(frames);
         }
         let sample_rate = NonZeroU32::new(config.sample_rate).ok_or("zero output sample rate")?;
         if config.channels == 0 {
@@ -49,10 +50,8 @@ impl AcquiredOutput {
             .and_then(|frames| frames.checked_mul(channels))
             .ok_or("output conversion geometry overflow")?;
         let max_block_frames = match config.buffer_size {
-            cpal::BufferSize::Fixed(frames) => {
-                NonZeroU32::new(frames).ok_or("zero output block")?
-            }
-            cpal::BufferSize::Default => crate::consts::SESSION_OUTPUT_MAX_BLOCK_FRAMES,
+            BufferSize::Fixed(frames) => NonZeroU32::new(frames).ok_or("zero output block")?,
+            BufferSize::Default => crate::consts::SESSION_OUTPUT_MAX_BLOCK_FRAMES,
         };
         Ok(Self {
             info: ActivateInfo {
@@ -80,7 +79,7 @@ pub(super) fn start_device(
     device.reserve_processor()?;
     ctx.cycle_detected().map_err(|error| error.to_string())?;
     if ctx.is_active() {
-        return Err(firewheel::error::ActivateError::AlreadyActive.to_string());
+        return Err(ActivateError::AlreadyActive.to_string());
     }
     let processor = ctx
         .activate(device.info)

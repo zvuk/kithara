@@ -114,36 +114,6 @@ impl WebOutput {
         Ok(acquired)
     }
 
-    pub(crate) fn start<S>(
-        graph: &mut SessionGraph,
-        requested: u32,
-        decks: &mut [DeckNode],
-        previous: Option<SessionStream<Self>>,
-    ) -> Result<Self, String>
-    where
-        S: kithara_bufpool::HasPool<f32> + Send + Sync + 'static,
-    {
-        let mut acquired = match previous {
-            Some(SessionStream::Realtime { _backend }) => _backend,
-            None => Self::acquire(graph, requested)?,
-            #[cfg(feature = "offline")]
-            Some(SessionStream::Offline(_)) => {
-                return Err("an offline stream cannot become web output".into());
-            }
-        };
-        if acquired.requested != requested {
-            return Err("the previous output acquisition belongs to another requested rate".into());
-        }
-        if let Some(error) = acquired.lease.error() {
-            return Err(error);
-        }
-        if let Err(error) = acquired.advance::<S>(graph, decks) {
-            acquired.lease.fail(&error);
-            return Err(error);
-        }
-        Ok(acquired)
-    }
-
     fn advance<S>(&mut self, graph: &mut SessionGraph, decks: &mut [DeckNode]) -> Result<(), String>
     where
         S: kithara_bufpool::HasPool<f32> + Send + Sync + 'static,
@@ -182,6 +152,36 @@ impl WebOutput {
             return Err(error);
         }
         Ok(())
+    }
+
+    pub(crate) fn start<S>(
+        graph: &mut SessionGraph,
+        requested: u32,
+        decks: &mut [DeckNode],
+        previous: Option<SessionStream<Self>>,
+    ) -> Result<Self, String>
+    where
+        S: kithara_bufpool::HasPool<f32> + Send + Sync + 'static,
+    {
+        let mut acquired = match previous {
+            Some(SessionStream::Realtime { _backend }) => _backend,
+            None => Self::acquire(graph, requested)?,
+            #[cfg(feature = "offline")]
+            Some(SessionStream::Offline(_)) => {
+                return Err("an offline stream cannot become web output".into());
+            }
+        };
+        if acquired.requested != requested {
+            return Err("the previous output acquisition belongs to another requested rate".into());
+        }
+        if let Some(error) = acquired.lease.error() {
+            return Err(error);
+        }
+        if let Err(error) = acquired.advance::<S>(graph, decks) {
+            acquired.lease.fail(&error);
+            return Err(error);
+        }
+        Ok(acquired)
     }
 }
 

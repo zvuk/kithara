@@ -1,5 +1,8 @@
 use kithara_command::{Mailbox, PostError, Postbox, Refused, Ticket};
-use kithara_platform::maybe_send::{MaybeSend, MaybeSync};
+use kithara_platform::{
+    maybe_send::{MaybeSend, MaybeSync},
+    time::Instant,
+};
 use kithara_play::PlayError;
 pub(crate) use kithara_play::{SessionError, SessionSampleRate};
 
@@ -51,9 +54,7 @@ pub(crate) fn ask<C, D: HostDispatcher<C> + ?Sized>(
             "host command post {} has no owner answer",
             ticket.seq().get()
         ));
-        match ticket
-            .wait_until(kithara_platform::time::Instant::now() + __hang_detector.remaining())
-        {
+        match ticket.wait_until(Instant::now() + __hang_detector.remaining()) {
             Ok(answer) => {
                 hang_reset!();
                 return answer.map_err(|refused| match refused {

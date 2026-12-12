@@ -17,13 +17,6 @@ pub(crate) struct WebClock {
 }
 
 impl WebClock {
-    pub(crate) fn ready(&self) -> Result<bool, String> {
-        match self.lease.error() {
-            Some(error) => Err(error),
-            None => Ok(self.lease.ready()),
-        }
-    }
-
     pub(crate) fn publish(&mut self) -> Result<(), String> {
         self.ready()?;
         self.input.write(ClockStamp {
@@ -31,5 +24,12 @@ impl WebClock {
             audio: self.lease.current_time(),
         });
         Ok(())
+    }
+
+    pub(crate) fn ready(&self) -> Result<bool, String> {
+        match self.lease.error() {
+            Some(error) => Err(error),
+            None => Ok(self.lease.ready()),
+        }
     }
 }

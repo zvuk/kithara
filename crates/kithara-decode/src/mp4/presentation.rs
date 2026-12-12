@@ -2,6 +2,7 @@ use std::ops::ControlFlow;
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::time::Duration;
+use re_mp4::TrackKind;
 
 use super::{Mp4Event, Mp4MediaTiming, TrackEdit, scan_mp4};
 use crate::{DecodeResult, DecoderInput, gapless::DeclaredGapless};
@@ -16,7 +17,7 @@ pub(crate) struct Presentation {
 
 #[derive(Default)]
 struct Track {
-    kind: Option<re_mp4::TrackKind>,
+    kind: Option<TrackKind>,
     id: Option<u32>,
     media: Option<Mp4MediaTiming>,
     sample_rate: Option<u32>,
@@ -25,7 +26,7 @@ struct Track {
 
 impl Track {
     fn presentation(self, movie_timescale: Option<u32>) -> Option<Presentation> {
-        if self.kind != Some(re_mp4::TrackKind::Audio) {
+        if self.kind != Some(TrackKind::Audio) {
             return None;
         }
         let track_id = self.id?;

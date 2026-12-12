@@ -98,6 +98,10 @@ impl Demuxer for StubDemuxer {
         }
     }
 
+    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
+        Ok(self.seek.pop())
+    }
+
     fn seek(
         &mut self,
         _pos: Duration,
@@ -106,10 +110,6 @@ impl Demuxer for StubDemuxer {
         Ok(self.seek.pop().unwrap_or(DemuxSeekOutcome::PastEof {
             duration: Duration::ZERO,
         }))
-    }
-
-    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
-        Ok(self.seek.pop())
     }
 
     fn track_info(&self) -> &TrackInfo {

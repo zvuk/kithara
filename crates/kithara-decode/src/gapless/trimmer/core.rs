@@ -59,24 +59,6 @@ impl GaplessTrimmer {
         Self::default()
     }
 
-    /// Refresh initial counts without restoring a skipped head or discarding buffered PCM.
-    pub fn refresh_initial(&mut self, mut configuration: Self) {
-        match self.mode {
-            GaplessMode::Seeked => configuration.notify_seek(),
-            GaplessMode::Fixed {
-                leading_remaining: 0,
-            } => {
-                if let GaplessMode::Fixed { leading_remaining } = &mut configuration.mode {
-                    *leading_remaining = 0;
-                }
-            }
-            _ => {}
-        }
-        self.mode = configuration.mode;
-        self.trailing_frames = configuration.trailing_frames;
-        self.tail_compensation = configuration.tail_compensation;
-    }
-
     /// # Errors
     /// Returns invalid geometry when retained PCM cannot be mapped.
     pub fn flush(&mut self) -> DecodeResult<GaplessOutput> {
@@ -122,6 +104,24 @@ impl GaplessTrimmer {
         };
         self.tail_buffer.push(chunk);
         Ok(self.tail_buffer.release(self.trailing_frames))
+    }
+
+    /// Refresh initial counts without restoring a skipped head or discarding buffered PCM.
+    pub fn refresh_initial(&mut self, mut configuration: Self) {
+        match self.mode {
+            GaplessMode::Seeked => configuration.notify_seek(),
+            GaplessMode::Fixed {
+                leading_remaining: 0,
+            } => {
+                if let GaplessMode::Fixed { leading_remaining } = &mut configuration.mode {
+                    *leading_remaining = 0;
+                }
+            }
+            _ => {}
+        }
+        self.mode = configuration.mode;
+        self.trailing_frames = configuration.trailing_frames;
+        self.tail_compensation = configuration.tail_compensation;
     }
 }
 

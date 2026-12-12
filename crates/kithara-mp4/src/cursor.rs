@@ -29,7 +29,7 @@ pub(crate) struct ReadAtCursor<'a, R: ReadAt> {
 }
 
 impl<'a, R: ReadAt> ReadAtCursor<'a, R> {
-    pub(crate) fn new(source: &'a R, total: u64) -> Self {
+    pub(crate) const fn new(source: &'a R, total: u64) -> Self {
         Self {
             source,
             total,

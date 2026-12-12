@@ -122,17 +122,13 @@ pub struct MetronomeConfig {
 }
 
 impl MetronomeConfig {
-    fn level_bounds(level: f32) -> Result<f32, PlayError> {
-        bounded(level > 0.0 && level <= 1.0, "metronome_level", level, level)
+    fn decay_bounds(decay: Duration) -> Result<Duration, PlayError> {
+        let valid = (consts::MIN_DECAY..=consts::MAX_DECAY).contains(&decay);
+        bounded(valid, "metronome_decay", decay.as_secs_f32(), decay)
     }
 
     fn duck_bounds(duck: f32) -> Result<f32, PlayError> {
         bounded((0.0..=1.0).contains(&duck), "metronome_duck", duck, duck)
-    }
-
-    fn decay_bounds(decay: Duration) -> Result<Duration, PlayError> {
-        let valid = (consts::MIN_DECAY..=consts::MAX_DECAY).contains(&decay);
-        bounded(valid, "metronome_decay", decay.as_secs_f32(), decay)
     }
 
     fn hold_bounds(hold: Duration) -> Result<Duration, PlayError> {
@@ -142,6 +138,10 @@ impl MetronomeConfig {
             hold.as_secs_f32(),
             hold,
         )
+    }
+
+    fn level_bounds(level: f32) -> Result<f32, PlayError> {
+        bounded(level > 0.0 && level <= 1.0, "metronome_level", level, level)
     }
 
     fn release_bounds(release: Duration) -> Result<Duration, PlayError> {
@@ -240,11 +240,6 @@ impl Envelope {
         }
     }
 
-    /// Frames from a click's start to the end of its duck's release.
-    fn frames(&self) -> f64 {
-        self.attack + self.decay + self.hold + self.release
-    }
-
     /// The tone's and the duck's envelope `elapsed` frames into a click
     /// whose duck rises from `from`. The duck rises with the tone and never
     /// under it, holds full through the tone's fall and the hold, then
@@ -264,6 +259,11 @@ impl Envelope {
         } else {
             (0.0, 0.0)
         }
+    }
+
+    /// Frames from a click's start to the end of its duck's release.
+    fn frames(&self) -> f64 {
+        self.attack + self.decay + self.hold + self.release
     }
 }
 
@@ -300,13 +300,6 @@ impl Click {
         }
     }
 
-    /// Keeps the click's elapsed time, not its frame count, across a rate change.
-    fn retune(&mut self, sample_rate: NonZeroU32) {
-        let rate = f64::from(sample_rate.get());
-        self.elapsed *= rate / self.rate;
-        self.rate = rate;
-    }
-
     /// The duck on the click's next frame.
     fn duck(&self) -> f64 {
         Envelope::new(self.shape, self.rate)
@@ -335,6 +328,13 @@ impl Click {
         }
         self.elapsed < frames
     }
+
+    /// Keeps the click's elapsed time, not its frame count, across a rate change.
+    fn retune(&mut self, sample_rate: NonZeroU32) {
+        let rate = f64::from(sample_rate.get());
+        self.elapsed *= rate / self.rate;
+        self.rate = rate;
+    }
 }
 
 #[derive(Debug, Default)]
@@ -353,16 +353,6 @@ struct Metronome {
 }
 
 impl Metronome {
-    const fn sounding(&self) -> bool {
-        self.click.is_some()
-    }
-
-    fn retune(&mut self, sample_rate: NonZeroU32) {
-        if let Some(click) = self.click.as_mut() {
-            click.retune(sample_rate);
-        }
-    }
-
     /// Carries the sounding click and its duck into `gain`/`click`; with
     /// none, they stay as they are.
     fn continue_click(&mut self, gain: &mut [f32], click: &mut [f32]) {
@@ -454,6 +444,16 @@ impl Metronome {
         }
         sounding || started
     }
+
+    fn retune(&mut self, sample_rate: NonZeroU32) {
+        if let Some(click) = self.click.as_mut() {
+            click.retune(sample_rate);
+        }
+    }
+
+    const fn sounding(&self) -> bool {
+        self.click.is_some()
+    }
 }
 
 impl<S> AudioNode for MetronomeNode<S>
@@ -518,28 +518,6 @@ struct MetronomeProcessor {
 }
 
 impl MetronomeProcessor {
-    /// Trails by the limiter's lookahead at `sample_rate` from a delay of identity pairs, in
-    /// the storage the processor was built with.
-    fn retune(&mut self, sample_rate: NonZeroU32) {
-        self.metronome.retune(sample_rate);
-        self.latency = self.limiter.latency_frames(sample_rate);
-        self.unpaid = 0;
-        let prepared = self.delay.as_ref().map_or(0, |delay| {
-            delay
-                .capacity()
-                .get()
-                .saturating_sub(consts::DELAY_CHUNK_FRAMES)
-        });
-        self.muted = self.latency > prepared;
-        if let Some(delay) = self.delay.as_mut() {
-            let identity = [&consts::IDENTITY_GAIN[..], &consts::IDENTITY_CLICK[..]];
-            let chunks = delay.capacity().get().div_ceil(consts::DELAY_CHUNK_FRAMES);
-            let filled =
-                (0..chunks).try_for_each(|_| delay.write(&identity, 0..consts::DELAY_CHUNK_FRAMES));
-            debug_assert!(filled.is_ok(), "a chunk of two planes fits the pair delay");
-        }
-    }
-
     /// Replaces `gain` and `click` with the pairs the lookahead earlier.
     fn delay(&mut self, gain: &mut [f32], click: &mut [f32]) {
         let latency = self.latency;
@@ -560,6 +538,28 @@ impl MetronomeProcessor {
             delayed.is_ok(),
             "two planes and a chunk beyond the longest lookahead fit every read"
         );
+    }
+
+    /// Trails by the limiter's lookahead at `sample_rate` from a delay of identity pairs, in
+    /// the storage the processor was built with.
+    fn retune(&mut self, sample_rate: NonZeroU32) {
+        self.metronome.retune(sample_rate);
+        self.latency = self.limiter.latency_frames(sample_rate);
+        self.unpaid = 0;
+        let prepared = self.delay.as_ref().map_or(0, |delay| {
+            delay
+                .capacity()
+                .get()
+                .saturating_sub(consts::DELAY_CHUNK_FRAMES)
+        });
+        self.muted = self.latency > prepared;
+        if let Some(delay) = self.delay.as_mut() {
+            let identity = [&consts::IDENTITY_GAIN[..], &consts::IDENTITY_CLICK[..]];
+            let chunks = delay.capacity().get().div_ceil(consts::DELAY_CHUNK_FRAMES);
+            let filled =
+                (0..chunks).try_for_each(|_| delay.write(&identity, 0..consts::DELAY_CHUNK_FRAMES));
+            debug_assert!(filled.is_ok(), "a chunk of two planes fits the pair delay");
+        }
     }
 }
 

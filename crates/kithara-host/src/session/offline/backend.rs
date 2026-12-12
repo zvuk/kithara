@@ -2,9 +2,12 @@ use std::num::NonZeroU32;
 
 use audioadapter_buffers::direct::InterleavedSlice;
 use bevy_platform::time::Instant;
-use firewheel::{ActivateInfo, backend::BackendProcessInfo, node::StreamStatus};
+use firewheel::{
+    ActivateInfo, backend::BackendProcessInfo, error::ActivateError, node::StreamStatus,
+};
 use kithara_config::Config;
 use kithara_platform::time::Duration;
+use kithara_play::PlayError;
 use kithara_signal::SessionFrame;
 
 use super::{OfflineSessionError, task::consts::CHANNELS};
@@ -50,13 +53,42 @@ impl OfflineStream {
         &mut self,
         start: SessionFrame,
         epoch: kithara_signal::SessionEpoch,
-    ) -> Result<(), kithara_play::PlayError> {
+    ) -> Result<(), PlayError> {
         if let Some(inbox) = &mut self.inbox {
             inbox
                 .confirm_root(start, epoch)
-                .map_err(|e| kithara_play::PlayError::Internal(e.to_string()))?;
+                .map_err(|e| PlayError::Internal(e.to_string()))?;
         }
         Ok(())
+    }
+
+    fn prepare_turn(
+        &mut self,
+        start: SessionFrame,
+        frames: usize,
+        decks: &mut [DeckNode],
+    ) -> Result<usize, OfflineSessionError> {
+        let mut quantum = frames;
+        if let Some(inbox) = &mut self.inbox {
+            inbox
+                .drain()
+                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
+            for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
+                quantum = quantum.min(
+                    deck.prepare(inbox, start, quantum, self.sample_rate)
+                        .map_err(|error| OfflineSessionError::Graph(error.to_string()))?,
+                );
+            }
+        }
+        for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
+            deck.reserve_render(quantum)
+                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
+        }
+        for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
+            deck.begin_render(quantum)
+                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
+        }
+        Ok(quantum)
     }
 
     pub(crate) fn render(
@@ -99,35 +131,6 @@ impl OfflineStream {
             self.render_turn(position, frames, output)?;
         }
         Ok(())
-    }
-
-    fn prepare_turn(
-        &mut self,
-        start: SessionFrame,
-        frames: usize,
-        decks: &mut [DeckNode],
-    ) -> Result<usize, OfflineSessionError> {
-        let mut quantum = frames;
-        if let Some(inbox) = &mut self.inbox {
-            inbox
-                .drain()
-                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
-            for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
-                quantum = quantum.min(
-                    deck.prepare(inbox, start, quantum, self.sample_rate)
-                        .map_err(|error| OfflineSessionError::Graph(error.to_string()))?,
-                );
-            }
-        }
-        for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
-            deck.reserve_render(quantum)
-                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
-        }
-        for deck in decks.iter_mut().filter_map(|deck| deck.offline.as_mut()) {
-            deck.begin_render(quantum)
-                .map_err(|error| OfflineSessionError::Graph(error.to_string()))?;
-        }
-        Ok(quantum)
     }
 
     fn render_turn(
@@ -188,7 +191,7 @@ impl OfflineStream {
     ) -> Result<Self, OfflineSessionError> {
         if cx.is_active() {
             return Err(OfflineSessionError::Graph(
-                firewheel::error::ActivateError::AlreadyActive.to_string(),
+                ActivateError::AlreadyActive.to_string(),
             ));
         }
         cx.cycle_detected()

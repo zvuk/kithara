@@ -1,4 +1,5 @@
 use kithara_platform::sync::Mutex;
+use opus::{Channels, Decoder};
 use symphonia_core::{
     audio::{AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec, GenericAudioBufferRef},
     codecs::{
@@ -18,7 +19,7 @@ use symphonia_core::{
 pub(in crate::symphonia) struct OpusDecoder {
     params: AudioCodecParameters,
     /// Symphonia requires Sync; codec operations retain exclusive access.
-    decoder: Mutex<opus::Decoder>,
+    decoder: Mutex<Decoder>,
     output: AudioBuffer<f32>,
     pcm: Vec<f32>,
     channels: usize,
@@ -33,8 +34,8 @@ impl OpusDecoder {
             .as_ref()
             .ok_or(Error::DecodeError("opus: missing channels"))?;
         let native_channels = match channels.count() {
-            1 => opus::Channels::Mono,
-            2 => opus::Channels::Stereo,
+            1 => Channels::Mono,
+            2 => Channels::Stereo,
             _ => return unsupported_error("opus: channel mapping requires a multistream decoder"),
         };
         let header = params
@@ -47,7 +48,7 @@ impl OpusDecoder {
         if params.sample_rate != Some(48_000) || usize::from(header[9]) != channels.count() {
             return decode_error("opus: inconsistent output specification");
         }
-        let mut decoder = opus::Decoder::new(48_000, native_channels)
+        let mut decoder = Decoder::new(48_000, native_channels)
             .map_err(|_| Error::DecodeError("opus: decoder construction failed"))?;
         let gain = i16::from_le_bytes([header[16], header[17]]);
         decoder
@@ -75,16 +76,6 @@ impl AudioDecoder for OpusDecoder {
         &self.params
     }
 
-    fn reset(&mut self) {
-        self.reset_error = self
-            .decoder
-            .lock()
-            .reset_state()
-            .err()
-            .map(|_| Error::DecodeError("opus: reset failed"));
-        self.output.clear();
-    }
-
     fn decode_ref(&mut self, packet: &PacketRef<'_>) -> Result<GenericAudioBufferRef<'_>> {
         if let Some(error) = self.reset_error.take() {
             return Err(error);
@@ -107,6 +98,16 @@ impl AudioDecoder for OpusDecoder {
 
     fn last_decoded(&self) -> GenericAudioBufferRef<'_> {
         self.output.as_generic_audio_buffer_ref()
+    }
+
+    fn reset(&mut self) {
+        self.reset_error = self
+            .decoder
+            .lock()
+            .reset_state()
+            .err()
+            .map(|_| Error::DecodeError("opus: reset failed"));
+        self.output.clear();
     }
 }
 

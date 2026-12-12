@@ -1,6 +1,7 @@
 use std::{num::NonZeroU32, ops::ControlFlow};
 
 use kithara_bufpool::{HasPool, PoolRegion};
+use re_mp4::TrackKind;
 
 use crate::{
     DecodeResult, GaplessInfo,
@@ -44,7 +45,7 @@ struct GaplessProbe {
 
 #[derive(Default)]
 struct TrackState {
-    kind: Option<re_mp4::TrackKind>,
+    kind: Option<TrackKind>,
     edit: TrackEdit,
     media: Option<Mp4MediaTiming>,
     sample_rate: Option<u32>,
@@ -60,6 +61,21 @@ impl From<GaplessProbe> for Option<DeclaredGapless> {
 }
 
 impl GaplessProbe {
+    fn finish_track(&mut self) -> ControlFlow<()> {
+        let Some(track) = self.current.take() else {
+            return ControlFlow::Continue(());
+        };
+        if track.kind != Some(TrackKind::Audio) || self.first_track.is_some() {
+            return ControlFlow::Continue(());
+        }
+        self.first_track = track.media;
+        if let Some(info) = derive_from_track(&track, self.movie_timescale) {
+            self.elst_derived = Some(info);
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
+
     fn visit(&mut self, event: Mp4Event<'_>) -> ControlFlow<()> {
         match event {
             Mp4Event::ItunSmpb(info) => self.itunsmpb = Some(info),
@@ -87,21 +103,6 @@ impl GaplessProbe {
                 }
             }
             Mp4Event::TrackCodec(_) | Mp4Event::TrackId(_) => {}
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn finish_track(&mut self) -> ControlFlow<()> {
-        let Some(track) = self.current.take() else {
-            return ControlFlow::Continue(());
-        };
-        if track.kind != Some(re_mp4::TrackKind::Audio) || self.first_track.is_some() {
-            return ControlFlow::Continue(());
-        }
-        self.first_track = track.media;
-        if let Some(info) = derive_from_track(&track, self.movie_timescale) {
-            self.elst_derived = Some(info);
-            return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
     }

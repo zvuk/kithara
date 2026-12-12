@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom},
+    io::{self, Cursor, Error, ErrorKind, Read, Seek, SeekFrom},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -126,7 +126,7 @@ impl Read for Download {
                 .expect("the download is released after its first unavailable read")
                 .send((required, self.control.clone()))
                 .expect("report actual read demand to the download producer");
-            return Err(io::Error::new(
+            return Err(Error::new(
                 ErrorKind::Interrupted,
                 StreamPending::new(
                     PendingReason::NotReady(NotReadyCause::WaitBudgetExhausted),
@@ -155,10 +155,6 @@ struct Decoded {
 }
 
 impl Decoded {
-    fn end(&self) -> usize {
-        self.start + self.mono.len()
-    }
-
     /// RMS of each whole beat, centred on its pulse so a sub-beat offset between decoders
     /// cannot move a pulse into the neighbouring window.
     fn beat_energy(&self, from: usize, to: usize) -> Vec<f64> {
@@ -169,6 +165,10 @@ impl Decoded {
             .take_while(|window| window + consts::BEAT_FRAMES <= to)
             .map(|window| f64::from(rms(&self.mono[window - self.start..][..consts::BEAT_FRAMES])))
             .collect()
+    }
+
+    fn end(&self) -> usize {
+        self.start + self.mono.len()
     }
 
     /// Absolute frames where the pulse train rises above half its peak level.

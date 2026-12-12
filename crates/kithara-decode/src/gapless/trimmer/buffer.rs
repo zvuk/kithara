@@ -20,6 +20,12 @@ impl BufferedChunks {
         self.frames = 0;
     }
 
+    pub(super) fn drain(&mut self) -> GaplessOutput {
+        let mut ready = GaplessOutput::new();
+        ready.extend(self.take());
+        ready
+    }
+
     pub(super) fn push(&mut self, chunk: AudioChunk) {
         self.frames = self.frames.saturating_add(chunk_frames(&chunk));
         self.chunks.push(chunk);
@@ -42,6 +48,11 @@ impl BufferedChunks {
         ready
     }
 
+    pub(super) fn take(&mut self) -> SmallVec<[AudioChunk; 4]> {
+        self.frames = 0;
+        std::mem::take(&mut self.chunks)
+    }
+
     pub(super) fn trim(&mut self, trim_frames: u64) -> DecodeResult<()> {
         let mut drop_frames = trim_frames.min(self.frames);
         while drop_frames > 0 {
@@ -60,17 +71,6 @@ impl BufferedChunks {
             drop_frames = 0;
         }
         Ok(())
-    }
-
-    pub(super) fn take(&mut self) -> SmallVec<[AudioChunk; 4]> {
-        self.frames = 0;
-        std::mem::take(&mut self.chunks)
-    }
-
-    pub(super) fn drain(&mut self) -> GaplessOutput {
-        let mut ready = GaplessOutput::new();
-        ready.extend(self.take());
-        ready
     }
 }
 
@@ -154,7 +154,7 @@ fn trim_source_span(chunk: &mut AudioChunk, range: Range<u64>) -> DecodeResult<b
     Ok(true)
 }
 
-fn geometry_error() -> DecodeError {
+const fn geometry_error() -> DecodeError {
     DecodeError::InvalidData {
         detail: "gapless PCM has invalid source geometry",
     }

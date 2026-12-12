@@ -221,6 +221,9 @@ pub(crate) struct EventBridge {
 }
 
 impl EventBridge {
+    /// Polling interval for time/duration updates (~10 Hz).
+    const TIME_POLL_INTERVAL_MS: u64 = 100;
+
     pub(crate) fn observe_sync(
         &self,
         mut state: watch::Receiver<FfiSyncSnapshot>,
@@ -238,9 +241,6 @@ impl EventBridge {
             }
         }));
     }
-
-    /// Polling interval for time/duration updates (~10 Hz).
-    const TIME_POLL_INTERVAL_MS: u64 = 100;
 
     /// Spawn background tasks that translate queue/player events into
     /// observer callbacks. Returns a bridge handle; dropping it cancels

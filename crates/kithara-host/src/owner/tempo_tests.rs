@@ -25,12 +25,16 @@ struct Member {
 }
 
 impl HostedDeck<TestPools> for Member {
-    fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {
-        TempoBounds {
-            participants: usize::from(self.affected),
-            earliest: pass.earliest(),
-            ready: self.ready,
-        }
+    fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        Ok(())
+    }
+
+    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
+    fn hold(&mut self, _waker: Waker) {}
+
+    fn mixer_config(&self) -> DeckMixerConfig {
+        DeckMixerConfig::default()
     }
 
     fn prepare_tempo(
@@ -61,6 +65,20 @@ impl HostedDeck<TestPools> for Member {
         Ok(())
     }
 
+    fn release(&mut self) {}
+
+    fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
+    fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {
+        TempoBounds {
+            participants: usize::from(self.affected),
+            earliest: pass.earliest(),
+            ready: self.ready,
+        }
+    }
+
+    fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn wants_output(&self) -> bool {
         true
     }
@@ -68,24 +86,6 @@ impl HostedDeck<TestPools> for Member {
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         Some(&self.worker)
     }
-
-    fn mixer_config(&self) -> DeckMixerConfig {
-        DeckMixerConfig::default()
-    }
-
-    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
-
-    fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
-
-    fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
-
-    fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        Ok(())
-    }
-
-    fn hold(&mut self, _waker: Waker) {}
-
-    fn release(&mut self) {}
 }
 
 fn member() -> (Member, Inbox<LaneProtocol>) {
@@ -618,8 +618,8 @@ fn a_source_failure_after_acceptance_keeps_the_applied_tempo() {
 
 fn lane_at(frame: u64) -> LaneFrame {
     LaneFrame {
-        segment: SegmentId::FIRST,
         frame,
+        segment: SegmentId::FIRST,
     }
 }
 

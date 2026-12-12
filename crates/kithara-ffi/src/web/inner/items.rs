@@ -22,20 +22,6 @@ pub(in crate::web) struct ItemRegistry {
 }
 
 impl ItemRegistry {
-    fn begin(&mut self, seq: Seq, item: Option<&Arc<AudioPlayerItem>>) {
-        let id = item.map(|item| item.track_id());
-        if let Some(item) = item {
-            self.items
-                .entry(item.track_id())
-                .or_insert_with(|| Arc::clone(item));
-        }
-        self.pending.insert(seq, id);
-    }
-
-    pub(in crate::web) fn get(&self, id: TrackId) -> Option<Arc<AudioPlayerItem>> {
-        self.items.get(&id).cloned()
-    }
-
     pub(super) fn admissions(&mut self) -> Vec<oneshot::Receiver<()>> {
         let pending: Vec<_> = self.pending.keys().copied().collect();
         pending
@@ -46,6 +32,16 @@ impl ItemRegistry {
                 receiver
             })
             .collect()
+    }
+
+    fn begin(&mut self, seq: Seq, item: Option<&Arc<AudioPlayerItem>>) {
+        let id = item.map(|item| item.track_id());
+        if let Some(item) = item {
+            self.items
+                .entry(item.track_id())
+                .or_insert_with(|| Arc::clone(item));
+        }
+        self.pending.insert(seq, id);
     }
 
     pub(in crate::web) fn complete(
@@ -63,6 +59,10 @@ impl ItemRegistry {
         let completed = self.waiting.remove(&seq).unwrap_or_default();
         let (prime, removed) = self.reconcile(members);
         (prime, removed, completed)
+    }
+
+    pub(in crate::web) fn get(&self, id: TrackId) -> Option<Arc<AudioPlayerItem>> {
+        self.items.get(&id).cloned()
     }
 
     pub(in crate::web) fn reconcile(
@@ -90,6 +90,23 @@ impl ItemRegistry {
 }
 
 impl WasmInner {
+    pub(crate) fn append(&self, item: &Arc<AudioPlayerItem>) -> Result<(), FfiError> {
+        let source = self.bridge.source(item)?;
+        self.enqueue(
+            Some(item),
+            QueueCommand::Append {
+                position: Position::ZERO,
+                id: item.track_id(),
+                source,
+            },
+        )
+    }
+
+    pub(crate) fn current_item(&self) -> Option<Arc<AudioPlayerItem>> {
+        let current = self.bridge.current_track_id()?;
+        self.items.lock().get(current)
+    }
+
     fn enqueue(
         &self,
         item: Option<&Arc<AudioPlayerItem>>,
@@ -107,27 +124,6 @@ impl WasmInner {
             }
         });
         Ok(())
-    }
-
-    pub(crate) fn append(&self, item: &Arc<AudioPlayerItem>) -> Result<(), FfiError> {
-        let source = self.bridge.source(item)?;
-        self.enqueue(
-            Some(item),
-            QueueCommand::Append {
-                position: Position::ZERO,
-                id: item.track_id(),
-                source,
-            },
-        )
-    }
-
-    pub(crate) fn item_for_command(&self, id: TrackId) -> Option<Arc<AudioPlayerItem>> {
-        self.items.lock().get(id)
-    }
-
-    pub(crate) fn current_item(&self) -> Option<Arc<AudioPlayerItem>> {
-        let current = self.bridge.current_track_id()?;
-        self.items.lock().get(current)
     }
 
     pub(crate) fn insert(
@@ -153,6 +149,10 @@ impl WasmInner {
             tracing::error!(queue_len = len, "BUG: queue length exceeds u32::MAX");
             0
         })
+    }
+
+    pub(crate) fn item_for_command(&self, id: TrackId) -> Option<Arc<AudioPlayerItem>> {
+        self.items.lock().get(id)
     }
 
     pub(crate) fn items(&self) -> Vec<Arc<AudioPlayerItem>> {
