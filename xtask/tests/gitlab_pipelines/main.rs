@@ -1153,6 +1153,7 @@ fn an_open_merge_request_runs_the_complete_apple_review_matrix() {
     let expected_jobs = BTreeSet::from([
         "apple:ios",
         "apple:ios-test",
+        "apple:ios-test-build",
         "apple:lint",
         "apple:msrv",
         "apple:net-units",
@@ -1603,15 +1604,12 @@ enum MacLease {
     Open,
 }
 
-/// Network units compile off the host lease; audio, simulator, and Safari stay on it.
+/// Network units and the iOS build compile off the host lease; audio and Safari stay on it.
 ///
-/// `apple:net-units` is `test run` with the Apple HTTP backend. It takes
-/// `.measured`, so two runs of that suite still exclude each other, and it
-/// does not take `.measured-on-mac`. The four runtime jobs stay on that
-/// group. Their scripts are still one `just ci run` of the lane: the lane
-/// repeats a build into the job's own target directory, and nothing in the
-/// pipeline hands those jobs a fail-closed bundle. A warm directory is not
-/// that bundle, so compilation of those four remains inside the lease.
+/// `apple:net-units` takes `.measured`. `apple:ios-test-build` compiles the
+/// simulator suite and does not take `.measured-on-mac`. `apple:ios-test`
+/// takes that group only to run the built suite. `apple:test`,
+/// `apple:test-flash-off`, and `apple:safari` still compile inside it.
 #[test]
 fn network_units_compile_outside_the_mac_host_lease() {
     let root = workspace_root();
@@ -1661,6 +1659,7 @@ fn network_units_compile_outside_the_mac_host_lease() {
         open,
         BTreeSet::from([
             "apple:ios",
+            "apple:ios-test-build",
             "apple:lint",
             "apple:msrv",
             "apple:pr-tests",
@@ -1835,7 +1834,25 @@ fn assert_simulator_suite_compiles_under_the_lease(
     );
     assert_eq!(
         needed(config, "apple:ios-test"),
-        [("apple:xcframework".to_owned(), true)]
+        [
+            ("apple:ios-test-build".to_owned(), true),
+            ("apple:xcframework".to_owned(), true),
+        ]
+    );
+    assert!(resource_group(config, "apple:ios-test-build").is_none());
+    assert_eq!(
+        config
+            .variables("apple:ios-test-build")
+            .get("GIT_CLONE_PATH")
+            .and_then(Value::as_str),
+        Some("$CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/$CI_JOB_ID")
+    );
+    assert!(
+        config
+            .variables("apple:ios-test")
+            .get("GIT_CLONE_PATH")
+            .is_none(),
+        "the consumer takes GIT_CLONE_PATH from the producer dotenv"
     );
     assert_eq!(
         script_lines(config, "apple:xcframework"),
@@ -1856,8 +1873,8 @@ fn assert_simulator_suite_compiles_under_the_lease(
             .iter()
             .filter(|(_, lane)| lane == "apple-ios-test")
             .count(),
-        1,
-        "simulator compile and execute share the leased job"
+        2,
+        "the simulator suite has a producer and a consumer"
     );
 }
 
@@ -1907,7 +1924,11 @@ fn mac_lease(
         && config.extends(job).contains(&".apple-device-job")
         && script_lines(config, job) == ["just ci run apple-ios-test"]
     {
-        return MacLease::Host;
+        return if config.extends(job).contains(&".measured-on-mac") {
+            MacLease::Host
+        } else {
+            MacLease::Open
+        };
     }
     MacLease::Open
 }
@@ -3093,6 +3114,7 @@ fn quarantine_runs_only_gitlab_owned_checks_automatically_and_exposes_remaining_
         BTreeSet::from([
             "apple:ios",
             "apple:ios-test",
+            "apple:ios-test-build",
             "apple:lint",
             "apple:net-units",
             "apple:test",

@@ -136,6 +136,84 @@ impl Volume {
     }
 }
 
+fn env_text(process: &Process, name: &str) -> Option<String> {
+    process
+        .environment_var(name)
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+}
+
+/// Refuse a clone path the runner would fetch before checkout.
+///
+/// Unset is every job except the iOS producer and its consumer. A set path
+/// has to be `$CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/<job>`.
+fn admit_clone_path(process: &Process) -> Result<()> {
+    let Some(raw) = env_text(process, "GIT_CLONE_PATH") else {
+        return Ok(());
+    };
+    let Some(builds) = env_text(process, "CI_BUILDS_DIR") else {
+        bail!("GIT_CLONE_PATH is set without CI_BUILDS_DIR");
+    };
+    let Some(project) = env_text(process, "CI_PROJECT_PATH") else {
+        bail!("GIT_CLONE_PATH is set without CI_PROJECT_PATH");
+    };
+    let Some(pipeline) = env_text(process, "CI_PIPELINE_ID") else {
+        bail!("GIT_CLONE_PATH is set without CI_PIPELINE_ID");
+    };
+    if raw.contains('$') || raw.contains('\0') {
+        bail!("GIT_CLONE_PATH is not an expanded absolute path");
+    }
+    let path = Path::new(&raw);
+    if !path.is_absolute() {
+        bail!("GIT_CLONE_PATH must be absolute");
+    }
+    for component in path.components() {
+        if matches!(component, Component::ParentDir | Component::CurDir) {
+            bail!("GIT_CLONE_PATH contains traversal");
+        }
+    }
+    let builds_path = Path::new(&builds);
+    let relative = path
+        .strip_prefix(builds_path)
+        .with_context(|| format!("GIT_CLONE_PATH {raw} is outside CI_BUILDS_DIR {builds}"))?;
+    let mut cursor = builds_path.to_path_buf();
+    for component in relative.components() {
+        cursor.push(component);
+        if let Ok(metadata) = fs::symlink_metadata(&cursor) {
+            if metadata.file_type().is_symlink() {
+                bail!("GIT_CLONE_PATH traverses symlink {}", cursor.display());
+            }
+        }
+    }
+    let rest = relative
+        .strip_prefix(&project)
+        .with_context(|| format!("GIT_CLONE_PATH {raw} is outside CI_PROJECT_PATH {project}"))?;
+    let parts: Vec<&str> = rest
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(value) => value.to_str(),
+            _ => None,
+        })
+        .collect();
+    if parts.len() != 3
+        || parts[0] != pipeline
+        || parts[1] != "apple-ios-test"
+        || parts[2].is_empty()
+        || !parts[2].chars().all(|c| c.is_ascii_digit())
+    {
+        bail!(
+            "GIT_CLONE_PATH must be $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/$CI_JOB_ID"
+        );
+    }
+    if env_text(process, "KITHARA_CI_PHASE").as_deref() == Some("produce") {
+        let own = env_text(process, "CI_JOB_ID").context("a producer checkout needs CI_JOB_ID")?;
+        if parts[2] != own {
+            bail!("a producer retry must check out under its own CI_JOB_ID");
+        }
+    }
+    Ok(())
+}
+
 impl<'a> HostStorage<'a> {
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
     #[cfg(unix)]
@@ -186,6 +264,7 @@ impl<'a> HostStorage<'a> {
     /// question: a job that arrived while a peer's cleanup held the lock on a
     /// full volume was failed at once, though the peer was freeing that room.
     pub(super) fn preflight(&self) -> Result<()> {
+        admit_clone_path(self.process)?;
         if let Err(error) = self.cleanup() {
             warn!(%error, "pre-job cleanup failed; the job's room gate decides admission");
         }

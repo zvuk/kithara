@@ -211,10 +211,10 @@
 # the simulator, or hold Safari freeze one another across runners: on
 # 2026-12-09 seven `apple:test` processes hit their one-second watchdogs
 # within 52 ms while `apple:ios-test` was the only other job on the host.
-# `apple:test`, `apple:test-flash-off`, `apple:ios-test`, and `apple:safari`
-# take this group for the whole job, compile included. `apple:net-units`
-# keeps `.measured`: it is not one of those suites. The lane runner has no
-# fail-closed test bundle, so these four cannot compile in another job and
-# only then take the lease.
+# `apple:ios-test` takes this group only to run the suite built by
+# `apple:ios-test-build`, which does not take it. `apple:test`,
+# `apple:test-flash-off`, and `apple:safari` still take it for the whole job,
+# compile included. `apple:net-units` keeps `.measured`: it is not one of
+# those suites.
 .measured-on-mac:
   resource_group: kithara-mac-measured
