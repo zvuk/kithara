@@ -14,12 +14,12 @@ pub(crate) struct ResumeCursor {
 }
 
 impl ResumeCursor {
-    pub(crate) fn clear(&mut self) {
+    pub(crate) const fn clear(&mut self) {
         self.decoded = None;
         self.rendered_source_head = None;
     }
 
-    pub(crate) fn commit_source_end(&mut self, end: crate::SourceEnd) {
+    pub(crate) const fn commit_source_end(&mut self, end: crate::SourceEnd) {
         self.rendered_source_head = Some(end);
     }
 
@@ -39,11 +39,10 @@ impl ResumeCursor {
         )
     }
 
-    pub(crate) fn record(&mut self, chunk: &AudioChunk, native_end: Duration) {
-        self.decoded = Some(DecodedBoundary {
-            source: chunk.meta,
-            native_end,
-        });
+    pub(crate) fn decoded_end(&self, source_revision: u64) -> Option<Duration> {
+        self.decoded
+            .filter(|boundary| boundary.source.source_revision == source_revision)
+            .map(|boundary| boundary.native_end)
     }
 
     pub(crate) fn decoded_source(&self, source_revision: u64) -> Option<AudioChunkInfo> {
@@ -52,10 +51,16 @@ impl ResumeCursor {
             .map(|boundary| boundary.source)
     }
 
-    pub(crate) fn decoded_end(&self, source_revision: u64) -> Option<Duration> {
-        self.decoded
-            .filter(|boundary| boundary.source.source_revision == source_revision)
-            .map(|boundary| boundary.native_end)
+    pub(crate) const fn rebase(&mut self, end: crate::SourceEnd) {
+        self.decoded = None;
+        self.rendered_source_head = Some(end);
+    }
+
+    pub(crate) const fn record(&mut self, chunk: &AudioChunk, native_end: Duration) {
+        self.decoded = Some(DecodedBoundary {
+            source: chunk.meta,
+            native_end,
+        });
     }
 
     pub(crate) fn source_end(&self) -> Option<crate::SourceEnd> {
@@ -71,10 +76,5 @@ impl ResumeCursor {
                 )
             })
         })
-    }
-
-    pub(crate) fn rebase(&mut self, end: crate::SourceEnd) {
-        self.decoded = None;
-        self.rendered_source_head = Some(end);
     }
 }

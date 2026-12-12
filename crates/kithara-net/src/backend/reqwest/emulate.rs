@@ -7,7 +7,7 @@ use wreq::{
     tls::{AlpsProtocol, TlsOptions, TlsVersion},
 };
 
-use super::certificate;
+use super::certificate::consts::{CHROME_CERTIFICATE_COMPRESSORS, SAFARI_CERTIFICATE_COMPRESSORS};
 use crate::types::ImpersonatePreset;
 
 mod consts {
@@ -114,7 +114,7 @@ fn safari_tls() -> TlsOptions {
         .cipher_list(consts::SAFARI_CIPHERS)
         .min_tls_version(TlsVersion::TLS_1_0)
         .max_tls_version(TlsVersion::TLS_1_3)
-        .certificate_compressors(certificate::consts::SAFARI_CERTIFICATE_COMPRESSORS)
+        .certificate_compressors(SAFARI_CERTIFICATE_COMPRESSORS)
         .build()
 }
 
@@ -195,7 +195,7 @@ fn chrome_tls() -> TlsOptions {
         .alps_protocols([AlpsProtocol::HTTP2])
         .alps_use_new_codepoint(true)
         .aes_hw_override(true)
-        .certificate_compressors(certificate::consts::CHROME_CERTIFICATE_COMPRESSORS)
+        .certificate_compressors(CHROME_CERTIFICATE_COMPRESSORS)
         .build()
 }
 

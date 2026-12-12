@@ -1,6 +1,7 @@
 use std::num::NonZeroU128;
 
 use kithara_decode::{DecodeError, DecodeResult};
+use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, SourceSpan};
 use tracing::debug;
 
@@ -24,7 +25,7 @@ pub(crate) fn apply(
     let drop_frames = match resume.target {
         ResumeTarget::Position(target) | ResumeTarget::Render(target) => {
             let target = if matches!(resume.target, ResumeTarget::Render(_)) {
-                target.saturating_sub(kithara_platform::time::Duration::from_nanos(
+                target.saturating_sub(Duration::from_nanos(
                     1_000_000_000u64.div_ceil(u64::from(spec.sample_rate.get())),
                 ))
             } else {
@@ -105,7 +106,7 @@ fn output_frame(end: crate::SourceEnd, spec: AudioSpec) -> DecodeResult<u64> {
     .map_err(|_| mapping_error())
 }
 
-fn mapping_error() -> DecodeError {
+const fn mapping_error() -> DecodeError {
     DecodeError::InvalidData {
         detail: "resumed source mapping does not cover PCM",
     }

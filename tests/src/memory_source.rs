@@ -38,6 +38,14 @@ impl LenPhaseProbe {
 }
 
 impl SourceProbe for LenPhaseProbe {
+    fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
+        None
+    }
+
+    fn len(&self) -> Option<u64> {
+        self.reported
+    }
+
     fn phase(&self) -> SourcePhase {
         let pos = self.position.load(Ordering::Acquire);
         self.phase_at(pos..pos.saturating_add(1))
@@ -57,14 +65,6 @@ impl SourceProbe for LenPhaseProbe {
 
     fn set_position(&self, pos: u64) {
         self.position.store(pos, Ordering::Release);
-    }
-
-    fn len(&self) -> Option<u64> {
-        self.reported
-    }
-
-    fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
-        None
     }
 }
 
@@ -107,6 +107,14 @@ impl MemorySource {
 }
 
 impl Source for MemorySource {
+    fn activity(&self) -> Activity {
+        self.activity.clone()
+    }
+
+    fn advance(&self, n: u64) {
+        self.position.fetch_add(n, Ordering::AcqRel);
+    }
+
     fn len(&self) -> Option<u64> {
         if self.report_len {
             Some(self.data.len() as u64)
@@ -123,24 +131,24 @@ impl Source for MemorySource {
         }
     }
 
-    fn probe(&self) -> Arc<dyn SourceProbe> {
-        Arc::new(LenPhaseProbe::new(
-            Some(self.data.len() as u64),
-            self.len(),
-            Arc::clone(&self.position),
-        ))
+    fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
+        Arc::clone(&self.playhead) as Arc<dyn PlayheadRead>
+    }
+
+    fn playhead_write(&self) -> Arc<dyn PlayheadWrite> {
+        Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite>
     }
 
     fn position(&self) -> u64 {
         self.position.load(Ordering::Acquire)
     }
 
-    fn advance(&self, n: u64) {
-        self.position.fetch_add(n, Ordering::AcqRel);
-    }
-
-    fn set_position(&self, pos: u64) {
-        self.position.store(pos, Ordering::Release);
+    fn probe(&self) -> Arc<dyn SourceProbe> {
+        Arc::new(LenPhaseProbe::new(
+            Some(self.data.len() as u64),
+            self.len(),
+            Arc::clone(&self.position),
+        ))
     }
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
@@ -159,16 +167,8 @@ impl Source for MemorySource {
         Ok(ReadOutcome::Bytes(count))
     }
 
-    fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
-        Arc::clone(&self.playhead) as Arc<dyn PlayheadRead>
-    }
-
-    fn playhead_write(&self) -> Arc<dyn PlayheadWrite> {
-        Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite>
-    }
-
-    fn activity(&self) -> Activity {
-        self.activity.clone()
+    fn set_position(&self, pos: u64) {
+        self.position.store(pos, Ordering::Release);
     }
 
     fn take_activity_writer(&mut self) -> Option<ActivityWriter> {

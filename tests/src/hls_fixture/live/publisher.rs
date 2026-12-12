@@ -47,6 +47,59 @@ pub struct LiveRadio {
 }
 
 impl LiveRadio {
+    pub fn advance(&self, first: usize) {
+        self.state.lock().first = first;
+    }
+
+    pub fn finish(&self) {
+        self.state.lock().finished = true;
+    }
+
+    pub fn resource_config(
+        &self,
+        backend: DecoderBackend,
+        pools: PoolRegion<TestPools>,
+    ) -> ResourceConfig<TestPools> {
+        let downloader = Downloader::new(
+            DownloaderConfig::for_client(HttpClient::new(
+                NetOptions::default(),
+                pools.clone(),
+                CancelToken::never(),
+            ))
+            .runtime(kithara::platform::tokio::runtime::Handle::current())
+            .build(),
+        );
+        ResourceConfig::for_src(ResourceSrc::Url(self.url()))
+            .store(
+                AssetStore::builder(pools)
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
+            .downloader(downloader)
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(backend)
+                    .gapless_mode(GaplessMode::Disabled)
+                    .build(),
+            )
+            .build()
+    }
+
+    pub fn rotate_session(&self) {
+        self.state.lock().session += 1;
+    }
+
+    pub fn segment_bytes(&self) -> &Bytes {
+        let RadioMedia::Repeating(body) = &self.media else {
+            panic!("repeating radio segment bytes");
+        };
+        body
+    }
+
+    pub fn url(&self) -> Url {
+        self.server.url("/master.m3u8")
+    }
+
     pub async fn with_codec(
         fixed_sequence: bool,
         codec: AudioCodec,
@@ -131,51 +184,6 @@ impl LiveRadio {
         }
     }
 
-    pub fn segment_bytes(&self) -> &Bytes {
-        let RadioMedia::Repeating(body) = &self.media else {
-            panic!("repeating radio segment bytes");
-        };
-        body
-    }
-
-    pub fn resource_config(
-        &self,
-        backend: DecoderBackend,
-        pools: PoolRegion<TestPools>,
-    ) -> ResourceConfig<TestPools> {
-        let downloader = Downloader::new(
-            DownloaderConfig::for_client(HttpClient::new(
-                NetOptions::default(),
-                pools.clone(),
-                CancelToken::never(),
-            ))
-            .runtime(kithara::platform::tokio::runtime::Handle::current())
-            .build(),
-        );
-        ResourceConfig::for_src(ResourceSrc::Url(self.url()))
-            .store(
-                AssetStore::builder(pools)
-                    .backend(StorageBackend::Memory)
-                    .build(),
-            )
-            .downloader(downloader)
-            .decoder(
-                AudioDecoderConfig::builder()
-                    .backend(backend)
-                    .gapless_mode(GaplessMode::Disabled)
-                    .build(),
-            )
-            .build()
-    }
-
-    pub fn url(&self) -> Url {
-        self.server.url("/master.m3u8")
-    }
-
-    pub fn advance(&self, first: usize) {
-        self.state.lock().first = first;
-    }
-
     delegate::delegate! {
         to self.state {
             #[expr($.served)]
@@ -191,13 +199,5 @@ impl LiveRadio {
             #[call(lock)]
             pub fn stale_requests(&self) -> usize;
         }
-    }
-
-    pub fn rotate_session(&self) {
-        self.state.lock().session += 1;
-    }
-
-    pub fn finish(&self) {
-        self.state.lock().finished = true;
     }
 }

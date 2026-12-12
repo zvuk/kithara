@@ -14,67 +14,6 @@ enum Media<'a> {
 }
 
 impl CreatedHls {
-    /// Init-segment bytes of `variant`, empty when the fixture has none.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the fixture's init segments are not plain bytes.
-    #[must_use]
-    pub fn init_bytes(&self, variant: usize) -> &[u8] {
-        match &self.fixture.init {
-            HlsFixtureInit::Spec(InitMode::None) => &[],
-            HlsFixtureInit::PerVariantBytes(data) => {
-                data.get(variant).map_or(&[], |d| d.as_slice())
-            }
-            HlsFixtureInit::Spec(InitMode::Custom(data)) => {
-                data.get(variant).map_or(&[], Vec::as_slice)
-            }
-            HlsFixtureInit::Spec(other) => {
-                panic!("HLS byte oracle: init mode {other:?} has no byte contract")
-            }
-        }
-    }
-
-    /// Length of variant 0's init segment.
-    #[must_use]
-    pub fn init_len(&self) -> u64 {
-        self.init_bytes(0).len() as u64
-    }
-
-    /// Bytes of variant 0's full stream: init plus every media segment.
-    #[must_use]
-    pub fn total_bytes(&self) -> u64 {
-        let spec = self.spec();
-        self.init_len() + spec.segments_per_variant as u64 * spec.segment_size as u64
-    }
-
-    /// Nominal duration of one variant: segments times segment duration.
-    #[must_use]
-    pub fn total_duration_secs(&self) -> f64 {
-        let spec = self.spec();
-        spec.segments_per_variant as f64 * spec.segment_duration_secs
-    }
-
-    fn media(&self, variant: usize) -> Media<'_> {
-        match &self.fixture.data {
-            HlsFixtureData::Spec(DataMode::TestPattern) => Media::Pattern {
-                variant,
-                segment_size: self.spec().segment_size,
-            },
-            HlsFixtureData::SharedBytes(data) => Media::Bytes(data),
-            HlsFixtureData::Spec(DataMode::CustomData(data)) => Media::Bytes(data),
-            HlsFixtureData::PerVariantBytes(data) => {
-                Media::Bytes(data.get(variant).map_or(&[], |d| d.as_slice()))
-            }
-            HlsFixtureData::Spec(DataMode::CustomDataPerVariant(data)) => {
-                Media::Bytes(data.get(variant).map_or(&[], Vec::as_slice))
-            }
-            HlsFixtureData::Spec(other) => {
-                panic!("HLS byte oracle: data mode {other:?} has no byte contract")
-            }
-        }
-    }
-
     /// The byte the fixture serves at `offset` of `variant`'s byte stream
     /// (`[init][segment 0][segment 1]…`).
     #[must_use]
@@ -147,6 +86,67 @@ impl CreatedHls {
                 &mut mismatch,
             ),
         }
+    }
+
+    /// Init-segment bytes of `variant`, empty when the fixture has none.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the fixture's init segments are not plain bytes.
+    #[must_use]
+    pub fn init_bytes(&self, variant: usize) -> &[u8] {
+        match &self.fixture.init {
+            HlsFixtureInit::Spec(InitMode::None) => &[],
+            HlsFixtureInit::PerVariantBytes(data) => {
+                data.get(variant).map_or(&[], |d| d.as_slice())
+            }
+            HlsFixtureInit::Spec(InitMode::Custom(data)) => {
+                data.get(variant).map_or(&[], Vec::as_slice)
+            }
+            HlsFixtureInit::Spec(other) => {
+                panic!("HLS byte oracle: init mode {other:?} has no byte contract")
+            }
+        }
+    }
+
+    /// Length of variant 0's init segment.
+    #[must_use]
+    pub fn init_len(&self) -> u64 {
+        self.init_bytes(0).len() as u64
+    }
+
+    fn media(&self, variant: usize) -> Media<'_> {
+        match &self.fixture.data {
+            HlsFixtureData::Spec(DataMode::TestPattern) => Media::Pattern {
+                variant,
+                segment_size: self.spec().segment_size,
+            },
+            HlsFixtureData::SharedBytes(data) => Media::Bytes(data),
+            HlsFixtureData::Spec(DataMode::CustomData(data)) => Media::Bytes(data),
+            HlsFixtureData::PerVariantBytes(data) => {
+                Media::Bytes(data.get(variant).map_or(&[], |d| d.as_slice()))
+            }
+            HlsFixtureData::Spec(DataMode::CustomDataPerVariant(data)) => {
+                Media::Bytes(data.get(variant).map_or(&[], Vec::as_slice))
+            }
+            HlsFixtureData::Spec(other) => {
+                panic!("HLS byte oracle: data mode {other:?} has no byte contract")
+            }
+        }
+    }
+
+    /// Bytes of variant 0's full stream: init plus every media segment.
+    #[must_use]
+    pub fn total_bytes(&self) -> u64 {
+        let spec = self.spec();
+        self.init_len() + spec.segments_per_variant as u64 * spec.segment_size as u64
+    }
+
+    /// Nominal duration of one variant: segments times segment duration.
+    #[must_use]
+    pub fn total_duration_secs(&self) -> f64 {
+        let spec = self.spec();
+        spec.segments_per_variant as f64 * spec.segment_duration_secs
     }
 }
 

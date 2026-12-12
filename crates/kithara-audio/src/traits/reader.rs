@@ -81,16 +81,6 @@ pub trait AudioSession {
         None
     }
 
-    /// Raw decoded-source coordinate of content zero: track-media zero past the codec's leading frames, so every variant of one stream shares it.
-    fn media_origin(&self) -> Option<Duration> {
-        None
-    }
-
-    /// Original raw coordinate of the first visible PCM frame.
-    fn visible_origin(&self) -> Option<Duration> {
-        None
-    }
-
     /// Get total duration (if known).
     fn duration(&self) -> Option<Duration>;
 
@@ -102,8 +92,18 @@ pub trait AudioSession {
         false
     }
 
+    /// Raw decoded-source coordinate of content zero: track-media zero past the codec's leading frames, so every variant of one stream shares it.
+    fn media_origin(&self) -> Option<Duration> {
+        None
+    }
+
     /// Get track metadata.
     fn metadata(&self) -> &TrackMetadata;
+
+    /// Original raw coordinate of the first visible PCM frame.
+    fn visible_origin(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Decoded-audio control operations and runtime knobs.

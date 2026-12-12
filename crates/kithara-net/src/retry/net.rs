@@ -16,13 +16,6 @@ pub(crate) struct RetryNet<N> {
 }
 
 impl<N> RetryNet<N> {
-    delegate::delegate! {
-        to self {
-            #[field(&inner)]
-            pub(crate) const fn inner(&self) -> &N;
-        }
-    }
-
     pub(crate) const fn new(inner: N, retry_policy: RetryPolicy, cancel: CancelToken) -> Self {
         Self {
             cancel,
@@ -80,6 +73,13 @@ impl<N> RetryNet<N> {
                 () = sleep(delay) => {}
             }
             attempt += 1;
+        }
+    }
+
+    delegate::delegate! {
+        to self {
+            #[field(&inner)]
+            pub(crate) const fn inner(&self) -> &N;
         }
     }
 }

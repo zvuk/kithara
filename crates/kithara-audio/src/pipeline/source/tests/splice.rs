@@ -95,15 +95,6 @@ impl SpliceState {
         &self.variants[self.active_index()]
     }
 
-    fn switch_to(&self, variant: usize) {
-        self.active.store(variant, Ordering::Release);
-        *self.media_info.lock() = Some(media_info(variant));
-    }
-
-    fn warmup_landing(&self) -> Option<SegmentDescriptor> {
-        self.warmup_landing.lock().clone()
-    }
-
     fn phase_at(&self, range: Range<u64>) -> SourcePhase {
         if self.cancelled.load(Ordering::Acquire) {
             SourcePhase::Cancelled
@@ -124,15 +115,24 @@ impl SpliceState {
                 .push(buffered_readiness::InputEvent::Cursor(position));
         }
     }
+
+    fn switch_to(&self, variant: usize) {
+        self.active.store(variant, Ordering::Release);
+        *self.media_info.lock() = Some(media_info(variant));
+    }
+
+    fn warmup_landing(&self) -> Option<SegmentDescriptor> {
+        self.warmup_landing.lock().clone()
+    }
 }
 
 impl VariantControl for SpliceState {
-    fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader {
-        reader
-    }
-
     fn abort_variant(&self, _transition: VariantTransition) -> bool {
         false
+    }
+
+    fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader {
+        reader
     }
 
     fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
@@ -304,10 +304,6 @@ impl Source for SpliceSource {
         self.activity.clone()
     }
 
-    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
-        self.writer.take()
-    }
-
     fn advance(&self, n: u64) {
         #[cfg(all(feature = "resample-rubato", feature = "symphonia"))]
         self.state
@@ -327,12 +323,12 @@ impl Source for SpliceSource {
         self.state.media_info.lock().clone()
     }
 
-    fn phase_at(&self, range: Range<u64>) -> SourcePhase {
-        self.state.phase_at(range)
-    }
-
     fn peer_wake(&self) -> Option<Arc<DeferredWake>> {
         Some(Arc::clone(&self.state.peer_wake))
+    }
+
+    fn phase_at(&self, range: Range<u64>) -> SourcePhase {
+        self.state.phase_at(range)
     }
 
     fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
@@ -379,6 +375,10 @@ impl Source for SpliceSource {
         #[cfg(all(feature = "resample-rubato", feature = "symphonia"))]
         self.state.record_cursor(pos);
         self.position.store(pos, Ordering::Release);
+    }
+
+    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
+        self.writer.take()
     }
 
     fn variant_control(&self) -> Option<Arc<dyn VariantControl>> {
@@ -713,19 +713,19 @@ mod buffered_readiness {
     }
 
     impl NativeInput {
+        fn finish(&self, operation: InputOperation) {
+            assert_eq!(
+                self.native.state.lock().active.take(),
+                Some((self.reader, operation))
+            );
+        }
+
         fn start(&self, operation: InputOperation) {
             let mut native = self.native.state.lock();
             assert_eq!(native.active.replace((self.reader, operation)), None);
             native
                 .events
                 .push(InputEvent::Started(self.reader, operation));
-        }
-
-        fn finish(&self, operation: InputOperation) {
-            assert_eq!(
-                self.native.state.lock().active.take(),
-                Some((self.reader, operation))
-            );
         }
     }
 

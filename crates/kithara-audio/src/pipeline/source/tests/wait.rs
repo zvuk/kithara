@@ -38,12 +38,11 @@ struct PrefillDecoder {
 }
 
 impl Decoder for PrefillDecoder {
-    delegate::delegate! {
-        to self.inner {
-            fn duration(&self) -> Option<kithara_decode::DecoderDuration>;
-            fn spec(&self) -> AudioSpec;
-            fn update_byte_len(&self, len: u64);
-        }
+    fn has_prepared_result(&self) -> bool {
+        matches!(
+            self.prepared,
+            Some(Ok(DecoderChunkOutcome::Chunk(_) | DecoderChunkOutcome::Eof) | Err(_))
+        )
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -55,16 +54,17 @@ impl Decoder for PrefillDecoder {
         }
     }
 
-    fn has_prepared_result(&self) -> bool {
-        matches!(
-            self.prepared,
-            Some(Ok(DecoderChunkOutcome::Chunk(_) | DecoderChunkOutcome::Eof) | Err(_))
-        )
-    }
-
     fn seek(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
         self.prepared = None;
         self.inner.seek(position)
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn duration(&self) -> Option<kithara_decode::DecoderDuration>;
+            fn spec(&self) -> AudioSpec;
+            fn update_byte_len(&self, len: u64);
+        }
     }
 }
 

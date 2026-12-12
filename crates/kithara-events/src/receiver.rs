@@ -72,7 +72,7 @@ pub struct EventReceiver<S: EventSet> {
 }
 
 impl<S: EventSet> EventReceiver<S> {
-    pub(crate) fn new(rx: S::Receivers) -> Self {
+    pub(crate) const fn new(rx: S::Receivers) -> Self {
         Self { rx }
     }
 

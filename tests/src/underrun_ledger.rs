@@ -19,15 +19,6 @@ pub struct UnderrunEvent {
 impl UnderrunEvent {
     const PROBE: &'static str = "pcm_underrun";
 
-    /// Output frames the feeder filled with silence.
-    #[must_use]
-    pub fn silence(&self) -> Range<u64> {
-        let start = self
-            .output_start
-            .saturating_add(self.available_frames.min(self.requested_frames));
-        start..self.output_start.saturating_add(self.requested_frames)
-    }
-
     fn from_probe(probe: &ProbeEvent) -> Option<Self> {
         Some(Self {
             track_id: probe.field("track_id"),
@@ -36,6 +27,15 @@ impl UnderrunEvent {
             available_frames: probe.field("available_frames")?,
             source_end: probe.field("source_end"),
         })
+    }
+
+    /// Output frames the feeder filled with silence.
+    #[must_use]
+    pub fn silence(&self) -> Range<u64> {
+        let start = self
+            .output_start
+            .saturating_add(self.available_frames.min(self.requested_frames));
+        start..self.output_start.saturating_add(self.requested_frames)
     }
 }
 
