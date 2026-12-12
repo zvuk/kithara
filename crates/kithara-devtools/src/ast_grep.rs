@@ -1822,6 +1822,7 @@ impl Input {
         let separator = fs::read_to_string(root.join("style.no-separator-comments-rs.yml"))
             .expect("separator rule");
         assert!(separator.contains("severity: error"));
+        assert!(separator.lines().any(|line| line.trim() == "fix: \"\""));
         assert!(!separator.contains("plain //"));
         assert_eq!(
             rule_hits(

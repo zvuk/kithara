@@ -170,19 +170,23 @@ mod fix_recipe {
     fn lint_fix_uses_existing_fixers_and_formats_last() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/just/lint.just");
         let text = fs::read_to_string(&path).expect("lint recipes");
-        let commands: Vec<_> = recipe_body(&text, "fix")
+        let lines: Vec<_> = recipe_body(&text, "fix")
             .lines()
             .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter(|line| !line.is_empty())
             .collect();
         assert_eq!(
-            commands,
+            lines,
             [
-                "just lint ast-grep --fix --allow-dirty",
-                "just lint style --fix --allow-dirty",
-                "just lint idioms --fix --allow-dirty",
-                "just lint typos --fix --allow-dirty",
-                "just fmt",
+                "#!/usr/bin/env bash",
+                "set -uo pipefail",
+                "status=0",
+                "just lint ast-grep --fix --allow-dirty || status=1",
+                "just lint style --fix --allow-dirty || status=1",
+                "just lint idioms --fix --allow-dirty || status=1",
+                "just lint typos --fix --allow-dirty || status=1",
+                "just fmt || status=1",
+                "exit \"$status\"",
             ]
         );
     }

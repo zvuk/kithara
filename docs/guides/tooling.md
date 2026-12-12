@@ -14,7 +14,10 @@ document near its budget still crosses it when two branches each add a line.
 ## Autofix
 
 `just lint fix` is the one local command for humans and agents. It runs the
-fixers that already exist, then `just fmt`, and leaves the diff to inspect:
+fixers that already exist, then `just fmt`, and leaves the diff to inspect.
+A step that still reports diagnostics does not skip the later fixers or
+formatting. The command exits non-zero after that full sequence when any
+step did:
 
 ```
 just lint ast-grep --fix --allow-dirty

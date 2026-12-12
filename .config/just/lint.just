@@ -60,14 +60,19 @@ full:
     just lint static
     just test run --lane=tooling '--narrow=package(xtask)' --retries=0
 
-# Apply the existing mechanical autofixes, then format. Inspect the diff
-# before committing. The commit hook and CI stay check-only.
+# Apply the existing mechanical autofixes, then format. A step that still
+# reports diagnostics does not skip the rest. Inspect the diff before
+# committing. The commit hook and CI stay check-only.
 fix:
-    just lint ast-grep --fix --allow-dirty
-    just lint style --fix --allow-dirty
-    just lint idioms --fix --allow-dirty
-    just lint typos --fix --allow-dirty
-    just fmt
+    #!/usr/bin/env bash
+    set -uo pipefail
+    status=0
+    just lint ast-grep --fix --allow-dirty || status=1
+    just lint style --fix --allow-dirty || status=1
+    just lint idioms --fix --allow-dirty || status=1
+    just lint typos --fix --allow-dirty || status=1
+    just fmt || status=1
+    exit "$status"
 
 # Deterministic offline Tier 1 validation for Kithara-owned skills (skips
 # upstream vendor skills marked with `generatedBy:`).
