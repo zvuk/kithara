@@ -14,7 +14,7 @@
 
 # kithara-devtools-idioms
 
-Idiomatic Rust AST checks and comment-preserving autofixes (`derivable_*`, guard cascades, loop accumulators, and concurrency idioms).
+Idiomatic Rust AST checks and comment-preserving autofixes (`derivable_*`, guard cascades, and concurrency idioms).
 
 ## Usage
 

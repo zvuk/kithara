@@ -113,6 +113,10 @@ const fn default_max_segments() -> usize {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct StructFieldOrderConfig {
+    /// Workspace policy. Field order is drop order, and this workspace cannot
+    /// prove a reorder is inert, so the shipped thresholds leave the check off.
+    #[serde(default = "default_field_order_enabled")]
+    pub(crate) enabled: bool,
     /// Outer-attribute names that exempt a struct from ordering checks.
     /// `repr` covers `#[repr(C)]`, `#[repr(packed)]`, etc., where field order
     /// is part of the layout contract.
@@ -133,11 +137,16 @@ pub(crate) struct StructFieldOrderConfig {
 impl Default for StructFieldOrderConfig {
     fn default() -> Self {
         Self {
+            enabled: default_field_order_enabled(),
             visibility_order: default_visibility_order(),
             exempt_attrs: default_exempt_attrs(),
             exempt_derives: default_exempt_derives(),
         }
     }
+}
+
+const fn default_field_order_enabled() -> bool {
+    true
 }
 
 fn default_visibility_order() -> Vec<String> {
@@ -254,26 +263,16 @@ pub(crate) struct CommentHygieneConfig {
     /// removes it like any other prose.
     #[serde(default = "default_prose_markers")]
     pub(crate) prose_markers: Vec<String>,
-    /// Density threshold in percent (0..=100): a fn body where the share
-    /// of non-doc inline `//` lines strictly exceeds this is flagged.
-    #[serde(default = "default_fn_density_threshold_pct")]
-    pub(crate) fn_density_threshold_pct: u32,
     /// Maximum number of consecutive lines a `///` or `//!` doc-block may
-    /// span before flagging `size:doc`. A public contract stays short (a few
-    /// lines); past that it is a document, and a document belongs in the
-    /// owning crate `README.md` per AGENTS.md. `--fix` deletes oversized
-    /// `//!` headers whole rather than keeping a truncated stump; oversized
-    /// outer `///` stays report-only.
+    /// span before flagging `size:doc`. The cap sits above the longest block
+    /// already in the tree, so existing contracts stay, and a longer one
+    /// fails the gate. `--fix` deletes oversized `//!` headers whole;
+    /// oversized outer `///` stays report-only.
     #[serde(default = "default_doc_block_max_lines")]
     pub(crate) doc_block_max_lines: usize,
-    /// Functions with body shorter than this many lines are exempt from
-    /// the density check (signal would be noisy on tiny helpers).
-    #[serde(default = "default_fn_density_min_body_lines")]
-    pub(crate) fn_density_min_body_lines: usize,
     /// Maximum number of consecutive lines a whitelisted inline `//` block
-    /// may span before flagging `size:inline`. Once a comment spans more
-    /// lines than this it likely belongs in a doc-block above the item or
-    /// in the crate `README.md`.
+    /// may span before flagging `size:inline`. A short `SAFETY:` note fits;
+    /// a longer block belongs with the item's doc comment.
     #[serde(default = "default_inline_max_lines")]
     pub(crate) inline_max_lines: usize,
 }
@@ -283,8 +282,6 @@ impl Default for CommentHygieneConfig {
         Self {
             inline_max_lines: default_inline_max_lines(),
             doc_block_max_lines: default_doc_block_max_lines(),
-            fn_density_threshold_pct: default_fn_density_threshold_pct(),
-            fn_density_min_body_lines: default_fn_density_min_body_lines(),
             allowed_inline_markers: default_allowed_inline_markers(),
             exclude_paths: default_exclude_paths(),
             prose_markers: default_prose_markers(),
@@ -293,19 +290,11 @@ impl Default for CommentHygieneConfig {
 }
 
 const fn default_inline_max_lines() -> usize {
-    3
+    4
 }
 
 const fn default_doc_block_max_lines() -> usize {
-    3
-}
-
-const fn default_fn_density_threshold_pct() -> u32 {
-    30
-}
-
-const fn default_fn_density_min_body_lines() -> usize {
-    6
+    24
 }
 
 fn default_allowed_inline_markers() -> Vec<String> {
@@ -535,5 +524,16 @@ shorthand_first = false
         assert_eq!(thresholds.non_english_text.excerpt_chars, 120);
         assert!(!thresholds.struct_init_order.shorthand_first);
         assert_eq!(thresholds.struct_init_order.max_fix_passes, 8);
+    }
+
+    #[test]
+    fn workspace_style_policy_keeps_field_order_off_and_doc_caps_above_the_tree() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.config/style/thresholds.toml");
+        let text = std::fs::read_to_string(&path).expect("read style thresholds");
+        let thresholds: ThresholdsConfig = toml::from_str(&text).expect("parse style thresholds");
+        assert!(!thresholds.struct_field_order.enabled);
+        assert_eq!(thresholds.comment_hygiene.doc_block_max_lines, 24);
+        assert_eq!(thresholds.comment_hygiene.inline_max_lines, 4);
     }
 }

@@ -27,6 +27,9 @@ pub(crate) struct StructFieldOrder;
 impl StructFieldOrder {
     fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.struct_field_order;
+        if !cfg.enabled {
+            return Ok(FixOutcome::default());
+        }
         let closed_root = safety::closed_workspace_root(ctx);
         let mut outcome = FixOutcome::default();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
@@ -70,6 +73,9 @@ impl Check<crate::config::StyleConfig> for StructFieldOrder {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.struct_field_order;
+        if !cfg.enabled {
+            return Ok(Vec::new());
+        }
         let closed_root = safety::closed_workspace_root(ctx);
         let mut violations = Vec::new();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {

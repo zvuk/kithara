@@ -33,8 +33,7 @@ rule:
         regex: '\.expect\s*\(\s*"(?:BUG:|invariant:|SAFETY:)'
     # ast-grep does no cfg evaluation (see kithara-devtools/src/ast_grep.rs),
     # so inline `#[cfg(test)]` needs an explicit `not: inside` clause here.
-    # `follows` with `stopBy: end` (the pattern used by e.g.
-    # style.no-magic-numbers.yml) was measured to match transitively: once
+    # `follows` with `stopBy: end` was measured to match transitively: once
     # any earlier sibling in the same block matches, every later sibling
     # counts as "following" it too, regardless of what sits between them.
     # On a real file that would silently un-flag any item placed after a

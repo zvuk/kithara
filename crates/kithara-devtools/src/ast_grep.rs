@@ -955,10 +955,6 @@ mod tests {
         rule_hits("perf.no-local-test-pools.yml", source)
     }
 
-    fn magic_number_hits(source: &str) -> usize {
-        rule_hits("style.no-magic-numbers.yml", source)
-    }
-
     /// Copies the raw-test rules and their shared `block-on-*` utils into a
     /// fixture so autofix runs resolve `matches:` references via `utilDirs`.
     fn install_raw_test_rules(root: &tempfile::TempDir) {
@@ -1095,24 +1091,6 @@ mod tests {
             fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
                 .expect("fixed source"),
             "#[kithara::test(native)]\n#[ignore]\nfn a() {}\nfn b() { runtime.block_on(fut); }\n",
-        );
-    }
-
-    #[test]
-    fn magic_number_rule_keeps_feature_enabled_and_non_test_code_visible() {
-        for cfg in [
-            "any(test, feature = \"mock\")",
-            "not(test)",
-            "feature = \"test\"",
-        ] {
-            let source = format!("#[cfg({cfg})]\nmod enabled {{ fn value() -> u32 {{ 42 }} }}");
-            assert_eq!(magic_number_hits(&source), 1, "{cfg}");
-        }
-        assert_eq!(
-            magic_number_hits(
-                "#[cfg_attr(feature = \"mock\", cfg(test))]\nmod enabled { fn value() -> u32 { 42 } }"
-            ),
-            1,
         );
     }
 
@@ -1716,126 +1694,6 @@ fn compose(prefix: String, name: &str, a: u64, b: u64, host: &str) {
     }
 
     #[test]
-    fn lifetime_rule_reports_type_level_single_letters_only() {
-        let source = r#"
-struct Reader<'a> { buf: &'a [u8] }
-enum Token<'src> { Word(&'src str) }
-trait Visit<'a> {}
-type Slice<'a> = &'a [u8];
-struct Borrowed<'_x>;
-
-impl<'a> Reader<'a> {
-    fn peek<'b>(&'b self) -> &'b [u8] { self.buf }
-}
-
-fn split<'a>(text: &'a str) -> &'a str { text }
-"#;
-
-        assert_eq!(rule_hits("style.descriptive-type-lifetimes.yml", source), 3);
-    }
-
-    #[test]
-    fn try_new_rule_reports_fallible_new_only() {
-        let source = r#"
-impl File {
-    pub fn new(path: &Path) -> Result<Self> { todo!() }
-    fn new_io() -> io::Result<Self> { todo!() }
-    pub fn new_unchecked() -> Self { todo!() }
-}
-
-impl Config {
-    pub fn new() -> Self { Self }
-    pub fn try_new() -> Result<Self, Error> { Ok(Self) }
-}
-"#;
-
-        assert_eq!(rule_hits("style.prefer-try-new.yml", source), 1);
-    }
-
-    #[test]
-    fn for_header_rule_reports_closures_in_the_iterated_expression() {
-        let source = r#"
-fn walk(items: &[Item]) {
-    for item in items.iter().filter(|item| item.ok) {}
-    let ready = items.iter().filter(|item| item.ok);
-    for item in ready {}
-    for item in items {}
-}
-"#;
-
-        assert_eq!(rule_hits("style.no-closure-in-for-header.yml", source), 1);
-    }
-
-    #[test]
-    fn named_fields_rule_counts_positional_fields_not_commas() {
-        let source = r#"
-struct Span(u64, u64);
-struct Pair(#[serde(rename = "a")] u64, u32);
-struct Id(u64);
-pub(crate) struct Wrapper(pub(crate) Vec<(u8, u8)>);
-struct Named { start: u64, end: u64 }
-"#;
-
-        assert_eq!(rule_hits("style.prefer-named-fields.yml", source), 2);
-    }
-
-    #[test]
-    fn bool_param_rule_reports_public_functions_except_setters() {
-        let source = r#"
-pub fn open(path: &Path, create: bool) {}
-pub fn set_enabled(&mut self, enabled: bool) {}
-pub(crate) fn internal(flag: bool) {}
-fn private(flag: bool) {}
-pub fn by_mode(mode: Mode) {}
-"#;
-
-        assert_eq!(
-            rule_hits("style.prefer-enum-over-bool-param.yml", source),
-            1
-        );
-    }
-
-    #[test]
-    fn turbofish_rule_reports_untyped_lets_for_inferable_conversions() {
-        let source = r#"
-fn load(rows: &[Row], text: &str) -> Result<(), Error> {
-    let ids = rows.iter().map(id).collect::<Vec<_>>();
-    let count = text.parse::<u32>()?;
-    let typed: Vec<_> = rows.iter().map(id).collect();
-    let sized = mem::size_of::<u64>();
-    let first = rows.iter().map(id).collect::<Vec<_>>().len();
-    Ok(())
-}
-"#;
-
-        assert_eq!(
-            rule_hits("style.prefer-typed-let-over-turbofish.yml", source),
-            2
-        );
-    }
-
-    #[test]
-    fn non_exhaustive_rule_reports_open_public_enums_and_named_structs() {
-        let source = r#"
-pub enum Mode { A, B }
-
-/// Settled.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum Settled { A }
-
-pub(crate) enum Internal { A }
-pub struct Config { pub rate: u32 }
-pub struct Newtype(u32);
-"#;
-
-        assert_eq!(
-            rule_hits("style.prefer-non-exhaustive-pub-type.yml", source),
-            2
-        );
-    }
-
-    #[test]
     fn inline_qualified_path_rule_only_reports_production_functions() {
         let source = r#"
 fn production() {
@@ -1937,58 +1795,49 @@ impl Input {
     }
 
     #[test]
-    fn magic_number_rule_accepts_self_explanatory_math() {
-        let source = r#"
-fn math(value: usize, width: f32, values: &[f32]) {
-    let _ = value / 2;
-    let _ = value * 2;
-    let _ = 2 * value;
-    let _ = value % 2;
-    let _ = width / 2.0;
-    let _ = width * 2.0;
-    let _ = 2.0 * width;
-    let _ = width.rem_euclid(2.0);
-    let _ = width.powi(2);
-    let _ = values.windows(2);
-    let _ = value / 3;
-    let _ = value * 3;
-    let _ = 3 * value;
-    let _ = value / 4;
-    let _ = value * 4;
-    let _ = 4 * value;
-    let _ = width / 3.0;
-    let _ = width * 3.0;
-    let _ = 3.0 * width;
-    let _ = width / 4.0;
-    let _ = width * 4.0;
-    let _ = 4.0 * width;
-    let _ = width + 0.5;
-    let _ = 0.5 + width;
-    let _ = width - 0.5;
-    let _ = width * 0.5;
-    let _ = 0.5 * width;
-    let _: [u8; 4] = u32::to_be_bytes(0);
-    let _ = u32::from_be_bytes([0, 1, 2, 3]);
-    let _ = u32::from_le_bytes([0, 1, 2, 3]);
-}
-"#;
-
-        assert_eq!(magic_number_hits(source), 0);
-    }
-
-    #[test]
-    fn magic_number_rule_keeps_domain_values_visible() {
-        let source = r#"
-fn domain(value: usize, bytes: &[u8]) {
-    let _ = value + 2;
-    let _ = bytes[2];
-    let _ = Duration::from_secs(2);
-    let _ = match value { 2 => true, _ => false };
-    let _ = Status { code: 2.0 };
-}
-"#;
-
-        assert_eq!(magic_number_hits(source), 5);
+    fn removed_style_warnings_are_absent_and_separator_banners_fail() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/ast-grep");
+        for name in [
+            "style.no-magic-numbers.yml",
+            "style.prefer-non-exhaustive-pub-type.yml",
+            "style.descriptive-type-lifetimes.yml",
+            "style.prefer-try-new.yml",
+            "style.bool-naming.yml",
+            "style.prefer-typed-let-over-turbofish.yml",
+            "style.no-closure-in-for-header.yml",
+            "style.pub-primitive-spread.yml",
+            "style.prefer-enum-over-bool-param.yml",
+            "style.no-stale-file-header-doc.yml",
+            "style.prefer-named-fields.yml",
+            "style.no-trivial-method.yml",
+            "style.no-vague-type-suffix.yml",
+            "style.narrow-pub-inputs.yml",
+            "style.prefer-any-is-some.yml",
+            "style.prefer-any-is-none.yml",
+            "idioms.for-if-filter-shape.yml",
+            "idioms.derive-setter-candidate.yml",
+        ] {
+            assert!(!root.join(name).exists(), "{name}");
+        }
+        let separator = fs::read_to_string(root.join("style.no-separator-comments-rs.yml"))
+            .expect("separator rule");
+        assert!(separator.contains("severity: error"));
+        assert!(!separator.contains("plain //"));
+        assert_eq!(
+            rule_hits(
+                "style.no-separator-comments-rs.yml",
+                "fn f() {\n    // ----\n}\n",
+            ),
+            1
+        );
+        let expect_rule =
+            fs::read_to_string(root.join("style.prefer-expect.yml")).expect("expect rule");
+        assert!(
+            expect_rule
+                .lines()
+                .all(|line| !line.trim_start().starts_with("fix:")),
+            "prefer-expect must not rewrite panic payloads"
+        );
     }
 
     #[test]

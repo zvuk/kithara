@@ -140,3 +140,50 @@ fn run_all(
         )
     }
 }
+
+#[cfg(test)]
+mod fix_recipe {
+    use std::{fs, path::PathBuf};
+
+    fn recipe_body<'a>(text: &'a str, name: &str) -> &'a str {
+        let header = format!("{name}:");
+        let mut offset = 0;
+        let mut body_start = None;
+        for line in text.split_inclusive('\n') {
+            if let Some(start) = body_start {
+                let content = line.trim_end_matches(['\n', '\r']);
+                if !content.is_empty() && !content.starts_with(char::is_whitespace) {
+                    return &text[start..offset];
+                }
+            } else if line.trim_end() == header {
+                body_start = Some(offset + line.len());
+            }
+            offset += line.len();
+        }
+        body_start.map_or_else(
+            || panic!("recipe `{name}` is declared"),
+            |start| &text[start..],
+        )
+    }
+
+    #[test]
+    fn lint_fix_uses_existing_fixers_and_formats_last() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/just/lint.just");
+        let text = fs::read_to_string(&path).expect("lint recipes");
+        let commands: Vec<_> = recipe_body(&text, "fix")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "just lint ast-grep --fix --allow-dirty",
+                "just lint style --fix --allow-dirty",
+                "just lint idioms --fix --allow-dirty",
+                "just lint typos --fix --allow-dirty",
+                "just fmt",
+            ]
+        );
+    }
+}

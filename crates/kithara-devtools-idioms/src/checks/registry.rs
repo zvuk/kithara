@@ -1,16 +1,13 @@
 pub(crate) use kithara_devtools_ratchet::Check;
 
 use super::{
-    super::config::IdiomsConfig, accumulator_loops, arc_mutex_collection, await_under_guard,
-    box_concrete_type, branch_chains, const_group_enum_shape, derivable_built_default,
-    derivable_clone, derivable_control, derivable_control_painter, derivable_debug,
-    derivable_default, derivable_delegation, derivable_deref, derivable_display,
+    super::config::IdiomsConfig, arc_mutex_collection, await_under_guard, branch_chains,
+    derivable_built_default, derivable_clone, derivable_control, derivable_control_painter,
+    derivable_debug, derivable_default, derivable_delegation, derivable_deref, derivable_display,
     derivable_enum_str, derivable_error, derivable_event, derivable_from, derivable_getter,
     derivable_into_probe_arg, derivable_mirror, derivable_patch, derivable_phase, derivable_ranged,
-    derivable_serialize, derivable_skin_walk, derivable_variants, fat_loop_body,
-    function_branch_density, guard_cascade, loop_allocation, loop_flag_accumulator,
-    manual_question_mark, multi_accumulator_loop, nested_if_let_pyramid, no_passthrough_builder,
-    parallel_loops, pointwise_loop, retry_fallback, thin_wrapper_economy,
+    derivable_serialize, derivable_skin_walk, derivable_variants, guard_cascade, loop_allocation,
+    no_passthrough_builder, retry_fallback, thin_wrapper_economy,
 };
 
 pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, IdiomsConfig>;
@@ -44,24 +41,41 @@ pub(crate) fn registry<'a>() -> Vec<Box<dyn Check<IdiomsConfig> + 'a>> {
         Box::new(derivable_mirror::DerivableMirror),
         Box::new(derivable_enum_str::DerivableEnumStr),
         Box::new(derivable_variants::DerivableVariants),
-        Box::new(accumulator_loops::AccumulatorLoops),
-        Box::new(multi_accumulator_loop::MultiAccumulatorLoop),
-        Box::new(parallel_loops::ParallelLoops),
-        Box::new(pointwise_loop::PointwiseLoop),
-        Box::new(manual_question_mark::ManualQuestionMark),
         Box::new(loop_allocation::LoopAllocation),
-        Box::new(box_concrete_type::BoxConcreteType),
         Box::new(arc_mutex_collection::ArcMutexCollection),
         Box::new(await_under_guard::AwaitUnderGuard),
-        Box::new(function_branch_density::FunctionBranchDensity),
         Box::new(retry_fallback::RetryFallback),
-        Box::new(fat_loop_body::FatLoopBody),
-        Box::new(loop_flag_accumulator::LoopFlagAccumulator),
-        Box::new(const_group_enum_shape::ConstGroupEnumShape),
-        Box::new(nested_if_let_pyramid::NestedIfLetPyramid),
         Box::new(no_passthrough_builder::NoPassthroughBuilder),
         Box::new(thin_wrapper_economy::ThinWrapperEconomy),
     ]
+}
+
+#[cfg(test)]
+mod removed_rules {
+    use super::registry;
+
+    #[test]
+    fn subjective_idiom_warnings_are_not_registered() {
+        let ids: Vec<_> = registry().into_iter().map(|check| check.id()).collect();
+        for removed in [
+            "accumulator_loops",
+            "box_concrete_type",
+            "const_group_enum_shape",
+            "fat_loop_body",
+            "function_branch_density",
+            "loop_flag_accumulator",
+            "manual_question_mark",
+            "multi_accumulator_loop",
+            "nested_if_let_pyramid",
+            "parallel_loops",
+            "pointwise_loop",
+        ] {
+            assert!(
+                ids.iter().all(|id| *id != removed),
+                "{removed} is a removed style warning"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

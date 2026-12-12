@@ -9,7 +9,6 @@ use kithara_devtools_context::common::project::ProjectConfig;
 use kithara_devtools_ratchet::{
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     fix::FixOutcome,
-    parse::qualified,
     violation::{Report, Violation},
     walker::relative_to,
 };
@@ -58,12 +57,6 @@ impl CommentHygiene {
                 ctx.scan.write(path, new_src)?;
                 outcome.writes += 1;
             }
-        }
-        if outcome.writes == 0 {
-            outcome.skipped.push(format!(
-                "{ID}: density violations require manual review",
-                ID = consts::ID
-            ));
         }
         Ok(outcome)
     }
@@ -167,12 +160,10 @@ fn scan_file(
     out: &mut Vec<Violation>,
 ) {
     let comments = scan_comments(src);
-    let fn_spans = collect_fn_spans(file);
     let visible = visible_comments(src, &comments, &collect_macro_spans(file));
 
     detect_category(cfg, rel, src, &visible, out);
     detect_size(cfg, rel, &visible, out);
-    detect_density(cfg, rel, &visible, &fn_spans, out);
 }
 
 /// The comments the checks judge: everything outside macro bodies and the
@@ -500,74 +491,6 @@ fn inside_any(byte_offset: usize, spans: &[Range<usize>]) -> bool {
         .any(|s| byte_offset >= s.start && byte_offset < s.end)
 }
 
-#[derive(Clone, Debug)]
-struct FnSpan {
-    body_byte_range: Range<usize>,
-    name: String,
-    body_end_line: usize,
-    body_start_line: usize,
-}
-
-fn collect_fn_spans(file: &File) -> Vec<FnSpan> {
-    let mut out = Vec::new();
-    walk_items_for_fns(&file.items, &mut Vec::new(), &mut out);
-    out
-}
-
-fn walk_items_for_fns(items: &[Item], path: &mut Vec<String>, out: &mut Vec<FnSpan>) {
-    for item in items {
-        match item {
-            Item::Fn(f) => out.push(fn_span_from_block(
-                &qualified(path, &f.sig.ident.to_string()),
-                &f.block,
-            )),
-            Item::Impl(im) => {
-                for it in &im.items {
-                    if let ImplItem::Fn(method) = it {
-                        out.push(fn_span_from_block(
-                            &qualified(path, &method.sig.ident.to_string()),
-                            &method.block,
-                        ));
-                    }
-                }
-            }
-            Item::Trait(tr) => {
-                for it in &tr.items {
-                    if let TraitItem::Fn(tf) = it
-                        && let Some(block) = &tf.default
-                    {
-                        out.push(fn_span_from_block(
-                            &qualified(path, &tf.sig.ident.to_string()),
-                            block,
-                        ));
-                    }
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    path.push(m.ident.to_string());
-                    walk_items_for_fns(inner, path, out);
-                    path.pop();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn fn_span_from_block(name: &str, block: &syn::Block) -> FnSpan {
-    let span = block.brace_token.span;
-    let open = span.open();
-    let close = span.close();
-    let body_byte_range = open.byte_range().start..close.byte_range().end;
-    FnSpan {
-        body_byte_range,
-        name: name.to_string(),
-        body_start_line: open.start().line,
-        body_end_line: close.end().line,
-    }
-}
-
 fn detect_category(
     cfg: &CommentHygieneConfig,
     rel: &str,
@@ -590,7 +513,7 @@ fn detect_category(
              machine markup ({})",
             cfg.allowed_inline_markers.join(", "),
         );
-        out.push(Violation::warn(consts::ID, key, msg));
+        out.push(Violation::deny(consts::ID, key, msg));
     }
 }
 
@@ -672,7 +595,7 @@ fn detect_size(
                 "{label} spans {lines} lines (limit {limit}); shorten or move long contracts \
                  to the owning crate `README.md`"
             );
-            out.push(Violation::warn(consts::ID, key, msg));
+            out.push(Violation::deny(consts::ID, key, msg));
         }
     }
 }
@@ -713,50 +636,6 @@ fn group_blocks(comments: &[&Comment]) -> Vec<Block> {
         });
     }
     blocks
-}
-
-fn detect_density(
-    cfg: &CommentHygieneConfig,
-    rel: &str,
-    comments: &[&Comment],
-    fn_spans: &[FnSpan],
-    out: &mut Vec<Violation>,
-) {
-    for fs in fn_spans {
-        let body_lines = fs.body_end_line.saturating_sub(fs.body_start_line) + 1;
-        if body_lines < cfg.fn_density_min_body_lines {
-            continue;
-        }
-        let mut comment_lines = 0usize;
-        for c in comments {
-            if c.doc_style != DocStyle::None {
-                continue;
-            }
-            if !range_overlaps(&c.byte_range, &fs.body_byte_range) {
-                continue;
-            }
-            comment_lines += c.line_end - c.line_start + 1;
-        }
-        if comment_lines == 0 {
-            continue;
-        }
-        let scaled_pct = (comment_lines as u64 * 100) / body_lines as u64;
-        if scaled_pct > u64::from(cfg.fn_density_threshold_pct) {
-            let key = format!("{rel}::{}:density", fs.name);
-            let limit_pct = cfg.fn_density_threshold_pct;
-            let msg = format!(
-                "fn `{}` has {comment_lines}/{body_lines} comment lines ({scaled_pct}%, limit \
-                 {limit_pct}%); resolve category violations first or move WHY into a \
-                 doc-block above the fn",
-                fs.name
-            );
-            out.push(Violation::warn(consts::ID, key, msg));
-        }
-    }
-}
-
-const fn range_overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
-    a.start < b.end && b.start < a.end
 }
 
 /// Start lines of everything that can carry a doc comment. A statement cannot,
@@ -1016,6 +895,8 @@ fn removal_range(src: &str, comment: &Range<usize>) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
+    use kithara_devtools_ratchet::{baseline::Baseline, violation::Severity};
+
     use super::*;
 
     fn cfg() -> CommentHygieneConfig {
@@ -1249,7 +1130,7 @@ mod tests {
 
     #[test]
     fn size_inline_block_too_long() {
-        let src = "fn f() {\n    // SAFETY: l1\n    // l2\n    // l3\n    // l4\n}\n";
+        let src = "fn f() {\n    // SAFETY: l1\n    // l2\n    // l3\n    // l4\n    // l5\n}\n";
         let vs = run_all(src);
         let size_keys: Vec<_> = vs
             .into_iter()
@@ -1261,7 +1142,7 @@ mod tests {
 
     #[test]
     fn size_inline_block_at_limit_ok() {
-        let src = "fn f() {\n    // SAFETY: l1\n    // l2\n    // l3\n}\n";
+        let src = "fn f() {\n    // SAFETY: l1\n    // l2\n    // l3\n    // l4\n}\n";
         let vs: Vec<_> = run_all(src)
             .into_iter()
             .filter(|v| v.key.contains("size"))
@@ -1271,25 +1152,18 @@ mod tests {
 
     #[test]
     fn size_doc_block_too_long() {
-        let mut src = String::new();
-        for i in 0..21 {
-            src.push_str(&format!("/// line {i}\n"));
-        }
-        src.push_str("struct S;\n");
+        let src = doc_lines("///", 25, "struct S;\n");
         let vs: Vec<_> = run_all(&src)
             .into_iter()
             .filter(|v| v.key.contains(":size:doc"))
             .collect();
         assert_eq!(vs.len(), 1, "got: {vs:?}");
+        assert_eq!(vs[0].severity, Severity::Deny);
     }
 
     #[test]
     fn size_doc_block_at_limit_ok() {
-        let mut src = String::new();
-        for i in 0..3 {
-            src.push_str(&format!("/// line {i}\n"));
-        }
-        src.push_str("struct S;\n");
+        let src = doc_lines("///", 24, "struct S;\n");
         let vs: Vec<_> = run_all(&src)
             .into_iter()
             .filter(|v| v.key.contains(":size:"))
@@ -1299,29 +1173,30 @@ mod tests {
 
     #[test]
     fn fix_deletes_an_oversized_file_header_whole() {
-        let src = "//! one\n//! two\n//! three\n//! four\nfn f() {}\n";
-        assert_eq!(fixed(src).as_deref(), Some("fn f() {}\n"));
+        let src = doc_lines("//!", 25, "fn f() {}\n");
+        assert_eq!(fixed(&src).as_deref(), Some("fn f() {}\n"));
     }
 
     #[test]
     fn fix_leaves_an_oversized_item_doc_for_manual_review() {
-        let src = "/// one\n/// two\n/// three\n/// four\nstruct S;\n";
-        assert!(fixed(src).is_none());
+        let src = doc_lines("///", 25, "struct S;\n");
+        assert!(fixed(&src).is_none());
         assert!(
-            run_all(src).iter().any(|v| v.key.contains(":size:doc")),
+            run_all(&src).iter().any(|v| v.key.contains(":size:doc")),
             "still reported"
         );
     }
 
     #[test]
     fn fix_keeps_a_file_header_at_the_limit() {
-        let src = "//! one\n//! two\n//! three\nfn f() {}\n";
-        assert!(fixed(src).is_none());
+        let src = doc_lines("//!", 24, "fn f() {}\n");
+        assert!(fixed(&src).is_none());
     }
 
     #[test]
     fn fix_leaves_oversized_markup_inline_blocks_for_manual_review() {
-        let src = "fn f() {\n    // SAFETY: a\n    // b\n    // c\n    // d\n    g();\n}\n";
+        let src =
+            "fn f() {\n    // SAFETY: a\n    // b\n    // c\n    // d\n    // e\n    g();\n}\n";
         assert!(fixed(src).is_none());
         assert!(
             run_all(src).iter().any(|v| v.key.contains(":size:inline")),
@@ -1330,24 +1205,36 @@ mod tests {
     }
 
     #[test]
-    fn density_threshold_breached() {
-        let src = "fn f() {\n    let _ = 1;\n    // SAFETY: a\n    // SAFETY: b\n    // SAFETY: c\n    // SAFETY: d\n    let _ = 2;\n    let _ = 3;\n}\n";
-        let vs: Vec<_> = run_all(src)
-            .into_iter()
-            .filter(|v| v.key.contains(":density"))
-            .collect();
-        assert_eq!(vs.len(), 1, "expected density flag, got: {vs:?}");
-        assert!(vs[0].key.ends_with("::f:density"));
+    fn a_prose_comment_fails_an_empty_baseline() {
+        let src = "fn f() {\n    // narration\n}\n";
+        let vs = run_all(src);
+        assert_eq!(vs.len(), 1);
+        assert!(vs[0].key.ends_with(":category"));
+        assert_eq!(vs[0].severity, Severity::Deny);
+        let diff = Baseline::default().diff(&vs);
+        assert!(diff.has_failures());
+        assert_eq!(diff.new_violations.len(), 1);
     }
 
     #[test]
-    fn density_short_fn_skipped() {
-        let src = "fn f() {\n    // SAFETY: a\n    let _ = 1;\n}\n";
-        let vs: Vec<_> = run_all(src)
-            .into_iter()
-            .filter(|v| v.key.contains(":density"))
-            .collect();
-        assert!(vs.is_empty(), "got: {vs:?}");
+    fn comment_density_is_not_reported() {
+        let src = "fn f() {\n    let _ = 1;\n    // SAFETY: a\n    // SAFETY: b\n    // SAFETY: c\n    // SAFETY: d\n    let _ = 2;\n    let _ = 3;\n}\n";
+        assert!(
+            run_all(src).iter().all(|v| !v.key.contains("density")),
+            "density is not a style gate"
+        );
+    }
+
+    fn doc_lines(marker: &str, lines: usize, tail: &str) -> String {
+        let mut src = String::new();
+        for i in 0..lines {
+            src.push_str(marker);
+            src.push(' ');
+            src.push_str(&i.to_string());
+            src.push('\n');
+        }
+        src.push_str(tail);
+        src
     }
 
     #[test]

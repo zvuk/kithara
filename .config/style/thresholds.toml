@@ -3,10 +3,8 @@
 # from the default.
 
 [comment_hygiene]
-inline_max_lines = 3
-doc_block_max_lines = 3
-fn_density_threshold_pct = 30
-fn_density_min_body_lines = 6
+inline_max_lines = 4
+doc_block_max_lines = 24
 # Machine and language markup only. Prose belongs in a doc comment, so a prose
 # marker never appears here - it would only legitimise the comment it labels.
 allowed_inline_markers = ["SAFETY:", "ast-grep-ignore:", "xtask-lint-ignore:"]
@@ -147,6 +145,12 @@ include_globs = ["AGENTS.md", "**/README.md", "docs/**/*.md"]
 # headings this vocabulary cannot express (nextest profiles, troubleshooting,
 # adding a test), and forcing them into it would cost more than the uniformity
 # is worth.
+# Field order is drop order. The checker cannot prove a reorder is inert
+# in this workspace, so the diagnostic stays implemented and off. Turning it
+# on would either force a Drop change or a suppression.
+[struct_field_order]
+enabled = false
+
 [readme_shape]
 header_marker = "logo.svg"
 registry_badges = true

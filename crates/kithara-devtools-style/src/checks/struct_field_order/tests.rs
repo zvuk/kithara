@@ -10,6 +10,7 @@ use crate::config::StructFieldOrderConfig;
 
 fn default_cfg() -> StructFieldOrderConfig {
     StructFieldOrderConfig {
+        enabled: true,
         visibility_order: vec![
             "pub".to_string(),
             "pub(crate)".to_string(),
