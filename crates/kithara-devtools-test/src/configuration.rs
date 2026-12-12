@@ -426,14 +426,18 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn pinned_nightly_parity_accepts_symlinked_noncanonical_roots() {
-        let checkout = tempfile::tempdir().unwrap();
-        let physical = checkout.path().join("physical");
-        fs::create_dir_all(physical.join("nested")).unwrap();
-        let linked = checkout.path().join("linked");
-        std::os::unix::fs::symlink(&physical, &linked).unwrap();
-        assert_pinned_nightly_parity(&linked.join("nested/.."));
+    mod native {
+        use super::*;
+
+        #[test]
+        fn pinned_nightly_parity_accepts_symlinked_noncanonical_roots() {
+            let checkout = tempfile::tempdir().unwrap();
+            let physical = checkout.path().join("physical");
+            fs::create_dir_all(physical.join("nested")).unwrap();
+            let linked = checkout.path().join("linked");
+            std::os::unix::fs::symlink(&physical, &linked).unwrap();
+            assert_pinned_nightly_parity(&linked.join("nested/.."));
+        }
     }
 
     #[test]

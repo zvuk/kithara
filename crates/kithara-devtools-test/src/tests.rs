@@ -1048,81 +1048,78 @@ fn a_green_status_is_not_the_whole_verdict_of_a_retrying_lane() {
 }
 
 #[cfg(unix)]
-fn failing(args: &[&str]) -> Command {
-    let mut command = Command::new("false");
-    command.args(args);
-    command
-}
+mod native {
+    use super::*;
 
-/// A red lane blames only what this run recorded: the report a previous
-/// run left in a shared build directory must not name tests this one
-/// never reached.
-#[cfg(unix)]
-#[test]
-fn a_lane_that_fails_before_its_tests_does_not_inherit_the_previous_report() {
-    let temp = TempDir::new().expect("temp root");
-    fs::create_dir_all(temp.path().join(".config")).expect("create .config");
-    fs::write(
-        temp.path().join(".config").join("nextest.toml"),
-        consts::RETRYING_PROFILE,
-    )
-    .expect("write nextest config");
-    let store = temp.path().join("target").join("nextest").join("ci");
-    fs::create_dir_all(&store).expect("create store");
-    fs::write(store.join("junit.xml"), consts::FAILED_AND_RETRIED).expect("leave a report");
-    let mut project = synthetic_project();
-    project.test.nextest_config = ".config/nextest.toml".to_owned();
+    fn failing(args: &[&str]) -> Command {
+        let mut command = Command::new("false");
+        command.args(args);
+        command
+    }
 
-    let error = execute(
-        &project.test,
-        temp.path(),
-        "broken",
-        &mut failing(&["nextest", "run", "--profile", "ci"]),
-    )
-    .expect_err("the lane exits non-zero")
-    .to_string();
+    #[test]
+    fn a_lane_that_fails_before_its_tests_does_not_inherit_the_previous_report() {
+        let temp = TempDir::new().expect("temp root");
+        fs::create_dir_all(temp.path().join(".config")).expect("create .config");
+        fs::write(
+            temp.path().join(".config").join("nextest.toml"),
+            consts::RETRYING_PROFILE,
+        )
+        .expect("write nextest config");
+        let store = temp.path().join("target").join("nextest").join("ci");
+        fs::create_dir_all(&store).expect("create store");
+        fs::write(store.join("junit.xml"), consts::FAILED_AND_RETRIED).expect("leave a report");
+        let mut project = synthetic_project();
+        project.test.nextest_config = ".config/nextest.toml".to_owned();
 
-    assert!(error.contains("left no test report"), "{error}");
-    assert!(!error.contains("stalled_target"), "{error}");
-}
+        let error = execute(
+            &project.test,
+            temp.path(),
+            "broken",
+            &mut failing(&["nextest", "run", "--profile", "ci"]),
+        )
+        .expect_err("the lane exits non-zero")
+        .to_string();
 
-/// Removing the previous report only keeps the verdict honest: a report
-/// the lane cannot remove must not stop the lane from running.
-#[cfg(unix)]
-#[test]
-fn a_lane_whose_previous_report_cannot_be_removed_still_runs() {
-    let temp = TempDir::new().expect("temp root");
-    fs::create_dir_all(temp.path().join(".config")).expect("create .config");
-    fs::write(
-        temp.path().join(".config").join("nextest.toml"),
-        consts::RETRYING_PROFILE,
-    )
-    .expect("write nextest config");
-    let report = temp
-        .path()
-        .join("target")
-        .join("nextest")
-        .join("ci")
-        .join("junit.xml");
-    fs::create_dir_all(&report).expect("leave a report path no file removal clears");
-    let mut project = synthetic_project();
-    project.test.nextest_config = ".config/nextest.toml".to_owned();
+        assert!(error.contains("left no test report"), "{error}");
+        assert!(!error.contains("stalled_target"), "{error}");
+    }
 
-    let error = execute(
-        &project.test,
-        temp.path(),
-        "broken",
-        &mut failing(&["nextest", "run", "--profile", "ci"]),
-    )
-    .expect_err("the lane exits non-zero");
+    #[test]
+    fn a_lane_whose_previous_report_cannot_be_removed_still_runs() {
+        let temp = TempDir::new().expect("temp root");
+        fs::create_dir_all(temp.path().join(".config")).expect("create .config");
+        fs::write(
+            temp.path().join(".config").join("nextest.toml"),
+            consts::RETRYING_PROFILE,
+        )
+        .expect("write nextest config");
+        let report = temp
+            .path()
+            .join("target")
+            .join("nextest")
+            .join("ci")
+            .join("junit.xml");
+        fs::create_dir_all(&report).expect("leave a report path no file removal clears");
+        let mut project = synthetic_project();
+        project.test.nextest_config = ".config/nextest.toml".to_owned();
 
-    assert_eq!(
-        error
-            .downcast_ref::<ChildFailure>()
-            .map(ChildFailure::exit_code),
-        Some(1),
-        "{error:#}"
-    );
+        let error = execute(
+            &project.test,
+            temp.path(),
+            "broken",
+            &mut failing(&["nextest", "run", "--profile", "ci"]),
+        )
+        .expect_err("the lane exits non-zero");
+
+        assert_eq!(
+            error
+                .downcast_ref::<ChildFailure>()
+                .map(ChildFailure::exit_code),
+            Some(1),
+            "{error:#}"
+        );
+    }
 }
 
 #[test]

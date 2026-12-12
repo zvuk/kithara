@@ -762,18 +762,25 @@ fn tool_path(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     env::split_paths(&path)
         .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file() && is_executable(candidate))
+        .find(|candidate| candidate.is_file() && platform::is_executable(candidate))
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+mod platform {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    pub(super) fn is_executable(path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+    }
 }
 
 #[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
+mod platform {
+    use std::path::Path;
+
+    pub(super) fn is_executable(path: &Path) -> bool {
+        path.is_file()
+    }
 }
 
 /// True when some line of `log` reports `test` as a passing case.

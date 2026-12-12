@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
@@ -718,7 +716,7 @@ fn directory_sizes(path: &Path) -> Result<(u64, u64)> {
     else {
         return Ok((0, 0));
     };
-    let mut physical = allocated_bytes(&metadata);
+    let mut physical = allocated::bytes(&metadata);
     let mut logical = metadata.len();
     if !metadata.file_type().is_dir() {
         return Ok((physical, logical));
@@ -739,13 +737,21 @@ fn directory_sizes(path: &Path) -> Result<(u64, u64)> {
 }
 
 #[cfg(unix)]
-fn allocated_bytes(metadata: &fs::Metadata) -> u64 {
-    metadata.blocks().saturating_mul(512)
+mod allocated {
+    use std::{fs, os::unix::fs::MetadataExt};
+
+    pub(super) fn bytes(metadata: &fs::Metadata) -> u64 {
+        metadata.blocks().saturating_mul(512)
+    }
 }
 
 #[cfg(not(unix))]
-fn allocated_bytes(metadata: &fs::Metadata) -> u64 {
-    metadata.len()
+mod allocated {
+    use std::fs;
+
+    pub(super) fn bytes(metadata: &fs::Metadata) -> u64 {
+        metadata.len()
+    }
 }
 
 /// Whether a live job holds the lock file at `path`: a lease, a lane slot's
@@ -1031,6 +1037,8 @@ fn holds_a_build(directory: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     use std::{
         fs::{File, FileTimes},
         time::UNIX_EPOCH,
